@@ -4,9 +4,14 @@ Benchmarks (DRA-62, FB4): some rows of the table in HARDWARE_BENCHMARKS.md are m
 read `— to measure —` because they need a card the owner does not have. README and COMPATIBILITY
 must name both halves as the table has them today: neither a promise for every tier, nor a claim
 that nothing is measured. When the owner fills a row, these tests ask for the sentence to follow.
+
+Apple Silicon (FB1): a tester with a Mac reads one support statement in every current page. A page
+is found by what it says (it names Apple Silicon, or has an install section for Linux / macOS), so
+a new guide cannot leave the statement out; records and planning files are exempted by name.
 """
 
 import re
+import unicodedata
 from pathlib import Path
 
 import pytest
@@ -16,12 +21,105 @@ BENCH = REPO / "docs/HARDWARE_BENCHMARKS.md"
 PLACEHOLDER = "— to measure —"
 CLAIM_PAGES = ("README.md", "docs/COMPATIBILITY.md")
 
+APPLE_EN = (
+    "Apple Silicon (M-series) is supported. macOS is checked by the community, not by CI, "
+    "and a report from a real run on an M-series Mac is still wanted."
+)
+APPLE_RO = (
+    "Apple Silicon (seria M) e suportat. macOS e verificat de comunitate, nu în CI, "
+    "și încă ne dorim un raport de la o rulare reală pe un Mac cu chip M."
+)
+# The pages a tester is sent to. They need the statement even if they stop naming the chips.
+APPLE_PAGES = {
+    "README.md",
+    "docs/COMPATIBILITY.md",
+    "docs/FAQ.md",
+    "docs/FEATURES.md",
+    "docs/INSTALL.md",
+    "docs/USER_GUIDE.md",
+    "marketing/alpha-testing/FAQ.md",
+    "marketing/alpha-testing/INVITE_MESSAGE.md",
+    "marketing/recruiting/2026-07-tester-call-ro.md",
+}
+# Not support pages: ledgers and plans the owner works from, a module description, and reply drafts
+# written on a given day (a record of what was proposed then).
+NOT_SUPPORT_PAGES = {
+    "BACKLOG.md",
+    "CHANGELOG.md",
+    "docs/ARCHITECTURE.md",
+    "docs/HERMES_CAPABILITIES.md",
+    "docs/NERVA_2_ROADMAP.md",
+    "docs/OWNER_TASKS.md",
+    "marketing/alpha-testing/2026-07-10-fb-response-triage.md",
+}
+PAGE_GLOBS = ("*.md", "docs/*.md", "docs/business/*.md", "docs/features/**/*.md",
+              "docs/launch/*.md", "docs/marketing/**/*.md", "marketing/**/*.md",
+              "marketing/**/*.html")
+NAMES_APPLE_SILICON = re.compile(
+    r"apple silicon|\bm-series\b|\bseria m\b|\bchip m\b|\bapple m\d|\bm\d (?:mac|pro|max|ultra)\b"
+    r"|\bmac\w* (?:\w+ )?m\d\b", re.I)
+MAC_INSTALL_SECTION = re.compile(r"(?m)^(?:#{2,} |\*\*)(?:Linux ?/ ?macOS|macOS ?/ ?Linux)")
+NAMES_A_MAC = re.compile(NAMES_APPLE_SILICON.pattern + r"|\bmac(?:os|book\w*|s|-ul\w*|-uri\w*)?\b",
+                         re.I)
+NAMES_ANOTHER_SYSTEM = re.compile(r"\b(?:windows|win|linux|ubuntu|debian)\b", re.I)
+DENIAL = re.compile(
+    r"\boutside (?:of )?(?:\w+ ){0,3}(?:support\w*|matrix)\b"
+    r"|\bnot (?:yet |officially |currently |part of |on |in |listed )*(?:the |our )?(?:\w+ )?(?:supported|support|matrix)\b|\bunsupported\b|\bno (?:official )?support\b"
+    r"|\b(?:isn't|doesn't|not) (?:work|run)\b|\bbest[- ]effort\b|\buntested\b"
+    r"|\b(?:nu|neaca) (?:\w+ ){0,3}(?:matrice\w*|suport\w*|merge)\b|\bnu e inca\b"
+    r"|\bin afara\b|\bnesuportat\w*|\bnetestat\w*", re.I)
+
 
 def _flat(rel: str) -> str:
     """The page as a reader sees it: one line, no emphasis marks, no quote or list prefixes."""
     text = (REPO / rel).read_text(encoding="utf-8")
     text = re.sub(r"(?m)^\s*(?:>\s?|[-*]\s+)+", "", text)
     return re.sub(r"\s+", " ", re.sub(r"[*`]", "", text))
+
+
+def _plain(text: str) -> str:
+    """Romanian letters without their marks: some of the copy is written without them."""
+    return "".join(c for c in unicodedata.normalize("NFKD", text) if not unicodedata.combining(c))
+
+
+def _blocks(rel: str) -> list[str]:
+    """Paragraphs, list items, table rows and headings of a page, each on one line."""
+    blocks, joins = [], False
+    for raw in (REPO / rel).read_text(encoding="utf-8").splitlines():
+        line = re.sub(r"[*`]", "", re.sub(r"^\s*(?:>\s?)+|\*\*", "", raw)).strip()
+        heading = line.startswith("#")
+        if line and joins and not heading and not re.match(r"\s*(?:[-*] |\d+\. |\|)", raw.lstrip("> ")):
+            blocks[-1] += " " + line
+        elif line:
+            blocks.append(line)
+        joins = bool(line) and not heading
+    return blocks
+
+
+def _current_pages() -> list[str]:
+    found = {p.relative_to(REPO).as_posix() for glob in PAGE_GLOBS for p in REPO.glob(glob)}
+    return sorted(found - NOT_SUPPORT_PAGES)
+
+
+def _pages_for_a_mac_tester() -> list[str]:
+    speaks = {rel for rel in _current_pages()
+              if NAMES_APPLE_SILICON.search(text := (REPO / rel).read_text(encoding="utf-8"))
+              or MAC_INSTALL_SECTION.search(text)}
+    return sorted(speaks | APPLE_PAGES)
+
+
+def _denials(blocks: list[str]) -> list[str]:
+    """Sentences that put a Mac outside support, also when only the sentence before names it."""
+    found = []
+    for block in blocks:
+        before = ""
+        for sentence in re.split(r"(?<=[.;!?|])\s+", _plain(block)):
+            about_a_mac = NAMES_A_MAC.search(sentence) or (
+                NAMES_A_MAC.search(before) and not NAMES_ANOTHER_SYSTEM.search(sentence))
+            if about_a_mac and DENIAL.search(sentence):
+                found.append(sentence)
+            before = sentence
+    return found
 
 
 def _unmeasured() -> bool:
@@ -37,6 +135,12 @@ def _tiers() -> tuple[set[str], set[str]]:
 
 def _named(clause: str) -> set[str]:
     return {t if t == "CPU-only" else f"{t} GB" for t in re.findall(r"\d+|CPU-only", clause)}
+
+
+def _marketing_pages() -> list[str]:
+    folders = ("marketing/alpha-testing", "marketing/recruiting")
+    pages = [p for folder in folders for p in sorted((REPO / folder).glob("*.md"))]
+    return [rel for p in pages if (rel := p.relative_to(REPO).as_posix()) not in NOT_SUPPORT_PAGES]
 
 
 def test_benchmarks_page_states_its_own_status_honestly() -> None:
@@ -77,3 +181,66 @@ def test_the_page_names_the_measured_and_the_unmeasured_tiers_of_the_table(rel: 
     assert said, f"{rel} does not say which rows are measured"
     assert _named(said[1]) == measured, rel
     assert _named(said[2] or "") == waiting, rel
+
+
+@pytest.mark.parametrize("rel", _pages_for_a_mac_tester())
+def test_every_current_page_gives_a_mac_tester_the_same_support_statement(rel: str) -> None:
+    text = _plain(_flat(rel))
+    assert any(_plain(said) in text for said in (APPLE_EN, APPLE_RO)), rel
+
+
+def test_the_support_matrix_lists_apple_silicon_and_no_page_for_testers_denies_it() -> None:
+    row = next(line for line in (REPO / "docs/COMPATIBILITY.md").read_text(encoding="utf-8").splitlines()
+               if line.startswith("| **OS (hub)**"))
+    assert "Apple Silicon" in row.split("|")[2]
+    pages = {*_pages_for_a_mac_tester(), *(p for p in _current_pages() if p.startswith("marketing/"))}
+    denied = {rel: found for rel in sorted(pages) if (found := _denials(_blocks(rel)))}
+    assert not denied
+
+
+@pytest.mark.parametrize("said", [
+    "Apple Silicon is outside the official support matrix.",
+    "Linux / macOS (Apple Silicon not supported)",
+    "macOS is not yet in the support matrix.",
+    "Macs are unsupported for now.",
+    "The matrix is Windows 11 / Linux / (macOS best-effort).",
+    "An M-series Mac makes a good host. It is not part of the support matrix.",
+    "Un Mac cu chip M e o gazdă foarte bună. Nu e încă în matricea oficială de suport alpha.",
+    "macOS nu e suportat.",
+    "Apple Silicon e în afara matricei.",
+])
+def test_a_denial_is_recognised_however_it_is_worded(said: str) -> None:
+    assert _denials([said])
+
+
+@pytest.mark.parametrize("said", [
+    APPLE_EN,
+    APPLE_RO,
+    "The CI matrix runs Ubuntu + Windows. Windows 10 is untested.",
+    "Merge pe un Mac. Windows 10 nu e suportat.",
+])
+def test_the_statement_itself_is_no_denial(said: str) -> None:
+    assert not _denials([said])
+
+
+def test_the_tester_screening_asks_for_a_mac_as_well() -> None:
+    pages = _marketing_pages()
+    assert "marketing/alpha-testing/INVITE_MESSAGE.md" in pages
+    for rel in pages:
+        for found in re.finditer(r"(?:Windows|Win) 11\W[^.;?]*", _flat(rel)):
+            if "Linux" in found[0]:
+                assert "macOS" in found[0], f"{rel}: {found[0][:80]!r}"
+
+
+def test_every_request_for_a_graphics_card_also_fits_a_mac_with_unified_memory() -> None:
+    """An M-series Mac has no VRAM figure, so its owner could not answer the question."""
+    asks = 0
+    for rel in _marketing_pages():
+        for block in _blocks(rel):
+            card = re.search(r"\bGPU\b|\bVRAM\b|placa video", _plain(block))
+            condition = re.search(r"\b8\b|\bAPI\b|\?", block)
+            if block.startswith("#") or not (card and condition):
+                continue
+            asks += 1
+            assert re.search(r"memorie unificata|unified memory", _plain(block)), f"{rel}: {block[:90]!r}"
+    assert asks >= 8, "the screening text was not found"

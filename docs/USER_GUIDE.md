@@ -22,6 +22,8 @@ flags and troubleshooting-by-reason: [`INSTALL.md`](INSTALL.md).
 curl -fsSL https://raw.githubusercontent.com/andrei649/jarvis-hub/main/install.sh | bash
 ```
 (or `./install.sh` inside a checkout; `--no-start` installs without launching).
+**Apple Silicon (M-series)** is supported. macOS is checked by the community, not by CI, and a
+report from a real run on an M-series Mac is still wanted.
 
 **Windows (no terminal needed):** double-click **`INSTALL.bat`** — it checks Python
 3.12+, runs `scripts\bootstrap.py` (venv + hash-pinned deps + install smoke) and

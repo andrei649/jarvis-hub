@@ -73,8 +73,9 @@ No GPU rule is enforced — the model picker (`/api/onboarding/command-center`, 
 
 **Providers & platforms.** Any OpenAI-compatible endpoint works, not just LM Studio/Ollama:
 **OpenRouter** and other OpenAI-compatible backends ship today (`agents/core/llm/openrouter.py`,
-switch with `/model`). **Apple Silicon (M1–M4)** is covered — `install.sh` handles macOS; run
-local models via LM Studio/Ollama on unified memory (owner smoke-tests tracked as FB1). Running
+switch with `/model`). **Apple Silicon (M-series)** is supported. macOS is checked by the
+community, not by CI, and a report from a real run on an M-series Mac is still wanted.
+`install.sh` handles macOS; run local models via LM Studio/Ollama on unified memory. Running
 on a lean box or a server/TUI? Use the **`headless`** usage profile (`JARVIS_SYSTEM_PROFILE=headless`)
 — heavy media features off, background autonomy on, local-light models. Full platform/provider
 support: [`docs/COMPATIBILITY.md`](docs/COMPATIBILITY.md); tester-level answers: [alpha FAQ](marketing/alpha-testing/FAQ.md).

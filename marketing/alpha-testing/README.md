@@ -28,6 +28,7 @@ This pack is deliberately alpha-specific:
 
 - asks for 2-3 serious testers, not mass signups;
 - states the 2-4 week commitment;
-- filters for Windows 11/Linux plus either an 8 GB VRAM GPU or an API key with billing;
+- filters for Windows 11/Linux/macOS plus either local-model hardware (an 8 GB VRAM GPU or a
+  Mac with unified memory) or an API key with billing;
 - keeps the promise honest: local-first, governed, pre-1.0, owner-supported.
 

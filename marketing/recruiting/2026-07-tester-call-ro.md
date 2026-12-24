@@ -11,14 +11,15 @@
 **Eliminatorii (fără astea nu are sens):**
 
 1. **Un „creier" pentru asistent — una din două:**
-   - **GPU local** cu **minim 8 GB VRAM** (RTX 3060/3070/3080+) și disponibilitatea de a
-     instala LM Studio sau Ollama (îl ghidăm noi), **SAU**
+   - **GPU local** cu **minim 8 GB VRAM** (RTX 3060/3070/3080+), sau un **Mac cu chip M**
+     (are memorie unificată, nu VRAM; întreabă câtă), și disponibilitatea de a instala
+     LM Studio sau Ollama (îl ghidăm noi), **SAU**
    - **Cheie API proprie cu facturare activă** la OpenAI / Anthropic / Google.
      ⚠️ **Abonamentul ChatGPT Plus NU e suficient** — Plus nu include acces API;
      e nevoie de cheie de la platform.openai.com cu billing setat (costul tipic
      de testare: câțiva dolari/lună). Conectorul OpenAI există în produs
      (`OPENAI_API_KEY` → gpt-4o), la fel Anthropic și Gemini.
-2. **Windows 11 sau Linux** + confort minim cu un terminal / rulat un script.
+2. **Windows 11, Linux sau macOS (Apple Silicon)** + confort minim cu un terminal / rulat un script.
 3. **Angajament real:** folosire aproape zilnică 2–4 săptămâni + un check-in
    săptămânal de ~30 min (call sau mesaje) + acordul de a împărtăși niște
    metrici anonime de utilizare (numărul de acțiuni aprobate/respinse — nu conținut).
@@ -28,7 +29,7 @@
 publicul pentru care privatul-local contează.
 
 **Întrebări de auto-calificare** (pune-le în primul DM — cine nu răspunde clar, nu e omul):
-- Ce placă video ai și câtă memorie VRAM?
+- Ce placă video ai și câtă memorie VRAM? Pe un Mac: ce chip M și câtă memorie unificată?
 - Rulezi deja ceva local (Ollama, LM Studio, Stable Diffusion)?
 - Dacă nu: ai cheie API cu billing la OpenAI/Anthropic/Google? (nu abonament ChatGPT)
 - Poți să-i dai 15 minute pe zi, 2–4 săptămâni, plus 30 min o dată pe săptămână cu mine?
@@ -50,9 +51,9 @@ publicul pentru care privatul-local contează.
 > testăm împreună", cu ghid de instalare pas cu pas și cu mine ca suport direct.
 >
 > Ai nevoie de UNA din două: 🖥️ o placă video cu 8+ GB VRAM (gen RTX 3060+)
-> — SAU — 🔑 o cheie API proprie la OpenAI/Anthropic/Google (atenție:
-> abonamentul ChatGPT Plus NU e totuna cu o cheie API). Plus Windows 11 sau
-> Linux și răbdare de early-adopter.
+> sau un Mac cu chip M (memorie unificată) — SAU — 🔑 o cheie API proprie la
+> OpenAI/Anthropic/Google (atenție: abonamentul ChatGPT Plus NU e totuna cu o cheie API). Plus Windows 11,
+> Linux sau macOS (Apple Silicon) și răbdare de early-adopter.
 >
 > Ca să fie clar din start: cheia API (dacă folosești una) rămâne pe mașina ta, nu trece
 > prin serverul nimănui; software-ul e gratuit — plătești doar curentul sau consumul tău de API.
@@ -75,9 +76,9 @@ publicul pentru care privatul-local contează.
 > feedback structurat săptămânal. E pre-1.0: instalarea e ghidată, suportul
 > sunt eu, iar feedbackul vostru stabilește direct ce se construiește.
 >
-> **Profil căutat:** GPU cu 8+ GB VRAM (LM Studio/Ollama) *sau* cheie API
-> proprie OpenAI/Anthropic/Google cu facturare (un abonament ChatGPT nu oferă
-> acces API); Windows 11/Linux; confort de bază cu un terminal. Bonus dacă
+> **Profil căutat:** GPU cu 8+ GB VRAM sau Mac cu chip M și memorie unificată
+> (LM Studio/Ollama), *ori* cheie API proprie OpenAI/Anthropic/Google cu facturare (un abonament ChatGPT nu oferă
+> acces API); Windows 11/Linux/macOS (Apple Silicon); confort de bază cu un terminal. Bonus dacă
 > lucrați cu date sensibile — pentru voi există modul strict-local.
 >
 > Interesați? Un mesaj aici e de ajuns. Detalii tehnice: github.com/andrei649/jarvis-hub
@@ -94,9 +95,9 @@ publicul pentru care privatul-local contează.
   furnizorul, nu trece prin niciun server de-al meu. Open-source, verificabil. (întrebat de mai mulți)
 - **Merge cu abonamentul ChatGPT/Claude?** Nu — abonamentul de chat ≠ acces API. Ai nevoie de
   cheie de platformă cu billing, sau mergi complet local.
-- **macOS / Apple Silicon?** `install.sh` acoperă macOS; M-series e o gazdă bună local. Nu e încă
-  în matricea oficială de suport, dar caut și un tester pe Mac.
-- **Windows 10?** Nu — EOL din oct. 2025. Matrice: Win 11 / Linux (macOS best-effort).
+- **macOS / Apple Silicon?** Apple Silicon (seria M) e suportat. macOS e verificat de comunitate,
+  nu în CI, și încă ne dorim un raport de la o rulare reală pe un Mac cu chip M.
+- **Windows 10?** Nu — EOL din oct. 2025. Matrice: Win 11 / Linux / macOS.
 - **OpenRouter / OpenAI-compatible / local?** Deja integrat (OpenRouter + `/model <id>`, LM Studio,
   Ollama, `base_url` custom).
 - **Local-only pe 8GB e utilizabil?** Da pentru bucla guvernată + voce + memorie; pentru raționament

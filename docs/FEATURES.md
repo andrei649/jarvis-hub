@@ -103,12 +103,15 @@ machine.
 2. **`START.bat`** — launches Jarvis on `http://127.0.0.1:8080` and opens the HUD.
 3. **`UPDATE.bat`** — pulls the latest, reinstalls deps, re-runs tests. Anytime.
 
-### Linux / macOS (Apple Silicon supported)
+### Linux / macOS
 
 ```bash
 ./install.sh    # venv + dependencies + test suite
 ./start.sh      # server + HUD
 ```
+
+**Apple Silicon (M-series)** is supported. macOS is checked by the community, not by CI, and a
+report from a real run on an M-series Mac is still wanted.
 
 ### Manual (any OS)
 
@@ -121,8 +124,9 @@ python -m pytest             # full offline suite
 
 **Model choice by VRAM** — any LM Studio/Ollama model works: 8–12 GB → `qwen2.5:7b` /
 `llama3.1:8b`; 16 GB → `qwen2.5:14b`; 24 GB+ → `gemma-4-31b-a4b` (the reference experience);
-CPU-only works too (slow). The onboarding model picker tells you honestly what's reachable.
-Details: [README → Run](../README.md#run) ·
+CPU-only works too (slow). A Mac with an M-series chip has unified memory instead of VRAM; run
+local models there via LM Studio/Ollama. The onboarding model picker tells you honestly what's
+reachable. Details: [README → Run](../README.md#run) ·
 [USER_GUIDE.md](USER_GUIDE.md) · [COMPATIBILITY.md](COMPATIBILITY.md).
 
 ---

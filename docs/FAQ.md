@@ -36,7 +36,9 @@ targeted AI revisions, and live `H011` file-checkpoint diff inspection.
 
 ### Windows, macOS, or Linux?
 All three. **Windows is first-class** (one-click `INSTALL.bat` / `START.bat`); Python 3.12+
-is the floor (see [`COMPATIBILITY.md`](COMPATIBILITY.md)).
+is the floor (see [`COMPATIBILITY.md`](COMPATIBILITY.md)). **Apple Silicon (M-series)** is
+supported. macOS is checked by the community, not by CI, and a report from a real run on an
+M-series Mac is still wanted.
 
 ### Is it multi-user?
 **No — single-user per install** (a deliberate 1.x scope, ratified 2026-09-01 — see
