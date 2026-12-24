@@ -239,6 +239,7 @@ RULES = [
     ("/api/subagents", "agents"),  # H20.6
     # admin (settings / env / models / llm lifecycle / oauth / oracle / plugins / voice / prompts / stats)
     ("/api/admin/", "admin"),
+    ("/api/backup/download", "admin"),      # H162: the same page, for a browser that saves the file itself
     ("/api/files/", "admin"),  # G21 (H142): the owner's file browser (Files panel)
     ("/api/room-peers/peer/", "NOT_IN_HUD"),  # H658: hub-to-hub transport (signed, pinned keys)
     ("/api/room-peers", "admin"),  # H658: remote room members (Remote Members panel)
