@@ -469,9 +469,13 @@ def test_refusal_vocabulary_is_per_kind_and_names_refusals_only():
         "human_decision_required": human_approval,
         "decision_not_approval": human_approval,
         "payload_required": human_approval,
-        "edit_not_supported": {"settings.voice_command", "hub.update"},
-        "not_requested": {"settings.voice_command", "hub.update"},
-        "payload_changed": {"settings.voice_command", "hub.update", "memory.forget"},
+        # H160: the hub's own restart is an approval card checked like an update's, and it
+        # passes the Action Kernel before anything stops.
+        "edit_not_supported": {"settings.voice_command", "hub.update", "host.control"},
+        "not_requested": {"settings.voice_command", "hub.update", "host.control"},
+        "payload_changed": {"settings.voice_command", "hub.update", "memory.forget", "host.control"},
+        "action_running": {"hub.update", "host.control"},
+        "kernel_denied": {"tool.rpc", "host.control"},
         # An extension install runs the same promotion as an acquired skill.
         "promotion_refused": {"skill.install", "extensions.install"},
     }
