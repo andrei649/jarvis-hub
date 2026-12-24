@@ -228,10 +228,11 @@ HOLD = "Thanks — your message is awaiting approval by the owner."
 
 
 class _House:
-    """The hub's own channel wiring (``web.py``) over the real orchestrator: a Telegram
-    adapter whose Bot API is a loopback transport, the web adapter, one gateway, one
-    pairing store. The only stand-in is the model, which answers the newest of *questions*
-    it finds in its prompt once *gate* is open."""
+    """The channel adapters, one gateway and one pairing store over the real orchestrator,
+    joined the way ``web.py`` joins them. Stand-ins: the pages Telegram delivers and the
+    Bot API that takes the answers, the owner's Telegram ids, intent routing, plugin data,
+    and the model, which answers the newest of *questions* it finds in its prompt once
+    *gate* is open. The web message enters at the adapter, not at ``/chat``."""
 
     def __init__(self, orch, tmp_path, monkeypatch, *questions, gate: asyncio.Event | None = None):
         import httpx
