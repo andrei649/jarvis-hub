@@ -322,7 +322,7 @@ class MemoryManager:
                     raise ContinuationRefused(exc.reason, exc.status) from exc
                 if imported or ContinuationStore(manager).seed(session_id) is not None:
                     async with self.conversation._lock:
-                        _load_locked(SimpleNamespace(memory=self, checkpoints=manager), session_id)
+                        _load_locked(SimpleNamespace(memory=self, checkpoints=manager), session_id, paged=True)
                         self.conversation.current_session_id = session_id
                         return True
             try:
@@ -412,7 +412,7 @@ class MemoryManager:
 
                     from ..session_continuation import _load_locked
                     async with self.conversation._lock:
-                        _load_locked(SimpleNamespace(memory=self, checkpoints=manager), session_id)
+                        _load_locked(SimpleNamespace(memory=self, checkpoints=manager), session_id, paged=True)
             self._bind_history_instance(session_id)
             self._check_rewind_head_before_append(session_id)
             if tool_activity is not None and (role != "assistant" or imported or _EMBED_UNTRUSTED.get() or _turn_untrusted()

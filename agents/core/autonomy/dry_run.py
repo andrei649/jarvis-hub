@@ -78,7 +78,10 @@ def outgoing_message(task: Union[dict, object]) -> tuple[str, str] | None:
             return None
         to, text = f"{args.get('channel')} ({args.get('destination')})", args.get("text")
     elif t.get("kind") == "channel.reply":
-        to, text = str(payload.get("channel") or ""), payload.get("text")
+        reply = payload.get("reply") if isinstance(payload.get("reply"), dict) else {}
+        chat, topic = reply.get("chat_id"), reply.get("message_thread_id")
+        where_to = "" if chat is None else f" ({chat}{f':topic:{topic}' if topic is not None else ''})"
+        to, text = f"{payload.get('channel') or ''}{where_to}", payload.get("text")
     elif t.get("kind") == "writeback.github.review_pull":
         # H648: the pull request review a webhook drafted, posted as written once approved.
         from ..webhook_review import where

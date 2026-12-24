@@ -310,6 +310,13 @@ def reopens(orch, sid: str, *, generation: bool, opened: bool) -> bool:
     return _left_clean_list(orch, sid) not in _OUTSIDE - {"inbound"} if opened else not outside_words(orch, sid)
 
 
+def _sent_since(turns: list[dict], cut: int) -> list[dict]:
+    """What Nerva sent on its own (a reminder, a job's result) since *cut*: it answers no message, so
+    it belongs to none of the exchanges that are taken back (H062)."""
+    return [turn for turn in turns[cut:]
+            if turn.get("role") == "assistant" and not turn.get("agent_id") and not turn.get("exchange")]
+
+
 def undone(turns: list[dict], users: list[int], change: SessionChange, notes: str = "") -> Prepared:
     """The conversation without its last N exchanges, and the first prompt taken back
     (as it was typed: without the session *notes* the web puts in front of a message)."""
@@ -318,7 +325,9 @@ def undone(turns: list[dict], users: list[int], change: SessionChange, notes: st
     count = min(change.count or 1, len(users))
     cut = users[-count]
     what = "the last exchange" if count == 1 else f"the last {count} exchanges"
-    return Prepared(turns[:cut], f"Removed {what}. Earlier conversation is preserved.",
+    sent = _sent_since(turns, cut)
+    return Prepared([*turns[:cut], *sent], f"Removed {what}. Earlier conversation is preserved."
+                    + (" What Nerva sent on its own since then stays." if sent else ""),
                     echo=_echo(turns[cut]["content"], notes))
 
 
@@ -341,8 +350,8 @@ def _prepare_retry(orch, source: str, turns: list[dict], users: list[int]) -> Pr
             or any(turns[cut].get(name) for name in ("history_source", "board_sources", "workshop_source"))):
         raise ChangeRefused("Your last message came with an image, a file or a saved source that is not "
                             f"kept with it. Send it again with the attachment. {_UNCHANGED}")
-    return Prepared(turns[:cut], "Sent your last message again; the earlier reply stays in the previous session.",
-                    retry=text)
+    return Prepared([*turns[:cut], *_sent_since(turns, cut)],
+                    "Sent your last message again; the earlier reply stays in the previous session.", retry=text)
 
 
 def _prepare_branch(orch, source: str, turns: list[dict], users: list[int], change: SessionChange) -> Prepared:
@@ -417,7 +426,7 @@ async def prepare(orch, source: str, change: SessionChange) -> Prepared:
     if change.kind in {"new", "reset", "topic"}:
         return Prepared(lead="Started a new conversation. Your previous conversation is still saved.",
                         title=change.text, copied=False)
-    if change.kind != "undo" and await asyncio.to_thread(imported, orch, source):
+    if await asyncio.to_thread(imported, orch, source):
         raise ChangeRefused("This conversation holds history imported from another tool. "
                             f"Review and copy it from Sessions on the desktop. {_UNCHANGED}")
     reader = orch.memory.get_history

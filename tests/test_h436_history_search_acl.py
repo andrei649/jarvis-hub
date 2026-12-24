@@ -195,6 +195,29 @@ async def test_the_owner_pages_through_a_chat_kept_longer_than_a_hundred_message
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("source", ["claude", "hermes"])
+async def test_an_import_goes_on_past_a_hundred_messages_when_the_owner_keeps_more(hub, source):
+    from agents.core.session_continuation import prepare_session
+
+    orch, _http = hub
+    orch.memory.conversation.max_turns = 300
+    turns = [{"role": "user", "content": f"old {i}", "timestamp": f"2026-01-01T00:{i // 60:02d}:{i % 60:02d}+00:00"}
+             for i in range(90)]
+    sid = import_turns(orch.checkpoints, source=source, external_id=str(uuid4()), request_id=str(uuid4()),
+                       turns=turns)["session_id"]
+    await prepare_session(orch, sid)
+    for i in range(40):
+        await orch.memory.add_turn(sid, "user", f"new {i}")
+    orch.memory = MemoryManager()                                       # the hub starts again
+    orch.memory.conversation.max_turns = 300
+    orch.memory.set_checkpoint_manager(orch.checkpoints)
+    await prepare_session(orch, sid)
+    await orch.memory.add_turn(sid, "user", "after the restart")
+    said = [turn["content"] for turn in await orch.memory.get_history(sid)]
+    assert len(said) == 131 and said[0] == "old 0" and said[-1] == "after the restart"
+
+
+@pytest.mark.asyncio
 async def test_a_conversation_that_is_answering_does_not_hold_up_the_search(hub):
     orch, http = hub
     await native(orch, "quiet", "orchard quiet")

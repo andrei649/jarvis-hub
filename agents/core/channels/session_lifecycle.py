@@ -500,7 +500,7 @@ class ChannelSessionLifecycle:
         from ..orchestrator import TURN_BUSY_REPLY
 
         refuse = session_commands.ChangeRefused
-        if shared:
+        if shared and state.generation == 0:      # past that, /branch or /undo gave the chat a route of its own
             raise refuse("This chat follows the desktop conversation; open the other one there. Nothing changed.")
         if session_type(source) == "group" or self._group_chat(source):
             raise refuse("A saved conversation opens only in a private chat. Nothing changed.")

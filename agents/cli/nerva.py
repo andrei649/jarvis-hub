@@ -8602,6 +8602,10 @@ def cmd_chat(ns: argparse.Namespace, ctx: Context) -> int:
                 for line in _recall_lines(reply):
                     _write_answer(ctx, line, stream=ctx.err)
                 ctx.say(str(raw))
+                # H064: /retry moved the conversation; a script that goes on with the old id would not know.
+                for notice in reply.get("notices") or [] if isinstance(reply, dict) else []:
+                    if isinstance(notice, Mapping) and notice.get("code") == "session.retry":
+                        ctx.err.write(f"{notice.get('text')}\n")
             if interactive and pending:
                 from .chat_prompts import decide_queued
 

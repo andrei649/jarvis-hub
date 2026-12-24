@@ -525,6 +525,14 @@ def test_sessions_and_chat_use_the_user_routes():
     assert hub.calls[-1] == ("POST", "/chat", {"message": "hello", "agent": "friday"})
 
 
+def test_a_retry_from_a_script_says_on_stderr_where_the_conversation_is_now():
+    moved = "Sent your last message again; the earlier reply stays in the previous session. Session: session_new."
+    hub = _FakeHub({"POST /chat": {"reply": "answer", "session_id": "session_new", "notices": [
+        {"code": "session.retry", "text": moved}, {"code": "other", "text": "not for a script"}]}})
+    code, out, err, _hub = _run(["chat", "/retry", "--session", "s"], hub)
+    assert (code, out, err) == (EXIT_OK, "answer\n", moved + "\n")
+
+
 def test_sessions_show_each_title_after_the_start_time():
     hub = _FakeHub(
         {

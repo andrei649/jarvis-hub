@@ -39,14 +39,18 @@ that the model answers is an exchange.
 - **What `/retry` reports.** Its answer is the new reply. Beside it a notice says that your
   message was sent again and where the conversation stands with that reply in it. If the new
   turn fails, the chat is still on the new session: you get the error and the same notice, and
-  `/open` with the old id takes you back.
+  `/open` with the old id takes you back. `nerva chat "/retry"` prints that notice on stderr.
 - **In the HUD,** `/open` and `/branch` open the desktop dialogs instead ([chat commands](chat-reconnect.md#find-name-or-copy-a-conversation-from-chat)).
 - **What travels with the copy.** The project, the name with the next number, and whether the
   conversation holds words from someone other than you. This holds also when nothing else is
   kept, as after `/retry` of the first message or several `/undo`; only a name that Nerva made
   from the first words is then made anew. A copy is never trusted more than its
-  source. Plan mode and the model, effort and personality set here are kept; a `/loop` and a
+  source. What Nerva sent on its own since the exchange that is taken back, such as a reminder
+  or a job's result, stays. Plan mode and the model, effort and personality set here are kept; a `/loop` and a
   `--once` choice follow the conversation but stay with the original of a `/branch`.
+- **Imported history.** A conversation imported from another tool is not copied from chat, so
+  `/undo`, `/retry`, `/branch` and `/compress` refuse there; copy it from Sessions on the desktop,
+  where it keeps its mark.
 - **When `/retry` refuses.** It runs only a message that you sent to this conversation: not a
   guest's, a group member's or an imported one. Messages from before this version are not
   recorded as yours, so send those again. A message that came with an image or a file has to be

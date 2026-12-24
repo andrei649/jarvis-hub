@@ -142,8 +142,9 @@ def validate_seed(row):
 
 
 def seed_json(turns, *, paged=False):
-    """The checked canonical JSON of *turns*. A copy is bounded by MAX_TURNS and MAX_SEED_BYTES;
-    a history that is only paged through (*paged*) keeps the owner's own length."""
+    """The checked canonical JSON of *turns*. A copy is bounded by MAX_TURNS and MAX_SEED_BYTES; a
+    history that stays where it is (*paged*: read page by page, opened or continued in place) has
+    the owner's own length, ``memory.max_turns``."""
     from .memory.conversation import validated_media
 
     if not isinstance(turns, list) or not turns or (len(turns) > MAX_TURNS and not paged):
@@ -250,6 +251,23 @@ def _lineage_title(conn, source, root):
     stem = title_key(lineage_stem(base, numbered=numbered))
     return next_lineage_title(base, [title for _sid, title, _kind in title_rows(conn, stem, numbered=True)],
                               numbered=numbered)
+
+
+def _automatic_root(conn, source, root) -> dict:
+    """``{"title_root": …}`` when the name that :func:`_lineage_title` counts on was made by the hub
+    from the first words, so that a copy emptied by ``/undo`` can take a new one."""
+    from .session_copy import _automatic
+
+    for sid in (source, root):
+        row = conn.execute("SELECT metadata FROM sessions WHERE id=?", (sid,)).fetchone()
+        try:
+            meta = json.loads((row[0] if row else None) or "{}")
+        except (ValueError, TypeError):
+            continue
+        if isinstance(meta, dict) and str(meta.get("title") or "").strip():
+            made = _automatic(meta)
+            return {"title_root": made} if made else {}
+    return {}
 
 
 def _title_standing(conn, source, root):
@@ -419,7 +437,8 @@ class ContinuationStore:
                                      "instance_id": instance}} if source_origin.tainted else {})
                 title = _lineage_title(conn, source, root)
                 if title:   # H440: "base #2", "base #3"… — never replaced by the model's upgrade
-                    metadata.update({"title": title, "title_source": "lineage", **_title_standing(conn, source, root)})
+                    metadata.update({"title": title, "title_source": "lineage", **_title_standing(conn, source, root),
+                                     **_automatic_root(conn, source, root)})
                 metadata.update(_lineage_stamps(conn, source))
                 conn.execute(
                     "INSERT INTO sessions(id, started_at, turn_count, instance_id, metadata) VALUES(?,?,?,?,?)",
@@ -717,7 +736,7 @@ async def prepare_session(orch, sid):
     _check_addressable(orch, sid)
     async with orch.memory._lock, orch.memory.conversation._lock:
         try:
-            _load_locked(orch, sid)
+            _load_locked(orch, sid, paged=True)
         except ForeignHistoryRefused as exc:
             raise ContinuationRefused(exc.reason, exc.status) from exc
 

@@ -478,6 +478,47 @@ async def test_an_automatic_name_is_made_anew_when_nothing_of_the_conversation_i
     assert "Title: a better question." in await door.say("/status")
 
 
+async def test_a_continued_chat_that_was_emptied_takes_a_new_automatic_name(cockpit):
+    """`nerva sessions continue` and an editor's fork make such a chat."""
+    from uuid import uuid4
+
+    from agents.core.session_continuation import create_continuation
+
+    await seed(cockpit, "one")
+    cockpit.session = (await create_continuation(cockpit.orch, "s", str(uuid4())))["session_id"]
+    assert "Title: one #2." in await cockpit.say("/status")
+    assert "No title yet. No messages yet." in await cockpit.say("/undo")
+    await seed(cockpit, "a better question")
+    assert "Title: a better question." in await cockpit.say("/status")
+
+
+@pytest.mark.parametrize("command", ["/undo", "/undo 1", "/retry"])
+async def test_what_nerva_sent_on_its_own_stays_when_the_last_exchange_is_taken_back(door, command):
+    await seed(door, "one", "two")
+    await door.orch.memory.add_turn(await current(door), "assistant", "REMINDER: call the bank", channel="telegram")
+    reply = await door.say(command)
+    kept = await door.orch.memory.get_history(await current(door))
+    assert [turn["content"] for turn in kept].count("REMINDER: call the bank") == 1
+    assert await said(door.orch, await current(door)) == (["one", "two"] if command == "/retry" else ["one"])
+    if command != "/retry":
+        assert "What Nerva sent on its own since then stays." in reply
+
+
+async def test_a_chat_that_shared_the_desktop_conversation_can_go_back_after_a_branch(telegram, rig):
+    chosen = rig.orch.get_setting
+    rig.orch.get_setting = lambda key, default=None: (
+        True if key == "memory.cross_channel_sessions" else chosen(key, default))
+    rig.orch._session_id_default = "s"
+    await seed(telegram, "one")
+    assert "follows the desktop conversation" in await telegram.say("/open s")      # it is on it: nothing to open
+    await telegram.say("/branch")
+    branched = await current(telegram)
+    assert branched != "s"
+    assert "Switched to a saved conversation" in await telegram.say("/open s")
+    assert await current(telegram) == "s"
+    assert "Switched to a saved conversation" in await telegram.say(f"/open {branched}")
+
+
 async def test_an_automatic_name_goes_with_the_last_message_however_it_was_taken_back(door):
     await seed(door, "one", "two")
     assert "Title: one #2." in await door.say("/undo")
@@ -558,7 +599,8 @@ async def test_a_message_with_an_attachment_is_not_sent_again_without_it(cockpit
     assert cockpit.session == "s"
 
 
-async def test_imported_history_is_not_copied_from_chat(cockpit):
+@pytest.mark.parametrize("command", ["/branch", "/undo", "/undo 2", "/retry", "/compress"])
+async def test_imported_history_is_not_copied_from_chat(cockpit, command):
     orch = cockpit.orch
     await seed(cockpit)
     orch.memory.conversation.foreign_origins["s"] = "hermes"
@@ -566,7 +608,7 @@ async def test_imported_history_is_not_copied_from_chat(cockpit):
 
     assert session_commands.imported(orch, "s") is True
     with pytest.raises(session_commands.ChangeRefused, match="imported from another tool"):
-        await session_commands.prepare(orch, "s", session_commands.parse("/branch"))
+        await session_commands.prepare(orch, "s", session_commands.parse(command))
 
 
 async def test_a_command_is_a_command_when_the_session_has_notes(cockpit, monkeypatch):
