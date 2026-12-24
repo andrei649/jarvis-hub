@@ -154,7 +154,7 @@ criteria below still apply. Browser trials used disposable profiles.
 | Projects → blocked task | Reply to the current question and resume the task. | Dispatch still needs an enabled worker and the applicable approvals. |
 | Images → Edit an image | Select and approve a rectangle on one saved PNG. | Requires local ComfyUI. The trial preserved every outside pixel, but the requested color was inaccurate. |
 | Workshop → Source passage | Compare a Galaxy passage and explicitly replace it. | Reattach legacy sources once. A private or changed note cannot silently replace a passage. |
-| Workshop → Review meeting notes | Paste or load text, review decisions and assignments, then save selected items. | Local rules recognize explicit English and Romanian phrases (including Markdown/timestamped speakers, two-word names, and diacritic-free or cedilla spellings). Add missed items manually. No recording or automatic dispatch. |
+| Workshop → Review meeting notes or a document | Paste or load text, review decisions and assignments (for a policy or memo: its obligations, each with its source sentence), then save selected items. | Local rules recognize explicit English and Romanian phrases (including Markdown/timestamped speakers, two-word names, and diacritic-free or cedilla spellings). Add missed items manually. No recording or automatic dispatch. |
 
 <a id="what-can-close-the-three-open-items"></a>
 

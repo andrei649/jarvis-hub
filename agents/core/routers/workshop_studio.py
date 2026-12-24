@@ -36,6 +36,7 @@ router = APIRouter(tags=["workshop"], dependencies=[Depends(user_guard)])
 class TranscriptPreviewBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     transcript: str = Field(min_length=1, max_length=200_000)
+    source: Literal["meeting", "document"] = "meeting"      # how the text is read
 
 
 class ContextRefModel(BaseModel):
@@ -239,11 +240,13 @@ def _validate_generated_content(text: str, kind: str) -> None:
 @router.post("/api/workshop/transcript/preview")
 async def workshop_transcript_preview(body: TranscriptPreviewBody):
     """Review supplied text without capturing a transcript or proposing tasks."""
+    from agents.core.autonomy.document_actions import preview_document
     from agents.core.autonomy.transcript_watcher import preview_meeting
 
     if not body.transcript.strip():
         return nocache_json({"ok": False, "reason": "empty_transcript"}, status_code=422)
-    return nocache_json(await asyncio.to_thread(preview_meeting, body.transcript))
+    return nocache_json(await asyncio.to_thread(
+        preview_document if body.source == "document" else preview_meeting, body.transcript))
 
 
 @router.get("/api/workshop/boards")

@@ -994,3 +994,5 @@ tokens each offered tool's definition costs, and the whole offer.
 2026-12-24 sub-agents that wait for an approval (H491): the desktop Sub-agents panel shows which request a sub-agent waits for and can end the wait (`waiting` and `pending_approvals` in `GET /api/subagents`). mobile: frozen, 2026-11-25.
 **2026-12-24 (D08):** the desktop MCP panel shows beside each server its origin, granted scopes, signed-in account, health with the last failure, price and revoke (`oauth.account` and `last_failure` in `GET /api/admin/mcp`). mobile: frozen, 2026-11-25.
 **2026-12-24 (H481, H483):** a card for a terminal command names what the command would do and whether it can be undone, on the Docket, the Decision Inbox, Telegram and `nerva approvals list` (`command_risk` in `GET /autonomy/approvals` and `GET /autonomy/tasks`). mobile: frozen, 2026-11-25.
+
+2026-12-24 tasks from a document: Workshop → Review meeting notes or a document suggests the obligations of a pasted policy or memo, each with its source sentence, line and page (`source: "document"` on `POST /api/workshop/transcript/preview`). mobile: frozen, 2026-11-25.

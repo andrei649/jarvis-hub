@@ -4,7 +4,8 @@ import { onOwnerSession, ownerSession } from '../api/owner-session';
 import type { WorkshopBoard } from './types';
 
 type Kind = 'decision' | 'action';
-type Suggestion = { kind: Kind; text: string; assignee: string; line: number; quote: string };
+type Source = 'meeting' | 'document';
+type Suggestion = { kind: Kind; text: string; assignee: string; line: number; quote: string; page?: number | null };
 type ReviewItem = Suggestion & { selected: boolean; key: number };
 type Preview = { ok: true; items: Suggestion[]; truncated: boolean; suspicious: boolean };
 
@@ -20,6 +21,7 @@ function parsePreview(value: unknown): Preview {
         typeof item.text === 'string' && lengthOf(item.text) <= MAX_TRANSCRIPT &&
         typeof item.assignee === 'string' && lengthOf(item.assignee) <= MAX_TRANSCRIPT &&
         Number.isSafeInteger(item.line) && item.line > 0 &&
+        (item.page == null || (Number.isSafeInteger(item.page) && item.page > 0)) &&
         typeof item.quote === 'string' && lengthOf(item.quote) <= MAX_TRANSCRIPT)) {
     throw new Error('Invalid meeting preview');
   }
@@ -31,12 +33,24 @@ function markdownText(value: string): string {
     .replace(/[\\`*_\[\]<>]/g, '\\$&');
 }
 
-function meetingMarkdown(items: ReviewItem[], ro: boolean): string {
+function place(item: Suggestion, ro: boolean): string {
+  return `${item.page ? `${ro ? 'Pagina' : 'Page'} ${item.page} · ` : ''}${ro ? 'Linia' : 'Line'} ${item.line}`;
+}
+
+/** Where a document's task comes from, with its sentence once the wording no longer is that sentence. */
+function citation(item: ReviewItem, ro: boolean): string {
+  if (!item.quote) return '';
+  const quote = item.quote.replace(/\s+/g, ' ').trim();
+  const edited = item.text.trim().normalize() !== quote.normalize();
+  return ` (${ro ? 'Sursa' : 'Source'}: ${place(item, ro)}${edited ? `, “${markdownText(quote)}”` : ''})`;
+}
+
+function meetingMarkdown(items: ReviewItem[], ro: boolean, source: Source): string {
   const sections: string[] = [];
   for (const [kind, heading] of [['decision', ro ? 'Decizii' : 'Decisions'], ['action', ro ? 'Acțiuni' : 'Actions']] as const) {
     const rows = items.filter(item => item.selected && item.kind === kind && item.text.trim());
     if (rows.length) sections.push(`## ${heading}\n${rows.map(item =>
-      `- ${kind === 'action' ? '[ ] ' : ''}${markdownText(item.text)}${item.assignee.trim() ? ` — ${ro ? 'Responsabil' : 'Owner'}: ${markdownText(item.assignee)}` : ''}`
+      `- ${kind === 'action' ? '[ ] ' : ''}${markdownText(item.text)}${item.assignee.trim() ? ` — ${ro ? 'Responsabil' : 'Owner'}: ${markdownText(item.assignee)}` : ''}${source === 'document' ? citation(item, ro) : ''}`
     ).join('\n')}`);
   }
   return sections.join('\n\n');
@@ -47,7 +61,10 @@ export function MeetingReview({ board, ro, busy, save }: {
   save: (title: string, content: string, expectedUpdatedAt: number) => Promise<boolean>;
 }) {
   const [transcript, setTranscript] = useState('');
-  const defaultTitle = ro ? 'Rezumatul ședinței' : 'Meeting review';
+  const [source, setSource] = useState<Source>('meeting');
+  const titleFor = (of: Source) => of === 'document' ? (ro ? 'Sarcini din document' : 'Tasks from a document')
+    : (ro ? 'Rezumatul ședinței' : 'Meeting review');
+  const defaultTitle = titleFor(source);
   const [title, setTitle] = useState(defaultTitle);
   const [items, setItems] = useState<ReviewItem[]>([]);
   const [checking, setChecking] = useState(false);
@@ -92,6 +109,12 @@ export function MeetingReview({ board, ro, busy, save }: {
     setMessage('');
   }
 
+  function changeSource(value: Source) {
+    if (title === defaultTitle) setTitle(titleFor(value));
+    setSource(value);
+    changeTranscript(transcript);                 // what the other reading found no longer applies
+  }
+
   async function loadFile(file?: File) {
     if (!file) return;
     changeTranscript('');
@@ -125,7 +148,7 @@ export function MeetingReview({ board, ro, busy, save }: {
     setWarnings({ truncated: false, suspicious: false }); setAcknowledged(false);
     try {
       const response = await apiFetchOnce('/api/workshop/transcript/preview', {
-        method: 'POST', body: { transcript }, signal: abort.signal,
+        method: 'POST', body: source === 'document' ? { transcript, source } : { transcript }, signal: abort.signal,
       });
       if (!response.ok) throw new Error('preview refused');
       const result = parsePreview(await response.json());
@@ -150,7 +173,7 @@ export function MeetingReview({ board, ro, busy, save }: {
     setMessage('');
   }
 
-  const content = meetingMarkdown(items, ro);
+  const content = meetingMarkdown(items, ro, source);
   const titleLength = lengthOf(title.trim());
   const contentLength = lengthOf(content);
   const needsAck = warnings.truncated || warnings.suspicious;
@@ -170,7 +193,8 @@ export function MeetingReview({ board, ro, busy, save }: {
       changeTranscript('');
       setTitle(defaultTitle);
       setSaving(false);
-      setMessage(ro ? 'Rezumatul a fost salvat pe planșă.' : 'Meeting review saved to the board.');
+      setMessage(source === 'document' ? (ro ? 'Sarcinile au fost salvate pe planșă.' : 'Tasks saved to the board.') :
+        (ro ? 'Rezumatul a fost salvat pe planșă.' : 'Meeting review saved to the board.'));
     } catch {
       if (request === epoch.current) setMessage(ro ? 'Nu s-a salvat. Reîncarcă planșa și verifică înainte de a încerca din nou.' :
         'Not saved. Reload the board and review before retrying.');
@@ -180,15 +204,26 @@ export function MeetingReview({ board, ro, busy, save }: {
     }
   }
 
+  const textLabel = source === 'document' ? (ro ? 'Textul documentului' : 'Document text') : (ro ? 'Textul ședinței' : 'Meeting text');
+
   return <details className="n-ws__composer" aria-label={ro ? 'Revizuire ședință' : 'Meeting review'}>
-    <summary>{ro ? 'Revizuiește notițele ședinței' : 'Review meeting notes'}</summary>
+    <summary>{ro ? 'Revizuiește notițele ședinței sau un document' : 'Review meeting notes or a document'}</summary>
     <div className="n-ws-review">
+    <label>{ro ? 'Ce este textul' : 'What the text is'}
+      <select className="n-field" value={source} disabled={busy || saving}
+        onChange={event => changeSource(event.target.value as Source)}>
+        <option value="meeting">{ro ? 'Notițe de ședință' : 'Meeting notes'}</option>
+        <option value="document">{ro ? 'Document (politică, notă internă)' : 'Document (policy, memo)'}</option>
+      </select>
+    </label>
+    {source === 'document' ? <p>{ro ? 'Nerva citește local fiecare frază și propune ca sarcină ce este formulat cu „trebuie”, „este obligat să”, „are obligația”, „must”, „shall” sau „required to”. Fiecare sarcină arată fraza din document. Doar rândurile bifate ajung pe planșă, cu sursa lor.' :
+      'Nerva reads each sentence locally and suggests as a task what is put with "must", "shall", "required to" or their Romanian forms. Each task shows its sentence from the document. Only checked items go on the board, with their source.'}</p> :
     <p>{ro ? 'Nerva caută local decizii și sarcini formulate explicit în română sau engleză. Verifică sugestiile și adaugă ce lipsește. Doar rândurile bifate ajung pe planșă.' :
-      'Nerva looks locally for explicit decisions and assignments in English or Romanian. Review the suggestions and add anything it missed. Only checked items go on the board.'}</p>
-    <label>{ro ? 'Textul ședinței' : 'Meeting text'}
+      'Nerva looks locally for explicit decisions and assignments in English or Romanian. Review the suggestions and add anything it missed. Only checked items go on the board.'}</p>}
+    <label>{textLabel}
       <textarea className="n-field" style={{ width: '100%', boxSizing: 'border-box' }} rows={7}
         value={transcript} onChange={event => changeTranscript(event.target.value)} disabled={busy || saving}
-        aria-label={ro ? 'Textul ședinței' : 'Meeting text'} />
+        aria-label={textLabel} />
     </label>
     <label>{ro ? 'Sau deschide un fișier text UTF-8' : 'Or open a UTF-8 text file'}
       <input type="file" accept=".txt,text/plain" disabled={busy || saving} onChange={event => {
@@ -212,7 +247,7 @@ export function MeetingReview({ board, ro, busy, save }: {
     </div>}
     {items.map(item => <fieldset key={item.key} className="n-ws__composer" disabled={busy || saving}>
       <legend>{item.kind === 'decision' ? (ro ? 'Decizie' : 'Decision') : (ro ? 'Acțiune' : 'Action')}
-        {item.line > 0 ? ` · ${ro ? 'Linia' : 'Line'} ${item.line}` : ` · ${ro ? 'Manual' : 'Manual'}`}</legend>
+        {item.line > 0 ? ` · ${place(item, ro)}` : ` · ${ro ? 'Manual' : 'Manual'}`}</legend>
       <label><input type="checkbox" checked={item.selected} onChange={event => update(item.key, { selected: event.target.checked })} />
         {ro ? 'Include' : 'Include'}</label>
       <label>{ro ? 'Formulare' : 'Wording'}

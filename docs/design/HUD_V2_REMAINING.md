@@ -821,11 +821,19 @@ has no corresponding controls.
   saved passage. Select the replacement and confirm. Existing cards and earlier
   quotes keep their original text. Reattach older sources from Galaxy once to
   bind them to the vault. A private or missing note cannot supply a replacement.
-- Open **Review meeting notes** on the destination board. Paste text or choose
+- Open **Review meeting notes or a document** on the destination board. Paste text or choose
   a UTF-8 text file. Local rules suggest explicit English and Romanian decisions
   and assignments. Check the source lines, edit or add items, then select what
   to keep. Saving creates one editable Markdown card. Preview does not capture
   calls, queue tasks or send the transcript to a model.
+- For a policy or memo, set **What the text is** to **Document** in the same
+  place and paste its text or open it as a text file. Nerva reads it sentence by
+  sentence and suggests a task for "must", "shall", "required to" and their
+  Romanian forms, wherever they stand in a paragraph. Each task shows its exact
+  sentence with the line, and the page when the text has page breaks (form
+  feeds, as `pdftotext` writes them). No owner is guessed. The saved card keeps
+  the source of each task, with the sentence if you reworded it. PDF and Word
+  files are not opened here: extract their text first.
 - In **Images**, use **Edit an image** with one saved PNG and a configured
   local ComfyUI backend. Enable **Edit selected region only**, drag a rectangle
   or enter pixel coordinates, and inspect it in the Decision Inbox. Approval
