@@ -449,7 +449,7 @@ class KanbanDispatcher:
         try:
             from agents.core import estop
             from agents.core.autonomy.mode import read_mode
-            from agents.core.autonomy.worker import is_night_window
+            from agents.core.autonomy.worker import night_tier_cap
 
             if estop.check_paused("autonomy", logger):
                 return 0, 0, max_tier
@@ -460,11 +460,9 @@ class KanbanDispatcher:
             per_agent = min(total, _bounded_worker_cap(
                 self.orch.get_setting("llm.kanban_max_workers_per_agent", 1)))
             tier = max_tier
-            if self.orch.get_setting("autonomy.night_shift", False):
-                start = int(self.orch.get_setting("autonomy.night_start", 23) or 23)
-                end = int(self.orch.get_setting("autonomy.night_end", 6) or 6)
-                if is_night_window(datetime.now().hour, start, end):
-                    tier = 1 if tier is None else min(tier, 1)
+            night = night_tier_cap(self.orch.get_setting, datetime.now().hour)
+            if night is not None:
+                tier = night if tier is None else min(tier, night)
             return total, per_agent, tier
         except Exception:
             return 0, 0, max_tier

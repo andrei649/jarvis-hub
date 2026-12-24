@@ -366,6 +366,111 @@ async def _probe_creative_release_queued() -> bool:
         shutil.rmtree(d, ignore_errors=True)
 
 
+# ── The P1 Proactive "works while you sleep" rail (hermetic, real policy/queue/worker) ──
+# Proves the overnight loop end to end in a temporary store: a proposal waits for the owner,
+# runs once inside the night window and is counted in the two reported numbers (the night
+# share and the proposal funnel). A second approved proposal, raised by the real observer and
+# above the night limit, stays approved through the night and runs by day. Stand-ins: the
+# failing service, the delivery of the two cards, and the work itself, which only records
+# that it ran. The night window is set around the current hour, so the case answers the same
+# at any time of day.
+
+
+async def _probe_proactive_proposal_night_shift() -> dict:
+    import hashlib
+    import hmac
+    import tempfile
+    from unittest.mock import patch
+
+    from agents.core.autonomy.executor import TaskExecutor
+    from agents.core.autonomy.mediation import DetachedHMACSigner
+    from agents.core.autonomy.observer import ProactiveObserver, Remediation, Severity, Signal
+    from agents.core.autonomy.policy import AutonomyPolicy
+    from agents.core.autonomy.queue import TaskQueue
+    from agents.core.autonomy.worker import NIGHT_MAX_TIER, AutonomyWorker, night_tier_cap
+    from agents.core.kernel import authorize
+    from agents.core.kernel.binding import MediationKernelBridge
+    from agents.core.observability.north_star import compute_north_star
+    from agents.core.security.capability import KillSwitch
+
+    hour = datetime.now().hour  # local, as the hub's loop reads it
+    window = (hour, (hour + 2) % 24)  # two hours: the case may cross into the next one
+    elsewhere = ((hour + 11) % 24, (hour + 13) % 24)
+    get_setting = {"autonomy.night_shift": True, "autonomy.night_start": window[0],
+                   "autonomy.night_end": window[1]}.get
+    ran: list[int] = []
+    cards: list[int] = []
+
+    async def handler(task) -> dict:
+        ran.append(task.id)
+        return {"status": "done"}
+
+    async def notifier(task) -> bool:
+        cards.append(task.id)
+        return True
+
+    def probe() -> list[Signal]:
+        return [Signal(key="reality.synthetic", healthy=False, severity=Severity.WARN,
+                       detail="a synthetic service is down",
+                       remediation=Remediation("restart_service", "Restart it?"))]
+
+    with (tempfile.TemporaryDirectory(prefix="reality-proactive-") as directory,
+          patch.dict(os.environ, {"JARVIS_ACTION_KERNEL": "1"})):
+        kill = KillSwitch(path=os.path.join(directory, "kill.json"))  # isolated, not the live halt
+        policy = AutonomyPolicy(mode="ask")  # every proposal with a side effect waits
+
+        def kernel(action, capability=None, budget=None):
+            return authorize(action, capability, budget, kill_switch=kill, policy=policy)
+
+        queue = TaskQueue(os.path.join(directory, "queue.db")).initialize()
+        worker = None
+        try:
+            worker = AutonomyWorker(
+                queue, policy=policy, notifier=notifier, kill_switch=kill,
+                kernel=MediationKernelBridge(kernel),
+                mediation_signer=DetachedHMACSigner(lambda body: hmac.new(
+                    b"hermetic-proactive-reality", body, hashlib.sha256).hexdigest()),
+                executor=TaskExecutor(fallback=handler).execute)
+            small = await worker.submit(
+                "jarvis", "draft_summary", "Draft a synthetic summary", origin="generated")
+            await ProactiveObserver(worker, probes=[probe]).observe()
+            above = [task for task in queue.list(origin="generated") if task.id != small.id]
+            proposals = [small, *above]
+            if (len(above) != 1 or small.risk_tier > NIGHT_MAX_TIER
+                    or above[0].risk_tier <= NIGHT_MAX_TIER):
+                return {"passed": False}
+            await worker.tick()
+            waited = not ran and all(queue.get(task.id).status == "blocked" for task in proposals)
+
+            for task in proposals:
+                await worker.apply_decision(task.id, "accept", decided_by="owner")
+            for _ in range(2):  # the second pass must find nothing left to run
+                await worker.tick(max_tier=night_tier_cap(get_setting, datetime.now().hour))
+            by_night = list(ran)
+            held = queue.get(above[0].id).status == "approved"
+            numbers = compute_north_star(queue, budget=worker.budget, night_window=window)
+            other_hours = compute_north_star(queue, night_window=elsewhere)["night_shift"]
+
+            for _ in range(2):
+                await worker.tick(max_tier=night_tier_cap(get_setting, (hour + 12) % 24))
+        finally:
+            if worker is not None:
+                worker.budget.attention_ledger.close()
+            queue.close()
+
+    night, funnel = numbers["night_shift"], numbers["proposal_funnel"]
+    return {
+        "passed": (
+            waited and held and sorted(cards) == sorted(task.id for task in proposals)
+            and by_night == [small.id] and ran == [small.id, above[0].id]
+            and night["done"] == 1 and night["pct"] == 1.0 and other_hours["done"] == 0
+            and (funnel["proposed"], funnel["surfaced"], funnel["accepted"],
+                 funnel["rejected"], funnel["pending"]) == (2, 2, 1, 0, 1)
+        ),
+        "metadata": {"night_shift": night, "proposal_funnel": funnel},
+    }
+
+
 def _resolve_implementation(spec: str):
     """Resolve a manifest's ``module:attr[.attr…]`` implementation to the real object."""
     import importlib
@@ -1022,6 +1127,16 @@ CASES: list[RealityCase] = [
         "creative-release-queued",
         "a creative release (publish-to-world) is QUEUED by the kernel; drafting is GRANTed",
         _probe_creative_release_queued,
+    ),
+    # The queue and the worker have no registry entry of their own; the topic digest is the
+    # nearest one, so the proactive pack's proof is attached to it.
+    RealityCase(
+        "plugin:digest",
+        "proactive-proposal-night-shift",
+        "an owner-approved proposal runs once overnight and is counted in the night share and the "
+        "proposal funnel; one above the night limit waits for day",
+        _probe_proactive_proposal_night_shift,
+        metadata={"pack": "proactive"},
     ),
     RealityCase(
         "component:kill_switch",

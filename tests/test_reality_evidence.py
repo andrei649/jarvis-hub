@@ -279,6 +279,11 @@ async def test_run_and_record_boots_the_orchestrator_and_discovers_skills(tmp_pa
     assert record["totals"]["cases"] == len(record["cases"]) > 0
     skill_cases = [c for c in record["cases"] if str(c["capability_id"]).startswith("skill:")]
     assert skill_cases, "skills discovery ran, so skill:* cases must exist"
+    # The person who runs the harness reads a passing proactive-pack row with its numbers.
+    proactive = [c for c in record["cases"] if c["metadata"].get("pack") == "proactive"]
+    assert [(c["capability_id"], c["passed"]) for c in proactive] == [("plugin:digest", True)]
+    assert proactive[0]["metadata"]["night_shift"]["done"] == 1
+    assert proactive[0]["metadata"]["proposal_funnel"]["accepted"] == 1
     # The ledger landed under the requested root, not the data root.
     ledger = RealityEvidenceLedger(store_root)
     assert ledger.path.exists()

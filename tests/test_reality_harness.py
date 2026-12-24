@@ -6,6 +6,11 @@ unless JARVIS_REALITY_HARNESS=1; on the scheduled reality lane they run, and the
 owner-gated probes degrade honestly (never pass) without the owner's own opt-in.
 """
 
+import asyncio
+import contextlib
+from datetime import datetime
+from types import SimpleNamespace
+
 import pytest
 
 from agents.core.observability import capability_registry as cr
@@ -217,3 +222,162 @@ async def test_capability_token_rail_is_a_real_hermetic_proof():
     assert out["total"] == 1 and out["passed"] == 1
     assert out["promoted"] == ["component:capabilities"]
     assert "component:capabilities" in cr._VERIFICATIONS
+
+
+# ── the proactive pack (P1): propose → approve → run once overnight → counted ──
+def _proactive_cases():
+    return [c for c in rh.CASES if c.name == "proactive-proposal-night-shift"]
+
+
+async def test_the_proactive_pack_case_passes_and_verifies_an_existing_registry_entry():
+    before = {record.id: record.state for record in cr.build_records()}
+    assert before["plugin:digest"] == cr.WIRED      # the entry exists; the case adds none
+
+    out = await run_reality(_proactive_cases(), now="2026-12-24T00:00:00+00:00")
+
+    assert out["total"] == out["passed"] == 1, rh.format_reality_failures(out)
+    assert out["promoted"] == ["plugin:digest"]
+    after = {record.id: record.state for record in cr.build_records()}
+    assert after == {**before, "plugin:digest": cr.VERIFIED}
+    # What the person who ran the harness reads: the two reported numbers themselves.
+    shown = out["results"][0]["metadata"]
+    assert shown["pack"] == "proactive"
+    assert shown["night_shift"]["done"] == 1 and shown["night_shift"]["pct"] == 1.0
+    assert {key: shown["proposal_funnel"][key] for key in
+            ("proposed", "surfaced", "accepted", "rejected", "pending")} == {
+        "proposed": 2, "surfaced": 2, "accepted": 1, "rejected": 0, "pending": 1}
+
+
+async def test_the_proactive_pack_case_leaves_the_hubs_store_stop_and_ungoverned_count_alone(
+    tmp_path, monkeypatch
+):
+    from agents.core.kernel.metrics import KERNEL_METRICS
+    from agents.core.security.capability import KillSwitch
+
+    monkeypatch.setenv("JARVIS_HOME", str(tmp_path / "home"))
+    hub_stop = str(tmp_path / "hub-kill.json")
+    monkeypatch.setattr(KillSwitch.__init__, "__defaults__", (hub_stop,))
+    KillSwitch().engage("global", reason="the owner's halt")
+    ungoverned = KERNEL_METRICS.snapshot()["ungoverned_actions"]
+
+    out = await run_reality(_proactive_cases(), promote=False)
+
+    assert out["passed"] == 1, rh.format_reality_failures(out)
+    assert not list((tmp_path / "home").rglob("*.db"))
+    assert KERNEL_METRICS.snapshot()["ungoverned_actions"] == ungoverned
+    assert KillSwitch(path=hub_stop).is_halted("global")
+
+
+def _no_night_limit(monkeypatch):
+    from agents.core.autonomy import worker
+
+    monkeypatch.setattr(worker, "night_tier_cap", lambda *_args: None)
+
+
+def _nothing_asks(monkeypatch):
+    from agents.core.autonomy.policy import AutonomyPolicy, Decision, RiskTier
+
+    monkeypatch.setattr(AutonomyPolicy, "decide",
+                        lambda self, action, **_kw: Decision("act", RiskTier.REVERSIBLE, "broken"))
+
+
+def _work_runs_twice(monkeypatch):
+    from agents.core.autonomy.worker import AutonomyWorker
+
+    execute = AutonomyWorker._execute
+
+    async def twice(self, task):
+        await execute(self, task)
+        return await execute(self, task)
+
+    monkeypatch.setattr(AutonomyWorker, "_execute", twice)
+
+
+def _night_is_not_counted(monkeypatch):
+    from agents.core.observability import north_star
+
+    monkeypatch.setattr(north_star, "_local_hour", lambda _value: None)
+
+
+def _cards_do_not_reach_the_owner(monkeypatch):
+    from agents.core.autonomy.worker import AutonomyWorker
+
+    async def lost(self, *_args, **_kwargs):
+        return False
+
+    monkeypatch.setattr(AutonomyWorker, "_maybe_push", lost)
+
+
+@pytest.mark.parametrize("breakage", [
+    _no_night_limit, _nothing_asks, _work_runs_twice, _night_is_not_counted,
+    _cards_do_not_reach_the_owner])
+async def test_the_proactive_pack_case_fails_when_a_rail_it_names_is_broken(breakage, monkeypatch):
+    breakage(monkeypatch)
+    out = await run_reality(_proactive_cases())
+    assert out["total"] == 1 and out["passed"] == 0
+    assert out["results"][0]["detail"] == "contract NOT held"      # judged, not crashed
+    assert out["promoted"] == []
+
+
+async def test_the_hub_loop_holds_an_approved_task_above_the_night_limit_until_day(
+    tmp_path, monkeypatch
+):
+    """The case asks ``night_tier_cap`` for the limit; the hub's own loop runs on the same answer."""
+    from agents.core import autonomy_coordinator, estop
+    from agents.core.autonomy.policy import AutonomyPolicy
+    from agents.core.autonomy.queue import TaskQueue
+    from agents.core.autonomy.worker import AutonomyWorker
+    from agents.core.security.capability import KillSwitch
+
+    ran = []
+
+    async def execute(task):
+        ran.append(task.kind)
+        return {"ok": True}
+
+    queue = TaskQueue(str(tmp_path / "queue.db")).initialize()
+    worker = AutonomyWorker(queue, policy=AutonomyPolicy(mode="ask"), executor=execute,
+                            kill_switch=KillSwitch(path=str(tmp_path / "kill.json")))
+    hour = datetime.now().hour
+    settings = {
+        "autonomy.mode": "ask", "autonomy.night_shift": True,
+        "autonomy.night_start": hour, "autonomy.night_end": (hour + 2) % 24,
+        "system.error_backlog_sync_enabled": False,
+    }
+    orch = SimpleNamespace(
+        autonomy=worker, autonomy_queue=queue, observer=None, event_watcher=None, reflector=None,
+        ingestion_watcher=None, get_setting=lambda key, default=None: settings.get(key, default))
+    coordinator = autonomy_coordinator.AutonomyCoordinator(orch)
+
+    async def no_drain():
+        return None
+
+    monkeypatch.setattr(coordinator, "_drain_workflow_pending", no_drain)
+    monkeypatch.setattr(estop, "check_paused", lambda *_args: False)
+
+    async def one_cycle():
+        sleeps = 0
+
+        async def sleep(_seconds):
+            nonlocal sleeps
+            sleeps += 1
+            if sleeps == 2:
+                raise asyncio.CancelledError
+
+        with monkeypatch.context() as patch:
+            patch.setattr(asyncio, "sleep", sleep)
+            with contextlib.suppress(asyncio.CancelledError):
+                await coordinator.loop()
+
+    try:
+        for kind in ("draft_summary", "restart_service"):
+            task = await worker.submit("jarvis", kind, kind)
+            assert task.status == "blocked"
+            await worker.apply_decision(task.id, "accept", decided_by="owner")
+        await one_cycle()
+        assert ran == ["draft_summary"]
+        settings["autonomy.night_shift"] = False
+        await one_cycle()
+        assert ran == ["draft_summary", "restart_service"]
+    finally:
+        queue.close()

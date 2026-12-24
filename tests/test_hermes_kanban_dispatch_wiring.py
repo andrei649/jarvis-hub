@@ -325,6 +325,22 @@ async def test_approved_tick_bounds_settings_and_calls_real_worker_tick(
     ]
 
 
+@pytest.mark.parametrize(("night_shift", "given", "expected"), [
+    (True, None, 1), (True, 0, 0), (True, 3, 1), (False, None, None), (False, 3, 3)])
+def test_a_refill_during_the_night_shift_keeps_the_stricter_risk_limit(
+    tmp_path, monkeypatch, night_shift, given, expected
+):
+    from datetime import datetime
+
+    hour = datetime.now().hour
+    settings = {"autonomy.night_shift": night_shift,
+                "autonomy.night_start": hour, "autonomy.night_end": (hour + 2) % 24}
+    orch = SimpleNamespace(get_setting=lambda key, default=None: settings.get(key, default))
+    dispatcher = KanbanDispatcher(orch, home=tmp_path)
+    monkeypatch.setattr(dispatcher, "_runtime", lambda: (object(), object()))
+    assert dispatcher._admission_limits(given) == (2, 1, expected)
+
+
 @pytest.mark.asyncio
 async def test_approved_tick_holds_board_when_runtime_unavailable(tmp_path, monkeypatch):
     calls = []

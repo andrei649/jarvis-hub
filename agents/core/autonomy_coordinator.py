@@ -27,7 +27,7 @@ from datetime import datetime
 from .autonomy import TaskExecutor
 from .autonomy.inbox import UNBOUND_APPROVALS, build_decision_card
 from .autonomy.queue import LEARNING_PROPOSAL_KINDS
-from .autonomy.worker import is_night_window
+from .autonomy.worker import is_night_window, night_tier_cap
 from .orchestrator_bindings import bind_external_orchestrator_attribute
 from .system_profiles import active_posture
 from .workflows.pending_queue import WorkflowPendingQueue
@@ -670,11 +670,8 @@ class AutonomyCoordinator:
                         )
                 max_tier = None
                 await self._maybe_reclaim_worktrees()      # G18 (H474): at most hourly, off by default
-                if self._orch.get_setting("autonomy.night_shift", False):
-                    start = int(self._orch.get_setting("autonomy.night_start", 23) or 23)
-                    end = int(self._orch.get_setting("autonomy.night_end", 6) or 6)
-                    if is_night_window(datetime.now().hour, start, end):
-                        max_tier = 1  # reversible/read-only only
+                # Reversible/read-only only during the night shift.
+                max_tier = night_tier_cap(self._orch.get_setting, datetime.now().hour)
                 dispatch_settings_unavailable = False
                 try:
                     dispatch_enabled = amode not in ("off", "unknown") and all(

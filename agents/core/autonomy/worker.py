@@ -634,6 +634,20 @@ def is_night_window(hour: int, start: int = 23, end: int = 6) -> bool:
     return hour >= start or hour < end  # wraps midnight, e.g. 23→6
 
 
+#: The highest risk tier the night shift runs: reversible work. Above it waits for day.
+NIGHT_MAX_TIER = int(RiskTier.REVERSIBLE)
+
+
+def night_tier_cap(get_setting: Callable[..., object], hour: int) -> int | None:
+    """The risk-tier limit in force at local `hour` (H6.6), or None when there is none:
+    the night shift is off, or `hour` is outside autonomy.night_start/night_end."""
+    if not get_setting("autonomy.night_shift", False):
+        return None
+    start = int(get_setting("autonomy.night_start", 23) or 23)
+    end = int(get_setting("autonomy.night_end", 6) or 6)
+    return NIGHT_MAX_TIER if is_night_window(hour, start, end) else None
+
+
 class InterruptBudget:
     """Compatibility view over H33's durable global attention ledger."""
 
