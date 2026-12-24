@@ -181,6 +181,7 @@ def _view(broker: Any, proposal: Any, card: Any) -> dict:
         status = "installing" if card.status == "running" else "approved"
     elif status == "approved":
         status = "interrupted"
+    can_decide = not moving and proposal.status in {"pending", "approved"}
     return {
         "proposal_id": proposal.proposal_id,
         "name": proposal.name,
@@ -191,8 +192,8 @@ def _view(broker: Any, proposal: Any, card: Any) -> dict:
         "decided_at": proposal.decided_at,
         "request": ({"request_id": request.request_id, "agent_id": request.agent_id, "reason": request.reason,
                      "occurrences": request.occurrences} if request is not None else None),
-        "replaces": _installed_hash(broker, proposal.name)[:12] or None,
-        "can_decide": not moving and proposal.status in {"pending", "approved"},
+        "replaces": (_installed_hash(broker, proposal.name)[:12] or None) if can_decide else None,
+        "can_decide": can_decide,
         "card": ({"task_id": card.id, "status": card.status,
                   "reason": str(result.get("reason") or "") or None} if card is not None else None),
     }

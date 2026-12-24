@@ -779,12 +779,12 @@ class PromotionBroker:
                 self._finalize(proposal, request_id)
                 result["committed"] += 1
                 continue
-            # Only what this install left is taken away: an earlier version of the same name
-            # still runs, or runs again (H353).
+            # Only what this install left is taken away: the version that ran before it still
+            # runs, or runs again. One the owner had revoked does not (H353).
             if record is not None and record.package_hash == entry.package_hash:
                 await self._unregister(entry.name)
                 self.packages.uninstall(entry.name)
-                prior = self.packages.rollback(entry.name)
+                prior = self.packages.restore_previous(entry.name)
                 if prior is not None and not name_held_by_another_tool(self.tool_rpc, entry.name):
                     self.marketplace.index_acquired_package(prior.catalog_metadata())
                     self._register(entry.name)

@@ -202,12 +202,14 @@ class AcquiredPackageStore:
                 if temporary is not None:
                     shutil.rmtree(temporary, ignore_errors=True)
 
-            updated = [
-                # A version the owner revoked never becomes one a rollback may bring back (H353).
+            # The version that ran until now goes last, right before the new one: it is the one
+            # ``restore_previous`` brings back. One the owner revoked never becomes one a
+            # rollback may bring back (H353).
+            updated = [row for row in records if not (row.name == package.name and row.active)]
+            updated += [
                 replace(row, active=False, status="revoked" if row.status == "revoked" else "retained")
-                if row.name == package.name and row.active
-                else row
                 for row in records
+                if row.name == package.name and row.active
             ]
             record = AcquiredRecord(
                 name=package.name,
@@ -303,6 +305,15 @@ class AcquiredPackageStore:
             self._remove_tree(current.path)
             self._commit([row for row in records if row is not current])
             return True
+
+    def restore_previous(self, name: str) -> AcquiredRecord | None:
+        """After a broken install was removed: the version that ran before it runs again, or
+        None when there was none or the owner had revoked it (H353)."""
+        with self._lock:
+            versions = [row for row in self._load() if row.name == name]
+            if not versions or versions[-1].active or versions[-1].status != "retained":
+                return None
+            return self.rollback(name)
 
     def rollback(self, name: str) -> AcquiredRecord | None:
         with self._lock:

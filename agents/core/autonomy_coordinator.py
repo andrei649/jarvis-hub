@@ -2022,7 +2022,7 @@ class AutonomyCoordinator:
             commands=getattr(self._orch, "commands", None),
         )
         bind_external_orchestrator_attribute(self._orch, "acquisition", acquisition)
-        # Read routing metadata only; no promotion or sandbox runs during startup.
+        # Read routing metadata only; no sandbox runs during startup.
         acquisition.restore_extension_commands()
 
         # Hermes absorption 3b — least privilege at the moment of offering: the profile
@@ -3052,6 +3052,7 @@ class AutonomyCoordinator:
                 marketplace=getattr(self._orch, "marketplace", None),
                 kernel_gate=make_skill_install_kernel_gate(_action_kernel),
             )
+            acquisition.restore_installed_tools()
 
         # H21.4: wire the calibration-gated autonomy hook (gated; no-op unless
         # cognition.learning_enabled — and it only ever ADDS caution).

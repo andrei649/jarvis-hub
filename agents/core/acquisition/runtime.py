@@ -538,6 +538,25 @@ class AcquisitionRuntime:
                 self._reconciled = True
             return await broker.execute_task(task)
 
+    def restore_installed_tools(self) -> None:
+        """At a start of the hub: offer the installed packages to the agents again, without
+        waiting for someone to open a page (H353). Reads and checks the signed store and runs
+        nothing. Leaves the disk alone when acquisition is off, when nothing was ever installed
+        and in a process that works next to the hub: the audit log is one process's to write."""
+        if self.promotion_broker is not None or self._promotion_config is None:
+            return
+        from agents.core.install_identity import hub_lock_held_elsewhere
+        from agents.core.paths import data_path
+
+        base = Path(self._root) if self._root is not None else data_path("acquisition")
+        if (not (base / "packages" / "registry.enc").is_file() or not self.is_enabled()
+                or hub_lock_held_elsewhere()):
+            return
+        try:
+            self.ensure_promotion()
+        except Exception:
+            logger.warning("installed capabilities could not be offered at this start", exc_info=True)
+
     async def settled_promotion(self):
         """The promotion broker, once what a crash left half installed is committed or rolled
         back; None when acquisition is off or not composed (H353)."""

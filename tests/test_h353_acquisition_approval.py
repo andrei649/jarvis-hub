@@ -167,16 +167,16 @@ def test_a_generated_capability_is_shown_approved_signed_run_in_the_sandbox_and_
     assert ran["ok"] is True and ran["result"] == [7, 9]
     assert len(hub.runner.runs) == before + 1          # through the container, never in this process
 
-    # A restart offers it again; the answer cannot be given twice.
+    # A restart offers it again before anyone opens a page; the answer cannot be given twice.
     hub.boot()
-    assert [p["name"] for p in hub.get("/api/acquisition/status")["packages"]] == [NAME]
     assert hub.call()["result"] == [7, 9]
+    assert [p["name"] for p in hub.get("/api/acquisition/status")["packages"]] == [NAME]
+    assert hub.row(pid)["replaces"] is None
     assert hub.decide(pid, status=409)["reason"] == "already_installed"
 
     assert hub.post(f"/api/acquisition/{NAME}/revoke")["status"] == "revoked"
     assert hub.call()["reason"] == "tool_not_allowed"
     hub.boot()
-    hub.get("/api/acquisition/status")
     assert hub.call()["reason"] == "tool_not_allowed"
     kinds = [event["event_type"] for event in hub.runtime.list_audit_events(limit=200)]
     for kind in ("approval.proposed", "approval.approved", "signature.created", "install.committed",
@@ -371,6 +371,70 @@ def test_a_revoked_version_is_never_what_a_rollback_brings_back(hub):
     assert hub.decide(hub.propose("order warehouse shipments by weight")["proposal_id"])["status"] == "installed"
     assert hub.post(f"/api/acquisition/{NAME}/rollback")["status"] == "uninstalled"
     assert hub.call()["reason"] == "tool_not_allowed"
+
+
+def _broken_install(hub, goal):
+    """Approve what *goal* generated; the install breaks with its stored files damaged."""
+    pid = hub.propose(goal)["proposal_id"]
+    broker = hub.runtime.ensure_promotion()
+
+    def broken(stage):
+        if stage == "installed":
+            code = broker.packages.get(NAME).path / "main.py"
+            code.chmod(0o600)
+            code.write_text("damaged", encoding="utf-8")
+            raise OSError("disk")
+
+    broker.failpoint = broken
+    assert hub.decide(pid, status=409)["reason"] == "install_failed"
+    broker.failpoint = None
+
+
+def test_a_broken_install_brings_back_what_ran_before_it_and_nothing_else(hub):
+    hub.post("/api/acquisition/signing-key")
+    first = hub.propose()["proposal_id"]
+    assert hub.decide(first)["status"] == "installed"
+    hub.source["generate"] = _writes("second")
+    assert hub.decide(hub.propose("order warehouse shipments by weight")["proposal_id"])["status"] == "installed"
+    hub.post(f"/api/acquisition/{NAME}/rollback")                  # the owner went back to the first
+
+    hub.source["generate"] = _writes("third")
+    _broken_install(hub, "sort the depot parcels by colour")
+    assert hub.runtime.package_store.get(NAME).package_hash == hub.row(first)["package_hash"]
+    assert hub.call()["result"] == [7, 9]
+
+    hub.post(f"/api/acquisition/{NAME}/revoke")                    # and then wanted none of them
+    _broken_install(hub, "count the pallets in the yard")
+    assert hub.runtime.package_store.get(NAME) is None
+    assert hub.call()["reason"] == "tool_not_allowed"
+
+
+def test_another_process_over_the_same_data_leaves_the_installed_packages_to_the_hub(hub, monkeypatch):
+    hub.post("/api/acquisition/signing-key")
+    assert hub.decide(hub.propose()["proposal_id"])["status"] == "installed"
+    monkeypatch.setattr("agents.core.install_identity.hub_lock_held_elsewhere", lambda: True)
+    hub.boot()
+    # It opens none of the hub's acquisition files, whose audit log each process keeps whole.
+    assert hub.runtime.promotion_broker is None and hub.runtime.ledger is None
+
+
+def test_a_started_hub_offers_what_was_installed_before_the_restart(hub, monkeypatch):
+    from agents.core.config import JarvisConfig
+    from agents.core.llm.hybrid_router import HybridRouter
+    from agents.core.orchestrator import Orchestrator
+
+    async def no_backend(self):
+        self._backend = None
+        self._local_available = self._cloud_available = self._claude_available = self._ollama_available = False
+
+    monkeypatch.setattr(HybridRouter, "detect", no_backend)
+    monkeypatch.setenv("JARVIS_LLM_WARMUP", "0")
+    settings_db.put_category("acquisition", {"enabled": True})
+    hub.post("/api/acquisition/signing-key")
+    assert hub.decide(hub.propose()["proposal_id"])["status"] == "installed"
+    started = Orchestrator(JarvisConfig())
+    asyncio.run(started.load_agents())
+    assert started.tool_rpc.allows(NAME)
 
 
 def test_a_proposal_whose_package_left_quarantine_is_closed_and_its_gap_opens_again(hub):
