@@ -585,7 +585,7 @@ def test_checklist_has_a_memory_step_that_matches_the_code():
     assert "off by default" in step
     # when a turn sees it: the core block is frozen per session and day
     orch = (REPO / "agents" / "core" / "orchestrator.py").read_text(encoding="utf-8")
-    assert 'cache_key = (session, time.strftime("%Y-%m-%d"))' in orch
+    assert 'cache_key = (session, owner_clock.shown(form="%Y-%m-%d"))' in orch
     assert "next session" in step
     # how to check one was stored
     for route in ("GET /api/memory/core", "GET /api/memory/search", "POST /api/memory/remember"):

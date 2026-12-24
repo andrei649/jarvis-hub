@@ -314,8 +314,12 @@ def test_video_configuration_is_confined_to_policy_and_pure_route_parser():
     note = (REPO / "agents/core/tool_setup.py").read_text(encoding="utf-8")
     assert re.findall(r"env_\w+\(\s*[\"'](JARVIS_ROLE_VIDEO\w*)", note) == ["JARVIS_ROLE_VIDEO_ALLOW_REMOTE"]
     assert not re.search(r"resolve\(\s*[\"']video[\"']", note) and "environ" not in note
+    # H269: the list of every credential names the keys of the video role, and reads no value.
+    catalog = (REPO / "agents/core/credential_catalog.py").read_text(encoding="utf-8")
+    named = re.findall(r"JARVIS_ROLE_VIDEO[\w{}]*", catalog)
+    assert named and all(name.endswith("_KEY") for name in named) and not re.search(r"environ[\[.]|getenv|env_\w+\(", catalog)
     assert sorted(offenders) == [
-        "agents/core/boot_guards.py",
+        "agents/core/boot_guards.py", "agents/core/credential_catalog.py",
         "agents/core/llm/video_policy.py", "agents/core/llm/video_retry.py",
         "agents/core/llm/video_routes.py",
         "agents/core/tool_setup.py",
