@@ -318,6 +318,31 @@ def test_what_the_other_assistant_refuses_or_asks_about_is_never_offered_as_a_pe
     assert "every command" in found["Bash"]["reason"]
 
 
+@pytest.mark.parametrize("assistant, allowed, refused", [
+    ("claude-code", "Bash(cargo test --all)", "B*"),
+    ("claude-code", "Bash(cargo test --all)", "Ba*(cargo:*)"),
+    ("claude-code", 'Bash(cargo run "one two")', 'Bash(cargo run "one:*)'),       # a quote that is not closed
+    ("codex", ["cargo", "a29", "a29"], ["cargo", [f"a{n}" for n in range(30)], [f"a{n}" for n in range(30)]]),
+], ids=["any tool", "tools and commands", "open quote", "more commands than are read"])
+def test_a_denial_written_in_a_wide_or_odd_way_still_holds(hub, assistant, allowed, refused):
+    if assistant == "codex":
+        put(codex(hub.home) / "rules" / "default.rules", f'prefix_rule(pattern={json.dumps(allowed)}, decision="allow")\n'
+            f'prefix_rule(pattern={json.dumps(refused)}, decision="forbidden")\n')
+    else:
+        claude_code(hub.home, allow=[allowed], deny=[refused])
+    found = rows(hub.plan(), "permissions")
+    assert found and not [name for name, row in found.items() if row["selectable"]], found
+
+
+def test_a_value_the_assistant_holds_is_not_shown_and_not_brought_over_in_a_permission_or_a_memory_line(hub):
+    root = claude_code(hub.home, allow=[f"Bash(cargo login {SECRETS['env']})"])       # it has no form of a key
+    put(root / "projects" / "p1" / "memory" / "MEMORY.md", f"- The notes server takes {SECRETS['env']}\n")
+    answer = hub.client.post(f"{BASE}/plan", headers=OWNER, json={})
+    assert SECRETS["env"] not in answer.text
+    lines = [row for row in answer.json()["items"] if row["section"] == "memory" or "not shown" in row["name"]]
+    assert len(lines) == 2 and all(not row["selectable"] and "key" in row["reason"] for row in lines), lines
+
+
 def test_with_the_terminal_off_no_command_is_offered_and_the_plan_says_how_to_turn_it_on(hub, monkeypatch):
     claude_code(hub.home)
     monkeypatch.setenv("JARVIS_TERMINAL_TARGETS", "0")
@@ -473,6 +498,18 @@ def test_an_undo_takes_back_what_was_approved_since_and_a_no_stays_a_no(hub):
     # What was approved and undone is asked about again, not brought back as approved.
     hub.bring("memory")
     assert set(hub.pending_facts()) == {"Favourite editor: Vim"} and hub.state()["notes"] == start["notes"]
+
+
+def test_an_undo_leaves_the_card_of_a_rule_the_owner_asked_for_since(hub):
+    claude_code(hub.home, allow=["Bash(cargo test:*)"])
+    run = hub.bring("permissions")
+    hub.decide(hub.cards()[0].id, "reject")
+    mine = hub.ask_rule("cargo test *").json()["task_id"]
+    (item,) = hub.undo(run["id"]).json()["items"]
+    assert item["state"] == "kept" and "yourself" in item["reason"]
+    assert [card.id for card in hub.cards()] == [mine]
+    hub.decide(mine, "reject")
+    assert hub.undo(run["id"]).json()["items"][0]["state"] == "undone"
 
 
 @pytest.mark.parametrize("approved", [False, True], ids=["waiting", "approved"])

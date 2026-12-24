@@ -309,6 +309,8 @@ class _Reader:
             status = STAYS if denial else SAME if there else NEW
             reason = ("it reads like an instruction to an assistant" if denial == "injection_detected" else
                       str(denial or words.get(there or "", "")).replace("_", " "))
+            if status == NEW and self.keys.in_text(fact.line):       # the owner could not read what he ticks
+                status, reason = STAYS, HOLDS_KEY
             yield self._item("memory", fact.fingerprint,
                              self._said(fact.line, "a line that looks like it holds a key, so it is not shown"), status, reason,
                              details=tuple(fact.origin_file.split("\n")), flags=_flags(fact.injection_flags),
@@ -363,6 +365,9 @@ class _Reader:
             reason = self._said(rule.reason, "another rule there stops some of its commands") if rule.reason else ""
             folder = (f"Only in {self._said(rule.folder, 'a folder')}",) if rule.folder else ()
             item = self._item("permissions", _sha(rule.effect, rule.text, rule.folder), name, STAYS, reason, details=folder)
+            if self.keys.in_text(rule.text) or self.keys.in_text(rule.folder):     # a card would show it
+                yield replace(item, reason=HOLDS_KEY)
+                continue
             if reason or not rule.pattern:
                 yield replace(item, reason=reason or "Nerva has no permission that means the same")
                 continue
@@ -440,6 +445,7 @@ class _Reader:
                              content=token.value, payload=token.value if status == NEW else None)
 
 
+HOLDS_KEY = "it looks like it holds a key, which is not copied this way"
 LISTED_ABOVE = "Another one of this name is listed above. Only the first you bring over is saved."
 TERMINAL_OFF = ("the terminal is off here, or not open to your main agent, so a command cannot run at all. Turn it on "
                 "(JARVIS_TERMINAL_TARGETS and JARVIS_TERMINAL_LOCAL_HOST), then read the plan again")
@@ -879,9 +885,10 @@ class _Permission(_Step):
             standing, what = (await asyncio.to_thread(hub.rules.standings)).get(back["key"], ("", None))
         except CommandRuleRefused as exc:
             return str(exc)
+        asked_by = what.reason if standing == "active" else what.payload.get("reason") if standing == "waiting" else None
+        if asked_by is not None and not str(asked_by).startswith("imported from "):
+            return "you asked for the same rule yourself since, so it stays"
         if standing == "active":
-            if not what.reason.startswith("imported from "):
-                return "you asked for the same rule yourself since, so it stays"
             await asyncio.to_thread(hub.orch.permission_ledger.revoke, what.id, by="owner", reason="its import was undone")
         elif standing == "waiting":
             try:

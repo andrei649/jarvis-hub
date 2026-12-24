@@ -16,6 +16,8 @@ what it refuses is unknown, and no rule of that assistant is offered.
 from __future__ import annotations
 
 import ast
+import fnmatch
+import functools
 import itertools
 import json
 import re
@@ -179,6 +181,8 @@ def _claude_rule(raw: Any, effect: str, folder: str) -> Rule:
         return Rule(text or "a rule that is not text", effect, "" if effect == ALLOW else "*", folder,
                     "it cannot be read")
     tool, body = match.group(1), (match.group(2) or "").strip()
+    if effect == REFUSE and "*" in tool and fnmatch.fnmatchcase("Bash", tool):
+        return Rule(text, effect, "*", folder, ASKS_ALREADY)      # it names the terminal among other tools
     if tool != "Bash":
         name = "mcp" if tool.startswith("mcp__") else "Edit" if tool in ("Write", "MultiEdit", "NotebookEdit") else tool
         return Rule(text, effect, folder=folder, reason=NOT_A_COMMAND.get(name, OTHER_TOOL))
@@ -255,6 +259,8 @@ def _codex_rules(source: Any) -> list[Rule]:
         for pattern, decision in _prefix_rules(_read(source.root, f"rules/{name}") or "", f"rules/{name}"):
             effect = ALLOW if decision == "allow" else REFUSE
             commands = list(itertools.islice(itertools.product(*pattern), MAX_RULES + 1))
+            if effect == REFUSE and len(commands) > MAX_RULES:
+                raise ValueError(f"a rule in rules/{name} refuses more commands than Nerva reads")
             for words in commands:
                 command = shlex.join(words) + " *"
                 out.append(Rule(command if effect == ALLOW else f"{decision}: {command}", effect, command,
@@ -287,13 +293,14 @@ def _openclaw_rules(source: Any) -> list[Rule]:
 _READERS = {"claude-code": _claude_rules, "codex": _codex_rules, "hermes": _hermes_rules, "openclaw": _openclaw_rules}
 
 
+@functools.lru_cache(maxsize=4096)              # every permission is held against every denial
 def _words(pattern: str) -> tuple[list[str], bool]:
     star = pattern.endswith(" *")
     head = pattern[:-2] if star else pattern
     try:
         return shlex.split(head), star
-    except ValueError:
-        return head.split(), star
+    except ValueError:                          # a quote is left open: from there on it may be anything
+        return [*itertools.takewhile(lambda word: not re.search(r"[\"'\\]", word), head.split()), "*"], True
 
 
 def overlaps(one: str, other: str) -> bool:
