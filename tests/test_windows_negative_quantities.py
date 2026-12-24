@@ -136,6 +136,10 @@ def _table(*rows: str) -> list[dict]:
             for n, row in enumerate(rows) for col, text in enumerate(row.split("|")) if text]
 
 
+INVOICE = ("Item|U.M.|Cant.|Price|Amount|TVA", "Paper|top|4|12,50|50,00|9,50",
+           "Toner|buc|3|15,20|45,60|8,66", "Folders|buc|8|4,25|34,00|6,46")
+
+
 @pytest.mark.parametrize("rows", [
     # a discount in percent; a credit note whose amounts are all negative; amounts with tax added
     ("Item|Qty|Price|Discount|Amount", "Pens|2|10.00|10%|18.00", "Pads|3|3.33|5|9.49", "Tape|1|4.00|0|4.00"),
@@ -145,12 +149,45 @@ def _table(*rows: str) -> list[dict]:
     ("Item|Qty|Price|Amount", "Pens|2|1.50|3.00", "Pads|1,5|2.00|3.00", "Voucher|1|-2.00|-2.00"),
     ("Item|Qty|Price|Amount", "Desk|10|1.250,00|12.500,00", "Pads|3|2,00|6,00", "Tape|1|4,00|4,00"),
     ("Item|Qty|Price|Amount", "Pens|2|1.50|3.00", "Pads|3|2.00|6.00", "Total||3.50|9.00"),
-    # no quantity column at all
+    # no quantity column at all, also with whole numbers before a price
     ("City|2024|2025|Change", "Cluj|12|14|2", "Iasi|9||1", "Arad|7|8|1"),
+    ("Pizza|Small|Large|Family", "Plain|12|14.50|20.00", "Ham||11.00|15.00", "Tuna|7|8.00|11.00"),
+    # totals as Romanian invoices print them, over the value and the tax column, then the tax summary
+    *[(*INVOICE, f"{label}||||129,60|24,62") for label in (
+        "Total", "TOTAL:", "Total factur\u0103", "Total (RON)", "Total f\u0103r\u0103 TVA", "TVA 19%", "Suma", "Net total")],
+    (*INVOICE, "Cota TVA||||Baza|TVA", "19%||||129,60|24,62", "9%||||50,00|4,50"),
+    # the headings were lost, and the first row starts with the unit "buc", which is also a heading
+    ("Folders|buc|4|12,50|50,00", "Oil|kg|3|15,20|45,60", "Milk|l|8|4,25|34,00", "Pens|buc|1|7,00|7,00"),
 ])
 def test_ordinary_tables_are_not_accused(read, rows):
     [text] = read(_table(*rows))
     assert "[" not in text and len(text.splitlines()) == len(rows), text
+
+
+@pytest.mark.parametrize("below", [
+    ("Note|sent", "Total||||129,60|24,62"), ("Subtotal|||||129,60", "Total RON||||129,60|24,62"),
+    ("Note|sent", "19%||||129,60|24,62"), ("Thank you", "Due||||30|2026", "Phone||||0722|123456")])
+def test_what_stands_below_the_table_is_not_accused(read, below):
+    [text] = read(_table(*INVOICE, *below))
+    assert "[" not in text, text
+
+
+@pytest.mark.parametrize("rows", [
+    ("Item|U.M.|Cant.|Price|Amount", "|top|4|12,50|50,00", "|box|3|15,20|45,60", "|buc|8|4,25|34,00"),
+    ("Folders|buc|4|12,50|50,00", "Oil|kg|3|15,20|45,60", "Milk|l|8|4,25|34,00")])
+def test_the_unit_buc_is_not_taken_for_the_quantity_heading(read, rows):
+    [text] = read(_table(*rows, "Return|buc||7,00|-7,00"))
+    assert re.search(r"Return( \|)?\s+buc( \|)? \[quantity not read\]", text), text
+    assert text.count("[") == 1
+
+
+def test_the_tesseract_reading_is_left_as_it_was():
+    cells = _page(0, ".", {(4, 1): None})
+    boxes = "\n".join(
+        f"5\t1\t1\t{n}\t1\t{i}\t{int(c['x'] + 24 * c['text'].find(word))}\t{int(c['y'])}\t{22 * len(word)}"
+        f"\t{int(c['h'])}\t95\t{word}" for n, c in enumerate(cells) for i, word in enumerate(c["text"].split()))
+    text = extract._invoice_rows(" ".join(c["text"] for c in cells), boxes, boxes, boxes)
+    assert "| Returned binder | | 7.00 | 0 | -7.00 |" in text.splitlines()
 
 
 def test_the_mark_reaches_the_index_and_the_original_stays_open_after_an_upload(ws, monkeypatch):  # noqa: F811

@@ -432,8 +432,9 @@ memorie. O singură pagină fără text lizibil, chiar și una goală, face tot 
 Imaginile (JPG, PNG, TIFF) nu se încarcă; salvați-le întâi ca PDF.
 
 > **Verificați cifrele pe pagina originală.** OCR-ul poate pierde o virgulă, un minus sau un rând și
-> poate confunda litere cu cifre, de obicei fără niciun semn în document. Pe un server Windows, o
-> cantitate necitită dintr-un tabel apare în text ca `[quantity not read]`, iar una care nu se potrivește
+> poate confunda litere cu cifre, de obicei fără niciun semn în document. Când citește
+> motorul din Windows, nu Tesseract, o cantitate necitită dintr-un tabel apare de regulă în text ca
+> `[quantity not read]` (la fel și un rând tipărit fără cantitate, cum e transportul), iar una care nu se potrivește
 > cu suma rândului ca `[quantity and amount do not match]`; un rând fără semn poate fi totuși greșit.
 > Nu folosiți o sumă, o cantitate sau un cod citit dintr-o scanare fără să deschideți originalul.
 > Documentul și fiecare citare din el poartă rândul
