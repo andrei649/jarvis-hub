@@ -404,6 +404,13 @@ async def test_the_automatic_reclaim_never_removes_a_dirty_shared_or_held_tree(o
         "delegation_id": "d1", "spawn_id": "sub-1", "boot_id": "another-process", "kind": "delegate",
         "parent": "jarvis", "agent": "sub", "parent_session": "open-held", "child_session": "session::sub-1",
         "goal": "work", "background": True, "created_at": 1.0, "worktree": {"path": str(running)}})
+    # H491: its request is settled, but no pass has continued the sub-agent in its tree yet.
+    asked = tree("to-go-on", "sub/to-go-on")
+    hub.autonomy_queue.delegation_start({
+        "delegation_id": "d2", "spawn_id": "sub-2", "boot_id": "another-process", "kind": "delegate",
+        "parent": "jarvis", "agent": "sub", "parent_session": "open-held", "child_session": "session::sub-2",
+        "goal": "work", "background": True, "created_at": 2.0, "worktree": {"path": str(asked)}})
+    assert hub.autonomy_queue.delegation_wait("d2", {"tasks": []}, {"status": "waiting"})
     tree("by-hand", "feature/by-hand")                                # the owner's own branch
     tree("elsewhere", folder=repo / "trees")                          # and the owner's own place
 
@@ -412,6 +419,7 @@ async def test_the_automatic_reclaim_never_removes_a_dirty_shared_or_held_tree(o
     assert {name: rows[name]["reason"] for name in made} == {
         "edited": "uncommitted_changes", "scratch": "untracked_files", "held": "in_use", "put-away": "in_use",
         "shared": "in_use", "abandoned": "abandoned", "waiting": "waiting_for_approval", "running": "in_use",
+        "to-go-on": "waiting_for_approval",
         "by-hand": "owner_tree", "elsewhere": "owner_tree"}
     assert all(path.is_dir() and not rows[name]["removed"] for name, path in made.items())
     assert (made["scratch"] / "notes.txt").read_bytes() == b"only copy\n"

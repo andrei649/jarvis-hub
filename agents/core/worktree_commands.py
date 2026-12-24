@@ -145,9 +145,11 @@ class HubOwners(worktrees.Owners):
     def held(self, path: Path) -> str | None:
         if self._failed:
             raise RuntimeError("the approval queue could not be read")
-        if any(row["status"] == "running" and Path(row["path"]).resolve() == path for row in self._children):
+        users = {row["status"] for row in self._children if Path(row["path"]).resolve() == path}
+        if "running" in users:
             return "in_use"
-        if worktrees.waits_for(path, self._waiting):
+        # H491: a sub-agent that waits for the owner goes on in this same tree.
+        if "waiting" in users or worktrees.waits_for(path, self._waiting):
             return "waiting_for_approval"
         getter = getattr(self._orch, "get_setting", None)
         if _inside(path, getter("llm.project_dir", "") if callable(getter) else ""):
