@@ -9,15 +9,20 @@ import pytest
 
 from tests.support.fake_openai_server import FakeOpenAIServer
 from tests.support.rehearsal_hub import rehearsal
+from tests.support.telegram_sink import TelegramSink
 
 pytestmark = pytest.mark.timeout(480)
 
 
 @contextmanager
-def two_hubs(folder):
-    """An installation with two profiles. Each runs its own hub, with its own data and keys."""
-    with FakeOpenAIServer() as model, rehearsal(folder, profile="home", model=model, seconds=440) as home:
+def two_hubs(folder, *, laptop_settings: str = ""):
+    """An installation with two profiles. Each runs its own hub, with its own data, keys and model server."""
+    with (FakeOpenAIServer() as model, FakeOpenAIServer() as other,
+          rehearsal(folder, profile="home", model=model, seconds=440) as home):
         laptop = home.beside("laptop")
+        home.model, laptop.model = model, other
+        env = laptop.data / ".env"
+        env.write_text(env.read_text(encoding="utf-8").replace(model.url, other.url) + laptop_settings, encoding="utf-8")
         for hub in (home, laptop):
             with (hub.data / ".env").open("a", encoding="utf-8") as env:
                 env.write("JARVIS_ROOM_PEERS=1\n")
@@ -82,3 +87,69 @@ def test_a_room_outlives_the_hub_that_held_it_and_goes_back_to_it(tmp_path):
         home.json("POST", f"/api/rooms/{room}/message", {"message": "I am back"})
         assert laptop.json("POST", f"/api/room-peers/links/{link}/sync")["link"]["copy"]["role"] == "replica"
         assert said(laptop, room) == said(home, room) and "I am back" in said(laptop, room)
+
+
+def test_a_message_to_the_bot_of_one_hub_is_answered_by_the_other(tmp_path):
+    """Ana writes to the bot of the laptop. Home, which has no bot, answers; the laptop's own model is never asked."""
+    ana = 1000
+    with TelegramSink(tmp_path) as sink:
+        chat = sink.chat(ana)
+        settings = sink.settings(token="1:rehearsal") + f"TELEGRAM_ALLOWED_USER_IDS={ana}\nAUTONOMY_OWNER_CHAT_ID={ana}\n"
+        with two_hubs(tmp_path, laptop_settings=settings) as (home, laptop):
+            room = home.json("POST", "/api/rooms", {"name": "Family", "description": "Speak for home."})["room"]["id"]
+            link = join(home, laptop, room, ["message"])
+            given = laptop.json("PUT", f"/api/room-peers/links/{link}/chats", {"chats": [{"channel": "telegram", "chat": str(ana)}]})
+            assert given["link"]["chats"] == [{"channel": "telegram", "chat": str(ana)}]
+            sent, asked = len(chat.lines()), len(laptop.model.requests)
+            sink.say(ana, "When does the train leave?")
+            end = time.monotonic() + 90
+            while len(chat.lines()) <= sent:
+                assert time.monotonic() < end, (home.last_lines(), laptop.last_lines())
+                time.sleep(0.2)
+            history = home.json("GET", f"/api/rooms/{room}/history")["history"]
+            assert [(row["role"], row["agent"]) for row in history] == [("user", "laptop"), ("assistant", "jarvis")]
+            assert history[0]["text"] == "When does the train leave?" and history[1]["text"][:40] in chat.lines()[sent]
+            read = json.dumps([row["body"] for row in home.model.requests], ensure_ascii=False)
+            assert "Speak for home." in read and "When does the train leave?" in read
+            assert "train" not in json.dumps([row["body"] for row in list(laptop.model.requests)[asked:]], ensure_ascii=False)
+
+            # Home is gone: Ana reads that, and the laptop does not answer in its place.
+            home.kill()
+            sent = len(chat.lines())
+            sink.say(ana, "And the next one?")
+            end = time.monotonic() + 90
+            while len(chat.lines()) <= sent:
+                assert time.monotonic() < end, laptop.last_lines()
+                time.sleep(0.2)
+            assert "cannot be reached now, so your message was not delivered" in chat.lines()[sent]
+            assert "next one" not in json.dumps([row["body"] for row in list(laptop.model.requests)[asked:]], ensure_ascii=False)
+
+
+def test_a_conversation_goes_on_at_the_other_hub_and_comes_back(tmp_path):
+    with two_hubs(tmp_path) as (home, laptop):
+        room = home.json("POST", "/api/rooms", {"name": "Home"})["room"]["id"]
+        link = join(home, laptop, room, ["sessions"])
+        laptop.json("POST", "/chat", {"message": "We think of Lisbon"})
+        trip = laptop.json("GET", "/sessions/page")["sessions"][0]["id"]
+        given = laptop.json("POST", "/api/room-peers/conversations", {"session_id": trip, "link_id": link})["conversation"]
+        assert (given["state"], given["epoch"]) == ("away", 1)
+        (there,) = home.json("GET", "/api/room-peers/conversations")["conversations"]
+        asked = len(laptop.model.requests)
+        assert "is at Home now" in laptop.json("POST", "/chat", {"message": "And May?", "session_id": trip})["reply"]
+        assert len(laptop.model.requests) == asked                    # no model saw it
+
+        home.json("POST", "/chat", {"message": "Booked for May", "session_id": there["session_id"]})
+        read = json.dumps(home.model.requests[-1]["body"], ensure_ascii=False)
+        assert "We think of Lisbon" in read and "Booked for May" in read
+        # The laptop is started again meanwhile: the conversation is still at home.
+        port = laptop.port
+        laptop.kill()
+        laptop.start(port=port)
+        assert "is at Home now" in laptop.json("POST", "/chat", {"message": "And May?", "session_id": trip})["reply"]
+        back = laptop.json("POST", f"/api/room-peers/conversations/{trip}/back", {})["conversation"]
+        assert (back["state"], back["epoch"]) == ("back", 2)
+        laptop.json("POST", "/chat", {"message": "So what did we book?", "session_id": back["came_back_as"]})
+        read = json.dumps(laptop.model.requests[-1]["body"], ensure_ascii=False)
+        assert "We think of Lisbon" in read and "Booked for May" in read
+        assert "went back to the hub it came from" in home.json(
+            "POST", "/chat", {"message": "More?", "session_id": there["session_id"]})["reply"]

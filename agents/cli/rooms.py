@@ -1,4 +1,5 @@
-"""`nerva rooms` — remote room members (H658), copies of a room on another hub (H245) and failover/fencing (H657).
+"""`nerva rooms` — remote room members (H658), copies of a room on another hub (H245), chats and conversations another hub
+answers (H085), and failover/fencing (H657).
 
 Online verbs over the same admin routes the HUD's Remote Members and Rooms panels use.
 A bundle carries a one-time invitation code, so `join` reads it from stdin, never from argv.
@@ -40,8 +41,9 @@ def register_parser(verbs):
     invite.add_argument("room_id")
     invite.add_argument("member_id")
     invite.add_argument("--tools", default="", help="comma-separated tools it may call")
-    invite.add_argument("--allow", action="append", choices=("follow", "stand-in"), default=[],
-                        help="follow: its hub may keep a copy of the room; stand-in: and take the room over when this hub is gone")
+    invite.add_argument("--allow", action="append", choices=("follow", "stand-in", "message", "sessions"), default=[],
+                        help="follow: its hub may keep a copy of the room; stand-in: and take the room over when this hub is gone; "
+                             "message: write in the room and get answers; sessions: hand conversations over to this hub")
     invite.add_argument("--url", required=True, help="this hub's address as the member hub reaches it")
     invite.add_argument("--status-only", action="store_true", help="it may read task status but not dispatch")
     invite.add_argument("--calls-per-hour", type=int, default=60)
@@ -60,6 +62,16 @@ def register_parser(verbs):
     follow.add_argument("--off", action="store_true", help="stop; the copy that is here stays")
     sync = ops.add_parser("sync", help="bring that copy up to date now, and settle which hub holds the room")
     sync.add_argument("link_id")
+    chats = ops.add_parser("chats", help="let the hub behind a link answer chats of this hub's bot")
+    chats.add_argument("link_id")
+    chats.add_argument("chats", nargs="*", metavar="CHANNEL:CHAT", help="all of them, such as telegram:1000; none ends it")
+    over = ops.add_parser("hand-over", help="let a conversation go on at the hub behind a link")
+    over.add_argument("link_id")
+    over.add_argument("session_id")
+    back = ops.add_parser("take-back", help="go on here with a conversation that went to another hub")
+    back.add_argument("session_id")
+    back.add_argument("--alone", action="store_true", help="that hub does not answer: go on from what is here")
+    ops.add_parser("conversations", help="the conversations that went to another hub or came from one")
     call = ops.add_parser("call", help="call a tool on the target hub through a link")
     call.add_argument("link_id")
     call.add_argument("tool")
@@ -114,7 +126,7 @@ def run(ns: argparse.Namespace, ctx) -> int:
             "max_calls_per_hour": ns.calls_per_hour,
             "permissions": [*(["dispatch"] if _tools(ns.tools) and not ns.status_only else []),
                             *(["status"] if _tools(ns.tools) or ns.status_only else []),
-                            *sorted({"follow" if ns.allow else "", *(word.replace("-", "_") for word in ns.allow)} - {""})],
+                            *sorted({*(["follow"] if "stand-in" in ns.allow else []), *(word.replace("-", "_") for word in ns.allow)})],
         }
         if not body["permissions"]:
             raise argparse.ArgumentTypeError("say what it may do: --tools, --allow or --status-only")
@@ -146,6 +158,15 @@ def run(ns: argparse.Namespace, ctx) -> int:
             body = {"op": "status", "task_id": ns.task_id}
     elif op == "follow":
         method, path, body = "PUT", f"{BASE}/links/{quote(ns.link_id, safe='')}/follow", {"on": not ns.off}
+    elif op == "chats":
+        listed = [dict(zip(("channel", "chat"), text.partition(":")[::2], strict=True)) for text in ns.chats]
+        method, path, body = "PUT", f"{BASE}/links/{quote(ns.link_id, safe='')}/chats", {"chats": listed}
+    elif op == "hand-over":
+        method, path, body = "POST", f"{BASE}/conversations", {"session_id": ns.session_id, "link_id": ns.link_id}
+    elif op == "take-back":
+        method, path, body = "POST", f"{BASE}/conversations/{quote(ns.session_id, safe='')}/back", {"alone": ns.alone}
+    elif op == "conversations":
+        path = f"{BASE}/conversations"
     elif op == "sync":
         method, path, body = "POST", f"{BASE}/links/{quote(ns.link_id, safe='')}/sync", {}
     elif op == "renew":

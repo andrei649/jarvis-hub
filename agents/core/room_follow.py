@@ -308,6 +308,9 @@ class RoomFollow:
                         await self.sync(link["id"])
                     except Exception:            # noqa: BLE001 - one link must not end the round for the others
                         logger.warning("the copy of a room was not brought up to date", exc_info=True)
+            if (moves := getattr(self._orch(), "session_moves", None)) is not None and self._peers.enabled():
+                with contextlib.suppress(Exception):
+                    await moves.settle()
             with contextlib.suppress(TimeoutError):
                 await asyncio.wait_for(self._due.wait(), every)
 

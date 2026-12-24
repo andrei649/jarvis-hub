@@ -2809,6 +2809,16 @@ class AutonomyCoordinator:
 
         bind_external_orchestrator_attribute(
             self._orch, "room_follow", RoomFollow(lambda: _orch, self._orch.room_peers))
+        # H085: a chat of this hub that another hub answers.
+        from .room_relay import RoomRelay
+
+        bind_external_orchestrator_attribute(
+            self._orch, "room_relay", RoomRelay(lambda: _orch, self._orch.room_peers))
+        # H085: a conversation that goes on at another hub, and comes back.
+        from .session_moves import SessionMoves
+
+        bind_external_orchestrator_attribute(
+            self._orch, "session_moves", SessionMoves(lambda: _orch, self._orch.room_peers))
 
         # H20.1 — governed Tool-RPC surface for sandboxed zero-context pipelines.
         # Read-only tools run inline; gated tools enqueue an ask-tier task (and

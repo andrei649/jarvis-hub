@@ -19320,6 +19320,70 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/room-peers/links/{link_id}/chats": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Room Peers Chats
+         * @description H085 — the chats of this hub that the hub behind this link answers, all of them (an empty list: none).
+         */
+        put: operations["room_peers_chats_api_room_peers_links__link_id__chats_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/room-peers/conversations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Room Peers Conversations
+         * @description H085 — the conversations that went to another hub or came from one, and where each is now.
+         */
+        get: operations["room_peers_conversations_api_room_peers_conversations_get"];
+        put?: never;
+        /**
+         * Room Peers Hand Over
+         * @description H085 — let a conversation go on at the hub behind a link; nothing can be written in it here meanwhile.
+         */
+        post: operations["room_peers_hand_over_api_room_peers_conversations_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/room-peers/conversations/{session_id}/back": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Room Peers Take Back
+         * @description H085 — end the conversation at the other hub and go on here with what was said there.
+         */
+        post: operations["room_peers_take_back_api_room_peers_conversations__session_id__back_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/room-peers/links/{link_id}/sync": {
         parameters: {
             query?: never;
@@ -22838,6 +22902,13 @@ export interface components {
             /** Text */
             text: string;
         };
+        /** ChatBody */
+        ChatBody: {
+            /** Channel */
+            channel: string;
+            /** Chat */
+            chat: string;
+        };
         /** ChatChoice */
         ChatChoice: {
             /** Model */
@@ -22999,6 +23070,11 @@ export interface components {
             held?: {
                 [key: string]: unknown;
             } | null;
+        };
+        /** ChatsBody */
+        ChatsBody: {
+            /** Chats */
+            chats: components["schemas"]["ChatBody"][];
         };
         /**
          * CheckoutNow
@@ -24097,6 +24173,13 @@ export interface components {
         HTTPValidationError: {
             /** Detail */
             detail?: components["schemas"]["ValidationError"][];
+        };
+        /** HandOverBody */
+        HandOverBody: {
+            /** Session Id */
+            session_id: string;
+            /** Link Id */
+            link_id: string;
         };
         /** HandbackLeaseBody */
         HandbackLeaseBody: {
@@ -27174,6 +27257,14 @@ export interface components {
             lang: string;
             /** Voice */
             voice?: string | null;
+        };
+        /** TakeBackBody */
+        TakeBackBody: {
+            /**
+             * Alone
+             * @default false
+             */
+            alone: boolean;
         };
         /** TakeoverLeaseBody */
         TakeoverLeaseBody: {
@@ -58121,6 +58212,129 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["FollowBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    room_peers_chats_api_room_peers_links__link_id__chats_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                link_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ChatsBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    room_peers_conversations_api_room_peers_conversations_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    room_peers_hand_over_api_room_peers_conversations_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["HandOverBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    room_peers_take_back_api_room_peers_conversations__session_id__back_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TakeBackBody"];
             };
         };
         responses: {

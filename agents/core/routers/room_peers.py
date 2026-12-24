@@ -80,6 +80,15 @@ class FollowBody(BaseModel):
     on: bool
 
 
+class ChatBody(BaseModel):
+    channel: str = Field(..., max_length=20)
+    chat: str = Field(..., max_length=80)
+
+
+class ChatsBody(BaseModel):
+    chats: list[ChatBody] = Field(..., max_length=50)
+
+
 @router.get("/api/room-peers", dependencies=[Depends(admin_guard)])
 async def room_peers_status(request: Request):
     """H658 — this hub's identity fingerprint, invitations, remote members and links (no credentials)."""
@@ -212,6 +221,70 @@ async def room_peers_follow(link_id: str, body: FollowBody):
         return _unavailable()
     try:
         return nocache_json({"ok": True, "link": await follow.follow(link_id, body.on)})
+    except RoomPeerError as exc:
+        return _refusal(exc)
+
+
+@router.put("/api/room-peers/links/{link_id}/chats", dependencies=[Depends(admin_guard)])
+async def room_peers_chats(link_id: str, body: ChatsBody):
+    """H085 — the chats of this hub that the hub behind this link answers, all of them (an empty list: none)."""
+    from agents.core.room_peers import RoomPeerError
+
+    orch = get_orch()
+    relay = getattr(orch, "room_relay", None) if orch else None
+    if relay is None:
+        return _unavailable()
+    try:
+        return nocache_json({"ok": True, "link": relay.give(link_id, [chat.model_dump() for chat in body.chats])})
+    except RoomPeerError as exc:
+        return _refusal(exc)
+
+
+class HandOverBody(BaseModel):
+    session_id: str = Field(..., max_length=128)
+    link_id: str = Field(..., max_length=32)
+
+
+class TakeBackBody(BaseModel):
+    alone: bool = False      # that hub does not answer: go on from what is here
+
+
+def _moves():
+    orch = get_orch()
+    return getattr(orch, "session_moves", None) if orch else None
+
+
+@router.get("/api/room-peers/conversations", dependencies=[Depends(admin_guard)])
+async def room_peers_conversations():
+    """H085 — the conversations that went to another hub or came from one, and where each is now."""
+    moves = _moves()
+    return _unavailable() if moves is None else nocache_json({"conversations": moves.status()})
+
+
+@router.post("/api/room-peers/conversations", dependencies=[Depends(admin_guard)])
+async def room_peers_hand_over(body: HandOverBody):
+    """H085 — let a conversation go on at the hub behind a link; nothing can be written in it here meanwhile."""
+    from agents.core.room_peers import RoomPeerError
+
+    moves = _moves()
+    if moves is None:
+        return _unavailable()
+    try:
+        return nocache_json({"ok": True, "conversation": await moves.hand_over(body.session_id, body.link_id)})
+    except RoomPeerError as exc:
+        return _refusal(exc)
+
+
+@router.post("/api/room-peers/conversations/{session_id}/back", dependencies=[Depends(admin_guard)])
+async def room_peers_take_back(session_id: str, body: TakeBackBody):
+    """H085 — end the conversation at the other hub and go on here with what was said there."""
+    from agents.core.room_peers import RoomPeerError
+
+    moves = _moves()
+    if moves is None:
+        return _unavailable()
+    try:
+        return nocache_json({"ok": True, "conversation": await moves.take_back(session_id, alone=body.alone)})
     except RoomPeerError as exc:
         return _refusal(exc)
 

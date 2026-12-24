@@ -14,7 +14,9 @@
    - Join with a bundle, call a tool through the link (the target's own approvals decide),
      renew the grant, or leave. Grants and keys are never shown.
    - Keep a copy of the room here, when the invitation allows it. The room itself is on the
-     Rooms panel, where the copy can be promoted. */
+     Rooms panel, where the copy can be promoted.
+   - Let the other hub answer a chat of this hub's bot, or go on with a conversation (H085,
+     agents/core/room_relay.py and session_moves.py), each when the invitation allows it. */
 import React, { useState } from 'react';
 import { apiDelete, apiPost, apiPut } from '../api/client';
 import { showDateTime } from '../clock';
@@ -27,10 +29,12 @@ type Policy = { tools: string[]; permissions: string[]; max_calls_per_hour: numb
 type Invitation = { id: string; room_id: string; member_id: string; policy: Policy; status: string; task_id?: number; bundle_issued?: boolean };
 type Copy = { last_seq?: number; at?: number | null; role?: string; epoch?: number; host?: string; problem?: string };
 type Member = { id: string; room_id: string; member_id: string; member_hub: string; principal: string; policy: Policy; status: string; key_fingerprint: string; calls?: number; copy?: Copy };
-type Link = { id: string; room_id: string; room_name?: string; member_id: string; target_hub: string; status: string; epoch?: number; target_key_fingerprint: string; last_reason?: string; label?: string; permissions?: string[]; follow?: boolean; copy?: Copy };
+type Link = { id: string; room_id: string; room_name?: string; member_id: string; target_hub: string; status: string; epoch?: number; target_key_fingerprint: string; last_reason?: string; label?: string; permissions?: string[]; follow?: boolean; copy?: Copy; chats?: { channel: string; chat: string }[] };
+type Moved = { session_id: string; direction: 'given' | 'taken'; peer?: string; link?: string; state?: string; at?: number; came_back_as?: string | null; owed?: boolean; problem?: string };
 
 /* What an invitation may allow beside tools, in the words of its approval card. */
-const MAY: [string, string][] = [['follow', 'keep a copy of the room'], ['stand_in', 'take the room over when this hub is gone']];
+const MAY: [string, string][] = [['follow', 'keep a copy of the room'], ['stand_in', 'take the room over when this hub is gone'],
+  ['message', 'write in the room and get answers'], ['sessions', 'hand conversations over to this hub']];
 const PROBLEMS: Record<string, string> = {
   transport_failed: 'the other hub does not answer', membership_revoked: 'the other hub took this membership back',
   permission_denied: 'the other hub did not allow this', kill_switch_engaged: 'stopped by the kill switch',
@@ -38,6 +42,10 @@ const PROBLEMS: Record<string, string> = {
   room_is_owner: 'this hub has a room of its own with this id', entry_too_large: 'one message is too large to copy',
   log_divergence: 'the two logs have nothing in common any more: delete the copy and follow the room again',
   more_to_copy: 'still copying', ops_budget_exhausted: 'too many requests this hour; it goes on by itself',
+  chat_already_given: 'another link answers this chat already', bad_chat: 'write it as telegram:1000',
+  already_away: 'it is at another hub already', still_owed: 'the hub it was at before has yet to hear that it is over',
+  conversation_too_large: 'it is too long to be handed over', source_busy: 'it is being answered now; try again in a moment',
+  session_not_found: 'there is no such conversation', not_away: 'it is not at another hub',
 };
 function CopyState({ copy }: { copy: Copy }) {
   const when = copy.at ? showDateTime(copy.at * 1000) : '';
@@ -46,10 +54,19 @@ function CopyState({ copy }: { copy: Copy }) {
 }
 
 const why = (err: any) => refusalReason(err, String(err?.status || 'error'));
+const said = (err: any) => PROBLEMS[why(err)] || why(err);
 const tools = (s: string) => s.split(',').map((t) => t.trim()).filter(Boolean);
 
 export function RoomPeersPanel() {
   const st = useApi(ROOM_PEERS_PATH, true, true);
+  const moves = (Array.isArray(st.d?.links) ? st.d.links : []).some((l: Link) => (l.permissions || []).includes('sessions'))
+    || (Array.isArray(st.d?.members) ? st.d.members : []).some((m: Member) => (m.policy?.permissions || []).includes('sessions'));
+  const moved = useApi('/api/room-peers/conversations', moves, true);
+  const recent = useApi('/sessions/page?limit=30', moves, true);
+  const [picked, setPicked] = useState('');
+  const conversations: Moved[] = Array.isArray(moved.d?.conversations) ? moved.d.conversations : [];
+  const sessions: { id: string; title?: string | null }[] = Array.isArray(recent.d?.sessions) ? recent.d.sessions : [];
+  const nameOf = (id: string) => sessions.find((s) => s.id === id)?.title || id;
   const d: any = st.d || {};
   const invitations: Invitation[] = Array.isArray(d.invitations) ? d.invitations : [];
   const members: Member[] = Array.isArray(d.members) ? d.members : [];
@@ -123,6 +140,27 @@ export function RoomPeersPanel() {
       .then(() => { setNote(null); st.reload(); })
       .catch((x: any) => setNote(`not copied · ${why(x)}`));
   };
+  // The chats of this hub's bot that the other hub answers, written as channel:chat.
+  const giveChats = (lk: Link) => {
+    const was = (lk.chats || []).map((c) => `${c.channel}:${c.chat}`).join(', ');
+    const next = window.prompt('chats the other hub answers, such as telegram:1000 (comma separated, empty: none)', was);
+    if (next == null) return;
+    const chats = tools(next).map((c) => ({ channel: c.split(':')[0], chat: c.slice(c.indexOf(':') + 1) }));
+    apiPut(`/api/room-peers/links/${encodeURIComponent(lk.id)}/chats`, { chats }, { admin: true })
+      .then(() => { setNote(chats.length ? 'the other hub answers these chats now' : 'this hub answers its chats itself'); st.reload(); })
+      .catch((x: any) => setNote(`not changed · ${said(x)}`));
+  };
+  const handOver = (lk: Link) => {
+    if (!picked) return;
+    apiPost('/api/room-peers/conversations', { session_id: picked, link_id: lk.id }, { admin: true })
+      .then(() => { setPicked(''); setNote('the conversation goes on at the other hub'); moved.reload(); })
+      .catch((x: any) => { setNote(`not handed over · ${said(x)}`); moved.reload(); });
+  };
+  const takeBack = (m: Moved, alone: boolean) => {
+    apiPost(`/api/room-peers/conversations/${encodeURIComponent(m.session_id)}/back`, { alone }, { admin: true })
+      .then((r: any) => { setNote(r?.conversation?.came_back_as ? 'it is back, as a new conversation in Chats' : 'it goes on here'); moved.reload(); })
+      .catch((x: any) => { setNote(`not taken back · ${said(x)}`); moved.reload(); });
+  };
   const leave = (lk: Link) => {
     apiDelete(`/api/room-peers/links/${encodeURIComponent(lk.id)}`, { admin: true })
       .then(() => { setNote('left'); st.reload(); })
@@ -195,6 +233,15 @@ export function RoomPeersPanel() {
             {lk.status === 'active' && (lk.permissions || []).includes('follow') && (
               <button className="tool-btn" onClick={() => follow(lk, !lk.follow)}>{lk.follow ? 'stop copying' : 'keep a copy here'}</button>)}
             {lk.status === 'active' && lk.follow && <button className="tool-btn" onClick={() => sync(lk)}>copy now</button>}
+            {(lk.chats || []).length > 0 && <span style={{ ...noteS, color: 'var(--ink-2)' }}>answers {lk.chats!.map((c) => `${c.channel}:${c.chat}`).join(', ')}</span>}
+            {(lk.permissions || []).includes('message') && <button className="tool-btn" onClick={() => giveChats(lk)}>chats…</button>}
+            {lk.status === 'active' && (lk.permissions || []).includes('sessions') && <>
+              <select aria-label={`Conversation for ${lk.room_name || lk.room_id}`} value={picked} onChange={(ev) => setPicked(ev.target.value)} style={{ ...inpS, maxWidth: 200 }}>
+                <option value="">pick a conversation</option>
+                {sessions.map((s) => <option key={s.id} value={s.id}>{s.title || s.id}</option>)}
+              </select>
+              <button className="tool-btn" onClick={() => handOver(lk)} disabled={!picked}>hand over</button>
+            </>}
             {lk.status === 'active' && <button className="tool-btn" onClick={() => renew(lk)}>renew</button>}
             {lk.status === 'active' && (lk.permissions || ['dispatch']).includes('dispatch') && <>
               <label htmlFor={`rp-tool-${lk.id}`} style={{ fontSize: 'var(--n-fs-meta)' }}>tool</label>
@@ -207,6 +254,20 @@ export function RoomPeersPanel() {
           </li>
         ))}
       </ul>
+      {conversations.length > 0 && <ul aria-label="conversations at another hub" style={{ listStyle: 'none', margin: '8px 0 0', padding: 0 }}>
+        {conversations.map((m) => (
+          <li key={`${m.direction}:${m.session_id}`} style={{ display: 'flex', gap: 6, alignItems: 'center', padding: '3px 0', flexWrap: 'wrap', ...noteS }}>
+            <span>{nameOf(m.session_id)}</span>
+            <span style={{ color: m.problem || m.owed ? 'var(--amber)' : 'var(--ink-2)' }}>
+              {m.direction === 'taken' ? (m.state === 'here' ? `came from ${m.peer}` : `went back to ${m.peer}`)
+                : m.state === 'away' ? `is at ${m.peer}` : m.state === 'sending' ? `on its way to ${m.peer}`
+                  : m.owed ? `goes on here; ${m.peer} has yet to hear of it` : `came back from ${m.peer}`}
+              {m.problem ? ` · ${PROBLEMS[m.problem] || m.problem}` : ''}</span>
+            {m.direction === 'given' && m.state !== 'back' && <button className="tool-btn" onClick={() => takeBack(m, false)}>take back</button>}
+            {m.direction === 'given' && m.state !== 'back' && m.problem && <button className="tool-btn" onClick={() => takeBack(m, true)}>go on without it</button>}
+          </li>
+        ))}
+      </ul>}
       {/* A <pre> defaults to the browser's monospace, so a refusal sentence inherits the interface face explicitly. */}
       {answer && <pre aria-label="answer" style={{ ...(answerRefused ? { ...noteS, fontFamily: 'inherit' } : mono), fontSize: 'var(--n-fs-meta)', whiteSpace: 'pre-wrap', background: 'var(--surface)', padding: 6 }}>{answer}</pre>}
     </Card>

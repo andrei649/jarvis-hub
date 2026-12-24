@@ -2,7 +2,8 @@
 
 You may run more than one Nerva: one at home that is always on, one on a laptop. Each has its own data, keys and
 approvals, and stays a hub of its own. This page is about what they can share, and how one of them takes over when
-the other is gone. Two profiles on one computer count as two hubs as well.
+the other is gone. Two profiles on one computer count as two hubs as well, so one
+bot can serve several profiles, each with chats of its own.
 
 It is off until you set `NERVA_ROOM_PEERS=1` on both and start them again.
 
@@ -51,4 +52,39 @@ apart as above.
 | `stale_epoch` | the room changed hands since you looked. Look again |
 | the other hub took this membership back | invite it again |
 
-What the other hub may never do through this: read other rooms or chats, change a setting, or decide a card of yours.
+## A chat that the other hub answers
+
+The hub with the Telegram bot need not be the one that thinks. Say the laptop has the bot, and home has the good models:
+
+1. At home, invite the laptop into a room with "write in the room and get answers" (`--allow message`).
+2. On the laptop, once it has joined: **Remote Members → chats…** beside the link, and write the chat as `telegram:1000`
+   (`nerva rooms chats <link id> telegram:1000`). `/whoami` in the chat shows its number.
+
+From then on a message in that chat goes into the room at home, an agent there answers it, and the answer comes back into
+the chat. Home needs no bot and never sees the bot's token. The laptop sees no key, model or memory of home.
+
+- Whoever writes is a **guest** at home, you too: the message comes from another machine, and home cannot check who typed it.
+  A guest has the tools you name in `llm.guest_tools`; what needs approval waits in home's inbox. Each chat has a
+  conversation of its own there.
+- A message is answered once, also when Telegram delivers it twice or the connection breaks in between.
+- When home cannot be reached, the chat says that the message was not delivered. The laptop does not answer in its place.
+- Commands such as `/status` are about the hub with the bot, and stay there.
+- Each message counts against the calls per hour of the invitation.
+
+To end it, empty the list under **chats…**.
+
+## Hand a conversation over
+
+With "hand conversations over to this hub" (`--allow sessions`) the invited hub can give one of its conversations away:
+**Remote Members → pick a conversation → hand over** (`nerva rooms hand-over <link id> <conversation id>`). It goes on at the
+other hub with everything that was said, up to the newest hundred messages, without the credentials in it.
+
+It is in one place at a time. While it is there, the hub it left refuses a message in it and says where it is. **take back**
+(`nerva rooms take-back <conversation id>`) closes it there and brings it home as a new conversation with what was said
+meanwhile; the old one goes to the archive.
+
+If the other hub does not answer, **go on without it** opens the conversation here as it was. As soon as that hub answers again
+it is told, and what was said there arrives as another conversation. If handing over breaks off half way, the conversation stays
+closed here and says so; do the same step again, or take it back.
+
+What the other hub may never do through any of this: read other rooms or chats, change a setting, or decide a card of yours.

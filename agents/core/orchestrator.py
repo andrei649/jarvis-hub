@@ -985,6 +985,8 @@ class Orchestrator:
         self.node_mesh = None
         self.room_peers = None
         self.room_follow = None
+        self.room_relay = None
+        self.session_moves = None
         self.subagents = None
         self.task_executor = None
         self.last_memory_maintenance = None
@@ -2879,6 +2881,11 @@ class Orchestrator:
                 elif change is not None and not observe_only:
                     response = await service.change(source, change, shared=shared, draft=draft,
                                                     authorize=lambda: current_principal().admin)
+                elif not observe_only and (given := self._answered_elsewhere(channel, kwargs.get("chat_id"), text)):
+                    now = turn_key.current()                                         # H085: another hub answers this chat
+                    response = await self.room_relay.answer(
+                        given, text, message_id=now.digest if now is not None else uuid.uuid4().hex,
+                        chat=f"{channel}:{thread_id}")
                 else:
                     response = await service.run(
                         source, text, shared=shared, observe_only=observe_only, draft=draft,
@@ -2926,6 +2933,23 @@ class Orchestrator:
             _reset_trigger_turn.reset(reset_trigger_token)
             reset_turn_principal(principal_token)
             reset_action_origin(origin_token)
+
+    def _is_command(self, text: str) -> bool:
+        registry = getattr(self, "commands", None)
+        parsed = registry.parse(text) if isinstance(registry, CommandRegistry) else None
+        return bool(parsed and registry.get(parsed[0]) is not None)
+
+    def _answered_elsewhere(self, channel: str, chat, text: str) -> dict | None:
+        """H085: the link of the hub this chat was given to. A command is about this hub and stays here."""
+        relay = getattr(self, "room_relay", None)
+        link = relay.link_for(channel, chat) if relay is not None else None
+        return link if link is not None and not self._is_command(text) else None
+
+    def _conversation_elsewhere(self, text: str, session_id: str | None) -> str:
+        """H085: why this conversation takes no message here, when it went to another hub. A command still works."""
+        moves = getattr(self, "session_moves", None)
+        said = moves.refusal(session_id or getattr(self, "session_id", None)) if moves is not None else ""
+        return "" if said and self._is_command(text) else said
 
     @staticmethod
     def _channel_session_change(text: str, *, reset: bool):
@@ -4430,6 +4454,9 @@ class Orchestrator:
         if retry is not None:
             record_turn_completion("command")
             return await out.finish(retry)
+        if elsewhere := self._conversation_elsewhere(text, session_id):
+            record_turn_completion("refused")
+            return await out.finish(elsewhere)
         from .session_continuation import CONTINUATION_REFUSED_REPLY, ContinuationRefused
         from .approval_outcomes import bind_approval_turn, close_approval_turn
 

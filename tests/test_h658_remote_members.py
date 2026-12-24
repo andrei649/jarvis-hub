@@ -802,6 +802,14 @@ def test_cli_invite_bundle_revoke_and_join():
     assert (calls[0][2]["tools"], calls[0][2]["permissions"]) == ([], ["follow", "stand_in"])
     assert _nerva(["rooms", "invite", "room1", "ana", "--url", TARGET_URL])[1] == []
     assert _nerva(["rooms", "follow", "l1", "--off"])[1] == [("PUT", "/api/room-peers/links/l1/follow", {"on": False})]
+    assert _nerva(["rooms", "chats", "l1", "telegram:-100:5"])[1] == [("PUT", "/api/room-peers/links/l1/chats", {      # H085
+        "chats": [{"channel": "telegram", "chat": "-100:5"}]})]
+    assert _nerva(["rooms", "chats", "l1"])[1] == [("PUT", "/api/room-peers/links/l1/chats", {"chats": []})]
+    assert _nerva(["rooms", "hand-over", "l1", "web_1"])[1] == [
+        ("POST", "/api/room-peers/conversations", {"session_id": "web_1", "link_id": "l1"})]
+    assert _nerva(["rooms", "take-back", "web_1", "--alone"])[1] == [
+        ("POST", "/api/room-peers/conversations/web_1/back", {"alone": True})]
+    assert _nerva(["rooms", "conversations"])[1] == [("GET", "/api/room-peers/conversations", None)]
     assert _nerva(["rooms", "sync", "l1"])[1] == [("POST", "/api/room-peers/links/l1/sync", {})]
     assert _nerva(["rooms", "promote", "room1", "--confirm", "--epoch", "2"])[1] == [("POST", "/api/rooms/room1/promote", {
         "confirm": True, "new_host": "", "reason": "", "force": False, "expected_epoch": 2})]

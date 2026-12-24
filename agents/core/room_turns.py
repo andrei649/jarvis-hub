@@ -17,9 +17,12 @@ FAILED = "[error: the agent could not process this message]"
 _running: dict[str, set[asyncio.Task]] = {}
 
 
-async def say(orch: Any, store: Any, room_id: str, text: str, *, again: bool = False) -> dict:
+async def say(orch: Any, store: Any, room_id: str, text: str, *, again: bool = False, session_id: str | None = None,
+              said_by: str = "") -> dict:
     """Keep *text* in the room, let an agent answer it, and keep the answer. *again*: the message is in the room
-    already. Raises ``rooms.RoomAuthorityError`` when another hub holds the room, also when it took it over meanwhile."""
+    already. *said_by* and *session_id*: the member on another hub who wrote it, and the conversation of theirs that the
+    agent goes on with. Raises ``rooms.RoomAuthorityError`` when another hub holds the room, also when it took it
+    over meanwhile."""
     from . import agent_overrides
     from .turn_runtime import nothing_sent
 
@@ -31,14 +34,18 @@ async def say(orch: Any, store: Any, room_id: str, text: str, *, again: bool = F
     if again:
         store.require_authority(room_id)
     else:
-        store.add_message(room_id, "user", text)
+        store.add_message(room_id, "user", text, agent=said_by)
     prompt = store.context_for(room_id) + text
     off = agent_overrides.refusal_here(orch, target, "room")   # H260: the hub's words, not the agent's
     try:
         with room_tool_log.recording(lambda **call: store.add_tool_result(room_id, **call)), \
                 approval_mode.room_scope(room_id):   # D18; H484: this room's approval floor holds
             reply = off or await _stoppable(room_id, orch.handle_input(
-                prompt, channel="room", agent_override=target if target != "jarvis" else None))
+                prompt, channel="room", agent_override=target if target != "jarvis" else None,
+                **({"session_id": session_id} if session_id else {})))
+    except asyncio.CancelledError:
+        store.add_message(room_id, "assistant", STOPPED, agent="jarvis")
+        raise
     except Exception as exc:  # noqa: BLE001
         # CWE-209: log the full detail server-side, never echo the raw exception
         # text (it can carry internal paths / stack info) back to the client.

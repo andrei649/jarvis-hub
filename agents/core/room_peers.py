@@ -121,6 +121,7 @@ H_PROOF = "x-nerva-room-proof"
 PERMISSION_WORDS = {
     "dispatch": "call those tools", "status": "read the state of what it asked for",
     "follow": "keep a copy of this room", "stand_in": "take the room over when this hub is gone",
+    "message": "write in this room and get an agent's answer", "sessions": "hand conversations over to this hub",
 }
 PERMISSIONS = tuple(PERMISSION_WORDS)
 KERNEL_KIND = "room.remote_call"
@@ -477,7 +478,7 @@ _MEMBER_FIELDS = ("id", "room_id", "member_id", "member_hub", "claimed_hub", "pr
                   "confirm_task_id", "refused_reason", "copy")
 _LINK_FIELDS = ("id", "room_id", "room_name", "member_id", "target_hub", "target_url",
                 "membership_id", "epoch", "policy_digest", "expires_at", "status_expires_at",
-                "status", "label", "joined_at", "last_reason", "permissions", "follow", "copy")
+                "status", "label", "joined_at", "last_reason", "permissions", "follow", "copy", "chats")
 
 
 def _pick(rec: dict, fields) -> dict:
@@ -720,13 +721,14 @@ class RoomPeerService:
     # ── capability token (H17.3 broker) ─────────────────────────────────────
 
     def _broker_token(self, member: dict) -> str:
-        if self._broker is None or not member["policy"]["tools"]:
+        caps = [f"room.tool:{t}" for t in member["policy"]["tools"]]
+        caps += ["room.message"] if "message" in member["policy"]["permissions"] else []
+        if self._broker is None or not caps:
             return ""
         mid = member["id"]
         token = self._broker_tokens.get(mid)
         if token and self._broker.get(token):
             return token
-        caps = [f"room.tool:{t}" for t in member["policy"]["tools"]]
         token = self._broker.issue(caps, source=f"room:{member['room_id']}/{member['principal']}",
                                    task_id=mid, ttl=self.status_ttl)["id"]
         self._broker_tokens[mid] = token
@@ -1273,6 +1275,29 @@ class RoomPeerService:
         answer = handler(member, body)
         return {"ok": True, **(await answer if inspect.isawaitable(answer) else answer)}
 
+    def is_active(self, membership_id: str) -> bool:
+        with self._lock:
+            return (self._state.data["members"].get(membership_id) or {}).get("status") == "active"
+
+    def admit_message(self, member: dict, size: int) -> None:
+        """One message of the member's for an agent here: it counts as a call and crosses the kernel as one."""
+        from .kernel import Action, Capability, Verdict
+
+        kernel = self._provided(self._kernel)
+        if kernel is None:
+            raise RoomPeerError("kernel_unavailable", 503)
+        self._take_call_budget(member)
+        decision = kernel(
+            Action(kind=KERNEL_KIND, agent=member["principal"], scope=f"room:{member['room_id']}", origin="room_peer",
+                   title=f"Remote member {member['member_id']} writes in room {member['room_id']}",
+                   payload={"room": member["room_id"], "member": member["member_id"], "member_hub": member["member_hub"],
+                            "tool": "message", "target": "message", "characters": size, "risk_tier": 0}),
+            Capability(token_id=self._broker_token(member), name="room.message"))
+        if decision.verdict is not Verdict.GRANT:
+            self._record("roompeer.kernel_denied", "message", membership=member["id"], principal=member["principal"],
+                         reason=decision.reason)
+            raise RoomPeerError("kernel_denied", 403)
+
     def _take_call_budget(self, member: dict) -> None:
         now = self._now()
         with self._lock:
@@ -1626,9 +1651,10 @@ class RoomPeerService:
                 member["copy"] = copy
                 self._state.save()
 
-    def note_link(self, link_id: str, *, follow: bool | None = None, copy: dict | None = None) -> None:
-        """Keep with a link whether its room is copied here, and how the copy stands."""
-        fields = {key: value for key, value in (("follow", follow), ("copy", copy)) if value is not None}
+    def note_link(self, link_id: str, *, follow: bool | None = None, copy: dict | None = None,
+                  chats: list[dict] | None = None) -> None:
+        """Keep with a link whether its room is copied here, how the copy stands, and the chats its hub answers."""
+        fields = {key: value for key, value in (("follow", follow), ("copy", copy), ("chats", chats)) if value is not None}
         with self._lock:
             link = self._state.data["links"].get(link_id)
             if link is not None and any(link.get(key) != value for key, value in fields.items()):
