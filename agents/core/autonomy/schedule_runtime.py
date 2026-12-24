@@ -12,7 +12,10 @@ Waking is not a licence, so the rules are about restraint, not throughput:
   supervisor's stop settlement; it cannot dispatch another step.
 * **A blocked run does not get poked.** It is waiting on the owner's decision;
   ticking it changes nothing and adds noise. It becomes due again only once the
-  decision lands and something resumes it.
+  decision lands and something resumes it. It does not outlive its own end, though
+  (H073): past its deadline, or with a limit spent and no ask left open, no answer can
+  resume it, so it is ``budget_spent`` and settled like any other. Before that an open
+  ask keeps it: the owner may still say yes to that one step.
 * **A parked run does not get poked either (H464).** A run waiting on a build, a
   deploy or a clock carries a barrier; while it holds, the run is skipped as
   ``waiting`` and no tick — so no step of budget — is spent asking "is it done
@@ -228,7 +231,7 @@ class ScheduleRuntime:
         if status == "stopping":
             return "stopping"
         if status == "blocked":
-            return "blocked"
+            return "budget_spent" if self._blocked_for_good(run) else "blocked"
         try:
             if self._ledger.budget_state(run.id)["exceeded"]:
                 return "budget_spent"
@@ -250,6 +253,18 @@ class ScheduleRuntime:
         if last is not None and (now - last) < interval - due_slack(interval):
             return "not_due"
         return ""
+
+    def _blocked_for_good(self, run: Any) -> bool:
+        """Whether no answer can move this blocked run any more. Writes nothing; a ledger
+        that cannot be read leaves the run waiting."""
+        try:
+            if not self._ledger.budget_state(run.id, settle=False)["exceeded"]:
+                return False
+            return (0 < run.deadline_at <= self._ledger.now()
+                    or not self._ledger.outstanding_asks(run.id, limit=1))
+        except Exception:
+            logger.debug("scheduler could not read a blocked run", exc_info=True)
+            return False
 
     def _clear_spent_barrier(self, run: Any) -> None:
         """A spent run is never ticked, so the barrier check never runs on it and a

@@ -8,7 +8,8 @@ card and a new run of it opens, with the budget the card shows and its hours cou
   of the fingerprint, so neither can be changed without a new card. The job itself cannot be edited, only paused,
   resumed, run now and removed.
 * Every step of every run asks as the steps of any goal do.
-* A time that comes while a run of the same goal still works opens no second one.
+* A time that comes while a run of the same goal still works opens no second one. A run whose hours are over no
+  longer works, answered or not.
 """
 from __future__ import annotations
 
@@ -26,6 +27,9 @@ MAX_PER_DAY = 24
 MAX_TEXT = 120
 #: The hours one run has, as a goal that is done once.
 RUN_SECONDS = 24 * 3600
+#: How far apart the scheduler may start the same daily time on two days. A run that waits for the owner and has no
+#: more than this left is over: without it one missed request would also cost a daily goal its next day.
+START_JITTER = 60.0
 
 
 class RepeatRefused(ValueError):
@@ -113,6 +117,18 @@ def start(orch: Any, goal: Any, card: int) -> Any:
         return job
 
 
+def _end_if_over(ledger: Any, job: Any) -> None:
+    """End the run before when its hours are up and the sweep that ends such a run has not come yet."""
+    before = working(ledger, job)
+    if before is None or not before.deadline_at:
+        return
+    left = before.deadline_at - ledger.now()
+    if left <= (START_JITTER if before.status == "blocked" else 0):
+        if before.status != "stopping":
+            ledger.request_stop(before.id, reason="budget:deadline")
+        ledger.settle_stop(before.id)
+
+
 async def open_due(orch: Any, job: Any) -> str:
     """Open the run *job* is due for, and say what happened. What stands in the way is raised, so that the job
     records a failure and pauses after three."""
@@ -130,6 +146,10 @@ async def open_due(orch: Any, job: Any) -> str:
     if not goal.repeats or goal.repeats["cron"] != job.cron:
         raise RuntimeError("this is not the time the card approved; propose the goal again")
     try:
+        await asyncio.to_thread(_end_if_over, ledger, job)
+    except WorkRunError as exc:                     # a sweep settled it at the same moment
+        logger.debug("run of %s was already settling: %s", job.id, exc.reason)
+    try:
         run = await asyncio.to_thread(ledger.open_run, goal, budget=goal.budget, occurrence=f"{job.id}:{time.time_ns()}")
     except WorkRunError as exc:
         if exc.reason == "run_still_working":
@@ -141,6 +161,13 @@ async def open_due(orch: Any, job: Any) -> str:
 def working(ledger: Any, job: Any) -> Any:
     """The run of *job* that still works, or None."""
     return next((run for run in ledger.runs_for_approval(job.action["approval"], limit=1) if not run.terminal), None)
+
+
+def _outcome(run: Any) -> str:
+    """How a run went, with the reason when it did not get to its end."""
+    if run.stop_reason in {"budget:seconds", "budget:deadline"}:
+        return f"{run.status}, its time ran out"
+    return f"{run.status}, its steps ran out" if run.stop_reason == "budget:steps" else run.status
 
 
 def view(orch: Any, ledger: Any, jobs: list[Any]) -> list[dict[str, Any]]:
@@ -156,7 +183,7 @@ def view(orch: Any, ledger: Any, jobs: list[Any]) -> list[dict[str, Any]]:
         elif job.id in due:
             facts.append(f"next run {owner_clock.shown(datetime.fromisoformat(due[job.id]))}")
         before = ledger.runs_for_approval(job.action["approval"], limit=1)
-        facts.append(f"last run {before[0].id} of {owner_clock.shown(before[0].started_at)}: {before[0].status}" if before
+        facts.append(f"last run {before[0].id} of {owner_clock.shown(before[0].started_at)}: {_outcome(before[0])}" if before
                      else "no run yet")
         rows.append({"id": job.id, "title": job.name, "paused": not job.runnable, "when": "; ".join(facts)})
     return rows

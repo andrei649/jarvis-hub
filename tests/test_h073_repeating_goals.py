@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from datetime import datetime
 
 import pytest
@@ -17,6 +18,7 @@ from agents.core import owner_clock
 from agents.core.autonomy import goal_contract, goal_intake, goal_repeats
 from agents.core.autonomy.goal_contract import GoalContractError
 from agents.core.autonomy.jobs import JobRunner, JobStore
+from agents.core.autonomy.queue import TaskQueueError
 from agents.core.autonomy.work_runs import WorkRunError
 from agents.core.routers import company
 from tests.goal_loop_world import goal_world  # noqa: F401
@@ -58,10 +60,18 @@ class Weeks:
             self.world.run_id = new[0].id
         return new[0] if new else None
 
+    def later(self, seconds):
+        """The hub's clock and the ledger's, *seconds* after the test began."""
+        now = lambda: self.real() + seconds  # noqa: E731
+        self.monkeypatch.setattr(time, "time", now)
+        self.world.ledger._clock = now
+        self.world.rebuild()
+
 
 @pytest.fixture
-async def weeks(goal_world, tmp_path):  # noqa: F811
+async def weeks(goal_world, tmp_path, monkeypatch):  # noqa: F811
     made = Weeks(goal_world, tmp_path / "jobs.db")
+    made.monkeypatch, made.real = monkeypatch, time.time
     yield made
     made.stop_hub()
 
@@ -126,6 +136,91 @@ async def test_it_goes_on_after_a_restart_and_a_stopped_one_does_not_come_back(w
     with pytest.raises(ValueError, match="was stopped"):
         goal_repeats.start(world.orch, goal, weeks.card)
     assert goal_repeats.jobs_of(world.orch) == []
+
+
+HOUR = 3600
+
+
+@pytest.mark.parametrize("answered_after", [None, 20, 30])
+async def test_a_request_nobody_answered_in_time_costs_one_run_and_not_the_goal(weeks, answered_after):
+    world = weeks.world
+    await weeks.propose()
+    first = await weeks.due()
+    await world.sweep()
+    (step,) = world.steps()
+    for hour in (6, 20, 23.9, 24.1, 30, 48):
+        weeks.later(hour * HOUR)
+        await world.sweep()
+        ended = hour > 24 or answered_after == 20 and hour > 20
+        assert world.run.status == ("stopped" if ended else "blocked"), hour
+        if answered_after == hour and not ended:
+            await world.decide(step.task_id)
+            assert world.queue.get(step.task_id).status == "done"           # that one step, and no further
+        elif answered_after == hour:
+            with pytest.raises(TaskQueueError):         # it is not in the inbox any more, so nothing runs
+                await world.worker.apply_decision(step.task_id, "accept", decided_by="owner-42")
+    task = world.queue.get(step.task_id)
+    if answered_after == 20:
+        assert (task.status, task.decided_by) == ("done", "owner-42")
+    else:
+        assert (task.status, task.decision, world.prompts) == ("rejected", "withdrawn: the goal run that asked has ended", [])
+    assert world.ledger.outstanding_asks(first.id) == [] and world.ledger.ended_with_asks() == []
+    assert f"last run {first.id} of " in (said := await world.say("/goal status")) and "stopped, its time ran out" in said
+    assert "Running goals:" not in said
+
+    weeks.later(7 * 24 * HOUR)
+    second = await weeks.due()
+    assert second is not None and second.id != first.id and weeks.fired.summary == f"opened run {second.id}"
+    assert await world.go() == "succeeded", world.run.stop_reason
+
+
+async def test_a_daily_goal_keeps_its_next_day_when_a_request_was_missed(weeks):
+    world = weeks.world
+    await weeks.propose(GOAL.replace("monday", "day"))
+    first = await weeks.due()
+    await world.sweep()
+    weeks.later(23 * HOUR)                              # it waits, and its hours are not over
+    assert await weeks.due() is None and world.ledger.get(first.id).status == "blocked"
+    weeks.later(24 * HOUR - 5)                          # the same time a day later, and the scheduler is a little early
+    second = await weeks.due()
+    assert second is not None and world.ledger.get(first.id).stop_reason == "budget:deadline"
+    assert world.ledger.get(first.id).status == "stopped" and second.deadline_at > first.deadline_at
+    await world.sweep()
+    asked = [world.ledger.steps(run.id)[0].task_id for run in (first, second)]
+    assert [world.queue.get(task).status for task in asked] == ["rejected", "blocked"]      # one request in the inbox
+
+
+async def test_a_goal_done_once_ends_at_its_deadline_too_and_a_stop_takes_its_request_back(weeks):
+    world = weeks.world
+    once = GOAL.replace("every: monday at 9\n", "")
+    await world.open(once)
+    await world.sweep()
+    waits = world.steps()[0].task_id
+    assert "takes no further step" in await world.say("/goal stop")
+    await world.sweep()
+    assert (world.run.status, world.run.stop_reason, world.queue.get(waits).status) == ("stopped", "owner", "rejected")
+
+    await world.open(once)
+    await world.sweep()
+    waits = world.steps()[0].task_id
+    weeks.later(25 * HOUR)
+    assert await world.sweep() == "stopped" and world.queue.get(waits).status == "rejected"
+    changed = world.queue.get(waits).updated_at
+    await world.sweep()                                 # and it rests: nothing is written about it again
+    assert world.queue.get(waits).updated_at == changed and world.prompts == []
+
+
+async def test_a_request_the_owner_accepted_is_not_taken_back(weeks):
+    world = weeks.world
+    await weeks.propose()
+    await weeks.due()
+    await world.sweep()
+    (step,) = world.steps()
+    world.ledger.request_stop(world.run_id)
+    await world.worker.apply_decision(step.task_id, "accept", decided_by="owner-42")        # accepted, not yet started
+    await world.sweep()
+    task = world.queue.get(step.task_id)
+    assert (task.status, task.decided_by) == ("approved", "owner-42") and world.steps()[0].outcome == "ok"
 
 
 async def test_a_declined_card_schedules_nothing(weeks):

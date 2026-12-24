@@ -125,6 +125,10 @@ _SQL_ACTIVE_RUNS = (
     "SELECT * FROM runs WHERE status NOT IN (?, ?, ?, ?) "
     "ORDER BY updated_at DESC LIMIT ?"
 )
+_SQL_ENDED_WITH_ASKS = (
+    "SELECT DISTINCT runs.id FROM steps JOIN runs ON runs.id = steps.run_id "
+    "WHERE steps.outcome = 'queued' AND runs.status IN (?, ?, ?, ?) LIMIT ?"
+)
 if _SQL_OPEN_FOR_GOAL.count("?") != len(_TERMINAL_ORDER) + 1:
     raise RuntimeError(
         "work-run terminal statuses changed; update the placeholders in the queries above"
@@ -1229,6 +1233,12 @@ class WorkRunLedger:
                 (run_id, limit),
             ).fetchall()
         return [self._row_to_step(row) for row in rows]
+
+    def ended_with_asks(self, *, limit: int = 50) -> list[str]:
+        """The finished runs that still have a step waiting on a decision (H073)."""
+        with self._lock:
+            rows = self._conn.execute(_SQL_ENDED_WITH_ASKS, (*_TERMINAL_ORDER, int(limit))).fetchall()
+        return [row["id"] for row in rows]
 
     def run_waiting_on(self, task_id: int) -> str | None:
         """The run blocked on this durable task, if any.

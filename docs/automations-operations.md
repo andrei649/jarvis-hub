@@ -73,8 +73,10 @@ verify: plan tasks completed
 ```
 
 - You approve it once. The card says when it repeats, on your clock, and approving it opens no run yet. Any time that a [scheduled job](#inspect-and-maintain-scheduled-jobs) understands will do, such as `every: weekdays at 8`, `every: 2 hours` or `every: 0 9 1 * *`, at most 24 times a day.
-- Each time, a new run opens with the steps, checks and budget of the card, and 24 hours to finish. Its steps ask for your approval like those of any goal.
-- A time that comes while the run before it still works is left out, and the job's history says so.
+- Each time, a new run opens with the steps, checks and budget of the card. Its steps ask for your approval like those of any goal.
+- A run works for the hours of its budget (8h, as the card says) and is over 24 hours after it opened. Waiting for your answer uses those hours too, apart from the first few minutes of each request. If you answer after the budget's hours and before the 24 are over, that one step is still done and the run then ends without its check.
+- A request you did not answer by the end of its run costs that run and not the goal. The run stops, its request leaves the decision inbox, and the next time opens a new run. `/goal status` says that the time ran out.
+- A time that comes while the run before it still works, or still waits for your answer, is left out, and the job's history says so. An hourly goal therefore waits up to 24 hours for one answer.
 - `/goal status` shows when it is next due and how the last run went. `/goal pause <id>`, `/goal resume <id>` and `/goal stop <id>` hold, release and end it; stopping also ends the run that works now. **Company Room** lists it under **Goals that repeat**, and the Jobs page shows its history and can run it now.
 - To change its steps or its time, stop it and propose it again.
 - Every run looks at the same files, so a file check can hold because of what an earlier run left.
@@ -91,7 +93,7 @@ A goal ends as:
 - **failed**: a check does not hold and there is no further attempt. It was the last one, you declined a step or a gate, a check is only words, or too few steps are left in the budget.
 - **stopped**: you stopped it, or a time or step budget ran out. The reason is on the run.
 
-A stop or a pause always comes before another attempt, also after a restart. Stopping a goal cannot undo work already done. Inspect tasks already in the queue separately.
+A stop or a pause always comes before another attempt, also after a restart. Stopping a goal cannot undo work already done. When a run ends, for whatever reason, the next sweep takes the requests it still had open out of the decision inbox. A step you had already accepted is not taken back: inspect it in the queue.
 
 ### What is pinned
 

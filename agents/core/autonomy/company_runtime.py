@@ -145,6 +145,12 @@ class CompanyRuntime:
         except Exception as exc:
             logger.warning("company sweep failed", exc_info=True)
             return {"ok": False, "swept": 0, "reason": exc.__class__.__name__}
+        if self.parts.reconciler is not None:
+            # After the sweep, so that a run it settled leaves no request behind (H073).
+            try:
+                self.parts.reconciler.close_ended()
+            except Exception:
+                logger.warning("could not look for the requests of finished runs", exc_info=True)
         return {
             "ok": True,
             "swept": len(result.ticked),
@@ -200,6 +206,29 @@ def _queue_reader(orch: Any, read_task: Any) -> Callable[[int], Any] | None:
         queue = getattr(orch, name, None)
         candidates.append(getattr(queue, "get", None) if queue is not None else None)
     return _first_callable(*candidates)
+
+
+def _request_withdrawer(orch: Any) -> Callable[[int], Any] | None:
+    """What rejects one request nobody answered, in the hub's own name (H073).
+
+    It only ever narrows: a request that was accepted, or whose status changed since it was
+    read, is left as it is."""
+    from .queue import TaskQueue, TaskStatus
+
+    queue = getattr(orch, "autonomy_queue", None)
+    if not isinstance(queue, TaskQueue):
+        return None
+
+    def withdraw(task_id: int) -> None:
+        task = queue.get(task_id)
+        status = TaskStatus(task.status) if task is not None else None
+        if status not in {TaskStatus.PROPOSED, TaskStatus.BLOCKED, TaskStatus.DEFERRED}:
+            return
+        reason = "the goal run that asked has ended"
+        queue.transition(task_id, TaskStatus.REJECTED, decided_by="scheduler", decision=f"withdrawn: {reason}",
+                         result={"status": "withdrawn", "reason": reason}, expected_status=status)
+
+    return withdraw
 
 
 def _governed_intake(orch: Any, enqueue: Any) -> Callable[..., Any] | None:
@@ -420,7 +449,7 @@ def build_company_runtime(
         reasons.append("no task queue bound — a blocked run can never be resumed")
         reconciler = None
     else:
-        reconciler = PendingRequests(ledger, read_task=reader)
+        reconciler = PendingRequests(ledger, read_task=reader, withdraw=_request_withdrawer(orch))
 
     intake = _governed_intake(orch, enqueue)
     if intake is None:
