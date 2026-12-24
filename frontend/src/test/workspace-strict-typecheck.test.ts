@@ -39,7 +39,7 @@ function errorsIn(out, file) {
   return out.split(/\r?\n/).filter((line) => line.startsWith(`${file}(`)).map((line) => /error (TS\d+)/.exec(line)?.[1]);
 }
 
-it('a null mistake in a real Workspace screen fails the strict check and passes the ordinary one', () => {
+it('null and untyped mistakes in a real Workspace screen fail the strict check and pass the ordinary one', () => {
   for (const path of ['src/workspace', 'src/base-path.ts', 'src/markdown.tsx', 'src/api/page-origin.ts']) {
     cpSync(join(FRONTEND, path), join(project, path), { recursive: true });
   }
@@ -49,13 +49,15 @@ it('a null mistake in a real Workspace screen fails the strict check and passes 
     'export const planted = (stats: ReturnType<typeof useAsync<UsageStats>>) => stats.data.daily.length;',
     'export const label: string = null;',
     'export const untyped = (row) => row.name;',
+    'export const missing = (stats: UsageStats) => stats.noSuchField;',
     '',
   ].join('\n'));
 
-  expect(errorsIn(check('typecheck').out, screen)).toEqual([]);
+  // The ordinary check reports only the missing field, which also shows that it really ran.
+  expect(errorsIn(check('typecheck').out, screen)).toEqual(['TS2339']);
   const strict = check('typecheck:strict');
   expect(strict.ok).toBe(false);
-  expect(errorsIn(strict.out, screen)).toEqual(expect.arrayContaining(['TS18047', 'TS2322', 'TS7006']));
+  expect(errorsIn(strict.out, screen)).toEqual(expect.arrayContaining(['TS18047', 'TS2322', 'TS7006', 'TS2339']));
 }, 60_000);
 
 it('the strict check covers a new Workspace folder, passes correct code and leaves the rest of src alone', () => {
