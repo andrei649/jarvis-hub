@@ -17,13 +17,25 @@ import pytest
 
 from agents.cli.nerva import EXIT_OK, Context, main
 from agents.core import env_alias, env_config, env_registry, settings_db
-from scripts import gen_env_registry
+from scripts import env_registry_reviewed, gen_env_registry
+from tests import env_registry_built
 
 SECRET = "sk-h264-never-printed-0123456789"
 
 
+_COMMITTED = env_registry.REGISTRY_FILE
+
+
+@pytest.fixture(autouse=True)
+def built_registry(monkeypatch, tmp_path_factory):
+    """Every test below reads the registry this checkout's generator writes."""
+    env_registry_built.use(monkeypatch, tmp_path_factory.mktemp("registry"))
+    yield
+    env_registry_built.clear()
+
+
 def test_the_committed_registry_is_what_the_generator_writes():
-    assert gen_env_registry.render(gen_env_registry.build()) == env_registry.REGISTRY_FILE.read_text(encoding="utf-8"), \
+    assert gen_env_registry.render(env_registry_built.document()) == _COMMITTED.read_text(encoding="utf-8"), \
         "run python scripts/gen_env_registry.py"
 
 
@@ -32,7 +44,7 @@ def test_every_hub_variable_is_declared_with_both_spellings_and_a_type():
     for suffix in env_config.HUB_ENV_SUFFIXES:
         entry = entries["NERVA_" + suffix]
         assert entry["aliases"] == ["JARVIS_" + suffix]
-        assert entry["type"] in {"flag", "text", "list", "int", "float", "json", "int_map", "path", "credential"}
+        assert entry["type"] in env_registry_reviewed.TYPES
         assert env_registry.canonical("JARVIS_" + suffix) == "NERVA_" + suffix
     # run-time families are known too
     assert env_registry.is_known("NERVA_ROLE_VISION_MODEL") and env_registry.is_known("JARVIS_VLM_PRESET_X")
@@ -74,7 +86,7 @@ def test_status_says_set_and_where_never_the_value():
     assert rows["NERVA_ADMIN_TOKEN"]["set"] and "default" not in rows["NERVA_ADMIN_TOKEN"]
     assert not rows["NERVA_STRICT_LOCAL"]["set"]
     assert all(set(row) <= {"name", "set", "layer", "namespace", "type", "purpose", "required_when",
-                            "section", "default"} for row in rows.values())
+                            "section", "default", "default_rule", "applies"} for row in rows.values())
 
 
 def test_unread_names_get_a_suggestion_and_known_names_none():

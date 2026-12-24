@@ -2,10 +2,14 @@
 
 ``env_registry.json`` (written by ``scripts/gen_env_registry.py``, kept fresh by
 ``tests/test_h264_env_registry.py``) lists each hub variable under its preferred
-``NERVA_`` name with the deprecated ``JARVIS_`` spelling, its type and shipped default
-(measured from the typed getter calls), what it is for (from ``.env.example`` and
-``docs/FLAGS.md``) and whether the docs call it required for some setup; plus the other
-names ``.env.example`` tells the owner to set (provider keys, channel tokens).
+``NERVA_`` name with the deprecated ``JARVIS_`` spelling, and every other name Nerva takes
+from the environment (provider keys, the Workspace's settings, what the installers and the
+desktop app read). Each entry has a purpose, a type, a shipped default (``default``) or the
+sentence that stands for one (``default_rule``: "none: no cap", "computed: <data root>/…"),
+and what it applies to (``applies``: the part of Nerva, the condition, the systems, what has
+to restart and where a value can be written). The generator refuses to write an entry that
+lacks one of them. A registry an older build wrote has no ``default_rule`` and no
+``applies``; every reader here takes that as "not said".
 
 This module answers three questions without ever reading or returning a value:
 
@@ -108,8 +112,8 @@ def unread(names: Iterable[str]) -> list[dict[str, Any]]:
 def status(table: Mapping[str, Mapping[str, Any]]) -> list[dict[str, Any]]:
     """One row per registry variable: ``name``, ``set`` and the ``layer`` that supplies it
     (from an ``env_provenance.derive`` table, keyed by the hub's own spelling), plus its
-    type, shipped default (never for a credential), purpose and when it is required.
-    Never a value."""
+    type, shipped default or the sentence that stands for one (never a credential's
+    value), purpose, what it applies to and when it is required. Never a value."""
     from agents.core import env_alias
 
     rows: list[dict[str, Any]] = []
@@ -119,11 +123,51 @@ def status(table: Mapping[str, Mapping[str, Any]]) -> list[dict[str, Any]]:
         row = {"name": name, "set": hit is not None, "layer": (hit or {}).get("layer"),
                "namespace": entry.get("namespace"), "type": entry.get("type"),
                "purpose": entry.get("purpose") or "", "required_when": entry.get("required_when") or "",
-               "section": entry.get("section") or ""}
+               "section": entry.get("section") or "", "default_rule": entry.get("default_rule") or "",
+               "applies": dict(entry.get("applies") or {})}
         if entry.get("type") != "credential" and entry.get("default") is not None:
             row["default"] = entry["default"]
         rows.append(row)
     return rows
+
+
+def default_text(entry: Mapping[str, Any]) -> str:
+    """What holds while the variable is unset, for a person: ``default 60`` or the
+    registry's sentence; ``""`` when the registry does not say. Takes an entry or a
+    :func:`status` row."""
+    rule = entry.get("default_rule")
+    if rule:
+        return str(rule)
+    default = entry.get("default")
+    if default is None or entry.get("type") == "credential":
+        return ""
+    return "default computed at run time" if default == "(computed)" else f"default {json.dumps(default, ensure_ascii=False)}"
+
+
+def applies_text(entry: Mapping[str, Any]) -> str:
+    """What the variable applies to, for a person: the part of Nerva and its condition, the
+    systems when it does not work on all of them, what a change needs, and where it is set
+    when a ``.env`` file is not the place; ``""`` when the registry does not say."""
+    applies = entry.get("applies") or {}
+    if not applies.get("feature"):
+        return ""
+    when, platform = applies.get("when") or "", applies.get("platform") or "any"
+    parts = [applies["feature"] + (f", when {when}" if when and when != "always" else "")]
+    if platform != "any":
+        parts.append(f"{platform} only")
+    if applies.get("takes_effect"):
+        parts.append(f"a change takes effect {applies['takes_effect']}")
+    if applies.get("set_in") and not applies["set_in"].startswith("a .env file"):
+        parts.append(f"set it in {applies['set_in']}")
+    return "; ".join(parts)
+
+
+def waits_for_the_hub(entry: Mapping[str, Any]) -> bool:
+    """False for a variable that only a command, the desktop app, an installer or the
+    container reads: a restart of the hub does nothing for it. An entry that does not say
+    counts as the hub's."""
+    effect = (entry.get("applies") or {}).get("takes_effect") or ""
+    return not effect.startswith(("the next time", "after a restart of the desktop app", "once the container"))
 
 
 def introduced_since(previous: Iterable[str]) -> list[str]:
@@ -141,5 +185,5 @@ def documented_share() -> tuple[int, int]:
     return sum(1 for e in hub if e.get("purpose")), len(hub)
 
 
-__all__ = ["HUB_PREFIXES", "REGISTRY_FILE", "canonical", "documented_share", "entries", "introduced_since",
-           "is_known", "load", "status", "suggestion", "unread"]
+__all__ = ["HUB_PREFIXES", "REGISTRY_FILE", "applies_text", "canonical", "default_text", "documented_share",
+           "entries", "introduced_since", "is_known", "load", "status", "suggestion", "unread", "waits_for_the_hub"]

@@ -86,6 +86,11 @@ NOT_POSTURE = {
     "JARVIS_TASK_MAX_SECONDS": "junk falls back to autonomy.task_max_seconds, which is always finite",
     "JARVIS_UPDATE_MAX_BOOTS": "when an update is rolled back",
     "JARVIS_VRAM_RESERVE_MB": "model fit planning",
+    "CURL_CA_BUNDLE": "another program's own setting; the hub refuses to start on an unreadable file",
+    "REQUESTS_CA_BUNDLE": "another program's own setting; the hub refuses to start on an unreadable file",
+    "FORWARDED_ALLOW_IPS": "uvicorn's own list for a hub started without serve.py, which switches that layer off",
+    "PYTHON_DOTENV_DISABLED": "whether .env files are read at all; every protection keeps its own default",
+    "NERVA_DESKTOP_BACKGROUND_THROTTLING": "how much power the desktop window uses in the background",
     "JARVIS_RESTORE_STAGE_TTL_HOURS": "when a staged restore expires",
     "JARVIS_VAULT_BUILD_SOURCE_DIRS": "which folders a local index build watches",
     "NERVA_VAULT_BUILD_SOURCE_DIRS": "which folders a local index build watches",
@@ -284,6 +289,7 @@ def _narrow_probes(tmp_path, folder_policy):
         "JARVIS_LM_STUDIO_URL": ("qzxyv", elsewhere("lm-studio")),
         "EMBED_BASE_URL": ("qzxyv", lambda: _raises(
             lambda: _embedding_target(tmp_path), httpx.UnsupportedProtocol)),
+        "OLLAMA_HOST": ("http://[qzxyv", lambda: _embeds_on_this_machine(tmp_path)),
         "JARVIS_ROLE_VISION_PROVIDER": ("openruoter", lambda: _raises(vlm.resolve_vlm_config, vlm.VLMNotConfigured)),
         "JARVIS_TRUSTED_PROXY": ("ture", lambda: proxy_trust.resolve_trusted_proxies() == ()),
         "JARVIS_CORS_ORIGINS": ("qzxyv,*", lambda: normalize_cors_origins(
@@ -325,6 +331,13 @@ def _sso_names_nobody() -> bool:
 
     request = Request({"type": "http", "headers": [(b"x-forwarded-email", b"a@example.test")]})
     return config.sso_header() == "???" and request.headers.getlist(config.sso_header()) == []
+
+
+def _embeds_on_this_machine(tmp_path) -> bool:
+    """An Ollama address nobody can read: the text is hashed here and sent nowhere."""
+    from agents.core.ingestion.embedder import Embedder
+
+    return Embedder(backend="ollama", model="any", cache_dir=str(tmp_path)).backend == "hash"
 
 
 def _embedding_target(tmp_path):

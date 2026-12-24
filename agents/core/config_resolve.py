@@ -156,7 +156,8 @@ def explain_env(name: str, environ: Mapping[str, str]) -> dict[str, Any] | None:
                 ep.LABELS.get(hit["layer"], hit["layer"]) if hit else ("default" if layers else "unset"))
     return {"name": canonical or _plain(name), "kind": "environment", "set": bool(hit) or pinned,
             "supplied_by": supplied, "layers": layers, "type": entry.get("type"),
-            "purpose": entry.get("purpose") or "", "known": canonical is not None}
+            "purpose": entry.get("purpose") or "", "default_rule": entry.get("default_rule") or "",
+            "applies": dict(entry.get("applies") or {}), "known": canonical is not None}
 
 
 def env_surface(environ: Mapping[str, str]) -> tuple[dict, list[str]]:

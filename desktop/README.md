@@ -146,7 +146,7 @@ drag the bottom-right corner to resize, or choose **Reset layout** (`Resetează 
 **Hide chat** (`Ascunde conversația plutitoare`) and the native close action hide the window; the tray brings it back.
 **Open in app** / **Open Nerva** (`Deschide Nerva`) focuses the normal Chat view. Main-window close also hides to tray;
 choose **Quit Nerva** (`Închide Nerva`) in the tray or the normal application Quit command to exit. Tray menu items,
-listening indicator titles/tooltips, and notification fallback strings initialize from `NERVA_DESKTOP_LANG` / `LC_ALL` /
+listening indicator titles/tooltips, and notification fallback strings initialize from `NERVA_LANG` / `LC_ALL` /
 `LANG` and update live whenever the HUD switches between English and Romanian.
 
 Both windows use the same origin, persistent webview data store, existing HUD token

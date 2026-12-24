@@ -345,6 +345,9 @@ def _variables(environ: Mapping[str, str]) -> tuple[list[dict], list[str]]:
             also.append(KEY_STORE)
         row = {"name": oc.shown_name(name), "supplied_by": source, "also_set_in": also,
                "applies": offered["applies"] if offered else oc.APPLIES_TEXT[oc.RESTART]}
+        entry = env_registry.entries().get(shown, {})
+        if offered is None and not env_registry.waits_for_the_hub(entry):
+            row["applies"] = f"takes effect {entry['applies']['takes_effect']}"
         if offered is not None and not offered["secret"]:
             row["value"] = offered.get("value")
         if name in backed and name not in pins:

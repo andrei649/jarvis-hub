@@ -3006,7 +3006,7 @@ def _config_explain(ns: argparse.Namespace, ctx: Context, settings: Any) -> int:
     """H248 — ``nerva config get NAME --explain``: the value in effect and the plane that
     supplied it, then every plane that has a say. Secrets stay masked (``--reveal`` does not
     apply here); an environment variable is reported set/unset per layer, never a value."""
-    from agents.core import config_resolve
+    from agents.core import config_resolve, env_registry
 
     name = ns.name
     if not name.startswith(("agents.", "NERVA_", "JARVIS_")) and "." in name:
@@ -3031,7 +3031,11 @@ def _config_explain(ns: argparse.Namespace, ctx: Context, settings: Any) -> int:
         ctx.say(f"{view['name']}: {state}  (supplied by: {view['supplied_by']})"
                 + ("" if view["known"] else "  — nothing in this build reads it"))
         if view.get("purpose"):
-            ctx.say(f"  → {_plain(view['purpose'], 200)}")
+            ctx.say(f"  → {_plain(view['purpose'], 240)}")
+        if view.get("default_rule") and not view["set"]:
+            ctx.say(f"  unset: {_plain(view['default_rule'], 200)}")
+        if applies := env_registry.applies_text(view):
+            ctx.say(f"  {_plain(view['type'], 20)} · {_plain(applies, 400)}")
     else:
         ctx.say(f"{view['name']} = {json.dumps(view['value'], ensure_ascii=False)}  "
                 f"(supplied by: {view['supplied_by']})")
@@ -3402,8 +3406,9 @@ def _unread_lines(names: list[str]) -> list[str]:
 
 def _config_env(ns: argparse.Namespace, ctx: Context) -> int:
     """``nerva config env`` — Hermes's ``config check`` environment half: every variable the
-    registry declares, ✓ set (and the layer that supplies it) or ○ unset, with what it is
-    for; then the names that look like Nerva configuration but that nothing reads."""
+    registry declares, ✓ set (and the layer that supplies it) or ○ unset (and what holds
+    then), with what it is for, its type and what it applies to; then the names that look
+    like Nerva configuration but that nothing reads."""
     from agents.core import env_provenance as ep
     from agents.core import env_registry
 
@@ -3423,15 +3428,15 @@ def _config_env(ns: argparse.Namespace, ctx: Context) -> int:
             line = f"  ✓ {row['name']}  ({ep.LABELS.get(row['layer'], row['layer'])})"
         else:
             line = f"  ○ {row['name']}"
-            if row.get("default") == "(computed)":
-                line += "  (default computed at run time)"
-            elif "default" in row:
-                line += f"  (default {_plain(json.dumps(row['default'], ensure_ascii=False), 60)})"
+            if shipped := env_registry.default_text(row):
+                line += f"  ({_plain(shipped, 200)})"
         if row["purpose"]:
-            line += f" → {_plain(row['purpose'], 160)}"
+            line += f" → {_plain(row['purpose'], 240)}"
         if row["required_when"] and not row["set"]:
             line += f"  [{_plain(row['required_when'], 80)}]"
         ctx.say(line)
+        if applies := env_registry.applies_text(row):
+            ctx.say(f"      {_plain(row['type'], 20)} · {_plain(applies, 400)}")
     ctx.say(f"{sum(1 for row in every if row['set'])} of {len(every)} declared variables set")
     for line in _unread_lines(names):
         ctx.say(line)
@@ -3636,12 +3641,15 @@ def _migration_report_lines(settings: Any) -> list[str]:
         lines.append(f"  {len(news)} new setting(s): {shown} (`nerva config list` shows them)")
     entries = env_registry.entries()
     new_env = report.get("new_env")
-    for name in (new_env if isinstance(new_env, list) else [])[:40]:
+    new_env = new_env if isinstance(new_env, list) else []
+    for name in new_env[:40]:
         if not isinstance(name, str):
             damaged += 1
             continue
         purpose = (entries.get(name) or {}).get("purpose") or ""
         lines.append(f"  new environment variable {_plain(name, 128)}" + (f" → {_plain(purpose, 120)}" if purpose else ""))
+    if len(new_env) > 40:
+        lines.append(f"  … and {len(new_env) - 40} more new environment variables (`nerva config env` lists them all)")
     if report.get("refused"):
         lines.append(f"  ✗ {_report_text(report.get('detail') or report['refused'], 300)}")
     if damaged:

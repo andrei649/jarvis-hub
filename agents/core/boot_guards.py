@@ -262,6 +262,8 @@ POSTURE_VALUES: tuple[PostureValue, ...] = (
                  "the machine at this address reads what is sent to the model"),
     PostureValue("EMBED_BASE_URL", "LM Studio on this machine", NARROWS,
                  "the machine at this address reads each memory it indexes"),
+    PostureValue("OLLAMA_HOST", "Ollama on this machine", NARROWS,
+                 "with EMBED_BACKEND=ollama the machine at this address reads each memory it indexes"),
     PostureValue("JARVIS_ROLE_VISION_PROVIDER", "the JARVIS_VLM_* settings", NARROWS,
                  "a cloud provider named here receives the pictures you ask about"),
     # What the network edge trusts.
@@ -284,7 +286,7 @@ POSTURE_VALUES: tuple[PostureValue, ...] = (
     # Where the tools may reach.
     PostureValue("JARVIS_FILE_ROOTS", "the workspace folder", NARROWS,
                  "each folder is readable to the model, and writable after approval"),
-    PostureValue("JARVIS_FILE_BROWSER_DIRS", "the user's document folders", NARROWS,
+    PostureValue("JARVIS_FILE_BROWSER_DIRS", "Nerva's own workspace, outputs and reports folders", NARROWS,
                  "each folder is open to the HUD file browser"),
     PostureValue("JARVIS_TERMINAL_LOCAL_ROOTS", "the workspace folder", REFUSES,
                  "each folder is a place approved commands may run in, and a relative one would be read "

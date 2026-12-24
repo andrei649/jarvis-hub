@@ -20,6 +20,8 @@ from __future__ import annotations
 import os
 import re
 
+from agents.core.env_config import truthy
+
 _DEFAULT_MAX_KEEP = 200
 # Quant tags as they appear in GGUF ids/filenames: Q4_K_M, Q8_0, IQ3_XXS, F16, BF16…
 _QUANT_RE = re.compile(r"\b(IQ\d\w*|Q\d\w*|BF16|F16|F32)\b", re.IGNORECASE)
@@ -123,4 +125,4 @@ def default_registry_if_enabled(env=None) -> ModelInfoRegistry | None:
     else ``None`` — the opt-in switch. ``None`` → the tracer records no ``model_info``
     and the read surface reports ``enabled: false`` (byte-identical default)."""
     e = os.environ if env is None else env
-    return ModelInfoRegistry() if e.get("JARVIS_MODEL_INFO") else None
+    return ModelInfoRegistry() if truthy(e.get("JARVIS_MODEL_INFO")) else None

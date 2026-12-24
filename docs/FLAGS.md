@@ -2950,36 +2950,58 @@ snippets (`scripts/gen_api_sweep.py`, text for a human to paste).
 
 ## What each variable is for — `nerva config env` (H264)
 
-`nerva config env` lists the variables the hub reads by name, set or unset, with their shipped
-default and purpose (`--json` adds the type), and never a value. Names built at run time are
-recognised but not listed one by one, so they have no purpose, type or default there:
-`NERVA_ROLE_*`, `NERVA_VLM_*` and `NERVA_TERMINAL_SSH_*` (the SSH host switch, its host list,
-its known-hosts file and its connect timeout). `nerva config check` and
-`nerva doctor` use the same list to name a variable set in a `.env` file that nothing reads.
-The list is `agents/core/env_registry.json`, which `python scripts/gen_env_registry.py`
-writes from the typed reads in the code, `.env.example` and this page.
+`nerva config env` lists every variable that configures Nerva, set or unset, and never a value.
+That is the hub's own variables, the provider keys and account tokens, the Workspace's
+settings, and what the command line, the desktop app, the installers and the container read.
+Each one shows:
+
+- what holds while it is unset: a default (`default 60`), or a sentence when there is no single
+  value (`none: no cap`, `computed: <data root>/logs/jarvis.log …`). A key never shows one;
+- what it is for;
+- its type: `flag`, `int`, `float`, `text`, `choice`, `url`, `path`, `paths`, `list`, `json`,
+  `int_map` or `credential`;
+- what it applies to: the part of Nerva and the condition under which it does anything, the
+  systems when it does not work on all of them, when a change takes effect, and where it is
+  set when a `.env` file is not the place.
+
+`--json` gives the same fields. `nerva config get NAME --explain` shows them for one variable.
+The members of the families whose names are built at run time (`NERVA_ROLE_*`, `NERVA_VLM_*`,
+`NERVA_TERMINAL_SSH_*`) are listed too, and so is the list of several keys a cloud provider
+takes under its key's name plus `S` (`OPENAI_API_KEYS`).
+`nerva config check` and `nerva doctor` use the same list to name a `NERVA_` or `JARVIS_`
+variable set in a `.env` file that nothing reads.
+
+The list is `agents/core/env_registry.json`, which `python scripts/gen_env_registry.py` writes.
+It measures what it can: the names from the code, `.env.example`, the start scripts, the
+container and the desktop app; the type and default from the typed reads; whether a running hub
+takes a change from `owner_config`; whether a `.env` file can set it from `env_provenance`.
+The rest is reviewed by hand in `scripts/env_registry_reviewed.py`: `DECLARED` (type and
+default), `AREAS` (what a variable applies to), `FAMILY_PURPOSES`, and `NOT_PUBLIC` (names the
+code reads that configure nothing here, such as `PATH`, each with the reason).
 
 A purpose comes from the comment above the name in `.env.example`, else from this page: the
 paragraph under a heading that names the variable (under a heading that names several, only
 the first gets the paragraph) or a table row's purpose column, never its `Default` column.
 A cloud model provider key gets its sentence from `agents/core/llm/hermes_provider_table.py`,
 which lists the providers that read it. A reviewed sentence in `scripts/gen_env_registry.py`
-wins over all of these: `PURPOSES` for hub variables and `OTHER_PURPOSES` for the other names
-`.env.example` asks for.
+wins over all of these: `PURPOSES` for hub variables and `OTHER_PURPOSES` for the other names.
 
-Extraction cannot tell a sentence about the name under it from a comment written for several
-names, a list of values or a side note. A comment above a run of names goes to each of them;
-a comment followed by a line for each name goes to the first name only (the backup caps were
-like that). `tests/test_h264_env_registry.py` checks four heuristics, not meaning: no two
-variables share one purpose, every purpose has at least four words, no purpose opens with
-another variable's name, and every reviewed sentence belongs to a variable the registry
-lists. It also keeps the reviewed sentences of the purposes a review found wrong. So when you
-add a variable, read its purpose in `nerva config env`; when it is not a sentence about that
-variable, give it one in `PURPOSES` or `OTHER_PURPOSES`.
+**When you add a variable**, the generator stops and names it until it has an area, a purpose
+and, when its read does not show them, a type and default. It also stops when a declared variable
+is no longer read, and when a declaration does not fit a read of it: another type, or a value the
+read falls back to that is not the declared one (`one read falls back to 120, not 60`) or that the
+sentence does not name. It sees a value written in the same file as the read, as the read's second
+argument or behind an `or`; a second read that only asks whether the variable is set does not
+count. A literal default it cannot see that way has to be held against its real reader in
+`tests/test_h264_env_declarations.py`, which fails until it is.
 
-Still open: the registry does not yet give a default for every variable. 124 hub variables
-are read without a typed getter, so it lists no default for them. It does not yet say where
-each variable applies either.
+It cannot judge two things. Whether a sentence is true beyond that value: read it in
+`nerva config env`; `tests/test_h264_env_registry.py` checks only that no two variables share a
+purpose, that each has at least four words and that none opens with another variable's name.
+And a name the code puts together from pieces, or takes from a table and that does not
+start with `NERVA_`: put it on `ALSO_READ` yourself, with the file that holds it. The provider
+profiles and the Integrations, Channels and `nerva config set` tables are read, so their names
+need nothing.
 
 ## Updating the hub (H624)
 
@@ -3124,6 +3146,7 @@ value Nerva cannot read does:
 | **`JARVIS_OLLAMA_URL`** | The machine at this address reads what is sent to the model | The llm.ollama_url setting | allows less |
 | **`JARVIS_LM_STUDIO_URL`** | The machine at this address reads what is sent to the model | The llm.lm_studio_url setting | allows less |
 | **`EMBED_BASE_URL`** | The machine at this address reads each memory it indexes | LM Studio on this machine | allows less |
+| **`OLLAMA_HOST`** | With EMBED_BACKEND=ollama the machine at this address reads each memory it indexes | Ollama on this machine | allows less |
 | **`JARVIS_ROLE_VISION_PROVIDER`** | A cloud provider named here receives the pictures you ask about | The JARVIS_VLM_* settings | allows less |
 | **`JARVIS_TRUSTED_PROXIES`** | A listed peer decides which client address Nerva believes | No proxy | refuses to start |
 | **`JARVIS_ALLOWED_HOSTS`** | A listed name is reachable from any page that resolves it to this machine | Loopback, IP addresses and the bind host | refuses to start |
@@ -3134,7 +3157,7 @@ value Nerva cannot read does:
 | **`JARVIS_TLS_INSECURE_TARGETS`** | A named model server is talked to without checking its certificate | None | allows less |
 | **`JARVIS_RATE_LIMIT`** | 0 lifts the limit that slows down guessing a sign-in from the network | 120 a minute | keeps the default |
 | **`JARVIS_FILE_ROOTS`** | Each folder is readable to the model, and writable after approval | The workspace folder | allows less |
-| **`JARVIS_FILE_BROWSER_DIRS`** | Each folder is open to the HUD file browser | The user's document folders | allows less |
+| **`JARVIS_FILE_BROWSER_DIRS`** | Each folder is open to the HUD file browser | Nerva's own workspace, outputs and reports folders | allows less |
 | **`JARVIS_TERMINAL_LOCAL_ROOTS`** | Each folder is a place approved commands may run in, and a relative one would be read against the folder the hub was started from | The workspace folder | refuses to start |
 | **`JARVIS_TERMINAL_SSH_HOSTS`** | Each entry is a machine approved commands may run on | None | allows less |
 | **`JARVIS_TERMINAL_SSH_KNOWN_HOSTS`** | Each key in the file is a machine Nerva accepts as genuine | No host trusted | allows less |

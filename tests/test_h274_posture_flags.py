@@ -67,6 +67,7 @@ NOT_POSTURE = {
     "JARVIS_LOCAL_IMAGE_GENERATION": "turns on the local image backends",
     "JARVIS_MEDIA_CATALOG": "lets scheduled jobs attach catalogued media to the owner's own messages",
     "JARVIS_MIC_MUTED": "reported in the trust status; set by an external mute switch, enforces nothing",
+    "JARVIS_MODEL_INFO": "notes which model file answered a traced turn, on this machine",
     "JARVIS_MODEL_MANAGER": "local model loading and VRAM bookkeeping",
     "JARVIS_OS_MASK_VAULT_PATH": "hides the vault path in the owner's own Jarvis OS status",
     "JARVIS_OS_PROJECT_INDEX": "indexes the owner's project register for Jarvis OS",

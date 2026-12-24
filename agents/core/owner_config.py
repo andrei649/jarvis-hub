@@ -380,9 +380,13 @@ def _not_editable(name: str) -> Refused:
         why = "it is one of the hub's own sign-in tokens. `python scripts/token_recover.py rotate admin|user` issues one"
     elif setting:
         why = f"the setting {setting} holds the same value: `nerva config set {setting} …`"
+    elif not str((entry.get("applies") or {}).get("set_in") or "a .env file").startswith("a .env file"):
+        applies = entry["applies"]
+        why = (f"it belongs to {applies['feature']}, which reads {applies['set_in']}. A change takes effect "
+               f"{applies['takes_effect']}")
     elif ep.masked(name) or entry.get("type") == "credential":
         why = f"it is a credential of the hub itself or of a device, with no store of its own. {by_hand}"
-    elif entry.get("namespace") == "hub":
+    elif entry.get("namespace") == "hub" or name.startswith("NERVA_"):
         why = f"it is part of the hub's own policy, limits or locations, which no settings screen changes. {by_hand}"
     else:
         why = f"it decides where the hub's data goes or which engine it uses. {by_hand}"
@@ -1037,9 +1041,10 @@ def reload() -> dict:
     environ = live_environ()
     start, pins = ep.values_after_files(environ), managed_scope.env_pins(strict=False)
     unread, supplied = ep.unread_env_files(environ), ep.provenance()
-    for shown in env_registry.entries():
+    for shown, entry in env_registry.entries().items():
         name = _canonical(shown)
-        if (name in targets or name in pins or name in ep.READ_BEFORE_LOAD or name in ep.FROM_PROCESS_ONLY
+        if (name in targets or not env_registry.waits_for_the_hub(entry)
+                or name in pins or name in ep.READ_BEFORE_LOAD or name in ep.FROM_PROCESS_ONLY
                 or supplied.get(name, {}).get("layer") in unread):
             continue
         if (start.get(name) or "") != (after.get(name) or ""):
