@@ -2709,6 +2709,7 @@ def complete_task(
 
     A goal card also needs *goal*: its judge's verdict on exactly this hand-off, or the owner's
     acceptance (``agents.core.kanban.judge``); without it :class:`VerdictNeeded` and no change.
+    The owner's acceptance also finishes a goal card that stopped in ``triage``.
 
     ``ready`` is accepted for manual CLI completion, ``review`` for human
     approval. A ``running`` task under a live claim is only completed with
@@ -2772,9 +2773,11 @@ def complete_task(
                        block_kind   = NULL,
                        block_recurrences = 0
                  WHERE id = ?
-                   AND status IN ('running', 'ready', 'blocked', 'review')
+                   AND (status IN ('running', 'ready', 'blocked', 'review')
+                        OR (status = 'triage' AND goal_mode = 1 AND ?))
                 """
-        params: tuple = (result, now, task_id)
+        # Triage is where a goal card stops the second time nobody could judge it.
+        params: tuple = (result, now, task_id, isinstance(goal, judge.OwnerAccepts))
         if expected_run_id is not None:
             sql += " AND current_run_id = ?"
             params = (*params, int(expected_run_id))

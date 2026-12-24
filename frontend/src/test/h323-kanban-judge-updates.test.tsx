@@ -68,6 +68,14 @@ it('shows why the judge refused, and lets the owner accept the card without it',
   expect(sent[1].body).toEqual({ status: 'done', summary: 'All of it', accept_unjudged: true });
 });
 
+it('lets the owner accept a card that the judge left in triage, and offers no judge there', async () => {
+  card = { ...card, status: 'triage', goal_verdict: { passed: false, judged: false, reason: 'no model', at: 1 } };
+  const page = await drawer();
+  fireEvent.click(await page.findByRole('button', { name: 'Accept without the judge' }));
+  await waitFor(() => expect(sent[0]?.body).toEqual({ status: 'done', accept_unjudged: true }));
+  expect(page.queryByRole('button', { name: 'Hand in to the judge' })).toBeNull();
+});
+
 it('subscribes the chat and says when an update may not have arrived, or cannot be sent', async () => {
   const page = await drawer();
   fireEvent.click(await page.findByRole('button', { name: 'Subscribe channel' }));

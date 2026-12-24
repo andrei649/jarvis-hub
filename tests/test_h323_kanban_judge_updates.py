@@ -199,6 +199,25 @@ async def test_no_verdict_is_never_a_yes_and_the_card_waits_for_the_owner(desk, 
     assert "accepted by you without the judge" in (await desk.updates())[0][1]
 
 
+async def test_the_owner_accepts_a_card_that_nobody_could_judge_twice(desk, model):
+    """The second stop for the same reason leaves the card in triage; the message says to accept it there too."""
+    model.say[:] = ["no verdict"]
+    cards = [await desk.goal(), await desk.goal()]
+    desk.worker(lambda *_: desk.tool("kanban_complete", summary="All totals are in."))
+    for tid in cards:
+        await desk.attempt(tid)
+        await desk.says("unblock", tid)
+        await desk.attempt(tid)
+        assert desk.status(tid) == "triage"
+    refused = await desk.patch(cards[0], status="done", summary="so")
+    assert refused.status_code == 409 and desk.status(cards[0]) == "triage", refused.text
+    assert (await desk.patch(cards[0], status="done", accept_unjudged=True)).status_code == 200
+    assert f"Completed {cards[1]}" in await desk.says("complete", cards[1], "--accept")
+    assert [desk.status(tid) for tid in cards] == ["done", "done"]
+    plain = await desk.add("rough idea", "--triage")
+    assert not (await desk.terminal("complete", plain, "--summary", "x"))["ok"] and desk.status(plain) == "triage"
+
+
 async def test_every_other_way_to_review_or_done_meets_the_same_judge(desk, model):
     """The reviewer hand-off, the page, a bulk move, the terminal and a direct call of the board."""
     model.say[:] = [NO]
@@ -329,6 +348,23 @@ async def test_a_judge_slower_than_the_turn_still_decides(desk, model, monkeypat
     turns = desk.worker(out_of_time)
     row = await desk.attempt(tid)
     assert row.status == "done" and desk.status(tid) == "done" and len(turns) == 1, row
+
+    # A refusal that came after the turn: the next one starts with the reason.
+    model.say[:] = [NO, YES]
+    waiting.clear()
+
+    async def told_later(number, _prompt):
+        if number == 1:
+            with pytest.raises(TimeoutError):
+                await out_of_time(number, _prompt)
+        else:
+            await desk.tool("kanban_complete", summary="Totals per month, here they are.")
+
+    late = await desk.goal()
+    turns = desk.worker(told_later)
+    await desk.attempt(late)
+    assert desk.status(late) == "done" and len(turns) == 2
+    assert "turn 2 of 20" in turns[1] and "The totals are missing." in turns[1] and "<<UNTRUSTED" in turns[1]
 
     # The owner stops the worker while the judge reads: the hand-in goes with it.
     waiting.clear()

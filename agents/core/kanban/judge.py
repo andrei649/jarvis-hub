@@ -132,9 +132,20 @@ def note_for_worker(task) -> str:
         f"up to {turns} turns and {turns} refused hand-offs; after that it waits for the owner.\n")
 
 
-def continue_prompt(turn: int, turns: int) -> str:
+def continue_prompt(turn: int, turns: int, refusal: str = "") -> str:
+    """*refusal*: the judge may have answered after the turn that asked it, so nobody told the worker."""
     return (f"The card is still open (turn {turn} of {turns}). Go on with the work in the card. When it is finished, "
-            "hand it in with kanban_complete; if you need something from the owner, use kanban_block with the reason.")
+            "hand it in with kanban_complete; if you need something from the owner, use kanban_block with the reason."
+            + (f"\n\nThe judge did not agree with your last hand-off. Its reason:\n"
+               f"{fence_text(refusal, source='kanban_judge')}" if refusal else ""))
+
+
+def refusal_of(conn: sqlite3.Connection, task_id: str, run_id: int) -> str:
+    """Why the judge refused the newest hand-off of this run; empty when it did not."""
+    row = conn.execute("SELECT payload FROM task_events WHERE task_id = ? AND run_id = ? AND kind = 'goal_judged' "
+                       "ORDER BY id DESC LIMIT 1", (task_id, run_id)).fetchone()
+    said = kb._json_dict(row["payload"]) if row is not None else {}
+    return str(said.get("reason") or "") if said.get("judged") and not said.get("passed") else ""
 
 
 # ── the rule, inside the board's transaction ────────────────────────────────

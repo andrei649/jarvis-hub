@@ -86,8 +86,9 @@ local rail in an empty context, so a card's model pin or effort does not reach i
 verdict, is not a yes. A worker whose hand-off nobody could judge, or that spent its refusals, is blocked
 (`needs_input`); a turn that ends without a hand-in is followed by another in the same conversation
 (`KanbanDispatcher._turns`), up to `goal_max_turns` and within the card's runtime limit. A hand-in outlives the turn that
-made it, since a turn has two minutes by default and a judge may be slower; `_turns` waits for it (`judge.settled`). `accept_unjudged` and
-`complete --accept` exist for the owner only; no tool has them.
+made it, since a turn has two minutes by default and a judge may be slower; `_turns` waits for it (`judge.settled`) and the next turn
+starts with the reason of a refusal. `accept_unjudged` and `complete --accept` exist for the owner only; no tool has them.
+They also finish a goal card in `triage`, where the donor's block counter puts it the second time nobody could judge it.
 
 **Updates** (`notifier.py`, H323) go out from `watch_boards()`, after the watch. A `kanban_notify_subs` row holds a
 name in `chat_id` (`home` or `#name` of `channels.directory`), never a chat; the chat is resolved when a message

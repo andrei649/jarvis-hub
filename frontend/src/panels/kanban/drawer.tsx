@@ -471,10 +471,10 @@ function TaskDetails({
         {task.goal_mode && <Section title={k.ui.goalSection}>
           <div>{!task.goal_verdict ? k.ui.goalNoVerdict : task.goal_verdict.passed ? k.ui.goalAgreed : task.goal_verdict.judged ? k.ui.goalRefused : k.ui.goalUnjudged}</div>
           {task.goal_verdict?.reason && <p>{task.goal_verdict.reason}</p>}
-          {['ready', 'blocked', 'review'].includes(task.status) && <>
+          {['ready', 'blocked', 'review', 'triage'].includes(task.status) && <>
             <label>{k.ui.goalWhatWasDone}<textarea value={handOff} onChange={e => setHandOff(e.target.value)} /></label>
             <div className="kb-inline-actions">
-              <button type="button" disabled={busy || (!handOff.trim() && task.status !== 'review')} onClick={() => void handIn(false)}>{k.ui.goalHandIn}</button>
+              {task.status !== 'triage' && <button type="button" disabled={busy || (!handOff.trim() && task.status !== 'review')} onClick={() => void handIn(false)}>{k.ui.goalHandIn}</button>}
               <button type="button" disabled={busy || (!handOff.trim() && task.status !== 'review' && !task.goal_verdict)} onClick={() => void handIn(true)}>{k.ui.goalAccept}</button>
             </div>
           </>}

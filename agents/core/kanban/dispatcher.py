@@ -990,11 +990,12 @@ class KanbanDispatcher:
         handed in or parked, as many as the approved prompt says; then the card waits for the owner."""
         if not claimed.goal_mode:
             return await run(self.orch, prompt=prompt, **who)
-        turns = judge.turns_of(claimed)
+        turns, refusal = judge.turns_of(claimed), ""
         for turn in range(1, turns + 1):
             broke = None
             try:
-                output = await run(self.orch, prompt=prompt if turn == 1 else judge.continue_prompt(turn, turns), **who)
+                output = await run(self.orch, **who, prompt=prompt if turn == 1 else judge.continue_prompt(
+                    turn, turns, refusal))
             except asyncio.CancelledError:
                 judge.withdraw(claimed.id, claimed.current_run_id)
                 raise
@@ -1007,6 +1008,7 @@ class KanbanDispatcher:
                     return output
                 if broke is not None:
                     raise broke
+                refusal = judge.refusal_of(conn, claimed.id, claimed.current_run_id)
                 if turn == turns:
                     kb.block_task(conn, claimed.id, kind="needs_input", expected_run_id=claimed.current_run_id,
                                   reason=f"The card took its {turns} turns and was not finished. Read what the worker "

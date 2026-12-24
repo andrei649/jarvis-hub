@@ -498,10 +498,11 @@ def _apply_patch(conn, task_id: str, payload: UpdateTaskBody, board: str, goal=N
         ok = kb.request_review(conn, task_id, summary=payload.summary, metadata=payload.metadata,
                                reviewer=payload.assignee or None, goal=goal)
     elif payload.status == "done":
-        if task.status not in {"ready", "blocked", "review"}:
+        accepted = payload.accept_unjudged and task.goal_mode
+        if task.status not in {"ready", "blocked", "review"} and not (accepted and task.status == "triage"):
             raise _error(409, "completion requires a ready, blocked, or review task")
         summary = payload.summary
-        if payload.accept_unjudged and task.goal_mode:
+        if accepted:
             goal = judge.accepts()
             if not (summary or payload.result):
                 summary = (judge.last_verdict(conn, task_id) or {}).get("hand_off")

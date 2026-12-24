@@ -463,6 +463,7 @@ chose, 1 to 50) the card stops and waits for you.
 - The judge reads words. It does not open files or run anything, so it can be wrong.
 - When no local model answers, the card is not done; it waits for you. **Accept without the judge**
   (`nerva kanban complete <card> --accept`) finishes it on your word, and the card's history says so.
+  A card that stops twice for the same reason is moved to Triage; you can accept it there too.
 - The model is the one you set for side questions (`JARVIS_AUX_ONESHOT_MODEL`), else your active local model.
 
 ### Hear on Telegram how a card goes on
