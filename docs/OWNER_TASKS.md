@@ -1146,8 +1146,8 @@ Unblocks: FB1, and the macOS part of packets P4 and P7.
   settings, the sub-items below still apply to every future PR.* **Reversible:**
   [`docs/restore/`](restore/README.md) keeps every removed gate as an independent patch —
   restore one gate or all of them, with the exact check names to re-add here.
-  To see which of the settings below are still on, run `python scripts/check_repo_controls.py`; it changes
-  nothing. Original task:
+  To see which of the rules below are still on, run `python scripts/check_repo_controls.py`; it changes
+  nothing. It does not read **Allow auto-merge**, which is a setting of the repository. Original task:
   - [ ] Remove **all required status checks** — the names to drop: `test (windows-latest)`,
         `nerva-movement`, `boundary`, `review (correctness)` / `review (boundary)` /
         `review (tests)`, `Secret scan (gitleaks)`, `SAST (semgrep)`, `SAST (bandit — blocking gate)`,

@@ -62,10 +62,20 @@ NOT_AN_APPROVAL = {
     # Who may skip the approval, in branch protection.
     "bypass_pull_request_allowances",
 }
-NOT_A_PART = {"url", "contexts_url"}
+NOT_A_PART = {"url", "contexts_url", "enabled"}
 # Rules that hold a merge until some result is in, without naming a check.
 WAITS_FOR_A_RESULT = {"workflows", "code_scanning", "code_quality", "code_coverage", "secret_scanning",
-                      "required_deployments"}
+                      "required_deployments", "license_compliance_scanning"}
+# The other rules and settings that GitHub documents; none of them asks for an approval. A name that is in no list
+# here is newer than this command, so nothing is promised about it.
+NO_APPROVAL_RULES = WAITS_FOR_A_RESULT | {
+    "creation", "update", "deletion", "non_fast_forward", "merge_queue", "required_linear_history",
+    "required_signatures", "copilot_code_review", "commit_message_pattern", "commit_author_email_pattern",
+    "committer_email_pattern", "branch_name_pattern", "tag_name_pattern", "file_path_restriction",
+    "file_extension_restriction", "max_file_path_length", "max_file_size"}
+NO_APPROVAL_PROTECTION = {
+    "required_signatures", "required_linear_history", "required_conversation_resolution", "allow_force_pushes",
+    "allow_deletions", "allow_fork_syncing", "block_creations", "lock_branch"}
 
 
 @dataclass
@@ -239,6 +249,8 @@ def read_rulesets(found: Found) -> None:
             found.others.append(f"{_plain(rule['type'])}  [{source}]")
             if rule["type"] in WAITS_FOR_A_RESULT:
                 found.waits.append(rule["type"])
+            if rule["type"] not in NO_APPROVAL_RULES:
+                found.unfamiliar.append(_plain(rule["type"]))
     found.reads.append((RULESETS, f"read, {len(rules)} rule(s) in {', '.join(sources)}" if rules else "read, no rule"))
 
 
@@ -279,7 +291,7 @@ def read_protection(found: Found) -> None:
         # `contexts` is the older list of the same names; an answer may hold only that one.
         if isinstance(names, list):
             newer = listed if isinstance(listed, list) else []
-            have = {item.get("context") for item in newer if isinstance(item, dict)}
+            have = [item.get("context") for item in newer if isinstance(item, dict)]
             listed = newer + [{"context": name} for name in names if name not in have]
         _add_checks(found, PROTECTION, listed, "app_id")
         if _is_on(given.get("strict")):
@@ -290,6 +302,8 @@ def read_protection(found: Found) -> None:
         if key not in {"restrictions", "enforce_admins", "required_pull_request_reviews", "required_status_checks",
                        "name", "protection_url"} | NOT_A_PART and _is_on(value):
             found.others.append(f"{_plain(key)}  [{PROTECTION}]")
+            if key not in NO_APPROVAL_PROTECTION:
+                found.unfamiliar.append(_plain(key))
 
 
 # ------------------------------------------------------- who posts a check
@@ -483,7 +497,7 @@ def _compare_approvals(found: Found, policy: dict[str, Any]) -> tuple[str, str]:
     if unknown:
         return "unknown", "GitHub's rules could not be read completely, so an approval may be required"
     if found.unfamiliar:
-        return "unknown", f"this command does not know the setting {', '.join(found.unfamiliar)}"
+        return "unknown", f"this command does not know {', '.join(dict.fromkeys(found.unfamiliar))}"
     if wants:
         return "differs", "the policy asks for an independent reviewer; GitHub requires no approval"
     return "same", "neither asks for an approval before a merge"

@@ -234,6 +234,9 @@ def test_a_setting_missing_from_a_rule_is_unknown_and_not_off(report):
     for label in ("approvals required", "old approval dropped after a push", "last push needs someone else's approval"):
         assert row(out, label) == "unknown  [ruleset 17879112: unknown]"
     assert row(out, "required checks").startswith("at least 1")
+    odd = {**OLD_PROTECTION, "required_status_checks": {"contexts": [{"name": "x"}, "in-sync"], "checks": [{"context": []}]}}
+    out = report([], odd, code=1)
+    assert row(out, "required checks") == "at least 1  [branch protection: unknown]"
 
 
 def test_a_rule_on_the_second_page_is_read(report):
@@ -258,9 +261,22 @@ def test_other_ways_to_need_an_approval_count_as_a_difference(report):
     assert "require_two_keys" in row(out, "unknown: approvals")
 
 
+def test_a_kind_of_rule_newer_than_this_command_is_unknown_and_never_safe(report):
+    out = report([{"type": "two_person_review", "parameters": {"approvals": 2}, **ORIGIN}], NOT_PROTECTED, code=1)
+    assert "two_person_review" in row(out, "unknown: approvals") and "same: approvals" not in out
+    newer = {**OLD_PROTECTION, "required_pull_request_reviews": None, "two_person_review": {"enabled": True}}
+    out = report([], newer, code=1)
+    assert "two_person_review" in row(out, "unknown: approvals") and "same: approvals" not in out
+    # The kinds that GitHub documents and that ask for nobody's approval stay an answer.
+    out = report([{"type": kind, **ORIGIN} for kind in ("update", "non_fast_forward", "merge_queue")],
+                 {**newer, "two_person_review": {"enabled": False}, "enabled": True, "lock_branch": {"enabled": True}})
+    assert row(out, "same: approvals") and "lock_branch" in out
+
+
 def test_a_rule_that_waits_for_a_scan_is_a_difference_though_it_names_no_check(report):
-    out = report([checks_rule(*POLICY_CHECKS), {"type": "code_scanning", "parameters": {}, **ORIGIN}], NOT_PROTECTED)
-    assert "code_scanning" in row(out, "differs: checks") and "same: checks" not in out
+    for kind in ("code_scanning", "license_compliance_scanning"):
+        out = report([checks_rule(*POLICY_CHECKS), {"type": kind, "parameters": {}, **ORIGIN}], NOT_PROTECTED)
+        assert kind in row(out, "differs: checks") and "same: checks" not in out
 
 
 def test_a_merge_method_that_the_rules_forbid_is_a_difference(report):
