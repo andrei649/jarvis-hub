@@ -43,6 +43,8 @@ from typing import Any
 
 import httpx
 
+from agents.core.persistence.shared_file import one_writer, use_wal
+
 logger = logging.getLogger("jarvis.llm.quota")
 
 DEFAULT_BLOCK_SECONDS = 30.0
@@ -181,7 +183,7 @@ class QuotaStore:
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.Lock()
-        with self._connect() as conn:
+        with self._connect() as conn, one_writer(conn):
             for table in ("quota", "blocks"):
                 columns = [row[1] for row in conn.execute(f"PRAGMA table_info({table})")]
                 if columns and "model" not in columns:
@@ -195,7 +197,7 @@ class QuotaStore:
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self.path, timeout=2.0, isolation_level=None)
-        conn.execute("PRAGMA journal_mode=WAL")
+        use_wal(conn, 2.0)
         return _Closing(conn)
 
     def record(self, backend: str, key_fp: str, data: dict, now: float | None = None, model: str = "") -> None:

@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 from typing import Optional
 
 from agents.core.paths import data_path
+from agents.core.persistence.shared_file import one_writer, use_wal
 
 logger = logging.getLogger("jarvis.checkpoint")
 
@@ -149,8 +150,19 @@ class CheckpointManager:
         # H262 review: the hub and the coordinator share this file; a write from the one
         # that is not vacuuming waits for the VACUUM instead of being dropped after 5 s.
         self._conn.execute(f"PRAGMA busy_timeout={int(self.BUSY_TIMEOUT_S * 1000)}")
-        self._conn.execute("PRAGMA journal_mode=WAL")
-        self._conn.execute("PRAGMA synchronous=NORMAL")
+        try:
+            use_wal(self._conn, self.BUSY_TIMEOUT_S)
+            self._conn.execute("PRAGMA synchronous=NORMAL")
+            with one_writer(self._conn):
+                self._create_tables()
+        except BaseException:
+            self._conn.close()
+            self._conn = None
+            raise
+        logger.info(f"Checkpoint DB initialized: {self.db_path}")
+
+    def _create_tables(self):
+        """Create or upgrade every table; ``initialize`` holds the write lock."""
         self._conn.execute("""
             CREATE TABLE IF NOT EXISTS checkpoints (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -234,8 +246,6 @@ class CheckpointManager:
         self._conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_sessions_started ON sessions(started_at)"
         )
-        self._conn.commit()
-        logger.info(f"Checkpoint DB initialized: {self.db_path}")
 
     def save(self, orchestrator) -> bool:
         if not self._conn:

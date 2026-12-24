@@ -19,6 +19,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictInt
 from agents.core.app_state import get_orch
 from agents.core.autonomy.missions import MissionError
 from agents.core.llm.auxiliary_text import MAX_ONESHOT_CHARS, AuxiliaryBackendFailure
+from agents.core.persistence.shared_file import one_writer
 from agents.core.routers._deps import user_guard
 from agents.core.routers.workshop_studio import _generate_revision, _validate_generated_content
 from agents.core.web_helpers import nocache_json
@@ -55,7 +56,7 @@ def _ensure_schema(missions) -> None:
     with _schema_lock:
         if path in _prepared:
             return
-        with closing(_result_db(missions)) as db, db:
+        with closing(_result_db(missions)) as db, one_writer(db):
             db.execute("""CREATE TABLE IF NOT EXISTS board_task_results (
                 task_id INTEGER PRIMARY KEY, board_id TEXT NOT NULL, card_id TEXT NOT NULL,
                 binding TEXT NOT NULL, content TEXT NOT NULL, source_receipt TEXT NOT NULL,

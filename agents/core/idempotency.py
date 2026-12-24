@@ -53,6 +53,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from agents.core.persistence.shared_file import one_writer, use_wal
+
 logger = logging.getLogger("jarvis.idempotency")
 
 HEADER = "Idempotency-Key"
@@ -114,7 +116,7 @@ class IdempotencyStore:
         self._lock = threading.Lock()
         if self.path != ":memory:":
             Path(self.path).parent.mkdir(parents=True, exist_ok=True)
-        with self._connect() as conn:
+        with self._connect() as conn, one_writer(conn):
             conn.execute(
                 "CREATE TABLE IF NOT EXISTS idempotency ("
                 " scope TEXT NOT NULL, key TEXT NOT NULL, fingerprint TEXT NOT NULL,"
@@ -139,7 +141,7 @@ class IdempotencyStore:
             return
         conn = sqlite3.connect(self.path, timeout=BUSY_TIMEOUT_SECONDS, isolation_level=None)
         try:
-            conn.execute("PRAGMA journal_mode=WAL")
+            use_wal(conn, BUSY_TIMEOUT_SECONDS)
             yield conn
         finally:
             conn.close()

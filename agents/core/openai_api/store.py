@@ -30,6 +30,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from agents.core.persistence.shared_file import one_writer, use_wal
+
 KEY_PREFIX = "nrv-"
 RESPONSE_TTL_SECONDS = 30 * 24 * 3600
 #: stored responses kept per key (the oldest go first)
@@ -78,7 +80,7 @@ class OpenAIApiStore:
         self._memory: sqlite3.Connection | None = None
         if self.path != ":memory:":
             Path(self.path).parent.mkdir(parents=True, exist_ok=True)
-        with self._connect() as conn:
+        with self._connect() as conn, one_writer(conn):
             conn.execute(
                 "CREATE TABLE IF NOT EXISTS keys ("
                 " key_id TEXT PRIMARY KEY, name TEXT NOT NULL, digest TEXT NOT NULL UNIQUE,"
@@ -107,7 +109,7 @@ class OpenAIApiStore:
             return
         conn = sqlite3.connect(self.path, timeout=BUSY_TIMEOUT_SECONDS, isolation_level=None)
         try:
-            conn.execute("PRAGMA journal_mode=WAL")
+            use_wal(conn, BUSY_TIMEOUT_SECONDS)
             yield conn
         finally:
             conn.close()

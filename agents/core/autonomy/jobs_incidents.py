@@ -6,6 +6,8 @@ import hashlib
 import re
 from datetime import UTC, datetime
 
+from agents.core.persistence.shared_file import one_writer
+
 MAX_ERROR = 512
 REDACTION_UNAVAILABLE = "[diagnostic unavailable]"
 _SPACE = re.compile(r"\s+")
@@ -69,7 +71,7 @@ def _view(row) -> dict:
 class JobIncidents:
     def __init__(self, store) -> None:
         self.store = store
-        with store._lock:
+        with store._lock, one_writer(store._conn):
             store._conn.execute("""CREATE TABLE IF NOT EXISTS job_incidents (
                 id INTEGER PRIMARY KEY AUTOINCREMENT, job_id TEXT NOT NULL,
                 signature TEXT NOT NULL, state TEXT NOT NULL,
@@ -85,7 +87,6 @@ class JobIncidents:
                 store._conn.execute("ALTER TABLE job_incidents ADD COLUMN alerted_at TEXT")
             store._conn.execute("CREATE INDEX IF NOT EXISTS job_incidents_state ON job_incidents(state,id)")
             store._conn.execute("CREATE INDEX IF NOT EXISTS job_incidents_job ON job_incidents(job_id,id)")
-            store._conn.commit()
 
     def observe_failure_locked(self, conn, job_id: str, error_code: str,
                                error: object, failure_count: int) -> dict:

@@ -40,6 +40,8 @@ from contextlib import closing
 from pathlib import Path
 from typing import Any
 
+from agents.core.persistence.shared_file import one_writer
+
 logger = logging.getLogger("jarvis.verify.evidence")
 
 MAX_EVENTS = 5_000
@@ -126,10 +128,15 @@ def _connect() -> sqlite3.Connection:
     conn.row_factory = sqlite3.Row
     for ddl in _SCHEMA:
         conn.execute(ddl)
-    cols = {row[1] for row in conn.execute("PRAGMA table_info(events)").fetchall()}
-    if "tree" not in cols:     # a ledger written before the fingerprint column
-        conn.execute("ALTER TABLE events ADD COLUMN tree TEXT NOT NULL DEFAULT ''")
+    if not _has_tree(conn):     # a ledger written before the fingerprint column
+        with one_writer(conn):
+            if not _has_tree(conn):
+                conn.execute("ALTER TABLE events ADD COLUMN tree TEXT NOT NULL DEFAULT ''")
     return conn
+
+
+def _has_tree(conn: sqlite3.Connection) -> bool:
+    return "tree" in {row[1] for row in conn.execute("PRAGMA table_info(events)")}
 
 
 # ── the project's file fingerprint ──────────────────────────────────────────
