@@ -13,10 +13,11 @@ import secrets
 import sqlite3
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Optional
 
 from ..action_origin import INBOUND_ACTION_ORIGIN, origin_for_channel
@@ -29,11 +30,14 @@ from .graph import KnowledgeGraph, create_graph, keeps_its_own_data
 from .graph_edits import BACKEND, NATIVE, STAND_IN, GraphEdits
 from .provider_check import KEPT
 from .providers import (
+    EVERYTHING,
     PROVIDERS,
     Beside,
     DeletedLater,
     Places,
     leaves_this_computer,
+    left_behind,
+    marked_left,
     settle_left,
 )
 from .seed_graph import seed_graph
@@ -228,11 +232,15 @@ class MemoryManager:
             identity.append(self._embedding_namespace)
         namespace = hashlib.sha256(json.dumps(identity).encode()).hexdigest()
         if beside:
-            return SQLiteVectorStore(self._vector_path.with_name(f"waiting_for_{beside}.db"), namespace, dimension)
+            return SQLiteVectorStore(self._waiting_path(beside), namespace, dimension)
         store = SQLiteVectorStore(self._vector_path, namespace, dimension)
         if store.adopt():
             logger.info("Search memory: the texts of an earlier embedding model are kept, and wait for this one")
         return store
+
+    def _waiting_path(self, service: str = "qdrant") -> Path:
+        """The file of what waits here for *service*. It stays when the owner leaves that service."""
+        return self._vector_path.with_name(f"waiting_for_{service}.db")
 
     def _init_qdrant(self) -> VectorStore:
         from ..ingestion.embedder import vector_size
@@ -882,43 +890,65 @@ class MemoryManager:
         """H426 — the hub's channels start again: turns are embedded again."""
         self._embed_closed = False
 
-    async def turn_copies(self, marks: list[str]) -> list[dict]:
-        """H425 — what search memory keeps of these turns (``TURN_MARK``): in the store in use, and in
-        this profile's own file while another one is in use. Raises when the store does not answer:
-        a review names the exact records."""
+    async def turn_copies(self, marks: list[str]) -> tuple[list[dict], list[str]]:
+        """H425 — what search memory keeps of these turns (``TURN_MARK``): in the store in use, in this
+        profile's own file while another one is in use, and in a service the owner left. Second, the
+        left services that do not answer now, which may hold more. Raises when the store in use does
+        not answer: a review names the exact records."""
         async with self._store_lock:
-            return await asyncio.to_thread(self._turn_copies, marks)
+            copies = await asyncio.to_thread(self._turn_copies, marks)
+        left, unread = await asyncio.to_thread(marked_left, self.vectors, self._places, marks)
+        return copies + left, unread
 
     def _turn_copies(self, marks: list[str]) -> list[dict]:
         from .sqlite_vectors import marked
 
-        copies = [{"store": "sqlite", "id": record_id, "metadata": kept}
-                  for record_id, kept in marked(self._vector_path, marks)]
+        return [*({"store": store, "id": record_id, "metadata": kept}
+                  for store, path in (("sqlite", self._vector_path), ("waiting for qdrant", self._waiting_path()))
+                  for record_id, kept in marked(path, marks)),
+                *({"store": self.vector_backend, "id": row["id"], "metadata": row["metadata"]}
+                  for row in self._marked_in_use(marks))]
+
+    def _marked_in_use(self, marks: list[str]) -> list[dict]:
+        """The copies of the store in use, without those that wait in the file beside a service."""
+        beside, rows = getattr(self.vectors, "local", None), []       # that file: its rows are listed first
         for mark in marks if self.vector_backend in ("memory", "qdrant") else ():
             found = self.vectors.records_where("turn_ref", mark)
             if found is None:
                 raise OSError("the search store does not answer")
-            copies += [{"store": self.vector_backend, "id": row["id"], "metadata": row["metadata"]} for row in found]
-        return copies
+            rows += found[len(beside.records_where("turn_ref", mark)):] if beside is not None else found
+        return rows
 
-    async def forget_turns(self, marks: list[str]) -> None:
-        """Take those copies out, and one that still waits to be made. Raises while a store holds any."""
+    async def forget_turns(self, marks: list[str], unread: Collection[str] = ()) -> list[str]:
+        """Take those copies out, and one that still waits to be made. Raises while a store holds any,
+        except the left services *unread*, which the owner was told delete theirs when they answer.
+        Returns the ones of them that still owe it."""
         from .sqlite_vectors import marked
 
         self._forgotten_turns.update(marks)
 
         def forget():
-            for copy in self._turn_copies(marks):
-                if copy["store"] != "sqlite":
-                    self.vectors.remove_verified(copy["id"])
-            marked(self._vector_path, marks, remove=True)
+            for row in self._marked_in_use(marks):
+                self.vectors.remove_verified(row["id"])
+            for path in (self._vector_path, self._waiting_path()):
+                marked(path, marks, remove=True)
             if self._turn_copies(marks):
                 raise OSError("search memory still holds a copy")
 
         async with self._store_lock:
             await asyncio.to_thread(forget)
             for mark in marks:
-                await self._forget_where_left({"where": ["turn_ref", mark]})
+                try:
+                    await self._forget_where_left({"where": ["turn_ref", mark]})
+                except DeletedLater:
+                    if self._owing(marks) - set(unread):
+                        raise
+            return sorted(self._owing(marks))
+
+    def _owing(self, marks: list[str]) -> set[str]:
+        """The left services that still have to delete the copies of these turns."""
+        due = [EVERYTHING, *({"where": ["turn_ref", mark]} for mark in marks)]
+        return {key for key, row in left_behind(self.vectors, self._places) if any(what in due for what in row["owes"])}
 
     def _embedding_stale(self, generation: int | None, metadata: dict | None, epoch: int | None) -> bool:
         """A purge, or a delete of the turn or its session, ran since the embedding was queued."""
@@ -1109,14 +1139,15 @@ class MemoryManager:
             return None if changed else "stale"
 
     async def _forget_where_left(self, what: dict) -> None:
-        """H600 — a deletion also reaches the places this profile used before: the file on this
+        """H600 — a deletion also reaches the places this profile used before: the files on this
         computer and the services. Raises while one still holds what was deleted; for a service it
         is written down, and done when that service answers."""
         def forget():
-            if self.vector_backend != "sqlite":
-                from .sqlite_vectors import erase
+            from .sqlite_vectors import erase
 
+            if self.vector_backend != "sqlite":
                 erase(self._vector_path, what)
+            erase(self._waiting_path(), what)
             return settle_left(self.vectors, self._places, what)
 
         failed = await asyncio.to_thread(forget)

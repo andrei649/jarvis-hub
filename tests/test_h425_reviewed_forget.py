@@ -88,7 +88,7 @@ def test_review_is_read_only_and_removal_survives_restart(stores):
     result = execute(orch, accept(orch, response))
     assert result == {"ok": True, "status": "ok", "audited": True,
                       "removed": ["a", "b", "c"], "removed_tiers": ["a", "c"],
-                      "removed_situations": [], "removed_facts": [], "removed_copies": []}
+                      "removed_situations": [], "removed_facts": [], "removed_copies": [], "deleted_later": []}
     receipts = [call.args[0] for call in orch.audit.log.call_args_list
                 if call.args[0].action_taken == "memory.forget"]
     assert len(receipts) == 1

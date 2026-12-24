@@ -3,7 +3,8 @@
 A tracking ID leads to its living memory record, to the kept situation of the same ID with its
 timeline facts (``ambient.memory``), and, for a turn, to the copies search memory keeps of it: they
 carry the mark at the end of the ID (``manager.TURN_MARK``). Nothing is matched by its wording. Copies
-from before the mark existed cannot be matched; the review counts them.
+from before the mark existed cannot be matched; the review counts them. A service the owner left that
+does not answer is named: it deletes its copies when it does.
 """
 from __future__ import annotations
 
@@ -35,14 +36,15 @@ def _tiers(orch):
 
 
 #: What an approval names, and the task's payload with it.
-KEYS = ("id", "review", "ids", "tier_ids", "situation_ids", "fact_ids", "copy_ids")
+KEYS = ("id", "review", "ids", "tier_ids", "situation_ids", "fact_ids", "copy_ids", "unread_places")
 
 
 def _card(payload):
     return {"tracking_ids": payload["ids"], "living_tier_ids": payload["tier_ids"],
             "situation_ids": payload["situation_ids"], "timeline_fact_ids": payload["fact_ids"],
             "search_copy_ids": payload["copy_ids"],
-            "scope": "Permanent removal. Chats, saved facts, other stores and backups remain."}
+            "deleted_when_they_answer": payload["unread_places"],
+            "scope": "Permanent removal. Chats, saved facts, the memory graph and backups remain."}
 
 
 def _tracked(orch, item_id, approval=None):
@@ -62,9 +64,9 @@ async def _plan(orch, item_id):
         return None
     turns = [found.groups() for row in plan["items"] if (found := _TURN.fullmatch(row["id"]))]
     marks = sorted({mark for _chat, mark in turns})
-    copies, unmarked = [], 0
+    copies, unread, unmarked = [], [], 0
     if marks and getattr(orch, "memory", None) is not None:
-        copies = await orch.memory.turn_copies(marks)
+        copies, unread = await orch.memory.turn_copies(marks)
         # A turn from before the mark: how many copies of its chat could be its own.
         reached = {copy["metadata"]["turn_ref"] for copy in copies}
         for chat in sorted({chat for chat, mark in turns if mark not in reached}):
@@ -73,8 +75,9 @@ async def _plan(orch, item_id):
                 raise OSError("the search store does not answer")
             unmarked += sum("turn_ref" not in row["metadata"] for row in kept)
     tracking, plan["review"] = plan["review"], hashlib.sha256(
-        json.dumps([plan["review"], copies], sort_keys=True).encode()).hexdigest()
+        json.dumps([plan["review"], copies, unread], sort_keys=True).encode()).hexdigest()
     plan["search_copies"] = [{"id": copy["id"], "store": copy["store"]} for copy in copies]
+    plan["unread_places"] = unread
     plan["unmarked_copies"] = unmarked
     return plan, tracking, marks
 
@@ -84,7 +87,9 @@ def _payload(plan):
             "tier_ids": [r["id"] for r in plan["items"] if r["tier"] is not None],
             "situation_ids": [r["id"] for r in plan["situations"]],
             "fact_ids": [fact for r in plan["situations"] for fact in r["facts"]],
-            "copy_ids": [r["id"] for r in plan["search_copies"]]}
+            # One copy can be in two places, under one ID.
+            "copy_ids": list(dict.fromkeys(r["id"] for r in plan["search_copies"])),
+            "unread_places": plan["unread_places"]}
 
 
 def _denied(orch, payload):
@@ -171,9 +176,10 @@ async def apply_approved(task, orch):
         plan, tracking, marks = found
         if _payload(plan) != approved:
             return {"status": "refused", "reason": "review_changed"}
+        later = []
         if marks and getattr(orch, "memory", None) is not None:
             # First: while the tracking ID is there, what is left can be reviewed and removed again.
-            await orch.memory.forget_turns(marks)
+            later = await orch.memory.forget_turns(marks, plan["unread_places"])
     except ReviewChanged:
         return {"status": "refused", "reason": "review_changed"}
     except (OSError, RuntimeError, ValueError, TypeError, KeyError):
@@ -193,7 +199,7 @@ async def apply_approved(task, orch):
             drop_cached_recall()
         if result is None:
             return {"status": "refused", "reason": "record_missing"}
-        result["removed_copies"] = approved["copy_ids"]
+        result["removed_copies"], result["deleted_later"] = approved["copy_ids"], later
         return {"status": "ok", **result, "audited": _audit(orch, task, result)}
 
     return await asyncio.to_thread(apply)

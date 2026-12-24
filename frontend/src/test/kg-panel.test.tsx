@@ -58,7 +58,7 @@ describe('KgPanel — knowledge-graph entity controls are live', () => {
       init?.method === 'POST' && JSON.parse(init.body).confirm
         ? { ok: true, pending: '42' }
         : init?.method === 'POST'
-          ? { ok: true, id: 'fact-99', review: 'a'.repeat(64), tiers_available: true, situations: [], search_copies: [], unmarked_copies: 0, items: [
+          ? { ok: true, id: 'fact-99', review: 'a'.repeat(64), tiers_available: true, situations: [], search_copies: [], unread_places: [], unmarked_copies: 0, items: [
               { id: 'fact-99', label: 'Original fact', depends_on: [], tier: 'long_term' },
               { id: 'child', label: 'Dependent fact', depends_on: ['fact-99', 'surviving'], tier: null },
             ] }

@@ -369,6 +369,28 @@ def left_behind(current: VectorStore | None, places: Places) -> list[tuple[str, 
     return [(key, row) for key, row in places.rows().items() if key != mine]
 
 
+def marked_left(current: VectorStore | None, places: Places, marks: list[str]) -> tuple[list[dict], list[str]]:
+    """H425 — the copies of these turns in the services left behind, and the places among them that
+    do not answer now."""
+    copies, unread = [], []
+    for key, row in left_behind(current, places) if marks else ():
+        service = open_place(row)
+        try:
+            found = []
+            for mark in marks:
+                rows = service.records_where("turn_ref", mark)
+                if rows is None:
+                    unread.append(key)
+                    break
+                found += rows
+            else:
+                copies += [{"store": f"{row['provider']} at {key}", "id": copy["id"], "metadata": copy["metadata"]}
+                           for copy in found]
+        finally:
+            service.close()
+    return copies, unread
+
+
 def settle_left(current: VectorStore | None, places: Places, what: dict | None = None) -> list[str]:
     """Do what the places left behind still owe, and *what* as well when a deletion just happened.
     Returns, in the owner's words, the ones that could not do it now."""
@@ -422,4 +444,4 @@ def same_answers(old: VectorStore, new: VectorStore, rows: list[dict], *, most: 
 
 
 __all__ = ["CONSENT", "PROVIDERS", "Beside", "DeletedLater", "Places", "Provider", "address", "collection", "host_of", "left_behind",
-           "leaves_this_computer", "listed", "open_place", "pay", "refusal", "same_answers", "settle_left"]
+           "leaves_this_computer", "listed", "marked_left", "open_place", "pay", "refusal", "same_answers", "settle_left"]

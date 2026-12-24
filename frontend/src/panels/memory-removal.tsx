@@ -6,7 +6,7 @@ import { decisionsHref, openDecisionsCard } from '../docket/links';
 type Item = { id: string; label: string; depends_on: string[]; tier: string | null };
 type Situation = { id: string; kind: string; count: number; facts: number[] };
 type Review = { ok: true; id: string; review: string; tiers_available: boolean; items: Item[];
-  situations: Situation[]; search_copies: { id: string; store: string }[]; unmarked_copies: number };
+  situations: Situation[]; search_copies: { id: string; store: string }[]; unread_places: string[]; unmarked_copies: number };
 
 function validReview(value: any, id: string): value is Review {
   return value?.ok === true && value.id === id && /^[0-9a-f]{64}$/.test(value.review)
@@ -20,6 +20,7 @@ function validReview(value: any, id: string): value is Review {
     && Array.isArray(value.situations) && value.situations.every((row: any) => typeof row?.id === 'string'
       && typeof row.kind === 'string' && Number.isInteger(row.count) && Array.isArray(row.facts))
     && Array.isArray(value.search_copies) && value.search_copies.every((row: any) => typeof row?.id === 'string')
+    && Array.isArray(value.unread_places) && value.unread_places.every((place: any) => typeof place === 'string')
     && Number.isInteger(value.unmarked_copies);
 }
 
@@ -34,19 +35,19 @@ export function useRomanian(): boolean {
   return ro;
 }
 
-type Scope = { tracking: string[]; living: string[]; situations: string[]; facts: number[]; copies: string[] };
+type Scope = { tracking: string[]; living: string[]; situations: string[]; facts: number[]; copies: string[]; later: string[] };
 
 export function memoryApprovalScope(task: any): Scope | null {
   if (task?.kind !== 'memory.forget') return null;
-  const { ids, tier_ids: living, situation_ids: situations, fact_ids: facts, copy_ids: copies, preview } = task.payload || {};
+  const { ids, tier_ids: living, situation_ids: situations, fact_ids: facts, copy_ids: copies, unread_places: later, preview } = task.payload || {};
   const same = (value: any, shown: any, kind: string) => Array.isArray(value)
     && value.every((id: any) => typeof id === kind && id !== '') && new Set(value).size === value.length
     && JSON.stringify(value) === JSON.stringify(shown);
   if (!same(ids, preview?.tracking_ids, 'string') || !ids.length || !same(living, preview.living_tier_ids, 'string')
     || !same(situations, preview.situation_ids, 'string') || !same(facts, preview.timeline_fact_ids, 'number')
-    || !same(copies, preview.search_copy_ids, 'string')
+    || !same(copies, preview.search_copy_ids, 'string') || !same(later, preview.deleted_when_they_answer, 'string')
     || ![...living, ...situations].every((id: string) => ids.includes(id))) return null;
-  return { tracking: ids, living, situations, facts, copies };
+  return { tracking: ids, living, situations, facts, copies, later };
 }
 
 /** One kind of record that goes with the tracking IDs; nothing when there is none. */
@@ -64,8 +65,8 @@ export function MemoryApprovalScope({ task }: { task: any }) {
       : 'Removal scope is unavailable or does not match the request. Do not approve.'}</p> : <>
       <p>{ro ? 'Aprobarea va șterge definitiv ID-urile de urmărire de mai jos și ID-urile cu corespondent în nivelurile de memorie, după o nouă verificare.'
         : 'Approval permanently removes these tracking IDs and matching living tier IDs after a fresh recheck.'}</p>
-      <p>{ro ? 'Conversațiile originale, faptele salvate, celelalte stocări, copiile de siguranță și vault-ul rămân.'
-        : 'Original chats, saved facts, other stores, backups and vault remain.'}</p>
+      <p>{ro ? 'Conversațiile originale, faptele salvate, graful de memorie, copiile de siguranță și vault-ul rămân.'
+        : 'Original chats, saved facts, the memory graph, backups and vault remain.'}</p>
       <strong>{ro ? 'ID-uri de urmărire' : 'Tracking IDs'} ({scope.tracking.length})</strong>
       <ul>{scope.tracking.map((id) => <li key={id}>{id}</li>)}</ul>
       <strong>{ro ? 'ID-uri din nivelurile de memorie' : 'Living tier IDs'} ({scope.living.length})</strong>
@@ -74,6 +75,7 @@ export function MemoryApprovalScope({ task }: { task: any }) {
       <AlsoRemoved title={ro ? 'Situații observate' : 'Situations noticed'} rows={scope.situations} />
       <AlsoRemoved title={ro ? 'Fapte din cronologie' : 'Timeline facts'} rows={scope.facts} />
       <AlsoRemoved title={ro ? 'Copii în memoria de căutare' : 'Copies in search memory'} rows={scope.copies} />
+      <AlsoRemoved title={ro ? 'Nu răspund acum; își șterg copiile când răspund' : 'Not answering now; their copies are deleted when they answer'} rows={scope.later} />
     </>}
   </div>;
 }
@@ -149,8 +151,8 @@ export function MemoryRemovalReview({ id, onClose, onRefresh }: {
       <p>{ro
         ? `1 înregistrare selectată și ${dependents} ${dependents === 1 ? 'înregistrare dependentă suplimentară' : 'înregistrări dependente suplimentare'} (${review.items.length} înregistrări de urmărire în total). După aprobare și o nouă verificare, se șterg și înregistrările cu aceleași ID-uri din nivelurile de memorie încărcate.`
         : `1 selected record and ${dependents} additional dependent record${dependents === 1 ? '' : 's'} (${review.items.length} decay tracking records total). After approval and a fresh recheck, matching same-ID records in loaded memory tiers would also be removed.`}</p>
-      <p>{ro ? 'Conversațiile originale, faptele salvate, celelalte stocări, copiile de siguranță și vault-ul rămân. Ștergerea aprobată nu poate fi anulată.'
-        : 'Original chats, saved facts, other stores, backups and vault remain. Approved removal cannot be undone.'}</p>
+      <p>{ro ? 'Conversațiile originale, faptele salvate, graful de memorie, copiile de siguranță și vault-ul rămân. Ștergerea aprobată nu poate fi anulată.'
+        : 'Original chats, saved facts, the memory graph, backups and vault remain. Approved removal cannot be undone.'}</p>
       {!review.tiers_available && <p>{ro ? 'Nu există un fișier de nivel încărcat. Revizuirea acoperă doar urmărirea decăderii.'
         : 'No loaded tier file exists, so this review covers decay tracking only.'}</p>}
       <ul>{review.items.map((item) => <li key={item.id} id={anchors.get(item.id)} style={{ overflowWrap: 'anywhere' }}>
@@ -164,6 +166,9 @@ export function MemoryRemovalReview({ id, onClose, onRefresh }: {
         rows={review.situations.map((row) => `${row.id} · ${row.kind} · ${ro ? 'văzută de' : 'seen'} ${row.count}× · ${ro ? 'fapte' : 'facts'}: ${row.facts.join(', ') || (ro ? 'niciunul' : 'none')}`)} />
       <AlsoRemoved title={ro ? 'Copii în memoria de căutare' : 'Copies in search memory'}
         rows={review.search_copies.map((row) => `${row.id} · ${row.store}`)} />
+      {review.unread_places.length > 0 && <p role="note">{ro
+        ? `Qdrant la ${review.unread_places.join(', ')}, folosit înainte, nu răspunde, deci copiile de acolo nu pot fi listate. Sunt șterse când răspunde.`
+        : `Qdrant at ${review.unread_places.join(', ')}, used before, does not answer, so copies kept there cannot be listed. They are deleted when it answers.`}</p>}
       {review.unmarked_copies > 0 && <p role="note">{ro
         ? `${review.unmarked_copies} copii mai vechi din aceeași conversație nu spun din ce mesaj provin, deci rămân. Șterge conversația ca să le elimini.`
         : `${review.unmarked_copies} older search copies from the same chat do not say which message they came from, so they stay. Delete the chat to remove them.`}</p>}

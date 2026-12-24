@@ -227,6 +227,95 @@ def test_copies_in_the_profile_file_go_while_another_store_is_in_use(world):
     assert world.found(SAID) == []
 
 
+@pytest.mark.parametrize("world", ["qdrant"], indirect=True)
+def test_copies_in_a_qdrant_the_owner_left_are_named_and_go_too(world):
+    """The choice of a store does not move what the one before it keeps (``nerva memory move`` does)."""
+    turn = asyncio.run(world.turn("8" * 16, SAID, "Noted."))
+    world.backend = "sqlite"
+    world.start()
+    copies = world.preview(turn)["search_copies"]
+    left = f"qdrant at 127.0.0.1:{world.qdrant.port}/jarvis_memory"
+    assert sorted((row["id"], row["store"]) for row in copies) == sorted((mem, left) for mem in world.qdrant.records())
+    before = world.qdrant.records()
+    world.decide(world.ask(turn), "reject")
+    assert world.qdrant.records() == before
+    done = world.decide(world.ask(turn), "accept")
+    assert done["status"] == "ok" and sorted(done["removed_copies"]) == sorted(before) and done["deleted_later"] == []
+    world.backend = "qdrant"
+    world.start()
+    assert world.qdrant.records() == {} and world.found(SAID) == []
+
+
+@pytest.mark.parametrize("world", ["qdrant"], indirect=True)
+def test_a_left_qdrant_that_does_not_answer_is_named_and_deletes_them_when_it_does(world):
+    turn = asyncio.run(world.turn("9" * 16, SAID, "Noted."))
+    world.backend = "sqlite"
+    world.start()
+    left = f"127.0.0.1:{world.qdrant.port}/jarvis_memory"
+    away = {"POST /points/scroll", "POST /points/delete"}
+    world.qdrant.refuse |= away
+    plan = world.preview(turn)
+    assert plan["search_copies"] == [] and plan["unread_places"] == [left]
+    asked = world.ask(turn)
+    assert world.orch.autonomy.queue.get(asked).payload["preview"]["deleted_when_they_answer"] == [left]
+    world.qdrant.refuse.clear()
+    assert world.decide(asked, "accept")["reason"] == "review_changed"       # it answers now: its copies can be named
+    world.qdrant.refuse |= away
+    done = world.decide(world.ask(turn), "accept")
+    assert done["status"] == "ok" and done["deleted_later"] == [left] and len(world.qdrant.records()) == 2
+    world.qdrant.refuse.clear()
+    world.backend = "qdrant"
+    world.start()
+    assert world.found(SAID) == [] and world.qdrant.records() == {}
+
+
+@pytest.mark.parametrize("world", ["qdrant"], indirect=True)
+def test_copies_that_wait_on_this_computer_for_qdrant_are_named_once_and_go(world):
+    """Also after the owner chose another store: they would be sent when Qdrant is chosen again."""
+    world.qdrant.refuse.add("PUT /points")
+    marks = ["6" * 16, "5" * 16]
+    turns = [asyncio.run(world.turn(mark, SAID, "Noted.")) for mark in marks]
+    for turn in turns:
+        assert [row["store"] for row in world.preview(turn)["search_copies"]] == ["waiting for qdrant"] * 2
+        assert world.decide(world.ask(turn), "accept")["status"] == "ok"
+        world.backend = "sqlite"
+        world.start()
+    world.qdrant.refuse.clear()
+    world.backend = "qdrant"
+    world.start()
+    assert world.found(SAID) == [] and world.qdrant.records() == {}
+
+
+@pytest.mark.parametrize("world", ["qdrant"], indirect=True)
+def test_a_deleted_chat_leaves_nothing_that_waits_for_a_store_the_owner_left(world):
+    world.qdrant.refuse.add("PUT /points")
+    asyncio.run(world.turn("4" * 16, SAID, "Noted."))
+    world.backend = "sqlite"
+    world.start()
+    asyncio.run(world.orch.memory.forget_session_embeddings("web-1"))
+    world.qdrant.refuse.clear()
+    world.backend = "qdrant"
+    world.start()
+    assert world.found(SAID) == [] and world.qdrant.records() == {}
+
+
+@pytest.mark.parametrize("world", ["qdrant"], indirect=True)
+def test_one_copy_kept_in_two_places_is_one_id_on_the_card(world):
+    """The approval page refuses a card that names an ID twice."""
+    turn = asyncio.run(world.turn("7" * 16, SAID, "Noted."))
+    from agents.core.memory.sqlite_vectors import SQLiteVectorStore
+
+    file = SQLiteVectorStore(world.orch.memory._vector_path, "other-model", 768)
+    for copy in asyncio.run(world.orch.memory.turn_copies(["7" * 16]))[0][:1]:
+        file.add(copy["id"], [0.5] * 768, copy["metadata"])
+    plan = world.preview(turn)
+    assert len(plan["search_copies"]) == 3
+    ids = world.orch.autonomy.queue.get(asked := world.ask(turn)).payload["copy_ids"]
+    assert len(ids) == len(set(ids)) == 2 and set(ids) == {row["id"] for row in plan["search_copies"]}
+    assert world.decide(asked, "accept")["status"] == "ok"
+    assert world.found(SAID) == [] and world.qdrant.records() == {}
+
+
 def test_a_copy_that_was_still_waiting_to_be_made_is_never_made(world, monkeypatch):
     memory = world.orch.memory
 
@@ -275,7 +364,7 @@ async def test_a_real_turn_marks_its_tracking_record_and_its_search_copies_alike
         await orch.memory.flush_embeddings()
         mark = orch.last_living_memory_record["id"].rsplit(":", 1)[-1]
         marks.append(mark)
-        copies = await orch.memory.turn_copies([mark])
+        copies, _unread = await orch.memory.turn_copies([mark])
         assert [copy["metadata"]["role"] for copy in copies] == ["user", "assistant"]
         assert copies[0]["metadata"]["text"] == question
     assert len(set(marks)) == 2 and TURN_MARK.get() is None
