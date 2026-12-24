@@ -59,10 +59,23 @@ def _why(failure: dict | None) -> str:
     return in_romanian(failure)
 
 
+async def _not_connected(plugin) -> str:
+    """De ce nu poate fi întrebat calendarul, sau "" când poate. Preia și autentificarea din hub."""
+    if getattr(plugin, "access_token", ""):
+        return ""
+    try:
+        ready = hasattr(plugin, "connected") and await plugin.connected()
+    except Exception as e:
+        logger.warning("Calendar sign-in not usable (type=%s)", type(e).__name__)
+        return _why(e.public() if hasattr(e, "public") else None)
+    return "" if ready else _no_token()
+
+
 async def today(args: str = "", context: dict = None) -> str:
     plugin = _get_plugin()
-    if not getattr(plugin, "access_token", ""):
-        return _no_token()
+    stopped = await _not_connected(plugin)
+    if stopped:
+        return stopped
     try:
         events = await plugin.get_today_events()
     except Exception as e:
@@ -86,8 +99,9 @@ async def add_event(args: str, context: dict = None) -> str:
     if len(parts) < 3 or not parts[0]:
         return "Folosire: add_event <titlu>|<start ISO>|<end ISO>"
     plugin = _get_plugin()
-    if not getattr(plugin, "access_token", ""):
-        return _no_token()
+    stopped = await _not_connected(plugin)
+    if stopped:
+        return stopped
     title, start, end = parts[0], parts[1], parts[2]
     try:
         result = await plugin.create_event(summary=title, start_dt=start, end_dt=end)
@@ -195,8 +209,9 @@ async def free(args: str = "", context: dict = None) -> str:
         )
 
     plugin = _get_plugin()
-    if not getattr(plugin, "access_token", ""):
-        return _no_token()
+    stopped = await _not_connected(plugin)
+    if stopped:
+        return stopped
 
     tz = ZoneInfo(DEFAULT_TZ)
     now = datetime.now(tz)

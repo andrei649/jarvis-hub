@@ -50,14 +50,7 @@ from . import webhook_review as _review
 from . import writeback_connectors as _wbc
 from .automation_contracts import ContractTemplate, predicate
 from .autonomy.dry_run import preview_task
-from .connector_failures import (
-    OTHER,
-    SCOPE_MISSING,
-    SIGN_IN_EXPIRED,
-    connector_io,
-    describe,
-    log_failure,
-)
+from .connector_failures import connector_io, failed_write
 from .env_config import env_flag
 from .security.secret_broker import SecretBroker
 
@@ -729,23 +722,12 @@ class WriteBackBroker:
 
     def _failed(self, exc: Exception, target: str, action: str, account_id: Optional[str]) -> dict:
         """D24: which of the fixed classes stopped an approved write, for which account and what
-        to do now. The exception itself is neither logged nor returned: it can hold the address
-        (Trello's key is in it) and the owner's text."""
+        to do now."""
         names = ([_credential_name(target, account_id=account_id)] if target in _CREDENTIAL
                  else list(_wbc.credential_names(target, account_id=account_id).values()))
-        renew = (f"Make a new key there with the permission it needs, store it as {' and '.join(names)} "
-                 "under Trust, Secrets in the desktop app, then ask for the write again.")
-        failure = describe(exc, service=target, account=account_id or "default", renew=renew)
-        log_failure(logger, failure)
-        if failure.failure_class == OTHER:
-            logger.warning("write-back stopped (type=%s)", type(exc).__name__)
-        reason = "client_error" if failure.failure_class == OTHER else failure.failure_class
-        self._record("writeback.failed", reason, target=target)
-        out = {"status": "failed", "reason": reason, "target": target, "action": action,
-               "failure": failure.public()}
-        if failure.failure_class in (SIGN_IN_EXPIRED, SCOPE_MISSING):
-            out["needs"] = [f"secret:{name}" for name in names]
-        return out
+        out = failed_write(logger, exc, service=target, names=names, account=account_id)
+        self._record("writeback.failed", out["reason"], target=target)
+        return {**out, "target": target, "action": action}
 
     def _resolve_credentials(self, payload: dict, target: str = "", *,
                              account_id: Optional[str] = None) -> dict:

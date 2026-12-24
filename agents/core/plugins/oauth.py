@@ -16,7 +16,7 @@ from typing import Optional
 import httpx
 from cryptography.fernet import Fernet
 
-from agents.core.http_client import PluginHTTPClient
+from agents.core.http_client import PluginEgressError, PluginHTTPClient
 from agents.core.paths import data_path
 
 from ..connector_failures import (
@@ -379,6 +379,15 @@ def google_failure(failure_class: str, service: str, *, status: Optional[int] = 
     kind = ConnectorFailure if failure_class == TEMPORARY_FAULT else ConnectorRefused
     return kind(failure_class, service=service, account="google", status=status,
                 next_step=next_step(failure_class, service, _google_renewal(service)))
+
+
+async def ask_google(client, method: str, url: str, service: str, **kwargs):
+    """One request. A stop by a rule of this hub or an ended key is final: tried again, it would
+    open the breaker and the next read would call it a busy service."""
+    try:
+        return await client.request(method, url, **kwargs)
+    except PluginEgressError as exc:
+        raise describe(exc, service=service, account="google", renew=_google_renewal(service)) from None
 
 
 def check_google_answer(resp, service: str, method: str) -> None:

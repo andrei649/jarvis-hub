@@ -15,6 +15,7 @@ from ..connector_failures import OTHER, ConnectorRefused, clear_failures, connec
 from ..http_client import PluginHTTPClient
 from .oauth import (
     NotAuthenticated,
+    ask_google,
     check_google_answer,
     clear_not_authenticated,
     google_grants,
@@ -81,7 +82,7 @@ class GmailPlugin:
         headers = kwargs.pop("headers", {})
         headers.update(self._headers())
         for attempt in range(2):
-            resp = await self.client.request(method, url, headers=headers, **kwargs)
+            resp = await ask_google(self.client, method, url, "gmail", headers=headers, **kwargs)
             if resp.status_code == 401 and attempt == 0:
                 new_token = await refresh_google_token(asked_by="gmail")
                 if new_token:

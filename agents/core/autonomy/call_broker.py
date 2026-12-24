@@ -34,6 +34,7 @@ from typing import Callable, Optional
 from urllib.parse import urlparse
 
 from ..automation_contracts import ContractTemplate, predicate
+from ..connector_failures import connector_io, failed_write
 from .dry_run import preview_task
 from ..env_config import env_flag
 from ..security.secret_broker import SecretBroker
@@ -204,9 +205,10 @@ class HttpCallClient:
         if http is None:  # pragma: no cover - real network path
             from ..http_client import PluginHTTPClient
             http = PluginHTTPClient.for_plugin(f"call_{provider}")
-        resp = await http.request(spec["method"], spec["url"],
-                                  headers=spec.get("headers"), json=spec.get("json"),
-                                  data=spec.get("data"), auth=spec.get("auth"))
+        with connector_io():          # Twilio's address holds the account
+            resp = await http.request(spec["method"], spec["url"],
+                                      headers=spec.get("headers"), json=spec.get("json"),
+                                      data=spec.get("data"), auth=spec.get("auth"))
         if hasattr(resp, "raise_for_status"):
             resp.raise_for_status()
         return {"status": "ok", "http_status": getattr(resp, "status_code", None)}
@@ -381,9 +383,13 @@ class CallBroker:
                 holder: dict = {}
 
                 async def _place_call() -> bool:
-                    holder["result"] = await self._client.call(
-                        provider, to, message, credentials, config
-                    )
+                    try:
+                        holder["result"] = await self._client.call(
+                            provider, to, message, credentials, config
+                        )
+                    except Exception as exc:
+                        holder["stopped"] = exc     # the ledger keeps only that it failed
+                        raise
                     return True
 
                 delivery = await delivery_broker.dispatch(
@@ -396,6 +402,9 @@ class CallBroker:
                         # reason (review round 4, item 5).
                         return {"status": "failed", "reason": "attention_ledger_unavailable"}
                     return {"status": "failed", "reason": "interrupt_budget_exhausted"}
+                if "stopped" in holder:
+                    return failed_write(logger, holder["stopped"], service=provider.lower(),
+                                        names=[_CREDENTIAL[provider.lower()]])
                 if delivery["status"] != "delivered":
                     logger.warning("call execute failed: %s", delivery.get("reason"))
                     return {"status": "failed", "reason": "client_error"}
@@ -411,9 +420,9 @@ class CallBroker:
                 try:
                     result = await self._client.call(provider, to, message, credentials, config)
                     performed = True
-                except Exception:
-                    logger.warning("call execute failed", exc_info=True)
-                    return {"status": "failed", "reason": "client_error"}
+                except Exception as exc:  # noqa: BLE001 - every fault becomes a class (D24)
+                    return failed_write(logger, exc, service=provider.lower(),
+                                        names=[_CREDENTIAL[provider.lower()]])
             if self._ledger is not None and performed:
                 self._ledger.add_tokens(len(message))   # coarse per-call usage signal
             self._record("call.execute", f"{provider}:{to}", to=to)

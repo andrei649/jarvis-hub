@@ -23,7 +23,7 @@ from contextvars import ContextVar
 
 import httpx
 
-from .http_client import PluginEgressError
+from .http_client import EndedKeyRefused, PluginEgressError
 
 SIGN_IN_EXPIRED = "sign_in_expired"
 SCOPE_MISSING = "scope_missing"
@@ -36,9 +36,11 @@ LABELS = {
     "gmail": "Gmail", "google_calendar": "Google Calendar", "notion": "Notion", "github": "GitHub",
     "github_pr": "GitHub", "linear": "Linear", "asana": "Asana", "trello": "Trello",
     "todoist": "Todoist", "clickup": "ClickUp", "gsheets": "Google Sheets", "m365": "Microsoft 365",
+    "x": "X", "postiz": "Postiz", "twilio": "Twilio", "telnyx": "Telnyx",
 }
 
 _BODY_CAP = 65_536
+_MAY_BE_DONE = "It may have been carried out"
 
 # What a service writes in a *code* field, lower case without separators.
 _BUSY_CODES = frozenset({"ratelimited", "ratelimitexceeded", "userratelimitexceeded", "quotaexceeded",
@@ -48,10 +50,11 @@ _SCOPE_CODES = frozenset({"insufficientpermissions", "accesstokenscopeinsufficie
                           "restrictedresource"})
 _DENIED_CODES = frozenset({"forbidden"})
 _CODE_KEYS = frozenset({"code", "reason", "status", "error", "type", "errortag", "ecode"})
-_TEXT_KEYS = frozenset({"message", "err", "error", "errordescription", "userpresentablemessage"})
+_TEXT_KEYS = frozenset({"message", "err", "error", "errordescription", "userpresentablemessage",
+                        "detail"})
 # What a service writes in the sentence of a 401 or 403 about a missing permission.
 _SCOPE_WORDS = ("scope", "not accessible by", "permission requested", "insufficient privileges",
-                "team not authorized")
+                "team not authorized", "app permissions")
 
 
 def _plain(value: object) -> str:
@@ -154,6 +157,8 @@ def _classify(exc: BaseException) -> tuple[str, int | None, bool]:
         return TEMPORARY_FAULT, None, False
     if isinstance(exc, (httpx.TransportError, asyncio.TimeoutError, TimeoutError)):
         return TEMPORARY_FAULT, None, True
+    if isinstance(exc, EndedKeyRefused):
+        return SIGN_IN_EXPIRED, None, False
     if isinstance(exc, PluginEgressError):
         # A name that cannot be looked up is a network fault; any other stop is a rule of this hub.
         said = str(exc)
@@ -196,6 +201,8 @@ def next_step(failure_class: str, service: str, renew: str, *, may_be_done: bool
     """What the owner does now. *renew* says how this account gets a new sign-in or key."""
     label = LABELS.get(service, service)
     if failure_class == SIGN_IN_EXPIRED:
+        if stopped_here:
+            return f"The key for {label} is no longer the one its secret source supplies, so it was not used. {renew}"
         return f"{label} no longer accepts the stored sign-in: it expired or was revoked. {renew}"
     if failure_class == SCOPE_MISSING:
         return f"{label} accepts the sign-in, but it lacks the permission this needs. {renew}"
@@ -203,7 +210,7 @@ def next_step(failure_class: str, service: str, renew: str, *, may_be_done: bool
         return (f"{label} does not allow this account to do this here. Ask whoever manages it for "
                 "access, or choose another place.")
     if failure_class == TEMPORARY_FAULT:
-        look = f" It may have been carried out: look in {label} before you ask again." if may_be_done else ""
+        look = f" {_MAY_BE_DONE}: look in {label} before you ask again." if may_be_done else ""
         return f"{label} is busy or could not be reached.{look} Try again in a few minutes."
     if stopped_here:
         return (f"A network rule on this hub stopped the request, and {label} was not asked. "
@@ -245,6 +252,29 @@ def clear_failures(service: str) -> None:
         _reported.discard((service, failure_class))
 
 
+def failure_reason(failure_class: str) -> str:
+    """The ``reason`` of a failed task: the class, or for "other" the reason it had before."""
+    return "client_error" if failure_class == OTHER else failure_class
+
+
+def failed_write(log: logging.Logger, exc: Exception, *, service: str, names: list[str],
+                 account: str | None = None) -> dict:
+    """The result of an approved write that *exc* stopped; *names* are the stored secrets it used.
+    The exception is neither logged nor returned: it can hold the address (Trello's key is in it)
+    and the owner's text."""
+    renew = (f"Make a new key there with the permission it needs, store it as {' and '.join(names)} "
+             "under Trust, Secrets in the desktop app, then ask for it again.")
+    failure = describe(exc, service=service, account=account or "default", renew=renew)
+    log_failure(log, failure)
+    if failure.failure_class == OTHER:
+        log.warning("approved write stopped (type=%s)", type(exc).__name__)
+    out = {"status": "failed", "failure": failure.public(),
+           "reason": failure_reason(failure.failure_class)}
+    if failure.failure_class in (SIGN_IN_EXPIRED, SCOPE_MISSING):
+        out["needs"] = [f"secret:{name}" for name in names]
+    return out
+
+
 _CONNECTOR_IO: ContextVar[bool] = ContextVar("connector_io", default=False)
 
 
@@ -277,10 +307,12 @@ def in_romanian(failure: dict) -> str:
     """A :meth:`ConnectorFailure.public` in one Romanian sentence."""
     service = str(failure.get("service") or "")
     label = LABELS.get(service, service)
+    look = (f"S-ar putea să fi fost totuși făcută: verifică în {label} înainte. "
+            if _MAY_BE_DONE in str(failure.get("next_step")) else "")
     return {
         SIGN_IN_EXPIRED: f"Autentificarea la {label} a expirat sau a fost revocată. Conectează din nou contul.",
         SCOPE_MISSING: f"Contul conectat la {label} nu are permisiunea necesară. Conectează-l din nou și "
                        "lasă toate căsuțele bifate.",
         ACTION_DENIED: f"{label} nu permite acestui cont acțiunea cerută.",
-        TEMPORARY_FAULT: f"{label} nu răspunde acum. Încearcă din nou peste câteva minute.",
+        TEMPORARY_FAULT: f"{label} nu răspunde acum. {look}Încearcă din nou peste câteva minute.",
     }.get(str(failure.get("class")), f"{label} nu a îndeplinit cererea.")

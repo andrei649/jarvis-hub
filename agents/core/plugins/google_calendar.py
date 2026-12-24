@@ -14,6 +14,7 @@ from ..connector_failures import ConnectorRefused, clear_failures, connector_io
 from ..http_client import PluginHTTPClient
 from .oauth import (
     NotAuthenticated,
+    ask_google,
     check_google_answer,
     clear_not_authenticated,
     google_grants,
@@ -52,10 +53,15 @@ class GoogleCalendarPlugin:
             clear_not_authenticated("Google Calendar")
             logger.info("Calendar: token restored from persistent store")
 
-    async def _request(self, method: str, path: str, **kwargs):
+    async def connected(self) -> bool:
+        """Take up the stored sign-in; False without one. Raises when it lacks the permission."""
         await self._ensure_token()
         if not self.access_token:
             require_google_permission("google_calendar", "calendar", load_token("google"))
+        return bool(self.access_token)
+
+    async def _request(self, method: str, path: str, **kwargs):
+        if not await self.connected():
             raise NotAuthenticated(
                 "Google Calendar not authenticated — connect your Google account in Settings"
             )
@@ -80,7 +86,7 @@ class GoogleCalendarPlugin:
         headers = kwargs.pop("headers", {})
         headers.update(self._headers())
         for attempt in range(2):
-            resp = await self.client.request(method, url, headers=headers, **kwargs)
+            resp = await ask_google(self.client, method, url, "google_calendar", headers=headers, **kwargs)
             if resp.status_code == 401 and attempt == 0:
                 new_token = await refresh_google_token(asked_by="google_calendar")
                 if new_token:

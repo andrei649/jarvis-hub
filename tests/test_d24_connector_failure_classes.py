@@ -16,13 +16,16 @@ import httpx
 import pytest
 from cryptography.fernet import Fernet
 
-from agents.core import connector_failures, http_client, resilience
+from agents.core import connector_failures, http_client, plugin_gate, resilience
+from agents.core.autonomy.call_broker import CallBroker
 from agents.core.autonomy.queue import TaskQueue
-from agents.core.autonomy.worker import AutonomyWorker
+from agents.core.autonomy.worker import AutonomyWorker, InterruptBudget
 from agents.core.plugins import oauth
 from agents.core.plugins.gmail_plugin import GmailPlugin
 from agents.core.plugins.google_calendar import GoogleCalendarPlugin
+from agents.core.plugins.postiz import PostizPlugin
 from agents.core.security.secret_broker import SecretBroker
+from agents.core.social import SocialBroker
 from agents.core.writeback import LIVE_FLAG, WriteBackBroker
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -157,6 +160,56 @@ async def test_a_write_that_was_made_leaves_no_address_in_the_log_either(monkeyp
     _clean(caplog, result)
 
 
+async def test_a_key_that_its_source_has_ended_is_an_expired_sign_in(monkeypatch, tmp_path, caplog, wire):
+    wire("writeback_github", http_client.EndedKeyRefused(f"egress blocked: {TEXT}"))
+    result = await _approved_write(monkeypatch, tmp_path, "github")
+    assert result["reason"] == "sign_in_expired" and "secret source" in result["failure"]["next_step"]
+    _clean(caplog, result)
+
+
+# ── the other approved writes: a post, a scheduled post, a call ─────────────
+
+@pytest.mark.parametrize("service, answer, reason, step", [
+    ("x", _refusal(401), "sign_in_expired", "x_api_token"),
+    ("x", _refusal(403, detail="Your client app is not configured with the appropriate oauth1 app permissions"),
+     "scope_missing", "x_api_token"),
+    ("x", _refusal(403, detail="You are not permitted to perform this action."), "action_denied", "Ask whoever"),
+    ("x", httpx.ReadTimeout(f"timed out {TEXT}"), "temporary_fault", "look in X before you ask again"),
+    ("postiz", _refusal(401), "sign_in_expired", "POSTIZ_API_KEY"),
+    ("postiz", _refusal(503), "temporary_fault", "few minutes"),
+    ("postiz", _refusal(400), "client_error", "names and ids"),
+    ("twilio", _refusal(401, "Authenticate", code=20003), "sign_in_expired", "twilio_auth_token"),
+    ("twilio", _refusal(403), "action_denied", "Ask whoever"),
+    ("twilio", httpx.ConnectError(f"refused {TEXT}"), "temporary_fault", "few minutes"),
+    ("telnyx", _refusal(429), "temporary_fault", "few minutes"),
+])
+async def test_an_approved_post_or_call_that_fails_says_why_too(
+        monkeypatch, tmp_path, caplog, wire, service, answer, reason, step):
+    monkeypatch.setattr(plugin_gate, "_DYNAMIC_DOMAINS", {})
+    secrets = SecretBroker()
+    secrets.put("x_api_token", KEY)
+    secrets.put("twilio_auth_token", KEY)
+    secrets.put("telnyx_api_key", KEY)
+    asked = wire({"x": "social_x", "postiz": "postiz"}.get(service, f"call_{service}"), answer)
+    if service in ("twilio", "telnyx"):        # with the hub's budget, which records each call, and without
+        budget = InterruptBudget() if service == "twilio" else None
+        broker = CallBroker(secret_broker=secrets, budget=budget,
+                            config={"twilio": {"account_sid": API_KEY, "from": "+1555"}})
+        payload = broker.request("+40700", TEXT, provider=service)["payload"]
+    else:
+        broker = SocialBroker(secret_broker=secrets, postiz_resolver=lambda: PostizPlugin(
+            "https://posts.example", KEY))
+        fields = {"text": TEXT, "recipient": TEXT, "integration_id": TEXT, "publish_at": "2026-06-01"}
+        payload = broker.request(service, "dm" if service == "x" else "schedule", fields)["payload"]
+    result = await broker.execute(SimpleNamespace(id=7, payload=payload))
+    assert len(asked) == 1
+    assert (result["status"], result["reason"]) == ("failed", reason)
+    failure = result["failure"]
+    assert failure["class"] == ("other" if reason == "client_error" else reason)
+    assert failure["service"] == service and step in failure["next_step"]
+    _clean(caplog, result)
+
+
 # ── Gmail and Google Calendar, through the skills that ask them ─────────────
 
 @pytest.fixture
@@ -222,10 +275,15 @@ async def test_mail_and_calendar_say_which_fault_it_is_each_time_they_are_asked(
             assert row["failure"]["next_step"]
     lines = [r for r in caplog.records if "connector request failed" in r.getMessage() and r.levelno > logging.DEBUG]
     assert len(lines) == 2                    # a polled account that stays broken is said once each
-    answers = [await triage.triage(TEXT), await agenda.today(), await agenda.free("tomorrow at 3pm"),
-               await agenda.add_event(f"{TEXT}|2026-06-01T10:00|2026-06-01T11:00")]
+    answers = [await triage.triage(TEXT), await agenda.today(), await agenda.free("tomorrow at 3pm")]
+    resilience._circuit_breakers.clear()      # the write is sent, not stopped by an open breaker
+    calendar.client.circuit_breaker.reset()
+    answers.append(await agenda.add_event(f"{TEXT}|2026-06-01T10:00|2026-06-01T11:00"))
     assert all(said in text for text in answers), answers
     assert "Nu am putut crea evenimentul" in answers[-1]
+    # A request that was cut off may have made the event: the owner is told to look first.
+    assert ("verifică în Google Calendar" in answers[-1]) == isinstance(answer, httpx.ReadTimeout)
+    assert not any("verifică în" in text for text in answers[:-1])
     _clean(caplog, replies, answers)
 
 
@@ -235,6 +293,30 @@ async def test_a_permission_left_unticked_is_not_a_missing_sign_in(caplog, wire,
     [row] = await GmailPlugin().list_messages()
     assert row["failure"]["class"] == "scope_missing" and "leave every box ticked" in row["failure"]["next_step"]
     assert asked == []
+
+
+async def test_the_calendar_skill_uses_the_sign_in_of_the_hub_and_names_a_missing_permission(
+        monkeypatch, wire, google):
+    agenda = _skill("calendar")
+    ask = (agenda.today, lambda: agenda.free("tomorrow"), lambda: agenda.add_event("a|b|c"))
+    wire("google-calendar", httpx.Response(200, json={"items": [], "id": "1"}))
+    for scope, said in ((oauth.GOOGLE_SCOPES["gmail"], "nu are permisiunea necesară"), (SCOPES, None)):
+        google(scope)
+        for command in ask:
+            monkeypatch.setattr(agenda, "_plugin", None)       # as after a restart
+            answer = await command()
+            assert "nu e conectat" not in answer and (said is None or said in answer), answer
+
+
+async def test_a_stop_by_this_hub_does_not_turn_into_a_busy_service(caplog, wire, google):
+    google()
+    for name in ("gmail", "google-calendar"):
+        wire(name, http_client.PluginEgressError("egress blocked by kernel: no"))
+    mail, calendar = GmailPlugin(), GoogleCalendarPlugin()
+    for _tick in range(4):
+        for read in (mail.list_messages(), calendar.list_events()):
+            [row] = await read
+            assert row["failure"]["class"] == "other" and "network rule" in row["failure"]["next_step"]
 
 
 async def test_google_not_renewing_because_it_is_down_is_not_an_expired_sign_in(wire, google):

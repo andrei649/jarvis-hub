@@ -19,8 +19,7 @@ import logging
 import os
 from typing import Any
 
-import httpx
-
+from ..connector_failures import connector_io, describe, log_failure
 from ..http_client import PluginHTTPClient
 
 logger = logging.getLogger("jarvis.plugins.postiz")
@@ -55,21 +54,18 @@ class PostizPlugin:
             return {"ok": False, "error": _NOT_CONFIGURED}
         url = f"{self.base_url}/api/public/v1{path}"
         try:
-            if method == "GET":
-                resp = await self._client.get(url, headers=self._headers(), params=params or {})
-            else:
-                resp = await self._client.post(url, headers=self._headers(), json=body or {})
+            with connector_io():
+                if method == "GET":
+                    resp = await self._client.get(url, headers=self._headers(), params=params or {})
+                else:
+                    resp = await self._client.post(url, headers=self._headers(), json=body or {})
             resp.raise_for_status()
             return {"ok": True, "data": resp.json()}
-        except httpx.ConnectError as e:
-            logger.warning("Postiz connection error: %s", e)
-            return {"ok": False, "error": f"Postiz unreachable: {e}"}
-        except httpx.HTTPStatusError as e:
-            logger.warning("Postiz HTTP error: %s", e)
-            return {"ok": False, "error": f"Postiz HTTP {e.response.status_code}: {e}"}
-        except Exception as e:
-            logger.warning("Postiz error: %s", e)
-            return {"ok": False, "error": str(e)}
+        except Exception as e:  # noqa: BLE001 - every fault becomes a class (D24)
+            failure = describe(e, service="postiz", writes=method != "GET",
+                               renew="Make a new key in Postiz, set it as POSTIZ_API_KEY and restart the hub.")
+            log_failure(logger, failure)
+            return {"ok": False, "error": str(failure), "failure": failure.public()}
 
     async def list_integrations(self) -> dict[str, Any]:
         """GET /integrations — the connected social channels."""
