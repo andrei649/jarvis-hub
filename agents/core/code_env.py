@@ -15,7 +15,9 @@ H499: this module also holds the one denylist for PERSISTENT environment writes
 (:func:`persistent_write_refusal`). A settings surface that stores a value and later puts it
 in the hub's own process environment asks it before it stores anything and before a start
 places a stored value: ``integration_keys`` (the Integrations panel's keys and choices, the
-Channels panel's secrets) and ``channel_config`` (the Channels panel's plain settings). Like
+Channels panel's secrets) and ``channel_config`` (the Channels panel's plain settings). The
+owner's ``.env`` line editor (``owner_config``, H268) asks it at the write
+(:func:`check_env_file_write`), whatever its own table of names declares. Like
 Hermes' ``.env`` writer, the rule applies to a write only: a value the operator sets outside
 the hub keeps working.
 
@@ -210,7 +212,9 @@ _LAUNCH_NAMES = frozenset({
     "RIPGREP_CONFIG_PATH", "LLVM_CONFIG", "TERMINAL", "PROGRAMDATA", "PSEXECUTIONPOLICYPREFERENCE", "__PYVENV_LAUNCHER__",
     "CHROME_PATH", "PLAYWRIGHT_BROWSERS_PATH", "CONDARC", "NMAPDIR", "GS_LIB", "TEXINPUTS",
     "GOCACHEPROG", "LEIN_JAVA_CMD", "KSH_ENV", "BASH_LOADABLES_PATH", "LESS_SHELL_ESCAPE_HOOK",
-    "WINEDLLOVERRIDES", "WINEDLLPATH", "MIX_HOME",
+    "WINEDLLOVERRIDES", "WINEDLLPATH", "MIX_HOME", "DIRENV_CONFIG", "ASDF_DIR", "VOLTA_HOME", "FNM_DIR",
+    # libraries the hub itself uses: plugins they load, a file ffmpeg writes in every run
+    "LADSPA_PATH", "OTEL_PYTHON_CONFIGURATOR", "OTEL_PYTHON_DISTRO", "FFREPORT",
 })
 #: Where the hub's traffic goes and where its tools fetch packages from.
 _ROUTE_NAMES = frozenset({
@@ -221,7 +225,7 @@ _ROUTE_NAMES = frozenset({
     "GONOSUMCHECK", "GOINSECURE", "GOPRIVATE", "GONOPROXY", "GOTOOLCHAIN",
     "DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CERT_PATH", "DOCKER_TLS_VERIFY", "CONTAINER_HOST",
     "PLAYWRIGHT_DOWNLOAD_HOST", "PUPPETEER_DOWNLOAD_BASE_URL", "SOCKS_SERVER", "SOCKS5_SERVER", "HEX_MIRROR",
-    "RUBYGEMS_HOST",
+    "RUBYGEMS_HOST", "HF_ENDPOINT",
     # a file every TLS session's keys are written to
     "SSLKEYLOGFILE",
 })
@@ -243,7 +247,7 @@ _ACCESS_KEY_SUFFIXES = ("_TOKEN", "_API_KEY", "_PASSWORD")
 #: Endings that mean the same for any tool: extra options for a program it starts, the program
 #: itself, a library or plugin folder, a proxy, a package index or the certificates it trusts.
 _LAUNCH_SUFFIXES = (
-    "_COMMAND", "_BIN", "_BINARY", "_PYTHON", "_OPTS", "_OPTIONS", "_CMD_ARGS", "_EDITOR", "_PAGER", "_ASKPASS", "_SHELL", "_WRAPPER",
+    "_COMMAND", "_BIN", "_EXE", "_BINARY", "_PYTHON", "_OPTS", "_OPTIONS", "_CMD_ARGS", "_EDITOR", "_PAGER", "_ASKPASS", "_SHELL", "_WRAPPER",
     "_LAUNCHER", "_PRELOAD", "_EXECUTABLE", "_EXECUTABLE_PATH", "_LIBRARY_PATH", "_PLUGIN_PATH", "_LOAD_PATH",
     "_MODULE_PATH", "_MODULE_FILE", "_DRIVERS_PATH", "_PROXY", "_INDEX_URL", "_CA_BUNDLE", "_CA_CERT", "_CA_CERTS", "_CA_FILE",
 )
@@ -251,10 +255,11 @@ _LAUNCH_SUFFIXES = (
 #: spelling, and the Hermes names the adopted code reads. Refused as a whole (fail closed): a
 #: new hub variable is never writable from a settings surface by accident.
 _HUB_PREFIXES = ("JARVIS_", "NERVA_", "HERMES_", "AUXILIARY_")
-#: Hub policy names without a hub prefix: the developer switch, and who the Telegram bot hears
-#: and records in a room (H274). The owner's own id list is the Channels panel's to write.
+#: Hub policy names without a hub prefix: the developer switch, whose word the web server takes
+#: for a caller's address, and who the Telegram bot hears and records in a room (H274). The
+#: owner's own id list is the Channels panel's to write.
 _HUB_POLICY_NAMES = frozenset({
-    "DEV_MODE", "TELEGRAM_GROUP_REQUIRE_MENTION", "TELEGRAM_GROUP_OBSERVE",
+    "DEV_MODE", "FORWARDED_ALLOW_IPS", "TELEGRAM_GROUP_REQUIRE_MENTION", "TELEGRAM_GROUP_OBSERVE",
     "TELEGRAM_ALLOWED_CHAT_IDS", "TELEGRAM_GROUP_ALLOWED_USER_IDS",
 })
 #: The only hub variables a settings surface may persist, under the spelling it writes: the
@@ -265,6 +270,20 @@ _HUB_POLICY_NAMES = frozenset({
 #: public Nous client id). None of them widens what the hub may do.
 WRITABLE_HUB_NAMES = frozenset({"JARVIS_WEB_BACKEND", "JARVIS_VIDEO_PROVIDER",
                                 "NERVA_CODEX_IMAGE_OAUTH_TOKEN", "JARVIS_NOUS_CLIENT_ID"})
+
+#: The hub's own plain variables the owner's edit path may write to the ``.env`` file
+#: (``owner_config.ENV_KEYS``, H268), each reviewed: no credential, no location, nothing
+#: that widens what the hub may do (the Telegram group names only narrow who is heard: a
+#: sender still has to be paired or on the owner's list). One declared there and not named here is refused at the write.
+ENV_FILE_HUB_NAMES = frozenset({
+    "JARVIS_PORT", "JARVIS_SHUTDOWN_TIMEOUT", "JARVIS_LOG_LEVEL", "JARVIS_LOG_MAX_MB", "JARVIS_LOG_BACKUPS",
+    "JARVIS_DEVICE_LABEL", "JARVIS_ANALYTICS_MAX_EVENTS", "JARVIS_LLM_WARMUP", "JARVIS_VRAM_RESERVE_MB",
+    "JARVIS_VRAM_TOTAL_MB", "JARVIS_STT_COMPUTE_TYPE", "JARVIS_STT_BEAM_SIZE", "JARVIS_KEEP_AWAKE",
+    "JARVIS_LSP_IDLE_SECONDS", "JARVIS_LSP_TIMEOUT_SECONDS", "JARVIS_TERMINAL_TIMEOUT_S",
+    "JARVIS_VOICE_COMMAND_TIMEOUT_S", "JARVIS_MEDIA_PRESENCE_ROOM",
+    "TELEGRAM_GROUP_REQUIRE_MENTION", "TELEGRAM_GROUP_OBSERVE", "TELEGRAM_ALLOWED_CHAT_IDS",
+    "TELEGRAM_GROUP_ALLOWED_USER_IDS",
+})
 
 _WRITE_REFUSALS = {
     "invalid_name": "an environment variable name is capital letters, digits and underscores, "
@@ -295,6 +314,13 @@ def persistent_write_refusal(name: object) -> str | None:
     if name in _HUB_POLICY_NAMES or name.startswith(_HUB_PREFIXES):
         return "hub_configuration"
     return None
+
+
+def env_file_write_refusal(name: object) -> str | None:
+    """:func:`persistent_write_refusal` for a line of the owner's ``.env`` file: the same
+    list, less the hub's own reviewed plain variables (:data:`ENV_FILE_HUB_NAMES`)."""
+    reason = persistent_write_refusal(name)
+    return None if reason == "hub_configuration" and name in ENV_FILE_HUB_NAMES else reason
 
 
 def grantable(name: object) -> bool:
@@ -348,6 +374,13 @@ class EnvWriteRefused(ValueError):
 def check_persistent_write(name: object) -> None:
     """Raise :class:`EnvWriteRefused` when *name* may not be stored as an environment value."""
     reason = persistent_write_refusal(name)
+    if reason is not None:
+        raise EnvWriteRefused(name, reason)
+
+
+def check_env_file_write(name: object) -> None:
+    """Raise :class:`EnvWriteRefused` when the hub may not write *name* to the ``.env`` file."""
+    reason = env_file_write_refusal(name)
     if reason is not None:
         raise EnvWriteRefused(name, reason)
 
@@ -572,5 +605,5 @@ def prepare_code_env(
     return result
 
 
-__all__ = ["DECLARATION_TTL_SECONDS", "WRITABLE_HUB_NAMES", "CodeEnvRegistry", "EnvWriteRefused",
-           "check_persistent_write", "grantable", "persistent_write_refusal", "prepare_code_env"]
+__all__ = ["DECLARATION_TTL_SECONDS", "ENV_FILE_HUB_NAMES", "WRITABLE_HUB_NAMES", "CodeEnvRegistry",
+           "EnvWriteRefused", "check_env_file_write", "check_persistent_write", "env_file_write_refusal", "grantable", "persistent_write_refusal", "prepare_code_env"]

@@ -120,7 +120,8 @@ class EnvKey:
 
 #: Every plain variable this path writes to ``.env``. None is a credential, a location or a
 #: switch of the hub's security policy (tests/test_h268_owner_config_path.py): those stay in
-#: the owner's own editor. The Telegram group lists only narrow who is heard: a sender still
+#: the owner's own editor. A hub variable added here also needs its place in
+#: ``code_env.ENV_FILE_HUB_NAMES``, or the write refuses it (H499). The Telegram group lists only narrow who is heard: a sender still
 #: has to be paired or on the owner allow-list (``channels/group_policy.py``).
 ENV_KEYS: tuple[EnvKey, ...] = (
     EnvKey("JARVIS_PORT", "int", RESTART, 1, 65535),
@@ -564,7 +565,12 @@ def _write_env(shown: str, label: str, path: Path, text: str) -> None:
 
 
 def _edit_file(shown: str, name: str, value: str | None, label: str, path: Path) -> bool:
-    """Set (or take out) *name* in one file; True when the file changed."""
+    """Set (or take out) *name* in one file; True when the file changed. Every write asks the
+    shared denylist (H499), whatever :data:`ENV_KEYS` declares; taking a line out never does."""
+    if value is not None:
+        from .code_env import check_env_file_write
+
+        check_env_file_write(name)
     try:
         import dotenv.parser  # noqa: F401
     except ImportError:
