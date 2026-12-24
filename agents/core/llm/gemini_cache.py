@@ -18,10 +18,12 @@ from dataclasses import asdict, dataclass, fields
 
 from ..settings_db import ensure_initialized, get_conn
 
+from . import cloud_ledger
 from .auth_rotation import AuthLease, AuthProfilePool
 from .egress import llm_async_client
 from .gemini_context import GeminiRequestBinding
 from .provider_errors import log_provider_failure, provider_http_status
+from .tool_protocol import TokenUsage
 
 logger = logging.getLogger("jarvis.gemini.cache")
 
@@ -367,7 +369,12 @@ class ContextCache:
             json=payload,
         )
         response.raise_for_status()
-        cache_name = response.json().get("name")
+        created = response.json()
+        counted = created.get("usageMetadata")
+        kept = counted.get("totalTokenCount") if isinstance(counted, dict) else None
+        if type(kept) is int and kept > 0:   # paid once as input; keeping it by the hour is not counted
+            cloud_ledger.settle(TokenUsage(input_tokens=kept, counts_complete=True))
+        cache_name = created.get("name")
         if not isinstance(cache_name, str) or not cache_name:
             raise ValueError("Gemini cache response omitted its name")
         return cache_name

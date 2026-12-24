@@ -530,6 +530,9 @@ class _CompatibleJudgeBackend:
 
     async def generate(self, model: str, prompt: str, system: str = "", max_tokens: int = MAX_TOKENS,
                        temperature: float | None = 0.0) -> str:
+        from ..llm import cloud_ledger
+        from ..llm.tool_dialects import compatible_usage
+
         headers = {"Content-Type": "application/json"}
         if self._key:
             headers["Authorization"] = f"Bearer {self._key}"
@@ -537,7 +540,9 @@ class _CompatibleJudgeBackend:
                                          _openrouter_block(self.base_url))
         resp = await self.client.post("/chat/completions", json=payload, headers=headers)
         resp.raise_for_status()
-        return str(resp.json()["choices"][0]["message"].get("content") or "")
+        data = resp.json()
+        cloud_ledger.settle(compatible_usage(data), data)
+        return str(data["choices"][0]["message"].get("content") or "")
 
     async def aclose(self) -> None:
         await self.client.aclose()

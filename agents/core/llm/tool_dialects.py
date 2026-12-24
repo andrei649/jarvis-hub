@@ -337,8 +337,8 @@ def gemini_usage(data: Mapping[str, Any]) -> TokenUsage:
         total = raw.get("totalTokenCount")
         complete = type(total) is int and total >= 0 and total == sum(observed.values())
     cached = raw.get("cachedContentTokenCount")
-    return TokenUsage(observed_cache_read=cached if complete and type(cached) is int
-                      and 0 <= cached <= observed["promptTokenCount"] else None,
+    return TokenUsage(observed_cache_read=cached if type(cached) is int
+                      and 0 <= cached <= _local_count(observed, "promptTokenCount") else None,
                       input_tokens=_local_count(observed, "promptTokenCount"),
                       output_tokens=_local_count(observed, "candidatesTokenCount")
                       + _local_count(observed, "thoughtsTokenCount"),

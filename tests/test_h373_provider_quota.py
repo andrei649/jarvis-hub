@@ -605,7 +605,7 @@ def test_every_backend_client_carries_both_hooks():
     try:
         names = [h.__qualname__ for h in client.event_hooks["request"]]
         assert names[0].startswith("request_hook") and names[1].startswith("_recorder")
-        assert [h.__qualname__.split(".")[0] for h in client.event_hooks["response"]] == ["response_hook"]
+        assert [h.__qualname__.split(".")[0] for h in client.event_hooks["response"]] == ["_answered", "response_hook"]
     finally:
         asyncio.run(client.aclose())
 

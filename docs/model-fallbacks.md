@@ -231,7 +231,8 @@ background job or a sub-agent, each model that answered or asked for a tool is
 counted at its own price. A cloud model's rounds count toward the daily cap even
 when a local model finishes the work, or when the work is stopped halfway. When a
 provider reports no usage, the cost of its answer is estimated. A request that was
-stopped before the provider sent its usage is not counted.
+stopped before the provider sent its usage keeps the most it could cost set aside
+against the daily cap ([how the cap counts](USER_GUIDE.md#what-cloud-models-cost-and-the-daily-limit)).
 
 The list is not used when:
 

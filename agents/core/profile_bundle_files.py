@@ -54,7 +54,7 @@ _RUN_TIME: dict[str, tuple[str, ...]] = {
     "its logs, backups, history and other records": (
         "logs", "backups", "exports", "update", "analytics.db", "ambient/attention.db", "channel_reliability.db",
         "egress_ledger.db", "provider_quota.db", "lifecycle",
-        "run_history.json", "cost_usage.json", "problems.jsonl", "diagnostics.md", "support_reports", "trajectories",
+        "run_history.json", "cost_usage.json", "cloud_requests.db", "problems.jsonl", "diagnostics.md", "support_reports", "trajectories",
         "security/audit.db", "security/intent_log.json", "security/transparency_log.json",
         "security/kernel_evidence.db", "security/h487_consent_head.json", "security/command_scanner_failure.json",
         "verify/evidence.db", "subagents/spawns.jsonl", "environments/target-audit.jsonl", "hooks/run",

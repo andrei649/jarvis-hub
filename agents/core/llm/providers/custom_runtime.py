@@ -18,6 +18,7 @@ from agents.core import settings_db
 from agents.core.security.ssrf import _safe_for_mode, resolve_and_validate
 from agents.core.turn_usage import physical_transport_entry, record_dispatch
 
+from .. import cloud_ledger
 from .. import custom_endpoint_consent as consent
 from .. import custom_endpoint_options as options_shape
 from .. import custom_endpoints as metadata
@@ -429,6 +430,7 @@ class CustomEndpointTransport(httpx.AsyncBaseTransport):
             if validation and not consent.consume_validation(_VALIDATION_SCOPE.get(), runtime):
                 raise ProviderPackageError('custom validation receipt unavailable')
             wire = runtime.wire_request(request, address, key, validation=validation)
+            cloud_ledger.follow(request, wire)
             if self.inner is not None:
                 pool = self.inner
             else:
@@ -477,6 +479,8 @@ class CustomEndpointTransport(httpx.AsyncBaseTransport):
                                 'custom physical request refused before transport'))
                 if entered:
                     record_dispatch(runtime.profile.id, wire or request, entry=entry)
+                else:
+                    cloud_ledger.never_sent(request)
             if isinstance(exc, asyncio.CancelledError):
                 raise
             if isinstance(exc, httpx.TimeoutException):
@@ -514,6 +518,7 @@ def custom_client(runtime: CustomEndpointRuntime, *, inner=None):
 
     async def mark(request):
         mark_custom_request(request)
+        cloud_ledger.declare_price(request, runtime.endpoint.price)
 
     client = llm_async_client(runtime.profile.id, base_url=runtime.endpoint.base_url,
                               timeout=120.0, transport=transport, follow_redirects=False,

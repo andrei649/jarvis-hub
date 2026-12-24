@@ -29,7 +29,7 @@ describe('DailySpend', () => {
     expect(region.textContent).toContain('2 calls without measured usage');
     expect(region.textContent).toContain('Older recorded spend without route details $0.50');
     expect(region.textContent).toContain('Daily cap $5.00');
-    expect(region.textContent).toContain('recorded estimates before supported routing');
+    expect(region.textContent).toContain('holds a request that does not fit');
     expect(region.textContent).toContain('1 provider reported · 1 estimated · 0 unknown');
     fireEvent.change(screen.getByRole('spinbutton', { name: /Actual amount/ }), { target: { value: '3' } });
     expect(screen.getByText(/Actual amount is \$0\.50 above the selected estimate/)).toBeTruthy();
@@ -62,6 +62,39 @@ describe('DailySpend', () => {
     await screen.findByText('$2.50');
     expect(screen.getByRole('spinbutton', { name: /Actual amount/ })).toHaveProperty('value', '');
     expect(vi.mocked(global.fetch).mock.calls[1][0]).toContain('/api/llm/daily-spend?day=2026-12-08');
+  });
+
+  it('H370: lists each provider model at its own counts, compares tokens too, and asks OpenRouter only on demand', async () => {
+    const row = { provider: 'openrouter', model: 'vendor/m', requests: 3, refused_requests: 1, unconfirmed_requests: 1,
+      unpriced_requests: 0, charged_requests: 2, input_tokens: 1200, output_tokens: 40, cache_read_tokens: 1000,
+      cache_write_tokens: 0, cost_usd: 0.1, unconfirmed_usd: 0.02 };
+    const answers = { ...today, today_set_aside_usd: 0.02, today_unconfirmed_requests: 1,
+      provider: { ...row, rows: [row, { ...row, provider: 'gemini', model: 'g', cost_usd: 0.2, unconfirmed_usd: 0 }], cost_usd: 0.3 } };
+    const asked: string[] = [];
+    global.fetch = vi.fn(async (url, init) => {
+      asked.push(`${init?.method || 'GET'} ${url}`);
+      return { ok: true, status: 200, json: async () => String(url).endsWith('/check')
+        ? { ok: true, verdict: 'match', message: 'OpenRouter charged $0.1000 today: they agree.' } : answers } as Response;
+    });
+    render(<DailySpend />);
+    const table = await screen.findByRole('table', { name: 'Requests to cloud providers' });
+    expect(table.textContent).toContain('3 · 1 not confirmed · 1 refused by the provider');
+    expect(table.textContent).toContain('$0.10 · up to $0.02 more · charge reported by the provider');
+    const region = screen.getByRole('region', { name: 'Daily spend' });
+    expect(region.textContent).toContain('$0.30 · up to $0.02 more not confirmed (1 request running, stopped or cut off)');
+    expect(region.textContent).toContain('of which set aside for unconfirmed requests $0.02');
+    // 0.1 + 0.2 is not 0.3 in binary; the bill still agrees.
+    fireEvent.change(screen.getByRole('spinbutton', { name: /Actual amount/ }), { target: { value: '0.30000000000000004' } });
+    expect(screen.getByText(/Actual amount matches/)).toBeTruthy();
+    fireEvent.change(screen.getByRole('combobox', { name: /Compare with/ }), {
+      target: { value: screen.getByRole('option', { name: 'openrouter · vendor/m' }).getAttribute('value') } });
+    fireEvent.change(screen.getByRole('spinbutton', { name: 'Actual tokens in' }), { target: { value: '1250' } });
+    fireEvent.change(screen.getByRole('spinbutton', { name: 'Actual tokens out' }), { target: { value: '40' } });
+    expect(screen.getByText('Tokens in: 50 more than Nerva counted · Tokens out: the same')).toBeTruthy();
+    expect(asked).toHaveLength(1);
+    fireEvent.click(screen.getByRole('button', { name: 'Check with OpenRouter' }));
+    expect(await screen.findByText(/they agree/)).toBeTruthy();
+    expect(asked[1]).toMatch(/^POST .*\/api\/llm\/daily-spend\/check$/);
   });
 
   it('reports an unavailable ledger and follows the active language', async () => {

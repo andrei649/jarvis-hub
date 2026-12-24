@@ -280,8 +280,9 @@ def _last_turn(orch: Any, router: Any, agent_id: str) -> dict[str, Any] | None:
 
 def _failure_marker(reply: str, agent_id: str) -> bool:
     from agents.core.llm.base import is_backend_failure_reply
+    from agents.core.llm.data_handling import DailyLimitRefused
 
-    return (reply.startswith((f"[{agent_id} timeout", f"[{agent_id} error", "[data handling error:"))
+    return (reply.startswith((f"[{agent_id} timeout", f"[{agent_id} error", "[data handling error:", DailyLimitRefused.PREFIX))
             or is_backend_failure_reply(reply))
 
 

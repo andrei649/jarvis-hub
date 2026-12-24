@@ -40,7 +40,7 @@ from ..screen_grounding import (
     CONVENTION_RELATIVE_1000,
     CONVENTIONS,
 )
-from . import model_roles
+from . import cloud_ledger, model_roles
 from .base import LLMBackend
 from .egress import llm_async_client
 from .model_roles import LMSTUDIO_VLM_BASE, _is_loopback_base  # noqa: F401 — re-exported by name
@@ -574,6 +574,7 @@ class VLMBackend(LLMBackend):
                         recovery.check()
                     data = json.loads(result)
                     meter.usages.append(self._vision_usage(data))
+                    cloud_ledger.settle(meter.usages[-1], data)
                     if recovery is not None and attempt + 1 < attempts and empty(data):
                         continue
                     return answer(data)
@@ -582,6 +583,7 @@ class VLMBackend(LLMBackend):
         resp.raise_for_status()
         data = resp.json()
         meter.usages.append(self._vision_usage(data))
+        cloud_ledger.settle(meter.usages[-1], data)
         return answer(data)
 
     async def generate_vision(self, model: str, prompt: str, images=None, system: str = "",

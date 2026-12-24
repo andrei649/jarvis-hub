@@ -23,9 +23,11 @@ import httpx
 from .env_config import env_flag
 from .file_tools import FileScope, FileScopeError
 from .http_client import PluginHTTPClient, PluginTimeouts
+from .llm import cloud_ledger
 from .llm.data_handling import authorize_role_target
 from .llm.egress import llm_async_client
 from .llm.native_response import compatible_empty_success, compatible_vision_answer
+from .llm.tool_dialects import compatible_usage, gemini_usage
 from .llm.video_failures import provider_failure_category, transport_failure_category
 from .llm.video_native import (
     VIDEO_MIME,
@@ -778,6 +780,8 @@ class VideoAnalysisTool:
                                             raise _TransientModelFailure("transient_http")
                                         raise VideoPolicyRefused("video model status refused")
                                     parsed = json.loads(result)
+                                    cloud_ledger.settle((gemini_usage if identity.provider == "gemini"
+                                                         else compatible_usage)(parsed), parsed)
                                     if identity.provider == "gemini":
                                         try:
                                             answer = gemini_video_answer(parsed)

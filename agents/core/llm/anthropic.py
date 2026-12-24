@@ -10,6 +10,7 @@ from typing import Any, Callable
 
 import httpx
 
+from . import cloud_ledger
 from .auth_rotation import AuthLease
 from .base import LLMBackend, _emit, cloud_cap
 from .egress import llm_async_client
@@ -464,6 +465,7 @@ class ClaudeBackend(AdmittedClientMixin, LLMBackend):
 
         if data is None:
             return error
+        cloud_ledger.settle(anthropic_usage(data))
         answer = (
             self._finalize_cloud(anthropic_text(data["content"]), data.get("stop_reason"), model)
             if data.get("content") else ""
@@ -504,6 +506,7 @@ class ClaudeBackend(AdmittedClientMixin, LLMBackend):
             if status in _REJECTED_REQUEST_STATUSES:
                 return ToolTurn(content=error, finish_reason=PROVIDER_REJECTED_FINISH)
             return ToolTurn(content=error)
+        cloud_ledger.settle(anthropic_usage(data))
         blocks = data.get("content") or []
         if thought := anthropic_thought_turn(blocks):
             self._keep_thinking(model, thought)
@@ -615,6 +618,8 @@ class ClaudeBackend(AdmittedClientMixin, LLMBackend):
                 if reported is not None and not full:
                     # No text arrived: this is a failed call, not an empty answer.
                     errored = True
+                    if not started:
+                        cloud_ledger.refused_midway()
                     if following := self._after_refusal(lease, tried, refused_status, refusal):
                         lease = following
                         continue
@@ -644,6 +649,8 @@ class ClaudeBackend(AdmittedClientMixin, LLMBackend):
                 full = self._marker(e, stream=True)
                 note_provider_failure(self.provider, model, e)
             break
+        if started and final_output:         # the money was spent, whatever became of the text
+            cloud_ledger.settle(anthropic_usage({"usage": raw_usage}))
         answer = self._finalize_cloud(full, stop_reason, model)
         if not errored:
             answer = self._or_refused(answer, stop_reason, self.provider, model)

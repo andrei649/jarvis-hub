@@ -5,6 +5,7 @@ import json
 
 import httpx
 
+from . import cloud_ledger
 from .base import LLMBackend, _emit, cloud_cap
 from .egress import llm_async_client
 from .provider_errors import ProviderSaidNo, note_provider_failure, read_error_head
@@ -35,6 +36,7 @@ from .responses_dialect import (
     parse_response,
     raise_reported,
 )
+from .responses_dialect import usage as responses_usage
 from .tool_protocol import ToolTurn
 from .tool_stream import LiveText, StreamBroken
 from .usage_context import report_text_usage
@@ -71,6 +73,12 @@ def _stream_error(event):
             return StreamBroken("the provider ended its answer with an error", status=STREAM_ERROR_STATUS[code],
                                 text=getattr(said, "text", ""))
     return said
+
+
+def _bill(response) -> None:
+    """H370: a response is paid for also when this adapter then refuses to use it."""
+    if isinstance(response, dict):
+        cloud_ledger.settle(responses_usage(response.get("usage")))
 
 
 class ResponsesBackend(AdmittedClientMixin, LLMBackend):
@@ -203,7 +211,9 @@ class ResponsesBackend(AdmittedClientMixin, LLMBackend):
                     if len(data) + len(chunk) > MAX_BYTES:
                         raise ResponsesRefused()
                     data.extend(chunk)
-                return self._parse_response(json.loads(data), payload["model"])
+                answer = json.loads(data)
+                _bill(answer)
+                return self._parse_response(answer, payload["model"])
 
     async def generate(self, model, prompt, system="", max_tokens=1024, temperature=0.7):
         payload, profile = await self._prepared_payload(
@@ -295,6 +305,8 @@ class ResponsesBackend(AdmittedClientMixin, LLMBackend):
                         if not isinstance(event, dict) or terminal is not None:
                             raise ResponsesRefused()
                         kind = event.get("type")
+                        if kind in {"response.completed", "response.failed", "response.incomplete"}:
+                            _bill(event.get("response"))
                         if kind in {"response.output_text.delta", "response.refusal.delta"}:
                             delta = event.get("delta")
                             if not isinstance(delta, str):

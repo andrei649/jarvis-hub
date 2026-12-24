@@ -414,6 +414,12 @@ Each needs a real token/account and a live round-trip (send → receive → repl
   read and output tokens, and the amount. Entries expire in about five minutes, so a
   longer pause between turns shows the miss too. The repository's tests run the same
   check against a stand-in for Anthropic that keeps a cache and writes its own invoice.
+- [ ] **A day's bill at OpenRouter (H370)** ❌🔑🤖 — with OpenRouter as the compatible
+  provider and a key nothing else uses, send three short chats, wait a minute and press
+  **Check with OpenRouter** under Provider Quota → **Daily spend** (or `nerva usage --check`).
+  It must say that OpenRouter's charge and Nerva's total agree. Then stop a fourth, long reply
+  halfway: the request must be listed as not confirmed, and the check must say that a difference
+  fits in it. The repository's tests do the same against a stand-in that keeps its own books.
 - [ ] **Reasoning effort on a real Anthropic key (H364)** ❌🔑🤖 — **The only place
   the wire contract is provable.** Set `llm.claude_model` to `claude-opus-5` and leave
   `llm.reasoning_effort` empty: the request must succeed. Before this change it would

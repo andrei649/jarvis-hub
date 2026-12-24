@@ -170,9 +170,15 @@ async def test_a_changed_transcript_is_a_miss_and_is_billed_as_one(hub, claude):
 async def test_the_spending_limit_counts_the_discount_and_the_price_of_filling_the_cache(hub, claude):
     await hub.ask()
     await hub.ask()
-    # A limit between the real bill and the undiscounted one: the next turn still may go.
-    settings_db.put_category("llm", {"daily_cost_cap_usd": (claude.invoice() + claude.uncached()) / 2})
-    assert claude.invoice() < claude.uncached()
+    # The limit has room for one more request and no more (H370 sets its highest price aside), so
+    # the next turn only goes when the two before it count at what they really cost.
+    settings_db.put_category("llm", {"daily_cost_cap_usd": claude.uncached()})
+    assert "daily cloud limit" in chain.notices(await hub.ask())
+    from agents.core.llm import cloud_ledger
+    saved = claude.uncached() - claude.invoice()
+    assert saved > 0
+    settings_db.put_category("llm", {
+        "daily_cost_cap_usd": claude.invoice() + cloud_ledger.standing()["short_usd"] + saved / 2})
     hub.sent.clear()
     assert (await hub.ask())["said"] == "paid answer" and hub.wires() == [("anthropic", CLAUDE)]
 

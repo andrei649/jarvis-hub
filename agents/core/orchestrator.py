@@ -38,7 +38,7 @@ from .llm.gemini import GeminiBackend
 from .llm.providers.admitted_profiles import AdmittedProviderProfile
 from .llm.howard_model import refresh_for
 from .llm.hybrid_router import HybridRouter, LocalBackendUnavailableError
-from .llm.data_handling import DataHandlingRefused
+from .llm.data_handling import DailyLimitRefused, DataHandlingRefused
 from .llm.reasoning_effort import ReasoningEffortRefused
 from .llm.gemini_cache import ContextCache
 from .llm.gemini_context import GeminiRequestBinding
@@ -172,7 +172,7 @@ def is_failed_turn_reply(agent_id: str | None, response: object) -> bool:
     from .llm.base import is_backend_failure_reply
 
     return bool(
-        (isinstance(response, str) and response.startswith("[data handling error:"))
+        (isinstance(response, str) and response.startswith(("[data handling error:", DailyLimitRefused.PREFIX)))
         or is_backend_failure_reply(response)
         or (agent_id and re.match(rf"^\[{re.escape(agent_id)} (error|timeout)\b", str(response)))
         or response in (EMPTY_TURN_REPLY, NO_MODEL_REPLY, TURN_BUSY_REPLY, turn_runtime.TURN_CAPACITY_REPLY,
@@ -582,6 +582,14 @@ def _billable_calls(calls, prompt_tokens: int, reply_tokens: int) -> tuple[int, 
     known_out = usage.output_tokens if usage is not None else 0
     return (max(calls.sent or prompt_tokens, known_in),
             max(known_out + calls.unreported, reply_tokens), False)
+
+
+def _uncounted_cloud_call(call) -> bool:
+    """A failed turn's call of a paid model whose tokens the provider never counted."""
+    from .cost_tracker import _route_locality
+
+    return _route_locality(call.route) == "cloud" and not call.answered and not (
+        call.usage is not None and call.usage.reported)
 
 
 def _unmetered_call(inputs: int, outputs: int) -> dict:
@@ -8376,7 +8384,7 @@ class Orchestrator:
                 record_runtime_stop("context_refused")
                 record_agent_observation(agent_id, "refused")
                 return agent_id, CONTEXT_REFUSED_REPLY, 0.0, current_action_origin()
-            except ReasoningEffortRefused as e:          # H364: the owner's choice, not a failure
+            except (ReasoningEffortRefused, DailyLimitRefused) as e:     # H364, H370: the owner's choice, not a failure
                 record_runtime_stop("generation_refused")
                 record_agent_observation(agent_id, "refused")
                 return agent_id, e.reply(), 0.0, current_action_origin()
@@ -8752,7 +8760,19 @@ class Orchestrator:
                     from agents.core import cost_tracker
                     routed_model = getattr(self, "_last_models", {}).get(agent_id) or ""
                     served = getattr(self, "_last_model_calls", {}).pop(agent_id, None)
-                    if served:
+                    unanswered = [row for row in served or () if not success and _uncounted_cloud_call(row)]
+                    if unanswered:
+                        # H370: a cloud call that failed or was held gets no invented price. What it may
+                        # have cost is set aside per request (``llm/cloud_ledger``).
+                        served = [row for row in served if row not in unanswered]
+                        if not resp.startswith(DailyLimitRefused.PREFIX):
+                            cost_tracker.record_unmeasured(
+                                agent_id, purpose="turn", calls=len(unanswered),
+                                session_id=Orchestrator._review_key(getattr(self, "session_id", None)))
+                    if unanswered and not served:
+                        metered = {**_unmetered_call(0, 0), "model": unanswered[-1].model, "locality": "cloud",
+                                   "priced": resp.startswith(DailyLimitRefused.PREFIX)}
+                    elif served:
                         # H374: several models may have served this agent; a free one that
                         # finished must not hide what a paid one cost, nor the other way round.
                         metered = self._record_model_calls(

@@ -461,7 +461,7 @@ RECORDS: dict[str, tuple[str, ...]] = {
         "trajectories", "checkpoints", "subagents", "arena.json", "run_history.json", "autonomy/tech_scout.json",
         "kanban/kanban/logs", "kanban/kanban/boards/*/logs", "diagnostics.md"),
     "logs, counters and ledgers": (
-        "logs", "lifecycle", "evidence", "reality", "eval", "benchmarks", "analytics.db", "cost_usage.json", "feedback.db",
+        "logs", "lifecycle", "evidence", "reality", "eval", "benchmarks", "analytics.db", "cost_usage.json", "cloud_requests.db", "feedback.db",
         "review_queue.json", "idempotency.db", "provider_quota.db", "permissions.db", "egress_ledger.db", "marketplace.db",
         "operator_benchmark.json", "environments", "identity", "soul_versions.json", "skill_ledger", "verify/evidence.db",
         "skills_prompt_index.json", "skill_scans.db", "learning/skill_usage.json*", "learning/skill_consolidations.json",

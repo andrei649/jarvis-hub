@@ -45,6 +45,7 @@ from typing import Any, Optional
 import httpx
 
 from ..log_safe import log_safe
+from . import cloud_ledger
 from .base import (
     CONTENT_REFUSED_REPLY,
     ENDPOINT_FAILURE_PREFIX,
@@ -360,6 +361,7 @@ class OpenRouterBackend(LLMBackend):
             self._explain_routing_refusal(resp, block)
             resp.raise_for_status()
             data = resp.json()
+            cloud_ledger.settle(compatible_usage(data), data)
             choice = first_choice(data)
             content = (choice["message"].get("content", "") or "")
             answer = self._or_refused(
@@ -443,7 +445,7 @@ class OpenRouterBackend(LLMBackend):
                             if not isinstance(frame, dict) or frame.get("error") or frame.get("refusal"):
                                 raise ValueError("invalid compatible stream event")
                             if "usage" in frame:
-                                usage = compatible_usage(frame)
+                                usage, billed = compatible_usage(frame), frame
                             choices = frame.get("choices") or []
                             if not choices:
                                 continue
@@ -466,6 +468,8 @@ class OpenRouterBackend(LLMBackend):
                                 if on_token is not None:
                                     await _emit(on_token, repeat.feed(safe))
                         if completed:
+                            if usage is not None:
+                                cloud_ledger.settle(usage, billed)
                             break
                     raise_for_stream_end(completed, finish)
                     if not completed or finish not in {"stop", "length"}:
@@ -535,6 +539,7 @@ class OpenRouterBackend(LLMBackend):
                         self._whole_tool_turns.add(model)
                     first_choice(data)
                     await live.feed(ChatTurn.words_of(data))
+            cloud_ledger.settle(compatible_usage(data), data)
             choice = first_choice(data)
             message = choice.get("message") or {}
             calls = parse_openai_tool_calls(message.get("tool_calls") or [])

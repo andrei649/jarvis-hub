@@ -258,6 +258,20 @@ def _isolate_provider_quota(tmp_path_factory):
 
 
 @pytest.fixture(autouse=True)
+def _isolate_cloud_requests(tmp_path_factory):
+    """H370: a cloud request one test left without an answer stays set aside against the daily
+    limit, on purpose. Every test counts in a file of its own, made when it is first needed."""
+    try:
+        from agents.core.llm import cloud_ledger
+    except Exception:
+        yield
+        return
+    cloud_ledger.set_path(tmp_path_factory.mktemp("cloud") / "cloud_requests.db")
+    yield
+    cloud_ledger.set_path(None)
+
+
+@pytest.fixture(autouse=True)
 def _isolate_channel_reliability(tmp_path_factory):
     """Each test gets its own delivery ledger, dead targets and inbound cursors (G15):
     a Telegram offset one test saved must not become another test's backfill start."""

@@ -50,8 +50,10 @@ async def test_daily_cap_counts_an_earlier_request_before_the_turn_finishes(monk
         assert not refusal(router)
         await _send()
         assert "daily cloud limit was reached" in refusal(router)
-    # Admission never adds the same charge to the persistent meter.
-    assert not refusal(router)
+    # H370: the request stays counted, once, although nothing recorded the turn that sent it.
+    from agents.core.llm import cloud_ledger
+    assert cloud_ledger.standing()["counted_usd"] == pytest.approx(0.99007)
+    assert "daily cloud limit was reached" in refusal(router)
 
 
 @pytest.mark.asyncio

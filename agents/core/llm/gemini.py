@@ -15,6 +15,7 @@ from typing import Any, Awaitable, Callable, Iterator
 
 import httpx
 
+from . import cloud_ledger
 from .reasoning_effort import ReasoningEffortRefused, clamp_vocabulary
 from .auth_rotation import AuthLease
 from .base import LLMBackend, _emit, cloud_cap
@@ -337,6 +338,7 @@ class GeminiBackend(AdmittedClientMixin, LLMBackend):
                     raise CachedContentRejected(exc.response.status_code) from None
                 raise
             data = response.json()
+            cloud_ledger.settle(gemini_usage(data))
             # H393: the finish reason never leaves this function, so a truncated
             # repetition loop is judged here, by the same cloud finalizer.
             finish = self._finish_reason(data)
@@ -539,6 +541,7 @@ class GeminiBackend(AdmittedClientMixin, LLMBackend):
                                              self._build_url(actual_model, streaming=True),
                                              headers=headers, json=payload) as response:
                         data = await read_turn(response, GeminiTurn(), live.feed)
+                cloud_ledger.settle(gemini_usage(data))
                 turn = self._tool_turn_from_response(data, actual_model)
                 self._report_success(binding)
                 if live is not None:

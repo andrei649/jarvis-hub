@@ -143,6 +143,13 @@ async def check_physical_request(request):
         raise
 
 
+def remember_refusal(exc: Exception) -> None:
+    """A refusal after the policy check: the scope raises it again if the adapter hid it."""
+    state = _physical_guard.get()
+    if state is not None and state.active and state.error is None:
+        state.error = exc
+
+
 def check_physical_request_sync(request):
     """Synchronous counterpart for owned embedding clients; never run an event loop."""
     from agents.core.chat_cloud_history import check_physical_destination
@@ -175,6 +182,15 @@ class DataHandlingRefused(RuntimeError):
 
     def reply(self):
         return f"[data handling error: {self}]"
+
+
+class DailyLimitRefused(DataHandlingRefused):
+    """H370: the request does not fit in what is left of the daily cloud limit; it was not sent."""
+
+    PREFIX = "⚠️ The cloud model was not asked. "
+
+    def reply(self):
+        return f"{self.PREFIX}{self}"
 
 
 class StaleAcknowledgment(ValueError):
@@ -548,6 +564,10 @@ def authorize(router, backend, model, route="", *, principal=None, origin=None, 
                 raise GuestCredentialUnreadable(resolved.provider)
         except CredentialNotShared as exc:
             raise DataHandlingRefused(not_for_this_guest(exc, resolved.provider)) from None
+        if actual_use:
+            from . import cloud_ledger
+
+            cloud_ledger.note_route(router, guest_pays=bool(own))
     selected = getattr(_unwrap(backend), '_selected_provider_runtime', None)
     custom = getattr(_unwrap(backend), '_custom_endpoint_runtime', None)
     if custom is not None:
@@ -572,10 +592,10 @@ def authorize(router, backend, model, route="", *, principal=None, origin=None, 
     if not actual_use:
         return resolved.public(acknowledged)
     if resolved.policy != "local":
-        from .cloud_spend import refusal
+        from .cloud_spend import request_refusal
 
-        if reason := refusal(router):
-            raise DataHandlingRefused(reason)
+        if reason := request_refusal(router):
+            raise DailyLimitRefused(reason)
     if resolved.warning:
         logger.warning("%s (surface=%s, acknowledged=%s)", resolved.warning, surface, acknowledged)
         record_turn_notice(f"data_handling:{resolved.provider}", resolved.warning)

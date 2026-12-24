@@ -607,6 +607,12 @@ def turn_usage_scope(*, on_progress: Callable[[dict], None] | None = None):
         _CURRENT.reset(token)
 
 
+def current_route() -> str:
+    """The route of the generation in progress, "" when no scope names one."""
+    generation = _MODEL.get()
+    return generation.route if generation is not None and generation.active else ""
+
+
 def current_turn_usage() -> TurnUsage | None:
     return _CURRENT.get()
 
@@ -751,6 +757,9 @@ def invalidate_current_cache_epoch() -> None:
 
 def record_usage(usage: Any) -> None:
     """Publish one provider-certified response to this task's last dispatch."""
+    from .llm import cloud_ledger
+
+    cloud_ledger.settle(usage)             # H370: the day's ledger, also outside a turn
     collector = _CURRENT.get()
     if collector is not None:
         collector._usage(usage, _owner())

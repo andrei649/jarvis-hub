@@ -1072,6 +1072,7 @@ _UNSEALED = {
     "idempotency.py": "keys, digests and ids", "ingestion/pipeline.py": "the owner's imported archive",
     "learning/imported_memory.py": "one connection reads a status; the other seals",
     "kanban/transfer.py": "reads, or masks the copy it hands out", "kernel/dogfood.py": "scrubs each row",
+    "llm/cloud_ledger.py": "providers, models, counts and amounts",
     "llm/nous_credentials.py": "encrypted", "llm/quota.py": "numbers", "memory/session_index.py": "indexes masked conversations",
     "memory/index_health.py": "reads",
     "memory/sqlite_vectors.py": "the manager masks what is remembered", "memory/store.py": "the manager masks what is remembered",

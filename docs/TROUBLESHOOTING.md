@@ -163,7 +163,8 @@ this order — the first ones are the most common and the cheapest to rule out:
 2. **Did routing change models?** Check [Provider Quota](DAILY_USE_P0.md#check-daily-cloud-spending)
    for today's estimated spend, calls without a price and the effective
    `llm.daily_cost_cap_usd`. A limit can keep an automatic turn local or
-   stop a cloud-only turn. If the meter failed to save, check the last
+   stop a cloud-only turn, also below the limit when the next request could cost
+   more than what is left. If the meter failed to save, check the last
    committed total against the provider before restarting. Also check
    `llm.hybrid_local_max` and `llm.cloud_fallback` with `nerva config list llm`.
 3. **Is the context window truncated?** On Ollama, a model without a `num_ctx` parameter

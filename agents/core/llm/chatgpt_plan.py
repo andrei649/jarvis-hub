@@ -17,7 +17,7 @@ from agents.core.chat_cloud_history import (
 from agents.core.tls_trust import verify_for
 from agents.core.turn_usage import physical_transport_entry, record_dispatch
 
-from . import data_handling
+from . import cloud_ledger, data_handling
 from .data_handling import DataHandlingRefused
 from .egress import _record, llm_async_client, mark_custom_request
 from .providers import DEFAULT_REGISTRY
@@ -62,7 +62,9 @@ class _PlanTransport(httpx.AsyncBaseTransport):
                 "Accept": "text/event-stream", "Accept-Encoding": "identity",
             }, extensions={"timeout": request.extensions["timeout"]})
             send.used = True
+            cloud_ledger.follow(request, wire)
         except Exception:
+            cloud_ledger.never_sent(request)
             _record(_PROVIDER, request, allowed=False, reason="plan request refused before transport")
             raise
 

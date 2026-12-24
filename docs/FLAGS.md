@@ -1815,9 +1815,8 @@ to its end (ToolRPC cannot interrupt a thread); the cancelled child can call not
 further, and its slot stays taken (the record shows `threads_running`) until that thread
 returns, so the threads running for children never exceed the cap. There is no per-turn
 money budget to count children against: a child inherits the
-delegating request's usage collector (`turn_usage`, not detached), but a sub-agent's one-shot completion
-is not metered into `cost_tracker`, so it is not in the spend `llm.daily_cost_cap_usd`
-checks (a known gap of every one-shot completion, not closed here). The delegating turn is still bounded by its own agent timeout
+delegating request's usage collector (`turn_usage`, not detached). Each of its requests to a cloud model
+counts toward `llm.daily_cost_cap_usd` before it is sent (H370, `llm/cloud_ledger.py`). The delegating turn is still bounded by its own agent timeout
 (`agents.agent_timeout_seconds`, 120 s by default; `agents.reasoning_timeout_seconds` on
 the deep route): children that need longer
 than that end with the turn.

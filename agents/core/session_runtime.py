@@ -898,7 +898,7 @@ def cloud_problem(router: Any, provider: str, model: str, *, allowed: bool) -> s
         return f"{name} is not set up as this hub's cloud provider"
     elif provider != "openrouter" and model != getattr(router, "_compatible_model", ""):
         return f"{name} is set up for {getattr(router, '_compatible_model', '') or 'no model'}"
-    spent = cloud_spend.refusal(router)
+    spent = cloud_spend.request_refusal(router)
     return str(spent).rstrip(".") if spent else None
 
 

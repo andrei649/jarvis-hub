@@ -571,8 +571,8 @@ def _restore_lifecycle_router_pair(
 @router.get("/api/llm/daily-spend", dependencies=[Depends(admin_guard)])
 async def daily_spend(day: str | None = None):
     """Local estimates for one UTC day and the limit in effect today."""
-    from agents.core import cost_tracker
     from agents.core.llm.cloud_spend import effective_cap
+    from agents.core.llm.spend_report import spend_day
 
     if day is not None:
         try:
@@ -581,12 +581,25 @@ async def daily_spend(day: str | None = None):
         except ValueError:
             return nocache_json({"ok": False, "reason": "invalid_utc_day"}, status_code=422)
     try:
-        report = await asyncio.to_thread(cost_tracker.daily_report, day)
+        report = await asyncio.to_thread(spend_day, day)
         cap = await asyncio.to_thread(effective_cap, getattr(get_orch(), "llm_router", None))
         return nocache_json({"ok": True, **report, "cap_usd": cap,
                              "cap_reached": bool(cap and report["today_usd"] >= cap)})
     except Exception:
         return nocache_json({"ok": False, "reason": "cost_meter_unavailable"}, status_code=503)
+
+
+@router.post("/api/llm/daily-spend/check", dependencies=[Depends(admin_guard)])
+async def check_daily_spend():
+    """H370 — ask OpenRouter what it charged this key today and set it against the hub's own total."""
+    from agents.core.llm.spend_report import check_openrouter
+
+    try:
+        return nocache_json(await check_openrouter(getattr(get_orch(), "llm_router", None)))
+    except Exception:
+        logger.warning("the day's cloud cost could not be checked", exc_info=True)
+        return nocache_json({"ok": False, "reason": "cost_meter_unavailable",
+                             "message": "Nerva's own record of today could not be read."}, status_code=503)
 
 
 @router.get("/api/llm/quota", dependencies=[Depends(admin_guard)])

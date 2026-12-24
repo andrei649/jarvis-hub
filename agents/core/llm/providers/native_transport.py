@@ -18,6 +18,7 @@ import httpx
 
 from agents.core.turn_usage import physical_transport_entry, record_dispatch
 
+from .. import cloud_ledger
 from ..egress import _record, _recorder, llm_async_client, mark_admitted_request
 from ..wire_witness import show_wire_request
 from .admitted_profiles import AdmittedProviderProfile, current_signed_preparation
@@ -307,6 +308,7 @@ class AdmittedNativeTransport(httpx.AsyncBaseTransport):
                 await check_physical_request(request)
                 self._check(request)
                 wire = runtime.wire_request(request, address, key)
+                cloud_ledger.follow(request, wire)
                 if type(self.inner) is httpx.MockTransport:
                     attempt_inner = self.inner
                 else:
@@ -353,6 +355,8 @@ class AdmittedNativeTransport(httpx.AsyncBaseTransport):
                                 'selected physical request refused before transport'))
                 if entered:
                     record_dispatch(profile.id, request, entry=entry)
+                else:
+                    cloud_ledger.never_sent(request)
             if isinstance(exc, asyncio.CancelledError):
                 failure = asyncio.CancelledError()
             elif isinstance(exc, httpx.TimeoutException):

@@ -317,6 +317,43 @@ client. Each kept conversation also records who spoke in it, and that decides wh
 - To let people on the user token see and continue your conversations again, set
   **Settings → Memory → People signed in with the user token** to `shared`.
 
+### What cloud models cost, and the daily limit
+
+**Console → Admin → Provider Quota → Daily spend**, or `nerva usage` in a terminal, shows one UTC
+day. **Requests to cloud providers** has a line for each provider and model: how many requests,
+the tokens as the provider counted them (those read from its cache too) and what they come to. It
+covers chats, tool rounds, background work, image questions, video questions and the approval judge.
+OpenRouter reports what it charged for each answer, and that amount is used as it is; for the others
+Nerva uses the prices it has recorded.
+
+**Change in Settings** sets the daily limit in dollars (`llm.daily_cost_cap_usd`, 0 is no limit).
+With a limit:
+
+- Before a request leaves, Nerva sets aside the most it is expected to cost: its text counted
+  generously plus the longest answer it allows. If that no longer fits, the request is not sent and
+  the reply says so with both amounts. Two chats that ask at the same moment cannot both use the
+  same last cents, also when one of them runs in another Nerva process on the same profile.
+- When the provider's counts arrive, the real cost replaces the amount set aside. A request that was
+  stopped or cut off keeps it for the rest of the day and is shown as *not confirmed*, because the
+  provider may have billed it. A request the provider refused costs nothing.
+- While less is left than the smallest request that did not fit, automatic turns go to a local model.
+- A model whose price nobody recorded is refused, since the limit could not be kept with it.
+
+A very small limit can refuse the first request: a long chat with a large model can set aside some
+tens of cents. The amount set aside is an estimate, so the last request of a day can still end a
+little above the limit.
+
+**To check the bill:** **Check with OpenRouter** (or `nerva usage --check`) asks what your key was
+charged today and says whether it agrees, whether a difference fits in the requests that were not
+confirmed, or that something else used the key. The other providers show a bill only on their own
+pages: choose the same UTC day there and type the amount and the tokens under **Compare with**. What
+you type is not saved or sent.
+
+**Not counted:** cloud voices and transcription, the making of images and videos, web search
+services, the hourly fee for text Google keeps in its cache, guests who use their own key, your other
+Nerva profiles, and other programs that use the same key. A model behind a proxy on this computer
+without a recorded price is counted after the turn, not before it.
+
 ## 6. Daily use
 
 - **Chat** in the HUD (or the CLI). Replies stream; conversation memory + real-embeddings
