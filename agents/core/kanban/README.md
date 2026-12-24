@@ -90,6 +90,22 @@ made it, since a turn has two minutes by default and a judge may be slower; `_tu
 starts with the reason of a refusal. `accept_unjudged` and `complete --accept` exist for the owner only; no tool has them.
 They also finish a goal card in `triage`, where the donor's block counter puts it the second time nobody could judge it.
 
+**Review is a state** (H468, H167). `request_review`, `request_changes` and `reopen_review_task` compare the card in
+their own write transaction. A claim that starts with `nerva:` counts as live there whatever `force` says: only the
+run itself (`expected_run_id`) ends it, or `KanbanDispatcher.force_review`, which takes the road of
+`recover_interrupted(stop_active=True)` with a `ReviewHandoff`. The end of the run, the move, `nerva_hub_recovery` and
+`review_forced` (`by`, `reason`, `run_id`, `worker`, `how`, `submission_id`) are one write; the worker's turn is stopped
+after it. `by` is the profile of the scope, never text of the caller, and no board tool can force. The owner's verdict
+is `request_changes(owner=...)` on a card that waits in `review`; it never ends a reviewer's run. A verdict writes its
+event, its run and the `CHANGES REQUESTED:` comment together. `reviewed_event` binds a decision to the
+`review_requested` event that was read. After a move through review `withdraw_proposals` rejects what the queue still
+asks the owner for the lane the card has left. An owner who finishes or archives a card with a folder passes
+`keep_workspace`: nothing is removed.
+
+`planner.py` is behind `estimate`, `specify` and `decompose`: one `run_oneshot` each on the local rail, in the
+owner's request, 1024 tokens at most, an answer of another shape changes nothing. Automatic decomposition
+(`auto_decompose`) is stored and not acted on.
+
 **Updates** (`notifier.py`, H323) go out from `watch_boards()`, after the watch. A `kanban_notify_subs` row holds a
 name in `chat_id` (`home` or `#name` of `channels.directory`), never a chat; the chat is resolved when a message
 leaves. `_claim` moves the donor's cursor and writes `sending` to `nerva_board_updates` in one write; `_settle` puts

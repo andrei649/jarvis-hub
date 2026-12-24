@@ -709,11 +709,10 @@ def _cmd_complete(args: argparse.Namespace) -> int:
                 done = kb.complete_task(conn, tid, result=args.result, summary=summary, metadata=metadata,
                                         expected_run_id=_worker_run_id_for(tid),
                                         force=bool(getattr(args, "force", False)),
-                                        goal=getattr(args, "_nerva_goal", None))
+                                        goal=getattr(args, "_nerva_goal", None), keep_workspace=True)
             except kb.LiveClaimError:
                 fail_msg[tid] = (f"cannot complete {tid}: a live worker is running it. Wait for the "
-                                 f"worker, `nerva kanban reclaim {tid}` to release it, or re-run with "
-                                 f"--force to close its run and complete anyway.")
+                                 f"worker, or `nerva kanban reclaim {tid}` to take the card back.")
                 return False
             except kb.EmptyCompletionError as empty_err:
                 fail_msg[tid] = (f"cannot complete {tid}: {empty_err}. Pass --result/--summary "
@@ -729,7 +728,11 @@ def _cmd_complete(args: argparse.Namespace) -> int:
                                      f"complete the parents first, or `nerva kanban unlink <parent> {tid}`.")
             return done
 
-        return _bulk_apply(ids, op, lambda tid: f"Completed {tid}", fail_msg.__getitem__)
+        def said(tid):
+            folder = kb.get_task(conn, tid).workspace_path
+            return f"Completed {tid}" + (f"; its folder {folder} is left as it is" if folder else "")
+
+        return _bulk_apply(ids, op, said, fail_msg.__getitem__)
 
 
 def _cmd_edit(args: argparse.Namespace) -> int:
@@ -854,7 +857,8 @@ def _cmd_request_changes(args: argparse.Namespace) -> int:
     tid = args.task_id
     reason = " ".join(args.reason).strip()
     with kbc.connect_closing() as conn:
-        ok, detail = kb.request_changes(conn, tid, reason=reason, expected_run_id=_worker_run_id_for(tid))
+        # The commands belong to the owner (`cli.execute_command` refuses a worker), so this is the owner's verdict.
+        ok, detail = kb.request_changes(conn, tid, reason=reason, owner=_profile_author())
         if not ok:
             return _err(f"cannot request changes for {tid}: {detail or 'invalid review state'}")
         print(f"Requested changes for {tid}" + (f"; routed to {detail}" if detail else ""))
@@ -868,18 +872,11 @@ def _cmd_reopen_review(args: argparse.Namespace) -> int:
     reason = getattr(args, "reason", None)
     if reason is not None:
         reason = str(kb.redact_review_value(reason.strip())).strip() or None
-    author = _profile_author() if reason else None
+    author = _profile_author()
     suffix = f": {reason}" if reason else ""
     with kbc.connect_closing() as conn:
-        def op(tid):
-            if not kb.reopen_review_task(conn, tid):
-                return False
-            if reason:
-                kb.add_comment(conn, tid, author or "operator", f"CHANGES REQUESTED: {reason}")
-            return True
-
-        return _bulk_apply(ids, op, lambda tid: f"Reopened {tid}{suffix}",
-                           lambda tid: f"cannot reopen {tid} (not in review?)")
+        return _bulk_apply(ids, lambda tid: kb.reopen_review_task(conn, tid, reason=reason, author=author),
+                           lambda tid: f"Reopened {tid}{suffix}", lambda tid: f"cannot reopen {tid}: it is not in review")
 
 
 def _cmd_promote(args: argparse.Namespace) -> int:

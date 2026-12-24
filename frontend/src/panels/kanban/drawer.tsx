@@ -17,6 +17,8 @@ import {
   type KanbanRunDetail,
   type KanbanTask,
   type KanbanTaskDetail,
+  type ReviewAnswer,
+  type ReviewStep,
   type RunProcessInspection,
   type TaskEstimate,
 } from './types';
@@ -44,6 +46,10 @@ function eventText(event: KanbanEvent): string {
       return str('mode') === 'owner_joined'
         ? `Owner joined${str('joined_by') ? ` (${str('joined_by')})` : ''}${str('status') ? ` → ${str('status')}` : ''}`
         : `Unblocked${str('status') ? ` → ${str('status')}` : ''}`;
+    case 'review_requested': return `Handed in for review${str('implementer') ? ` by ${str('implementer')}` : ''}${str('reviewer') ? ` to ${str('reviewer')}` : ''}${str('summary') ? ` · ${str('summary')}` : ''}`;
+    case 'changes_requested': return `Changes requested${str('by') || str('reviewer') ? ` by ${str('by') || str('reviewer')}` : ''}${str('reason') ? ` · ${str('reason')}` : ''}`;
+    case 'review_reopened': return `Review reopened${str('by') ? ` by ${str('by')}` : ''}${str('reason') ? ` · ${str('reason')}` : ''}`;
+    case 'review_forced': return `Taken from ${str('worker') || 'its worker'} (run #${data.run_id ?? '?'}) for review by ${str('by') || 'the owner'}${str('reason') ? ` · ${str('reason')}` : ''}`;
     case 'reclaimed': return `Reclaimed${str('reason') ? ` · ${str('reason')}` : ''}`;
     case 'nerva_hub_recovery': return (str('how') === 'owner_stopped' ? 'You ended the run' : 'Released from a lost worker')
       + (str('reason') ? ` · ${str('reason')}` : '');
@@ -86,6 +92,56 @@ function AttachmentList({ slug, attachments, onUpload, pending, onError }: {
   };
   return <Section title={k.ui.attachmentsHeading}><ul className="kb-attachments">{attachments.map(a => <li key={a.id}><button type="button" aria-label={`Download ${a.filename}`} onClick={() => void download(a)}>{a.filename}</button>{typeof a.size === 'number' && <small> · {a.size} B</small>}</li>)}</ul>
     <label>{k.uploadAttachment}<input ref={fileRef} aria-label={k.uploadAttachment} type="file" disabled={pending} onChange={e => { const file = e.target.files?.[0]; if (file) onUpload(file); if (fileRef.current) fileRef.current.value = ''; }} /></label>
+  </Section>;
+}
+/** A card's way through review, for its owner. The decision is about the hand-in that is on the page. */
+function ReviewSection({ detail, reviewers, busy, onStep }: {
+  detail: KanbanTaskDetail; reviewers: string[]; busy: boolean; onStep: (step: ReviewStep) => Promise<boolean>;
+}) {
+  const k = useKanban();
+  const [text, setText] = useState(''); const [reviewer, setReviewer] = useState('');
+  const { task } = detail;
+  useEffect(() => { setText(''); setReviewer(''); }, [task.id, task.status]);
+  const events = Array.isArray(detail.events) ? detail.events : [];
+  const handedIn = events.filter(e => e.kind === 'review_requested').sort((a, b) => b.id - a.id)[0];
+  let said: Record<string, unknown> = {};
+  if (typeof handedIn?.payload === 'string') { try { said = JSON.parse(handedIn.payload); } catch { /* an event that cannot be read says nothing */ } }
+  else if (handedIn?.payload && typeof handedIn.payload === 'object') said = handedIn.payload as Record<string, unknown>;
+  const runs = Array.isArray(detail.runs) ? detail.runs : [];
+  const run = handedIn?.run_id == null ? undefined : runs.find(r => Number(r.id) === handedIn.run_id);
+  const summary = run?.summary || (typeof said.summary === 'string' ? said.summary : '');
+  const step = (action: ReviewStep['action'], more: Partial<ReviewStep> = {}) => void onStep({
+    action, ...(handedIn && action !== 'request_review' ? { reviewed_event: handedIn.id } : {}), ...more,
+  }).then(ok => { if (ok) setText(''); });
+  const chooseReviewer = <label>{k.ui.reviewReviewer}<select value={reviewer} disabled={busy} onChange={e => setReviewer(e.target.value)}>
+    <option value="">{k.ui.reviewNobody}</option>{reviewers.map(name => <option key={name} value={name}>{name}</option>)}
+  </select></label>;
+  const written = text.trim();
+  if (task.status === 'review') return <Section title={k.ui.reviewSection}>
+    {handedIn && <div>{k.ui.reviewHandedIn(typeof said.implementer === 'string' ? said.implementer : task.assignee || k.ui.nobody, typeof said.reviewer === 'string' ? said.reviewer : '')}</div>}
+    {summary && summary !== task.latest_summary && <Markdown text={summary} className="md kb-markdown" />}
+    <label>{k.ui.reviewWhatChanges}<textarea value={text} maxLength={8000} onChange={e => setText(e.target.value)} /></label>
+    <div className="kb-inline-actions">
+      <button type="button" disabled={busy || !written} onClick={() => step('request_changes', { reason: written })}>{k.ui.reviewRequestChanges}</button>
+      <button type="button" disabled={busy || !!written} onClick={() => step('reopen')}>{k.ui.reviewReopen}</button>
+      {!task.goal_mode && <button type="button" disabled={busy || !!written} onClick={() => step('accept')}>{k.ui.reviewAccept}</button>}
+    </div>
+    <p className="kb-muted">{k.ui.reviewNote}</p>
+  </Section>;
+  if (task.status === 'ready' && !task.goal_mode) return <Section title={k.ui.reviewSection}>
+    <label>{k.ui.reviewWhatWasDone}<textarea value={text} maxLength={16000} onChange={e => setText(e.target.value)} /></label>
+    {chooseReviewer}
+    <button type="button" disabled={busy} onClick={() => step('request_review', { ...(written ? { summary: written } : {}), ...(reviewer ? { reviewer } : {}) })}>{k.ui.reviewSend}</button>
+  </Section>;
+  const runId = task.current_run_id;
+  if (task.status !== 'running' || typeof runId !== 'number') return null;
+  const claimed = events.find(e => e.kind === 'claimed' && e.run_id === runId);
+  const source = claimed?.payload && typeof claimed.payload === 'object' ? (claimed.payload as Record<string, unknown>).source_status : '';
+  if (source === 'review') return <Section title={k.ui.reviewSection}><p>{k.ui.reviewReviewerAtWork}</p></Section>;
+  return <Section title={k.ui.reviewSection}>
+    <label>{k.ui.reviewStopWhy}<input value={text} maxLength={500} onChange={e => setText(e.target.value)} /></label>
+    {chooseReviewer}
+    <button type="button" disabled={busy || !written} onClick={() => step('request_review', { force: true, expected_run_id: runId, reason: written, ...(reviewer ? { reviewer } : {}) })}>{k.ui.reviewStop}</button>
   </Section>;
 }
 type DrawerProps = {
@@ -279,6 +335,17 @@ function TaskDetails({
       setInspectedRun(null);
     });
   };
+  const reviewStep = async (step: ReviewStep): Promise<boolean> => {
+    let moved = false;
+    await mutate(() => api.reviewTask(slug, id, step), result => {
+      moved = true;
+      const answer = result as ReviewAnswer;
+      setNotice(answer.ended_run_id !== undefined ? k.ui.reviewForced(answer.ended_run_id)
+        : step.action === 'accept' ? [k.ui.reviewAccepted, answer.workspace_kept ? k.ui.reviewFolderKept(answer.workspace_kept) : ''].filter(Boolean).join(' ')
+        : step.action === 'request_review' ? k.ui.reviewWaiting : k.ui.reviewSentBack(answer.task.assignee || k.ui.nobody));
+    });
+    return moved;
+  };
   const loadTaskLog = async () => {
     setBusy(true); setError('');
     try {
@@ -468,6 +535,7 @@ function TaskDetails({
           </form>
           <p className="kb-muted">{k.ui.wakeDateNote}</p>
         </Section>}
+        <ReviewSection detail={detail} reviewers={assigneeOptions} busy={busy} onStep={reviewStep} />
         {task.goal_mode && <Section title={k.ui.goalSection}>
           <div>{!task.goal_verdict ? k.ui.goalNoVerdict : task.goal_verdict.passed ? k.ui.goalAgreed : task.goal_verdict.judged ? k.ui.goalRefused : k.ui.goalUnjudged}</div>
           {task.goal_verdict?.reason && <p>{task.goal_verdict.reason}</p>}

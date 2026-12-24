@@ -807,6 +807,7 @@ KANBAN_HTTP_CONSUMERS: dict[str, tuple[str, str, str]] = {
     "/api/kanban/tasks/{task_id}/log": ("scopedPath(`/tasks/${encodeURIComponent(id)}/log`, slug)", "fetchLog", "drawer.tsx"),
     "/api/kanban/tasks/{task_id}/reassign": ("scopedPath(`/tasks/${encodeURIComponent(id)}/reassign`, slug)", "reassignTask", "drawer.tsx"),
     "/api/kanban/tasks/{task_id}/reclaim": ("scopedPath(`/tasks/${encodeURIComponent(id)}/reclaim`, slug)", "reclaimTask", "drawer.tsx"),
+    "/api/kanban/tasks/{task_id}/review": ("scopedPath(`/tasks/${encodeURIComponent(id)}/review`, slug)", "reviewTask", "drawer.tsx"),
     "/api/kanban/tasks/{task_id}/specify": ("scopedPath(`/tasks/${encodeURIComponent(id)}/specify`, slug)", "specifyTask", "drawer.tsx"),
     "/api/kanban/workers/active": ("scopedPath('/workers/active', slug)", "fetchActiveWorkers", "KanbanView.tsx"),
 }

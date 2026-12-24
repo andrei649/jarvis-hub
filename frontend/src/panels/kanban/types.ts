@@ -95,6 +95,8 @@ export interface KanbanEvent {
   kind: string
   payload: unknown
   created_at: number
+  /** The attempt it belongs to, when it belongs to one. */
+  run_id?: null | number
 }
 
 export interface KanbanAttachment {
@@ -226,11 +228,32 @@ export interface WorkerLog {
 
 /** GET /orchestration — dispatcher knobs from config.yaml + resolved values. */
 export interface OrchestrationSettings {
-  orchestrator_profile: string
-  default_assignee: string
+  orchestrator_profile: null | string
+  default_assignee: null | string
   auto_decompose: boolean
-  resolved_orchestrator_profile: string
-  resolved_default_assignee: string
+  /** The same, as long as the hub still has that agent. */
+  resolved_orchestrator_profile: null | string
+  resolved_default_assignee: null | string
+}
+
+/** POST /tasks/:id/review — hand a card in for review, or decide about one that waits there. */
+export interface ReviewStep {
+  action: 'request_review' | 'request_changes' | 'reopen' | 'accept'
+  reason?: string
+  summary?: string
+  reviewer?: string
+  /** The hand-in that was read; the hub refuses a decision about an older one. */
+  reviewed_event?: number
+  /** Take the card from the worker that is on it; needs a reason. */
+  force?: boolean
+  expected_run_id?: number
+}
+
+export interface ReviewAnswer {
+  ok: boolean
+  task: KanbanTask
+  ended_run_id?: number
+  workspace_kept?: string
 }
 
 /** GET /profiles — the roster the decomposer routes across. */

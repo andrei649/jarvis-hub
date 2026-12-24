@@ -109,7 +109,7 @@ describe('Kanban board', () => {
     expect(await screen.findByText('Registered profiles')).toBeTruthy();
     resolveOld({ profiles: [{ name: 'legacy', is_default: true, description: '', description_auto: false }] });
     await waitFor(() => expect(screen.queryByLabelText('Profile description legacy')).toBeNull());
-    expect(screen.getByText('ultron')).toBeTruthy();
+    expect(screen.getByText('ultron', { selector: 'strong' })).toBeTruthy();
   });
   it('uses the donor heartbeat threshold and queued Triage state', () => {
     const now = Date.now() / 1000;

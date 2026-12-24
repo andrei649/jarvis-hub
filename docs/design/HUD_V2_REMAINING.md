@@ -1166,6 +1166,10 @@ URL attachment review, backend Nerva
 adapters for the 503-gated worker/config/archive routes, and native board/worker
 controls remain open. This is not full Hermes parity.
 
+The drawer reviews a card (`POST /api/kanban/tasks/{task_id}/review`, 2026-12-24): hand in, request changes, reopen,
+accept, and take a card from its worker with a reason. Orchestration saves the default assignee and the orchestrator;
+automatic decomposition stays off and says so.
+
 The Projects board uses `/api/kanban/*` for task management and worker history.
 Raw worker logs, direct process inspection and termination lack native adapters.
 Governed board intake (`POST /api/autonomy/kanban/dispatch`) has its admin HUD consumer in

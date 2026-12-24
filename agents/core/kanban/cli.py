@@ -126,6 +126,8 @@ def _preflight(args, context):
                 return "kanban attach-rm: stored attachment path escapes this board"
     if action == "archive" and getattr(args, "purge_ids", None):
         return "kanban archive --rm: attachment deletion adapter is not bound"
+    if action == "request-review" and args.reason and not args.force:
+        return "kanban request-review: --reason belongs to --force; what was done goes in --summary"
     targets = []
     if action in {"complete", "archive", "unblock", "reopen-review"}:
         targets = list(getattr(args, "task_ids", ()) or ())
@@ -135,16 +137,17 @@ def _preflight(args, context):
         targets = [args.child_id]
     elif action in {"edit", "assign", "set-model", "reassign", "request-review", "request-changes"}:
         targets = [args.task_id]
-    if targets and not (action == "reassign" and args.reclaim):
+    forced = action == "request-review" and args.force
+    if targets and not forced and not (action == "reassign" and args.reclaim):
         with kb.connect_closing() as conn:
             for tid in targets:
                 task = kb.get_task(conn, tid)
                 if task is not None and (task.claim_lock or task.worker_pid):
-                    return (f"kanban {action}: a worker is on {tid}. Take the card back first with "
-                            f"`nerva kanban reclaim {tid}`, or wait for it to finish")
+                    return f"kanban {action}: {_worker_on(action, tid)}"
     if action in {"complete", "request-review"}:
-        if getattr(args, "force", False):
-            return f"kanban {action}: active-worker force adapter is not bound"
+        if action == "complete" and args.force:
+            return ("kanban complete --force: not here. `nerva kanban request-review <task> --force --reason ...` takes "
+                    "the card from its worker, then complete it")
         raw_metadata = getattr(args, "metadata", None)
         if raw_metadata:
             try:
@@ -161,11 +164,59 @@ def _preflight(args, context):
                     continue
                 if getattr(args, "accept", False) and not task.goal_mode:
                     return f"kanban complete --accept: {tid} has no judge, so there is nothing to accept. Leave --accept out"
-                if task.workspace_path:
-                    return f"kanban {action}: workspace cleanup adapter is not bound"
                 if task.completion_contract not in (None, "local-only"):
                     return f"kanban {action}: GitHub/PR acceptance adapter is not bound"
     return None
+
+
+def _worker_on(action, tid) -> str:
+    """Why *action* does not touch a card that a worker holds, and the way there."""
+    if action == "request-review":
+        return (f"a worker is on {tid}. Wait for it to hand the card in, or take the card from it now with "
+                f"`nerva kanban request-review {tid} --force --reason '...'`")
+    if action in {"request-changes", "reopen-review"}:
+        return (f"a worker is on {tid}. Wait for it to finish, or take the card back with `nerva kanban reclaim {tid}`, "
+                f"then `nerva kanban unblock {tid}`: a review goes on as a review, and then you can send it back")
+    return f"a worker is on {tid}. Take the card back first with `nerva kanban reclaim {tid}`, or wait for it to finish"
+
+
+def _controller(orch):
+    autonomy = getattr(orch, "_autonomy", None)
+    return autonomy.kanban_dispatcher() if autonomy else None
+
+
+async def _force_review(orch, args, board) -> int | None:
+    """``request-review --force`` on a card that a worker holds; None when there is nobody to force."""
+    if not (args.reason or "").strip():
+        emit("kanban request-review: --force needs --reason, which the task's history keeps", file=sys.stderr)
+        return 2
+    with kb.connect_closing() as conn:
+        task = kb.get_task(conn, args.task_id)
+    if task is None or task.status != "running" or task.current_run_id is None:
+        args.force = False                                  # an ordinary hand-in, also when a worker comes first
+        return None
+    metadata, code = handlers._parse_metadata_flag(args.metadata)
+    if code:
+        return code
+    controller, run_id = _controller(orch), task.current_run_id
+    result = (await controller.force_review(
+        task.id, dispatcher.ReviewHandoff(args.summary, metadata, args.reviewer), reason=args.reason, board=board,
+        expected_run_id=run_id) if controller is not None else {"ok": False, "reason": "governed_worker_unavailable"})
+    if not result["ok"]:
+        return _err(f"kanban request-review: {dispatcher.recovery_refusal(result)}")
+    emit(f"Moved {task.id} to review and ended run #{run_id}, " + (
+        "whose worker was at work" if result["status"] == "stopped" else dispatcher.released_because(result))
+        + ". What it already did is not undone.")
+    return 0
+
+
+async def _withdraw(orch, action, args, board) -> None:
+    """Take back the questions to the owner that this command answered in another way."""
+    controller = _controller(orch)
+    if controller is None or action not in {"request-review", "request-changes", "reopen-review", "complete"}:
+        return
+    for tid in getattr(args, "task_ids", None) or [args.task_id]:
+        await asyncio.to_thread(controller.withdraw_proposals, tid, board=board)
 
 
 async def _hand_in(orch, args, handler) -> int:
@@ -214,8 +265,7 @@ async def _take_back(orch, args, board) -> tuple[int, bool]:
         if task.status != "running" or task.current_run_id is None:
             return (0 if action == "reassign" else _err(f"kanban reclaim: no worker is on {task.id}")), False
         run_id = task.current_run_id
-    autonomy = getattr(orch, "_autonomy", None)
-    controller = autonomy.kanban_dispatcher() if autonomy else None
+    controller = _controller(orch)
     result = (await controller.recover_interrupted(task.id, board=board, expected_run_id=run_id,
                                                    reason=args.reason, stop_active=True)
               if controller is not None else {"ok": False, "reason": "governed_worker_unavailable"})
@@ -380,12 +430,16 @@ async def execute_command(orch, argv, principal, session_id=None, profile="owner
                     handler = handlers._HANDLERS.get(action)
                     if handler is None:
                         return _refused("unknown_action", code=2)
-                    if action in {"complete", "request-review"}:
+                    forced = await _force_review(orch, args, board) if action == "request-review" and args.force else None
+                    if forced is not None:
+                        code = forced
+                    elif action in {"complete", "request-review"}:
                         code = await _hand_in(orch, args, handler)
                     elif action.startswith("notify-"):
                         code = notifier.command(orch, args)
                     else:
                         code = int(handler(args) or 0)
+                    await _withdraw(orch, action, args, board)
                 return _result(code, out.getvalue(), err.getvalue(), "command_failed" if code else None)
             except (ValueError, PermissionError, RuntimeError, NotImplementedError, OSError,
                     sqlite3.Error) as exc:                       # the board's file is damaged, or locked for too long

@@ -354,8 +354,8 @@ async def _ask(router, hand_off: HandOff) -> Verdict:
 _THOUGHT = re.compile(r"<think>.*?</think>", re.S | re.I)
 
 
-def _read(answer: str) -> tuple[bool, str] | None:
-    """The one verdict in *answer*. Two that differ, or a reason that is missing, are none."""
+def json_objects(answer: str) -> list[dict]:
+    """The JSON objects a model wrote, without what it thought before."""
     text, found, at = _THOUGHT.sub("", str(answer or "")), [], 0
     decoder = json.JSONDecoder()
     while (at := text.find("{", at)) >= 0:
@@ -364,8 +364,14 @@ def _read(answer: str) -> tuple[bool, str] | None:
         except (ValueError, RecursionError):
             at += 1
             continue
-        if isinstance(value, dict) and "done" in value:
+        if isinstance(value, dict):
             found.append(value)
+    return found
+
+
+def _read(answer: str) -> tuple[bool, str] | None:
+    """The one verdict in *answer*. Two that differ, or a reason that is missing, are none."""
+    found = [value for value in json_objects(answer) if "done" in value]
     if not found or any(value != found[0] for value in found):
         return None
     done, reason = found[0]["done"], found[0].get("reason")

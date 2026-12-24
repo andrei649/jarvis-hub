@@ -104,7 +104,7 @@ function Column({ name, tasks, columns, selected, collapsed, onToggle, onAdd, on
 }
 export function BoardCanvas({
   board, meta, profiles, profilesEditable = true, profilesError = '', knownAssignees = [], orchestration, config = null, configError = '', auxiliaryError,
-  selected, onSelect, onOpen, onAdd, onMove, onDelete, onBulk, onBulkDelete, onDispatch, archived, onArchived, onRefreshProfiles,
+  selected, onSelect, onOpen, onAdd, onMove, onDelete, onBulk, onBulkDelete, onDispatch, archived, onArchived, onRefreshProfiles, onOrchestration,
 }: {
   board: KanbanBoard | null; meta?: BoardMeta; profiles: KanbanProfile[]; profilesEditable?: boolean; profilesError?: string; knownAssignees?: KanbanAssignee[];
   orchestration: OrchestrationSettings | null; config?: KanbanConfig | null; configError?: string; auxiliaryError: string;
@@ -112,6 +112,7 @@ export function BoardCanvas({
   onMove: (id: string, status: string) => void; onDelete: (id: string) => void; onBulk: (patch: Record<string, unknown>) => void;
   onBulkDelete: () => void; onDispatch: () => void; archived: boolean; onArchived: (v: boolean) => void;
   onRefreshProfiles?: () => Promise<void> | void;
+  onOrchestration?: (change: Partial<Pick<OrchestrationSettings, 'orchestrator_profile' | 'default_assignee'>>) => Promise<void> | void;
 }) {
   const k = useKanban();
   const [search, setSearch] = useState(''); const [assignee, setAssignee] = useState(''); const [tenant, setTenant] = useState('');
@@ -202,11 +203,18 @@ export function BoardCanvas({
     </div>}
     {showOrchestration && <div role="region" className="kb-orchestration" aria-label={k.orchestrationSettings}>
       <h3>{k.orchestrationSettings}</h3>
-      <p className="kb-muted">{auxiliaryError || 'Configuration changes require a Nerva adapter.'}</p>
+      <p className="kb-muted">{auxiliaryError || k.ui.orchestrationNote}</p>
       {config ? <p className="kb-muted">Runtime config loaded ({Object.keys(config).length} keys).</p> : configError ? <p className="kb-muted">Runtime config: {configError}</p> : null}
-      <label>{k.orchestratorProfile}<select disabled value={orchestration?.orchestrator_profile || ''} onChange={() => {}}><option value={orchestration?.orchestrator_profile || ''}>{orchestration?.resolved_orchestrator_profile || k.ui.unavailable}</option></select></label>
-      <label>{k.defaultAssignee}<select disabled value={orchestration?.default_assignee || ''} onChange={() => {}}><option value={orchestration?.default_assignee || ''}>{orchestration?.resolved_default_assignee || k.ui.unavailable}</option></select></label>
+      {([['orchestrator_profile', k.orchestratorProfile], ['default_assignee', k.defaultAssignee]] as const).map(([field, label]) => {
+        const chosen = orchestration?.[field] || '';
+        return <label key={field}>{label}<select disabled={!orchestration || !onOrchestration} value={chosen} onChange={e => void onOrchestration?.({ [field]: e.target.value || null })}>
+          <option value="">{orchestration ? k.ui.nobody : k.ui.unavailable}</option>
+          {chosen && !profiles.some(p => p.name === chosen) && <option value={chosen}>{chosen}{orchestration?.[`resolved_${field}`] ? '' : ` · ${k.ui.unavailable}`}</option>}
+          {profiles.map(p => <option key={p.name} value={p.name}>{p.name}</option>)}
+        </select></label>;
+      })}
       <label><input type="checkbox" aria-label={k.ui.autoDecomposeShort} checked={Boolean(orchestration?.auto_decompose)} disabled />{k.ui.autoDecomposeShort}</label>
+      <p className="kb-muted">{k.ui.autoDecomposeNote}</p>
       <h4>{profilesEditable ? k.profileDescriptions : k.ui.registeredProfiles}</h4>
       {!profilesEditable && <p className="kb-muted">{k.ui.registeredProfilesReadonly}</p>}
       {!profilesEditable && profiles.map(p => <div className="kb-profile-row" key={p.name}><strong>{p.name}</strong>{p.description && <span className="kb-muted">{p.description}</span>}</div>)}
@@ -225,8 +233,8 @@ export function BoardCanvas({
     {auxiliaryError && !showOrchestration && <div className="kb-muted" role="status">Additional Kanban options unavailable: {auxiliaryError}</div>}
     {board && !introDismissed && <div className="kb-intro"><p>{k.introBody}</p><button type="button" onClick={() => { setIntroDismissed(true); try { localStorage.setItem('nerva.kanban.intro', 'dismissed'); } catch { /* storage disabled */ } }}>{k.introGotIt}</button></div>}
     {!board ? <div className="kb-loading" role="status">{k.ui.loadingBoard}</div> : <div role="region" className="kb-lanes" aria-label={k.ui.kanbanBoardRegion}>
-      {filtered.map(c => groupRunning && c.name === 'running' && c.tasks.length ? <div className="kb-running-groups" key={c.name}>{[...new Set(c.tasks.map(t => t.assignee || k.unassigned))].sort().map(name => <div key={name}><h4 className="kb-profile-heading">{name}</h4><Column name={c.name} tasks={c.tasks.filter(t => (t.assignee || k.unassigned) === name)} columns={names} selected={selected} collapsed={false} onToggle={() => setGroupRunning(false)} onAdd={onAdd} onOpen={onOpen} onSelect={select} onMove={onMove} onDelete={onDelete} fallbackAssignee={orchestration?.resolved_default_assignee || ''} /></div>)}</div> :
-        <Column key={c.name} name={c.name} tasks={c.tasks} columns={names} selected={selected} collapsed={collapsed[c.name] ?? (board.columns.some(col => col.tasks.length > 0) && c.tasks.length === 0)} onToggle={() => toggleCollapse(c.name)} onAdd={onAdd} onOpen={onOpen} onSelect={select} onMove={onMove} onDelete={onDelete} fallbackAssignee={orchestration?.resolved_default_assignee || ''} />)}
+      {filtered.map(c => groupRunning && c.name === 'running' && c.tasks.length ? <div className="kb-running-groups" key={c.name}>{[...new Set(c.tasks.map(t => t.assignee || k.unassigned))].sort().map(name => <div key={name}><h4 className="kb-profile-heading">{name}</h4><Column name={c.name} tasks={c.tasks.filter(t => (t.assignee || k.unassigned) === name)} columns={names} selected={selected} collapsed={false} onToggle={() => setGroupRunning(false)} onAdd={onAdd} onOpen={onOpen} onSelect={select} onMove={onMove} onDelete={onDelete} fallbackAssignee="" /></div>)}</div> :
+        <Column key={c.name} name={c.name} tasks={c.tasks} columns={names} selected={selected} collapsed={collapsed[c.name] ?? (board.columns.some(col => col.tasks.length > 0) && c.tasks.length === 0)} onToggle={() => toggleCollapse(c.name)} onAdd={onAdd} onOpen={onOpen} onSelect={select} onMove={onMove} onDelete={onDelete} fallbackAssignee="" />)}
     </div>}
     {selected.size > 0 && <div className="kb-selection" role="toolbar" aria-label={k.ui.selectedTasksToolbar}><strong>{k.nSelected(selected.size)}</strong>
       <select aria-label={k.ui.moveSelected} defaultValue="" onChange={e => { if (e.target.value) onBulk({status: e.target.value}); }}><option value="">{k.moveToShort}</option>{names.filter(n => !isLockedTarget(n)).map(n => <option key={n} value={n}>{columnLabel(k, n)}</option>)}</select>

@@ -11,6 +11,7 @@ import time
 from collections import Counter
 from collections.abc import Callable
 from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 
 from agents.core import owner_clock
@@ -56,6 +57,15 @@ def _refused(reason):
     return {"ok": False, "status": "refused", "reason": reason, "queued": []}
 
 
+@dataclass(frozen=True)
+class ReviewHandoff:
+    """What the owner forces to review in place of the worker that held the card (H468)."""
+
+    summary: str | None = None
+    metadata: dict | None = None
+    reviewer: str | None = None
+
+
 def failure_limit(orch) -> int:
     """After how many failed attempts in a row a card without a limit of its own stops. A value
     that is not a limit gives the shipped one: it never means "no limit"."""
@@ -80,6 +90,8 @@ def recovery_refusal(result) -> str:
         "replaced_attempt": "This attempt is no longer current. Check the history for a newer attempt.",
         "invalid_recovery_reason": "The reason can have at most 500 characters.",
         "governed_worker_unavailable": "Recovery needs the board and the approval queue, and one of them is off.",
+        "review_refused": f"The card did not move to review: {result.get('detail')}.",
+        "force_reason_required": "Say why you take the card from its worker; the card's history keeps it.",
     }.get(reason, "This attempt could not be verified for recovery. Refresh its run history.")
 
 
@@ -389,8 +401,48 @@ class KanbanDispatcher:
         queue = getattr(self.orch, "autonomy_queue", None)
         return queue if isinstance(queue, TaskQueue) and self.orch.get_setting("llm.kanban", False) is True else None
 
+    async def force_review(self, task_id, handoff: ReviewHandoff, *, reason, board="default", expected_run_id):
+        """The owner moves a card to review although run *expected_run_id* holds it.
+
+        The same road as taking the card back: the move, the end of the run and the record of who
+        forced it are one write, and only then is the worker's turn stopped."""
+        if not isinstance(reason, str) or not reason.strip():
+            return _refused("force_reason_required")
+        result = await self.recover_interrupted(task_id, board=board, expected_run_id=expected_run_id,
+                                                reason=reason.strip(), stop_active=True, handoff=handoff)
+        if result["ok"] and result["status"] not in {"stopped", "recovered"}:
+            return _refused("already_ended")
+        return result
+
+    def withdraw_proposals(self, task_id, *, board="default"):
+        """Take back what is still asked of the owner about a card that a decision moved on, so
+        the card is proposed as it is now. What was already approved is refused when it is claimed."""
+        queue = self._recovery_queue()
+        if queue is None:
+            return 0
+        withdrawn = 0
+        with (kanban_scope(KanbanContext(self.home, "dispatcher", board=board, can_mutate=True)),
+              kb.connect_closing(board=board) as conn):
+            store.initialize(conn)
+            task = kb.get_task(conn, task_id)
+            for record in conn.execute("SELECT * FROM nerva_dispatches WHERE task_id=? AND state='queued'",
+                                       (task_id,)).fetchall():
+                q = queue.get(record["queue_id"]) if record["queue_id"] is not None else None
+                if (q is None or q.status not in {"proposed", "blocked", "deferred"}
+                        or q.payload.get("submission_id") != record["id"]
+                        or task is not None and task.status == record["lane"]):
+                    continue
+                try:
+                    queue.transition(q.id, TaskStatus.REJECTED, decided_by="kanban",
+                                     decision="withdrawn: the card moved on", expected_status=TaskStatus(q.status))
+                except TaskQueueError:
+                    continue                                # the owner answered it at the same moment
+                store.finish(conn, record["id"], state="interrupted", error="the card moved on")
+                withdrawn += 1
+        return withdrawn
+
     async def recover_interrupted(self, task_id, *, board="default", expected_run_id,
-                                  reason=None, stop_active=False):
+                                  reason=None, stop_active=False, handoff=None):
         """Take a card back from the run *expected_run_id* and hold it for the owner.
 
         A lost worker's card is released. One that still runs keeps its card, unless the owner says
@@ -412,6 +464,9 @@ class KanbanDispatcher:
             return _refused("invalid_recovery_target")
         if reason is not None and (not isinstance(reason, str) or len(reason) > 500):
             return _refused("invalid_recovery_reason")
+        reason = kb.redact_review_value(reason)
+        if handoff is not None:
+            handoff = (handoff, scope.profile)
         key = str(self.home.resolve())
         async with _LOCKS.setdefault(key, asyncio.Lock()):
             with kanban_scope(KanbanContext(self.home, "dispatcher", board=board, can_mutate=True)):
@@ -430,14 +485,15 @@ class KanbanDispatcher:
                                 (task_id, expected_run_id),
                             ).fetchone()
                             if record is None:
-                                return self._release_expired(conn, None, queue, task_id, expected_run_id, reason=reason)
+                                return self._release_expired(conn, None, queue, task_id, expected_run_id,
+                                                             reason=reason, handoff=handoff)
                             return self._recover_record(conn, dict(record), queue, reason=reason,
-                                                        stop_active=stop_active)
+                                                        stop_active=stop_active, handoff=handoff)
                 except (ValueError, PermissionError, TaskQueueError, OSError) as exc:
                     logger.warning("Kanban recovery refused: %s", exc)
                     return _refused("unverifiable_attempt")
 
-    def _recover_record(self, conn, record, queue, *, reason=None, stop_active=False):
+    def _recover_record(self, conn, record, queue, *, reason=None, stop_active=False, handoff=None):
         """Settle only a dead, exact native attempt; no automatic replay."""
         if record["state"] not in {"running", "interrupted", "finished"}:
             return _refused("unverifiable_attempt")
@@ -446,22 +502,46 @@ class KanbanDispatcher:
                     "run_id": record["run_id"]}
         with _probe_attempt_receipt(self.home, record) as status:
             if status == "held":
-                return (self._stop_active(conn, record, reason=reason) if stop_active
+                return (self._stop_active(conn, record, reason=reason, handoff=handoff) if stop_active
                         else _refused("active_attempt"))
             if status == "released":
-                settled = self._settle_released_record(conn, record, queue, reason=reason)
+                settled = self._settle_released_record(conn, record, queue, reason=reason, handoff=handoff)
                 if settled.get("reason") != "unverifiable_attempt":
                     return settled
         # The receipt or the queue row proves nothing (a moved disk, a queue restored without the
         # board): time decides.
-        return self._release_expired(conn, record, queue, record["task_id"], record["run_id"], reason=reason)
+        return self._release_expired(conn, record, queue, record["task_id"], record["run_id"], reason=reason,
+                                     handoff=handoff)
 
     @staticmethod
     def _recovered_before(conn, task_id, run_id):
         return conn.execute("SELECT 1 FROM task_events WHERE task_id=? AND run_id=? "
                             "AND kind='nerva_hub_recovery' LIMIT 1", (task_id, run_id)).fetchone() is not None
 
-    def _park(self, conn, task, run, record, *, reason, how):
+    def _to_review(self, conn, task, run, record, handoff, *, reason, how, recovered):
+        """End *run* and leave its card in review, with the trace of who forced it, in one write."""
+        handoff, by = handoff
+        if kb._retry_status_for_run(conn, task.id, run.id) == "review":
+            # Handed in anew, the card would come back to its reviewer and not to the agent that made it.
+            return {**_refused("review_refused"),
+                    "detail": "a reviewer is at work on it. End that run (`nerva kanban reclaim`, or Terminate run) and "
+                              "unblock the card: it is then in review, for you"}
+
+        def record_force():
+            recovered()
+            kb._append_event(conn, task.id, "review_forced", {
+                "by": by, "reason": reason, "how": how, "run_id": run.id, "worker": run.profile,
+                **({"submission_id": record["id"]} if record else {})}, run_id=run.id)
+
+        ok, why = kb.request_review(
+            conn, task.id, summary=handoff.summary, metadata=handoff.metadata, reviewer=handoff.reviewer,
+            expected_run_id=run.id, with_reason=True, goal=judge.OwnerAccepts(by), _before_commit=record_force)
+        if not ok:
+            return {**_refused("review_refused"), "detail": why}
+        return {"ok": True, "status": "stopped" if how == "owner_stopped" else "recovered",
+                "how": how, "task_id": task.id, "run_id": run.id}
+
+    def _park(self, conn, task, run, record, *, reason, how, handoff=None):
         """End *run* and hold its card for the owner, in one write that only the current run wins."""
         with kb.write_txn(conn):
             # Losing a worker is not the card asking the same thing twice; that count is for the card.
@@ -475,13 +555,15 @@ class KanbanDispatcher:
                 conn.execute("UPDATE nerva_dispatches SET state='interrupted', error=? WHERE id=? AND run_id=?",
                              (how, record["id"], run.id))
 
+        if handoff is not None:
+            return self._to_review(conn, task, run, record, handoff, reason=reason, how=how, recovered=record_recovery)
         if not kb.block_task(conn, task.id, kind="needs_input", reason=reason, expected_run_id=run.id,
                              _before_commit=record_recovery):
             return _refused("replaced_attempt")
         return {"ok": True, "status": "stopped" if how == "owner_stopped" else "recovered",
                 "how": how, "task_id": task.id, "run_id": run.id}
 
-    def _stop_active(self, conn, record, *, reason=None):
+    def _stop_active(self, conn, record, *, reason=None, handoff=None):
         """The owner takes the card from a worker that still runs. Its queue row stays with that
         worker, which fails it on the way out."""
         task, run = kb.get_task(conn, record["task_id"]), kb.get_run(conn, record["run_id"])
@@ -491,14 +573,14 @@ class KanbanDispatcher:
             return _refused("already_ended")
         if task.status != "running" or task.current_run_id != run.id or task.claim_lock != "nerva:" + record["id"]:
             return _refused("replaced_attempt")
-        parked = self._park(conn, task, run, record, how="owner_stopped",
+        parked = self._park(conn, task, run, record, how="owner_stopped", handoff=handoff,
                             reason=reason or "You stopped this run; review its effects before retry")
         stop = _ACTIVE.get(record["id"])
         if parked["ok"] and stop is not None:
             stop()
         return parked
 
-    def _release_expired(self, conn, record, queue, task_id, run_id, *, reason=None):
+    def _release_expired(self, conn, record, queue, task_id, run_id, *, reason=None, handoff=None):
         """A claim nothing else can settle (also one made before receipts) is released once it ran
         out and no heartbeat came for a whole claim time."""
         task, run = kb.get_task(conn, task_id), kb.get_run(conn, run_id)
@@ -520,7 +602,7 @@ class KanbanDispatcher:
         if (q is not None and q.payload.get("submission_id") == record["id"]
                 and not self._fail_running_row(queue, q, "kanban_claim_expired")):
             return _refused("unverifiable_attempt")
-        return self._park(conn, task, run, record, how="claim_expired",
+        return self._park(conn, task, run, record, how="claim_expired", handoff=handoff,
                           reason=reason or "The claim ran out without a sign of life; review effects before retry")
 
     @staticmethod
@@ -586,7 +668,7 @@ class KanbanDispatcher:
             pass
         return False
 
-    def _settle_released_record(self, conn, record, queue, *, reason=None):
+    def _settle_released_record(self, conn, record, queue, *, reason=None, handoff=None):
         task = kb.get_task(conn, record["task_id"])
         run = kb.get_run(conn, record["run_id"])
         q = queue.get(record["queue_id"]) if record["queue_id"] is not None else None
@@ -629,7 +711,7 @@ class KanbanDispatcher:
         elif q.status != "failed" or (q.result or {}).get("error") not in {
                 "kanban_hub_interrupted", "stuck_running_ttl"}:
             return _refused("unverifiable_attempt")
-        return self._park(conn, task, run, record, how="hub_interrupted",
+        return self._park(conn, task, run, record, how="hub_interrupted", handoff=handoff,
                           reason=reason or "Hub stopped during this run; review effects before retry")
 
     async def approved_tick(self, max_tier=None):

@@ -319,6 +319,11 @@ export function KanbanView({ onDiscussResult }: { onDiscussResult?: (ref: { boar
     }
     catch (e) { if (sameScope(activeSlug, operationGeneration)) setError(errText(e)); }
   };
+  const onOrchestration = async (change: Parameters<typeof api.saveOrchestration>[0]) => {
+    try { setOrchestration(await api.saveOrchestration(change)); setError(''); }
+    catch (e) { setError(errText(e)); }
+  };
+  const boardOff = error.includes('(llm.kanban)');
   const viewGeneration = generation.current;
   return <section className="nerva-kanban" aria-label={k.title}>
     <div className="kb-header">
@@ -329,6 +334,8 @@ export function KanbanView({ onDiscussResult }: { onDiscussResult?: (ref: { boar
     </div>
     {error && <div className="kb-alert" role="alert">{error}<button type="button" aria-label={k.ui.dismissError} onClick={() => setError('')}><span aria-hidden="true">×</span></button></div>}
     {notice && <div className="kb-notice" role="status">{notice}</div>}
+    {boardOff && <div className="kb-notice" role="note">{k.ui.boardOff}</div>}
+    {config?.dispatch_enabled === false && !boardOff && <div className="kb-notice" role="note">{k.ui.dispatchOff}</div>}
     {board?.dispatch_paused && <div className="kb-notice" role="note">{k.ui.boardPaused}</div>}
     <section className="kb-active-workers" aria-label={k.ui.activeWorkers} aria-live="polite">
       <h3>{k.ui.activeWorkers}{workersState === 'ready' && activeWorkers?.workers.length ? ` (${activeWorkers.workers.length})` : ''}</h3>
@@ -362,7 +369,7 @@ export function KanbanView({ onDiscussResult }: { onDiscussResult?: (ref: { boar
         </li>)}</ul> : <span className="kb-muted">{k.ui.noActiveDiagnostics}</span>}
       </div>
     </div>}
-    <BoardCanvas board={board} meta={activeMeta} profiles={profiles} profilesEditable={profilesEditable} profilesError={profilesError} knownAssignees={knownAssignees} orchestration={orchestration} config={config} configError={configError} auxiliaryError={auxiliaryError} selected={selected} onSelect={setSelected} onOpen={setOpenId} onAdd={setAddStatus} onMove={onMove} onDelete={onDelete} onBulk={onBulk} onBulkDelete={onBulkDelete} onDispatch={onDispatch} archived={archived} onArchived={setArchived} onRefreshProfiles={reloadProfiles} />
+    <BoardCanvas board={board} meta={activeMeta} profiles={profiles} profilesEditable={profilesEditable} profilesError={profilesError} knownAssignees={knownAssignees} orchestration={orchestration} config={config} configError={configError} auxiliaryError={auxiliaryError} selected={selected} onSelect={setSelected} onOpen={setOpenId} onAdd={setAddStatus} onMove={onMove} onDelete={onDelete} onBulk={onBulk} onBulkDelete={onBulkDelete} onDispatch={onDispatch} archived={archived} onArchived={setArchived} onRefreshProfiles={reloadProfiles} onOrchestration={onOrchestration} />
     {addStatus && <NewTaskDialog target={addStatus} board={activeMeta} slug={activeSlug} profiles={profiles} knownAssignees={knownAssignees} existingAssignees={board?.assignees} orchestration={orchestration} modelOptions={modelOptions} modelOptionsError={modelOptionsError} parents={allTasks} onClose={() => { if (sameScope(activeSlug, viewGeneration)) setAddStatus(null); }} onCreated={async () => { if (sameScope(activeSlug, viewGeneration)) { setAddStatus(null); await loadBoard(activeSlug); } }} />}
     {openId && <TaskDrawer slug={activeSlug} id={openId} columns={columns} profiles={profiles} knownAssignees={knownAssignees} allTasks={allTasks} modelOptions={modelOptions} modelOptionsError={modelOptionsError} onRefreshModelOptions={reloadModelOptions} onOpen={id => { if (sameScope(activeSlug, viewGeneration)) setOpenId(id); }} onClose={() => { if (sameScope(activeSlug, viewGeneration)) setOpenId(current => current === openId ? null : current); }} onChanged={() => sameScope(activeSlug, viewGeneration) ? loadBoard(activeSlug) : undefined} onDiscussResult={onDiscussResult} />}
   </section>;

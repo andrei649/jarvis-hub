@@ -2690,13 +2690,23 @@ def _claim_is_live(trow) -> bool:
     it spawned exists (PID + start-time fingerprint). A claim whose worker is gone,
     or a library/CLI claim that never spawned one, has no run to protect. TTL expiry
     is deliberately not consulted: ``reclaim_stale_tasks`` extends, not reclaims, the
-    claim of a live worker, so the process is the liveness authority here too."""
-    return bool(
-        trow["status"] == "running"
-        and trow["claim_lock"] is not None
-        and trow["worker_pid"]
-        and _worker_alive(trow["worker_pid"], trow["worker_started_at"])
-    )
+    claim of a live worker, so the process is the liveness authority here too.
+
+    A Nerva worker runs inside the hub and has no PID of its own. Whether it still lives is
+    proved by its receipt (``KanbanDispatcher.recover_interrupted``), never here, so its claim
+    counts as live until that path has let go of it (H468)."""
+    if trow["status"] != "running" or trow["claim_lock"] is None:
+        return False
+    return trow["claim_lock"].startswith("nerva:") or bool(
+        trow["worker_pid"] and _worker_alive(trow["worker_pid"], trow["worker_started_at"]))
+
+
+def _claim_protected(trow, expected_run_id: int | None, force: bool) -> bool:
+    """True when this caller may not end the run that holds the card. ``force`` ends a process of the
+    donor's kind; a Nerva worker is taken off its card only by ``KanbanDispatcher``, which also stops
+    its turn and records who asked for it (H468)."""
+    return expected_run_id is None and _claim_is_live(trow) and not (
+        force and not trow["claim_lock"].startswith("nerva:"))
 
 
 def complete_task(
@@ -2704,8 +2714,13 @@ def complete_task(
     summary: str | None = None, metadata: dict | None = None,
     created_cards: Iterable[str] | None = None, expected_run_id: int | None = None,
     fire_lifecycle_hook: bool = True, force: bool = False, goal=None,
+    keep_workspace: bool = False, reviewed_event: int | None = None,
 ) -> bool:
     """``running|ready|blocked|review -> done``; records ``result``.
+
+    ``keep_workspace``: the owner finishes the card and its folder stays as it is; without it a card
+    with a folder can only be finished by the worker whose controller cleans up.
+    ``reviewed_event``: see :func:`_reviewed`.
 
     A goal card also needs *goal*: its judge's verdict on exactly this hand-off, or the owner's
     acceptance (``agents.core.kanban.judge``); without it :class:`VerdictNeeded` and no change.
@@ -2726,7 +2741,8 @@ def complete_task(
     whitespace-only evidence raises :class:`EmptyCompletionError` after an
     auditable event. Approving a card out of ``review`` stays exempt.
     """
-    _require_workspace_cleanup_ready(conn, task_id)
+    if not keep_workspace:
+        _require_workspace_cleanup_ready(conn, task_id)
     now = int(time.time())
     # Cheap pre-check; re-checked inside the txn to close the parent-reopen race.
     if not _parents_satisfied(conn, task_id):
@@ -2748,7 +2764,7 @@ def complete_task(
     with write_txn(conn):
         # Hard invariant even for human review approval: a parent may have
         # reopened while this task waited.
-        if not _parents_satisfied(conn, task_id):
+        if not _parents_satisfied(conn, task_id) or not _reviewed(conn, task_id, reviewed_event):
             return False
         if acceptance is not None and not record_acceptance(conn, task_id, acceptance):
             return False
@@ -2760,7 +2776,7 @@ def complete_task(
         # Refuse to close a LIVE worker's run without proof of ownership
         # (expected_run_id) or an explicit human override (force=True); see
         # _claim_is_live for what "live" means.
-        if expected_run_id is None and not force and trow and _claim_is_live(trow):
+        if trow and _claim_protected(trow, expected_run_id, force):
             raise LiveClaimError(task_id)
         sql = """
                 UPDATE tasks
@@ -2811,7 +2827,8 @@ def complete_task(
     # Success wipes the breaker counter (history stays on the event log).
     _clear_failure_counter(conn, task_id)
     recompute_ready(conn)  # separate txn so children see ``done``
-    _cleanup_workspace(conn, task_id)
+    if not keep_workspace:
+        _cleanup_workspace(conn, task_id)
     _done_task = get_task(conn, task_id)
     if fire_lifecycle_hook:
         _fire_task_hook("kanban_task_completed", _done_task, task_id, run_id, summary=handoff_summary)
@@ -3353,9 +3370,11 @@ def request_review(
     conn: sqlite3.Connection, task_id: str, *, summary: str | None = None,
     metadata: dict | None = None, reviewer: str | None = None,
     expected_run_id: int | None = None, force: bool = False, with_reason: bool = False, goal=None,
+    _before_commit: Callable[[], None] | None = None,
 ):
     """``running``/``ready`` -> ``review``; never touches block recurrence accounting.
-    A goal card needs *goal* here as in :func:`complete_task`.
+    A goal card needs *goal* here as in :func:`complete_task`. ``_before_commit`` writes what
+    belongs to the same move (who forced it, H468); when it fails, the card has not moved.
 
     Implementer and reviewer are recorded on the event so requested changes
     route back to the right profile; ``reviewer`` reassigns the task, and on
@@ -3401,11 +3420,10 @@ def request_review(
             # Refuse to clear a live worker's claim without proof of ownership
             # (expected_run_id) or an explicit human override (force=True);
             # the same fence as complete_task (_claim_is_live).
-            if expected_run_id is None and not force and _claim_is_live(trow):
+            if _claim_protected(trow, expected_run_id, force):
                 return _ret(
-                    False, "task is running under a live claim; pass expected_run_id "
-                    "(worker ownership) or force=True (explicit operator "
-                    "override) instead of clearing the live run's claim",
+                    False, "a worker holds the task under a live claim; that worker hands it in, or the "
+                    "owner forces it to review, which ends the run first",
                 )
             if reviewer is None:
                 reviewer = _prior_reviewer(conn, task_id)
@@ -3476,6 +3494,8 @@ def request_review(
             if staged:
                 payload["artifacts"] = staged
             _append_event(conn, task_id, "review_requested", payload, run_id=run_id)
+            if _before_commit is not None:
+                _before_commit()
     except Exception:
         if staged_copies:
             _discard_staged_copies(staged_copies, staged_copies[0].parent)
@@ -3495,7 +3515,10 @@ def _prior_reviewer(conn: sqlite3.Connection, task_id: str):
     if changes_run is None:
         return None
     changes_event = _latest_event(conn, task_id, "changes_requested", changes_run["id"])
-    reviewer = _json_dict(_row_get(changes_event, "payload")).get("reviewer")
+    payload = _json_dict(_row_get(changes_event, "payload"))
+    reviewer = payload.get("reviewer")
+    if reviewer is None and payload.get("by"):
+        return None  # the owner sent it back, and nobody was named to review it
     return reviewer if isinstance(reviewer, str) and reviewer.strip() else False
 
 
@@ -3503,23 +3526,55 @@ def _nonblank_str(value: Any) -> str | None:
     return value if isinstance(value, str) and value.strip() else None
 
 
+def newest_hand_in(conn: sqlite3.Connection, task_id: str) -> int | None:
+    """The ``review_requested`` event a decision on the card is about."""
+    row = conn.execute("SELECT MAX(id) FROM task_events WHERE task_id = ? AND kind = 'review_requested'",
+                       (task_id,)).fetchone()
+    return row[0]
+
+
+def _reviewed(conn: sqlite3.Connection, task_id: str, event_id: int | None) -> bool:
+    """Whether the hand-in that was read (*event_id*) is still the newest one; None asks nothing."""
+    return event_id is None or newest_hand_in(conn, task_id) == event_id
+
+
+#: Why nobody but the reviewer decides while a reviewer is at work.
+REVIEWER_AT_WORK = "a reviewer is at work on this card"
+HANDED_IN_AGAIN = "the card was handed in again since it was read"
+
+
+def _changes_comment(conn: sqlite3.Connection, task_id: str, author: str | None, reason: str) -> None:
+    """The comment that the next attempt reads, written with the verdict or not at all."""
+    _insert_comment(conn, task_id, author or "reviewer", f"CHANGES REQUESTED: {reason}", int(time.time()))
+
+
 def request_changes(
     conn: sqlite3.Connection, task_id: str, *, reason: str, expected_run_id: int | None = None,
+    owner: str | None = None, reviewed_event: int | None = None,
 ) -> tuple[bool, str | None]:
     """Close an active reviewer run (claimed from ``review``) and hand the task
     back to the implementer from the latest ``review_requested`` event, parent
-    gating reapplied. Returns ``(ok, implementer | reason)``."""
+    gating reapplied. Returns ``(ok, implementer | reason)``.
+
+    ``owner`` names the owner who gives the verdict on a card that waits in ``review``. Such a
+    verdict never ends the run of a reviewer that is at work, and a run of a Nerva worker is only
+    closed by that worker itself (``expected_run_id``)."""
     reason = str(redact_review_value(reason or "")).strip()
     if not reason:
         return False, "reason is required"
 
     with write_txn(conn):
         task_row = conn.execute(
-            "SELECT status, assignee, current_run_id FROM tasks WHERE id = ?", (task_id,),
+            "SELECT status, assignee, current_run_id, claim_lock, worker_pid, worker_started_at "
+            "FROM tasks WHERE id = ?", (task_id,),
         ).fetchone()
         if task_row is None:
             return False, "task not found"
+        if owner is not None:
+            return _owner_wants_changes(conn, task_id, task_row, reason, owner, reviewed_event)
         current_run_id = task_row["current_run_id"]
+        if expected_run_id is None and _claim_is_live(task_row):
+            return False, REVIEWER_AT_WORK
         if task_row["status"] != "running" or current_run_id is None:
             return False, "task is not in an active review run"
         if expected_run_id is not None and int(current_run_id) != int(expected_run_id):
@@ -3570,7 +3625,28 @@ def request_changes(
             },
             run_id=run_id,
         )
+        _changes_comment(conn, task_id, reviewer, reason)
     return True, implementer
+
+
+def _owner_wants_changes(conn, task_id: str, task_row, reason: str, owner: str, reviewed_event: int | None):
+    """The owner's half of :func:`request_changes`, inside its transaction."""
+    if task_row["status"] != "review" or task_row["claim_lock"] is not None:
+        return False, (REVIEWER_AT_WORK if task_row["status"] == "running" else
+                       f"the card is not in review (it is {task_row['status']})")
+    if not _reviewed(conn, task_id, reviewed_event):
+        return False, HANDED_IN_AGAIN
+    handed_in = _json_dict(_row_get(_latest_event(conn, task_id, "review_requested"), "payload"))
+    implementer = _nonblank_str(handed_in.get("implementer"))
+    new_status = _landing_status_after_parents(conn, task_id)
+    conn.execute("UPDATE tasks SET status = ?, assignee = COALESCE(?, assignee), current_run_id = NULL "
+                 "WHERE id = ? AND status = 'review'", (new_status, implementer, task_id))
+    run_id = _synthesize_ended_run(conn, task_id, outcome="changes_requested", summary=reason, profile=owner)
+    _append_event(conn, task_id, "changes_requested", {
+        "reason": reason, "implementer": implementer, "reviewer": _nonblank_str(handed_in.get("reviewer")),
+        "status": new_status, "by": owner}, run_id=run_id)
+    _changes_comment(conn, task_id, owner, reason)
+    return True, implementer or task_row["assignee"]
 
 
 def promote_task(
@@ -3706,13 +3782,20 @@ def unblock_task(
         return True
 
 
-def reopen_review_task(conn: sqlite3.Connection, task_id: str) -> bool:
+def reopen_review_task(
+    conn: sqlite3.Connection, task_id: str, *, reason: str | None = None, author: str | None = None,
+    reviewed_event: int | None = None,
+) -> bool:
     """``review`` -> ``ready``/``todo`` so the implementer re-runs on the new
     comments; restores the implementer from the ``review_requested`` event.
+    *reason* is kept on the event and as a comment of *author*, in the same write.
     Preserves ``consecutive_failures`` and the block loop counter (review is
     not a block; only :func:`complete_task` clears them)."""
     now = int(time.time())
+    reason = str(redact_review_value(reason or "")).strip()
     with write_txn(conn):
+        if not _reviewed(conn, task_id, reviewed_event):
+            return False
         _reclaim_dangling_run(
             conn, task_id, statuses=("review",), now=now,
             note="invariant recovery on review reopen",
@@ -3736,6 +3819,11 @@ def reopen_review_task(conn: sqlite3.Connection, task_id: str) -> bool:
         payload: dict[str, Any] = {"status": new_status}
         if implementer:
             payload["implementer"] = implementer
+        if author:
+            payload["by"] = author
+        if reason:
+            payload["reason"] = reason
+            _changes_comment(conn, task_id, author, reason)
         _append_event(
             conn, task_id, "review_reopened", payload if payload != {"status": "ready"} else None,
         )
@@ -3840,9 +3928,11 @@ def invalidate_descendants_for_parent_reopen(
 def specify_triage_task(
     conn: sqlite3.Connection, task_id: str, *, title: str | None = None,
     body: str | None = None, assignee: str | None = None, author: str | None = None,
+    expected: tuple[str, str | None] | None = None, comment: str | None = None,
 ) -> bool:
     """Update title/body/assignee (when given) and move ``triage -> todo`` in one
-    txn; False when not in triage. Lands in ``todo`` (not ``ready``) so parent
+    txn; False when not in triage, or when the title and body are no longer *expected*.
+    *comment* is written in place of the donor's line. Lands in ``todo`` (not ``ready``) so parent
     gating still applies; the audit comment is written only when a field changed.
     """
     if title is not None and not title.strip():
@@ -3853,7 +3943,7 @@ def specify_triage_task(
             "SELECT title, body, assignee FROM tasks WHERE id = ? AND status = 'triage'",
             (task_id,),
         ).fetchone()
-        if existing is None:
+        if existing is None or expected not in (None, (existing["title"], existing["body"])):
             return False
         sets: list[str] = ["status = 'todo'"]
         params: list[Any] = []
@@ -3881,7 +3971,7 @@ def specify_triage_task(
             # Not add_comment (own txn + 'commented' event); 'specified' below records it.
             _insert_comment(
                 conn, task_id, author.strip(),
-                "Specified — updated " + ", ".join(changed_fields) + " and promoted to todo.",
+                comment or "Specified — updated " + ", ".join(changed_fields) + " and promoted to todo.",
                 int(time.time()),
             )
         _append_event(
@@ -3894,8 +3984,9 @@ def specify_triage_task(
     return True
 
 
-def archive_task(conn: sqlite3.Connection, task_id: str, *, signal_fn=None) -> bool:
+def archive_task(conn: sqlite3.Connection, task_id: str, *, signal_fn=None, keep_workspace: bool = False) -> bool:
     """Archive a task; a *running* task's host-local worker is terminated.
+    ``keep_workspace``: as in :func:`complete_task`.
 
     Clearing ``worker_pid`` in the DB alone left the OS process running past its
     own archive — it kept executing (and pushing work) against a task nothing
@@ -3908,7 +3999,8 @@ def archive_task(conn: sqlite3.Connection, task_id: str, *, signal_fn=None) -> b
     termination outcome lands as its own ``archive_worker_termination`` event so
     the ``archived`` event stays atomic with the status flip.
     """
-    _require_workspace_cleanup_ready(conn, task_id)
+    if not keep_workspace:
+        _require_workspace_cleanup_ready(conn, task_id)
     pending_worker = conn.execute("SELECT worker_pid FROM tasks WHERE id = ?", (task_id,)).fetchone()
     if pending_worker and pending_worker["worker_pid"]:
         from .compat import unresolved
@@ -3943,7 +4035,8 @@ def archive_task(conn: sqlite3.Connection, task_id: str, *, signal_fn=None) -> b
     # ``archived`` parents no longer block children; promote them now.
     recompute_ready(conn)
     # Reap the workspace on archive too (never-completed tasks kept it forever).
-    _cleanup_workspace(conn, task_id)
+    if not keep_workspace:
+        _cleanup_workspace(conn, task_id)
     return True
 
 

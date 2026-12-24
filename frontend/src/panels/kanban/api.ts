@@ -1,5 +1,5 @@
 /** Local Kanban transport. All ordinary mutations pass through the HUD failure sink. */
-import { apiGet, apiPost, apiPatch, apiDelete, editedProfileHeader, getAdminToken, getToken, namedWrite, profileReading } from '../../api/client';
+import { apiGet, apiPost, apiPatch, apiPut, apiDelete, editedProfileHeader, getAdminToken, getToken, namedWrite, profileReading } from '../../api/client';
 import { openOwnerSocket } from '../../api/owner-socket';
 import { pageOriginHeaders } from '../../api/page-origin';
 import { appUrl } from '../../base-path';
@@ -22,6 +22,8 @@ import type {
   KanbanTask,
   KanbanTaskDetail,
   OrchestrationSettings,
+  ReviewAnswer,
+  ReviewStep,
   RunProcessInspection,
   TaskEstimate,
 } from './types';
@@ -62,6 +64,7 @@ export const fetchTask = (slug: string, id: string) => apiGet<KanbanTaskDetail>(
 export const fetchProjects = () => apiGet<{projects: KanbanProject[]}>(root + '/projects', { admin: true });
 export const fetchProfiles = () => apiGet<KanbanProfilesResponse>(root + '/profiles', { admin: true });
 export const fetchOrchestration = () => apiGet<OrchestrationSettings>(root + '/orchestration', { admin: true });
+export const saveOrchestration = (change: Partial<Pick<OrchestrationSettings, 'orchestrator_profile' | 'default_assignee'>>) => apiPut<OrchestrationSettings>(root + '/orchestration', change, { admin: true });
 export const fetchConfig = () => apiGet<KanbanConfig>(root + '/config', { admin: true });
 export const fetchModelOptions = () => apiGet<KanbanModelOptionsResponse>(root + '/model-options', { admin: true });
 export const fetchAssignees = (slug: string) => apiGet<{assignees: KanbanAssignee[]}>(scopedPath('/assignees', slug), { admin: true });
@@ -83,6 +86,7 @@ export const addComment = (slug: string, id: string, body: string, resumeAfterEv
 export const addLink = (slug: string, parent_id: string, child_id: string) => apiPost<{ok: boolean; gated: boolean}>(scopedPath('/links', slug), { parent_id, child_id }, { admin: true });
 export const removeLink = (slug: string, parent_id: string, child_id: string) => apiDelete<{ok: boolean}>(unlinkPath(slug, parent_id, child_id), { admin: true });
 export const reassignTask = (slug: string, id: string, body: { profile?: string | null; reclaim_first?: boolean; expected_run_id?: number; reason?: string | null }) => apiPost<{ok: boolean; task_id: string; assignee: string | null; reclaimed_run_id?: number}>(scopedPath(`/tasks/${encodeURIComponent(id)}/reassign`, slug), body, { admin: true });
+export const reviewTask = (slug: string, id: string, step: ReviewStep) => apiPost<ReviewAnswer>(scopedPath(`/tasks/${encodeURIComponent(id)}/review`, slug), step, { admin: true });
 export const reclaimTask = (slug: string, id: string, expectedRunId: number, reason?: string) => apiPost<{ok?: boolean; status?: string}>(scopedPath(`/tasks/${encodeURIComponent(id)}/reclaim`, slug), { expected_run_id: expectedRunId, ...(reason ? { reason } : {}) }, { admin: true });
 export const specifyTask = (slug: string, id: string) => apiPost<{ok?: boolean}>(scopedPath(`/tasks/${encodeURIComponent(id)}/specify`, slug), {}, { admin: true });
 export const decomposeTask = (slug: string, id: string) => apiPost<{ok?: boolean; children?: string[]}>(scopedPath(`/tasks/${encodeURIComponent(id)}/decompose`, slug), {}, { admin: true });

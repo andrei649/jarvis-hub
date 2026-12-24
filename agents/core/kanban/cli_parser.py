@@ -357,11 +357,12 @@ _SPECS = [
         _arg("--reviewer", help="Optional reviewer profile; reassigns the task before review dispatch."),
         _arg("--metadata", help="JSON object with structured reviewer handoff facts."),
         _arg("--force", action="store_true",
-             help="Override the live-claim guard: move a running, claimed "
-                  "task to review even without owning its run (clears the worker's claim)."),
+             help="Move the task to review although a worker is on it: its run is ended and its turn stopped. "
+                  "Needs --reason."),
+        _arg("--reason", help="With --force: why you take the card from its worker; kept in the task's history."),
     ], help="Move a task to 'review' (implementation done, awaiting review) — NOT a block"),
     _cmd("request-changes", [_TASK_ID, _arg("reason", nargs="+", help="Concrete changes required before re-review")],
-         help="Reviewer verdict: return the active review run to its implementer"),
+         help="Your verdict on a task in review: it goes back to its implementer with what has to change"),
     _cmd("reopen-review", [
         _TASK_IDS,
         _reason("Optional reason/note — recorded as a comment before reopening. Quote multi-word reasons."),

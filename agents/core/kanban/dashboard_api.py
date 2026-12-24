@@ -21,6 +21,7 @@ from email import policy
 from email.message import Message
 from email.parser import BytesParser
 from pathlib import Path
+from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Query, Request, WebSocket
 from fastapi.responses import FileResponse
@@ -33,11 +34,11 @@ from agents.core.file_tools import FileScope, FileScopeError
 from agents.core.security.store_seal import MaskedEdit, restore_edit
 from agents.core.web_helpers import MaskedRoute
 
-from . import dispatch_store, judge, notifier, projects, wakes
+from . import dispatch_store, judge, notifier, planner, projects, wakes
 from .chat_sources import BoardReference, recorded_source
 from .cli_upstream.board_selection import select_board
 from .context import kanban_scope, require_context, require_mutation
-from .dispatcher import failure_limit, preview_board, recovery_refusal
+from .dispatcher import ReviewHandoff, failure_limit, preview_board, recovery_refusal
 from .task_creation import create_task as create_scoped_task
 from .task_creation import refuse_unfit_model
 from .upstream import kanban_db as kb
@@ -486,8 +487,6 @@ def _apply_patch(conn, task_id: str, payload: UpdateTaskBody, board: str, goal=N
                                          if value is not None})
     if payload.status == "running":
         raise _error(400, "running requires the dispatcher claim path")
-    if payload.status in {"review", "done", "archived"} and task.workspace_path:
-        _unavailable("workspace lifecycle")
     if payload.status in {"review", "done"} and payload.metadata and payload.metadata.get("artifacts"):
         _unavailable("workspace artifact preservation")
     if payload.status and task.status in {"done", "archived"} and payload.status not in {"done", "archived", "triage", "todo", "ready"}:
@@ -507,16 +506,16 @@ def _apply_patch(conn, task_id: str, payload: UpdateTaskBody, board: str, goal=N
             if not (summary or payload.result):
                 summary = (judge.last_verdict(conn, task_id) or {}).get("hand_off")
         ok = kb.complete_task(conn, task_id, result=payload.result, summary=summary,
-                              metadata=payload.metadata, goal=goal)
+                              metadata=payload.metadata, goal=goal, keep_workspace=True)
     elif payload.status == "blocked":
         ok = kb.block_task(conn, task_id, reason=payload.block_reason)
     elif payload.status == "scheduled":
         ok = kb.schedule_task(conn, task_id, reason=payload.block_reason, wake_at=wake_at)
     elif payload.status == "archived":
-        ok = kb.archive_task(conn, task_id)
+        ok = kb.archive_task(conn, task_id, keep_workspace=True)
     elif payload.status in {"triage", "todo", "ready"}:
         if task.status == "review":
-            ok = kb.reopen_review_task(conn, task_id)
+            ok = kb.reopen_review_task(conn, task_id, author=_scope(mutate=True).profile)
         elif payload.status == "ready" and task.status in {"blocked", "scheduled"}:
             ok = kb.unblock_task(conn, task_id)
         else:
@@ -578,9 +577,114 @@ async def update_task(task_id: str, payload: UpdateTaskBody, board: str | None =
             return {"task": _task_view(task, run_start=kb.current_run_started_ats(conn, [task_id]).get(task_id))}
 
     try:
-        return await _hand_in(board, act)
+        answer = await _hand_in(board, act)
     except judge.NotDone as exc:
         raise _error(409, str(exc)) from exc
+    await _withdraw(board, [task_id], payload.status)
+    return answer
+
+
+async def _withdraw(board: str | None, task_ids: list[str], status: str | None = "review") -> None:
+    """A move through review answers what the watcher still asks the owner about the card."""
+    coordinator = getattr(get_orch(), "_autonomy", None)
+    if status not in {"review", "done", "archived", "triage", "todo", "ready"} or coordinator is None:
+        return
+    slug, controller = _board(board), coordinator.kanban_dispatcher()
+    for task_id in task_ids if controller is not None else ():
+        await asyncio.to_thread(controller.withdraw_proposals, task_id, board=slug)
+
+
+class ReviewBody(StrictBody):
+    action: Literal["request_review", "request_changes", "reopen", "accept"]
+    #: What has to change, or with force: why the card is taken from its worker.
+    reason: str | None = Field(default=None, max_length=8000)
+    summary: str | None = Field(default=None, max_length=16_000)
+    metadata: dict | None = None
+    reviewer: str | None = Field(default=None, max_length=200)
+    #: The hand-in the owner read (its review_requested event). A newer one is not decided on.
+    reviewed_event: int | None = Field(default=None, strict=True, ge=1)
+    #: request_review only: also when a worker holds the card. Its run is ended first.
+    force: bool = Field(default=False, strict=True)
+    expected_run_id: int | None = Field(default=None, strict=True, ge=1, le=2**63 - 1)
+
+
+_WORKER_ON_REVIEW = ("A reviewer is at work on this card. Wait for its verdict, or terminate its run and unblock the card: "
+                     "it is then in review again, for you.")
+_WORKER_ON_CARD = ("A worker is on this card. Wait for it to hand the card in, or stop it: that needs force and a reason.")
+_HANDED_IN_AGAIN = "The card was handed in again since you opened it. Refresh it and read the new result first."
+
+
+def _review_change(conn, task_id: str, payload: ReviewBody, by: str, goal) -> None:
+    """One step of a card through review, or the reason why not. Never one that a worker holds."""
+    task = _task(conn, task_id)
+    if task.status == "running":
+        raise _error(409, _WORKER_ON_CARD if payload.action == "request_review" else _WORKER_ON_REVIEW)
+    reason, wanted, why = (payload.reason or "").strip(), payload.reviewed_event, None
+    if payload.action == "request_review":
+        if task.status != "ready":
+            raise _error(409, f"Only a ready card goes to review; this one is {task.status}.")
+        ok, why = kb.request_review(conn, task_id, summary=payload.summary, metadata=payload.metadata,
+                                    reviewer=payload.reviewer or None, with_reason=True, goal=goal)
+    elif task.status != "review":
+        raise _error(409, f"This card is not in review; it is {task.status}.")
+    elif wanted is not None and wanted != kb.newest_hand_in(conn, task_id):
+        raise _error(409, _HANDED_IN_AGAIN)
+    elif payload.action == "request_changes":
+        ok, why = kb.request_changes(conn, task_id, reason=reason, owner=by, reviewed_event=wanted)
+    elif payload.action == "reopen":
+        ok = kb.reopen_review_task(conn, task_id, reason=reason, author=by, reviewed_event=wanted)
+    else:
+        ok = kb.complete_task(conn, task_id, summary=payload.summary, metadata=payload.metadata, goal=goal,
+                              keep_workspace=True, reviewed_event=wanted)
+    if not ok:
+        raise _error(409, f"The card did not move: {why or 'it changed at the same moment. Refresh it and look again'}.")
+
+
+@router.post("/tasks/{task_id}/review")
+async def review_task(task_id: str, payload: ReviewBody, board: str | None = None):
+    """Hand a card in for review, or decide about one that waits there."""
+    owner = _scope(mutate=True)
+    if payload.force and payload.action != "request_review":
+        raise _error(400, "force belongs to request_review; a reviewer's run is terminated by itself")
+    if payload.force and not (payload.reason or "").strip():
+        raise _error(400, "force needs a reason; the card's history keeps it")
+    if payload.force and len(payload.reason) > 500:
+        raise _error(422, "the reason for a forced move can have at most 500 characters")
+    if payload.action == "request_changes" and not (payload.reason or "").strip():
+        raise _error(400, "say what has to change")
+    if payload.metadata and payload.metadata.get("artifacts"):
+        _unavailable("workspace artifact preservation")
+    with _conn(board, mutate=True) as (slug, conn):
+        task = _task(conn, task_id)
+        if payload.expected_run_id not in (None, task.current_run_id):
+            raise _error(409, "This attempt is no longer current. Check the history for a newer attempt.")
+    ended = None
+    if payload.force and task.status == "running" and task.current_run_id is not None:
+        with kanban_scope(replace(owner, board=slug)):
+            result = await _dispatch_adapter().force_review(
+                task_id, ReviewHandoff(payload.summary, payload.metadata, payload.reviewer or None),
+                reason=payload.reason, board=slug, expected_run_id=task.current_run_id)
+        _refuse_recovery(result)
+        ended = task.current_run_id
+    else:
+        def act(goal):
+            with _conn(board, mutate=True) as (_slug, conn):
+                try:
+                    _review_change(conn, task_id, payload, owner.profile, goal)
+                except kb.LiveClaimError as exc:
+                    raise _error(409, _WORKER_ON_REVIEW) from exc
+                except (ValueError, RuntimeError) as exc:
+                    raise _error(400, str(exc)) from exc
+
+        try:
+            await _hand_in(board, act)
+        except judge.NotDone as exc:
+            raise _error(409, str(exc)) from exc
+    await _withdraw(board, [task_id])
+    with _conn(board) as (_slug, conn):
+        task = _task(conn, task_id)
+        return {"ok": True, "task": _task_view(task), **({"ended_run_id": ended} if ended is not None else {}),
+                **({"workspace_kept": task.workspace_path} if payload.action == "accept" and task.workspace_path else {})}
 
 
 class BulkTaskBody(UpdateTaskBody):
@@ -610,6 +714,8 @@ async def bulk_update(payload: BulkTaskBody, board: str | None = None):
         except judge.NotDone as exc:
             outcome = {"id": task_id, "ok": False, "error": str(exc)}
         answer["results"] = [outcome if row["id"] == task_id else row for row in answer["results"]]
+    await _withdraw(board, [row["id"] for row in answer["results"] if row["ok"]],
+                    "archived" if payload.archive else payload.status)
     return answer
 
 
@@ -1120,6 +1226,10 @@ def _read_orchestration_doc() -> dict:
                         defaults[k] = raw[k]
     except (OSError, ValueError, PermissionError):
         pass
+    # What the setting comes to now: an agent the hub no longer has is nobody.
+    roster = getattr(get_orch(), "agents", None) or {}
+    for key in ("orchestrator_profile", "default_assignee"):
+        defaults["resolved_" + key] = defaults[key] if defaults[key] in roster else None
     return defaults
 
 
@@ -1167,6 +1277,8 @@ def set_orchestration(payload: OrchestrationBody):
             if clean and roster and clean not in roster:
                 raise _error(400, f"unknown agent profile: {clean}")
             doc[key] = clean
+    for key in ("resolved_orchestrator_profile", "resolved_default_assignee"):
+        doc.pop(key)
     for key in ("auto_decompose", "auto_promote_children"):
         if key in payload.model_fields_set and getattr(payload, key) is not None:
             doc[key] = bool(getattr(payload, key))
@@ -1177,7 +1289,7 @@ def set_orchestration(payload: OrchestrationBody):
             fh.write((json.dumps(doc, indent=2, sort_keys=True) + "\n").encode("utf-8"))
     except PermissionError as exc:
         raise _error(403, str(exc)) from exc
-    return doc
+    return _read_orchestration_doc()
 
 
 @router.get("/model-options")
@@ -1351,10 +1463,14 @@ async def _take_back(owner, board: str, task_id: str, run_id: int, *, reason: st
     with kanban_scope(replace(owner, board=board)):
         result = await _dispatch_adapter().recover_interrupted(
             task_id, board=board, expected_run_id=run_id, reason=reason, **options)
-    if result.get("ok"):
-        return result
-    status = {"owner_required": 403, "governed_worker_unavailable": 503}.get(result.get("reason"), 409)
-    raise _error(status, recovery_refusal(result))
+    _refuse_recovery(result)
+    return result
+
+
+def _refuse_recovery(result: dict) -> None:
+    if not result.get("ok"):
+        status = {"owner_required": 403, "governed_worker_unavailable": 503}.get(result.get("reason"), 409)
+        raise _error(status, recovery_refusal(result))
 
 
 async def _reclaim_first(task_id: str, board: str | None, *, expected_run_id: int | None = None,
@@ -1410,27 +1526,80 @@ async def reassign(task_id: str, payload: ReassignBody, board: str | None = None
 
 
 @router.post("/tasks/{task_id}/specify")
-def specify(task_id: str, payload: EmptyBody, board: str | None = None):
-    _scope(mutate=True)
-    _unavailable("auxiliary specifier")
+async def specify(task_id: str, payload: EmptyBody, board: str | None = None):
+    owner = _scope(mutate=True)
+    task = _in_triage(task_id, board)
+    title, body = await _planned(planner.specify(_router(), task))
+
+    def write():
+        with _conn(board, mutate=True) as (_slug, conn):
+            planner.write_specification(conn, task, title, body, author=owner.profile, assignee=_default_assignee())
+            return _task_view(kb.get_task(conn, task_id))
+
+    return {"ok": True, "task": await _written(write)}
+
+
+def _router():
+    return getattr(get_orch(), "llm_router", None)
+
+
+def _in_triage(task_id: str, board: str | None):
+    with _conn(board) as (_slug, conn):
+        task = _task(conn, task_id)
+    if task.status != "triage":
+        raise _error(409, f"Only a card in Triage is specified or split; this one is {task.status}.")
+    return task
+
+
+def _default_assignee() -> str | None:
+    """The agent a card gets when nobody was named, while the hub still has that agent."""
+    return _read_orchestration_doc()["resolved_default_assignee"]
+
+
+async def _planned(asked):
+    try:
+        return await asked
+    except planner.PlannerUnavailable as exc:
+        raise _error(503, f"Nothing was changed: {exc}.") from exc
+
+
+async def _written(write):
+    try:
+        return await asyncio.to_thread(write)
+    except (planner.CardChanged, ValueError) as exc:
+        raise _error(409, f"Nothing was changed: {exc}.") from exc
 
 
 @router.post("/tasks/{task_id}/decompose")
-def decompose(task_id: str, payload: EmptyBody, board: str | None = None):
-    _scope(mutate=True)
-    _unavailable("auxiliary decomposer")
+async def decompose(task_id: str, payload: EmptyBody, board: str | None = None):
+    owner = _scope(mutate=True)
+    task, doc = _in_triage(task_id, board), _read_orchestration_doc()
+    agents = sorted(name for name in getattr(get_orch(), "agents", None) or {} if isinstance(name, str) and name)
+    children = await _planned(planner.decompose(_router(), task, agents))
+
+    def write():
+        with _conn(board, mutate=True) as (_slug, conn):
+            return planner.write_children(
+                conn, task, children, author=owner.profile, root=doc["resolved_orchestrator_profile"],
+                assignee=doc["resolved_default_assignee"], promote=doc["auto_promote_children"])
+
+    return {"ok": True, "children": await _written(write)}
 
 
 @router.post("/estimate")
-def estimate(payload: EstimateBody):
+async def estimate(payload: EstimateBody):
     _scope()
-    _unavailable("auxiliary estimator")
+    if not payload.title.strip():
+        raise _error(400, "the card needs a title first")
+    return await _planned(planner.estimate(_router(), payload.title, payload.body))
 
 
 @router.post("/tasks/{task_id}/estimate")
-def estimate_task(task_id: str, board: str | None = None):
+async def estimate_task(task_id: str, board: str | None = None):
     _scope()
-    _unavailable("auxiliary estimator")
+    with _conn(board) as (_slug, conn):
+        task = _task(conn, task_id)
+    return await _planned(planner.estimate(_router(), task.title, task.body))
 
 
 @router.post("/boards/{slug}/export")

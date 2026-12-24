@@ -486,6 +486,35 @@ and **back up** (`POST /api/admin/backup`, encrypted; keep a copy of the key the
 for what (optionally) leaves the machine, and [SECURITY.md](../SECURITY.md) /
 [THREAT_MODEL.md](THREAT_MODEL.md) for the defenses.
 
+### Plan a task and review the result
+
+The board is under **Projects**. It is off until you turn on **Owner Kanban board tools** (`llm.kanban`) in
+Settings; agents can start cards when **Governed Kanban worker dispatch** (`llm.kanban_dispatch`) and the agent
+tool loop (`llm.tool_loop_enabled`) are on too. The board says which of them is missing.
+
+1. **New task** makes a card. In **Triage** it is only an idea. A model on this computer can estimate it, give it a
+   clearer text (**Specify**; your own words stay on the card as a comment) or split it into up to five smaller
+   cards (**Decompose**). It can be wrong, and it only writes cards.
+2. Choose an agent on the card and move it to **Ready**. Under **Orchestration** you can set the agent that is
+   chosen for new cards when you name nobody.
+3. **Request dispatch** asks for your approval, card by card. An agent starts a card only after you approve it.
+4. What an agent hands in waits in **Review**. On the card, under **Review**: **Request changes** sends it back
+   to the agent that made it, which reads what you wrote; **Reopen without a comment** sends it back as it is;
+   **Accept as done** finishes it. The folder of the card is left as it is.
+
+An agent that was named as reviewer is asked too, after you approve that. When you decide first, that question is
+withdrawn. While a reviewer is at work the card is its own: wait, or terminate its run and unblock the card, which
+is then in review again. When the card was handed in again since you opened it, your decision is refused, so you
+never accept something you have not seen.
+
+**Stop the worker and review** takes a card from an agent that is still working on it. It needs a reason. The
+card's history keeps who did it, why, and which run ended; what the agent already did is not undone, and nothing
+it still tries to write on the card counts. A card with a judge (below) goes to review without the judge then.
+
+In a terminal or your own chat (`/kanban …`): `nerva kanban request-review <card> [--reviewer <agent>]`,
+`request-review <card> --force --reason '…'`, `request-changes <card> '…'`, `reopen-review <card>`,
+`complete <card>`.
+
 ### Let a judge decide when a card is done
 
 Tick **Goal mode** when you create a card (`nerva kanban create "Monthly report" --goal --assignee jarvis`)
