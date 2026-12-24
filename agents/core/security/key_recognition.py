@@ -45,6 +45,9 @@ _COUNT_WORDS = frozenset({"TOKENS", "LIMIT", "TTL", "COUNT", "TIMEOUT", "MAX", "
 _SWITCH_WORDS = frozenset({"NO", "REQUIRE", "ENABLE", "DISABLE", "ALLOW", "USE", "SKIP", "WITH", "WITHOUT"})
 
 _URL = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://[^\s\"'<>]+")
+#: The same for a search in a text. It starts only where a run of scheme characters starts: from every
+#: letter of a long run it took quadratic time, 19 seconds for 100,000 letters, on the hub's event loop.
+_URLS = re.compile(r"(?<![A-Za-z0-9+.-])[0-9+.-]*([A-Za-z][A-Za-z0-9+.-]*://[^\s\"'<>]+)")
 _USERINFO = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://([^/@\s:]*)(?::(?!\d{1,5}/)([^@\s]+))?@")
 _ASSIGNED = re.compile(r"-*([A-Za-z_][\w.-]{0,63})=(.+)\Z", re.DOTALL)
 _HEADER = re.compile(r"([A-Za-z][\w-]{0,63})\s*:\s*(?!//)(\S.*)\Z", re.DOTALL)
@@ -172,7 +175,7 @@ def keys_in_text(text: str, *, webhook: bool = False, depth: int = 0) -> Iterato
     """``(name, key)`` for each key a free text carries by its form. The name may be empty."""
     if depth > _MAX_NESTING:
         return
-    for url in _URL.findall(text):
+    for url in _URLS.findall(text):
         yield from _in_address(url, webhook=webhook)
     for word in _BEARER.findall(text):
         if (_mixed(word) or len(word) >= 20) and not _PLACEHOLDER.search(word):

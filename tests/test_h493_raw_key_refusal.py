@@ -12,6 +12,7 @@ import json
 import re
 import shlex
 import sys
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -22,6 +23,7 @@ from agents.core.kernel import Decision, Verdict
 from agents.core.mcp.client import MCPManager, MCPServer
 from agents.core.mcp.host_requests import MCPHost
 from agents.core.observability.egress_monitor import EGRESS_MONITOR
+from agents.core.security import key_recognition
 from agents.core.security.credential_boundary import PLUGIN
 from agents.core.security.secret_broker import SecretBroker
 from tests._credential_boundary_kit import NAME, REAL, boundary, hub, service
@@ -535,3 +537,18 @@ async def test_the_owner_reads_the_coverage_in_chat():
     assert f"boundary: {NAME}; MCP servers holding a real key: docs (DOCS_TOKEN); " in text
     assert "not started because they would: maps (MAPS_KEY)" in text
     assert REAL not in text
+
+
+@pytest.mark.parametrize("text", ["a" * 200_000, "a." * 100_000, "-" * 200_000, "a://" * 50_000])
+def test_a_long_run_of_letters_does_not_hold_the_hub(text):
+    """It is read on the event loop before every script and command; a long run took quadratic time."""
+    started = time.process_time()
+    list(key_recognition.keys_behind("X", text))
+    list(key_recognition.keys_in_arguments([text]))
+    assert time.process_time() - started < 2
+
+
+@pytest.mark.parametrize("before", ["", "x=", "-", "1.", "+-3", "see ", "(", "a, "])
+def test_the_password_of_an_address_is_found_wherever_the_address_starts(before):
+    found = {key for _name, key in key_recognition.keys_in_text(f"{before}https://me:S3cret-Passw0rd-7@db.example/x")}
+    assert "S3cret-Passw0rd-7" in found
