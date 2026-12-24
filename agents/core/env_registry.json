@@ -4071,6 +4071,17 @@
    "required_when": "",
    "doc": ".env.example"
   },
+  "TELEGRAM_GROUP_ALLOWED_USER_IDS": {
+   "aliases": [],
+   "namespace": "other",
+   "type": "text",
+   "default": null,
+   "default_varies": false,
+   "section": "Governance & hardening (all default OFF; ADV-117)",
+   "purpose": "People the Telegram bot hears in groups: comma-separated user ids. Each still has to be paired or allowlisted (empty: every admitted sender).",
+   "required_when": "",
+   "doc": ".env.example"
+  },
   "TELEGRAM_GROUP_OBSERVE": {
    "aliases": [],
    "namespace": "other",
