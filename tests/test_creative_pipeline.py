@@ -114,11 +114,11 @@ async def test_creative_reality_case_present_and_passes():
 
 
 # ── the packs as files, from one approved cut ──────────────────────────────────
-def _clip(path, *, seconds, rate=10, size="320x180", sound=False):
+def _clip(path, *, seconds, rate=10, size="320x180", sound=False, sound_seconds=None):
     subprocess.run(
         ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
          "-f", "lavfi", "-i", f"color=c=0x20a040:s={size}:d={seconds}:r={rate}",
-         *(["-f", "lavfi", "-i", f"sine=frequency=440:duration={seconds}"] if sound else []),
+         *(["-f", "lavfi", "-i", f"sine=frequency=440:duration={sound_seconds or seconds}"] if sound else []),
          "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
          *(["-c:a", "aac"] if sound else []), str(path)], check=True)
     return path.read_bytes()
@@ -223,6 +223,14 @@ async def test_a_cut_longer_than_a_platform_takes_is_refused_there_with_the_reas
     assert refused["refused"]["code"] == "too_long"
     assert "95 s" in refused["refused"]["reason"] and "at most 90 s" in refused["refused"]["reason"]
     assert packs["readme"]["generated"] is True                 # one refusal does not stop the others
+
+
+@needs_ffmpeg
+async def test_a_cut_whose_sound_outlasts_its_picture_still_gives_the_readme_a_still(studio, tmp_path):
+    cut_id = await studio.cut(_clip(tmp_path / "cut.mp4", seconds=1, sound=True, sound_seconds=4))
+    pack = studio.export(cut_id, ["readme"]).json()["packs"][0]
+    assert pack["generated"] is True, pack
+    assert (pack["measured"]["width"], pack["measured"]["height"]) == (1200, 630)
 
 
 @needs_ffmpeg

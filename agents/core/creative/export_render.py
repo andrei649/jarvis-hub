@@ -81,7 +81,7 @@ def _probe(ffprobe: str, path: Path) -> dict:
     try:
         run = subprocess.run(  # nosec B603
             [ffprobe, "-v", "error", *LOCAL_INPUT, "-show_entries",
-             "stream=codec_type,codec_name,width,height,avg_frame_rate:format=duration,format_name",
+             "stream=codec_type,codec_name,width,height,avg_frame_rate,duration:format=duration,format_name",
              "-of", "json", str(path)],
             stdin=subprocess.DEVNULL, capture_output=True, shell=False, timeout=_PROBE_SECONDS,
             check=False, env=_minimal_env(ffprobe))
@@ -97,6 +97,8 @@ def _probe(ffprobe: str, path: Path) -> dict:
                 "codec": str(picture.get("codec_name") or ""),
                 "container": str(found["format"].get("format_name") or ""),
                 "seconds": round(seconds, 3), "rate": rate,
+                # The sound can outlast the picture. WebM names no length per stream.
+                "picture_seconds": min(seconds, float(picture.get("duration") or seconds)),
                 "sound": any(s.get("codec_type") == "audio" for s in streams)}
     except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, StopIteration):
         raise ExportRefused("unreadable_video", "The video's size and length cannot be read.") from None
@@ -165,8 +167,9 @@ def _pack_command(ffmpeg: str, source: Path, output: Path, spec: dict, cut: dict
     command = [ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-y"]
     if spec["format"] == "png":
         # The middle of the cut: the first frame of a video is often black.
-        last = cut["seconds"] - 2.0 / cut["rate"] if cut["rate"] > 0 else 0.0
-        at = max(0.0, min(cut["seconds"] / 2, last))
+        seconds = cut.get("picture_seconds", cut["seconds"])
+        last = seconds - 2.0 / cut["rate"] if cut["rate"] > 0 else 0.0
+        at = max(0.0, min(seconds / 2, last))
         return [*command, "-ss", f"{at:.3f}", *LOCAL_INPUT, "-i", str(source), "-map", "0:v:0", "-vf", fit,
                 "-frames:v", "1", "-pix_fmt", "rgb24", "-c:v", "png", "-f", "image2", "-update", "1", str(output)]
     return [*command, *LOCAL_INPUT, "-i", str(source), "-map", "0:v:0", "-map", "0:a:0?", "-vf", fit,
@@ -201,6 +204,9 @@ def render_pack(target: str, source: Path, scratch: Path, *, cut: dict, ffmpeg: 
         raise _too_long(target, cut["seconds"])
     output = scratch / f"{target}.{spec['format']}"
     _run_ffmpeg(_pack_command(ffmpeg, source, output, spec, cut), scratch)
+    if spec["format"] == "png" and not output.is_file():
+        # No picture at that moment, because the sound runs on after it: take the first frame.
+        _run_ffmpeg(_pack_command(ffmpeg, source, output, spec, {**cut, "picture_seconds": 0.0}), scratch)
     if not output.is_file() or output.stat().st_size <= 0:
         raise ExportRefused("render_failed", "ffmpeg ended without a file.")
     if output.stat().st_size > MAX_PACK_BYTES:
