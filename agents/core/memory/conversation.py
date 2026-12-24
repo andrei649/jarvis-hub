@@ -215,11 +215,15 @@ def validated_tool_activity(value: object) -> dict | None:
     return {name: value[name] for name in ("proposed", "queued", "executed", "failures", "basis")}
 
 
+#: The most tool names one saved message keeps.
+MAX_TOOL_NAMES = 200
+
+
 def _tool_names(value) -> list[str]:
     """A stored ``tools`` list as short names; anything else (an old or edited snapshot) is none."""
     if not isinstance(value, list):
         return []
-    return [name.strip()[:64] for name in value[:200] if isinstance(name, str) and name.strip()]
+    return [name.strip()[:64] for name in value[:MAX_TOOL_NAMES] if isinstance(name, str) and name.strip()]
 
 
 _BACKEND_ID = re.compile(r"[a-z][a-z0-9_-]{0,63}\Z")

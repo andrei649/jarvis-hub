@@ -46,7 +46,7 @@ async def _find(orch: Any, rule: FilterFields, pinned: bool | None) -> str:
 
     found = await session_prune.find(orch, rule, pinned=pinned, limit=_SHOWN)
     if not found["chats"]:
-        return "No chat is pinned." if pinned else "No chat matches."
+        return "No chat is pinned." if pinned and not found["filter"] else "No chat matches."
     if any(row["source"] != "native" or own_messages.others(orch.checkpoints, row["session_id"])
            for row in found["chats"]):
         note_outside_words()                       # H443: someone else's opening words

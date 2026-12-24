@@ -79,9 +79,11 @@ class FilterFields(BaseModel):
         return self
 
     def chosen(self) -> dict:
-        """The fields that say something: what an answer repeats, and what makes a rule."""
+        """The fields that say something: what an answer repeats, and what makes a rule. "At most
+        0" does; "at least 0" is every chat."""
         return {name: value for name, value in self.model_dump().items()
-                if name in FilterFields.model_fields and value not in (None, False, "any")}
+                if (known := FilterFields.model_fields.get(name)) and value != known.default
+                and not (name.startswith("min_") and value == 0)}
 
     def is_rule(self) -> bool:
         """Whether this names chats at all; "archived ones" alone is where, not which."""
@@ -156,6 +158,7 @@ def _session_usage(session: Any, store: Any, seen: set[tuple[str, str]]) -> Usag
     """What one session used. ``seen`` holds the replies of the parts before it: the ones it
     was started from are theirs, not its own."""
     from agents.core import cost_tracker
+    from agents.core.memory.conversation import MAX_TOOL_NAMES
 
     usage, turns = Usage(), _turns(session, store)
     if turns is None:
@@ -174,6 +177,7 @@ def _session_usage(session: Any, store: Any, seen: set[tuple[str, str]]) -> Usag
         tools = turn.get("tools") or []
         if isinstance(tools, list) and all(isinstance(name, str) for name in tools):
             usage.tool_calls += len(tools)
+            usage.tool_calls_known &= len(tools) < MAX_TOOL_NAMES      # the reply may have made more
         else:
             usage.tool_calls_known = False
         for call in turn.get("model_calls") or []:

@@ -92,7 +92,7 @@ The list, the statistics, the bulk archive and the bulk delete take the same fil
 | `--min-cost`, `--max-cost`, `--min-tokens`, `--max-tokens`, `--min-tool-calls`, `--max-tool-calls` | What it used, from its saved replies and the cost ledger. |
 | `--empty`, `--only active\|archived` | Nothing in it; in the list or in the archive. |
 
-"At least" counts what was recorded. "At most" takes only chats whose figure is complete, so a chat with an unknown cost is never taken for a cheap one. These figures are not complete: all three for an imported chat, the cost of a model without a known price, and the cost and tokens of a chat with older replies that were saved without them. The cost is also not known when an older version recorded model calls for the chat that are in none of its replies.
+"At least" counts what was recorded. "At most" takes only chats whose figure is complete, so a chat with an unknown cost is never taken for a cheap one. These figures are not complete: all three for an imported chat, the cost of a model without a known price, and the cost and tokens of a chat with older replies that were saved without them. The cost is also not known when an older version recorded model calls for the chat that are in none of its replies. The cost ledger keeps the 500 chats used last: for an older chat only the replies count, not the work done for it in the background.
 
 Chats of website visitors, webhooks and other people's MCP clients are never mixed with yours. `--visitors` on `list`, `stats`, `archive` and `prune` means those instead, and in **delete old chats** choose **Of: visitors**.
 

@@ -188,6 +188,27 @@ async def test_a_filter_that_could_never_mean_anything_is_refused(chats):
     assert chats.ids() == before
 
 
+async def test_a_most_of_nothing_and_a_text_that_reads_any_are_rules_like_the_others(chats):
+    assert chats.cp.rename_session("garden", "Any seeds")
+    for words, body, expected in ((["--max-cost", "0"], {"max_cost_usd": 0}, ["blank", "bills"]),
+                                  (["--max-tokens", "0"], {"max_tokens": 0}, ["blank"]),
+                                  (["--title", "any"], {"title": "any"}, ["garden"])):
+        assert _found(chats, **body) == expected
+        assert chats.post("/sessions/find", body).json()["filter"] == body
+        for verb in ("prune", "archive"):
+            code, out, err = _cli(chats, verb, *words)
+            assert code == EXIT_OK, err
+            assert {line.split("  ")[0] for line in out.splitlines() if "last used" in line} == set(expected), out
+    # "At least 0" is every chat, so by itself it is not a rule.
+    for body in ({"min_cost_usd": 0}, {"min_tokens": 0}, {"min_tool_calls": 0}):
+        assert chats.post("/sessions/prune/review", body).status_code == 422, body
+
+
+async def test_a_reply_that_kept_only_its_first_200_tool_names_has_no_known_count(chats):
+    await chats.orch.memory.add_turn("bills", "assistant", "done", agent_id="jarvis", tools=["read_file"] * 300)
+    assert "bills" in _found(chats, min_tool_calls=200) and "bills" not in _found(chats, max_tool_calls=250)
+
+
 async def test_a_visitors_conversation_is_not_counted_with_the_owners(chats):
     await chats.chat("ch_widget_abc", "a stranger's words")
     assert "ch_widget_abc" not in _found(chats, limit=100) and _found(chats, visitors=True) == ["ch_widget_abc"]
@@ -302,6 +323,7 @@ async def test_the_chat_command_pins_and_archives_and_never_deletes(chats):
     assert "This chat is pinned" in await say("/sessions pin") and chats.meta("open-now")["pinned_at"]
     assert "No chat goes by that name" in await say("/sessions pin nowhere")
     # A phone turns two dashes into one long one.
+    assert "No chat matches." in await say("/sessions pinned --title nowhere"), "one is pinned, only not that one"
     assert "\nbills  Bills" in await say("/sessions find \u2014title bills")
     assert "was not understood" in await say("/sessions find --older-than soon")
     assert "not understood" in await say("/sessions stats --min-cost 3 --max-cost 1")
