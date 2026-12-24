@@ -40,6 +40,8 @@ FIXED = {
     "terser": {4: (4, 8, 2), 5: (5, 51, 3)},
     # GHSA-rfgr-cjwv-66j6: the 7.x line is affected too, not only 6.x.
     "semver": {5: (5, 7, 3), 6: (6, 3, 2), 7: (7, 8, 6)},
+    # GHSA-wp8c-jm64-5g84: the 7.x line is affected and has no fix.
+    "parse5": {8: (8, 1, 1)},
 }
 
 
@@ -218,6 +220,9 @@ def test_a_range_the_project_overrides_is_not_held_against_the_lock():
         ("terser", "3.17.0", False),
         ("semver", "6.3.1", False),
         ("semver", "7.8.5", False),
+        ("parse5", "7.3.0", False),
+        ("parse5", "8.1.0", False),
+        ("parse5", "8.1.1", True),
         ("semver", "7.8.6", True),
     ],
 )
