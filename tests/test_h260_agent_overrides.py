@@ -461,6 +461,30 @@ async def test_a_comparison_of_two_agents_takes_the_web_chats_switch_and_model(h
 
 
 @on_the_hub
+async def test_a_blind_match_with_an_agent_that_is_off_is_not_made(hub, http, monkeypatch):
+    made = []
+    monkeypatch.setattr(hub.orch.arena, "create_match", lambda *a, **k: made.append(a) or {"id": "m"})
+    match = {"query": "which?", "agents": ["stark", "friday"]}
+    await put(http, "friday", {"enabled": False}, "arena")
+    refused = await http.post("/api/arena/run", json=match)
+    assert refused.status_code == 409 and "friday is turned off on arena" in refused.json()["error"]
+    assert not made and nothing_sent(hub)                      # a refusal is not an answer to vote on
+    await put(http, "friday", {"enabled": None}, "arena")
+    assert (await http.post("/api/arena/run", json=match)).status_code == 200 and made
+
+
+@on_the_hub
+async def test_the_context_meter_measures_against_the_agents_own_model(hub, http):
+    await put(http, "jarvis", {"model": "ollama:only-ollama"}, "web")
+    assert "model only-ollama" in await hub.say("/context")
+    assert f"model {SHARED}" in await hub.say("/context", who=CHAT, session="chat-t")
+    seen = await http.get("/sessions/chat-a/context")
+    assert seen.status_code == 200 and seen.json()["model"] == "only-ollama"
+    await hub.say("/model lm-studio:only-lm")                                   # the conversation's own is narrower
+    assert "model only-lm" in await hub.say("/context")
+
+
+@on_the_hub
 async def test_the_router_gives_an_agent_that_is_off_no_model_whoever_asks(hub, http):
     from agents.core.llm.hybrid_router import RuntimeChoiceRefused
 

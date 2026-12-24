@@ -1,6 +1,7 @@
 """Model Arena / Blind Comparison endpoints (H10.19) — extracted from web.py (CLN-3)."""
 
 from fastapi import APIRouter, Request, Depends
+from agents.core import agent_overrides
 from agents.core.routers._deps import user_guard
 from agents.core.routers._component import require_component
 from fastapi.responses import JSONResponse
@@ -32,6 +33,10 @@ async def arena_run(req: Request):
         agents = (body or {}).get("agents") or []
         if len(agents) < 2 or not orch:
             return JSONResponse({"error": "provide candidates or >=2 agents"}, status_code=400)
+        # H260: an agent that is off gives a refusal, which is not an answer to vote on.
+        for aid in agents:
+            if isinstance(aid, str) and (off := agent_overrides.refusal_here(orch, aid, "arena")):
+                return JSONResponse({"error": off}, status_code=409)
         for aid in agents:
             try:
                 reply = await orch.handle_input(query, channel="arena", agent_override=aid)

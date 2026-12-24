@@ -967,10 +967,12 @@ async def get_session_context(session_id: str):
     orch = get_orch()
     if not orch:
         return JSONResponse({"error": "not initialized"}, status_code=503)
+    from agents.core import session_runtime
     from agents.core.context_meter import MeterUnavailable, breakdown
 
     try:
-        return JSONResponse(await breakdown(orch, session_id), headers=_NO_STORE)
+        with session_runtime.peek(orch, channel="web", session=session_id):
+            return JSONResponse(await breakdown(orch, session_id), headers=_NO_STORE)
     except MeterUnavailable as exc:
         return JSONResponse({"error": str(exc)}, status_code=409, headers=_NO_STORE)
 

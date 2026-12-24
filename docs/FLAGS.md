@@ -2505,7 +2505,7 @@ who set it and what it inherits. The change is used by the next turn and survive
   surface, channel, this agent, hub-wide, Nerva's own routing. A scheduled job's own model wins
   over all of them. No other model answers in place of one that is down.
 - An agent that is off takes no message, handoff or heartbeat. A message, job, workflow step or
-  webhook that names it is refused, not given to another agent. A message that would have reached
+  webhook that names it is refused, not given to another agent, and no arena match is made with it. A message that would have reached
   it by topic goes to the other agents or to `jarvis`; if only `frigga`, `ultron`, `howard` or
   another local agent would have taken it, that turn is held to local models. `jarvis` cannot be
   turned off.

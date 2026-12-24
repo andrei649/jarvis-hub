@@ -1100,6 +1100,14 @@ async def _recap(ctx: CommandContext) -> str:
     return render_recap(turns, exchanges=exchanges)["text"]
 
 
+def _next_message(ctx: CommandContext, session):
+    """Bind the model the next message here would run on, for a report that names it."""
+    from . import session_runtime
+
+    return session_runtime.peek(ctx.orch, channel=ctx.principal.channel, chat=ctx.principal.chat,
+                                thread=ctx.principal.thread, session=session)
+
+
 async def _context_meter(ctx: CommandContext):
     """H412 — what fills the window (``/context``), read from the compaction loop's own
     policy object (``context_meter``); the conversation is not changed."""
@@ -1112,7 +1120,8 @@ async def _context_meter(ctx: CommandContext):
     if not callable(getattr(orch, "_compaction_policy", None)):
         return "The context meter is not available on this hub."
     try:
-        meter = await breakdown(orch, str(session))
+        with _next_message(ctx, session):
+            meter = await breakdown(orch, str(session))
     except MeterUnavailable as exc:
         return f"The context meter could not run: {exc}."
     return await _with_state(
@@ -1138,7 +1147,8 @@ async def _compress(ctx: CommandContext) -> str:
     if not callable(getattr(ctx.orch, "_compaction_policy", None)):
         return "The context meter is not available on this hub."
     try:
-        report = compress_report(await breakdown(ctx.orch, str(session)))
+        with _next_message(ctx, session):
+            report = compress_report(await breakdown(ctx.orch, str(session)))
     except MeterUnavailable as exc:
         return f"The context meter could not run: {exc}."
     return await _with_state(ctx, f"{report}\n{await compress_preview(ctx.orch, str(session), keep)}")
