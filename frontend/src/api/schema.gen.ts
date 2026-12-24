@@ -24854,7 +24854,7 @@ export interface components {
              * Decision
              * @enum {string}
              */
-            decision: "accept" | "dismiss" | "edit" | "pause";
+            decision: "accept" | "dismiss" | "edit" | "pause" | "resume" | "remove" | "run";
         };
         /** ProposalSelection */
         ProposalSelection: {
