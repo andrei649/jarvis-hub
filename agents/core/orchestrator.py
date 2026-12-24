@@ -1637,6 +1637,12 @@ class Orchestrator:
             from .channels.pending_input_runtime import register_clarify_tool
 
             register_clarify_tool(server, self)
+        # H570: the same goes for the extension commands the owner agreed to before the
+        # restart; the build above asked while every setting still read as its default.
+        # The restore checks the current grant, and runs once per composition.
+        restore_commands = getattr(getattr(self, "acquisition", None), "restore_extension_commands", None)
+        if restore_commands is not None:
+            restore_commands()
         # HEARTBEAT.md (and its .local.md overlay) wins: cadence + checklist. The
         # agents.yaml interval only fills agents that ship no heartbeat file, and an
         # agent whose file the injection scan refused is scheduled from neither source

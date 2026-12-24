@@ -250,6 +250,7 @@ jobs:
           tests/test_sandbox_isolation.py
           tests/test_h32_acquisition_sandbox_isolation.py
           tests/test_h32_acquisition_reality.py
+          tests/test_h570_live_docker_consent.py
           -v --timeout=300
         env:
           RUN_SANDBOX_ISOLATION: "1"
