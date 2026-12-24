@@ -640,7 +640,7 @@ def _cloud_fallback_catalog():
 
 def _known_models(item):
     """The provider's declared models and the one already chosen for it, offline."""
-    setting = {"gemini": "gemini_model", "anthropic": "claude_model"}.get(item["id"])
+    setting = _own_model_setting(item["id"])
     chosen = get_value("llm", setting) if setting else (
         get_value("llm", "compatible_model") if get_value("llm", "compatible_provider") == item["id"] else "")
     from agents.core.llm.fallback_settings import fixed_models
@@ -719,9 +719,13 @@ async def admin_edit_local_fallbacks(request: Request):
 
 # ── built-in cloud models (H031) ─────────────────────────────────────────────────
 
-#: Built-in providers with their own model setting; every other one shares the
-#: compatible provider/model pair.
-_OWN_MODEL_SETTING = {"gemini": "gemini_model", "anthropic": "claude_model"}
+def _own_model_setting(provider):
+    """The model setting of a provider that has its own; None for one chosen in the shared
+    provider/model pair."""
+    from agents.core.llm.providers import COMPATIBLE_MODEL, get_profile
+
+    own = get_profile(provider).model_setting
+    return None if own == COMPATIBLE_MODEL else own
 
 
 class BuiltinModelEdit(BaseModel):
@@ -734,7 +738,7 @@ class BuiltinModelEdit(BaseModel):
 
 
 def _builtin_values(provider, model):
-    own = _OWN_MODEL_SETTING.get(provider)
+    own = _own_model_setting(provider)
     return {own: model} if own else {"compatible_provider": provider, "compatible_model": model}
 
 
@@ -753,13 +757,14 @@ def _builtin_view(identity):
         raise ValueError("unknown running profile")
     policy = managed_scope.scope()
     pair = settings_db.compatible_pair_state()
-    chosen = {key: get_value("llm", key) for key in _OWN_MODEL_SETTING.values()}
+    choosable = cloud_fallback_providers()
+    chosen = {key: get_value("llm", key) for key in map(_own_model_setting, choosable) if key}
     rows = []
     for item in provider_catalog():
         # The ChatGPT plan is chosen with its own account connection, not here.
-        if item["id"] not in cloud_fallback_providers():
+        if item["id"] not in choosable:
             continue
-        provider, own = item["id"], _OWN_MODEL_SETTING.get(item["id"])
+        provider, own = item["id"], _own_model_setting(item["id"])
         host = provider_host(provider)
         active = chosen[own] if own else (pair[2] if pair[1] == provider else "")
         models = [m for m in dict.fromkeys(_known_models(item)) if m]

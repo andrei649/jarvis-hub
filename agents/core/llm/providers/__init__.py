@@ -8,7 +8,6 @@ Agent policy and approved-model limits remain owned by ``HybridRouter``.
 from __future__ import annotations
 
 import math
-import os
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -35,6 +34,8 @@ from ..reasoning_effort import (
 #: acknowledgement before it is chosen (agents/core/llm/selection_guards.py).
 DATA_POLICIES = ("local", "no-training", "trains-on-inputs", "unknown")
 OMIT_TEMPERATURE = "omit"
+#: The ``llm`` setting that holds the model of the one chosen compatible provider.
+COMPATIBLE_MODEL = "compatible_model"
 _IDENTITY = re.compile(r"[a-z0-9][a-z0-9._:-]{0,127}\Z")
 _HEADER = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]{1,128}\Z")
 _OWNED_HEADERS = frozenset({"authorization", "proxy-authorization", "cookie", "host",
@@ -94,6 +95,15 @@ class ProviderProfile:
     # H379 — the image-reading counterpart of ``default_aux_model``: a model this
     # provider documents as accepting images, for a background vision route.
     default_aux_vision_model: str = ""
+    # H360 — the declarations routing reads instead of naming providers. The ``llm``
+    # setting that holds this provider's model: the shared provider/model pair, or one of
+    # its own (Gemini and Anthropic also answer when nothing is chosen in the pair).
+    model_setting: str = COMPATIBLE_MODEL
+    # The only models the adapter sends; empty when it takes any model ID.
+    closed_models: tuple[str, ...] = ()
+    # While this provider is the chosen one and cannot answer, no other cloud provider
+    # answers in its place.
+    stands_alone: bool = False
 
     def __post_init__(self) -> None:
         if (type(self.supports_health_check) is not bool
@@ -108,7 +118,8 @@ class ProviderProfile:
             raise ValueError("provider aliases must be unique canonical identities")
         object.__setattr__(self, "aliases", aliases)
         for flag in (self.hidden, self.supports_vision_tool_messages,
-                     self.is_aggregator, self.is_routing_aggregator, self.is_user_defined):
+                     self.is_aggregator, self.is_routing_aggregator, self.is_user_defined,
+                     self.stands_alone):
             if type(flag) is not bool:
                 raise ValueError("provider behavior flags must be literal booleans")
         if self.is_routing_aggregator and not self.is_aggregator:
@@ -138,6 +149,9 @@ class ProviderProfile:
         if self.default_max_tokens is not None and (type(self.default_max_tokens) is not int
                                                     or self.default_max_tokens <= 0):
             raise ValueError("provider maximum tokens must be positive")
+        if type(self.model_setting) is not str or not re.fullmatch(r"[a-z][a-z0-9_]{0,63}", self.model_setting):
+            raise ValueError("provider model setting must be a settings key")
+        object.__setattr__(self, "closed_models", tuple(self.closed_models))
         object.__setattr__(self, "capabilities", frozenset(self.capabilities))
         object.__setattr__(self, "fallback_models", tuple(self.fallback_models))
         object.__setattr__(self, "reasoning_efforts", tuple(self.reasoning_efforts))
@@ -168,6 +182,16 @@ class ProviderProfile:
     @property
     def supports_prompt_cache_key(self) -> bool:
         return "prompt-cache-key" in self.capabilities
+
+    @property
+    def answers_chats(self) -> bool:
+        """A cloud provider this hub sends chats to."""
+        return {"chat", "cloud"} <= self.capabilities and "local" not in self.capabilities and not self.hidden
+
+    @property
+    def compatible_choice(self) -> bool:
+        """Whether ``llm.compatible_provider`` may name it."""
+        return self.answers_chats and self.model_setting == COMPATIBLE_MODEL
 
     @property
     def supports_vision(self) -> bool:
@@ -210,8 +234,11 @@ class ProviderProfile:
         return next((value for name in names if (value := read(name).strip())), "")
 
     def resolve_base_url(self, environ: Mapping[str, str] | None = None) -> str | None:
-        env = os.environ if environ is None else environ
-        return (str(env.get(self.base_url_env, "")).strip() if self.base_url_env else "") or self.default_base_url
+        """The address the owner set, else the declared one: what the router dials."""
+        from agents.core.env_config import env_str
+
+        read = env_str if environ is None else (lambda name: str(environ.get(name, "") or ""))
+        return (read(self.base_url_env).strip() if self.base_url_env else "") or self.default_base_url
 
     def supported_reasoning_efforts(self, model: str) -> tuple[str, ...] | None:
         """What *model* accepts under this provider — tri-state (H679).
@@ -246,15 +273,11 @@ class ProviderProfile:
     def status(self, environ: Mapping[str, str] | None = None) -> dict:
         """Return public configuration status without exposing secret values."""
 
-        env = os.environ if environ is None else environ
         auth_configured = (
             self.auth_type == "none"
             or bool(self.auth_key(environ))
         )
-        base_url = (
-            str(env.get(self.base_url_env, "")).strip()
-            if self.base_url_env else ""
-        ) or self.default_base_url
+        base_url = self.resolve_base_url(environ)
         return {
             "id": self.id,
             "api_mode": self.api_mode,
@@ -362,6 +385,7 @@ BUILTIN_PROFILES: tuple[ProviderProfile, ...] = (
         auth_type="api-key",
         auth_env="GEMINI_API_KEY",
         capabilities=frozenset({"chat", "long-context", "vision", "cloud"}),
+        default_base_url="https://generativelanguage.googleapis.com/v1beta", model_setting="gemini_model",
         fallback_models=(DEFAULT_GEMINI_FLASH_MODEL, DEFAULT_GEMINI_PRO_MODEL),
         default_aux_model="gemini-2.5-flash-lite", default_aux_vision_model="gemini-2.5-flash-lite",
         data_policy_note=("depends on the key: Google may use prompts sent with an unbilled (free-tier) "
@@ -375,6 +399,7 @@ BUILTIN_PROFILES: tuple[ProviderProfile, ...] = (
         auth_type="api-key",
         auth_env="ANTHROPIC_API_KEY",
         capabilities=frozenset({"chat", "reasoning", "vision", "cloud"}),
+        default_base_url="https://api.anthropic.com/v1", model_setting="claude_model",
         fallback_models=(DEFAULT_CLAUDE_MODEL,),
         default_aux_model="claude-haiku-4-5", default_aux_vision_model="claude-haiku-4-5",
         # Read from the same table the request path uses, so the profile cannot
@@ -409,6 +434,7 @@ BUILTIN_PROFILES: tuple[ProviderProfile, ...] = (
         capabilities=frozenset({"chat", "vision", "model-catalog", "cloud"}),
         data_policy="unknown",
         data_policy_note="DeepInfra chat and vision data handling has not been verified",
+        stands_alone=True,
     ),
     ProviderProfile(
         id="nous", display_name="Nous Vision", backend_kind="nous-vision",
@@ -422,7 +448,7 @@ BUILTIN_PROFILES: tuple[ProviderProfile, ...] = (
         id="xai", display_name="xAI Grok (Responses)", backend_kind="xai-responses",
         api_mode="responses",
         auth_type="bearer", auth_env="XAI_API_KEY", default_base_url="https://api.x.ai/v1",
-        fallback_models=("grok-4.6", "grok-4.5"),
+        fallback_models=("grok-4.6", "grok-4.5"), closed_models=("grok-4.6", "grok-4.5"),
         capabilities=frozenset({"chat", "streaming", "cloud", "reasoning-effort", "vision"}),
         reasoning_declarations={"grok-4.6": ("low", "medium", "high", "xhigh"),
                                 "grok-4.5": ("low", "medium", "high")},
@@ -431,7 +457,7 @@ BUILTIN_PROFILES: tuple[ProviderProfile, ...] = (
         id="chatgpt-plan", display_name="ChatGPT plan", backend_kind="chatgpt-plan",
         api_mode="responses", auth_type="oauth", default_base_url="https://api.openai.com/v1",
         capabilities=frozenset({"chat", "streaming", "cloud"}),
-        supports_health_check=False, supports_model_listing=False,
+        supports_health_check=False, supports_model_listing=False, stands_alone=True,
         data_policy_note="ChatGPT plan controls apply to the connected account and workspace",
     ),
     ProviderProfile(
@@ -441,6 +467,7 @@ BUILTIN_PROFILES: tuple[ProviderProfile, ...] = (
         default_base_url="https://api.openai.com/v1",
         capabilities=frozenset({"chat", "streaming", "cloud", "prompt-cache-key", "vision"}),
         reasoning_declarations={"gpt-4.1": (), "gpt-4.1-2025-04-14": ()},
+        closed_models=("gpt-4.1", "gpt-4.1-2025-04-14"),
         # The only model this route admits, so it is also its cheapest one.
         default_aux_model="gpt-4.1", default_aux_vision_model="gpt-4.1",
         data_policy="no-training", data_policy_note="OpenAI's API terms: API inputs are not used for training by default",
@@ -489,6 +516,23 @@ def list_profiles() -> list[ProviderProfile]:
     return DEFAULT_REGISTRY.list()
 
 
+def compatible_choices() -> tuple[str, ...]:
+    """What ``llm.compatible_provider`` may name: every declared cloud chat provider that has
+    no model setting of its own, in declaration order."""
+    return tuple(profile.id for profile in list_profiles() if profile.compatible_choice)
+
+
+def stands_alone(provider_id: str) -> bool:
+    """Whether the chosen *provider_id*, unable to answer, may not be stood in for. A name no
+    declaration has says nothing about where its chats may go, so nothing takes them."""
+    if not provider_id:
+        return False
+    try:
+        return get_profile(provider_id).stands_alone
+    except KeyError:
+        return True
+
+
 def provider_catalog(environ: Mapping[str, str] | None = None) -> list[dict]:
     rows = DEFAULT_REGISTRY.catalog(environ=environ)
     if environ is None:
@@ -528,6 +572,8 @@ __all__ = [
     "ProviderProfile",
     "ProviderRegistry",
     "OMIT_TEMPERATURE",
+    "compatible_choices",
+    "stands_alone",
     "get_profile",
     "list_profiles",
     "provider_catalog",

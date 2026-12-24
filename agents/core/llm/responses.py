@@ -38,7 +38,7 @@ from .tool_protocol import ToolTurn
 from .usage_context import report_text_usage
 
 ENDPOINT = "https://api.openai.com/v1/responses"
-MODELS = frozenset({"gpt-4.1", "gpt-4.1-2025-04-14"})
+MODELS = frozenset(DEFAULT_REGISTRY.get("openai-responses").closed_models)
 ERROR = "[OpenAI Responses error: request could not be completed]"
 MAX_STREAM = 8 * 1024 * 1024
 MAX_EVENT = 1024 * 1024

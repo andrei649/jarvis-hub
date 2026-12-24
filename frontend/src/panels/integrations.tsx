@@ -18,6 +18,8 @@
      require; the hub records the consent in the audit log and stays the one that decides.
    - The Hermes skills catalog is summarised and opens in Skills Import, where it lives.
 
+   H360: "try it without choosing it" (`POST …/{id}/try`) shows whose chats a model would answer
+   and can send one test message through it, while the current choice keeps answering.
    H158 / H208: the page starts with the models in use now and the proof that one uses its
    saved key (model-in-use.tsx); account sign-ins are rows of the same list (accounts.tsx,
    chatgpt-plan.tsx); local servers and your own endpoints follow (local-endpoints.tsx); the
@@ -32,7 +34,7 @@ import { guardFlags, guardRefusal, type GuardFlags, type GuardRefusal } from '..
 import { AccountRows, accountsMatch, type AccountApps } from './accounts';
 import { ChatGptPlan } from './chatgpt-plan';
 import { LocalEndpoints, type LocalServer } from './local-endpoints';
-import { ModelInUse, ProveRoute, type RouteInUse } from './model-in-use';
+import { ModelInUse, ProofResult, ProveRoute, sentence, type Proof, type RouteInUse } from './model-in-use';
 import { SecretSources } from './secret-sources';
 
 export const INTEGRATIONS_PATH = '/api/admin/integrations';
@@ -250,6 +252,7 @@ export function IntegrationDetail({ item, route, onChanged }: { item: Integratio
         {item.kind === 'search' && !item.choice_editable && <span style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>the search choice is set in .env (JARVIS_WEB_BACKEND)</span>}
         {item.kind === 'video' && !item.choice_editable && <span style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>the video choice is set in .env (JARVIS_VIDEO_PROVIDER)</span>}
       </div>
+      {item.kind === 'model' && item.selectable && !item.selected && <TryChoice item={item} model={model} />}
       {item.used && <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginTop: 4 }}>{item.used}</div>}
       {route && <div style={{ fontSize: 'var(--n-fs-meta)', marginTop: 6 }}>
         In the running hub now, model <span style={mono}>{route.model}</span>. {route.when} {route.behind}
@@ -261,6 +264,46 @@ export function IntegrationDetail({ item, route, onChanged }: { item: Integratio
         onConfirm={(flags) => (consent.forKey
           ? saveKey({ ...sameKeyFlags.current, ...(flags.acknowledge_training ? { acknowledge_training: true as const } : {}) })
           : use(flags))} />}
+    </div>
+  );
+}
+
+type Trial = { name: string; model: string; host: string; when: string; key: { name: string; hint: string | null };
+  data_policy: string; guards: { message: string }[]; now: { name: string; model: string } | null; proof: Proof | null };
+
+/** H360: what choosing this provider and model would do, before it is chosen (`POST …/{id}/try`).
+    Looking sends nothing; the test message is one real call. Neither changes the choice. */
+function TryChoice({ item, model }: { item: Integration; model: string }) {
+  const [seen, setSeen] = useState<{ model: string; trial: Trial } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [refused, setRefused] = useState('');
+  const wanted = model.trim();
+  const ask = (send: boolean) => {
+    setBusy(true); setRefused('');
+    apiPost(`/api/admin/integrations/${item.id}/try`, { model: wanted, send }, { admin: true })
+      .then((r: any) => setSeen({ model: wanted, trial: r.trial }))
+      .catch((err: any) => { if (!send) setSeen(null); setRefused(`nothing was sent · ${sentence(err)}`); })
+      .finally(() => setBusy(false));
+  };
+  const trial = seen && seen.model === wanted ? seen.trial : null;   // it says nothing about another model
+  const small = { fontSize: 'var(--n-fs-meta)', marginTop: 4 } as const;
+  return (
+    <div style={{ marginTop: 6 }}>
+      <button className="tool-btn" disabled={busy || !item.key.set || !wanted} onClick={() => ask(false)}
+        aria-label={`see what choosing ${item.display_name} would do`}>try it without choosing it</button>
+      {trial && <div role="group" aria-label={`${item.display_name}, if you choose it`} style={small}>
+        <b>If you choose it:</b> model <span style={mono}>{trial.model}</span> at <span style={mono}>{trial.host}</span> with{' '}
+        <span style={mono}>{trial.key.name}{trial.key.hint ? ` (${trial.key.hint})` : ''}</span>. {trial.when}
+        {trial.now && <> Now {trial.now.name} (<span style={mono}>{trial.now.model}</span>) answers there.</>}
+        {trial.guards.map((g) => <div key={g.message} style={{ color: 'var(--amber)' }}>Choosing it asks you first: {g.message}</div>)}
+        <div>
+          <button className="tool-btn" disabled={busy} onClick={() => ask(true)}
+            aria-label={`send one test message to ${item.display_name}`}>{busy ? 'waiting for the answer…' : 'send one test message'}</button>{' '}
+          It is one short fixed sentence and is billed like any other message. Your choice stays as it is.
+        </div>
+        {!busy && trial.proof && <ProofResult proof={trial.proof} />}
+      </div>}
+      {refused && <div role="status" style={{ ...small, color: 'var(--amber)' }}>{refused}</div>}
     </div>
   );
 }

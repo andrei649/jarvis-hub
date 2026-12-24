@@ -27,9 +27,6 @@ def wire_model(provider: str, model: str) -> str:
 _LOCAL_KEYS = {"provider", "origin", "model"}
 _CLOUD_KEYS = {"provider", "model", "host"}
 _HOST = re.compile(r"(?=.{1,253}(?::|$))[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?::[1-9][0-9]{0,4})?")
-#: Built-in adapters whose address is fixed in code, not in the provider declaration.
-_FIXED_BASE = {"anthropic": "https://api.anthropic.com/v1",
-               "gemini": "https://generativelanguage.googleapis.com/v1beta"}
 
 
 def is_cloud_row(row: dict) -> bool:
@@ -39,25 +36,23 @@ def is_cloud_row(row: dict) -> bool:
 def cloud_fallback_providers() -> tuple[str, ...]:
     """Declared cloud chat providers a fallback row may name, in declaration order.
 
-    The ChatGPT plan is left out: its connection is bound to the one model it was set up for.
+    A provider reached by signing in (the ChatGPT plan) is left out: its connection is bound to
+    the one model it was set up for.
     """
     from .providers import list_profiles
 
     return tuple(profile.id for profile in list_profiles()
-                 if {"chat", "cloud"} <= set(profile.capabilities) and profile.id != "chatgpt-plan")
+                 if profile.answers_chats and profile.auth_type != "oauth")
 
 
 def fixed_models(provider: str) -> tuple[str, ...] | None:
     """The only models a provider's adapter sends, or None when it takes any ID."""
-    if provider == "openai-responses":
-        from .responses import MODELS
+    from .providers import get_profile
 
-        return tuple(sorted(MODELS))
-    if provider == "xai":
-        from .providers import get_profile
-
-        return get_profile(provider).fallback_models
-    return None
+    try:
+        return get_profile(provider).closed_models or None
+    except KeyError:
+        return None
 
 
 def endpoint_host(url: object) -> str:
@@ -75,8 +70,6 @@ def provider_host(provider: str) -> str:
     """Where a built-in cloud provider's requests go under the current configuration."""
     from .providers import get_profile
 
-    if provider in _FIXED_BASE:
-        return endpoint_host(_FIXED_BASE[provider])
     if provider not in cloud_fallback_providers():
         return ""
     return endpoint_host(get_profile(provider).resolve_base_url())

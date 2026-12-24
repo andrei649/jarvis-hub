@@ -9,7 +9,7 @@ import time
 from typing import Optional
 
 import httpx
-from .base import LLMBackend, LMStudioBackend, OllamaBackend
+from .base import LLMBackend, OllamaBackend
 from .moe_routing import is_reasoning_model
 
 logger = logging.getLogger("jarvis.llm.router")
@@ -76,6 +76,8 @@ class LLMRouter:
         Honors `backend_type` (/admin): "lm-studio"/"ollama" pin a single backend;
         "auto" (default) probes LM Studio then Ollama. URLs come from `lm_studio_url`
         / `ollama_url`."""
+        from .backend_factory import construct_backend
+
         await self._close_backend(self._backend)  # BUG-7: close the prior backend's pool before re-detect
         self._backend = None
         self._detected_model = None
@@ -86,7 +88,7 @@ class LLMRouter:
         ol_url = (self.ollama_url or "http://localhost:11434").rstrip("/")
         bt = self.backend_type or "auto"
         if bt in ("auto", "lm-studio") and await self._check(f"{lm_url}/v1/models"):
-            self._backend = LMStudioBackend(base_url=lm_url)
+            self._backend = construct_backend("lm-studio", base_url=lm_url)
             self._backend_name = "lm-studio"
             self._detected_model = await self._fetch_loaded_model(
                 f"{lm_url}/v1/models", "lmstudio")
@@ -95,7 +97,7 @@ class LLMRouter:
             self._mark_probed()
             return
         if bt in ("auto", "ollama") and await self._check(f"{ol_url}/api/tags"):
-            self._backend = OllamaBackend(base_url=ol_url)
+            self._backend = construct_backend("ollama", base_url=ol_url)
             self._backend_name = "ollama"
             self._detected_model = await self._fetch_loaded_model(
                 f"{ol_url}/api/tags", "ollama")

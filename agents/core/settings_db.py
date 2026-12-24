@@ -22,7 +22,7 @@ from agents.core import settings_interpolation as _interp
 from agents.core.config_read_errors import report_unreadable
 from agents.core.env_config import names_secret
 from agents.core.llm import provider_routing as _routing
-from agents.core.llm.hermes_provider_table import ADOPTED_MODEL_PROVIDER_IDS
+from agents.core.llm.job_selection import pinnable_providers
 from agents.core.llm.model_config import (
     DEFAULT_CLAUDE_MODEL,
     DEFAULT_GEMINI_FLASH_MODEL,
@@ -31,6 +31,7 @@ from agents.core.llm.model_config import (
     HOWARD_OLLAMA_MODEL,
     RETIRED_CLAUDE_DEFAULT,
 )
+from agents.core.llm.providers import compatible_choices
 from agents.core.llm.reasoning_effort import LADDER as REASONING_EFFORT_LADDER
 from agents.core.paths import data_path
 
@@ -296,7 +297,7 @@ DEFAULTS: list[dict[str, Any]] = [
     # H634: a local model whose window is smaller is refused when it is chosen (llm/local_fitness.py).
     dict(category="llm", key="min_context_tokens", value=16_384, label="Smallest context a local model may be chosen with (tokens, 2048 or more)", kind="number"),
     dict(category="llm", key="gemini_effort_declarations", value="", label='Gemini effort vocabularies: JSON {"exact-model": ["low", "high"]}', kind="text"),
-    dict(category="llm", key="compatible_provider", value="", label="Compatible cloud provider (empty = Gemini)", kind="select", opts=["", "openrouter", "openai-compatible", "deepinfra", "openai-responses", "chatgpt-plan", "xai", *ADOPTED_MODEL_PROVIDER_IDS]),
+    dict(category="llm", key="compatible_provider", value="", label="Compatible cloud provider (empty = Gemini)", kind="select", opts=["", *compatible_choices()]),
     # H583 — which upstream provider may serve an OpenRouter request (sent as its
     # `provider` object, to OpenRouter only). data_collection is a privacy control:
     # seeded "deny" so a cloud turn never lands on a provider that stores or trains
@@ -703,7 +704,7 @@ DEFAULTS: list[dict[str, Any]] = [
     # the agent's own route), and the provider that serves it (empty = the routed one).
     dict(category="autonomy", key="subagent_model", value="", label="Sub-agent model (empty = the agent's own)", kind="text"),
     dict(category="autonomy", key="subagent_provider", value="", label="Sub-agent provider (empty = the routed one)", kind="select",
-         opts=["", "lm-studio", "ollama", "gemini", "anthropic", "openrouter", "openai-compatible"]),
+         opts=["", *pinnable_providers()]),
     dict(category="autonomy", key="priority_senders", value=["andrei"], label="Priority email senders", kind="tags"),
     dict(category="autonomy", key="finance_min_ron",  value=2000.0,   label="Minimum balance threshold (RON)", kind="number"),
     dict(category="autonomy", key="finance_min_eur",  value=400.0,    label="Minimum balance threshold (EUR)", kind="number"),
@@ -1010,9 +1011,10 @@ def _ladder_validate(cat: str, data: dict[str, Any]) -> list[str]:
 
 
 def _refresh_labels(conn: sqlite3.Connection) -> int:
-    """A label is the build's own words, never the owner's (every write takes the
-    declaration's): a declared row keeps its value and takes this build's label, so a
-    reworded label reaches an install seeded by an earlier build. Returns how many moved."""
+    """A label, and what a select offers, are the build's own, never the owner's (every write
+    takes the declaration's): a declared row keeps its value and takes this build's, so a
+    reworded label or a newly declared provider reaches an install seeded by an earlier
+    build. Returns how many labels moved."""
     moved = 0
     for row in DEFAULTS:
         cursor = conn.execute(
@@ -1020,6 +1022,10 @@ def _refresh_labels(conn: sqlite3.Connection) -> int:
             (row["label"], row["category"], row["key"], row["label"]),
         )
         moved += cursor.rowcount
+        if row["kind"] == "select":
+            opts = json.dumps(row.get("opts", []))
+            conn.execute("UPDATE settings SET opts=? WHERE category=? AND key=? AND opts<>?",
+                         (opts, row["category"], row["key"], opts))
     return moved
 
 

@@ -453,12 +453,13 @@ def require_adopted_client(client: Any, profile: ProviderProfile):
     return client
 
 
-def build_backend(provider_id: str, *, settings=None, transport=None, auth_pool=None):
+def build_backend(provider_id: str, *, settings=None, transport=None, auth_pool=None, api_key=None):
     """The compatible-slot backend for an adopted provider, or None while it has no key.
 
     *settings* reads ``llm`` settings (``(name, default) -> value``), as the router passes.
     *auth_pool* is the provider's key pool (H372); every key in it is checked, so one that
     belongs to another endpoint refuses the route instead of being sent on a failover.
+    *api_key* is the one key to use where there is no pool.
     """
     from dataclasses import replace
 
@@ -471,7 +472,7 @@ def build_backend(provider_id: str, *, settings=None, transport=None, auth_pool=
     profile = DEFAULT_REGISTRY.get(provider_id)
     if not is_adopted_profile(profile):
         raise ValueError("not an adopted provider")
-    key = profile.auth_key() if auth_pool is None else auth_pool.current_key()
+    key = auth_pool.current_key() if auth_pool is not None else profile.auth_key() if api_key is None else api_key
     if not key:
         return None
     for one in [key] if auth_pool is None else [p.api_key for p in auth_pool._profiles]:

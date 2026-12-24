@@ -57,8 +57,6 @@ LOCAL_ONLY = MappingProxyType({
 VISION_PROVIDERS = ("openrouter", "deepinfra")
 #: These pick an image model from their own catalog when none is named.
 _CATALOG_VISION = frozenset({"deepinfra"})
-#: Subscriptions and vision-only accounts are not a per-call background route.
-_EXCLUDED_PROVIDERS = frozenset({"chatgpt-plan", "nous"})
 ROUTE_PREFIX = "cloud-background:"
 MAX_MODEL = 256
 
@@ -130,10 +128,11 @@ def capture_caller() -> Caller:
 # ── what may be chosen ────────────────────────────────────────────────────────────
 
 def text_provider(profile) -> bool:
-    """A cloud chat provider that this hub can call per request."""
+    """A cloud chat provider that this hub can call per request; one reached by signing in
+    (a subscription, an account) is not."""
     from .backend_factory import supports_chat_profile
 
-    return (profile.id not in _EXCLUDED_PROVIDERS and "cloud" in profile.capabilities
+    return (profile.auth_type != "oauth" and profile.answers_chats
             and profile.data_policy != "local" and supports_chat_profile(profile))
 
 
@@ -280,7 +279,6 @@ def _has_key(provider: str) -> bool:
 def route_backend(router, provider: str, model: str):
     """The adapter that serves *provider*, built once per key and address. No request."""
     from .backend_factory import construct_backend
-    from .hermes_profiles import build_backend, is_adopted_profile
 
     owned = _router_backend(router, provider)
     if owned is not None:
@@ -297,9 +295,7 @@ def route_backend(router, provider: str, model: str):
     if identity[0]:
         pool = None if isinstance(identity[0], str) else identity[0]
         try:
-            backend = (build_backend(provider, settings=settings, auth_pool=pool)
-                       if is_adopted_profile(get_profile(provider))
-                       else construct_backend(provider, model=model, settings=settings, auth_pool=pool))
+            backend = construct_backend(provider, model=model, settings=settings, auth_pool=pool)
         except Exception as exc:  # noqa: BLE001 - a refused adapter is an unavailable provider
             logger.warning("background provider %s refused: %s", provider, type(exc).__name__)
     if backend is None:
@@ -1074,15 +1070,9 @@ def provider_choices() -> list[dict]:
                      "text": text, "vision": vision,
                      "default_model": profile.resolve_aux_model(),
                      "default_vision_model": profile.resolve_aux_model(vision=True),
-                     "base_url": public_origin(profile.resolve_base_url() or _FIXED_ORIGINS.get(profile.id, "")),
+                     "base_url": public_origin(profile.resolve_base_url() or ""),
                      "data_policy": policy, "data_policy_note": note})
     return rows
-
-
-#: Native adapters whose address is in the adapter, not in the profile.
-_FIXED_ORIGINS = MappingProxyType({
-    "gemini": "https://generativelanguage.googleapis.com", "anthropic": "https://api.anthropic.com",
-})
 
 
 __all__ = [

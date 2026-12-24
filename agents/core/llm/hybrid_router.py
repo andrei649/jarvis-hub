@@ -34,7 +34,7 @@ from pathlib import Path
 from typing import Optional
 
 from .. import managed_agents
-from ..env_config import env_flag, env_str
+from ..env_config import env_flag
 from . import cloud_spend, howard_model, local_turn, model_config
 from .base import (
     BANK_FIGURES_ELSEWHERE_REPLY,
@@ -126,6 +126,16 @@ HEAVY_KEYWORDS: frozenset[str] = frozenset(
 # this module is imported while the hub's .env files and the administrator's pins are still
 # being read, so a value taken here would miss both. Tests set the name instead.
 AUTO_DEEP_ENABLED: bool | None = None
+
+
+def _kind_of(provider_id: str) -> str:
+    """The dialect a provider declares, "" for a name no declaration has."""
+    from .providers import get_profile
+
+    try:
+        return get_profile(provider_id).backend_kind
+    except KeyError:
+        return ""
 
 
 def _auto_deep() -> bool:
@@ -450,6 +460,37 @@ class HybridRouter(LLMRouter):
         pool.made_from = stamp
         return pool
 
+    def _construct(self, provider_id: str, setting, *, compatible: bool = False, **fields):
+        """The adapter of one declared provider, built from its declaration with the keys the
+        hub holds for it; None when it cannot be, with the reason in the log. *setting* is the
+        reader of the ``llm`` settings; its ``live`` attribute reads past this pass."""
+        from .backend_factory import BackendUnavailable, NotConfigured, construct_backend
+        from .hermes_profiles import AdoptedKeyRefused
+        from .provider_routing import ProviderRoutingInvalid, provider_routing_from_settings
+        from .providers import compatible_choices
+
+        try:
+            if compatible and provider_id not in compatible_choices():
+                raise BackendUnavailable("no declared provider with that name can be chosen here")
+            return construct_backend(provider_id, settings=setting, auth_pool=self.key_pool(provider_id), **fields)
+        except NotConfigured:
+            return None
+        except BackendUnavailable as exc:
+            cause = exc.__cause__
+            if isinstance(cause, ProviderRoutingInvalid):
+                # Fail closed: a stored knob the settings validator would have refused must
+                # not silently widen which providers may serve. (A row tampered with after
+                # this point refuses each request instead.)
+                logger.error("OpenRouter provider routing refused, compatible route disabled: %s", cause)
+                provider_routing_from_settings(setting)      # held: correcting one brings the route back
+            else:
+                logger.error("Provider %s refused: %s", provider_id,
+                             cause if isinstance(cause, AdoptedKeyRefused) else exc)
+            return None
+        except Exception as exc:  # noqa: BLE001 - one provider that cannot be built never stops the others
+            logger.error("Provider %s refused: %s", provider_id, type(exc).__name__)
+            return None
+
     async def detect(self):
         # What this pass reads of the ``llm`` settings, kept so that a later change of one of
         # them can be told from a value already in use (``settings_moved``, H208).
@@ -459,6 +500,8 @@ class HybridRouter(LLMRouter):
             value = self._admin_setting(key, default)
             held[key] = (default, value)
             return value
+
+        setting.live = self._admin_setting
 
         previous_custom = getattr(self, '_custom_endpoint_runtime', None)
         if previous_custom is not None:
@@ -529,123 +572,20 @@ class HybridRouter(LLMRouter):
 
         self._cloud_available = bool(self.gemini_api_key) or self._gemini_pool.size > 0
         if self._cloud_available:
-            from .gemini import GeminiBackend
+            self._gemini_backend = self._construct(
+                "gemini", setting, model=self._gemini_model, api_key=self.gemini_api_key)
+            self._cloud_available = self._gemini_backend is not None
 
-            self._gemini_backend = GeminiBackend(
-                api_key=self.gemini_api_key, model=self._gemini_model, auth_pool=self._gemini_pool,
-                reasoning_effort=setting("reasoning_effort", ""),
-                effort_declarations=setting("gemini_effort_declarations", ""),
-            )
-
-        # Explicit cloud adapter choice; this never changes agent/local policy.
+        # Explicit cloud adapter choice; this never changes agent/local policy. What the
+        # provider is (its dialect, address, key and request rules) is its declaration's to say.
         self._compatible_backend = None
         self._compatible_model = setting("compatible_model", "")
-        provider_id = setting("compatible_provider", "")
-        self._compatible_provider_id = provider_id
-        if provider_id == "chatgpt-plan" and self._compatible_model:
-            from agents.core import chatgpt_connection
-
-            from .chatgpt_plan import ChatGPTPlanBackend
-
-            generation = chatgpt_connection.selected_chat_generation(self._compatible_model)
-            if generation:
-                self._compatible_backend = ChatGPTPlanBackend(self._compatible_model, generation)
+        self._compatible_provider_id = setting("compatible_provider", "")
+        if self._compatible_provider_id and self._compatible_model:
+            self._compatible_backend = self._construct(
+                self._compatible_provider_id, setting, model=self._compatible_model, compatible=True)
+            if self._compatible_backend is not None:
                 self._cloud_available = True
-        if provider_id == "xai" and self._compatible_model:
-            from .xai import XAIBackend
-            pool = self.key_pool(provider_id)
-            key = pool.current_key()
-            if key:
-                self._compatible_backend = XAIBackend(
-                    key, auth_pool=pool, reasoning_effort=setting("reasoning_effort", ""),
-                    effort_declarations=setting("compatible_effort_declarations", ""),
-                )
-                self._cloud_available = True
-        if provider_id == "openai-responses" and self._compatible_model:
-            from .responses import ResponsesBackend
-            pool = self.key_pool(provider_id)
-            key = pool.current_key()
-            if key:
-                self._compatible_backend = ResponsesBackend(
-                    key, auth_pool=pool, retention=setting("responses_cache_retention", "in_memory"),
-                )
-                self._cloud_available = True
-        if provider_id == "deepinfra" and self._compatible_model:
-            from .deepinfra import DeepInfraBackend, validated_main_base
-            from .vision_deepinfra import DEEPINFRA_VISION_BASE
-
-            pool = self.key_pool(provider_id)
-            key = pool.current_key()
-            base_url = env_str("DEEPINFRA_BASE_URL", "") or DEEPINFRA_VISION_BASE
-            try:
-                base_url = validated_main_base(base_url)
-                if key:
-                    self._compatible_backend = DeepInfraBackend(
-                        api_key=key, base_url=base_url, auth_pool=pool,
-                        reasoning_effort=setting("reasoning_effort", ""),
-                        effort_declarations=setting("compatible_effort_declarations", ""),
-                    )
-                    self._cloud_available = True
-            except ValueError:
-                logger.error("DeepInfra main route refused: invalid configured authority")
-        from .hermes_provider_table import ADOPTED_MODEL_PROVIDER_IDS
-        if provider_id in ADOPTED_MODEL_PROVIDER_IDS and self._compatible_model:
-            # Adopt lane, slice 2: a provider Nerva runs from a vendored Hermes profile
-            # (hermes_profiles). Off until one of its own keys is set; pinned to its host.
-            from .hermes_profiles import build_backend
-            try:
-                backend = build_backend(provider_id, settings=setting,
-                                        auth_pool=self.key_pool(provider_id))
-            except Exception as exc:  # noqa: BLE001 — a refused route stays off, never another
-                from .hermes_profiles import AdoptedKeyRefused
-                logger.error("Adopted provider %s refused: %s", provider_id,
-                             exc if isinstance(exc, AdoptedKeyRefused) else type(exc).__name__)
-                backend = None
-            if backend is not None:
-                self._compatible_backend = backend
-                self._cloud_available = True
-        if provider_id in {"openrouter", "openai-compatible"} and self._compatible_model:
-            from dataclasses import replace
-
-            from .openrouter import OpenRouterBackend
-            from .providers import DEFAULT_REGISTRY
-            profile = DEFAULT_REGISTRY.get(provider_id)
-            pool = self.key_pool(provider_id)
-            key = pool.current_key()
-            base_url = env_str(profile.base_url_env) or profile.default_base_url
-            # H368 — a base URL on a host that accepts another protocol only (an
-            # OPENAI_BASE_URL on api.anthropic.com, say) is refused here, where the
-            # route is built, as well as at the wire by the egress hook.
-            from .host_protocol import protocol_refusal
-            refusal = protocol_refusal(profile.id, base_url)
-            if key and refusal:
-                logger.error("Compatible provider %s refused: %s", profile.id, refusal)
-            elif key:
-                caps = set(profile.capabilities)
-                if setting("compatible_reasoning_enabled", False):
-                    caps.add("reasoning-effort")
-                if setting("compatible_prompt_cache_key", False):
-                    caps.add("prompt-cache-key")
-                profile = replace(profile, capabilities=frozenset(caps))
-                from .provider_routing import ProviderRoutingInvalid, provider_routing_from_settings
-                try:
-                    self._compatible_backend = OpenRouterBackend(
-                        api_key=key, base_url=base_url, auth_pool=pool,
-                        profile=profile, reasoning_effort=setting("reasoning_effort", ""),
-                        effort_declarations=setting("compatible_effort_declarations", ""),
-                        # H583 — a reader of the owner's llm.openrouter_* rows, re-read
-                        # before every request so a HUD / `nerva config set` change
-                        # governs the next request, not the next detect(). Ignored for
-                        # openai-compatible.
-                        provider_routing=lambda: provider_routing_from_settings(self._admin_setting),
-                    )
-                    self._cloud_available = True
-                except ProviderRoutingInvalid as exc:
-                    # Fail closed: a stored knob the settings validator would have
-                    # refused must not silently widen which providers may serve. (A
-                    # row tampered with after this point refuses each request instead.)
-                    logger.error("OpenRouter provider routing refused, compatible route disabled: %s", exc)
-                    provider_routing_from_settings(setting)      # held: correcting one brings the route back
 
         # Claude model is admin-configurable (/admin → llm.claude_model).
         self._claude_model = setting("claude_model", DEFAULT_CLAUDE_MODEL)
@@ -655,31 +595,25 @@ class HybridRouter(LLMRouter):
 
         self.set_cloud_fallback_mode("never" if preferred_model_tier() != "auto"
                                      else self._admin_setting("cloud_fallback", "on-demand"))
-        self._claude_available = bool(self.anthropic_api_key) or self._anthropic_pool.size > 0
-        if self._claude_available:
-            from .anthropic import ClaudeBackend
-
+        keyed = bool(self.anthropic_api_key) or self._anthropic_pool.size > 0
+        self._claude_available = False
+        if keyed:
             # H364 — the effort rung and its per-model override map are /admin
             # settings, read here so a change lands on the next detect() without
             # a restart. Empty (the default) sends nothing.
-            self._claude_backend = ClaudeBackend(
-                api_key=self.anthropic_api_key,
-                model=self._claude_model,
-                auth_pool=self._anthropic_pool,
-                reasoning_effort=setting("reasoning_effort", ""),
-                effort_overrides=setting("reasoning_effort_overrides", ""),
-            )
+            self._claude_backend = self._construct(
+                "anthropic", setting, model=self._claude_model, api_key=self.anthropic_api_key)
+            self._claude_available = self._claude_backend is not None
+        if self._claude_available:
             logger.info(
                 f"Claude API available ({self._claude_model}; {self._anthropic_pool.size} auth profile(s))"
             )
-        else:
+        elif not keyed:
             logger.warning(
                 "ANTHROPIC_API_KEY not set — Claude tiering disabled, heavy agents will fall back"
             )
 
-        self._ollama_backend = OllamaBackend(
-            base_url=self.ollama_url, num_ctx=setting("ollama_num_ctx", 0)
-        )
+        self._ollama_backend = self._construct("ollama", setting, base_url=self.ollama_url)
         self._ollama_available = await self._check(f"{self.ollama_url}/api/tags")
         self._ollama_installed = (await howard_model.read_installed(self.ollama_url)
                                   if self._ollama_available else None)
@@ -981,10 +915,7 @@ class HybridRouter(LLMRouter):
         backend, model, route = self._chosen_or_policy(agent_id, prompt)
         self._enforce_cloud_only_route(agent_id, backend, route)
         self._check_selected_cloud_route(backend, model, route)
-        if (getattr(self, "_compatible_provider_id", "") == "deepinfra"
-                and route.startswith("cloud")
-                and getattr(self, "_compatible_backend", None) is None):
-            raise LocalBackendUnavailableError("explicit DeepInfra main route is unavailable")
+        self._refuse_stand_in(route)
         if route not in ("local-moa", "hybrid-moa"):
             self._enforce_approved_models(agent_id, model, route)
         return backend, model, route
@@ -1019,11 +950,7 @@ class HybridRouter(LLMRouter):
             raise _bank_refusal(agent_id, f"bank figures cannot go to route {route}")
         self._enforce_cloud_only_route(agent_id, backend, route)
         self._check_selected_cloud_route(backend, model, route)
-        if (getattr(self, "_compatible_provider_id", "") == "deepinfra"
-                and route.startswith("cloud")
-                and getattr(self, "_compatible_backend", None) is None):
-            raise LocalBackendUnavailableError(
-                "explicit DeepInfra main route is unavailable")
+        self._refuse_stand_in(route)
         if route not in ("local-moa", "hybrid-moa"):
             self._enforce_approved_models(agent_id, model, route)
         from agents.core.memory.second_brain import private_context_active, strict_loopback_backend
@@ -1051,6 +978,19 @@ class HybridRouter(LLMRouter):
         session_runtime.check_hold(self, route)
         return backend, model, route
 
+    def _refuse_stand_in(self, route):
+        """A chosen provider that stands alone and cannot answer is not replaced by another."""
+        from .providers import get_profile, stands_alone
+
+        chosen = getattr(self, "_compatible_provider_id", "") or ""
+        if (route.startswith("cloud") and getattr(self, "_compatible_backend", None) is None
+                and stands_alone(chosen)):
+            try:
+                name = get_profile(chosen).display_name
+            except KeyError:
+                name = "provider"
+            raise LocalBackendUnavailableError(f"explicit {name} main route is unavailable")
+
     def _enforce_cloud_only_route(self, agent_id, backend, route):
         if agent_id not in CLOUD_ONLY_AGENTS:
             return
@@ -1073,7 +1013,7 @@ class HybridRouter(LLMRouter):
         if runtime is not None:
             return runtime.endpoint.destination_class != "public"
         if (effective is self._compatible_backend
-                and getattr(self, "_compatible_provider_id", "") in {"openai-compatible", "openrouter"}):
+                and _kind_of(getattr(self, "_compatible_provider_id", "")) == "openai-compatible"):
             from urllib.parse import urlsplit, urlunsplit
 
             from .custom_endpoints import CustomEndpointInvalid, classify_url

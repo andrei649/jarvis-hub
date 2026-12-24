@@ -75,9 +75,6 @@ from .usage_context import current_observer, observer_scope
 logger = logging.getLogger("jarvis.llm.fallback")
 
 _LOCAL_PROVIDERS = {LMStudioBackend: "lm-studio", OllamaBackend: "ollama"}
-#: The settings a managed policy pins to fix a cloud provider's own model.
-_MODEL_SETTINGS = {"gemini": ("gemini_model",), "anthropic": ("claude_model",)}
-_COMPATIBLE_SETTINGS = ("compatible_provider", "compatible_model")
 
 _answered = ContextVar("local_fallback_models", default=None)
 
@@ -232,6 +229,17 @@ def reply_limit(max_tokens, window_tokens):
     return min(max_tokens, share) if max_tokens > 0 else share
 
 
+def _model_settings(provider):
+    """The settings a managed policy pins to fix a cloud provider's own model."""
+    from .providers import COMPATIBLE_MODEL, get_profile
+
+    try:
+        own = get_profile(provider).model_setting
+    except KeyError:
+        own = COMPATIBLE_MODEL
+    return ("compatible_provider", COMPATIBLE_MODEL) if own == COMPATIBLE_MODEL else (own,)
+
+
 def _pinned(*names):
     return [pin for name in names if (pin := managed_scope.setting_pin("llm", name)) is not None]
 
@@ -240,8 +248,7 @@ def _pinned_elsewhere(provider, model, *, cloud):
     """Whether a managed policy fixes another model for the route *provider* uses."""
     if not cloud:
         return any(pin[0] != model for pin in _pinned("default_model"))
-    settings = _MODEL_SETTINGS.get(provider, _COMPATIBLE_SETTINGS)
-    return any(pin[0] not in (provider, model) for pin in _pinned(*settings))
+    return any(pin[0] not in (provider, model) for pin in _pinned(*_model_settings(provider)))
 
 
 def _primary_target(agent, backend, model):
@@ -262,7 +269,7 @@ def _primary_target(agent, backend, model):
         return None
     profile = getattr(native, "profile", None)
     provider = getattr(profile, "id", "") or ("gemini" if native is router._gemini_backend else "anthropic")
-    if _pinned(*_MODEL_SETTINGS.get(provider, _COMPATIBLE_SETTINGS)):
+    if _pinned(*_model_settings(provider)):
         return None
     return Target(provider, model, model, "cloud", backend, native, host="primary")
 
@@ -286,16 +293,12 @@ def _cloud_adapter(router, provider, model):
     if slot is not None and getattr(router, "_compatible_provider_id", "") == provider:
         return slot, "cloud-compatible", False
     settings = getattr(router, "_admin_setting", None)
-    from .hermes_provider_table import ADOPTED_MODEL_PROVIDER_IDS
+    from .backend_factory import construct_backend
     from .key_pools import router_pool
     try:
         # H372 — with the provider's whole key pool: added keys count, removed ones do not,
         # and a refused one is followed by the next.
         pool = router_pool(router, provider)
-        if provider in ADOPTED_MODEL_PROVIDER_IDS:
-            from .hermes_profiles import build_backend
-            return build_backend(provider, settings=settings, auth_pool=pool), "cloud-compatible", True
-        from .backend_factory import construct_backend
         return (construct_backend(provider, model=model, settings=settings, auth_pool=pool),
                 "cloud-compatible", True)
     except Exception as exc:  # noqa: BLE001 - an adapter that cannot be built is not used
@@ -354,7 +357,7 @@ class ModelOrder:
             return False
         try:
             if not self.primary.origin:
-                return not _pinned(*_MODEL_SETTINGS.get(self.primary.provider, _COMPATIBLE_SETTINGS))
+                return not _pinned(*_model_settings(self.primary.provider))
             again = _primary_target(self.agent, self.primary.backend, self.primary.model)
         except managed_scope.ManagedUnreadable:
             return False

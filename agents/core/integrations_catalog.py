@@ -69,13 +69,9 @@ SEARCH_ROWS: tuple[SearchRow, ...] = (
     SearchRow("parallel", "Parallel", ("PARALLEL_API_KEY",), "api.parallel.ai", ORIGIN_HERMES, "paid"),
 )
 
-#: Native model providers that take a key, and whether the owner chooses them in the
-#: compatible slot (``llm.compatible_provider``) or the router uses them as soon as a key
-#: is set (Gemini, Anthropic).
-NATIVE_MODEL_IDS: tuple[tuple[str, bool], ...] = (
-    ("gemini", False), ("anthropic", False), ("openrouter", True), ("deepinfra", True),
-    ("xai", True), ("openai-responses", True),
-)
+#: "Any OpenAI-compatible server" has no row: a server of the owner's own is added on the
+#: own-endpoint card, and its key is the OpenAI row's (``KEY_ALSO_SERVES``).
+OWN_SERVER = "openai-compatible"
 
 
 @dataclass(frozen=True)
@@ -255,27 +251,17 @@ def _model_entry(profile, origin: str, selectable: bool) -> Entry:
 
 
 def model_entries() -> list[Entry]:
-    from agents.core.llm.hermes_provider_table import ADOPTED_MODEL_PROVIDER_IDS
-    from agents.core.llm.providers import get_profile
-
-    out = []
-    for pid, selectable in NATIVE_MODEL_IDS:
-        try:
-            out.append(_model_entry(get_profile(pid), ORIGIN_NATIVE, selectable))
-        except KeyError:
-            continue
+    """Every declared provider that answers chats and takes a key. The owner chooses it in the
+    compatible slot (``llm.compatible_provider``), or the router uses it as soon as its key is
+    set (Gemini, Anthropic: a model setting of their own)."""
     from agents.core.llm.hermes_profiles import is_adopted_profile
+    from agents.core.llm.providers import list_profiles
 
-    for pid in ADOPTED_MODEL_PROVIDER_IDS:
-        try:
-            profile = get_profile(pid)
-        except KeyError:
-            continue
-        if not is_adopted_profile(profile):
-            # A signed package the owner installed under this id is theirs, not Hermes's.
-            continue
-        out.append(_model_entry(profile, ORIGIN_HERMES, True))
-    return out
+    return [_model_entry(profile, ORIGIN_HERMES if is_adopted_profile(profile) else ORIGIN_NATIVE,
+                         profile.compatible_choice)
+            for profile in list_profiles()
+            if profile.answers_chats and profile.auth_env and profile.auth_type != "oauth"
+            and profile.id != OWN_SERVER]
 
 
 def video_entries() -> list[Entry]:

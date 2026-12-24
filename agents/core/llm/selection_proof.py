@@ -1,6 +1,6 @@
 """selection_proof.py — which models answer here now, and proof that one uses its saved key (H208).
 
-Two questions the settings cannot answer:
+Questions the settings cannot answer:
 
 * :func:`in_use` — the routes the *running* router would send a chat to: the local model
   server, the chosen cloud provider (or Gemini, when none is chosen) and Anthropic; for each
@@ -16,6 +16,9 @@ Two questions the settings cannot answer:
   spending limit as a chat message, and :mod:`wire_witness` looks at the request as it
   leaves: the host it goes to, the model named in it, and whether its authentication header
   carries the key that is saved now. The provider's answer says the rest.
+
+* :func:`try_choice` — the same two questions about a provider and model the owner has not
+  chosen yet (H360), asked of a copy of the router that has taken the choice.
 
 A proof is refused, with nothing sent, where no chat could take the route: ``JARVIS_STRICT_LOCAL``,
 the daily spending limit reached, a missing key, or no agent the router sends there (with
@@ -510,6 +513,8 @@ def _reachable(router: Any, asked: _Asked, route: Route, orch: Any) -> bool:
 
 def _found(router: Any) -> list[Route]:
     """Every route the live router holds, the local one first."""
+    from .providers import stands_alone
+
     out = [_local(router)]
     chosen = str(getattr(router, "_compatible_provider_id", "") or "")
     owned = bool(getattr(router, "_custom_endpoint_required", False)
@@ -519,7 +524,7 @@ def _found(router: Any) -> list[Route]:
     gemini = getattr(router, "_gemini_backend", None)
     # The router's own rule: these choices are refused when they cannot answer; for any other
     # one, Gemini answers in its place when it has a key.
-    alone = owned or chosen in ("deepinfra", "chatgpt-plan") or chosen.startswith("custom")
+    alone = owned or stands_alone(chosen)
     if gemini is not None and (not chosen or out[-1].backend is None) and not alone:
         name, keys = _saved_key("gemini")
         out.append(Route("cloud" if not chosen else "gemini", "gemini", "Gemini",
@@ -621,6 +626,96 @@ async def prove(router: Any, route_id: str, orch: Any = None) -> dict:
         _IN_FLIGHT.release()
     _LAST[route.id] = (_fingerprint(route), result)
     return result
+
+
+# ── a choice tried before it is made (H360) ──────────────────────────────────────
+
+#: Where the router keeps the adapter and the model of each model setting.
+_SLOTS = {"compatible_model": ("_compatible_backend", "_compatible_model"),
+          "gemini_model": ("_gemini_backend", "_gemini_model"),
+          "claude_model": ("_claude_backend", "_claude_model")}
+
+
+def _as_if_chosen(router: Any, profile: Any, model: str) -> tuple[Any, Any]:
+    """``(copy of the router, adapter)`` as they would be with *profile* and *model* chosen:
+    built from the declaration by the factory the router itself uses. The live router, its
+    adapters and the settings stay as they are. The caller closes the adapter."""
+    from .backend_factory import BackendUnavailable, NotConfigured, construct_backend
+    from .key_pools import router_pool
+
+    if profile.closed_models and model not in profile.closed_models:
+        raise ProofRefused("no_model", f"{profile.display_name} takes only {_join(profile.closed_models)} here.")
+    try:
+        backend = construct_backend(profile.id, model=model, settings=router._admin_setting,
+                                    auth_pool=router_pool(router, profile.id))
+    except NotConfigured:
+        raise ProofRefused("not_ready", f"No key is set for {profile.display_name} ({profile.auth_env}). "
+                                        "Save it first.") from None
+    except BackendUnavailable:
+        raise ProofRefused("not_ready", f"Nerva refuses to set up {profile.display_name} with this key or "
+                                        "address.") from None
+    shadow = copy.copy(router)
+    shadow._moa_backend_cache = {}
+    slot, name = _SLOTS[profile.model_setting]
+    setattr(shadow, slot, backend)
+    setattr(shadow, name, model)
+    if profile.compatible_choice:
+        # The choice would end one of the owner's endpoints or of a signed package.
+        shadow._compatible_provider_id = profile.id
+        shadow._custom_endpoint_runtime, shadow._custom_endpoint_required = None, False
+        shadow._selected_provider_runtime, shadow._selected_provider_required = None, False
+        shadow._check_selected_cloud_route = lambda _backend, _model, _route: None
+    if slot == "_claude_backend":
+        shadow._claude_available = True
+    else:
+        shadow._cloud_available = True
+    return shadow, backend
+
+
+async def try_choice(router: Any, provider: str, model: str, orch: Any = None, *, send: bool = False) -> dict:
+    """What choosing *provider* and *model* would do, with nothing chosen: whose chats would
+    use it, at which address and with which key; with *send*, one real call through it."""
+    from . import selection_guards
+
+    profile = _profile(provider)
+    if router is None or not callable(getattr(router, "_admin_setting", None)):
+        raise ProofRefused("not_ready", "The hub's model router is not running yet.")
+    if profile is None or not profile.answers_chats or profile.auth_type == "oauth":
+        raise ProofRefused("not_in_use", "No declared provider with that name can be tried here.")
+    shadow, backend = await asyncio.to_thread(_as_if_chosen, router, profile, model)
+    try:
+        def look():
+            found = _found(shadow)
+            route = next((r for r in found if r.backend is backend), None)
+            if route is None:       # another chosen provider would still answer in its place
+                before = next(r for r in found if r.id == "cloud")
+                raise ProofRefused("not_allowed", f"Chats would not use it: {before.name} is chosen and goes "
+                                                  f"before {profile.display_name}.")
+            asked = _ask(shadow, orch)
+            route.used = _reachable(shadow, asked, route, orch)
+            route.when = _describe(shadow, asked, route, [r for r in found if r.backend is not None and r is not route])
+            now = next((r for r in _found(router) if r.id == route.id and r.backend is not None), None)
+            choice = selection_guards.Choice(f"llm.{profile.model_setting}", profile.id, model)
+            return route, _refusal(shadow, route), now, selection_guards.evaluate([choice])
+
+        route, refused, now, findings = await asyncio.to_thread(look)
+        shown = route.public()
+        result = {"provider": route.provider, "name": route.name, "model": route.model, "host": route.host,
+                  "dialect": profile.api_mode, "key": shown["key"], "when": route.when, "used": route.used,
+                  "data_policy": profile.data_policy_for(model)[0], "guards": [f.as_dict() for f in findings],
+                  "now": {"name": now.name, "model": now.model} if now is not None else None, "proof": None}
+        if send:
+            if refused:
+                raise ProofRefused(*refused)
+            if not _IN_FLIGHT.acquire(blocking=False):
+                raise ProofRefused("busy", "Another check is running. Wait for its answer.")
+            try:
+                result["proof"] = await _send(shadow, route)
+            finally:
+                _IN_FLIGHT.release()
+        return result
+    finally:
+        await router._close_backend(backend)
 
 
 async def _send(router: Any, route: Route) -> dict:
@@ -735,4 +830,4 @@ def _charge(route: Route, usage: dict) -> None:
         logger.warning("a connection check was not metered", exc_info=False)
 
 
-__all__ = ["MESSAGE", "ProofRefused", "fallbacks", "in_use", "key_names", "key_pool", "prove", "routes"]
+__all__ = ["MESSAGE", "ProofRefused", "fallbacks", "in_use", "key_names", "key_pool", "prove", "routes", "try_choice"]

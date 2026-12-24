@@ -275,15 +275,12 @@ def data_policy_guard(choice: Choice) -> Finding | None:
 def _adopted_profile_for(choice: Choice):
     """The adopted-from-Hermes profile *choice* selects, or None (a signed package that uses
     the same id is the owner's own declaration and is not this)."""
-    from .hermes_provider_table import ADOPTED_MODEL_PROVIDER_IDS
-
-    if choice.provider not in ADOPTED_MODEL_PROVIDER_IDS or not choice.model:
-        return None
-    if _current_signed_choice(choice):
-        return None
     from .hermes_profiles import is_adopted_profile
 
-    return next((p for p in _profiles_for(choice.provider, choice.model) if is_adopted_profile(p)), None)
+    if not choice.provider or not choice.model:
+        return None
+    profile = next((p for p in _profiles_for(choice.provider, choice.model) if is_adopted_profile(p)), None)
+    return None if profile is None or _current_signed_choice(choice) else profile
 
 
 @register

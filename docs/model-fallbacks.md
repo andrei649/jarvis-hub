@@ -9,8 +9,19 @@ the hub. Providers without a key are named on their own line.
 ```bash
 nerva model            # list
 nerva model --pick     # choose one
+nerva model --try PROVIDER MODEL          # what choosing it would do; sends nothing
+nerva model --try PROVIDER MODEL --send   # the same, with one real test message
 nerva model --measure MODEL   # check a local model: context, memory, speed
 ```
+
+`--try` names a cloud provider that has a key on the hub, such as `deepinfra`. It
+says which agents' chats would use the model, at which host and with which key,
+what would be asked before the choice, and what answers there now. Nothing is
+chosen and running chats go on as before. `--send` sends one short fixed sentence
+through that route, billed like any message, and says whether the saved key left
+with it and what the provider answered. Where no chat could go, nothing is sent.
+Your own endpoints, signed packages and the ChatGPT plan are checked after you
+activate or choose them, with the test message on the Integrations page.
 
 A built-in provider also has a row marked `(type a model ID)`. Gemini, xAI and
 OpenAI Responses accept only the listed models. The command shows the
@@ -18,6 +29,10 @@ destination host and the provider's data policy, and writes only after you type
 `accept`. If the model is expensive, has no known price, or its vendor may train
 on your prompts, the hub says so and asks a second time. The choice applies from
 the next turn.
+
+When the chosen provider has no key, a chat that goes to a cloud is answered by
+Gemini if that has one. With DeepInfra, the ChatGPT plan or a provider this build
+does not know, the message is refused instead.
 
 Gemini and Claude each keep their own model setting. Every other built-in
 provider uses the compatible route, which replaces an active custom endpoint or

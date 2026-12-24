@@ -22,6 +22,9 @@ malformed request cannot echo a key either.
   ``acknowledge_training`` / ``confirm_expensive``, the consent row written to the audit
   log before the choice is stored); an adopted search backend asks the same two
   acknowledgements and its consent row must land before the choice is stored.
+* ``POST /api/admin/integrations/{entry_id}/try`` — H360: a model provider before it is
+  chosen: whose chats would use it, where and with which key; with ``send`` one real call
+  through it. Nothing is stored and the running router keeps its choice.
 * ``DELETE /api/admin/integrations/search-choice`` — back to ``auto``.
 * G19: a **video** provider (adopted from Hermes) is chosen the same way: ``use`` asks the
   data-policy and cost acknowledgements, writes a required ``video_provider_consent`` audit
@@ -512,6 +515,53 @@ async def local_servers_put(body: LocalBody):
             applied = "next use"
     listing = await asyncio.to_thread(_listing)
     return nocache_json({"ok": True, "applied": applied, "local": listing["local"], "in_use": listing["in_use"]})
+
+
+class TryBody(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    model: StrictStr = Field(min_length=1, max_length=256)
+    send: StrictBool = False
+
+
+@router.post("/api/admin/integrations/{entry_id}/try", dependencies=WRITE_GUARDS)
+async def integration_try(body: TryBody, principal: Annotated[Any, Depends(owner_web_principal)],
+                          entry_id: str = Path(pattern=ENTRY_PATTERN)):
+    """What choosing this provider and model would do, without choosing it; with ``send``, one
+    real, billed call through it (``selection_proof.try_choice``). Nothing is stored."""
+    from agents.core import integrations_catalog
+    from agents.core.llm import selection_proof
+    from agents.core.managed_scope import check_setting_write
+    from agents.core.orchestrator import bind_turn_principal, reset_turn_principal
+
+    from . import admin
+
+    entry = _entry(entry_id)
+    if entry is None or entry.kind != integrations_catalog.KIND_MODEL:
+        return _not_found()
+    model = body.model.strip()
+    if not model:
+        return nocache_json({"error": "model_required", "detail": "name the model to try"}, status_code=422)
+    try:                                          # G1: what a pin forbids to choose is not tried either
+        for key, value in admin._builtin_values(entry.name, model).items():
+            check_setting_write("llm", key, value)
+    except ManagedRefused as exc:
+        return await _managed_refused(exc)
+    if body.send:
+        key = integrations_catalog._key_state(entry)
+        if key["set"] and not _may_probe(entry, key):
+            return nocache_json({"error": "shared_key", "detail": f"the key in effect ({key['name']}) was not given for "
+                                 f"{entry.display_name}, so it is not sent there"}, status_code=409)
+    token = bind_turn_principal(principal)
+    try:
+        result = await selection_proof.try_choice(_live_router(), entry.name, model, get_orch(), send=body.send)
+    except selection_proof.ProofRefused as exc:
+        return nocache_json({"error": exc.reason, "detail": exc.detail}, status_code=409)
+    finally:
+        reset_turn_principal(token)
+    if result["proof"] is not None:
+        await _audit(f"integrations: {entry.name} tried before choosing it ({result['host']}): "
+                     f"{result['proof']['verdict']}", "model_connection_check")
+    return nocache_json({"trial": result})
 
 
 class ProofBody(BaseModel):

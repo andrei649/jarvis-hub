@@ -596,10 +596,10 @@ async def test_an_invalid_selection_records_no_consent_even_when_confirmed(monke
 
 
 def test_the_provider_options_match_the_pinnable_providers(store):
-    from agents.core.llm.job_selection import PROVIDERS
+    from agents.core.llm.job_selection import pinnable_providers
 
     [row] = [r for r in store.DEFAULTS if r["category"] == "autonomy" and r["key"] == "subagent_provider"]
-    assert set(row["opts"]) == {""} | set(PROVIDERS)
+    assert set(row["opts"]) == {""} | set(pinnable_providers())
 
 
 @pytest.mark.parametrize("key,value", [

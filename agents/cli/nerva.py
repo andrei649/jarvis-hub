@@ -328,6 +328,10 @@ def build_parser() -> argparse.ArgumentParser:
     mode.add_argument("--measure", metavar="MODEL", help="measure an installed local model on the hub's computer: the "
                       "context that works, memory and speed (minutes; it loads the model). Write ollama:NAME or "
                       "lm-studio:NAME when both servers have it")
+    mode.add_argument("--try", dest="try_model", nargs=2, metavar=("PROVIDER", "MODEL"),
+                      help="show whose chats a cloud provider and model would answer, without choosing them")
+    model.add_argument("--send", action="store_true",
+                       help="with --try: send one short fixed test message through it (billed like any message)")
     from .mcp_catalog import register_parser as configure_mcp_catalog
     configure_mcp_catalog(verbs)
     from .rooms import register_parser as configure_rooms

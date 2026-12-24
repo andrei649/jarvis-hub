@@ -86,6 +86,7 @@ w secrets command remove-extension acme-keys
 w secrets command disable
 h agents config jarvis --surface web --model inherit
 h provider custom create --key k --name n --base-url http://127.0.0.1:9 --model m --auth-type none --data-policy local --header "A: b"
+h model --try acme some-model
 h provider custom configure k --revision 1 --header "A: b"
 h mcp install x --input A=b
 h mcp add x --url https://mcp.example --trust read-only --auth oauth --key-header X-A --secret S --allow a --deny b --timeout 5 --connect-timeout 5 --test

@@ -173,6 +173,32 @@ describe('Integrations panel', () => {
     expect(screen.queryByRole('alertdialog')).toBeNull();
   });
 
+  it('tries a model without choosing it: looks first, sends only when asked, and drops the result for another model (H360)', async () => {
+    const trial = (proof) => ({ trial: { provider: 'deepseek', name: 'DeepSeek', model: 'deepseek-v4-pro', host: 'api.deepseek.com',
+      key: { kind: 'key', name: 'DEEPSEEK_API_KEY', hint: '…7788' }, when: 'Chats with every agent except frigga use it.', used: true,
+      data_policy: 'unknown', guards: [{ message: 'how this vendor handles your prompts has not been verified' }],
+      now: { name: 'OpenRouter', model: 'vendor/one' }, proof } });
+    const calls = hub((url, method, body) => (method === 'POST'
+      ? { status: 200, body: trial(body.send ? { ok: true, verdict: 'proven', message: 'DeepSeek answered.' } : null) }
+      : { status: 200, body: listing([DEEPSEEK]) }));
+    render(<IntegrationsPanel />);
+    fireEvent.click(await screen.findByRole('button', { name: 'manage DeepSeek' }));
+    fireEvent.click(screen.getByRole('button', { name: 'see what choosing DeepSeek would do' }));
+    const seen = await screen.findByRole('group', { name: 'DeepSeek, if you choose it' });
+    expect(seen.textContent).toContain('Chats with every agent except frigga use it.');
+    expect(seen.textContent).toContain('Now OpenRouter (vendor/one) answers there.');
+    expect(seen.textContent).toContain('Choosing it asks you first: how this vendor handles your prompts has not been verified');
+    expect(within(seen).queryByText('proven')).toBeNull();
+    fireEvent.click(within(seen).getByRole('button', { name: 'send one test message to DeepSeek' }));
+    await screen.findByText('proven');
+    const posts = calls.filter((c) => c.method === 'POST');
+    expect(posts.map((c) => [c.url.split('/api/')[1], c.body])).toEqual([
+      ['admin/integrations/model.deepseek/try', { model: 'deepseek-v4-pro', send: false }],
+      ['admin/integrations/model.deepseek/try', { model: 'deepseek-v4-pro', send: true }]]);
+    fireEvent.change(screen.getByLabelText('Model'), { target: { value: 'deepseek-flash' } });
+    expect(screen.queryByRole('group', { name: 'DeepSeek, if you choose it' })).toBeNull();
+  });
+
   it('cancel on the consent card sends nothing more', async () => {
     const calls = hub((url, method) => (method === 'POST'
       ? { status: 409, body: { error: 'selection_guard', needs: ['acknowledge_training'], guards: [{ guard: 'data_policy', needs: 'acknowledge_training', setting: 'JARVIS_WEB_BACKEND', provider: 'exa', model: '', message: 'Exa receives your search queries' }] } }

@@ -210,6 +210,15 @@ def _profile_payload(profile: ProviderProfile) -> dict:
     return {item.name: _plain(getattr(profile, item.name)) for item in fields(ProviderProfile)}
 
 
+def _same_declaration(profile: ProviderProfile, signed: dict) -> bool:
+    """Whether *profile* says exactly what was signed. A field this build knows and the signed
+    declaration does not (it was signed by an earlier build) must have its default."""
+    payload = _profile_payload(profile)
+    plain = _profile_payload(ProviderProfile(profile.id, profile.display_name, profile.backend_kind))
+    return signed == {name: value for name, value in payload.items()
+                      if name in signed or value != plain[name]}
+
+
 def _fingerprint(info: os.stat_result) -> tuple[int, int, int, int, int, int]:
     return (info.st_dev, info.st_ino, info.st_mode, info.st_size,
             info.st_mtime_ns, info.st_ctime_ns)
@@ -595,7 +604,7 @@ class ProviderPackageStore:
             if not self.signing.verify(manifest, signature):
                 raise ValueError("invalid managed signature")
             profile = ProviderProfile(**manifest["profile"])
-            if _profile_payload(profile) != manifest["profile"]:
+            if not _same_declaration(profile, manifest["profile"]):
                 raise ValueError("profile changed during reconstruction")
             members = tuple(
                 (item["path"], base64.b64decode(item["data"], validate=True))

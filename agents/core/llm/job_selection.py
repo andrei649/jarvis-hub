@@ -5,7 +5,14 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 
-PROVIDERS = frozenset({'lm-studio', 'ollama', 'gemini', 'anthropic', 'openrouter', 'openai-compatible'})
+
+def pinnable_providers():
+    """The declared providers a job or a sub-agent may name: every one that answers chats, but
+    not a sign-in (the ChatGPT plan answers the owner's own web messages only)."""
+    from .providers import list_profiles
+
+    return tuple(profile.id for profile in list_profiles()
+                 if profile.auth_type != 'oauth' and (profile.answers_chats or 'local' in profile.capabilities))
 
 
 class SelectionError(RuntimeError):
@@ -41,7 +48,7 @@ def validate_pins(options):
         provider = options['provider']
         if not isinstance(provider, str):
             raise ValueError('provider must name a configured model adapter')
-        if provider not in PROVIDERS:
+        if provider not in pinnable_providers():
             from .provider_selection import read_selection
             selected = read_selection()
             if selected is None or selected.binding.provider_id != provider:

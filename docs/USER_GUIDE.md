@@ -122,6 +122,10 @@ own, see [Write a skill](SKILL_AUTHORING.md).
   provider bills it and it counts towards the day's cost. Nothing is sent where no chat could go
   (`JARVIS_STRICT_LOCAL`, the daily limit reached, no agent that uses the provider).
   The result disappears when the key, the address or the model changes.
+- **Try it without choosing it**, on a provider's own line: type a model and Nerva shows which
+  agents' chats it would answer, where they would go, with which key, and what choosing it asks
+  first. "send one test message" then makes one real, billed call through it. What you use now
+  stays in use. In a terminal: `nerva model --try PROVIDER MODEL`, with `--send` for the message.
 - **Another model in the settings.** A model, provider or address saved in the Admin settings, an
   import, a reset or its undo is in use as soon as it is saved. One written another way (the
   terminal, a restored backup) is in use within half a minute; until then the line says what the

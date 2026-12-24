@@ -105,7 +105,7 @@ _LOCAL_UNREACHABLE = (
 )
 
 
-#: The provider ids a local backend's failure is noted under (job_selection.PROVIDERS).
+#: The provider ids a local backend's failure is noted under (the ids of their declarations).
 _LOCAL_PROVIDER_IDS = {"LM Studio": "lm-studio", "Ollama": "ollama"}
 
 

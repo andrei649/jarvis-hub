@@ -16,6 +16,8 @@ BUILTIN = "/api/admin/llm/builtin-models"
 POLICIES = ("local", "no-training", "trains-on-inputs", "unknown")
 RUNTIME = "/api/status/runtime"
 MEASURE = "/api/models/local/measure"
+TRY = "/api/admin/integrations/model.{}/try"
+TRY_SECONDS = 120.0          # the hub waits up to 90 for the provider's answer
 POLL_SECONDS = 2.0
 
 
@@ -306,6 +308,34 @@ def _select_builtin(client, item, ctx):
                for row in result["providers"])
 
 
+def _try(client, provider, model, send, ctx):
+    """What choosing *provider* and *model* would do (H360). The hub's choice stays as it is."""
+    from .nerva import EXIT_FAILED, EXIT_OK
+
+    try:
+        trial = client.post(TRY.format(quote(provider, safe="")), {"model": model, "send": send},
+                            timeout=TRY_SECONDS if send else None)["trial"]
+    except HubError as exc:
+        if exc.status not in (404, 409, 422):
+            raise
+        why = f"The hub has no such provider: {provider}" if exc.status == 404 else exc.reason
+        ctx.err.write(f"Nothing was sent. {_plain(why)}\n")
+        return EXIT_FAILED
+    key, now, proof = trial["key"], trial["now"], trial["proof"]
+    ctx.say(_plain(f"If you choose it: {trial['name']}  {trial['model']}  {trial['host']}  {key['name']} {key['hint'] or ''}"))
+    ctx.say(_plain(trial["when"]))
+    if now:
+        ctx.say(_plain(f"Now {now['name']} ({now['model']}) answers there."))
+    for guard in trial["guards"]:
+        ctx.say(_plain("Choosing it asks you first: " + guard["message"]))
+    if proof is None:
+        ctx.say("Nothing was sent and nothing was chosen. Add --send to send one short test message.")
+        return EXIT_OK
+    ctx.say(_plain(("Proven. " if proof["ok"] else "Not proven. ") + proof["message"]))
+    ctx.say("Nothing was chosen.")
+    return EXIT_OK if proof["ok"] else EXIT_FAILED
+
+
 def run(ns, ctx):
     from agents.core.paths import profile_error, profile_name
 
@@ -330,6 +360,10 @@ def run(ns, ctx):
         host = _label(address.scheme + "://" + address.netloc.rpartition("@")[2])
         if ns.measure:
             return _measure(client, ns.measure, ctx)
+        if ns.try_model:
+            return _try(client, *ns.try_model, ns.send, ctx)
+        if ns.send:
+            raise argparse.ArgumentTypeError("--send goes with --try PROVIDER MODEL")
         choices, unavailable, setup, compatible = _catalog(client)
         if ns.json:
             ctx.dump(
