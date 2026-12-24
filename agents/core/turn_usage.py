@@ -37,6 +37,7 @@ _MODEL_NAME = re.compile(r"\A[\x21-\x7e]{1,256}\Z")
 _CURRENT: ContextVar[TurnUsage | None] = ContextVar("turn_usage_collector", default=None)
 _MODEL: ContextVar[_Generation | None] = ContextVar("turn_usage_model", default=None)
 _SHARE: ContextVar[_Share | None] = ContextVar("turn_usage_share", default=None)
+_PART: ContextVar[TurnUsage | None] = ContextVar("turn_usage_part", default=None)
 
 
 def _identity(value: Any, limit: int) -> str | None:
@@ -512,6 +513,10 @@ class TurnUsage:
             self._price_checked = min(filter(None, (self._price_checked, price["checked"])))
             self._add_cost(pair, amount)
 
+    def count(self, usage: Any) -> None:
+        """What a tool turn returned: the tool loop publishes it once this scope has closed."""
+        self._usage(usage, _owner())
+
     def _add_cost(self, pair: _Pair, amount: float) -> None:
         if not math.isfinite(amount) or not 0 <= amount <= _MAX_COST:
             pair.unknown_cost = True
@@ -694,15 +699,48 @@ def wire_model_usage_scope(*, model: str, route: str):
 
 
 @contextmanager
+def part_usage_scope(*, model: str, route: str):
+    """One model of several that answer together: its calls stay on the turn's receipt, and the
+    collector this yields counts them apart. Unlike :func:`model_usage_scope`, a member nothing
+    was sent to (its server is down) leaves the receipt whole: see :func:`note_unseen_call`."""
+    collector, parent = _CURRENT.get(), _MODEL.get()
+    inherited = parent if parent is not None and parent.active and parent.collector is collector else None
+    generation = _Generation(collector, shown_model(model), route, None, False,
+                             inherited.agent_id if inherited else None, inherited) if collector else None
+    part = TurnUsage()
+    tokens = _MODEL.set(generation), _PART.set(part)
+    try:
+        yield part
+    finally:
+        part.close()
+        if generation is not None:
+            generation.active = False
+        _PART.reset(tokens[1])
+        _MODEL.reset(tokens[0])
+
+
+def note_unseen_call() -> None:
+    """A model answered and no request of it was observed: the turn's totals are not whole."""
+    collector = _CURRENT.get()
+    if collector is not None:
+        with collector._lock:
+            if not collector._closed:
+                collector._unattributed = True
+                collector._poison_cache()
+
+
+@contextmanager
 def detached_turn_usage():
     """Keep background work outside the active request's spend receipt."""
     from .turn_stops import detached_turn_stops
     current = _CURRENT.set(None)
     model = _MODEL.set(None)
+    part = _PART.set(None)
     try:
         with detached_turn_stops():
             yield
     finally:
+        _PART.reset(part)
         _MODEL.reset(model)
         _CURRENT.reset(current)
 
@@ -742,11 +780,13 @@ def record_dispatch(provider: str, request: Any, *,
             started = entry.started
         else:
             started = float("nan")  # A mismatched bridge cannot publish a rate.
-    collector._dispatch(_identity(provider, _MAX_PROVIDER), selected_model,
-                        generation.route if generation is not None else "",
-                        request, _owner(), generation.context_window if generation is not None else None,
-                        generation.primary if generation is not None else False,
-                        generation.agent_id if generation is not None else None, started, price)
+    for counted in (collector, _PART.get()):
+        if counted is not None:
+            counted._dispatch(_identity(provider, _MAX_PROVIDER), selected_model,
+                              generation.route if generation is not None else "",
+                              request, _owner(), generation.context_window if generation is not None else None,
+                              generation.primary if generation is not None else False,
+                              generation.agent_id if generation is not None else None, started, price)
 
 
 def invalidate_current_cache_epoch() -> None:
@@ -760,6 +800,9 @@ def record_usage(usage: Any) -> None:
     from .llm import cloud_ledger
 
     cloud_ledger.settle(usage)             # H370: the day's ledger, also outside a turn
+    part = _PART.get()
+    if part is not None:
+        part._usage(usage, _owner())
     collector = _CURRENT.get()
     if collector is not None:
         collector._usage(usage, _owner())

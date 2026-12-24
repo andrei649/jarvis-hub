@@ -77,6 +77,8 @@ async def preview(orch, request):
         # H076: the destination named here is the one the conversation's own choice sends to.
         with session_runtime.peek(orch, channel="web", session=request.session_id):
             backend, model, route = orch.llm_router.select_backend(request.agent, request.message)
+        if route in ("local-moa", "hybrid-moa"):
+            raise ValueError("a consent names one destination, and a committee has several")
         target = data_handling.resolve(orch.llm_router, backend, model, route)
     except Exception:
         raise HTTPException(409, "cloud_history_route_unavailable") from None
@@ -135,6 +137,14 @@ def web_turn_active():
     return _turn.get() is not None
 
 
+def command_words(words: str) -> None:
+    """A ``/moa`` message: *words* are what the owner typed after the preset, so they are this
+    turn's message. Anything that is not the end of the typed message changes nothing."""
+    scope = _turn.get()
+    if scope is not None and scope.active and words and scope.turn.message.rstrip().endswith(words):
+        scope.turn = replace(scope.turn, message=words)
+
+
 def web_message() -> str | None:
     """The HTTP request's own words in a web chat turn, before anything was added."""
     scope = _turn.get()
@@ -183,6 +193,11 @@ def cloud_prompt(router, backend, model, agent, session_id, *, fallback=False):
     scope = _turn.get()
     if scope is None:
         return None
+    from .llm.moa import committee_of
+
+    committee = committee_of(backend)
+    if committee is not None:           # its aggregator reads the prompt; it shows each cloud member its own
+        backend, model, _route = committee.writer
     target = data_handling.resolve(router, backend, model)
     if target.policy == "local":
         return None
@@ -243,6 +258,17 @@ def cloud_dispatch(dispatch):
         yield
     finally:
         physical.active = False
+        _dispatch.reset(token)
+
+
+@contextmanager
+def member_dispatch(dispatch):
+    """One model of a committee: its own permission, or none, never the one of the model beside it."""
+    token = _dispatch.set(None)
+    try:
+        with cloud_dispatch(dispatch):
+            yield
+    finally:
         _dispatch.reset(token)
 
 

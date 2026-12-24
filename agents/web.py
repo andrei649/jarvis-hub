@@ -2110,13 +2110,13 @@ async def _message_model(req: ChatRequest, request: Request):
     if not _web_principal(request).admin:
         raise HTTPException(status_code=403, detail="message_model_owner_required")
     from agents.core.runtime_commands import asks_a_model, choose_for_message
-    from agents.core.session_runtime import LOCAL_PROVIDERS, RuntimeChoiceError
+    from agents.core.session_runtime import RuntimeChoiceError, stays_local
     if not asks_a_model(orch, req.message):
         return None, None
     try:
         choice = await choose_for_message(orch, req.model, req.provider, req.agent)
         # chat_cloud_history.cloud_prompt refuses these to a cloud model, inside the turn.
-        if choice["provider"] not in LOCAL_PROVIDERS and (req.preload_skills or req.message.lstrip().startswith("/")):
+        if not stays_local(**choice) and (req.preload_skills or req.message.lstrip().startswith("/")):
             raise RuntimeChoiceError("A message that starts with / or carries a skill is answered only by a local model "
                                      f"in this chat, not by {choice['provider']}:{choice['model']}. Nothing was sent.")
         return choice, None

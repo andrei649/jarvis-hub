@@ -158,7 +158,7 @@ def hard_local_moa_call(method):
         from .hybrid_router import LOCAL_ONLY_AGENTS
 
         if ((self._agent_id not in LOCAL_ONLY_AGENTS
-             and not strict_local())
+             and not self.preset.local_only and not strict_local())
                 or physical_local_required()):
             return await method(self, *args, **kwargs)
         with physical_local_scope():

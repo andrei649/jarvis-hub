@@ -217,11 +217,15 @@ def _committee(name: str, row: Any) -> tuple[Any, str]:
     return (None, blocked) if blocked else (preset, "")
 
 
-_COMMITTEE_KEYS = frozenset({"description", "proposers", "aggregator", "min_quorum", "timeout_s", "temperature"})
+_COMMITTEE_KEYS = frozenset({"description", "proposers", "aggregator", "min_quorum", "timeout_s", "temperature",
+                             "local_only", "proposer_max_tokens", "redact_proposals"})
 
 
 def _committee_row(preset: Any) -> dict[str, Any]:
     row = {key: getattr(preset, key) for key in _COMMITTEE_KEYS}
+    for key in ("local_only", "proposer_max_tokens", "redact_proposals"):    # an older hub knows no such key
+        if not row[key]:
+            del row[key]
     return {**row, "proposers": list(preset.proposers)}
 
 

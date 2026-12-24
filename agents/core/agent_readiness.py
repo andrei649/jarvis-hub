@@ -213,7 +213,7 @@ def _refused(router: Any, agent_id: str, exc: Exception | None) -> dict[str, Any
 
 def _chosen_refused(router: Any, frame: Any) -> dict[str, Any]:
     """The model set for this agent alone, when it cannot answer; no other one stands in."""
-    if frame is not None and frame.local:
+    if frame is not None and frame.local and frame.provider != "moa":
         up = router._ollama_available if frame.provider == "ollama" else router._local_available
         if not up:
             return _local_down(router, only=frame.provider)

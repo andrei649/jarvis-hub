@@ -1024,6 +1024,7 @@ NOT_MEMORY = {
     "agents/core/hub_update.py: reasons",
     "agents/core/identity_manifest.py: store",
     "agents/core/llm/gemini_cache.py: self",
+    "agents/core/llm/moa.py: call",                                        # a model's token counts, for the bill
     "agents/core/llm/responses_dialect.py: pending",
     "agents/core/llm/video_policy.py: client.event_hooks['request']",
     "agents/core/llm/vision_policy.py: backend.client.event_hooks['request']",

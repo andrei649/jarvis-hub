@@ -1151,6 +1151,7 @@ class Agent:
             sink = capture_h391_usage
         from . import trajectory  # H652: the whole turn, kept for training export (opt-in)
         from .llm.local_fallback import fallback_models, record_answer
+        from .llm.moa import CommitteeUnanswered
         from .llm.turn_retry import answer_retries, noted_failures, report_failure
         from .session_runtime import answering, note_answer
         with (fallback_models() as alternatives,
@@ -1162,18 +1163,25 @@ class Agent:
             # that left it without an answer is what the turn reports.
             with no_think_scope, answering() as call, answer_retries(wall_seconds), \
                     noted_failures() as failures:
-                response = await self._generate_response(
-                    backend, model, prompt, system, max_tokens, temperature,
-                    on_token=on_token, wall_seconds=wall_seconds,
-                    usage_sink=observer if sink is not None else None,
-                    effective_window=effective_window,
-                    prepared_route=prepared_route,
-                    cached_input_tokens=cached_input_tokens,
-                    compaction=compaction if compaction is not None and compaction.session_id == sid else None,
-                    **({"recoverable_ollama": recoverable_ollama} if recoverable_ollama else {}),
-                    **({"deadline": deadline} if deadline is not None else {}),
-                    **({"uncached_prompt": uncached_prompt} if uncached_prompt is not None else {}),
-                )
+                try:
+                    response = await self._generate_response(
+                        backend, model, prompt, system, max_tokens, temperature,
+                        on_token=on_token, wall_seconds=wall_seconds,
+                        usage_sink=observer if sink is not None else None,
+                        effective_window=effective_window,
+                        prepared_route=prepared_route,
+                        cached_input_tokens=cached_input_tokens,
+                        compaction=compaction if compaction is not None and compaction.session_id == sid else None,
+                        **({"recoverable_ollama": recoverable_ollama} if recoverable_ollama else {}),
+                        **({"deadline": deadline} if deadline is not None else {}),
+                        **({"uncached_prompt": uncached_prompt} if uncached_prompt is not None else {}),
+                    )
+                except CommitteeUnanswered as exc:      # H375: a failed answer that names who was silent
+                    response = exc.reply()
+                    if on_token is not None:
+                        emitted = on_token(response)
+                        if inspect.isawaitable(emitted):
+                            await emitted
             report_failure(failures, response)
             if getattr(self, "id", None) in alternatives:
                 # H374: the audit log names the provider and model that really answered.
@@ -1779,6 +1787,11 @@ class Agent:
                         model = routed_model
                 else:
                     backend, _ = res
+            from .llm.moa import committee_of
+
+            committee = committee_of(backend)
+            if committee is not None:       # H599: joining answers is no question for advisors
+                backend, model, route_name = committee.writer
             backend = bind_guardrails(self.guardrails, backend)
 
             # H22.5 — best-effort local model residency, same guarded pattern as

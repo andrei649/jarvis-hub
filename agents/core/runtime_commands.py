@@ -8,6 +8,7 @@ again on every turn; this module only records a choice and says what it means.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 from typing import Any
@@ -94,6 +95,31 @@ async def _away_problem(orch: Any, provider: str, name: str, scope: str) -> str 
     return f"{said}, and a hub-wide choice is always a local model" if scope == "global" else None
 
 
+async def choose_committee(orch: Any, name: str, scope: str = "message") -> dict[str, str]:
+    """H375: the Mixture-of-Agents preset *name* as a model choice, checked as any other is."""
+    from .llm import moa
+    from .llm.selection_guards import UnsafeLocalModel, choices_from_moa, refuse_unsafe_local
+
+    presets = {p.name: p for p in await asyncio.to_thread(moa.list_presets)}
+    if name not in presets:
+        known = ", ".join(presets) or "none; make one in Admin → MoA Committees or with `nerva moa set`"
+        raise runtime.RuntimeChoiceError(
+            f"There is no Mixture-of-Agents preset named {name[:64] or '(nothing)'}. Saved: {known}. Nothing changed.")
+    if scope == "global":
+        raise runtime.RuntimeChoiceError(
+            f"A preset for every conversation is set with `nerva moa activate {name}` or in Admin → MoA "
+            "Committees. Nothing changed.")
+    allowed = runtime._setting(orch, runtime.CLOUD_SETTING, False) is True
+    problem = runtime.committee_problem(getattr(orch, "llm_router", None), name, allowed=allowed)
+    if problem:
+        raise runtime.RuntimeChoiceError(f"Not set: {problem}. Nothing changed.")
+    try:
+        await asyncio.to_thread(lambda: refuse_unsafe_local(choices_from_moa(presets[name])))
+    except UnsafeLocalModel as exc:
+        raise runtime.RuntimeChoiceError(f"{str(exc).rstrip('.')}. Nothing changed.") from None
+    return {"provider": runtime.COMMITTEE, "model": name}
+
+
 async def choose_model(orch: Any, target: str, scope: str, *, command: str = "/model ",
                        named: str = "") -> dict[str, str]:
     """The provider and model *target* names, checked against what this hub can use now.
@@ -107,9 +133,8 @@ async def choose_model(orch: Any, target: str, scope: str, *, command: str = "/m
             prefix.lower() == compatible or await _other_name(prefix, rest, compatible, target)):
         provider = compatible
     provider = named or provider
-    if prefix.lower() == "moa":
-        raise runtime.RuntimeChoiceError(
-            "A Mixture-of-Agents preset is a hub setting, not a chat choice; nothing changed.")
+    if provider == runtime.COMMITTEE or not named and separator and prefix.lower() == runtime.COMMITTEE:
+        return await choose_committee(orch, rest if prefix.lower() == runtime.COMMITTEE else target, scope)
     name = rest if provider and not named else target
     if not runtime._MODEL_RE.fullmatch(name):
         raise runtime.RuntimeChoiceError("That is not a model name; nothing changed.")
@@ -179,6 +204,8 @@ def _provider_named(router: Any, name: str) -> str:
     from .llm.providers import get_profile
 
     asked = name.strip().lower()
+    if asked == runtime.COMMITTEE:
+        return asked
     provider = runtime.PROVIDER_ALIASES.get(asked, asked)
     compatible = str(getattr(router, "_compatible_provider_id", "") or "")
     if provider != compatible and provider not in runtime.PROVIDER_LABELS:
@@ -230,7 +257,7 @@ async def choose_for_message(orch: Any, model: str | None, provider: str | None,
         if agent == "howard" and label != f"ollama:{router.get_howard_model()}":
             raise runtime.RuntimeChoiceError("howard always works with his own local model "
                                              f"(ollama:{router.get_howard_model()}), so {label} cannot answer for him.")
-        if (choice["provider"] not in runtime.LOCAL_PROVIDERS or cloud_name(choice["model"])) and (
+        if (not runtime.stays_local(**choice) or cloud_name(choice["model"])) and (
                 agent in LOCAL_ONLY_AGENTS or router.get_agent_policy(agent) == POLICY_LOCAL):
             raise runtime.RuntimeChoiceError(f"{agent} answers only on this machine, so {label} cannot answer for it.")
     except runtime.RuntimeChoiceError as exc:
@@ -274,7 +301,16 @@ async def message_models(orch: Any) -> dict[str, Any]:
         problem = runtime.cloud_problem(router, provider, current, allowed=allowed)
         cloud.append({"provider": provider, "name": name, "problem": problem or "", "models": [
             {"model": model, "about": facts(provider, model)} for model in dict.fromkeys(filter(None, models))]})
-    return {"local": local, "cloud": cloud}
+    return {"local": local, "cloud": cloud, "committees": await _committees(router, allowed)}
+
+
+async def _committees(router: Any, allowed: bool) -> list[dict[str, Any]]:
+    from .llm.moa import list_presets
+
+    return [{"provider": runtime.COMMITTEE, "model": p.name, "about": p.description, "local": p.is_pure_local,
+             "members": [*p.proposers, p.aggregator],
+             "problem": runtime.committee_problem(router, p.name, allowed=allowed) or ""}
+            for p in await asyncio.to_thread(list_presets)]
 
 
 async def model_command(ctx: Any) -> str:
@@ -298,7 +334,9 @@ async def model_command(ctx: Any) -> str:
         logger.warning("/model could not save the choice", exc_info=True)
         return _NOT_SAVED
     label = f"{choice['provider']}:{choice['model']}"
-    if choice["provider"] in runtime.LOCAL_PROVIDERS:
+    if choice["provider"] == runtime.COMMITTEE:
+        where = await _committee_words(choice["model"])
+    elif choice["provider"] in runtime.LOCAL_PROVIDERS:
         where = "It runs on the server this hub calls local; if that server is down, the message is refused, not sent elsewhere."
     else:
         where = (f"Your messages here now leave this machine for {runtime.PROVIDER_LABELS.get(choice['provider'], choice['provider'])}. "
@@ -309,6 +347,19 @@ async def model_command(ctx: Any) -> str:
     smaller = await switch_warning(ctx.orch, _session(ctx), was, await _reads(ctx)) if was else ""      # H434
     return (f"{label} now answers {_SCOPE_WORDS[scope]}. {where} /model default undoes it."
             + smaller + _still_next(ctx, scope, "model"))
+
+
+async def _committee_words(name: str) -> str:
+    from .llm.moa import get_preset
+
+    preset = await asyncio.to_thread(get_preset, name)
+    if preset is None:
+        return ""
+    members = [*preset.proposers, preset.aggregator]
+    where = ("all on this hub's own servers" if preset.is_pure_local else
+             "and your messages here leave this machine for its cloud members")
+    return (f"Each message is sent to {len(members)} models, {where}: {', '.join(preset.proposers)} advise and "
+            f"{preset.aggregator} writes the reply. Each of them costs what it costs alone.")
 
 
 def _price_words(choice: dict[str, str]) -> str:
@@ -476,6 +527,8 @@ async def effective_report(ctx: Any) -> str:
                          f"{runtime.SOURCES[state['source']]}")
             if not frame.model:
                 lines.append("A long message, or another agent, may be routed differently.")
+            elif frame.provider == runtime.COMMITTEE:
+                lines.append(await _committee_words(frame.model))
             elif frame.local:
                 lines.append("howard always works with his own local model.")
             else:

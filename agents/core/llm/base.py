@@ -307,6 +307,7 @@ BACKEND_FAILURE_PREFIXES = (
     "⚠️ The local ",
     "⚠️ The model spent its whole answer budget thinking",
     "⚠️ The model finished without a visible answer", CONTENT_REFUSED_REPLY, OUTPUT_LIMIT_REPLY,
+    "⚠️ The committee moa:",                          # moa.UNANSWERED_PREFIX (H375)
     "[Claude API error", "[Claude API stream error", "[OpenRouter error]", "[Gemini error",
     "[OpenAI Responses error", "[xAI Responses error", "[VLM error]", ENDPOINT_FAILURE_PREFIX,
 )

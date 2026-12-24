@@ -322,6 +322,7 @@ TIMEOUT_MIN_SECONDS = 1.0
 TIMEOUT_MAX_SECONDS = 3600.0
 DEFAULT_AGENT_TIMEOUT = 120.0
 DEFAULT_REASONING_TIMEOUT = 600.0
+COMMITTEE_SLACK_SECONDS = 30.0
 # The route the hybrid router names for the local thinking slot (hybrid_router.py).
 REASONING_ROUTE = "local-deep"
 TIMEOUT_FLOOR_FLAT = "flat"
@@ -3377,12 +3378,19 @@ class Orchestrator:
             from .plan_commands import begin_plan_turn
 
             begin_plan_turn(str(self.session_id or ""), getattr(rewrite, "path", ""))
+        elif outcome.name == "moa":
+            from .chat_cloud_history import command_words
+
+            command_words(prompt)
         return prompt
 
     def _one_writer(self, intent) -> str:
-        """The one agent that answers a continued command: the best match for its task."""
+        """The one agent that answers a continued command: the best match for its task that uses the
+        model the command chose, when it chose one (``/moa``)."""
         agents = self._route_candidates(intent) if intent.target_agents else []
-        return next((agent for agent in agents if agent in self.agents), "jarvis")
+        router = getattr(self, "llm_router", None)
+        return next((agent for agent in agents if agent in self.agents
+                     and session_runtime.takes_the_choice(router, agent)), "jarvis")
 
     def _command_name_taken(self, word: str) -> bool:
         """Canonical commands, aliases and owner shortcuts precede skill namespaces."""
@@ -3931,6 +3939,9 @@ class Orchestrator:
         except Exception:
             logger.debug("personality overlay not forgotten for %s", session_id, exc_info=True)
         try:  # H076 — nor a /model or /reasoning choice
+            from .llm.moa import forget_run
+
+            forget_run(session_id)
             session_runtime.default_store().forget(session_id)
         except Exception:
             logger.debug("model choice not forgotten for %s", session_id, exc_info=True)
@@ -4443,8 +4454,9 @@ class Orchestrator:
         used did, for the turn's bill."""
         from .llm.local_fallback import ModelCalls
 
-        rows = answer.billed(route_name) if answer is not None else [
-            ModelCalls(model, route_name, usage, endpoint=endpoint)]
+        rows = (turn_meter() or {}).get("_committee_calls", {}).pop(agent_id, None) or (   # H599: each member's own
+            answer.billed(route_name) if answer is not None else [
+                ModelCalls(model, route_name, usage, endpoint=endpoint)])
         last = rows[-1]
         if isinstance(reply, str) and reply.strip() and not is_failed_turn_reply(agent_id, reply.lstrip()):
             last.answered = True
@@ -4462,7 +4474,7 @@ class Orchestrator:
         from .cost_tracker import route_bills_nothing
 
         maps = turn_meter() or {}
-        runs = list(maps.pop("_last_model_calls", {}).items())
+        runs = [*maps.pop("_last_model_calls", {}).items(), *maps.pop("_committee_calls", {}).items()]
         if merged := maps.pop("_last_merge_calls", None):
             runs.append(("jarvis", merged))
         bill: dict[str, list[dict]] = {}
@@ -7688,6 +7700,11 @@ class Orchestrator:
         )
         base = min(max(TIMEOUT_MIN_SECONDS, base), TIMEOUT_MAX_SECONDS)
         from .llm.base import OllamaBackend
+        from .llm.moa import committee_of
+
+        committee = committee_of(backend)
+        if committee is not None:       # H599: its own limits are per model; the turn outlasts them
+            base = min(max(base, committee.longest_answer_seconds + COMMITTEE_SLACK_SECONDS), TIMEOUT_MAX_SECONDS)
 
         native = backend._backend if isinstance(backend, GuardrailsEngine) else backend
         known_alias = isinstance(native, OllamaBackend) and model in native.reasoning_models

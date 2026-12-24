@@ -1164,10 +1164,11 @@ class HybridRouter(LLMRouter):
 
     def check_data_handling(self, backend, model, route="", *, actual_use=True):
         """Fresh H513 dispatch check; never wrap or replace the selected backend."""
-        inner = getattr(backend, "_backend", backend) if type(backend).__name__ == "_ScopedBackend" else backend
-        moa_auth = getattr(inner, "authorize_data_handling", None)
-        if callable(moa_auth):
-            return moa_auth(actual_use=actual_use)
+        from .moa import committee_of
+
+        committee = committee_of(backend)       # also under the guardrails: every member, not its aggregator alone
+        if committee is not None:
+            return committee.authorize_data_handling(actual_use=actual_use)
         from .data_handling import authorize
         return authorize(self, backend, model, route, actual_use=actual_use)
 

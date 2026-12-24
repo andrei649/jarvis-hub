@@ -99,6 +99,36 @@ the **Admin panel → settings**, or opt a specific agent into a cloud provider 
 API key there. **Strict-local agents are never forced to make a cloud hop.** If the local
 server is down, Jarvis degrades gracefully with a clear message rather than hanging.
 
+### Several models for one question
+
+A preset of several models (Mixture of Agents) answers a question together: two to six advisors are
+asked at the same time, then one model writes the reply. Make presets in **Console → Admin → MoA
+Committees** or with `nerva moa set council --proposers lm-studio:model-a,ollama:model-b --aggregator local`.
+
+- **Ask one.** `/moa council which one is cheaper?` asks the preset for that message only.
+  `/model moa:council` sets a conversation to it, the message box offers presets under
+  **Options → Model for this message only**, `nerva moa run council "…"` asks it from the terminal
+  outside any conversation, and an app that uses the OpenAI-compatible API with an owner key can name
+  `moa:council` as the model.
+- **Where they differ.** The model that writes is told to end with the points on which the advisors
+  contradict each other, with marks such as `[M1]`, and Nerva adds which model each mark is. The line
+  under the reply counts those points, and says so when the reply cites a model that gave no answer.
+  It is the writer's own reading: `/moa last` shows what each advisor said. That text is kept in
+  memory for the last answer of a conversation, and is gone after a restart.
+- **What it costs.** Every model costs what it costs alone, and each has its own row in the day's
+  spend. The line under the reply shows each one's time, tokens and price; what a provider did not
+  report reads "cost unknown".
+- **Time.** Each model has the preset's limit (45 seconds unless you change it). An advisor that is
+  late is left out and named. With fewer answers than the preset needs, or when the writer fails,
+  there is no reply and Nerva says who did not answer.
+- **What leaves this computer.** A preset with a cloud model needs `llm.chat_cloud_models` on, as
+  that model alone would, unless you make the preset active for the whole hub. In the desktop chat a
+  cloud advisor gets your message, not the conversation; when the writer is a cloud model, the
+  local advisors get only that too. **Only models on this computer** (`--local-only`) refuses any
+  other member when you save, and checks each request again. Agents that work only on this computer
+  never ask a preset that has a cloud member.
+- Only the writer can use tools. Advisors see no tool and no tool result.
+
 ### Integrations: keys, accounts and endpoints, in the HUD
 
 **Console → Start → Integrations** is the one place for what needs your setup: the models in

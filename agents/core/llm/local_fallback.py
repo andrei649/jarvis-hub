@@ -837,6 +837,10 @@ def model_order(agent, backend, model, *, prompt=None, full_prompt=None, dispatc
     if (not getattr(agent, "id", None) or agent.id == "howard" or not getattr(agent, "llm_router", None)
             or physical_request_guard_active()):
         return None
+    from .moa import committee_of
+
+    if committee_of(backend) is not None:       # it has its own answer to a model that fails
+        return None
     rows = local_fallbacks()
     if (not rows or current_selection() is not None or job_reasoning_active()
             or selected_reasoning(None) is not None

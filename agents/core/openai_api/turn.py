@@ -118,11 +118,14 @@ async def _load_session(orch, session_id: str) -> None:
 async def run_turn(orch, key: ApiKey, text: str, *, session_id: str, agent_override: str | None,
                    known_session: bool,
                    on_token: Callable[[str], Awaitable[None]] | None = None,
-                   on_tool: Callable[[dict], None] | None = None) -> TurnOutcome:
+                   on_tool: Callable[[dict], None] | None = None,
+                   model: str = "") -> TurnOutcome:
     """Run the turn as the key's speaker; raise :class:`TurnBusy`, :class:`NoModel` or
     :class:`TurnIncomplete` instead of returning a failure as if it were the answer.
 
-    *on_tool* hears this turn's own tool events, cut to the trail's live fields (H560)."""
+    *on_tool* hears this turn's own tool events, cut to the trail's live fields (H560). *model* is
+    the name the client sent: ``moa:<preset>`` of an owner key answers this turn (H375); no other
+    name changes which model does."""
     from contextlib import nullcontext
 
     from agents.core.action_origin import (
@@ -142,6 +145,7 @@ async def run_turn(orch, key: ApiKey, text: str, *, session_id: str, agent_overr
         reset_turn_principal,
     )
     from agents.core.session_access import through
+    from agents.core.session_runtime import message_model_scope
     from agents.core.turn_approvals import open_turn_approvals, reset_turn_approvals
     from agents.core.turn_runtime import (
         TURN_CAPACITY_REPLY,
@@ -151,6 +155,15 @@ async def run_turn(orch, key: ApiKey, text: str, *, session_id: str, agent_overr
     )
     from agents.core.turn_usage import turn_usage_scope
 
+    choice = None
+    if key.owner and model.startswith("moa:"):
+        from agents.core.runtime_commands import choose_for_message
+        from agents.core.session_runtime import RuntimeChoiceError
+
+        try:
+            choice = await choose_for_message(orch, model, None, agent_override or "jarvis")
+        except RuntimeChoiceError as exc:
+            raise NoModel(str(exc)) from None
     speaker = speaker_for(key)
     principal_token = bind_turn_principal(Principal(channel=speaker.channel, sender=speaker.sender,
                                                     admin=speaker.admin))
@@ -164,7 +177,8 @@ async def run_turn(orch, key: ApiKey, text: str, *, session_id: str, agent_overr
         # still says which door it came through.
         # H676: a program holds the key, so nobody is there to answer an approval card.
         door = through_door("api-guest" if speaker.inbound else "api-owner")
-        with turn_usage_scope() as collector, listening, through("openai_api"), door:
+        with (turn_usage_scope() as collector, listening, through("openai_api"), door,
+              message_model_scope(choice)):
             async with _lease(orch, session_id) as acquired:
                 if not acquired:
                     raise HubBusy() if refusal_reply(TURN_BUSY_REPLY) == TURN_CAPACITY_REPLY else TurnBusy()

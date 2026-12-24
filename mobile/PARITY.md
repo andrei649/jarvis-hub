@@ -1071,3 +1071,4 @@ tokens each offered tool's definition costs, and the whole offer.
 **2026-12-24 (H427):** with `memory.compression_extract_facts` on, the local model reads older messages for facts before they are compressed, and the facts wait in **Long-Term Memory**. mobile: frozen, 2026-11-25.
 **2026-12-24 (H414):** the desktop **MODELS · USAGE** cards show how long each model takes to begin and how fast it writes (`GET /api/models/pace`, admin). mobile: frozen, 2026-11-25.
 **2026-12-24 (H480):** `nerva send --attach` and `attachments` in `POST /api/channels/send` (admin) send files to the owner's private Telegram chat from a script. mobile: frozen, 2026-11-25.
+**2026-12-24 (H375, H599):** a preset of several models answers one message (`/moa`, `/model moa:<preset>`, `provider: "moa"` in `POST /chat` and `POST /chat/stream`, `committees` in `GET /api/chat/models`), and the `committee` notice says what each model did and cost. mobile: frozen, 2026-11-25.

@@ -325,7 +325,7 @@ class CommandOutcome:
 OWN_WORDS = frozenset({
     "help", "commands", "whoami", "status", "approvals", "title", "new", "reset", "topic", "undo", "retry",
     "branch", "open", "save", "recap", "btw", "steer", "usage", "pause", "stop", "resume", "restart", "remind",
-    "voice", "personality", "model", "queue", "reasoning", "refine", "bundles", "bundle", "reload_skills", "debug",
+    "voice", "personality", "model", "moa", "queue", "reasoning", "refine", "bundles", "bundle", "reload_skills", "debug",
     "version", "profile", "plan", "loop", "proactive", "sethome", "context", "compress", "skin"})
 
 
@@ -1866,6 +1866,7 @@ def build_default_registry() -> CommandRegistry:
     from .heartbeat_commands import heartbeat_command
     from .identity_commands import profile_command, version_command
     from .maintenance_commands import reload_mcp, reload_skills
+    from .moa_commands import MOA_USAGE, moa_command
     from .plan_commands import plan_command
     from .platform_commands import platform_command
     from .process_commands import processes_command
@@ -1942,6 +1943,8 @@ def build_default_registry() -> CommandRegistry:
                                    tier=ADMIN, usage="[<name>|none [--once]|default|global <name|none>]"))
     registry.register(SlashCommand("model", "show or choose the model that answers here", model_command,
                                    tier=ADMIN, usage=MODEL_USAGE))
+    registry.register(SlashCommand("moa", "ask several models one question; one of them writes the answer",
+                                   moa_command, tier=ADMIN, usage=MOA_USAGE))
     registry.register(SlashCommand("reasoning", "how hard the model thinks here, and whether you see it",
                                    reasoning_command, tier=ADMIN, usage=REASONING_USAGE))
     registry.register(SlashCommand("refine", "review this conversation now for memories and skill changes", _refine, tier=ADMIN, usage="[focus]"))

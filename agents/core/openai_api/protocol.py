@@ -18,8 +18,10 @@ stateless front end (the Hermes fingerprint). Every session id is namespaced by 
 key can never reach the owner's HUD sessions or another key's.
 
 **Models.** ``nerva`` is Nerva itself (the orchestrator picks the agent, as in the HUD);
-``nerva/<agent>`` asks a named Nerva agent. Model names never select a provider or a model
-backend; the owner's routing settings do that, as for any turn.
+``nerva/<agent>`` asks a named Nerva agent. With an owner key, ``moa:<preset>`` is one of the
+owner's Mixture-of-Agents presets (H375): several models advise and one of them writes the answer,
+under the same switch and limits as in the chat. No other model name selects a provider or a
+model backend; the owner's routing settings do that, as for any turn.
 """
 from __future__ import annotations
 
@@ -231,8 +233,9 @@ def fingerprint_handle(convo: Conversation, user: Any = None) -> str:
     return f"{who}\0{first_instruction}\n{convo.first_user}"
 
 
-def resolve_model(model: Any, agents: list[str]) -> tuple[str, str | None]:
-    """``(model name to echo, agent override or None)``; 404 for a name Nerva does not serve."""
+def resolve_model(model: Any, agents: list[str], committees: list[str] | tuple[str, ...] = ()) -> tuple[str, str | None]:
+    """``(model name to echo, agent override or None)``; 404 for a name Nerva does not serve.
+    *committees* are the presets this key may ask."""
     if model is None:
         return VIRTUAL_MODEL, None
     if not isinstance(model, str) or not model.strip():
@@ -244,11 +247,13 @@ def resolve_model(model: Any, agents: list[str]) -> tuple[str, str | None]:
         agent = name[len(AGENT_MODEL_PREFIX):]
         if agent in agents:
             return name, (None if agent == "jarvis" else agent)
+    if name in committees:
+        return name, None
     raise ApiError(404, f"The model '{name[:100]}' does not exist. GET /v1/models lists what Nerva serves.",
                    code="model_not_found", param="model")
 
 
-def models_list(agents: list[str], *, now: int | None = None) -> dict:
+def models_list(agents: list[str], committees: list[str] | tuple[str, ...] = (), *, now: int | None = None) -> dict:
     now = int(time.time()) if now is None else now
 
     def model(mid: str, parent: str | None) -> dict:
@@ -257,6 +262,7 @@ def models_list(agents: list[str], *, now: int | None = None) -> dict:
 
     data = [model(VIRTUAL_MODEL, None)]
     data.extend(model(AGENT_MODEL_PREFIX + agent, VIRTUAL_MODEL) for agent in sorted(agents))
+    data.extend(model(name, None) for name in committees)
     return {"object": "list", "data": data}
 
 

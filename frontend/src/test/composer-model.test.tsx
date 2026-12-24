@@ -26,6 +26,7 @@ const PRO = { context_tokens: 1048576, vision: true, tools: true, efforts: ['low
 const requests: Array<{ path: string; body?: any }> = [];
 let refuse = '';
 let cloudProblem = '';
+let committees: any[] | undefined;
 const event = (payload: unknown) => `data: ${JSON.stringify(payload)}\n\n`;
 beforeEach(() => {
   HTMLDialogElement.prototype.showModal ||= function () { this.setAttribute('open', ''); };
@@ -33,13 +34,13 @@ beforeEach(() => {
   localStorage.clear(); sessionStorage.clear();
   localStorage.setItem('hud.seen', '1');
   history.replaceState(null, '', '/v2/chat');
-  requests.length = 0; refuse = ''; cloudProblem = '';
+  requests.length = 0; refuse = ''; cloudProblem = ''; committees = undefined;
   vi.stubGlobal('fetch', vi.fn(async (path: string, init?: { body?: string }) => {
     const body = init?.body ? JSON.parse(init.body) : undefined;
     requests.push({ path: String(path), body });
     if (String(path).endsWith('/api/chat/models')) return Response.json({
       local: [{ provider: 'ollama', model: 'qwen3:8b', about: {} }],
-      cloud: [{ provider: 'gemini', name: 'Google Gemini', problem: cloudProblem, models: [{ model: 'gemini-2.5-pro', about: PRO }] }] });
+      cloud: [{ provider: 'gemini', name: 'Google Gemini', problem: cloudProblem, models: [{ model: 'gemini-2.5-pro', about: PRO }] }], committees });
     if (String(path).endsWith('/chat/stream')) {
       if (refuse) return Response.json({ error: 'message_model_unavailable', detail: refuse }, { status: 409 });
       return new Response(event({ type: 'start', agent: body.agent }) + event({ type: 'end', agent: body.agent, text: 'Done', session_id: 'session-a', session_instance: 'first-instance' }),
@@ -98,6 +99,20 @@ it('says why a cloud model cannot be chosen, and never offers it', async () => {
   const picker = await choose('qwen3:8b');
   expect(within(picker).getByRole('group', { name: 'Google Gemini' })).toHaveProperty('disabled', true);
   expect(screen.getByText(/Google Gemini: chat may not choose a cloud model/)).toBeTruthy();
+});
+
+it('offers a preset of several models, says who it asks, and sends one message to it (H599)', async () => {
+  committees = [
+    { provider: 'moa', model: 'council', about: '', local: true, members: ['lm-studio:a', 'ollama:b', 'local'], problem: '' },
+    { provider: 'moa', model: 'mixed', about: '', local: false, members: ['local', 'gemini', 'local'], problem: 'its member gemini cannot be asked: the daily limit is reached' },
+  ];
+  const picker = await choose('council');
+  expect(screen.getByText(/lm-studio:a, ollama:b → local writes the answer; all run on the hub's local servers/)).toBeTruthy();
+  expect(within(picker).getByRole('option', { name: 'mixed' })).toHaveProperty('disabled', true);
+  expect(screen.getByText(/mixed: its member gemini cannot be asked: the daily limit is reached/)).toBeTruthy();
+  write('tea or coffee?');
+  await waitFor(() => expect(sent()).toHaveLength(1));
+  expect(sent()[0]).toMatchObject({ message: 'tea or coffee?', provider: 'moa', model: 'council' });
 });
 
 it('goes with plain text only, and names the model the earlier messages would go to', async () => {

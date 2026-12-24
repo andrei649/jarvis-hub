@@ -3,6 +3,8 @@ guardrails.py — Security-aware LLM call wrapper with scan/redact/block.
 """
 
 import dataclasses
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 import hashlib
 import inspect
@@ -21,6 +23,18 @@ logger = logging.getLogger("jarvis.security")
 
 class SecurityBlockError(Exception):
     pass
+
+
+#: The policy of the guarded call in flight, for a backend that asks several models (``llm/moa``):
+#: what one of them wrote becomes another one's input, which only the backend sees.
+_IN_FORCE: ContextVar["GuardrailsEngine | None"] = ContextVar("guardrails_in_force", default=None)
+
+
+def guard_member_input(text: str) -> str:
+    """*text* as the guarded call in flight would send it: unchanged, redacted, or refused with
+    :class:`SecurityBlockError`. Outside a guarded call, unchanged."""
+    engine = _IN_FORCE.get()
+    return engine._guard_input(text) if engine is not None and engine._scan_input and text else text
 
 
 class GuardrailBindingError(RuntimeError):
@@ -129,6 +143,14 @@ class GuardrailsEngine:
                 for s in self._scanners
             },
         }
+
+    @contextmanager
+    def _in_force(self):
+        token = _IN_FORCE.set(self)
+        try:
+            yield
+        finally:
+            _IN_FORCE.reset(token)
 
     def _bound_backend(self) -> LLMBackend:
         if self._backend is None:
@@ -277,14 +299,15 @@ class GuardrailsEngine:
                 if isinstance(content, str):
                     message["content"] = self._guard_input(content)
 
-        turn = await backend.generate_tool_turn(
-            model=model,
-            messages=guarded_messages,
-            tools=tools,
-            max_tokens=max_tokens,
-            temperature=temperature,
-            **live,
-        )
+        with self._in_force():
+            turn = await backend.generate_tool_turn(
+                model=model,
+                messages=guarded_messages,
+                tools=tools,
+                max_tokens=max_tokens,
+                temperature=temperature,
+                **live,
+            )
 
         if not self._scan_output:
             return turn
@@ -306,10 +329,11 @@ class GuardrailsEngine:
         if self._scan_input and system:
             system = self._guard_input(system)
 
-        response = await backend.generate(
-            model=model, prompt=prompt, system=system,
-            max_tokens=max_tokens, temperature=temperature,
-        )
+        with self._in_force():
+            response = await backend.generate(
+                model=model, prompt=prompt, system=system,
+                max_tokens=max_tokens, temperature=temperature,
+            )
 
         if self._scan_output and response:
             response = self._guard_output(response)
@@ -332,14 +356,15 @@ class GuardrailsEngine:
             RedactionMode.REDACT,
             RedactionMode.BLOCK,
         }:
-            response = await backend.generate_stream(
-                model=model,
-                prompt=prompt,
-                system=system,
-                max_tokens=max_tokens,
-                temperature=temperature,
-                on_token=None,
-            )
+            with self._in_force():
+                response = await backend.generate_stream(
+                    model=model,
+                    prompt=prompt,
+                    system=system,
+                    max_tokens=max_tokens,
+                    temperature=temperature,
+                    on_token=None,
+                )
             safe = self._guard_output(response)
             if on_token is not None and safe:
                 emitted = on_token(safe)
@@ -347,11 +372,12 @@ class GuardrailsEngine:
                     await emitted
             return safe
 
-        response = await backend.generate_stream(
-            model=model, prompt=prompt, system=system,
-            max_tokens=max_tokens, temperature=temperature,
-            on_token=on_token,
-        )
+        with self._in_force():
+            response = await backend.generate_stream(
+                model=model, prompt=prompt, system=system,
+                max_tokens=max_tokens, temperature=temperature,
+                on_token=on_token,
+            )
 
         if self._scan_output and response:
             response = self._guard_output(response)

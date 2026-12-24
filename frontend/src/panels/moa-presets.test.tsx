@@ -134,4 +134,52 @@ describe('MoaPresetsPanel (H032)', () => {
       expect(calls.some(([m, u]) => m === 'DELETE' && u.endsWith('/api/llm/moa/presets/council'))).toBe(true);
     });
   });
+
+  it('shows what each model did and cost and where they differ, and saves the preset\'s own rules (H599)', async () => {
+    const saved: any[] = [];
+    const run = {
+      ts: 1, preset: 'council', agent: 'jarvis', ok: true, quorum_met: true, succeeded: 1, min_quorum: 1, total_proposers: 3,
+      proposer_wall_ms: 1200, sum_proposer_ms: 1200, parallel_speedup: 1, total_ms: 2500, cost_usd: null,
+      proposers: [
+        { mark: 1, spec: 'lm-studio:a', model: 'a', route: 'local', ok: true, latency_ms: 1200, tokens_est: 7, asked: true, input_tokens: 1000, output_tokens: 7, cost_usd: 0 },
+        { mark: 2, spec: 'gemini', model: 'g', route: 'cloud', ok: false, latency_ms: 2000, tokens_est: 0, reason: 'timeout', why: 'no answer within 2 s', asked: true, input_tokens: null, output_tokens: null, cost_usd: null },
+        { mark: 3, spec: 'claude', model: 'c', route: 'claude', ok: true, latency_ms: 900, tokens_est: 0, asked: true, input_tokens: 10, output_tokens: 20, cost_usd: 0.0123 },
+      ],
+      aggregator: { spec: 'local', model: 'l', latency_ms: 1300, asked: true, input_tokens: 5, output_tokens: 6, cost_usd: 0 },
+    };
+    global.fetch = vi.fn(async (url, init = {}) => {
+      const method = (init.method || 'GET').toUpperCase();
+      if (method === 'PUT') saved.push(JSON.parse(init.body));
+      const body = method === 'POST' ? {
+        ok: true, model: 'moa:council', route: 'hybrid-moa', answer: 'Tea.', telemetry: run,
+        said: [{ mark: 1, spec: 'lm-studio:a', model: 'a', text: 'coffee, I think' }],
+        differences: [{ text: 'Drink: [M1] says coffee, [M3] says tea.', cites: [1, 3] }],
+      } : { ok: true, presets: [{ ...samplePreset, local_only: true, proposer_max_tokens: 256, redact_proposals: true }], active: null, recent_runs: [run] };
+      return { ok: true, status: 200, json: async () => body };
+    });
+    render(<MoaPresetsPanel />);
+    fireEvent.click(await screen.findByText('edit council'));
+    expect(screen.getByLabelText('proposer token limit').value).toBe('256');
+    expect(screen.getByLabelText(/only models on this computer/).checked).toBe(true);
+    fireEvent.click(screen.getByLabelText(/hide secrets and personal data/));
+    fireEvent.click(screen.getByText('save preset'));
+    await waitFor(() => expect(saved).toHaveLength(1));
+    expect(saved[0]).toMatchObject({ local_only: true, proposer_max_tokens: 256 });
+    expect(saved[0]).not.toHaveProperty('redact_proposals');
+
+    fireEvent.change(screen.getByLabelText('committee prompt'), { target: { value: 'tea or coffee?' } });
+    await waitFor(() => expect(screen.getByText('run committee').disabled).toBe(false));
+    fireEvent.click(screen.getByText('run committee'));
+    await screen.findByText('Tea.');
+    const rows = [...screen.getByLabelText('models of this answer').querySelectorAll('li')].map((row) => row.textContent);
+    expect(rows).toEqual([
+      'M1 · lm-studio:a · 1.2 s · 1,000 in, 7 out · no charge',
+      'M2 · gemini · no answer within 2 s · tokens unknown · cost unknown',
+      'M3 · claude · 0.9 s · 10 in, 20 out · $0.0123',
+      'writer · local · 1.3 s · 5 in, 6 out · no charge',
+      'together · 2.5 s · cost unknown',
+    ]);
+    expect(screen.getByText('Drink: [M1] says coffee, [M3] says tea.')).toBeTruthy();
+    expect(screen.getByText('coffee, I think')).toBeTruthy();
+  });
 });

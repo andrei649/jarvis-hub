@@ -122,7 +122,7 @@ _PAID_FAMILIES = tuple(k for k in MODEL_PRICES if k != "default" and k not in _Z
 # `ollama-howard`. A BLANK route is "unknowable", never local; that is the same signal
 # `_route_for_agent` reports and the reason it must not price at zero.
 # `test_route_locality_agrees_with_run_history` pins the two readings together.
-_CLOUD_ROUTE_NAMES = frozenset({"claude", "gemini"})
+_CLOUD_ROUTE_NAMES = frozenset({"claude", "gemini", "hybrid-moa"})
 
 
 def route_bills_nothing(route: str) -> bool:

@@ -47,7 +47,7 @@ MAX_RECEIPTS = 64
 RUN = uuid.uuid4().hex
 
 #: Hub commands that hand the model an instruction: they wait like any message.
-_ASK_THE_MODEL = frozenset({"plan", "bundle"})
+_ASK_THE_MODEL = frozenset({"plan", "bundle", "moa"})
 _VERBS = frozenset({"send", "drop", "hold", "resume"})
 
 #: Pauses that could not be written. This process still honours them.

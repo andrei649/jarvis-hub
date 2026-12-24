@@ -67,6 +67,9 @@ PROVIDER_ALIASES = {"lmstudio": "lm-studio", "lm-studio": "lm-studio", "ollama":
 PROVIDER_LABELS = {"lm-studio": "LM Studio", "ollama": "Ollama", "gemini": "Gemini",
                    "anthropic": "Anthropic"}
 
+#: The provider part of a Mixture-of-Agents preset chosen as a model (H375): ``moa:council``.
+COMMITTEE = "moa"
+
 CHANNEL_SETTING = "llm.channel_overrides"
 CLOUD_SETTING = "llm.chat_cloud_models"
 STAMPS_SETTING = "memory.message_timestamps"
@@ -138,6 +141,16 @@ def _clean_choice(raw: object, *, once: bool = False) -> dict[str, Any]:
     elif raw.get("show_thinking") is True:
         out["show_thinking"] = True
     return out
+
+
+def stays_local(provider: str, model: str) -> bool:
+    """Whether this chosen model runs on servers this hub calls local; of a committee, all of them."""
+    if provider != COMMITTEE:
+        return provider in LOCAL_PROVIDERS
+    from .llm.moa import get_preset
+
+    preset = get_preset(model)
+    return preset is not None and preset.is_pure_local
 
 
 def _key(session: object) -> str:
@@ -523,6 +536,9 @@ def message_model_scope(choice: dict[str, str] | None) -> Iterator[None]:
 
 def _sent_with_message() -> dict[str, Any]:
     asked = _message_model.get()
+    turn = _turn.get()
+    if turn is not None and turn.asked:             # /moa: this message names who answers it
+        return {"model": turn.asked}
     # A turn the hub starts by itself is not the message the model was sent with.
     return {"model": asked.choice} if asked is not None and asked.open and not turn_is_the_hubs_own() else {}
 
@@ -560,7 +576,7 @@ class TurnRuntime:
 
     @property
     def local(self) -> bool:
-        return self.provider in LOCAL_PROVIDERS
+        return stays_local(self.provider, self.model)
 
     @property
     def label(self) -> str:
@@ -734,6 +750,8 @@ class _Turn:
         self.claim: OnceClaim | None = None
         #: The turn ended with a reply that is not a failure or a refusal.
         self.replied = False
+        #: The model a command of this message chose for it (:func:`ask_with`).
+        self.asked: dict[str, str] | None = None
 
 
 _turn: ContextVar[_Turn | None] = ContextVar("session_runtime_scope", default=None)
@@ -758,6 +776,31 @@ def turn_scope(channel: str = "") -> Iterator[_Turn]:
             frame.open = False
             _frame.set(outer)
             _show_thinking(frame)
+
+
+def ask_with(choice: dict[str, str]) -> bool:
+    """*choice* answers the message now handled, and nothing after it. False outside a turn, or
+    once the turn has settled who answers it."""
+    turn = _turn.get()
+    if turn is None or turn.frame is not None:
+        return False
+    turn.asked = dict(choice)
+    return True
+
+
+def takes_the_choice(router: Any, agent_id: str) -> bool:
+    """Whether *agent_id* would answer with the model a command of this message chose: howard has
+    his own, and an agent that works only on this machine takes no choice that leaves it."""
+    from .llm.hybrid_router import LOCAL_ONLY_AGENTS, POLICY_LOCAL
+
+    turn = _turn.get()
+    if turn is None or not turn.asked:
+        return True
+    if agent_id == "howard":
+        return False
+    policy = getattr(router, "get_agent_policy", None)
+    kept = agent_id in LOCAL_ONLY_AGENTS or callable(policy) and policy(agent_id) == POLICY_LOCAL
+    return not kept or stays_local(**turn.asked)
 
 
 def _settle(claim: OnceClaim, *, used: bool) -> None:
@@ -828,7 +871,7 @@ def begin(orch: Any, *, channel: str, chat: str | None, session: object, owner: 
         return
     choice = choice_for(router, agent or "jarvis")
     if choice is not None and (choice.local or agent not in LOCAL_ONLY_AGENTS):
-        chosen_route(router, choice)
+        chosen_route(router, choice, agent or "jarvis")
 
 
 def _show_thinking(frame: TurnRuntime) -> None:
@@ -902,8 +945,47 @@ def cloud_problem(router: Any, provider: str, model: str, *, allowed: bool) -> s
     return str(spent).rstrip(".") if spent else None
 
 
-def chosen_route(router: Any, frame: TurnRuntime) -> tuple[Any, str, str]:
+def committee_problem(router: Any, name: str, *, allowed: bool) -> str | None:
+    """Why the preset *name* cannot answer a chat message now, or None. A cloud member is held to
+    the same switch and limits as that model chosen alone."""
+    from .llm import moa
+    from .llm.hybrid_router import LocalBackendUnavailableError
+
+    preset = moa.get_preset(name)
+    if preset is None:
+        return f"there is no Mixture-of-Agents preset named {name[:64]}"
+    for spec in dict.fromkeys((*preset.proposers, preset.aggregator)):
+        if not moa._spec_is_local_only(spec):
+            prefix, _, model = spec.partition(":")
+            slot = {"gemini": ("gemini", "_gemini_model"), "claude": ("anthropic", "_claude_model"),
+                    "anthropic": ("anthropic", "_claude_model")}.get(
+                        prefix.lower(), (getattr(router, "_compatible_provider_id", "") or "compatible", "_compatible_model"))
+            problem = cloud_problem(router, slot[0], model or str(getattr(router, slot[1], "") or ""), allowed=allowed)
+            if problem:
+                return f"its member {spec} cannot be asked: {problem}"
+        try:
+            moa.resolve_member_spec(router, spec)
+        except LocalBackendUnavailableError as exc:
+            return str(exc)
+    return None
+
+
+def _committee_route(router: Any, frame: TurnRuntime, agent: str) -> tuple[Any, str, str]:
+    from .llm.hybrid_router import LocalBackendUnavailableError, ModelNotApprovedError
+    from .llm.moa import MoAConfigError
+
+    if problem := committee_problem(router, frame.model, allowed=frame.cloud_allowed):
+        refuse(frame, problem)
+    try:
+        return router.resolve_moa_preset(agent, frame.label)
+    except (LocalBackendUnavailableError, ModelNotApprovedError, MoAConfigError) as exc:
+        refuse(frame, str(exc))
+
+
+def chosen_route(router: Any, frame: TurnRuntime, agent: str = "jarvis") -> tuple[Any, str, str]:
     """``(backend, model, route)`` for the frame's model, or a refusal. Never another route."""
+    if frame.provider == COMMITTEE:
+        return _committee_route(router, frame, agent)
     if frame.local:
         name = PROVIDER_LABELS[frame.provider]
         main = getattr(router, "_backend", None)
@@ -944,7 +1026,9 @@ def route_for(router: Any, agent_id: str) -> tuple[Any, str, str] | None:
         record_turn_notice(f"local_only_{agent_id}", f"{agent_id} answers only on this machine, so "
                                                      f"{frame.label} was not used for its part.")
         return None
-    route = chosen_route(router, frame)
+    route = chosen_route(router, frame, agent_id)
+    if frame.provider == COMMITTEE:                 # each member was held to the agent's list
+        return route
     if (router._models_strict() or frame.agent) and not router.is_model_approved(agent_id, route[1]):
         refuse(frame, f"{agent_id} is not approved to use that model")
     return route
