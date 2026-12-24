@@ -226,7 +226,17 @@ class AuthProfilePool:
         request: with it, only another *usable* key is handed out (``None`` when none is
         left), so a refused request is never sent again under a key that rests. ``last_resort``
         is for a request that no provider has seen yet (the shared 429 guard held every key so
-        far): then the key whose rest ends first is still worth the one try."""
+        far): then the key whose rest ends first is still worth the one try.
+
+        A guest's turn is answered here too (H496): with the key that guest holds itself, which is
+        no profile of this pool and is replaced by none of its keys when the provider refuses it,
+        else with the owner's when they were shared with that guest, else not at all."""
+        from .key_pools import turn_key
+
+        own = turn_key(self.provider)
+        if own is not None:
+            profile_id = f"{self.provider}-{key_id(self.provider, own)}"
+            return None if profile_id in exclude else AuthLease(profile_id=profile_id, api_key=own)
         with self._lock:
             profile = self._select(affinity, frozenset(exclude))
             if profile is None and last_resort:

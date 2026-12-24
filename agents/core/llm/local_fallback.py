@@ -58,6 +58,7 @@ from .fallback_settings import (
     wire_model,
 )
 from .job_selection import current_selection
+from .key_pools import OWN_KEY_METER, runs_on_own_key
 from .model_roles import public_local_origin
 from .physical_local import physical_local_required, physical_local_scope
 from .provider_errors import (
@@ -646,7 +647,8 @@ class ModelOrder:
                     trajectory.note_prompt(text_prompt)
             if self._called is not target:
                 self._called = target
-                self.calls.append(ModelCalls(target.wire, target.route, sent=self.request_tokens))
+                own = OWN_KEY_METER if runs_on_own_key(target.backend) else None
+                self.calls.append(ModelCalls(target.wire, target.route, sent=self.request_tokens, endpoint=own))
             _, models = _answered.get() or (None, None)
             if models is not None:
                 models[self.agent.id] = FallbackAnswer(

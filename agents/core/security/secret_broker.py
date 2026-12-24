@@ -29,10 +29,12 @@ logger = logging.getLogger("jarvis.security.secret_broker")
 # only that skill's code, never the process environment or a handle.
 # ``integration.pool.``: the provider keys the owner added to a key pool (H372, llm/key_pools)
 # and what that pool remembers; they reach their provider only.
+# ``integration.guest.``: a guest's own keys (H496, security/guest_credentials); they are sent
+# in that guest's turns only.
 # ``mcp.secret.`` / ``mcp.oauth.``: an MCP server's own secrets and OAuth tokens (G9); they
 # reach that server only (spawn env, connect header), never through a handle.
 _INTERNAL_PREFIX = ("h034.", "integration.", "mcp.secret.", "mcp.oauth.")
-_REDACT_INTERNAL = ("h034.token.", "integration.key.", "integration.pool.key.", "integration.skill.", "mcp.secret.", "mcp.oauth.")
+_REDACT_INTERNAL = ("h034.token.", "integration.key.", "integration.pool.key.", "integration.guest.key.", "integration.skill.", "mcp.secret.", "mcp.oauth.")
 
 
 class _DictStore:

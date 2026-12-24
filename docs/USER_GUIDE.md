@@ -216,6 +216,16 @@ guests** to share it.
 - Each share records who made it and when, and is written to the audit log. "Stop sharing"
   removes that one share immediately. A share for every guest and a share for one guest are
   separate, so stopping one leaves the other in place.
+- **A key of the guest's own.** Under **guests' own keys** on the same page, choose a model
+  provider, a cloud voice or a search service, type the guest (`telegram:7`) and its key. That
+  guest's messages then use that account whenever Nerva would use that provider; if the
+  provider refuses the key, yours is not used instead. The key is encrypted, never shown
+  again, and used for nobody else. The provider must be one your hub is set up to use, because a
+  guest's key does not add a provider. What such a chat costs is counted as "guest-key" and
+  adds nothing to your spending (a committee of models that also uses one of your keys is
+  counted as yours), but once your own daily cloud limit is reached it holds guests' cloud
+  messages too. MCP servers, skill setup values and secret handles can only be
+  shared.
 
 **Whose conversation is whose.** Every message is kept, whichever way it came in: the HUD,
 the terminal, voice, a chat channel, the website widget, a webhook, an API key or an MCP

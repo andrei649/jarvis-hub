@@ -232,7 +232,12 @@ def public(options: dict) -> dict:
 
 def endpoint_meter(backend) -> tuple[str, dict | None] | None:
     """``(endpoint identity, declared price)`` when *backend* is a named endpoint's, for the
-    cost meter: two endpoints may serve the same model name at different prices."""
+    cost meter: two endpoints may serve the same model name at different prices. Also for a call
+    that a guest pays with its own key (H496), which costs the owner nothing."""
     runtime = getattr(getattr(backend, '_backend', backend), '_custom_endpoint_runtime', None)
     endpoint = getattr(runtime, 'endpoint', None)
-    return (endpoint.identity, endpoint.price) if endpoint is not None else None
+    if endpoint is not None:
+        return endpoint.identity, endpoint.price
+    from .key_pools import OWN_KEY_METER, runs_on_own_key
+
+    return OWN_KEY_METER if runs_on_own_key(backend) else None

@@ -11,6 +11,8 @@ and only for the names in :data:`PROVIDER_KEYS`: any other name reads as unset, 
 adopted file can never pick up another integration's key. The names are per provider: the
 adapter binds the provider it is running (:func:`provider_scope`) and a lookup outside that
 scope, or for another provider's key, reads as unset, so Brave's code cannot read Exa's key.
+A search a guest pays with a key of its own (H496) binds that key to the scope instead: the
+owner's is then not read at all.
 Values are never logged.
 """
 
@@ -32,15 +34,18 @@ PROVIDER_KEYS: dict[str, frozenset[str]] = {
 }
 
 _SCOPE: contextvars.ContextVar[str] = contextvars.ContextVar("hermes_compat_provider", default="")
+_KEY: contextvars.ContextVar[str | None] = contextvars.ContextVar("hermes_compat_provider_key", default=None)
 
 
 @contextlib.contextmanager
-def provider_scope(name: str) -> Iterator[None]:
-    """Run vendored code as provider *name*: only its keys and settings are readable."""
-    token = _SCOPE.set(str(name or ""))
+def provider_scope(name: str, key: str | None = None) -> Iterator[None]:
+    """Run vendored code as provider *name*: only its keys and settings are readable. With *key*
+    that value stands for the provider's key and the environment is not asked."""
+    token, bound = _SCOPE.set(str(name or "")), _KEY.set(key)
     try:
         yield
     finally:
+        _KEY.reset(bound)
         _SCOPE.reset(token)
 
 
@@ -52,7 +57,8 @@ def get_provider_env(name: str) -> str:
     """The stripped value of a key the current provider may read, or ``""``."""
     if name not in PROVIDER_KEYS.get(current_provider(), frozenset()):
         return ""
-    return str(env_str(name, "") or "").strip()
+    bound = _KEY.get()
+    return bound if bound is not None else str(env_str(name, "") or "").strip()
 
 
 class WebSearchProvider(abc.ABC):

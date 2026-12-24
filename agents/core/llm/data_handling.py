@@ -98,6 +98,7 @@ def auxiliary_request_scope(router, backend, model, *, role, request_check=None)
     """
     from agents.core.action_origin import DEFAULT_ACTION_ORIGIN
     from agents.core.commands import Principal
+    from agents.core.security.credential_scope import hub_work
 
     principal = Principal(channel="internal", admin=False)
 
@@ -105,11 +106,14 @@ def auxiliary_request_scope(router, backend, model, *, role, request_check=None)
         return authorize(router, backend, model, route=role,
                          principal=principal, origin=DEFAULT_ACTION_ORIGIN)
 
-    check()
     from .request_context import without_primary_ollama
 
-    with without_primary_ollama(), physical_request_scope(check, request_check=request_check, auxiliary_task=role):
-        yield
+    # H496: the hub's own work is not paid with the key of the guest whose turn it runs in.
+    with hub_work():
+        check()
+        with without_primary_ollama(), physical_request_scope(
+                check, request_check=request_check, auxiliary_task=role):
+            yield
 
 
 async def check_physical_request(request):
@@ -391,6 +395,9 @@ def resolve(router, backend, model, route="") -> Resolved:
     pool = getattr(backend, "auth_pool", None)
     profiles = getattr(pool, "_profiles", ()) if pool is not None else ()
     keys = sorted({str(p.api_key) for p in profiles}) if profiles else [str(getattr(backend, "api_key", ""))]
+    own = _guest_account(backend, profile.id)
+    if own is not None:                # H496: another account, so no consent the owner gave covers it
+        keys = ["guest", own]
     material = [profile.id, str(endpoint), keys, policy, profile.data_policy, profile.data_policy_models, routing]
     if profile.id == "chatgpt-plan":
         from agents.core import chatgpt_connection
@@ -406,6 +413,27 @@ def resolve(router, backend, model, route="") -> Resolved:
         # does not require consent and must not depend on the secret store.
         scope = ""
     return Resolved(profile.id, policy, note, scope)
+
+
+def _guest_account(backend, provider, principal=None, origin=None) -> str | None:
+    """H496 — the key the running turn's guest holds for *provider* itself, when *backend* would send
+    it: an adapter takes its key from its pool, which asks for the bound turn. With *principal* that
+    turn must also be the one being authorized. ``""`` when the hub cannot read what the guest holds."""
+    from agents.core.security.credential_scope import (
+        KIND_PROVIDER,
+        CredentialNotShared,
+        own_value,
+        turn_identity,
+    )
+
+    if getattr(backend, "auth_pool", None) is None:
+        return None
+    if principal is not None and turn_identity(principal, origin).guest != turn_identity().guest:
+        return None
+    try:
+        return own_value(KIND_PROVIDER, provider)
+    except CredentialNotShared:
+        return ""
 
 
 def _configured(router):
@@ -496,15 +524,22 @@ def authorize(router, backend, model, route="", *, principal=None, origin=None, 
         if actual_use:
             from agents.core.chat_cloud_history import check_cloud_call
             check_cloud_call(resolved, model)
-        # H496: a cloud route spends the owner's provider credential; a guest turn may
-        # use it only when the owner shared that provider with guests.
+        # H496: a cloud route spends the owner's provider credential, unless the guest whose turn
+        # this is holds a key of its own; else a guest turn may use it only when the owner
+        # shared that provider with guests.
         from agents.core.security.credential_scope import KIND_PROVIDER, CredentialNotShared, check
+        from agents.core.security.guest_credentials import GuestCredentialUnreadable
+
+        from .key_pools import not_for_this_guest
+
         try:
-            check(KIND_PROVIDER, resolved.provider, principal=principal, origin=origin)
+            own = _guest_account(_unwrap(backend), resolved.provider, principal, origin)
+            if own is None:
+                check(KIND_PROVIDER, resolved.provider, principal=principal, origin=origin)
+            elif not own:
+                raise GuestCredentialUnreadable(resolved.provider)
         except CredentialNotShared as exc:
-            raise DataHandlingRefused(
-                f"{exc.reason}: the owner has not shared the {resolved.provider} provider with "
-                "guests; guest turns use local models") from None
+            raise DataHandlingRefused(not_for_this_guest(exc, resolved.provider)) from None
     selected = getattr(_unwrap(backend), '_selected_provider_runtime', None)
     custom = getattr(_unwrap(backend), '_custom_endpoint_runtime', None)
     if custom is not None:

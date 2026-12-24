@@ -15,6 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictStr, model_
 from typing import Annotated
 
 from agents.core.routers._deps import admin_guard, audit_capability, presented_capability, user_guard
+from agents.core.routers import guest_credentials
 from agents.core.routers._component import component_unavailable, require_component
 
 from agents.core.session_access import INTENT_WORDS, without_words
@@ -25,6 +26,7 @@ logger = logging.getLogger("jarvis.web")
 
 
 router = APIRouter(tags=["security"])
+router.include_router(guest_credentials.router)     # H496: a guest's own keys
 
 
 class DependencyAuditComponent(BaseModel):

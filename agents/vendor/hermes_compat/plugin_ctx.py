@@ -124,6 +124,12 @@ def _rows(result: Any, max_results: int, call: httpx.EgressCall, registry: Modul
     return rows[:max(0, int(max_results))]
 
 
+def _own_key(plugin: Any, name: str) -> str | None:
+    """H496: the key the search plugin's view carries for this provider, a guest's own one."""
+    bound = getattr(plugin, "own_key", None)
+    return bound[1] if bound and bound[0] == name else None
+
+
 def adapter_class(registry: ModuleType) -> type:
     """The adapter class for one ``web_providers`` module object.
 
@@ -158,7 +164,7 @@ def adapter_class(registry: ModuleType) -> type:
             return f"<HermesSearchProvider {self.name}>"
 
         def configured(self, plugin: Any) -> bool:
-            with provider_scope(self.name):
+            with provider_scope(self.name, _own_key(plugin, self.name)):
                 return bool(self.hermes.supports_search() and self.hermes.is_available())
 
         async def search(self, client: Any, plugin: Any, query: str, max_results: int) -> list[dict]:
@@ -171,7 +177,7 @@ def adapter_class(registry: ModuleType) -> type:
                 raise registry.ProviderFailure("busy") from None
             try:
                 with httpx.bound_egress(client, loop, deadline=deadline) as call, \
-                        provider_scope(self.name):
+                        provider_scope(self.name, _own_key(plugin, self.name)):
                     ctx = contextvars.copy_context()
                     work = loop.run_in_executor(_EXECUTOR, ctx.run, self.hermes.search,
                                                 str(query), int(max_results))

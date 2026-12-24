@@ -453,6 +453,67 @@ class PoolKey:
         return "\0".join(sorted(p.api_key for p in pool_for(self.provider)._profiles))
 
 
+def turn_key(provider: str) -> str | None:
+    """H496 — the key the running turn's guest holds for *provider* itself, or None when the turn
+    runs on this pool. Asked at each lease, so a key taken away (or a share ended) while a turn
+    runs ends that turn's calls: a guest's miss never falls through to the owner's keys. The hub's
+    own work inside the turn is authorized as the hub's and runs on the hub's keys."""
+    from agents.core.security.credential_scope import (
+        KIND_PROVIDER,
+        CredentialNotShared,
+        in_hub_work,
+        resolve,
+        turn_identity,
+    )
+
+    from .data_handling import DataHandlingRefused
+
+    if not provider or in_hub_work() or not turn_identity().is_guest:
+        return None
+    try:
+        return resolve(KIND_PROVIDER, provider).value
+    except CredentialNotShared as exc:
+        raise DataHandlingRefused(not_for_this_guest(exc, provider)) from None
+
+
+def not_for_this_guest(exc, provider: str) -> str:
+    """Why a guest's turn has no key for *provider*, in words for that guest and the log."""
+    from agents.core.security.guest_credentials import GuestCredentialUnreadable
+
+    if isinstance(exc, GuestCredentialUnreadable):
+        return (f"{exc.reason}: the hub cannot read its record of the guests' own keys, so this turn does not use "
+                f"{provider}; the owner can enter the key again")
+    return (f"{exc.reason}: the owner has not shared the {provider} provider with guests; guest turns use "
+            "local models")
+
+
+def runs_on_own_key(backend) -> bool:
+    """H496 — whether the running turn's guest pays for *backend*'s calls with its own key. Only an
+    adapter with a pool can send one. Of a committee (``moa``), every cloud member must."""
+    from agents.core.security.credential_scope import KIND_PROVIDER, own_value
+
+    from .data_handling import _unwrap
+    from .moa import MoACommitteeBackend
+
+    native, outer = _unwrap(backend), getattr(backend, "_backend", None)
+    committee = next((one for one in (backend, outer) if isinstance(one, MoACommitteeBackend)), None)
+    if committee is not None:            # it unwraps to its aggregator alone
+        rows = [*((one, route) for _spec, one, _model, route in committee._proposers),
+                (committee._agg_backend, committee._agg_route)]
+        cloud = [one for one, route in rows if not route.startswith("local")]
+        return bool(cloud) and all(runs_on_own_key(one) for one in cloud)
+    pool = getattr(native, "auth_pool", None)
+    provider = getattr(pool, "provider", "")
+    try:
+        return bool(provider) and own_value(KIND_PROVIDER, provider) is not None
+    except PermissionError:
+        return False
+
+
+#: The cost row of such a call: counted under a name of its own, and free for the owner.
+OWN_KEY_METER = ("guest-key", {"input": 0.0, "output": 0.0})
+
+
 def allowed_key(provider: str, key: str) -> str:
     """*key*, or ``""`` when the owner removed it from *provider* (or that cannot be told)."""
     if not key:
@@ -930,7 +991,8 @@ class PoolAuth(httpx.Auth):
 
 __all__ = [
     "KEY_PREFIX", "META_PREFIX", "PoolAuth", "PoolError", "PoolUnreadable", "RemovedKeyRefused", "add",
-    "added_keys", "allowed_key", "build", "configured", "every_account", "keep_key", "live_pools", "names_and_keys",
+    "added_keys", "allowed_key", "build", "configured", "every_account", "keep_key", "live_pools", "names_and_keys", "not_for_this_guest",
     "note_outcome", "overview", "pool_for", "PoolKey", "pooled_profiles", "read_refusal", "readmit", "ready_key",
-    "refusal_of", "refuse_removed_key", "refused", "remove", "reset", "router_pool", "set_strategy", "sources_stamp",
+    "refusal_of", "refuse_removed_key", "refused", "remove", "reset", "router_pool", "runs_on_own_key", "set_strategy",
+    "sources_stamp", "turn_key",
 ]

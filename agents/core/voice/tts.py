@@ -252,6 +252,26 @@ def _credential_allowed(provider: str) -> bool:
     return False
 
 
+def _cloud_voice_key(provider: str, env_name: str) -> str:
+    """The key a cloud voice is spoken with in this turn, or ``""``: the guest's own (H496), else
+    the owner's when this turn may use it."""
+    from agents.core.env_config import env_str
+    from agents.core.security.credential_scope import KIND_PROVIDER, own_value
+
+    try:
+        own = own_value(KIND_PROVIDER, provider)
+    except PermissionError:             # the hub cannot read what this guest holds: no cloud voice
+        return ""
+    if own is not None:
+        return own
+    if not _credential_allowed(provider):
+        return ""
+    held = env_str(env_name)
+    if not held:
+        logger.warning("%s not configured. Falling back to edge-tts.", env_name)
+    return held
+
+
 class TTSEngine:
     VOICE_MAP = {
         "ro": "ro-RO-EmilNeural",
@@ -518,12 +538,8 @@ class TTSEngine:
     async def _speak_elevenlabs(self, text: str, voice: str) -> Optional[str]:
         import httpx
 
-        from agents.core.env_config import env_str
-        if not _credential_allowed("elevenlabs"):
-            return None
-        api_key = env_str("ELEVENLABS_API_KEY")
+        api_key = _cloud_voice_key("elevenlabs", "ELEVENLABS_API_KEY")
         if not api_key:
-            logger.warning("ELEVENLABS_API_KEY not configured. Falling back to edge-tts.")
             return None
             
         voice_id = "pNInz6obpgq5ok2wIBG1"  # Default cloned/custom voice id
@@ -569,12 +585,8 @@ class TTSEngine:
 
         import httpx
 
-        from agents.core.env_config import env_str
-        if not _credential_allowed("fish_audio"):
-            return None
-        api_key = env_str("FISH_AUDIO_API_KEY")
+        api_key = _cloud_voice_key("fish_audio", "FISH_AUDIO_API_KEY")
         if not api_key:
-            logger.warning("FISH_AUDIO_API_KEY not configured. Falling back to edge-tts.")
             return None
 
         reference_id = os.environ.get("FISH_AUDIO_VOICE_ID", "")

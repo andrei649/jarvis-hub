@@ -35,6 +35,11 @@ Read **per call** from the environment (no restart): the first rule that applies
 Keys: `TAVILY_API_KEY` (Tavily), `SEARXNG_URL` (your SearXNG; its host is added to the
 `websearch` egress allowlist at boot). Both are read by `plugin_manager` at boot, as before.
 
+A guest (a paired chat sender who is not you) searches with your key only when you share that
+backend. It can also have a key of its own for Tavily, Exa, Brave Search or Parallel, entered under
+**Trust → guests' own keys**: that guest's searches then go to that backend with that key, whichever
+backend you chose, and are not rescued by another one. Its results are cached for that guest only.
+
 ### Self-hosted SearXNG
 
 1. In the instance's `settings.yml` enable the JSON output format, or the provider gets an
