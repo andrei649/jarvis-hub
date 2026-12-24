@@ -1,6 +1,6 @@
-"""Owner-only native picker candidates for installed skill slash commands.
+"""Owner-only native picker candidates for quick commands, bundles and installed skills.
 
-Project only names the ordinary skill slash path will resolve. Channel menus must
+Project only names the ordinary slash path will resolve. Channel menus must
 still scope these names to the owner; this helper does not grant authority.
 """
 
@@ -32,6 +32,31 @@ class Projection:
     entries: tuple[Entry, ...]
     hidden_count: int
     unavailable: bool = False
+
+
+def project_shortcut_menu(registry: Any, *, slots: int, taken: Callable[[str], bool]) -> list[Entry]:
+    """The owner's quick commands, then their skill bundles (H057): the order in which the
+    chat looks a name up after its own commands. A name Telegram does not accept, or one that
+    something before it answers to, is left out."""
+    from ..command_shortcuts import project
+
+    entries: list[Entry] = []
+    used: set[str] = set()
+    try:
+        about = {bundle.slug: bundle.description for bundle in bundles.list_bundles()}
+        rows = project(registry, None, slots=max(0, slots)).rows
+    except Exception:
+        logger.warning("quick commands and bundles are left out of the menu", exc_info=True)
+        return entries
+    for row in rows:
+        name, wire = row["name"], row["name"].replace("-", "_")
+        if (not _NATIVE_NAME["telegram"].fullmatch(wire) or wire in used
+                or (row["kind"] == "bundle" and (taken(name) or taken(wire)))):
+            continue
+        used.add(wire)
+        entries.append(Entry(wire, safe_description(str(about.get(name) if row["kind"] == "bundle" else "")
+                                                    or row["description"], _DESCRIPTION_LIMIT["telegram"]), ""))
+    return entries
 
 
 def project_skill_menu(loader: Any, *, platform: str, slots: int,

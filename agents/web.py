@@ -615,7 +615,8 @@ async def _turn_lease(orchestrator, session_id=None, *, side_question=False):
 
 def _telegram_command_menus(orch):
     """H057: (everyone's Telegram menu, (owner chat, owner's menu) | None) from the
-    registry: user-tier commands for everyone, every command in the owner's chat."""
+    registry: user-tier commands for everyone, and in the owner's chat every command, then
+    the owner's quick commands, bundles and skills, in the order the chat looks a name up."""
     from agents.core.channels.outbound import _owner_chat_id
     from agents.core.commands import ADMIN, Principal, telegram_menu
 
@@ -631,9 +632,11 @@ def _telegram_command_menus(orch):
     # owner's commands to everyone in it.
     owner = (int(raw), telegram_menu(commands)) if raw.isdigit() and int(raw) > 0 else None
     if owner is not None and getattr(orch, "skills", None) is not None:
-        from agents.core.channels.skill_menu import project_skill_menu
+        from agents.core.channels.skill_menu import project_shortcut_menu, project_skill_menu
 
         menu = owner[1]
+        menu.extend({"command": entry.name, "description": entry.description} for entry in
+                    project_shortcut_menu(registry, slots=100 - len(menu), taken=orch._command_name_taken))
         projected = project_skill_menu(
             orch.skills, platform="telegram", slots=100 - len(menu),
             taken=orch._command_name_taken, reserved=(row["command"] for row in menu),
