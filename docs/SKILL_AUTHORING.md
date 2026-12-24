@@ -79,6 +79,29 @@ In that form use exactly one `# ` line and one `> ` line. Another one further do
 
 If the skill does not appear, open it on the Skills page: it says whether the model is offered the skill, and why not.
 
+## Make one from a document
+
+When the procedure is already written down, let Nerva turn that document into a skill: **Console → Build → Skills → Skills from documents**, or
+
+```sh
+nerva skills document make runbook.md --agent pepper     # shows the whole skill, then asks
+nerva skills document list
+nerva skills document withdraw backup-runbook
+```
+
+1. Choose a file (`.md`, `.txt`, `.pdf`, `.docx`, `.pptx`, `.xlsx` or `.csv`) and the agents the skill is for. Other agents are not shown it.
+2. Read the preview. The document's first numbered list becomes the steps, when it has at most 40 entries of at most 500 characters. The whole text goes into files under `references/`, cut at its headings, and `SKILL.md` says which file holds what, so the model opens the part it needs and not the document. No model writes any of it. Change the title, the description or the steps if you like, and preview it again.
+3. Approve it. Your approval counts for exactly the files you were shown, and the skill is in use from then on.
+
+When the document changes, do the same with the new file under the same title. The preview then also shows what changes, line by line, and the version you use stays in use until you approve the new one. A copy of the old one is kept.
+
+What to know:
+
+- A document of more than 320,000 characters (about 150 pages) or 8 MB is refused, not cut. So is one with something in it that looks like a key or password. Pictures, layout and pages without readable text are not in the skill; the preview says how many pages that is.
+- An agent that uses a cloud model sends the parts it opens to that model, as with any file it reads.
+- **Withdraw** takes the skill out of use for every agent and conversation, also after a restart. Its files stay and wait under Pending Skills; approve them there to use it again. An answer that is being written at that moment can still use what it already read, and an old conversation keeps the answers it holds.
+- If you [shared the skill](skill-sharing.md#take-a-skill-back) with another hub of yours, that hub stops using it at its next sync.
+
 ## Give it code
 
 Add `main.py` only for a step that must not depend on a model. Each command is an `async` function with the text after the command word and a `context`, and it returns the text of the answer.

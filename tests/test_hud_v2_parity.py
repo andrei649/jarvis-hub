@@ -174,6 +174,7 @@ RULES = [
     ("/api/tools/toolsets", "build"),  # H147: the toolsets grid of the Skills page
     ("/api/skills", "build"),
     ("/api/skill-projects", "build"),  # H343: under the installed skills
+    ("/api/skill-documents", "build"),  # H619: a skill from a document, on the Skills page
     ("/skills", "build"),
     ("/sandbox", "build"),
     ("/api/llm/grammar", "build"),

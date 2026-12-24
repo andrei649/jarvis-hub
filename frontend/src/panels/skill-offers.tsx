@@ -16,7 +16,7 @@ type Offer = {
   author: string; label: string; state: string; provenance: Record<string, string>; kept_copy: string;
 };
 
-type Review = Offer & {
+export type Review = Offer & {
   name: string; description: string; version: string; license: string; license_files: string[];
   asks_for: { runs_code: boolean } & Record<string, unknown>;
   files: { path: string; size: number; sha256: string; text: string | null }[];
@@ -38,17 +38,20 @@ export function visible(text: string): string {
 const reason = (err: any, fallback: string) => String(err?.body?.error || err?.message || fallback);
 const origin = (o: Offer) => visible(o.label || `from your device ${o.source_label || o.source}`);
 
-function ReviewView({ offer, busy, onApprove, onReject }: {
-  offer: Review; busy: boolean; onApprove: () => void; onReject: () => void;
+/** `made`: a skill this hub made out of a document (H619), so no sender states anything about it. */
+export function ReviewView({ offer, busy, onApprove, onReject, made = false }: {
+  offer: Review & { diffs?: { path: string; diff: string }[] }; busy: boolean; onApprove: () => void; onReject: () => void; made?: boolean;
 }) {
+  const facts = Object.entries(offer.provenance).filter(([, value]) => value)
+    .map(([key, value]) => `${made ? key.replace(/_/g, ' ') : key}: ${visible(value)}`);
   const asks = Object.entries(offer.asks_for).filter(([key, value]) => key !== 'runs_code' && Array.isArray(value) && value.length);
   return (
     <section aria-label={`Review of ${offer.folder}`} style={{ border: '1px solid var(--line)', padding: 8, marginBottom: 8 }}>
-      <strong>{visible(offer.name)}</strong> {visible(offer.version)} · {origin(offer)}
+      <strong>{visible(offer.name)}</strong> {visible(offer.version)} · {made ? `from ${visible(offer.source_label)}` : origin(offer)}
       <p style={small}>{visible(offer.description)}</p>
       <p style={small}>
-        Licence (as the sender states it): {visible(offer.license) || 'none stated'}
-        {Object.entries(offer.provenance).map(([key, value]) => ` · ${key}: ${visible(value)}`).join('')}
+        {made ? facts.join(' · ') : `Licence (as the sender states it): ${visible(offer.license) || 'none stated'}`}
+        {!made && facts.map((fact) => ` · ${fact}`).join('')}
         <br />Runs code on this hub: {offer.asks_for.runs_code ? 'yes' : 'no'}
         {asks.map(([key, value]) => ` · ${key}: ${visible((value as unknown[]).join(', '))}`).join('')}
         <br />Address: <code>{offer.address}</code>
@@ -63,6 +66,12 @@ function ReviewView({ offer, busy, onApprove, onReject }: {
         <p key={text} role="alert" style={{ fontSize: 'var(--n-fs-meta)' }}>{visible(text)}</p>
       ))}
       <PackageScan scan={offer.scan} />
+      {(offer.diffs || []).map((row) => (
+        <details key={row.path} open>
+          <summary>what changes in {visible(row.path)}</summary>
+          <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', maxHeight: 320, overflow: 'auto' }}>{visible(row.diff)}</pre>
+        </details>
+      ))}
       {offer.files.map((file) => (
         <details key={file.path} open={file.path === 'SKILL.md'}>
           <summary>{visible(file.path)} · {file.size} bytes{file.text === null ? ` · not text · sha256 ${file.sha256}` : ''}</summary>

@@ -222,7 +222,7 @@ def test_the_command_tree_is_discoverable_and_complete():
     # H343: `project` lists, trusts and approves the skills a project carries.
     # H352: `publish`, `published --take-back` and `publish-target add` only queue the owner's card.
     # H024: search/inspect read; install/update/reset use the owner install routes.
-    assert tree["skills"] == ["bundles", "catalog", "check", "config", "diff", "history", "inspect", "install", "lint",
+    assert tree["skills"] == ["bundles", "catalog", "check", "config", "diff", "document", "history", "inspect", "install", "lint",
                               "list", "list-modified", "lock", "off", "on", "opt-in", "opt-out", "pin", "project",
                               "publish", "publish-target", "published", "reset", "restore", "search", "snapshot",
                               "tap", "unpin", "update", "verify"]

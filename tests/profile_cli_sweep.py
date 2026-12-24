@@ -241,6 +241,9 @@ h skills reset weather --yes
 h skills publish Weather --to owner/repo
 h skills published --check 0123456789ab
 h skills published --take-back 0123456789ab
+h skills document make x --agent jarvis
+h skills document list
+h skills document withdraw backup-runbook
 h skills publish-target add owner/repo --base main --path skills --key-name github_token
 ! update rollback --offline --yes
 h update trust --gpg-key x --fingerprint 0123456789012345678901234567890123456789

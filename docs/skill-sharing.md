@@ -42,6 +42,12 @@ nerva sync approve ID     # shows the review again and asks; --replace when one 
 nerva sync reject ID      # not offered again; `reconsider ID` undoes that
 ```
 
+### Take a skill back
+
+A [skill made from a document](SKILL_AUTHORING.md#make-one-from-a-document) can be withdrawn. The next push here tells your other hubs, and the next pull there takes the copy they got from this hub out of use, also one that was edited there. Its files stay and wait under Pending Skills; an offer nobody decided yet is dropped. The owner of that hub can approve it again, and that decision stays until you withdraw the skill once more.
+
+Until a hub pulls, it knows nothing of this. Nerva does not push or pull on its own.
+
 ## With an organisation
 
 The mirror is a folder every member can reach, or a hub that holds it. It has a key of its
@@ -74,7 +80,9 @@ member gave: anyone who holds the organisation's key can write any name.
 - A decision is about the skill's content in that folder: the same skill is not offered again when it
   comes over the other way, your devices or the organisation.
 - Turning a share off stops further sending. It does not remove the skill from a hub that
-  already installed it.
+  already installed it. To stop it on your own hubs too, [take it back](#take-a-skill-back). For an
+  organisation, withdrawing it here takes your proposal out of the mirror with the next push; a
+  member who installed it keeps it until they withdraw it on their hub.
 - `nerva sync org-leave`, or joining another organisation, takes back what you proposed. When the
   mirror cannot be reached, or sync is off, the reply says that it may still be there.
 - A received skill you edited stays as you left it: only another version is offered again.

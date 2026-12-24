@@ -17,6 +17,7 @@ import { BatchReferences } from './skill-batches';
 import { SkillUpdates, UPDATES_PATH } from './skill-updates';
 import { LOCK_PATH, SkillLock } from './skill-sites';
 import { SkillTaps } from './skills-import';
+import { DocumentSkills } from './document-skills';
 import { ToolsetsGrid } from './toolsets';
 
 const META: React.CSSProperties = { ...noteS, fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' };
@@ -146,6 +147,9 @@ export function SkillManagerPanel() {
           </div>
         );
       })}
+
+      <H>SKILLS FROM DOCUMENTS</H>
+      <DocumentSkills demo={demo} onChanged={changed} />
 
       <H>UPDATES</H>
       <SkillUpdates demo={demo} api={updates} onChanged={changed} />

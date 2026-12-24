@@ -89,14 +89,18 @@ def _origin(offer: dict) -> str:
     return offer.get("label") or f"from your device {_line(offer.get('source_label') or offer.get('source'))}"
 
 
-def _show_review(out, offer: dict) -> None:
+def _show_review(out, offer: dict, *, sender: bool = True) -> None:
     asks = offer.get("asks_for") or {}
-    out.write(f"{_line(offer.get('name'))} {_line(offer.get('version'))} - {_line(_origin(offer))}\n")
+    where = _origin(offer) if sender else f"from {offer.get('source_label')}"
+    out.write(f"{_line(offer.get('name'))} {_line(offer.get('version'))} - {_line(where)}\n")
     out.write(f"  {_line(offer.get('description'))}\n")
     out.write(f"  address: {offer.get('address')}\n")
-    out.write(f"  licence (as the sender states it): {_line(offer.get('license')) or 'none stated'}\n")
+    said = " (as the sender states it)" if sender else ""
+    if sender:
+        out.write(f"  licence{said}: {_line(offer.get('license')) or 'none stated'}\n")
     for key, value in (offer.get("provenance") or {}).items():
-        out.write(f"  {_line(key)} (as the sender states it): {_line(value)}\n")
+        if value:
+            out.write(f"  {_line(key).replace('_', ' ') if not sender else _line(key)}{said}: {_line(value)}\n")
     out.write(f"  runs code on this hub: {'yes' if asks.get('runs_code') else 'no'}\n")
     for key in ("agents", "commands", "requires", "apps", "settings"):
         if asks.get(key):

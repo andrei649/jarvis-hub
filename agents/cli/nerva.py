@@ -32,7 +32,7 @@ from agents.core.extensions.manifest import MAX_DECLARATIONS
 from agents.core.owner_config import RESTART_SETTINGS as _RESTART_SETTINGS  # noqa: F401
 from agents.core.owner_config import typed as _coerce
 
-from . import service_install, skill_projects, skill_publish, skill_sources
+from . import service_install, skill_documents, skill_projects, skill_publish, skill_sources
 from .client import (
     HubClient,
     HubError,
@@ -870,6 +870,7 @@ def build_parser() -> argparse.ArgumentParser:
     skill_sources.register(skills_verbs)
     skill_projects.register(skills_verbs)     # H343
     skill_publish.register(skills_verbs)      # H352
+    skill_documents.register(skills_verbs)    # H619
 
     estop = verbs.add_parser("estop", help="the global emergency stop")
     estop_verbs = estop.add_subparsers(dest="action", required=True, metavar="action")
@@ -5944,7 +5945,10 @@ def cmd_skills(ns: argparse.Namespace, ctx: Context) -> int:
     H025 — ``nerva skills tap | snapshot | diff`` and H024 — ``search | check | update |
     list-modified | reset`` (``agents/cli/skill_sources.py``).
     H343 — ``nerva skills project``: the skills of a trusted project.
-    H352 — ``nerva skills publish | published | publish-target``: a skill on GitHub."""
+    H352 — ``nerva skills publish | published | publish-target``: a skill on GitHub.
+    H619 — ``nerva skills document``: a skill made from a document."""
+    if ns.action == "document":
+        return skill_documents.run(ns, ctx)
     if ns.action == "project":
         return skill_projects.run(ns, ctx)
     if ns.action in skill_publish.VERBS:

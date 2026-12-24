@@ -35,6 +35,7 @@ import base64
 import hashlib
 import json
 import logging
+import math
 import os
 import re
 import sqlite3
@@ -365,6 +366,8 @@ class E2ESync:
         #: H349: the hub's skill counts, read when a push decides about a skill nobody named.
         self._usage = usage
         self._share_used = False
+        #: H619: skills whose approval was taken back here, and when: the next pushes say so.
+        self._withdrawn: dict[str, float] = {}
         self.device_id = device_id or env_str("JARVIS_DEVICE_ID") or _DEFAULT_DEVICE_ID
         self._installed_dir = Path(installed_dir) if installed_dir is not None else None
         self._secret_store = secret_store
@@ -437,6 +440,9 @@ class E2ESync:
                 if str(k).strip()
             }
         self._share_used = doc.get("share_used") is True
+        if isinstance(doc.get("withdrawn_skills"), dict):
+            self._withdrawn = {slug: float(at) for slug, at in doc["withdrawn_skills"].items()
+                               if transfer.FOLDER.match(str(slug)) and isinstance(at, (int, float))}
         if isinstance(doc.get("peers"), dict):
             self._peers = {
                 str(k): dict(v)
@@ -464,6 +470,7 @@ class E2ESync:
             "device_label": self._device_label,
             "skill_policies": dict(self._skill_policies),
             "share_used": self._share_used,
+            "withdrawn_skills": dict(self._withdrawn),
             "peers": dict(self._peers),
             "last_push_at": self._last_push_at,
             "last_pull_at": self._last_pull_at,
@@ -592,6 +599,47 @@ class E2ESync:
             self._save_state()
         return {"ok": True, "share_used": self._share_used,
                 "sends": [row["skill"] for row in self.skill_decisions() if row["send"]]}
+
+    def note_withdrawn(self, folder: str) -> bool:
+        """The owner took a skill's approval back (H619): the next push tells the owner's other hubs.
+        Returns whether there is something to tell: a skill that was never to be shared stays unnamed."""
+        slug = (folder or "").strip().lower()
+        with self._lock:
+            if not transfer.FOLDER.match(slug) or not (slug in self._skill_policies or self._share_used):
+                return False
+            self._withdrawn.setdefault(slug, time.time())
+            self._save_state()
+        return True
+
+    def _still_withdrawn(self) -> dict[str, float]:
+        """The withdrawals to pass on. One whose skill is approved again here is over."""
+        for slug in list(self._withdrawn):
+            folder = self._installed_folder(slug)
+            if folder is not None and not (folder / "PENDING_REVIEW").exists():
+                self._withdrawn.pop(slug, None)
+        return dict(self._withdrawn)
+
+    def _take_withdrawals(self, records: list[dict], sent_again: set) -> list[dict]:
+        out = []
+        for record in records:
+            source, folder, at = record.get("device_id"), record.get("folder"), record.get("at")
+            if (not isinstance(source, str) or not 1 <= len(source) <= 80 or not isinstance(folder, str)
+                    or not transfer.FOLDER.match(folder) or isinstance(at, bool) or not isinstance(at, (int, float))
+                    or not math.isfinite(at)):
+                out.append({"skill": transfer.label(folder), "ok": False, "reason": "malformed"})
+                continue
+            try:
+                held = transfer.withdraw_received(
+                    self.inbox, self.installed_dir(), source=source, folder=folder, at=float(at),
+                    source_label=transfer.label(record.get("device_label"), 80), sent_again=(source, folder) in sent_again)
+            except (OSError, sqlite3.Error, transfer.TransferRefused):
+                logger.warning("E2E sync: a skill another hub withdrew could not be taken out of use", exc_info=True)
+                out.append({"skill": folder, "ok": False, "reason": "not_withdrawn"})
+                continue
+            if held:
+                self.note_withdrawn(folder)       # hubs that got it from this one hear of it in turn
+                out.append({"skill": folder, "ok": True})
+        return out
 
     def skill_decisions(self) -> list[dict[str, Any]]:
         """Each installed skill: whether the next push to the owner's devices takes it, and why (H349).
@@ -1208,9 +1256,16 @@ class E2ESync:
         if packages:
             result["skill_offers"] = self._offer_packages(packages, tier="devices")
             result["packages_refused"] = len(result["skill_offers"]["refused"])
+        withdrawals = [rec for rec in records if isinstance(rec, dict) and rec.get("artefact_type") == transfer.WITHDRAWN]
+        if withdrawals:
+            result["skills_withdrawn"] = self._take_withdrawals(
+                withdrawals, {(rec.get("device_id"), rec.get("folder")) for rec in packages
+                              if isinstance(rec.get("device_id"), str) and isinstance(rec.get("folder"), str)})
+            result["packages_refused"] = result.get("packages_refused", 0) + sum(
+                not row["ok"] for row in result["skills_withdrawn"])
         for rec in records:
             kind = rec.get("artefact_type") if isinstance(rec, dict) else None
-            if kind in (transfer.PACKAGE, transfer.BLOB):
+            if kind in (transfer.PACKAGE, transfer.BLOB, transfer.WITHDRAWN):
                 continue
             if not isinstance(kind, str) or kind not in {"config", "skill"}:
                 result["staging_errors"].append({"reason": "invalid_candidate"})
@@ -1348,9 +1403,14 @@ class E2ESync:
         manifest = self.build_push(artefacts, kind="device_state")
         sent: list[dict] = []
         left_out: list[dict] = []
+        withdrawn: dict[str, float] = {}
         if include_skills:
             entries, sent, left_out = self._skill_entries(
                 chosen, self._fernet, {"device_id": self.device_id, "device_label": self.device_label})
+            withdrawn = self._still_withdrawn()
+            entries.extend(self.encrypt_record({
+                "artefact_type": transfer.WITHDRAWN, "folder": slug, "at": at, "device_id": self.device_id,
+                "device_label": self.device_label}) for slug, at in sorted(withdrawn.items()))
             manifest["entries"].extend(entries)
             manifest["count"] = len(manifest["entries"])
             manifest["digest"] = hashlib.sha256("".join(e["ct"] for e in manifest["entries"]).encode("ascii")).hexdigest()
@@ -1366,6 +1426,7 @@ class E2ESync:
             "artefact_count": len(artefacts) + len(sent),
             "skills_sent": sent,
             "skills_left_out": left_out,
+            "skills_withdrawn": sorted(withdrawn),
             "deliveries": deliveries,
             "manifest": manifest,
         }

@@ -60,6 +60,15 @@ async def sync_push(body: SyncPushBody):
     return nocache_json(s.build_push(body.records, kind=body.kind))
 
 
+def _stop_withdrawn(orch, pulled: dict) -> dict:
+    """H619 — a skill another hub withdrew leaves the running hub too, not at the next turn only."""
+    from agents.core.skills import load_check
+
+    if pulled.get("skills_withdrawn"):
+        load_check.refresh(getattr(orch, "skills", None))
+    return pulled
+
+
 class SyncPullBody(BaseModel):
     manifest: dict = Field(default_factory=dict)
     apply_device_state: bool = False
@@ -68,21 +77,28 @@ class SyncPullBody(BaseModel):
 @router.post("/api/sync/pull", dependencies=[Depends(user_guard)])
 async def sync_pull(body: SyncPullBody):
     """H12.13 + H040 — decrypt an inbound E2E manifest or pull & apply config/skills."""
-    _, s, err = require_component("e2e_sync", "e2e sync unavailable")
+    orch, s, err = require_component("e2e_sync", "e2e sync unavailable")
     if err is not None:
         return err
     if body.apply_device_state:
-        return nocache_json(await asyncio.to_thread(s.pull_state, manifest=body.manifest or None))
+        return nocache_json(await asyncio.to_thread(
+            lambda: _stop_withdrawn(orch, s.pull_state(manifest=body.manifest or None))))
     return nocache_json({"records": s.apply_pull(body.manifest)})
 
 
 @router.post("/api/sync/now", dependencies=[Depends(admin_guard)])
 async def sync_now():
     """H040 — bidirectional sync pass (pull remote config/skills, then push local)."""
-    _, s, err = require_component("e2e_sync", "e2e sync unavailable")
+    orch, s, err = require_component("e2e_sync", "e2e sync unavailable")
     if err is not None:
         return err
-    return nocache_json(await asyncio.to_thread(s.sync_now))
+
+    def work():
+        done = s.sync_now()
+        _stop_withdrawn(orch, done.get("pull") or {})
+        return done
+
+    return nocache_json(await asyncio.to_thread(work))
 
 
 class SyncDeviceLabelBody(BaseModel):

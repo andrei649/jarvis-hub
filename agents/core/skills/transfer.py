@@ -3,7 +3,8 @@
 One hub offers a skill it was told to share; another hub receives it over the encrypted
 device sync or an organisation's mirror (:mod:`agents.core.e2e_sync`). This module knows
 nothing about either: it packs a folder, checks what arrived, keeps it, and installs it
-when the receiving owner says so.
+when the receiving owner says so. A skill made from a document (H619,
+:mod:`.document_skill`) is kept, read and approved here in the same way.
 
 * **Content-addressed.** A package's address is the fingerprint of its paths and bytes, the
   one the loader computes for an installed folder (:func:`signing.source_snapshot`). Every
@@ -19,6 +20,8 @@ when the receiving owner says so.
   The package is scored first (:mod:`.package_scan`); a dangerous one is never placed.
 * **The replaced folder is kept** next to the ones a pinned update keeps, and the change is
   in the skill ledger (:mod:`.mutation_ledger`), where it can be undone.
+* **An approval can be taken back** (:func:`withdraw`): the skill waits for review again, for
+  every conversation. The hubs it was sent to do the same when they hear of it.
 """
 
 from __future__ import annotations
@@ -53,8 +56,11 @@ logger = logging.getLogger("jarvis.skills.transfer")
 FORMAT = 1
 PACKAGE = "skill_package"
 BLOB = "skill_blob"
+WITHDRAWN = "skill_withdrawn"
 #: The two ways a skill arrives: the owner's own devices, or an organisation's mirror.
 TIERS = ("devices", "org")
+#: An offer this hub made to its own owner, out of a document.
+DOCUMENT_TIER = "document"
 
 MAX_FILES = 200
 MAX_PACKAGE_BYTES = 1024 * 1024
@@ -436,18 +442,19 @@ class SkillInbox:
         return dict(row)
 
     def receive(self, package: Package, *, tier: str, source: str, source_label: str, installed: str | None,
-                came_as: str = "") -> str:
+                came_as: str = "", asked: bool = False) -> str:
         """Keep ``package`` as an offer. ``installed`` is the address of the skill that folder
         holds here now, or None; ``came_as`` the address it was received under, if it was. Returns
         ``already_here``, ``already_rejected``, ``removed_here``, ``changed_here``,
-        ``already_offered`` or ``offered``."""
+        ``already_offered`` or ``offered``. ``asked``: the owner wants this very offer now, whatever
+        was decided about the same bytes before."""
         offer_id = hashlib.sha256(f"{tier}\0{package.folder}\0{package.address}".encode()).hexdigest()[:16]
         payload = json.dumps({name: base64.b64encode(content).decode("ascii")
                               for name, content in package.files.items()}, sort_keys=True)
         with self._open() as conn:
             row = conn.execute("SELECT state FROM offers WHERE id=?", (offer_id,)).fetchone()
             # The same bytes may come over the other channel too: a decision is about them, not the way.
-            decided = {found["state"] for found in conn.execute(
+            decided = set() if asked else {found["state"] for found in conn.execute(
                 "SELECT state FROM offers WHERE folder=? AND address=?", (package.folder, package.address))}
             if installed == package.address:
                 conn.execute("DELETE FROM offers WHERE id=? AND state='pending'", (offer_id,))
@@ -475,6 +482,22 @@ class SkillInbox:
             conn.execute("DELETE FROM offers WHERE state='installed' AND id NOT IN (SELECT id FROM offers "
                          "WHERE state='installed' ORDER BY decided_at DESC LIMIT ?)", (MAX_OFFERS * 4,))
         return "already_offered" if state == "pending" else "offered"
+
+    def sent_by(self, source: str, folder: str) -> list[dict]:
+        """What another of the owner's hubs sent for ``folder``, whatever was decided about it."""
+        return [row for row in self.rows() if (row["tier"], row["source"], row["folder"]) == ("devices", source, folder)]
+
+    def note_withdrawn(self, rows: list[dict], at: float, *, drop_waiting: bool) -> None:
+        """Remember that the withdrawal of ``at`` was carried out for these rows, so that it is
+        carried out once; ``drop_waiting`` takes away what still waits for a decision."""
+        with self._open() as conn:
+            for row in rows:
+                if row["state"] == "pending" and drop_waiting:
+                    conn.execute("DELETE FROM offers WHERE id=? AND state='pending'", (row["id"],))
+                    continue
+                provenance = {**json.loads(row["provenance"]), "withdrawn_at": repr(at)}
+                conn.execute("UPDATE offers SET state=CASE state WHEN 'installed' THEN 'withdrawn' ELSE state END,"
+                             " provenance=? WHERE id=?", (json.dumps(provenance), row["id"]))
 
     def decide(self, offer_id: str, address: str, state: str, *, kept_copy: str = "") -> None:
         with self._open() as conn:
@@ -539,7 +562,10 @@ def _collision(skills_dir: Path, folder: str, files: dict[str, bytes], loader) -
         out["blocked"] = "name_taken"
         out["warnings"].append(f"the name {label(registers_as)} already belongs to the skill in the folder "
                                f"{holder.name} on this hub: remove or rename that one first")
-    if fingerprint is not None:
+    if fingerprint is not None and (target / "PENDING_REVIEW").exists():
+        out["warnings"].append(f"the skill in the folder {folder} is not in use: it waits for your review. "
+                               "Approving replaces it, keeps a copy and switches the new one on")
+    elif fingerprint is not None:
         mine = shared_by(target)
         whose = ("came from another hub" if mine else "is your own or was installed here")
         out["warnings"].append(f"a skill in the folder {folder} is already installed; it {whose}. Approving "
@@ -613,10 +639,23 @@ def _dangerous(report: dict | None) -> str:
     return f"the package check refuses it{why}"
 
 
+def _came_from(row: dict) -> str:
+    return DOCUMENT_TIER if row["tier"] == DOCUMENT_TIER else f"shared:{row['tier']}"
+
+
+def _install_marker(row: dict, install_id: str) -> str:
+    if row["tier"] == DOCUMENT_TIER:
+        return f"source={DOCUMENT_TIER}\ninstall={install_id}\naddress={row['address']}\n"
+    author = row["author"]
+    tier = "org" if row["tier"] == "org" or author else "devices"
+    return (f"source=shared\ninstall={install_id}\ntier={tier}\nauthor={author}\n"
+            f"device={label(row['source_label'] or row['source'])}\naddress={row['address']}\n")
+
+
 def _admit(row: dict, files: dict[str, bytes], gate) -> package_scan.Admission:
     """The package check of these exact bytes, crossed with the install itself."""
     try:
-        return package_scan.admit(package_scan.files_of(files), name=row["folder"], source=f"shared:{row['tier']}",
+        return package_scan.admit(package_scan.files_of(files), name=row["folder"], source=_came_from(row),
                                   trust=package_scan.OWNER_REVIEWED, gate=gate)
     except package_scan.PackageRefused as exc:
         if exc.reason == "scan_dangerous":
@@ -633,7 +672,8 @@ def public(row: dict) -> dict:
     return {"id": row["id"], "tier": tier, "folder": row["folder"], "address": row["address"],
             "source": label(row["source"], 80), "source_label": label(row["source_label"], 80), "author": author,
             "label": f"[org-shared: by {author or 'unknown'}]" if tier == "org" or author else "",
-            "provenance": json.loads(row["provenance"]), "state": row["state"], "received_at": row["received_at"],
+            "provenance": {key: value for key, value in json.loads(row["provenance"]).items() if key != "withdrawn_at"},
+            "state": row["state"], "received_at": row["received_at"],
             "decided_at": row["decided_at"], "kept_copy": row["kept_copy"]}
 
 
@@ -741,9 +781,11 @@ def approve(inbox: SkillInbox, offer_id: str, address: str, *, skills_dir: Path,
                                                    "read the offer again")
         author = row["author"]
         request = {"kind": "skill.install", "action": "install", "name": row["folder"],
-                   "source": f"shared:{row['tier']}", "address": address, "author": author, "replaces": local or "",
+                   "source": _came_from(row), "address": address, "author": author, "replaces": local or "",
                    "requested_by": "owner", "risk_tier": 3, "reversible": True, "approval_mode": "owner"}
-        kernel = gate or hub_skill_kernel_gate("skill.install", title="Install a skill shared by another hub")
+        kernel = gate or hub_skill_kernel_gate("skill.install", title=(
+            "Install a skill made from a document" if row["tier"] == DOCUMENT_TIER
+            else "Install a skill shared by another hub"))
         admission = _admit(row, files, lambda scanned: cross_skill_gate(kernel, {**request, **scanned}))
 
         target = skills_dir / row["folder"]
@@ -756,15 +798,12 @@ def approve(inbox: SkillInbox, offer_id: str, address: str, *, skills_dir: Path,
             new.mkdir(parents=True)
             old.parent.mkdir()
             _write_tree(new, files)
-            tier = "org" if row["tier"] == "org" or author else "devices"
-            (new / EXTERNAL_SOURCE_MARKER).write_text(
-                f"source=shared\ninstall={install_id}\ntier={tier}\nauthor={author}\n"
-                f"device={label(row['source_label'] or row['source'])}\naddress={address}\n", encoding="utf-8")
-            (new / "PENDING_REVIEW").write_text(f"source=shared:{row['tier']}\naddress={address}\n", encoding="utf-8")
+            (new / EXTERNAL_SOURCE_MARKER).write_text(_install_marker(row, install_id), encoding="utf-8")
+            (new / "PENDING_REVIEW").write_text(f"source={_came_from(row)}\naddress={address}\n", encoding="utf-8")
             if signing.source_snapshot(new).fingerprint != address:
                 raise TransferRefused("write_failed", "the files on disk are not the ones you read; nothing was changed",
                                       status=503)
-            with mutation_ledger.mutation(target, "install", actor="owner", origin=f"shared:{row['tier']}",
+            with mutation_ledger.mutation(target, "install", actor="owner", origin=_came_from(row),
                                           skill=meets["registers_as"]):
                 _swap_in(new, old, target, local)
             admission.placed("held_for_review")
@@ -801,3 +840,66 @@ def approve(inbox: SkillInbox, offer_id: str, address: str, *, skills_dir: Path,
             if safe_mode.enabled():
                 out.update(active=False, reason="safe_mode", message="approved; it loads on the next normal start")
         return out
+
+
+# -- taking an approval back -----------------------------------------------------------------
+
+def withdraw(target: Path, *, loader=None, actor: str = "owner", why: str = "owner") -> dict:
+    """Take the approval of the installed skill in ``target`` back. Its files stay; it waits for a
+    review like a skill nobody approved yet, for every agent and conversation and after a restart.
+
+    The mark in the folder decides, so it is written first. A skill ledger that cannot record it
+    does not keep a skill in use: ``recorded`` says so instead. Without ``loader`` the approval
+    registry of this hub is used, and a running hub loads the folder again when its next turn
+    begins (:func:`load_check.refresh`)."""
+    from .approval import SkillApprovalStore
+
+    target = Path(target)
+    with _INSTALL_LOCK:
+        if not (target / "SKILL.md").is_file() or target.is_symlink():
+            raise TransferRefused("not_installed", f"no skill is installed in the folder {target.name}", status=404)
+        already = (target / "PENDING_REVIEW").is_file()
+        recorded = True
+        with contextlib.ExitStack() as entry:
+            if not already:
+                try:
+                    entry.enter_context(mutation_ledger.mutation(
+                        target, "withdraw", actor=actor, approvals=getattr(loader, "_approval_store", None)))
+                except mutation_ledger.SkillLedgerError:
+                    recorded = False
+                    logger.warning("the withdrawal of a skill could not be written to the skill ledger", exc_info=True)
+                try:
+                    mark = target / "PENDING_REVIEW"
+                    if mark.is_symlink():
+                        mark.unlink()
+                    mark.write_text(f"withdrawn_by={why}\n", encoding="utf-8")
+                except OSError as exc:
+                    raise TransferRefused("write_failed", f"the skill folder {target.name} could not be changed, so the "
+                                          "skill is still in use", status=503) from exc
+            try:
+                (loader._approval_store if loader is not None else SkillApprovalStore()).revoke(target)
+            except Exception:
+                logger.warning("the approval row of a withdrawn skill could not be removed; the mark in its folder "
+                               "keeps it out of use", exc_info=True)
+        if loader is not None:
+            loader._load_skill(target, discovery_root=target.parent)
+    return {"ok": True, "folder": target.name, "already": already, "recorded": recorded}
+
+
+def withdraw_received(inbox: SkillInbox, skills_dir: Path, *, source: str, folder: str, at: float, source_label: str,
+                      sent_again: bool) -> bool:
+    """Carry out the withdrawal another of the owner's hubs sent (``source`` withdrew ``folder`` at
+    ``at``): the skill that came from there waits for review here, and an offer that nobody decided
+    yet is dropped. Only what that hub sent is touched, and each withdrawal counts once: a skill this
+    owner approves again afterwards stays approved. Returns whether an installed skill was stopped."""
+    rows = inbox.sent_by(source, folder)
+    if not rows or any(float(json.loads(row["provenance"]).get("withdrawn_at", "-inf")) >= at for row in rows):
+        return False                          # one clock wrote them all: an older one is an old message
+    target = Path(skills_dir) / folder
+    here = shared_by(target)
+    held = False
+    if here.get("tier") == "devices" and any(row["state"] in ("installed", "withdrawn") and row["address"] == here["address"]
+                                             for row in rows):
+        held = not withdraw(target, actor="device", why=f"device:{label(source_label) or source}")["already"]
+    inbox.note_withdrawn(rows, at, drop_waiting=not sent_again)
+    return held
