@@ -16,7 +16,9 @@ web-module globals. The cost/model-tier handlers are pure leaf calls into
 """
 
 import asyncio
+import contextlib
 import json as _json
+import sqlite3
 
 from fastapi import APIRouter, Depends, Query, Request
 from pydantic import BaseModel, Field, field_validator
@@ -331,9 +333,17 @@ async def metrics_kernel():
     In-memory observability (resets on restart; the IntentLog audit chain is the durable
     record). Owner-authenticated because denial reasons may contain private scopes.
     Empty until `JARVIS_ACTION_KERNEL` is on and
-    actions are actually mediated — no orchestrator dependency (a module-level meter)."""
+    actions are actually mediated — no orchestrator dependency (a module-level meter).
+    `evidence` is what outlives a restart: the days in a row that count towards making the
+    kernel the default, or null before both of its switches were on once."""
     from agents.core.kernel.metrics import KERNEL_METRICS
-    return nocache_json(KERNEL_METRICS.snapshot())
+
+    evidence, report = KERNEL_METRICS.evidence, None
+    if evidence is not None:
+        with contextlib.suppress(OSError, sqlite3.Error):  # the hub's log already names the damaged file
+            report = await asyncio.to_thread(evidence.report)
+    kept = {key: report[key] for key in ("needed", "run", "since", "unreviewed", "ready")} if report else None
+    return nocache_json({**KERNEL_METRICS.snapshot(), "evidence": kept})
 
 
 @router.get("/api/reflection/status", dependencies=[Depends(user_guard)])

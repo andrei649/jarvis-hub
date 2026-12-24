@@ -184,7 +184,8 @@ def test_the_command_tree_is_discoverable_and_complete():
     assert tree["checkpoints"] == [
         "clear", "clear-legacy", "diff", "list", "prune", "restore", "status",
     ]
-    assert tree["kernel"] == ["explain"]
+    # `evidence` reads what the hub kept day by day; `mark` stores the owner's verdict on a denial.
+    assert tree["kernel"] == ["evidence", "explain", "mark"]
     assert tree["estop"] == ["engage", "resume", "status"]
     # H350: the linter reads files and reports; it never writes a skill.
     # H354: `verify` runs one in-process reality probe on the hub and writes nothing durable.

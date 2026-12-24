@@ -302,7 +302,7 @@ def test_kernel_metrics_requires_real_user_credential_and_preserves_denial_count
     meter = KernelMetrics()
     meter.record("house.control", "deny", PRIVATE_KERNEL_REASON)
     monkeypatch.setattr(kernel_metrics_module, "KERNEL_METRICS", meter)
-    expected = meter.snapshot()
+    expected = {**meter.snapshot(), "evidence": None}
     assert expected["total"] == 1
     assert expected["by_verdict"]["deny"] == 1
     assert expected["recent_denials"] == [{

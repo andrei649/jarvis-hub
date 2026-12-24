@@ -82,3 +82,24 @@ the thing that turns "prove value to a user" from a slogan into a number.
 - **Window proxy.** Decisions are windowed by each task's `updated_at` (its
   terminal/decision time) — the best available proxy; no decision-time column was
   added.
+
+## Evidence for making the Action Kernel the default
+
+`GET /api/metrics/kernel` counts what the kernel decided since the hub started. The
+[decision](decisions/2026-09-01-action-kernel-default-rail.md) needs four weeks in a row, so the hub
+also keeps the counts per day in `security/kernel_evidence.db`. The file begins with the first time both
+`JARVIS_ACTION_KERNEL` and `JARVIS_UNIFIED_ACTION_API` are on, and it holds action kinds, reasons and
+counts, never a title or a payload. "Forget me" leaves it alone, as it does the rest of `security/`.
+
+```
+nerva kernel evidence              # every day, every denial with its reason, and how many days in a row count
+nerva kernel mark expected 3       # denial 3 was right
+nerva kernel mark wrong 4          # denial 4 stopped something that should have run
+```
+
+Both commands read the data folder and need no running hub. A day counts when the hub ran, both switches
+were on every time it was seen that day, no action went around the kernel, and none of its denials is
+marked wrong. A day on which the hub did not run is shown as `no data` and starts the four weeks again;
+today does not until it is over. The hub is seen every ten minutes, so `hub ran` is a sum of such steps.
+`--json` adds `ready`, which is true when 28 days in a row count and each of their denials is reviewed.
+The 72 hour soak is a separate condition (the soak workflow, input `kernel`).

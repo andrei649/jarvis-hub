@@ -178,6 +178,7 @@ python scripts/nerva.py approvals list         # the approval queue (needs JARVI
 python scripts/nerva.py approvals accept 7
 python scripts/nerva.py kernel explain payment --payload '{"amount": 120}'   # replay the gates, execute nothing
 python scripts/nerva.py kernel explain terminal.exec --command "sudo -u root rm -rf /"   # what the terminal floor does to a shell command, in any spelling; never runs it
+python scripts/nerva.py kernel evidence        # days that count towards making the kernel the default, every denial (docs/METRICS.md)
 python scripts/nerva.py estop engage --reason "guests over"
 python scripts/nerva.py chat "what's on today?"
 python scripts/nerva.py jobs blueprints       # one-tap jobs: brief, reminder, ask an agent, inbox watch
@@ -189,7 +190,7 @@ eval "$(python scripts/nerva.py completion bash)"
 Online verbs talk to the running hub at `NERVA_HUB_URL` (default `http://127.0.0.1:8080`) with
 the same credentials the HUD uses — `JARVIS_ADMIN_TOKEN` for owner verbs, `JARVIS_USER_TOKEN`
 for the rest (`python scripts/token_recover.py issue admin` mints one, in the store the hub reads). Offline
-verbs (`doctor`, `config`, `logs`, `kernel explain`) read the same data root as the hub
+verbs (`doctor`, `config`, `logs`, `kernel`) read the same data root as the hub
 (`JARVIS_HOME`) and never need it running. Exit codes: 0 ok · 1 the verb failed · 3 no hub
 reachable · 4 a credential is required. In chat, `/help`, `/status`, `/sessions`, `/jobs`, and
 for the owner `/pause`, `/stop`, `/resume` and `/remind <when> | <message>`, work on every channel.

@@ -27,6 +27,8 @@ flags are kept as kill-switches — in **one agent PR**, only after all three ho
   in `GET /api/metrics/kernel` over that window. `enabled:true` is required for the count to mean
   anything — `agents/core/kernel/metrics.py` warns that `ungoverned==0` proves nothing with the
   kernel off.
+  *(2026-12-24: those counts began again with every restart. `nerva kernel evidence` now reports (a) and
+  (b) from a record kept day by day, see [`docs/METRICS.md`](../METRICS.md).)*
 - **(c) Soak** — one 72h PASS soak (`scripts/soak_report.py` / `.github/workflows/soak.yml`)
   with both flags on.
 

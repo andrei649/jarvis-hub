@@ -411,6 +411,7 @@ change the eight strict-local auxiliary routes or enable a provider.
 | Path | Purpose | Key symbols |
 |------|---------|-------------|
 | `agents/core/kernel/budget.py` | K3 scheduler ledger: token/wall-time/recursion budgets, loop breaker, and named dimensions for interrupt/mission/payment caps | `BudgetLedger`, `BudgetDimension`, `LoopDetector` |
+| `agents/core/kernel/dogfood.py` | Day-by-day evidence for making the kernel the default, kept over restarts: both switches, decisions, actions around it, every denial with the owner's review | `KernelEvidence`, `watch` |
 | `agents/core/kernel/binding.py` | Binds orchestrator/config state into kernel hooks and shared ledgers | `make_action_kernel`, `make_budget_ledger` |
 | `agents/core/action_origin.py` | Per-turn provenance carrier for kernel-mediated actions; public turn entrypoints bind origin by construction, inbound channels stay `origin="inbound"`, and an inbound parent context cannot be downgraded | `origin_for_channel`, `bind_turn_action_origin`, `current_action_origin` |
 

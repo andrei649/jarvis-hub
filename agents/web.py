@@ -3,6 +3,7 @@ web.py — Jarvis Web UI with streaming (SSE), dashboard, and gateway integratio
 """
 
 import asyncio
+import contextlib
 import json
 import logging
 import os
@@ -780,6 +781,8 @@ async def lifespan(application: FastAPI):
     from agents.core.memory import vault_sync
     vault_stop = asyncio.Event()
     vault_worker = asyncio.create_task(vault_sync.watch(vault_stop), name="vault-live-index")
+    from agents.core.kernel import dogfood
+    kernel_evidence = asyncio.create_task(dogfood.watch(), name="kernel-evidence")
     # H283: systemd's READY/STOPPING are not sent from here — uvicorn binds the port
     # only after this startup returns; serve.py's NotifyingServer sends them.
     with profile_endpoint.publish(application.state, os.environ, env_int("JARVIS_PORT", 8080),
@@ -820,6 +823,9 @@ async def lifespan(application: FastAPI):
         await orch.aclose()
     orch = None
     gateway = None
+    kernel_evidence.cancel()               # last: closing the orchestrator can still decide something
+    with contextlib.suppress(asyncio.CancelledError):
+        await kernel_evidence
     install_identity.release_hub_lock()   # H689: the root is free once this hub has stopped
 
 

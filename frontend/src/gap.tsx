@@ -1135,6 +1135,9 @@ export function KernelMetricsPanel() {
   const { d, e, loading, reload } = useApi('/api/metrics/kernel');
   const v = (d && d.by_verdict) || {};
   const denials = (d && d.recent_denials) || [];
+  const around = d?.ungoverned_actions || 0;
+  const evidence = d?.evidence;
+  const onOff = (label, on) => <Tag c={on ? 'var(--green)' : 'var(--amber)'}>{`${label} ${on ? 'on' : 'off'}`}</Tag>;
   return (
     <Card title="ACTION KERNEL" live={asLive(d, d?.enabled ?? d?.total > 0)} sub={d ? `${d.total} decisions` : null} onReload={reload}>
       <State e={e} loading={loading} n={d ? d.total : 0} />
@@ -1148,10 +1151,39 @@ export function KernelMetricsPanel() {
           </span>
         </Row>
       )}
-      {denials.slice(0, 8).map((dn, i) => (
+      {d && d.enabled !== undefined && (
+        <Row>
+          <span style={{ ...LABEL, fontSize: 'var(--n-fs-meta)' }}>switches</span>
+          <span style={{ marginLeft: 'auto', display: 'flex', flexWrap: 'wrap', gap: 5, alignItems: 'center' }}>
+            {onOff('kernel', d.enabled)}
+            {onOff('unified API', d.unified_action_api)}
+            <Tag c={around > 0 ? 'var(--red)' : 'var(--ink-2)'}>{`${around} around the kernel`}</Tag>
+          </span>
+        </Row>
+      )}
+      {Object.entries(d?.ungoverned_by_kind || {}).map(([kind, count]) => (
+        <Row key={kind}>
+          <span style={{ ...mono, color: 'var(--red)' }}>{kind}</span>
+          <span style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>{`ran without a kernel decision: ${count}`}</span>
+        </Row>
+      ))}
+      {evidence && (
+        <Row>
+          <span style={{ ...LABEL, fontSize: 'var(--n-fs-meta)' }}>evidence</span>
+          <span style={{ marginLeft: 'auto' }}>
+            <Tag c={evidence.ready ? 'var(--green)' : 'var(--ink-2)'}>{`${evidence.run} of ${evidence.needed} days in a row`}</Tag>
+          </span>
+        </Row>
+      )}
+      {evidence?.unreviewed > 0 && (
+        <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginTop: 6 }}>
+          {`${evidence.unreviewed} denials not reviewed: nerva kernel evidence`}
+        </div>
+      )}
+      {denials.map((dn, i) => (
         <Row key={i}>
           <span style={{ ...mono, color: 'var(--red)' }}>{dn.kind}</span>
-          <span style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>{(dn.reason || '').slice(0, 48)}</span>
+          <span style={{ minWidth: 0, overflowWrap: 'anywhere', fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>{dn.reason}</span>
         </Row>
       ))}
       {d && d.total === 0 && <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginTop: 6 }}>empty until JARVIS_ACTION_KERNEL is on</div>}

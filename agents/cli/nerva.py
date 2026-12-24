@@ -540,6 +540,12 @@ def build_parser() -> argparse.ArgumentParser:
                          help="terminal.exec: the shell command to screen, as in "
                               "--payload '{\"command\": TEXT}' (never run)")
     explain.add_argument("--json", action="store_true")
+    evidence = kernel_verbs.add_parser(
+        "evidence", help="the days that count towards making the kernel the default, and every denial (offline)")
+    evidence.add_argument("--json", action="store_true")
+    mark = kernel_verbs.add_parser("mark", help="say whether a denial of the evidence was right (offline)")
+    mark.add_argument("mark", choices=("expected", "wrong"))
+    mark.add_argument("ids", nargs="+", type=int, metavar="ID", help="the number in `nerva kernel evidence`")
 
     tools = verbs.add_parser("tools", help="what the tool loop just did (admin)")
     tools.add_argument("-n", "--lines", type=int, default=20, help="how many events")
@@ -4597,7 +4603,63 @@ def explain_action(
     return result
 
 
+_KERNEL_MARKS = {"": "not reviewed", "expected": "expected", "wrong": "a false denial"}
+
+
+def _kernel_evidence(ns: argparse.Namespace, ctx: Context) -> int:
+    from datetime import datetime
+
+    from agents.core.kernel.dogfood import KernelEvidence
+
+    store = KernelEvidence()
+    try:
+        found = store.mark(ns.ids, ns.mark) if ns.action == "mark" else []
+        report = store.report()
+    except (OSError, sqlite3.Error) as exc:
+        ctx.err.write(f"cannot use {store.path}: {exc}\n")
+        return EXIT_FAILED
+    if ns.action == "mark":
+        unknown = sorted(set(ns.ids) - set(found))
+        if unknown:
+            ctx.err.write(f"no denial {', '.join(map(str, unknown))} in the evidence\n")
+            return EXIT_USAGE
+        ctx.say(f"marked: {_KERNEL_MARKS[ns.mark]}")
+        return EXIT_OK
+    if ns.json:
+        ctx.dump(report)
+        return EXIT_OK
+    if report is None:
+        ctx.say("No evidence yet. It begins when the hub runs with JARVIS_ACTION_KERNEL=1 and "
+                "JARVIS_UNIFIED_ACTION_API=1.")
+        return EXIT_OK
+    since = f", since {report['since']}" if report["since"] else ""
+    ctx.say(f"Days in a row that count: {report['run']} of {report['needed']}{since}")
+    ctx.say("day         hub ran  switches  granted  queued  denied  around the kernel")
+    for row in report["days"]:
+        if row["switches"] == "no data":
+            ctx.say(f"{row['day']}  no data: the hub did not run")
+            continue
+        ctx.say(f"{row['day']}  {row['hours']:5.1f} h  {'both on' if row['switches'] == 'on' else 'one off':8}"
+                f"  {row['grant']:7}  {row['queue']:6}  {row['deny']:6}  {row['ungoverned']:6}")
+    for kind, count in report["around_the_kernel"].items():
+        ctx.say(f"Around the kernel: {_plain(kind)} ({count})")
+    for row in report["denials"]:
+        when = datetime.fromtimestamp(row["first"]).strftime("%Y-%m-%d %H:%M")
+        times = f" ({row['count']} times that day)" if row["count"] > 1 else ""
+        ctx.say(f"#{row['id']}  {when}  {_plain(row['kind'])}  {_KERNEL_MARKS[row['mark']]}{times}")
+        ctx.say(f"    {_plain(row['reason'], width=len(row['reason']) + 1)}")
+    if report["unreviewed"]:
+        first = next(row["id"] for row in report["denials"] if not row["mark"])
+        ctx.say(f"{report['unreviewed']} not reviewed: `nerva kernel mark expected {first}`, or `wrong` when "
+                "the action should have run")
+    ctx.say("A day counts with both switches on, nothing around the kernel and no false denial. The decision "
+            "also needs one 72 hour soak: the soak workflow with its `kernel` input on.")
+    return EXIT_OK
+
+
 def cmd_kernel(ns: argparse.Namespace, ctx: Context) -> int:
+    if ns.action != "explain":
+        return _kernel_evidence(ns, ctx)
     try:
         payload = _payload(ns.payload)
     except ValueError as exc:
