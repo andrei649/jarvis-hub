@@ -118,12 +118,15 @@ def _words(*lists: str) -> frozenset[str]:
     return frozenset(" ".join(lists).split())
 
 
-# (Any name that ends in "sh" counts as a shell too, see ``_never_program``.)
-_SHELLS = "sh nu elvish rc busybox toybox cmd powershell wsl command.com"
+# (A program whose own name ends in "sh" counts as a shell too, see ``_never_program``.)
+_SHELLS = ("sh bash dash zsh ksh mksh pdksh oksh loksh ash fish tcsh csh yash posh rbash pwsh xonsh osh ysh hush "
+           "nu elvish rc busybox toybox cmd powershell wsl command.com")
 _WRAPPERS = ("sudo doas su runuser pkexec run0 env nice ionice nohup setsid xargs parallel time timeout stdbuf watch "
              "command exec eval source builtin alias trap entr script expect screen tmux at batch crontab chroot "
              "unshare nsenter flock gosu byobu zellij dtach nodemon concurrently watchexec cargo-watch "
              "systemd-run start-stop-daemon ld.so strace ltrace gdb lldb valgrind perf rlwrap "
+             "taskset chrt setpriv setarch prlimit numactl fakeroot fakechroot proot bwrap firejail unbuffer hyperfine "
+             "dbus-run-session faketime torsocks proxychains ccache sccache distcc wine nix-shell npm-run-all "
              "start runas wscript cscript mshta rundll32 regsvr32 osascript open xdg-open")
 _ROOT = ("systemctl service launchctl initctl mount umount fdisk parted sfdisk gdisk mkswap swapoff swapon losetup "
          "cryptsetup lvm vgremove lvremove pvremove zpool zfs btrfs mdadm iptables ip6tables nft ufw firewall-cmd "
@@ -149,20 +152,25 @@ _INTERPRETERS = _words("python py pypy perl ruby node nodejs deno bun php lua lu
                        "ts-node tsx guile julia elixir")
 _INTERPRETER_OPTIONS = _words("-m -u -B -I -s -E -O -OO -v -V -q --version --test --check -jar")
 _EVALUATING_MODULES = _words("timeit code pdb runpy idlelib")
+#: Their first word is a bunch of options without a dash, and ``I`` and ``F`` run a program.
+_TARS = _words("tar gtar bsdtar")
 #: Programs whose first word chooses what is run, so a * may not stand for it.
 _LAUNCHERS = _INTERPRETERS | _words(
     "git npx uvx uv pipx pip npm pnpm yarn corepack make gmake cmake ninja just task rake go "
     "poetry pdm hatch rye tox nox pre-commit mise asdf direnv nix dotnet mvn gradle gradlew bazel ant sbt "
     "composer bundle gem conda mamba bunx pnpx mix dart flutter swift scala kotlin groovy clojure "
-    "runghc ghci sbcl flask uvicorn gunicorn streamlit")
+    "runghc ghci sbcl flask uvicorn gunicorn streamlit") | _TARS
 #: Names on the list above that are ordinary subcommands too (``npm install``, ``npm run watch``).
 _ORDINARY_WORDS = _words("install watch open start view time command service script source code format "
                          "http https port pass snap link")
 #: Words after which the next one is the thing that runs, or that fetch, publish or reconfigure.
-_RUNNING_WORDS = _words("run run-script exec x dlx tool foreach compose")
+_RUNNING_WORDS = _words("run r run-script exec x dlx tool foreach compose")
 _REACHING_WORDS = _RUNNING_WORDS | _words(
     "install i add ci get update upgrade login logout token set hook hooks remote clone submodule plugin link apply "
     "import load")
+#: Options whose next word is their value, not what is run: ``uv run --with x *``.
+_VALUE_OPTIONS = _words("--with --with-requirements --with-editable --python --package --project --extra --group "
+                        "--env-file --directory --prefix --workspace --filter --cwd -p -w")
 #: Words that delete, reset, publish or reconfigure. Never in a rule, and never let through by a *.
 _NEVER_WORDS = _words(
     "delete del rm rmi rmdir remove destroy prune purge uninstall unpublish drop reset clean clear wipe erase kill "
@@ -214,21 +222,40 @@ def _program(word: str) -> str:
     return re.sub(r"(?<=[a-z])[-.\d]+\Z", "", name) or name
 
 
-def _never_program(word: str) -> bool:
-    """Whether *word* names a program that always asks: one listed, or any kind of shell."""
+def _never_program(word: str, *, first: bool = True) -> bool:
+    """Whether *word* names a program that always asks: one listed, or any kind of shell. Past
+    the first word an ending in "sh" says little: ``git push`` and ``npm run refresh`` have it."""
+    if not first and "bin/" in word:
+        word = word.rsplit("/", 1)[-1]
     name = _program(word)
-    return (bool({name, word.lower(), name.split(".")[0]} & NEVER_PROGRAMS) or name.endswith("sh")
+    return (bool({name, word.lower(), name.split(".")[0]} & NEVER_PROGRAMS)
+            or name.endswith("sh" if first else ".sh")
             or name.startswith(("mkfs", "fsck", "pg_", "mysql", "aws-", "ssh-")))
+
+
+def _started(words: tuple[str, ...]) -> list[tuple[str, ...]]:
+    """The commands inside a launcher's words that start a launcher too: ``python a.py`` in
+    ``uv run python a.py``. git starts one only after its word ``run``."""
+    program = _program(words[0])
+    if program not in _LAUNCHERS or program == "git" and "run" not in words:
+        return []
+    names = [_program(word.rsplit("/", 1)[-1]) for word in words]
+    after = words.index("run") if program == "git" else 0
+    return [(name, *words[index + 1:]) for index, name in enumerate(names)
+            if index > after and name in _LAUNCHERS]
 
 
 def _option_never(program: str, words: tuple[str, ...]) -> bool:
     interpreter = program in _INTERPRETERS
+    if program in _TARS and words[1:] and set(words[1]) & {"I", "F"} and not words[1].startswith("--"):
+        return True
     for index, word in enumerate(words[1:], start=1):
         if not word.startswith("-") or word in {"-", "--"}:
             interpreter = False        # what follows are the script's own words
             continue
         name = word.split("=", 1)[0]
         if (interpreter and name not in _INTERPRETER_OPTIONS
+                or program in _TARS and not name.startswith("--") and set(name) & {"I", "F"}
                 or program == "git" and (index == 1 and word != "--no-pager" or name in _GIT_SHORT)
                 or name in _NEVER_SHORT
                 or name.startswith(_NEVER_OPTIONS)
@@ -242,6 +269,22 @@ def words_refusal(words: tuple[str, ...]) -> str | None:
     """Why *words*, a rule's own or a command's, can never run without asking, or ``None``."""
     if _PROGRAM.match(words[0]) is None:
         return "pattern_shape"
+    for command in (words, *_started(words)):
+        reason = _command_refusal(command)
+        if reason is not None:
+            return reason
+    # What a launcher starts is held to the same list: `uv run bash x`, `npx nodemon`.
+    program = _program(words[0])
+    named = [word for word in words[1:] if not word.startswith("-")]
+    if program in _LAUNCHERS and any(
+            _never_program(word, first=False) for word in (named[:3] if program == "git" else named)
+            if word.lower() not in _ORDINARY_WORDS):
+        return "program_never"
+    return None
+
+
+def _command_refusal(words: tuple[str, ...]) -> str | None:
+    """The same for one command, whatever it may start."""
     program = _program(words[0])
     if _never_program(words[0]):
         return "program_never"
@@ -252,12 +295,10 @@ def words_refusal(words: tuple[str, ...]) -> str | None:
         return "word_never"
     if program == "git" and any(word[0] in ":+" for word in words[1:]):
         return "word_never"      # `git push origin :main` deletes a branch, `+main` overwrites it
-    # `python -m agents.cli` is `nerva` by another name.
-    if program in _INTERPRETERS and named and (named[0] in _EVALUATING_MODULES or named[0].startswith("agents")):
-        return "program_never"
-    # What a launcher starts is held to the same list: `uv run bash x`, `npx nodemon`.
-    if program in _LAUNCHERS and any(
-            _never_program(word) for word in named if word not in _ORDINARY_WORDS):
+    # `python -m agents.cli` is `nerva` by another name, and so is the path of its file.
+    if program in _INTERPRETERS and named and (
+            named[0] in _EVALUATING_MODULES or re.match(r"(\./)*agents", named[0])
+            or re.search(r"(\A|[./])nerva(\.|\Z)", named[0])):
         return "program_never"
     return None
 
@@ -303,13 +344,19 @@ class Pattern:
 
 
 def _star_allowed(head: tuple[str, ...]) -> bool:
+    return all(_star_follows(command) for command in (head, *_started(head)))
+
+
+def _star_follows(head: tuple[str, ...]) -> bool:
     named = [word for word in head[1:] if not word.startswith("-")]
+    chosen = [word for before, word in zip(head, head[1:], strict=False)
+              if not word.startswith("-") and before not in _VALUE_OPTIONS]
     if _program(head[0]) == "git" and named[:1] == ["add"]:
         return True              # it adds files of the folder, not a package
-    if named and (named[-1].lower() in _RUNNING_WORDS
-                  or {word.lower() for word in named} & (_REACHING_WORDS - _RUNNING_WORDS)):
+    if ({word.lower() for word in (*named[-1:], *chosen[-1:])} & _RUNNING_WORDS
+            or {word.lower() for word in named} & (_REACHING_WORDS - _RUNNING_WORDS)):
         return False             # it would choose what runs, or what is fetched
-    return bool(named) or _program(head[0]) not in _LAUNCHERS
+    return bool(chosen) or _program(head[0]) not in _LAUNCHERS
 
 
 def parse_pattern(text: object) -> Pattern:

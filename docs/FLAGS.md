@@ -247,12 +247,15 @@ Decision Inbox.
   database clients, other agents and `nerva` itself; options that run code or force something (`-c`,
   `--eval`, `--force`); words such as `clean`, `delete`, `reset`, `checkout`, `publish` and
   `config`; and whatever the terminal warnings, the hardline list
-  or `JARVIS_SMART_APPROVAL_DENY` name. The lists cannot know every program, so read the card: a rule
+  or `JARVIS_SMART_APPROVAL_DENY` name. A `*` may not choose the program or script that is run either:
+  `python *` and `uv run python *` are refused, `uv run pytest *` is not. The lists cannot know every
+  program or option, so read the card: a rule
   for a program that runs what a project tells it (`npm run`, `make`, `cargo test`) runs that project's
   code.
 - **When it is used.** Only in a turn your own message started on the desktop, the web or the CLI,
-  in a conversation the hub followed from its first message and that read no text from outside, with the approval mode on `auto` and the Action
-  Kernel on. Telegram, sub-agents, scheduled jobs, loops and board tasks ask as before, and so does
+  in a conversation the hub followed from its first message and that read no text from outside (the web,
+  an MCP server, a guest; a file on this computer or what a command printed does not count unless it looks
+  like an injected instruction), with the approval mode on `auto` and the Action Kernel on. Telegram, sub-agents, scheduled jobs, loops and board tasks ask as before, and so does
   the ninth action in one minute (file edits without asking count in the same eight).
 - A rule pauses, and says why, while the target leads somewhere else than when you approved it.
 - Each command is still a task that crosses every terminal check. The audit log records which rule

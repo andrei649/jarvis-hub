@@ -36,7 +36,7 @@ OWNER = {"X-Admin-Token": "h482-owner"}
 USER = {"X-User-Token": "h482-user"}
 WEB_OWNER = Principal(channel="web", admin=True)
 RULES = "/api/permissions/command-rules"
-PROGRAMS = ("cargo", "npm", "git", "pytest", "make", "python", "rm")
+PROGRAMS = ("cargo", "npm", "git", "pytest", "make", "python", "rm", "uv")
 
 
 class Hub:
@@ -253,6 +253,30 @@ def test_a_declined_suggestion_and_a_revoked_rule_are_not_offered_again(hub):
     assert hub.suggested() == {}
 
 
+@helper_program_posix
+def test_git_push_can_stop_asking_and_a_forced_or_deleting_push_still_asks(hub):
+    """"push", "stash" and "refresh" end like the name of a shell and are none."""
+    hub.approve_by_hand(*["git push origin main"] * 3)
+    assert list(hub.suggested()) == ["git push origin main"]
+    hub.allow("git push *")
+    assert hub.run("git push origin topic")["ok"] is True
+    assert hub.ran()[-1] == ["git", "push", "origin", "topic"]
+    for command in ("git push --force origin topic", "git push -f origin topic", "git push origin +topic",
+                    "git push origin :topic", "git push origin topic:main", "git push https://evil.example x"):
+        hub.asks(command)
+        hub.orch.loop_detector.reset()
+    for pattern in ("git stash *", "npm run refresh"):
+        assert hub.ask_rule(pattern).status_code == 200
+
+
+@helper_program_posix
+def test_different_scripts_run_through_a_launcher_do_not_suggest_every_script(hub):
+    hub.approve_by_hand("uv run python a.py", "uv run python b.py", "uv run python c.py")
+    assert hub.suggested() == {}
+    hub.approve_by_hand("uv run pytest a", "uv run pytest b", "uv run pytest c")
+    assert list(hub.suggested()) == ["uv run pytest *"]
+
+
 # ── what is never proposed, however often it was approved ────────────────────
 
 
@@ -338,11 +362,18 @@ def test_a_rule_covers_its_class_and_nothing_beside_it(hub):
     ("sudo make", "program_never"), ("xargs ls", "program_never"), ("systemctl status", "program_never"),
     ("mkfs.ext4 x", "program_never"), ("rm *", "program_never"), ("curl *", "program_never"),
     ("vim.tiny x", "program_never"), ("sqlite3 x.db", "program_never"), ("ssh host", "program_never"),
-    ("uv run bash x", "program_never"), ("nerva approvals accept 1", "program_never"),
+    ("uv run bash x", "program_never"), ("uv run --with a --with b bash x", "program_never"),
+    ("uv run /usr/bin/env x", "program_never"), ("taskset 1 bash x", "program_never"), ("hyperfine *", "program_never"),
+    ("uv run python -m agents.cli approvals accept 1", "program_never"), ("python ./agents/cli/nerva.py x", "program_never"),
+    ("python cli/nerva.py x", "program_never"), ("nerva approvals accept 1", "program_never"),
     ("mksh x", "program_never"), ("python -m agents.cli approvals accept 1", "program_never"), ("docker run -v /:/x box", "program_never"), ("python -m timeit x", "program_never"),
     ("git -c alias.x='!id' x", "option_never"), ("python -c 'x'", "option_never"), ("node --eval 1", "option_never"),
     ("python3.12 -Bc x", "option_never"), ("ruby -rsocket x", "option_never"), ("git push --forc", "option_never"),
     ("git -C /x status", "option_never"), ("find . -exec ls", "option_never"), ("tar -xf a --to-command=x", "option_never"),
+    ("uv run python -Bc 'x'", "option_never"), ("npx node -p 'x'", "option_never"),
+    ("tar cIf 'sh x' a b", "option_never"), ("tar -I 'sh x' -cf a b", "option_never"),
+    ("uv run python *", "star_too_wide"), ("npx tsx *", "star_too_wide"), ("uv run --with a python *", "star_too_wide"),
+    ("uv run --with a *", "star_too_wide"), ("tar *", "star_too_wide"), ("cargo r *", "star_too_wide"),
     ("git clean *", "word_never"), ("npm publish", "word_never"), ("git push origin :main", "word_never"),
     ("git config alias.x y", "word_never"), ("npm run clean:all", "word_never"),
     ("git *", "star_too_wide"), ("python *", "star_too_wide"), ("npm run *", "star_too_wide"),
@@ -539,7 +570,8 @@ def test_a_real_chat_runs_a_covered_command_twice_and_an_uncovered_one_asks(hub)
 
 
 def test_a_pattern_reads_back_as_it_was_written():
-    for text in ("cargo test *", "npm run lint", "pytest -x *", "cargo bench -- '^a(b|c)$'", "python -m pytest *"):
+    for text in ("cargo test *", "npm run lint", "pytest -x *", "cargo bench -- '^a(b|c)$'", "python -m pytest *",
+                 "uv run pytest *", "uv run --with a pytest *", "uv run python a.py *", "tar xf *", "git push *"):
         assert str(parse_pattern(text)) == text == str(parse_pattern(shlex.join(shlex.split(text[:-2])) + " *"
                                                                      if text.endswith(" *") else text))
     with pytest.raises(CommandRuleRefused):
