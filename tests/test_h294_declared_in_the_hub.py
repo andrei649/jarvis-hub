@@ -104,6 +104,28 @@ async def test_a_package_named_like_a_built_in_tool_is_refused_before_a_card_exi
     assert server.remote_profile("web_search") == before
 
 
+@pytest.mark.parametrize("name", ["tool_search", "tool_call"])
+async def test_a_package_named_like_a_tool_search_tool_is_refused_and_an_old_one_does_not_stop_the_others(
+        tmp_path, monkeypatch, name):
+    """Those names are the model's search tools and never registered, so the registry alone
+    does not hold them. A package approved under one before the refusal broke every start."""
+    server = ToolRPCServer()
+    broker, packages, requests, quarantine, profile, artifact = await _package(tmp_path, server, name)
+    with pytest.raises(PromotionError, match=f"another tool is already named {name}"):
+        broker.propose(artifact, contract=_contract())
+    with monkeypatch.context() as before:       # as a hub from before the refusal left it
+        before.setattr(broker, "_require_free_name", lambda name: None)
+        proposal = broker.propose(artifact, contract=_contract())
+        broker.decide(proposal.proposal_id, approved=True, actor="owner", permanent=True)
+        task = SimpleNamespace(payload={"proposal_id": proposal.proposal_id})
+        assert (await broker.execute_task(task))["reason"] == "install_failed"
+    broker, packages, _, _ = _broker(tmp_path, requests=requests, quarantine=quarantine, profile=profile,
+                                     signing=False, tool_rpc=server)
+    assert broker.restore_registrations() == 0
+    assert await broker.reconcile() == {"committed": 0, "rolled_back": 1}
+    assert packages.get(name) is None and not server.allows(name)
+
+
 async def test_an_approved_package_whose_name_was_taken_meanwhile_is_not_installed(tmp_path):
     server = ToolRPCServer()
     broker, packages, _, _, _, artifact = await _package(tmp_path, server, "lookup")

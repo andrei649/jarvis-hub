@@ -164,7 +164,7 @@ returns a reference to the model. The saved configuration stays in owner review.
   count to zero. It is refused for a job that has no attempts left.
 - **Run now** starts one run and sends its result where the job says. The schedule
   does not change. Confirming the same suggestion again never starts a second run.
-  Nothing is queued in safe mode.
+  Nothing is queued in safe mode. It is refused for a job that has no attempts left.
 - **Remove** deletes the job with its saved results and notes. This cannot be undone.
 - If the reviewed settings changed, dismiss the stale suggestion and request
   another. If confirmation was lost, refresh first. Repeating the same decision

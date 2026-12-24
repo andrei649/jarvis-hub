@@ -156,7 +156,8 @@ over, so declare them again), it is still refused with `RuntimeError` while a ca
 tool is running, and it writes a warning to the log naming the tool. The built-in wiring
 never uses it.
 
-An acquired package cannot take the name of another tool either. Its proposal is refused
+An acquired package cannot take the name of another tool either, nor one of the tool-search
+names (`tool_search`, `tool_describe`, `tool_call`). Its proposal is refused
 before an approval card exists, and removing a package never removes a tool that only
 shares its name.
 

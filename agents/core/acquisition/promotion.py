@@ -56,8 +56,11 @@ def is_acquired_tool(tool_rpc, name: str) -> bool:
 def name_held_by_another_tool(tool_rpc, name: str) -> bool:
     """H294: whether *name* is registered to something other than an acquired package: a
     built-in, an extension's or an MCP server's tool. A package never takes such a name,
-    and taking a package away never takes that tool with it."""
-    return tool_rpc.allows(name) and not is_acquired_tool(tool_rpc, name)
+    and taking a package away never takes that tool with it. The tool-search bridge names
+    belong to the model loop: the registry refuses them without ever holding them."""
+    from agents.core.tool_search import BRIDGE_TOOL_NAMES
+
+    return name in BRIDGE_TOOL_NAMES or (tool_rpc.allows(name) and not is_acquired_tool(tool_rpc, name))
 
 
 class PromotionError(RuntimeError):

@@ -112,11 +112,10 @@ class JobProposals:
             job = matches[0]
         if operation == "pause" and job.paused_reason:
             raise ProposalConflict("Already paused. Check Scheduled jobs.")
-        if operation == "resume":
-            if job.enabled and not job.paused_reason:
-                raise ProposalConflict("Not paused. Check Scheduled jobs.")
-            if not job.has_attempt:
-                raise ProposalConflict("It has no attempts left. Suggest a new time instead.")
+        if operation == "resume" and job.enabled and not job.paused_reason:
+            raise ProposalConflict("Not paused. Check Scheduled jobs.")
+        if operation in ("resume", "run") and not job.has_attempt:
+            raise ProposalConflict("It has no attempts left. Suggest a new time instead.")
         name = " ".join(changes.get("name", job.name).split())
         schedule = changes.get("schedule_text", job.schedule_text).strip()
         if len(name) > MAX_NAME or ("schedule_text" in changes and len(schedule) > 200):

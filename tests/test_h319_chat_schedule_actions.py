@@ -160,6 +160,20 @@ def test_what_the_agent_may_ask_for_is_bounded(hub, job):
     assert hub.jobs.store.get(job.id) is not None
 
 
+def test_a_job_with_no_attempts_left_is_refused_before_the_owner_is_asked(hub):
+    asked = hub.ask(blueprint="reminder", params={"message": "Once", "schedule_text": "in 5 minutes"})
+    once = hub.decide(asked, "accept")[1]["job"]["id"]
+    assert hub.decide(hub.ask(operation="run", job=once))[0] == 200
+    hub.drain()
+    assert not hub.jobs.store.get(once).has_attempt
+    for operation in ("run", "resume"):
+        if operation == "resume":
+            hub.jobs.pause(once, "paused by the owner")
+        answer = asyncio.run(call(hub.server, {"operation": operation, "job": once}))
+        assert answer["ok"] is False and "no attempts left" in answer["detail"]
+    assert hub.jobs.store.proposals.list() == []
+
+
 def test_a_run_that_cannot_start_says_so_and_is_not_queued_later(hub, job, monkeypatch):
     asked = hub.ask(operation="run", job=job.id)
     monkeypatch.setattr(safe_mode, "enabled", lambda: True)
