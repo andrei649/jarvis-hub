@@ -606,6 +606,10 @@ CATCH_UP_LOOKBACK_S = 31 * 86400
 CATCH_UP_MAX_STEPS = 5000
 # APScheduler's misfire grace for the in-process triggers (a one-shot inside it still runs).
 ONE_SHOT_MISFIRE_S = 300
+#: How far back timer_slot starts looking. A daily time that falls in the hour which daylight
+#: saving skips is only found from before that hour, so this is longer than the skip and the
+#: 300 s misfire window together.
+TIMER_LOOKBACK_S = 3 * 3600
 # At most this many catch-up runs are queued per boot; the rest are recorded as missed.
 CATCH_UP_MAX_PER_BOOT = 20
 # A boot clock this far ahead of the wall clock is not trusted to decide what was missed.
@@ -633,6 +637,11 @@ def _next_utc(trigger, previous, now):
     # Compare elapsed time in UTC. Two local slots can have the same wall clock at fall-back.
     due = trigger.get_next_fire_time(previous, now)
     return due.astimezone(UTC) if due is not None else None
+
+
+def _clock_ahead(now: datetime | None = None) -> str:
+    """A time claimed later than this was claimed while the clock was wrong."""
+    return ((now or datetime.now(UTC)).astimezone(UTC) + timedelta(hours=1)).isoformat()
 
 
 class _SlotAlreadyClaimed(Exception):
@@ -667,6 +676,12 @@ def last_missed_slot(job, now: datetime, timezone, anchor: datetime) -> tuple[da
     if prior is not None:
         gaps.append((last - prior).total_seconds())
     return last, (min(gaps) if gaps else None)
+
+
+def timer_slot(job, cron: str, now: datetime, timezone) -> datetime | None:
+    """The scheduled time (UTC) that a timer set to *cron* stands for when it fires at *now*.
+    Two processes with the same timer get the same answer."""
+    return last_missed_slot(replace(job, cron=cron), now, timezone, now - timedelta(seconds=TIMER_LOOKBACK_S))[0]
 
 
 def first_run_margin(slot_gap: float | None) -> float:
@@ -959,11 +974,14 @@ class JobStore:
         self.notepad_kv = JobNotepadKV(self)
         self.outputs = JobOutputs(self)
         self.proposals = JobProposals(self)
-        with self._lock:
+        with self._lock, self._conn:
+            self._conn.execute("BEGIN IMMEDIATE")
             self._conn.execute("""CREATE TABLE IF NOT EXISTS job_direct_attempts (
                 run_id INTEGER PRIMARY KEY, job_id TEXT NOT NULL)""")
+            # H451: the process (PID and start marker) that claimed the attempt.
+            if "owner" not in {row[1] for row in self._conn.execute("PRAGMA table_info(job_direct_attempts)")}:
+                self._conn.execute("ALTER TABLE job_direct_attempts ADD COLUMN owner TEXT")
             self._conn.execute("CREATE INDEX IF NOT EXISTS job_direct_attempts_job ON job_direct_attempts(job_id)")
-            self._conn.commit()
 
 
     def record_scheduler_result(self, job_id: str, status: str) -> None:
@@ -1299,21 +1317,30 @@ class JobStore:
                  for row in rows[:20]], len(rows) > 20)
 
     def claim_catch_up_locked(self, job_id: str, slot: str) -> None:
-        """Share the caller's transaction with the queued request or missed-run record."""
+        """Share the caller's transaction with the queued request or missed-run record.
+
+        ``job_ticks`` is the timers' record: a time that a timer of the other process took is
+        not caught up, and one that is caught up here is not run by a timer that comes late."""
         cursor = self._conn.execute("INSERT OR IGNORE INTO job_catch_ups(job_id, slot, claimed_at) "
                                     "VALUES (?, ?, ?)", (job_id, slot, utc_now()))
-        if not cursor.rowcount:
+        if not cursor.rowcount or not self._claim_tick_locked(job_id, slot, _clock_ahead()):
             raise _SlotAlreadyClaimed
         self._conn.execute("DELETE FROM job_catch_ups WHERE job_id=? AND slot NOT IN (SELECT slot FROM "
                            "job_catch_ups WHERE job_id=? ORDER BY slot DESC LIMIT 32)", (job_id, job_id))
 
-    def claim_tick(self, job_id: str, slot: str) -> bool:
+    def claim_tick(self, job_id: str, slot: str, *, ahead: str | None = None) -> bool:
+        """Take *slot* (UTC) for this process. A saved slot after *ahead* does not count: it
+        was claimed while the clock was wrong and would otherwise hold the job back until then."""
         with self._lock:
-            cursor = self._conn.execute(
-                "INSERT INTO job_ticks(job_id, slot) VALUES (?, ?) ON CONFLICT(job_id) "
-                "DO UPDATE SET slot=excluded.slot WHERE job_ticks.slot < excluded.slot", (job_id, slot))
+            taken = self._claim_tick_locked(job_id, slot, ahead or "~")
             self._conn.commit()
-            return cursor.rowcount == 1
+            return taken
+
+    def _claim_tick_locked(self, job_id: str, slot: str, ahead: str) -> bool:
+        return self._conn.execute(
+            "INSERT INTO job_ticks(job_id, slot) VALUES (?, ?) ON CONFLICT(job_id) "
+            "DO UPDATE SET slot=excluded.slot WHERE job_ticks.slot < excluded.slot OR job_ticks.slot > ?",
+            (job_id, slot, ahead)).rowcount == 1
 
     def reserve_attempt(self, job_id: str) -> bool:
         with self._lock:
@@ -1409,6 +1436,9 @@ class JobStore:
 
     def start_direct_run(self, job_id: str, started_at: str) -> JobRun | None:
         """Reserve the cadence and its durable pending row before external effects."""
+        from .jobs_owner import process_identity
+
+        owner = json.dumps(process_identity())
         with self._lock:
             conn = self._conn
             conn.execute("BEGIN IMMEDIATE")
@@ -1426,8 +1456,8 @@ class JobStore:
                     VALUES (?,?,'','pending','Direct job execution pending')""",
                     (job_id, started_at))
                 run_id = int(cursor.lastrowid)
-                conn.execute("INSERT INTO job_direct_attempts(run_id,job_id) VALUES (?,?)",
-                             (run_id, job_id))
+                conn.execute("INSERT INTO job_direct_attempts(run_id,job_id,owner) VALUES (?,?,?)",
+                             (run_id, job_id, owner))
                 conn.commit()
             except BaseException:
                 conn.rollback()
@@ -1509,29 +1539,41 @@ class JobStore:
         return [row[0] for row in rows]
 
     def recover_direct_pending_under_gate(self, job_id: str) -> int:
-        """Caller holds dispatch.gate(job_id): no cooperating executor can be live."""
+        """Caller holds dispatch.gate(job_id): no cooperating executor can be live.
+
+        The gate decides. The saved identity only names the process that claimed the run."""
+        from .jobs_owner import interrupted_by
+
         with self._lock:
             conn = self._conn
             conn.execute("BEGIN IMMEDIATE")
             try:
-                ids = [int(row[0]) for row in conn.execute("""SELECT r.id FROM job_runs r
+                ids = conn.execute("""SELECT r.id, d.owner FROM job_runs r
                     JOIN job_direct_attempts d ON d.run_id=r.id
-                    WHERE d.job_id=? AND r.status='pending'""", (job_id,))]
-                for run_id in ids:
-                    conn.execute("""UPDATE job_runs SET status='unknown',finished_at=?,
-                        summary='Direct job outcome unknown after interruption; not replayed'
-                        WHERE id=? AND status='pending'""", (utc_now(), run_id))
+                    WHERE d.job_id=? AND r.status='pending' ORDER BY r.id""", (job_id,)).fetchall()
+                for run_id, owner in ids:
+                    summary = ("Direct job outcome unknown after interruption; not replayed. "
+                               + interrupted_by(owner))
+                    conn.execute("""UPDATE job_runs SET status='unknown',finished_at=?,summary=?
+                        WHERE id=? AND status='pending'""", (utc_now(), summary, run_id))
                     conn.execute("DELETE FROM job_direct_attempts WHERE run_id=?", (run_id,))
                 if ids:
-                    conn.execute("""UPDATE jobs SET last_status='unknown',
-                        last_summary='Direct job outcome unknown after interruption; not replayed'
-                        WHERE id=?""", (job_id,))
+                    conn.execute("UPDATE jobs SET last_status='unknown',last_summary=? WHERE id=?",
+                                 (summary, job_id))
                     self._prune_run_history_locked(conn, job_id)
                 conn.commit()
             except BaseException:
                 conn.rollback()
                 raise
         return len(ids)
+
+    def recover_interrupted_direct(self) -> None:
+        """A pending direct row is unknown only once the cross-process execution
+        gate proves no cooperating owner can still complete it."""
+        for job_id in self.pending_direct_jobs():
+            with self.dispatch.gate(job_id) as acquired:
+                if acquired:
+                    self.recover_direct_pending_under_gate(job_id)
 
     def pause(self, job_id: str, reason: str) -> Job:
         return self.update(job_id, paused_reason=str(reason or "paused")[:MAX_TEXT])
@@ -1763,13 +1805,13 @@ class JobRunner:
         if sched is None or self._held():
             return False
         if is_one_shot(job.cron):
-            sched.add_job(self.fire, "date", args=[job.id], id=f"job-{job.id}", replace_existing=True,
+            sched.add_job(self.fire_scheduled, "date", args=[job.id, job.cron], id=f"job-{job.id}", replace_existing=True,
                           misfire_grace_time=ONE_SHOT_MISFIRE_S, run_date=run_at(job.cron))
             return True
         sched.add_job(
-            self.fire,
+            self.fire_scheduled,
             "cron",
-            args=[job.id],
+            args=[job.id, job.cron],
             id=f"job-{job.id}",
             replace_existing=True,
             misfire_grace_time=300,
@@ -1804,12 +1846,7 @@ class JobRunner:
                           misfire_grace_time=300, max_instances=1)
 
     def register_all(self) -> int:
-        # A pending direct row is unknown only once the cross-process execution
-        # gate proves no cooperating owner can still complete it.
-        for job_id in self.store.pending_direct_jobs():
-            with self.store.dispatch.gate(job_id) as acquired:
-                if acquired:
-                    self.store.recover_direct_pending_under_gate(job_id)
+        self.store.recover_interrupted_direct()
         self.register_manual()
         registered = 0
         for job in self.store.list():
@@ -1914,9 +1951,9 @@ class JobRunner:
                 try:
                     if lease is not None:
                         with lease.bind():
-                            if self.store.claim_tick(job.id, slot.astimezone(UTC).isoformat()):
+                            if self.store.claim_tick(job.id, slot.astimezone(UTC).isoformat(), ahead=_clock_ahead(slot)):
                                 runs.append(await self._fire_once(job.id))
-                    elif self.store.claim_tick(job.id, slot.astimezone(UTC).isoformat()):
+                    elif self.store.claim_tick(job.id, slot.astimezone(UTC).isoformat(), ahead=_clock_ahead(slot)):
                         runs.append(await self._fire_once(job.id))
                 finally:
                     if lease is not None:
@@ -1949,8 +1986,8 @@ class JobRunner:
         drained under the shared job gate like any slot (emergency stop, pause,
         validation, the unattended guards, repeat limits and quiet hours all apply);
         older (or over :data:`CATCH_UP_MAX_PER_BOOT`), it is recorded as a skipped run.
-        Each slot is claimed in ``job_catch_ups`` — not the fallback ticker's
-        ``job_ticks`` high-water mark — so a second boot or process never runs it twice;
+        Each slot is claimed in ``job_catch_ups``, and in the timers' ``job_ticks``
+        high-water mark, so a second boot or process never runs it twice;
         the claim commits with its request or history row. A clock ahead of the wall clock catches
         nothing up; without a running scheduler a one-shot inside the 300 s misfire
         window is caught up here too. Safe mode catches nothing up.
@@ -2232,7 +2269,39 @@ class JobRunner:
 
     # firing -----------------------------------------------------------------
 
-    async def fire(self, job_id: str, *, force: bool = False) -> JobRun:
+    async def fire_scheduled(self, job_id: str, cron: str) -> JobRun:
+        """The entry of a timer that was set to *cron*. A hub and the runtime coordinator both
+        keep a timer for the same job, so the first one to get here claims the scheduled time
+        and the other does nothing, not even a history entry."""
+        job = self.store.get(job_id)
+        if job is None:
+            self.unregister(job_id)
+            return self._not_run(job_id, "job no longer exists")
+        if not job.runnable:
+            # Paused or finished in the other process. The timer stays: it can be resumed there.
+            return self._not_run(job_id, "The job is paused or has no run left")
+        now, timezone = datetime.now(UTC), self.scheduler_timezone()
+        # The timer did fire. Without a time to be found (the clock was set back) this minute stands for it.
+        slot = timer_slot(job, cron, now, timezone) or now.replace(second=0, microsecond=0)
+        if job.cron != cron:
+            # Edited in the other process. A time that both schedules share still runs.
+            self.register(job)
+            if timer_slot(job, job.cron, now, timezone) != slot:
+                return self._not_run(job_id, "The schedule has changed; the timer was updated")
+        return await self.fire(job_id, slot=slot.isoformat())
+
+    @staticmethod
+    def _not_run(job_id: str, why: str) -> JobRun:
+        now = utc_now()
+        return JobRun(0, job_id, now, now, STATUS_SKIPPED, why)
+
+    async def _fire_slot(self, job_id: str, *, force: bool, slot: str | None) -> JobRun:
+        """Caller holds the job gate and, with a hub, its restart lease."""
+        if slot is not None and not self.store.claim_tick(job_id, slot, ahead=_clock_ahead()):
+            return self._not_run(job_id, "Another process on this profile already ran this time")
+        return await self._fire_once(job_id, force=force)
+
+    async def fire(self, job_id: str, *, force: bool = False, slot: str | None = None) -> JobRun:
         """The shared cross-process cron/manual execution gate."""
         while True:
             lease = None
@@ -2241,18 +2310,16 @@ class JobRunner:
 
                 lease = runtime_for(self._orch).acquire("job")
                 if lease is None:
-                    now = utc_now()
-                    return JobRun(0, job_id, now, now, STATUS_SKIPPED,
-                                  "Restart drain is withholding new job runs")
+                    return self._not_run(job_id, "Restart drain is withholding new job runs")
             try:
                 if lease is not None:
                     with lease.bind(), self.store.dispatch.gate(job_id) as acquired:
                         if acquired:
-                            return await self._fire_once(job_id, force=force)
+                            return await self._fire_slot(job_id, force=force, slot=slot)
                 else:
                     with self.store.dispatch.gate(job_id) as acquired:
                         if acquired:
-                            return await self._fire_once(job_id, force=force)
+                            return await self._fire_slot(job_id, force=force, slot=slot)
             finally:
                 if lease is not None:
                     lease.release()

@@ -6867,6 +6867,11 @@ def cmd_jobs(ns: argparse.Namespace, ctx: Context) -> int:
             proof = (f"PID {pulse['pid']} at {pulse['last_at']} ({pulse['age_s']}s ago)"
                      if pulse.get("pid") is not None else "no callback confirmed in this process")
             ctx.say(f"  checked {pulse['observed_at']} · {proof}")
+        owner = scheduler.get("owner") or {}
+        if owner.get("summary"):
+            ctx.say(f"  {_log_display(owner['summary'], 300)}")
+            if owner.get("advice"):
+                ctx.say(f"  warning: {_log_display(owner['advice'], 400)}.")
         recovery = scheduler.get("recovery") or {}
         if recovery:
             ctx.say(f"  missed-slot scan {recovery['scan']} · {recovery.get('checked_at') or 'no timestamp'}"

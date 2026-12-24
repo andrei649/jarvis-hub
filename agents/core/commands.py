@@ -727,10 +727,13 @@ def _jobs(ctx: CommandContext) -> str:
         last = f"last {job.last_status} {job.last_run_at}" if job.last_status else "never ran"
         lines.append(f"{job.id} · {state} · {job.schedule_text} · {job.name} ({last})")
     if runner.scheduler_alive():
-        from .scheduler_health import read_pulse
+        from .scheduler_health import read_owner, read_pulse
 
         pulse = read_pulse(runner._scheduler())
         lines.append(f"scheduler: {pulse['state']} · checked {pulse['observed_at']}")
+        owner = read_owner(runner._scheduler(), runner.store)
+        if owner["state"] == "other_process" and not owner["expected"]:
+            lines.append("warning: another process owns this profile's scheduler; see nerva jobs doctor")
     else:
         lines.append("scheduler: NOT RUNNING — nothing will fire")
     return "\n".join(lines)

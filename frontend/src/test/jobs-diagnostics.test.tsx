@@ -62,6 +62,47 @@ it('shows timestamped pulse and traceable recovery outcomes without claiming a m
   await waitFor(() => expect(calls.filter(path => path.endsWith('/api/jobs')).length).toBe(2));
 });
 
+const owner = {state: 'this_process', process: 'verified', pid: 1234, process_started_at: '2026-12-09T07:00:00+00:00',
+  claimed_at: '2026-12-09T07:00:05+00:00', beat_at: '2026-12-09T08:00:45+00:00', recorded: true};
+
+it.each([
+  ['this hub', owner, 'Scheduler owner: this hub · PID 1234, started 2026-12-09T07:00:00+00:00 · verified by process start', false],
+  ['another live process', {...owner, state: 'other_process', pid: 77},
+    'another process. Stop it if you did not start it · PID 77', true],
+  ['the runtime coordinator', {...owner, state: 'other_process', role: 'coordinator', expected: true, pid: 77},
+    'the runtime coordinator, which runs beside the hub · PID 77', false],
+  ['a coordinator without a heartbeat', {...owner, state: 'other_process', role: 'coordinator', expected: false, pid: 77},
+    'has stopped sending its heartbeat. Restart its service: jarvis-runtime, or runtime-coordinator in Docker · PID 77', true],
+  ['an ended owner', {...owner, state: 'unowned', process: 'gone', pid: 77}, 'none · last owner PID 77', true],
+  ['a reused PID', {...owner, state: 'unowned', process: 'reused'}, 'that PID now belongs to another process', true],
+  ['an unprovable identity', {...owner, state: 'other_process', process: 'unverified'}, 'identity not verified', true],
+  ['an unusable lock', {...owner, state: 'unverified', process: null, pid: null, recorded: false},
+    'Scheduler owner: not verified · owner record unavailable', true],
+])('names %s as the scheduler owner', async (_name, value, text, warns) => {
+  fetchJobs([{jobs: [job], scheduler: {alive: true, pulse, recovery, owner: value}}]);
+  render(<JobsPanel />);
+  const region = await screen.findByRole('region', {name: 'Scheduler diagnostics'});
+  expect(region.textContent).toContain(text);
+  const line = within(region).getByText(/Scheduler owner/);
+  expect(line.getAttribute('style')?.includes('--amber') ?? false).toBe(warns);
+});
+
+it('warns in Romanian about another process that owns the scheduler', async () => {
+  document.documentElement.lang = 'ro';
+  fetchJobs([{jobs: [job], scheduler: {alive: true, pulse, recovery, owner: {...owner, state: 'other_process', pid: 77}}}]);
+  render(<JobsPanel />);
+  const region = await screen.findByRole('region', {name: 'Diagnosticarea planificatorului'});
+  expect(region.textContent).toContain('Procesul planificatorului: alt proces. Oprește-l dacă nu l-ai pornit tu');
+  expect(region.textContent).toContain('PID 77, pornit 2026-12-09T07:00:00+00:00 · verificat prin pornirea procesului');
+});
+
+it('says nothing about an owner when an older hub does not report one', async () => {
+  fetchJobs([{jobs: [job], scheduler: {alive: true, pulse, recovery}}]);
+  render(<JobsPanel />);
+  const region = await screen.findByRole('region', {name: 'Scheduler diagnostics'});
+  expect(region.textContent).not.toContain('Scheduler owner');
+});
+
 it('keeps three newest outcomes visible and collapses older records', async () => {
   const older = [1, 2, 3, 4].map(day => ({job_id: 'job-42', slot: `2026-12-0${day}T08:00:00Z`, action: 'queued', reason: null,
     status: 'queued', request_id: `req-${day}`}));

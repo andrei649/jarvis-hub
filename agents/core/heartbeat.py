@@ -202,6 +202,7 @@ class HeartbeatScheduler:
         # Entries whose HEARTBEAT file explicitly sets `enabled: false` — never
         # scheduled and never replaced by an `agents.yaml` interval fallback.
         self._disabled: set[str] = set()
+        self._owner = None      # H451: this process's claim on the profile's scheduler
 
     def load_all(self):
         """Scan all agent directories for HEARTBEAT.md files."""
@@ -449,10 +450,14 @@ class HeartbeatScheduler:
 
         jobs = getattr(orchestrator, "jobs", None)
         if jobs is not None:
+            from .autonomy.jobs_owner import SchedulerOwner
             from .scheduler_health import install_pulse, install_scheduler_health
 
             install_scheduler_health(self.scheduler, jobs.store)
-            install_pulse(self.scheduler)
+            self._owner = self._owner or SchedulerOwner(jobs.store._path)
+            self._owner.claim()
+            install_pulse(self.scheduler, owner=self._owner,
+                          recover=jobs.store.recover_interrupted_direct)
 
         for agent_id, config in self._heartbeat_configs.items():
             if agent_id in self._blocked:
@@ -566,6 +571,8 @@ class HeartbeatScheduler:
                 self.scheduler.shutdown()
             except SchedulerNotRunningError:
                 pass
+        if self._owner is not None:
+            self._owner.release()
 
     def get_status(self):
         """Return status of all scheduled heartbeats.

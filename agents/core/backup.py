@@ -122,6 +122,18 @@ _PROCESS_MARKS = frozenset({_RUNTIME_PID, "hub.lock", PROFILE_ENDPOINT_FILE})
 # every respawned coordinator refused to boot (PR #1321). They are never archived and a
 # restore drops any an older archive carries; the next acquire recreates them 0600.
 _SELECTION_LEASE_SUFFIX = ".selection.lock"
+# H451: the job store's lock files and the record of which process owns its scheduler. The
+# owner keeps its lock for as long as it runs and a job run keeps its gate, and on Windows
+# the locked byte cannot be read, so archiving one would end the whole backup. They say what
+# runs now, so they are never archived and a restore drops any an archive carries.
+_JOB_LOCK = re.compile(r"jobs\.db\.(scheduler-owner(\.json)?|(delivery-)?gate-\d{1,2})")
+
+
+def is_job_lock(parts: tuple[str, ...]) -> bool:
+    """Whether *parts* (relative to the data root) name one of the job store's lock files."""
+    return len(parts) == 2 and parts[0] == "autonomy" and bool(_JOB_LOCK.fullmatch(parts[1]))
+
+
 # Live state an in-place restore never replaces (H624 review): ``update/`` holds the update
 # trust the owner pinned (trust.json, allowed_signers, gnupg/), the update receipts and the
 # cards in flight. Restoring an older archive (the pre-update backup an update rollback
@@ -553,13 +565,13 @@ def _in_exec_cache(path: Path, root: Path, owner_root: tuple[str, ...] | None = 
 
 
 def _is_process_mark(path: Path, root: Path) -> bool:
-    """A process mark at the top of the data root, or a
+    """A process mark at the top of the data root, a lock file of the job store, or a
     provider-selection lease file at any depth."""
     try:
         parts = Path(path).relative_to(root).parts
     except ValueError:
         return False
-    if parts and _is_selection_lease(parts[-1]):
+    if is_job_lock(parts) or (parts and _is_selection_lease(parts[-1])):
         return True
     return len(parts) == 1 and parts[0] in _PROCESS_MARKS
 
@@ -1242,8 +1254,9 @@ def _restore_into(arc: Path, target: Path, key: Optional[str],
                 (target / mark).write_bytes(before)
         # An older archive may carry a selection lease file with its archived mode; the gate
         # refuses it. It holds no data, so it is dropped and recreated 0600 on first use.
+        # The job store's lock files likewise say nothing about this root (H451).
         for parts in written:
-            if parts and _is_selection_lease(parts[-1]):
+            if is_job_lock(parts) or (parts and _is_selection_lease(parts[-1])):
                 target.joinpath(*parts).unlink(missing_ok=True)
         # A restored DB is a consistent snapshot; a -wal/-shm/-journal left beside it by the
         # state it replaced would be replayed over it on the next open (the drill below
@@ -1378,6 +1391,11 @@ def clear_runtime_mark(source_root=None) -> None:
     path = _root_of(source_root) / _RUNTIME_PID
     if _pid_in(path) == os.getpid():
         path.unlink(missing_ok=True)
+
+
+def holds_runtime_mark(source_root=None) -> bool:
+    """Whether this process is the headless coordinator (it marked the root)."""
+    return _pid_in(_root_of(source_root) / _RUNTIME_PID) == os.getpid()
 
 
 def runtime_running_elsewhere(source_root=None) -> bool:

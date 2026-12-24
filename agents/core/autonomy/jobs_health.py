@@ -4,14 +4,14 @@ from datetime import UTC, datetime
 
 
 def diagnostics(runner, scheduler) -> dict:
-    from ..scheduler_health import read_pulse
+    from ..scheduler_health import read_owner, read_pulse
 
     try:
         recovery = runner.recovery_report()
     except Exception:
         # A failed history read must not hide the job controls or imply an empty scan.
         recovery = {"scan": "unavailable", "checked_at": None, "failures": 0, "recent": [], "more": False}
-    return {"pulse": read_pulse(scheduler), "recovery": recovery}
+    return {"pulse": read_pulse(scheduler), "owner": read_owner(scheduler, runner.store), "recovery": recovery}
 
 
 BLOCKING = {"model_unavailable", "delivery_unavailable"}
@@ -115,6 +115,12 @@ def inspect_jobs(runner) -> dict:
     pulse = f"scheduler_pulse_{evidence['pulse']['state']}"
     if pulse in {"scheduler_pulse_waiting", "scheduler_pulse_stale", "scheduler_pulse_unavailable"}:
         problem(None, pulse, "No recent scheduler callback confirmed in this hub process")
+    owner = evidence["owner"]
+    if owner["advice"]:
+        problem(None, "scheduler_owned_elsewhere", f"{owner['summary']}. {owner['advice']}")
+    elif owner["state"] == "unverified" or (owner["state"] == "this_process" and not owner["recorded"]):
+        problem(None, "scheduler_owner_unverified",
+                "The scheduler lock or its owner record could not be used. Check the data folder")
     scan = f"recovery_{evidence['recovery']['scan']}"
     if scan in {"recovery_failed", "recovery_incomplete", "recovery_unavailable", "recovery_skipped"}:
         problem(None, scan, "Check missed slots and request history before repeating work")

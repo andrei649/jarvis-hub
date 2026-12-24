@@ -190,6 +190,20 @@ function SchedulerDiagnostics({scheduler, jobs, ro, error, loading, reload}: {
   const state = ({fresh: label('fresh', 'recentă'), waiting: label('waiting for first callback', 'așteaptă primul apel'),
     stale: label('stale', 'învechită'), paused: label('paused', 'în pauză'),
     stopped: label('stopped', 'oprită'), unavailable: label('unavailable', 'indisponibilă')} as Record<string, string>)[pulse.state] || pulse.state;
+  const owner = scheduler.owner;
+  // The runtime coordinator beside a hub is a normal install, unless its heartbeat stopped.
+  const ownerState = ({this_process: label('this hub', 'acest hub'),
+    other_process: owner?.expected ? label('the runtime coordinator, which runs beside the hub',
+        'coordonatorul de rulare, care merge alături de hub')
+      : owner?.role === 'coordinator' ? label('the runtime coordinator, which has stopped sending its heartbeat. Restart its service: jarvis-runtime, or runtime-coordinator in Docker',
+        'coordonatorul de rulare, care nu mai trimite semnal. Repornește-i serviciul: jarvis-runtime sau, în Docker, runtime-coordinator')
+      : label('another process. Stop it if you did not start it',
+        'alt proces. Oprește-l dacă nu l-ai pornit tu'),
+    unowned: label('none', 'niciunul')} as Record<string, string>)[owner?.state] || label('not verified', 'neverificat');
+  const ownerProcess = ({verified: label('verified by process start', 'verificat prin pornirea procesului'),
+    gone: label('that process has ended', 'acel proces s-a încheiat'),
+    reused: label('that PID now belongs to another process', 'acel PID aparține acum altui proces')} as Record<string, string>)[owner?.process]
+    || label('identity not verified', 'identitate neverificată');
   const recovery = scheduler.recovery;
   const scan = ({not_run: label('not run', 'neefectuată'), running: label('running', 'în curs'),
     complete: label('complete', 'completă'), incomplete: label('incomplete', 'incompletă'),
@@ -231,6 +245,14 @@ function SchedulerDiagnostics({scheduler, jobs, ro, error, loading, reload}: {
         ? <time dateTime={pulse.last_at}>{pulse.last_at}</time> : label('none recorded', 'niciunul înregistrat')}
       {pulse.age_s != null ? ` · ${pulse.age_s}s` : ''}
       {pulse.pid != null ? ` · PID ${pulse.pid}` : ''}</Note>
+    {owner && <Note c={owner.expected || (owner.state === 'this_process' && owner.recorded !== false) ? undefined : 'var(--amber)'}>
+      {label('Scheduler owner', 'Procesul planificatorului')}: {ownerState}
+      {owner.pid != null && <> · {owner.state === 'unowned' ? label('last owner ', 'ultimul proces ') : ''}PID {owner.pid}
+        {owner.process_started_at && <>, {label('started', 'pornit')} <time dateTime={owner.process_started_at}>{owner.process_started_at}</time></>}
+        {' · '}{ownerProcess}</>}
+      {owner.recorded === false && owner.state !== 'unowned' ? ` · ${label('owner record unavailable', 'înregistrarea procesului indisponibilă')}` : ''}
+      {owner.beat_at && owner.state !== 'this_process' && <> · {label('last heartbeat', 'ultimul semnal')} <time dateTime={owner.beat_at}>{owner.beat_at}</time></>}
+    </Note>}
     <Note>{label('Recovery scan', 'Verificare recuperare')} {scan}
       {recovery?.checked_at ? <> · <time dateTime={recovery.checked_at}>{recovery.checked_at}</time></> : ''}
       {recovery?.failures ? ` · ${recovery.failures} ${label('failures', 'erori')}` : ''}

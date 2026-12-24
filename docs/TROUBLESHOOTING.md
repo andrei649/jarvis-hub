@@ -336,6 +336,8 @@ job's configuration and its last attempts.
 ### Timing
 
 - For `scheduler_pulse_waiting`, refresh after 15 seconds. For `scheduler_pulse_stale` or `scheduler_pulse_unavailable`, check whether the hub slept, stalled or restarted. Compare the process ID and last callback in [Scheduled jobs](automations-operations.md#check-the-scheduler-and-missed-runs).
+- For `scheduler_owned_elsewhere`, read the reason: it names the other process that owns the scheduler and what to do. The runtime coordinator beside a hub is a normal install and is reported only when it has sent no heartbeat for 45 seconds. Restart its service then: `sudo systemctl restart jarvis-runtime` or `docker compose restart runtime-coordinator`. Its supervisor starts it again, so stopping the PID does not help. To run without it, set `JARVIS_RUNTIME_COORDINATOR=0` before that restart. For any other process, stop the PID if you did not start it.
+- For `scheduler_owner_unverified`, the lock or owner record beside `autonomy/jobs.db` cannot be used. Check free space, permissions and whether the data folder is on a network disk without file locks. Jobs keep running, but another process that schedules them would go unnoticed.
 - For `recovery_incomplete`, `recovery_failed`, `recovery_skipped` or `recovery_unavailable`, inspect retained slots, run history and actual deliveries before retrying. Some work may already have run.
 - For `scheduler_not_running` or `scheduler_unreadable`, check whether the scheduler is paused, stopped or inaccessible. Is the hub
   in safe mode (`GET /healthz`)? Safe mode puts no owner job on the scheduler: restart

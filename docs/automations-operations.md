@@ -156,7 +156,27 @@ Open **Chat → Options → Scheduled jobs** or the Jobs page. In Romanian choos
 
 * **Fresh** means a scheduled callback actually ran in the hub process shown by the PID within the last 45 seconds. The time and age describe the displayed reading. Refresh after leaving the panel open. A failed refresh can leave an older reading visible.
 * **Waiting** means the first callback has yet to arrive. **Stale** means the scheduler went at least 45 seconds without one. Check whether the machine slept or the hub is busy. **Unavailable** means the hub cannot confirm the callback. A paused scheduler can still own its timers. Avoid running another copy against the same profile.
-* A recent callback confirms progress in the serving process. It cannot establish that this is the only hub using the profile or that a particular task ran. Check the job history and delivery destination separately.
+* A recent callback confirms progress in the serving process. It cannot establish that a particular task ran. Check the job history and delivery destination separately.
+
+**Scheduler owner** names the process that owns this profile's scheduler. That process holds a system lock on the profile for as long as it lives, and the system frees the lock when it ends for any reason. The PID is checked together with the time the process started, so a later process with the same PID is never taken for the owner.
+
+| What you see | What it means |
+| --- | --- |
+| This hub | The hub you are asking owns the scheduler. |
+| The runtime coordinator | The headless service that the full Docker stack and the `jarvis-runtime` system service run beside the hub. This is normal. |
+| Another process | A process that is neither this hub nor the runtime coordinator schedules jobs on this profile. Stop it if you did not start it. A second hub is not the cause, because it refuses to start on a profile in use. |
+| None | No process owns the scheduler now. The last owner is shown when it left a record. |
+| Not verified | The lock cannot be used on this disk, so ownership is unknown. |
+
+**Identity not verified** means the system gave no start time for that PID, or the process runs in another container. Nerva then says so instead of calling the process ended.
+
+The hub and the coordinator each keep a timer for a job. The first one to reach a scheduled time runs it. The other does nothing and adds nothing to the history, so each time runs once. A time that a starting hub catches up counts too. **Run now** is a separate request. If the owner ends, the other process becomes the owner within about 15 seconds.
+
+Each process loads the list of jobs when it starts. A job created later runs only in the process that created it until the other one restarts. When you move a job, the process you used changes its timer at once. The other one keeps its old timer until that time comes, then takes the new schedule without running the job, unless the new schedule includes that time as well. Until then it does not know the new times.
+
+If a process ends while it runs a reminder, prompt, brief or task job, the run becomes **unknown** and is not repeated. The owner checks for this about every 15 seconds, whichever process ended. The history entry names the PID that claimed the run, when that process started and whether it has ended. A run whose process still holds the job stays pending.
+
+Jobs with a script or a page monitor keep their own progress and do not name a process. Their run stays pending while the script waits for approval or runs, and a running hub continues it from the saved step. If the process ended while it submitted the script, worked on the output or delivered the result, the run is closed as **failed** with an unknown outcome after about five minutes and is not repeated.
 
 The recovery scan describes this hub's latest startup check. The list below it can include older starts. It shows the 20 most recent retained slots across jobs, ordered by scheduled UTC time. Expand the list after the first three. Nerva retains up to 32 claims per job and removes them when you delete the job.
 
@@ -169,7 +189,7 @@ The recovery scan describes this hub's latest startup check. The list below it c
 
 A completed request can point to a failed run. Check the run number and outcome, then [review the delivery](#recover-one-text-delivery). An incomplete or failed scan can already have queued some work. A complete scan covers eligible slots under the [downtime rules](#recover-after-downtime).
 
-Use `nerva jobs list` for the same summary. The owner endpoints `GET /api/jobs` and `GET /api/jobs/doctor` expose `scheduler.pulse` and `scheduler.recovery`. The older `alive` flag still includes a paused engine so a manual tick cannot compete with it.
+Use `nerva jobs list` for the same summary. The owner endpoints `GET /api/jobs` and `GET /api/jobs/doctor` expose `scheduler.pulse`, `scheduler.owner` and `scheduler.recovery`. The older `alive` flag still includes a paused engine so a manual tick cannot compete with it.
 
 ## Recover after downtime
 

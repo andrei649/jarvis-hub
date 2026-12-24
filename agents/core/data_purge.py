@@ -381,6 +381,9 @@ def _is_kept(rel: Path) -> bool:
         return True
     if rel.name.endswith(KEEP_SUFFIXES):
         return True
+    # H451: the same hazard for the job store's locks, one of which the hub holds for life.
+    if _backup.is_job_lock(parts):
+        return True
     return _sqlite_base_name(rel.name) in KEEP_FILES
 
 
