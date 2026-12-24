@@ -80,7 +80,8 @@ name, the list shows that name as refused too.
 
 ### Other names
 
-Nerva's own code takes these names from a source: the keys of the Integrations and Channels panels,
+Nerva's own code takes these names from a source: the keys of the Integrations and Channels panels
+(not the client id and secret of your own app for a Google, Spotify or Nous sign-in),
 and `ELEVENLABS_API_KEY`, `FISH_AUDIO_API_KEY` and `KREA_API_KEY`. You can map any other name too, and
 an approved action then gets it as `{{secret:NAME}}` from the source and nowhere else. But a plugin
 that reads such a name itself (`GITHUB_TOKEN`, `SPOTIFY_CLIENT_SECRET` and the like) still reads `.env`,

@@ -217,6 +217,47 @@ def test_a_rotated_key_and_bot_token_replace_the_old_ones_without_a_restart(hub)
     assert hub.call(hub.orch.llm_router._compatible_backend.generate, "synthetic/model", "hi") == "hello"
 
 
+def test_the_check_of_the_model_in_use_proves_the_sources_key_and_shows_none_of_it(hub):
+    row, = [r for r in hub.client.get("/api/admin/integrations").json()["in_use"] if r["provider"] == "openrouter"]
+    assert row["ready"] and row["key"] == {"kind": "key", "name": KEY, "hint": None}
+    proof = hub.client.post("/api/admin/integrations/proof", json={"route": row["id"]}).json()["proof"]
+    assert (proof["ok"], proof["verdict"]) == (True, "proven"), proof
+    assert set(hub.provider.seen) == {KEY_1} and proof["key"] == row["key"]
+
+
+def test_a_pool_of_older_keys_is_not_said_to_answer_for_a_bound_provider(hub, monkeypatch):
+    from agents.core.llm import selection_proof
+
+    monkeypatch.setenv("ANTHROPIC_API_KEYS", "ant-dotenv-key-00000001,ant-dotenv-key-00000002")
+    assert selection_proof.key_pool("anthropic") == {"name": "ANTHROPIC_API_KEYS", "count": 2}
+    hub.vault.put("secret/models/anthropic", key="ant-vault-key-000000001")
+    assert nerva("vault", "set", "ANTHROPIC_API_KEY", "secret/models/anthropic#key")[0] == 0
+    try:
+        hub.ask_again()
+        assert selection_proof.key_pool("anthropic") is None
+        assert selection_proof._saved_key("anthropic") == ("ANTHROPIC_API_KEY", ("ant-vault-key-000000001",))
+        assert nerva("vault", "revoke", "ANTHROPIC_API_KEY")[0] == 0
+        hub.ask_again()
+        assert selection_proof._saved_key("anthropic") == ("ANTHROPIC_API_KEY", ())
+    finally:
+        nerva("vault", "remove", "ANTHROPIC_API_KEY")
+        hub.ask_again()
+
+
+def test_the_owners_app_for_a_sign_in_is_not_said_to_come_from_a_source(hub):
+    """The sign-in reads the app's values from the environment, so mapping one must say so."""
+    from agents.core import integrations_catalog
+    from agents.core.security.secret_sources import leases
+
+    apps = {name for app in integrations_catalog.ACCOUNT_APPS for name in integrations_catalog.app_names(app)}
+    assert apps and not apps & leases.leasable_names()
+    code, said = nerva("vault", "set", "SPOTIFY_CLIENT_SECRET", "secret/apps/spotify#secret")
+    try:
+        assert code == 0 and "any other part of Nerva that reads SPOTIFY_CLIENT_SECRET takes it from .env" in said
+    finally:
+        nerva("vault", "remove", "SPOTIFY_CLIENT_SECRET")
+
+
 # ── a step of the rotation that does not succeed the first time ───────────────
 
 def test_a_bot_whose_new_token_was_answered_too_late_opens_once_telegram_answers(hub, monkeypatch):

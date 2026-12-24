@@ -34,7 +34,6 @@ import hashlib
 import hmac
 import json
 import logging
-import os
 import secrets
 import sys
 import threading
@@ -93,14 +92,17 @@ class Route:
     def host(self) -> str:
         return _authority(self.address)
 
+    def shown_key(self) -> dict:
+        return {"kind": self.key_kind, "name": self.key_name,
+                "hint": _hint(self.keys[0]) if len(self.keys) == 1 and not _external(self.key_name) else None}
+
     def public(self) -> dict:
         kept = _LAST.get(self.id)
         same = kept is not None and hmac.compare_digest(kept[0], _fingerprint(self))
         return {"id": self.id, "provider": self.provider, "name": self.name, "model": self.model,
                 "host": self.host, "ready": not self.problem, "problem": self.problem, "when": self.when,
                 "behind": self.behind, "other_model": self.other,
-                "key": {"kind": self.key_kind, "name": self.key_name,
-                        "hint": _hint(self.keys[0]) if len(self.keys) == 1 else None},
+                "key": self.shown_key(),
                 "last_proof": kept[1] if same else None}
 
 
@@ -113,6 +115,13 @@ def _authority(address: str) -> str:
         return f"{host}:{parts.port}" if parts.port and parts.port != usual else host
     except ValueError:
         return ""
+
+
+def _external(name: str) -> bool:
+    """Whether an external secret source supplies *name* (H254): no character of it is shown."""
+    from agents.core.security.secret_sources.leases import LEASES
+
+    return LEASES.read(name)[0]
 
 
 def _hint(value: str) -> str | None:
@@ -162,14 +171,17 @@ def key_pool(provider: str) -> dict | None:
 
 def _saved_key(provider: str) -> tuple[str, tuple[str, ...]]:
     """``(name, keys)`` in effect now. Gemini and Anthropic may have several, under
-    ``*_API_KEYS``, and then the router uses those and not the single key."""
+    ``*_API_KEYS``, and then the router uses those and not the single key. A name bound to an
+    external secret source (H254) is the only place its key comes from, as for the router."""
     from agents.core.env_config import env_str
+    from agents.core.security.secret_sources.leases import LEASES
 
     from .auth_rotation import _split_keys
 
-    if several := _split_keys(os.environ.get(_POOLS.get(provider, ""), "")):
-        return _POOLS[provider], tuple(several)
     names = key_names(provider)
+    if provider in _POOLS and not LEASES.bound(names[0]) and (several := _split_keys(env_str(_POOLS[provider]))):
+        return _POOLS[provider], tuple(several)
+    names = LEASES.homes(names)
     for name in names:
         value = env_str(name, "").strip()
         if value:
@@ -651,8 +663,7 @@ async def _send(router: Any, route: Route) -> dict:
     result = _verdict(route, seen, failed, failure)
     result.update({
         "id": route.id, "provider": route.provider, "name": route.name, "model": route.model, "host": route.host,
-        "key": {"kind": route.key_kind, "name": route.key_name,
-                "hint": _hint(route.keys[0]) if len(route.keys) == 1 else None},
+        "key": route.shown_key(),
         "sent": len(seen), "seconds": round(time.monotonic() - started, 1),
         "input_tokens": usage.get("input_tokens"), "output_tokens": usage.get("output_tokens"),
         "cost_usd": usage.get("estimated_cost_usd"), "at": time.time()})

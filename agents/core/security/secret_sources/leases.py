@@ -59,8 +59,8 @@ MIN_WITHDRAWN = 8
 PENDING = "pending"
 #: Read when an approved action uses it, and by nothing else.
 ON_USE = "on_use"
-#: Provider keys no panel sets, read through ``env_config`` each time they are used. The other
-#: credentials Nerva's plugins read once, at the start, are not leased: :func:`describe` says
+#: Provider keys leased whether or not a panel sets them, read through ``env_config`` each
+#: time they are used. The other credentials Nerva's plugins read once, at the start, are not leased: :func:`describe` says
 #: that a copy of one in the environment is still what those plugins read.
 READ_AT_USE = frozenset({"ELEVENLABS_API_KEY", "FISH_AUDIO_API_KEY", "KREA_API_KEY"})
 #: The names whose provider also reads several keys from one variable (``AuthProfilePool``).
@@ -107,10 +107,13 @@ def _store_path() -> Path:
 
 def leasable_names() -> frozenset[str]:
     """The provider and channel keys the hub declares (the Integrations and Channels panels'
-    and :data:`READ_AT_USE`)."""
-    from agents.core import integration_keys
+    and :data:`READ_AT_USE`). Not the owner's apps for a sign-in (``ACCOUNT_APPS``): the code
+    that signs in reads those from the environment itself, so a source would not be the only
+    place they come from."""
+    from agents.core import integration_keys, integrations_catalog
 
-    return integration_keys._allowed_names()[0] | READ_AT_USE
+    apps = {name for app in integrations_catalog.ACCOUNT_APPS for name in integrations_catalog.app_names(app)}
+    return integration_keys._allowed_names()[0] - apps | READ_AT_USE
 
 
 def _readers() -> list[tuple[str, ...]]:
