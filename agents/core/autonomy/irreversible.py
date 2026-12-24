@@ -105,26 +105,27 @@ def _apply_for(kind: str) -> Apply | None:
 TITLE_MAX = 512
 #: Room the task's other signed fields (title, receipt, ids) take next to the payload.
 _SIGNED_FIELDS_BYTES = 4096
-_CANNOT_BE_SIGNED = ("this request does not fit on a signed approval card: it is too long, or holds text "
-                     "that is not valid Unicode; nothing was changed. Shorten it and ask again")
+_CANNOT_BE_SIGNED = ("this request does not fit on a signed approval card (too long, too deeply nested, or not "
+                     "valid Unicode text); nothing was changed. Shorten it and ask again")
 
 
-def card_title(text: str) -> str:
+def card_title(text: str, limit: int = TITLE_MAX) -> str:
     """*text* as one line a receipt can bind: a control character is written out (``\\x1b``)
-    and a title over :data:`TITLE_MAX` loses its middle, marked with ``…`` (a file's name and
-    its folder are at the ends; the card's preview holds the whole of it)."""
+    and a line over *limit* loses its middle, marked with ``…`` (a file's name and
+    its folder are at the ends; the card's preview holds the whole of a title)."""
     line = "".join(f"\\x{ord(ch):02x}" if ord(ch) < 32 or ord(ch) == 127 else ch for ch in str(text)).strip()
-    if len(line) <= TITLE_MAX:
+    if len(line) <= limit:
         return line
-    head = TITLE_MAX // 2
-    return f"{line[:head]}…{line[-(TITLE_MAX - head - 1):]}"
+    head = limit // 2
+    return f"{line[:head]}…{line[-(limit - head - 1):]}"
 
 
 def _signable(payload: dict) -> bool:
     from .mediation import MAX_CANONICAL_BYTES, canonical_json
 
     try:
-        return len(canonical_json(payload)) <= MAX_CANONICAL_BYTES - _SIGNED_FIELDS_BYTES
+        # One level down, as the queue signs it (``TaskQueue._task_binding``).
+        return len(canonical_json({"payload": payload})) <= MAX_CANONICAL_BYTES - _SIGNED_FIELDS_BYTES
     except ValueError:
         return False
 

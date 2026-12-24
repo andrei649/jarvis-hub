@@ -569,7 +569,8 @@ async def submit(acquisition, authored: AuthoredExtension, *, orch, runner=None,
                                           title=f"Install extension {authored.manifest.id} {authored.manifest.version}",
                                           payload=payload, preview=preview)
             if "pending" not in queued:
-                raise SubmissionError(str(queued.get("refused") or "approval_queue_unavailable"))
+                raise SubmissionError(str(queued.get("refused") or "approval_queue_unavailable"),
+                                      queued.get("detail") or "")
             rows[proposal.proposal_id] = {"task_id": queued["pending"], "payload": payload, "status": "pending",
                                           "requested_at": float(clock())}
             _write_requests(path, rows)

@@ -175,8 +175,8 @@ async def backup_restore(req: Request):
                                 "restart": _restart_mode()}, status_code=202)
     queued = irreversible.enqueue(orch, _backup.APPROVAL_KIND, **request)
     if "pending" not in queued:
-        return JSONResponse({"error": "restore needs the approval queue",
-                             "reason": queued.get("refused")}, status_code=503)
+        return JSONResponse({"error": "restore needs the approval queue", "reason": queued.get("refused"),
+                             **({"detail": queued["detail"]} if queued.get("detail") else {})}, status_code=503)
     return nocache_json({**queued, "restart": _restart_mode()}, status_code=202)
 
 

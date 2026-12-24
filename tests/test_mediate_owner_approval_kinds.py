@@ -10,6 +10,7 @@ executor are the hub's own; only the network, the installers and the clock are r
 from __future__ import annotations
 
 import os
+import sqlite3
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -334,6 +335,43 @@ def test_a_request_too_large_to_sign_says_so_and_changes_nothing(owner):
     refused = _post(owner, "/api/hooks", {"event": "tool.before", "argv": argv}, status=422)
     assert refused["error"] == "request_cannot_be_signed" and "Shorten it" in refused["detail"]
     assert owner.queue.list() == [] and hook_store.all_hooks() == []
+
+
+@pytest.mark.parametrize("levels", range(1, 9))
+def test_a_request_nested_too_deep_to_sign_says_so(owner, levels):
+    nested = "leaf"
+    for _ in range(levels):
+        nested = {"in": nested}
+    asked = irreversible.enqueue(owner.orch, "files.delete", title="Card", payload=nested, preview={})
+    assert "pending" in asked if levels < 5 else asked["refused"] == "request_cannot_be_signed"
+    assert len(asked.get("detail", "")) <= 200          # the extension route cuts there
+
+
+@pytest.mark.parametrize("kind", ["backup.restore", "extensions.install"])
+def test_the_restore_and_the_extension_route_give_the_reason_too(owner, request, kind):
+    if kind == "extensions.install":
+        owner.extension_hub = request.getfixturevalue("hub")
+        owner.patch.setenv("JARVIS_HOME", str(owner.home))
+    owner.patch.setattr(irreversible, "_signable", lambda _payload: False)
+    with pytest.raises(AssertionError, match="request_cannot_be_signed.*Shorten it"):
+        ASK[kind](owner)
+    assert owner.queue.list() == []
+
+
+@pytest.mark.asyncio
+async def test_a_backup_of_many_databases_in_long_folders_can_still_be_restored(owner):
+    deep = owner.home / "workspace" / ("d" * 90) / ("e" * 90)
+    if os.name == "nt":
+        deep = Path("\\\\?\\" + str(deep))         # longer than a plain Windows path
+    deep.mkdir(parents=True)
+    for number in range(260):
+        sqlite3.connect(deep / f"{number:03d}.db").close()
+    task_id, applied = _ask_restore(owner)
+    shown = owner.queue.get(task_id).payload["preview"]["verify"]
+    more = shown["dbs"].pop("…")
+    assert shown["ok"] and set(shown["dbs"].values()) == {"ok"} and len(shown["dbs"]) == 100
+    assert int(more.split()[0]) >= 160 and more.endswith("more databases were checked")
+    assert (await _accept(owner, task_id)).status == TaskStatus.DONE.value and applied()
 
 
 @pytest.mark.asyncio

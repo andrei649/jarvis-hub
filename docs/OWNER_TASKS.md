@@ -2218,6 +2218,9 @@ it reversible instead), a retention TTL write (H262), `memory.forget` (H425) and
 an executor registry on the worker side, would let all of them enqueue instead of writing at
 once. That registry entry is the only part that has to be yours.
 
+Since then a retention change and `memory.forget` have kinds of their own and wait as
+approval cards. `system.uninstall` and the permanent delete of a chat still have none.
+
 ### P30.2 — H427: what should a pre-compression checkpoint extract into memory?
 
 Compaction now fails closed when a required checkpoint does not land, but the only shipped

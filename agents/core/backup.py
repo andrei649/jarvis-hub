@@ -2284,6 +2284,22 @@ def _expired(out: Path, staged: dict) -> dict:
 APPROVAL_KIND = "backup.restore"
 
 
+#: The databases a restore card names, and the longest name on it: a signed card bounds both.
+_CARD_DBS, _CARD_DB_NAME = 100, 128
+
+
+def _card_dbs(dbs: dict) -> dict:
+    """The drill's verdict per database as the card carries it: the first ones, those with a
+    problem before the others, then how many more were checked."""
+    from agents.core.autonomy.irreversible import card_title
+
+    rows = sorted(dbs.items(), key=lambda row: (row[1] == "ok", row[0]))
+    shown = {card_title(name, _CARD_DB_NAME): verdict for name, verdict in rows[:_CARD_DBS]}
+    if len(rows) > _CARD_DBS:
+        shown["…"] = f"{len(rows) - _CARD_DBS} more databases were checked"
+    return shown
+
+
 def restore_request(name: str, replace_credentials: bool = False) -> dict:
     """The card for restoring *name* over the live root: the archive's identity (an
     accept is refused if it changed since) and the drill's verdict as the preview.
@@ -2322,7 +2338,7 @@ def restore_request(name: str, replace_credentials: bool = False) -> dict:
             "origin_note": origin_note,
             "replace_credentials": replace,
             "verify": {"ok": report["ok"], "problem": report["problem"],
-                       "file_count": report["file_count"], "dbs": report["dbs"]},
+                       "file_count": report["file_count"], "dbs": _card_dbs(report["dbs"])},
             "created_at": manifest.get("created_at"), "mode": mode,
             "effect": "overwrites the live state with the archive's (files the archive does "
                       "not hold are kept); a "
