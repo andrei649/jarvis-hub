@@ -287,6 +287,23 @@ async def test_a_tool_name_that_cannot_be_sent_is_shown_and_never_installed(shel
     assert (await shelf.post(path, {"listing": listing, "tools": ["find"]}))["tools"] == ["find"]
 
 
+async def test_one_tool_name_that_cannot_be_sent_does_not_take_the_owners_server_list_away(shelf):
+    odd = tool("\ud800odd", **{"\ud800q": "string"})
+    _, review = await shelf.check()
+    await shelf.post(f"/reviews/{review['id']}/install", {"listing": review["listing"], "tools": ["find"]})
+    shelf.offer(FIND, odd)                          # the server adds it after the install
+    await shelf.post("/shelf/refresh")
+    listed = await shelf.client.get("/api/admin/mcp")
+    assert listed.status_code == 200 and listed.json()["servers"][0]["name"] == "shelf"
+    # A server saved without a look shows it in every answer that lists tools.
+    await shelf.post("", {"name": "mine", "command": shelf.command, "unchecked": True})
+    assert (await shelf.post("/mine/connect"))["tools_count"] == 2
+    assert "?odd" in [t["name"] for t in (await shelf.post("/mine/probe"))["tools"]]
+    shelf.offer(FIND, tool("\udfffnew"))
+    assert (await shelf.post("/mine/refresh"))["added"] == ["?new"]
+    assert (await shelf.client.get("/api/admin/mcp")).status_code == 200
+
+
 async def test_nothing_is_saved_when_a_turn_would_not_get_exactly_the_chosen_tools(shelf, monkeypatch):
     _, review = await shelf.check()
     path, body = f"/reviews/{review['id']}/install", {"listing": review["listing"], "tools": ["find", "count"]}

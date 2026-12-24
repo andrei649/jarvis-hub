@@ -14,8 +14,10 @@ call site — and any test that references them — keeps working unchanged.
 from __future__ import annotations
 
 import html
+import json
 import logging
 import re
+from typing import Any
 
 from fastapi import Request
 from fastapi.responses import JSONResponse
@@ -40,9 +42,18 @@ async def read_bounded_body(request: Request, limit: int) -> bytes | None:
     return bytes(body)
 
 
+class SendableJSONResponse(JSONResponse):
+    """JSON with text another program wrote. Half a surrogate pair is legal in JSON and has no
+    UTF-8 form: it is sent as "?", so one such name does not take the whole answer away."""
+
+    def render(self, content: Any) -> bytes:
+        return json.dumps(content, ensure_ascii=False, allow_nan=False,
+                          separators=(",", ":")).encode("utf-8", "replace")
+
+
 def nocache_json(content: dict, status_code: int = 200) -> JSONResponse:
     """A JSONResponse with no-store cache headers (the ubiquitous API responder)."""
-    return JSONResponse(
+    return SendableJSONResponse(
         content=content,
         status_code=status_code,
         headers={"Cache-Control": "no-cache, no-store, must-revalidate"},

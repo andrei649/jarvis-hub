@@ -31,7 +31,7 @@ from contextlib import suppress
 from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from agents.core.app_state import get_orch
@@ -39,11 +39,13 @@ from agents.core.autonomy.decision_reasons import Responder, responder_scope
 from agents.core.routers._deps import admin_guard, audit_client, audit_door
 from agents.core.security.auth_audit import AUDIT_SURFACE_KEY, claim_failure_row, submit_auth_event
 from agents.core.security.browser_session import AUDIT_REASONS
+from agents.core.web_helpers import SendableJSONResponse as JSONResponse
 from agents.core.web_helpers import nocache_json
 
 logger = logging.getLogger("jarvis.web")
 
-router = APIRouter(tags=["mcp"])
+# Tool names, descriptions and output here are written by other programs.
+router = APIRouter(tags=["mcp"], default_response_class=JSONResponse)
 
 
 def _web():
