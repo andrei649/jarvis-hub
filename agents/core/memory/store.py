@@ -108,6 +108,11 @@ class VectorStore(ABC):
         """
         ...
 
+    def records_where(self, key: str, value: Any) -> list[dict] | None:
+        """H141 — ``{id, vector, metadata}`` of every record :meth:`remove_where` would
+        remove, for the copy a session delete keeps. None when this store cannot say."""
+        return None
+
     @abstractmethod
     def __len__(self):
         ...
@@ -270,6 +275,11 @@ class InMemoryVectorStore(VectorStore):
             self.records = kept
             self._id_index = {rec.id: i for i, rec in enumerate(kept)}
             return removed
+
+    def records_where(self, key: str, value: Any) -> list[dict]:
+        with self._lock:
+            return [{"id": rec.id, "vector": [float(x) for x in rec.vector], "metadata": dict(rec.metadata)}
+                    for rec in self.records if rec.metadata.get(key) == value]
 
     def __len__(self):
         with self._lock:

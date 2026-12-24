@@ -40,6 +40,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import os
 import shutil
 import sqlite3
 import time
@@ -200,7 +201,7 @@ def _data_purge_contract_template() -> ContractTemplate:
         return view.get("action") == "purge_data"
 
     def source_known(view, now):
-        return view.get("source") in {"function", "api.admin.forget"}
+        return view.get("source") in {"function", "api.admin.forget", "api.sessions.prune"}
 
     def flags_are_bool(view, now):
         return isinstance(view.get("backup_first"), bool) and isinstance(view.get("memory"), bool)
@@ -562,6 +563,33 @@ def _purge_memory_at_rest(root: Path, live_session_ids: Iterable[str] = ()) -> d
     return report
 
 
+def _purge_deleted_chat_copies(root: Path) -> tuple[int, list[str]]:
+    """Erase the backups that permanent chat deletes left beside the pre-forget archive:
+    how many went, and which are still there. Never raises, so a copy another program holds
+    open cannot stop the rest of a forget."""
+    from agents.core.session_archive import BACKUP_SUFFIX
+
+    folder, removed, left = _backup.pre_forget_dir(root) / "sessions", 0, []
+    try:
+        names = sorted(os.listdir(folder))
+    except FileNotFoundError:
+        return 0, []
+    except OSError:
+        logger.warning("purge: the copies of deleted chats could not be listed", exc_info=True)
+        return 0, [f"copies of deleted chats: {folder}"]
+    for name in names:
+        # A copy, or the half of one a stopped write left.
+        if not (name.endswith(BACKUP_SUFFIX) or (name.startswith(".session-") and name.endswith(".tmp"))):
+            continue
+        try:
+            (folder / name).unlink(missing_ok=True)
+            removed += 1
+        except OSError:
+            logger.warning("purge: a copy of a deleted chat could not be erased", exc_info=True)
+            left.append(f"copy of a deleted chat: {folder / name}")
+    return removed, left
+
+
 async def clear_live_memory(orch) -> tuple[list[str], list[str]]:
     """Clear the orchestrator's stores before a purge. Returns ``(cleared, failed)``.
 
@@ -878,8 +906,13 @@ def purge_data(source_root: Optional[str] = None, *, backup_first: bool = True,
             p.write_text("{}", encoding="utf-8")
             report["purged"][name] = {"reset": before}
 
+        copies_left: list[str] = []
         if memory:
             report["purged"]["memory"] = _purge_memory_at_rest(root, sessions)
+            # H141: the copies that let a deleted chat be brought back live outside the data
+            # root; left there, "undo" would return a chat after the owner forgot everything.
+            removed, copies_left = _purge_deleted_chat_copies(root)
+            report["purged"]["memory"]["deleted_chat_copies"] = removed
 
         # AUDIT-2: the named passes above handle the stores whose erasure has a *specific*
         # shape (schema-preserving row deletes, the confirmed-session transcript rule). This
@@ -889,7 +922,7 @@ def purge_data(source_root: Optional[str] = None, *, backup_first: bool = True,
         sweep = _purge_everything_but_keep(root)
         report["purged"]["sweep"] = sweep
         report["total_rows"] += sweep["rows"]
-        not_erased = list(sweep.get("failed") or [])
+        not_erased = list(sweep.get("failed") or []) + copies_left
         legacy_remaining = legacy_import_status()
         report["legacy_private_ingestion"] = legacy_remaining
         if legacy_remaining["detected"]:

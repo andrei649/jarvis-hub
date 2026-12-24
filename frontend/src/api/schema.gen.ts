@@ -14647,6 +14647,96 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/sessions/prune/review": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Review Prune
+         * @description H141 — which chats a delete would remove, each with the ``revision`` to confirm.
+         *
+         *     Deletes nothing. ``skipped`` names the chats that match but are left: the one in use,
+         *     and, for a rule, pinned ones and ones with a schedule.
+         */
+        post: operations["review_prune_sessions_prune_review_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/sessions/prune": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Prune Sessions
+         * @description H141 — delete the reviewed chats, each backed up first. Needs ``confirm: "DELETE"``.
+         *
+         *     409 ``changed`` names the chats that are not what was reviewed; this call deleted
+         *     nothing then, and a ``set_id`` beside it holds what an earlier call with the same
+         *     ``request_id`` did delete. Otherwise ``deleted`` and ``failed`` say what happened to
+         *     each chat (``sessions`` of its ``parts`` are gone), and ``set_id`` is what
+         *     ``POST /sessions/deleted/{set_id}/restore`` brings back. The same ``request_id`` again
+         *     continues an interrupted or failed delete, also between the parts of one chat.
+         */
+        post: operations["prune_sessions_sessions_prune_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/sessions/deleted": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Deleted Sessions
+         * @description H141 — the deletes that can still be undone, newest first, single ones included.
+         */
+        get: operations["get_deleted_sessions_sessions_deleted_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/sessions/deleted/{set_id}/restore": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Restore Deleted Sessions
+         * @description H141 — undo a delete: its chats come back under their own ids, as they were.
+         */
+        post: operations["restore_deleted_sessions_sessions_deleted__set_id__restore_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/sessions": {
         parameters: {
             query?: never;
@@ -22702,6 +22792,25 @@ export interface components {
              */
             report: boolean;
         };
+        /** PruneRequest */
+        PruneRequest: {
+            /** Chats */
+            chats: components["schemas"]["PrunedChat"][];
+            /** Confirm */
+            confirm: string;
+            /**
+             * Request Id
+             * Format: uuid
+             */
+            request_id: string;
+        };
+        /** PrunedChat */
+        PrunedChat: {
+            /** Session Id */
+            session_id: string;
+            /** Revision */
+            revision: string;
+        };
         /**
          * PublishBody
          * @description T-0.50 — one finished asset's publish-readiness request.
@@ -22944,6 +23053,29 @@ export interface components {
              * @default 0
              */
             now_day: number;
+        };
+        /**
+         * ReviewPruneRequest
+         * @description The chats by id, or a rule; never both, and never neither.
+         */
+        ReviewPruneRequest: {
+            /** Session Ids */
+            session_ids?: string[] | null;
+            /** Older Than Days */
+            older_than_days?: number | null;
+            /**
+             * Empty Only
+             * @default false
+             */
+            empty_only: boolean;
+            /** Source */
+            source?: ("native" | "claude" | "codex" | "hermes" | "nerva") | null;
+            /**
+             * Archived
+             * @default any
+             * @enum {string}
+             */
+            archived: "any" | "active" | "archived";
         };
         /** ReviewSkillBody */
         ReviewSkillBody: {
@@ -47554,6 +47686,123 @@ export interface operations {
             };
             header?: never;
             path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    review_prune_sessions_prune_review_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReviewPruneRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    prune_sessions_sessions_prune_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PruneRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_deleted_sessions_sessions_deleted_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    restore_deleted_sessions_sessions_deleted__set_id__restore_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                set_id: string;
+            };
             cookie?: never;
         };
         requestBody?: never;

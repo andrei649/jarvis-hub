@@ -190,6 +190,33 @@ class QdrantVectorStore(VectorStore):
                 f"removing {key}={value!r} from {self.collection!r}")
         return int(counted.json().get("result", {}).get("count", 0))
 
+    def records_where(self, key: str, value: Any) -> list[dict] | None:
+        """Every point whose payload ``key`` is ``value``; None when the store did not answer."""
+        only = {"must": [{"key": key, "match": {"value": value}}]}
+        found: list[dict] = []
+        offset = None
+        try:
+            while True:
+                answer = self._client.post(f"{self.url}/collections/{self.collection}/points/scroll", json={
+                    "filter": only, "limit": 256, "with_payload": True, "with_vector": True,
+                    **({"offset": offset} if offset is not None else {})})
+                if answer.status_code == 404:
+                    return []
+                if answer.status_code != 200:
+                    return None
+                page = answer.json().get("result", {})
+                for point in page.get("points", []):
+                    payload = point.get("payload") or {}
+                    found.append({"id": payload.get("_record_id", str(point.get("id"))),
+                                  "vector": point.get("vector") or [],
+                                  "metadata": {k: v for k, v in payload.items() if k != "_record_id"}})
+                offset = page.get("next_page_offset")
+                if offset is None:
+                    return found
+        except Exception as exc:
+            logger.warning(f"Qdrant scroll error (degraded): {exc}")
+            return None
+
     def search_by_sender(self, sender: str, k: int = 10) -> list[dict]:
         try:
             self._ensure_collection()

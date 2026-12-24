@@ -18,13 +18,17 @@
    own title, with an "earlier part" badge (the hub marks it `earlier_part`): its later
    turns are in no continuation. And a whole-conversation delete that stops part way says
    what it did delete (the hub's refusal carries `deleted` and `backups`) and reloads the
-   list — it used to read "not deleted" over a list that still showed the deleted rows. */
+   list — it used to read "not deleted" over a list that still showed the deleted rows.
+   H141 — tick chats and delete them together, or by a rule (SessionPrune), with an undo; and
+   the list follows what other windows, channels and processes do: it reads its first page
+   again every few seconds while nothing on it is being used, and redraws only on a change. */
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { apiDelete, apiDownload, apiGet, apiPatch, apiPost, apiPut } from '../api/client';
 // The panel keeps its last answer in a `note` state, so the kit's note style is noteS here.
 import { Card, Row, State, arr, asLive, mono, note as noteS, refusalReason } from '../panel-kit';
 import { LABEL, MONO } from '../theme/type';
 import { HermesReview } from './HermesReview';
+import { SessionPrune } from './SessionPrune';
 import { SessionRestore } from './SessionRestore';
 import { SessionBranch, type BranchReceipt } from './session-branch';
 import { listWorkshopBoards } from '../workshop-studio/api';
@@ -116,6 +120,9 @@ function sessionDateGroup(session: any): string {
 }
 
 const SESSION_PAGE_SIZE = 20;
+/** H141 — how often the open list reads itself again; slower when each row costs a history read. */
+export const REFRESH_MS = 5000;
+export const REFRESH_DETAILS_MS = 30000;
 
 const validId = (id: unknown): id is string => typeof id === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(id);
 
@@ -259,6 +266,8 @@ export function SessionsPanel() {
   const [note, setNote] = useState('');
   const [confirming, setConfirming] = useState('');   // the session a delete waits to be confirmed for
   const [renaming, setRenaming] = useState<{ sid: string; title: string } | null>(null);
+  const [ticked, setTicked] = useState<ReadonlySet<string>>(new Set());   // H141: chats picked for a delete
+  const [pruning, setPruning] = useState(false);
   const [preview, setPreview] = useState<{ sid: string; loading: boolean; data: RetainedTranscript | null;
     error: string; downloading: boolean; marking: boolean; stale: boolean; note: string } | null>(null);
   const previewGeneration = useRef(0);
@@ -356,6 +365,32 @@ export function SessionsPanel() {
     window.addEventListener('focus', refresh);
     return () => window.removeEventListener('focus', refresh);
   }, [showReadStatus, preview, reload]);
+
+  // H141: what other processes did shows up by itself. Only while the first page is all
+  // there is, nothing is open or picked, and the tab is visible; one request at a time,
+  // and an answer that something here overtook is dropped.
+  const idle = !loading && !busy && !listError && !paginationUnavailable && !preview && !confirming && !renaming
+    && !pruning && ticked.size === 0;
+  useEffect(() => {
+    if (!idle) return;
+    let asking = false; let stopped = false;
+    const refresh = async () => {
+      if (asking || document.hidden || loadedOlder.current || pageBusy.current) return;
+      asking = true;
+      const generation = requestGeneration.current;
+      try {
+        const result: any = await apiGet(sessionPagePath(archived, undefined, projectFilter, activityReady, readStatusReady), { admin: true });
+        if (stopped || !mounted.current || generation !== requestGeneration.current || loadedOlder.current || pageBusy.current
+          || !validSessionPage(result, projectFilter, activityReady, readStatusReady)) return;
+        const rows = uniqueSessions(result.sessions);
+        setList((previous) => JSON.stringify(previous) === JSON.stringify(rows) ? previous : rows);
+        seenCursors.current = new Set(result.next_cursor === null ? [] : [result.next_cursor]);
+        setNextCursor(result.next_cursor);
+      } catch { /* the list on screen stays; the next turn asks again */ } finally { asking = false; }
+    };
+    const timer = setInterval(() => void refresh(), activityReady || readStatusReady ? REFRESH_DETAILS_MS : REFRESH_MS);
+    return () => { stopped = true; clearInterval(timer); };
+  }, [idle, archived, projectFilter, activityReady, readStatusReady]);
 
   const invalidateListRequests = () => {
     ++requestGeneration.current;
@@ -506,6 +541,14 @@ export function SessionsPanel() {
     return dateFilter === 'all' || (dateFilter === 'unknown' ? started === null
       : started !== null && started <= now && started >= now - Number(dateFilter) * 24 * 60 * 60 * 1000);
   });
+  // Only what is on screen can be deleted: a ticked row that a filter hides does not count.
+  const loadedIds = visibleSessions.map(sessionIdentity).filter(validId);
+  const chosen = loadedIds.filter((sid) => ticked.has(sid));
+  const tick = (sid: string, on: boolean) => setTicked((previous) => {
+    const next = new Set(previous);
+    if (on) next.add(sid); else next.delete(sid);
+    return next;
+  });
   const clearFilterContext = () => {
     clearPreview();
     setConfirming('');
@@ -643,6 +686,7 @@ export function SessionsPanel() {
     setResumed(null);
     setBranchReceipt(null);
     setRenaming(null);
+    setTicked(new Set());
   };
   const loadProjects = async () => {
     const request = ++projectsRequest.current;
@@ -678,6 +722,8 @@ export function SessionsPanel() {
       <button role="tab" aria-selected={archived} className="tool-btn" onClick={() => flip(true)}>archived</button>
     </div>
     <SessionRestore onImported={afterRestore} />
+    {!paginationUnavailable && <SessionPrune chosen={chosen} disabled={!!busy || loading} onOpen={setPruning}
+      onChanged={() => { clearPreview(); setTicked(new Set()); reload(); }} />}
     <HermesReview />
     <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center', marginBottom: 6 }}>
       <button className="tool-btn" disabled={projectsLoading} onClick={() => void loadProjects()}>Choose Workshop project</button>
@@ -767,6 +813,10 @@ export function SessionsPanel() {
       <div role="status" style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginTop: 4 }}>
         {filtersActive ? 'No loaded sessions match these filters' : 'No recent sessions match this search'}
       </div>}
+    {!paginationUnavailable && loadedIds.length > 0 && <label style={{ display: 'block', fontSize: 'var(--n-fs-meta)', marginTop: 4 }}>
+      <input type="checkbox" aria-label="Select all chats shown" checked={chosen.length === loadedIds.length}
+        onChange={(event) => setTicked(new Set(event.target.checked ? loadedIds : []))} /> Select all shown
+    </label>}
     {visibleSessions.map((s: any, i: number) => {
       const sid = s?.session_id || s?.id || (typeof s === 'string' ? s : '');
       const pinned = typeof s?.pinned_at === 'string' && s.pinned_at !== '';
@@ -787,6 +837,8 @@ export function SessionsPanel() {
       </Row></React.Fragment>;
       return <React.Fragment key={sid || i}>{separator}
       <div className="n-row" style={{ flexWrap: 'wrap', overflowWrap: 'anywhere' }}>
+        {!paginationUnavailable && validId(sid) && <input type="checkbox" aria-label={`select ${sid}`} checked={ticked.has(sid)}
+          onChange={(event) => tick(sid, event.target.checked)} />}
         {/* H413: the session's title (its first words, then the local model's name); the id stays visible. */}
         {s?.title
           ? <span style={{ fontSize: 'var(--n-fs-label)', color: 'var(--ink)' }} title={sid}>{s.title}

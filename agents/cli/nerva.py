@@ -1103,6 +1103,8 @@ def build_parser() -> argparse.ArgumentParser:
     session_verbs = sessions.add_subparsers(dest="session_action")
     from .session_branch import register as register_session_branch
     register_session_branch(session_verbs)
+    from .session_prune import register as register_session_prune
+    register_session_prune(session_verbs)
     history = session_verbs.add_parser(
         "history", help="scan paginated owner history with client-side metadata filters",
         description="Read a bounded scan of owner session metadata, filtered client-side. "
@@ -7257,6 +7259,9 @@ def cmd_sessions(ns: argparse.Namespace, ctx: Context) -> int:
     if getattr(ns, "session_action", None) in {"branch", "move"}:
         from .session_branch import run as run_session_branch
         return run_session_branch(ns, ctx)
+    if getattr(ns, "session_action", None) in {"prune", "undelete"}:
+        from .session_prune import run as run_session_prune
+        return run_session_prune(ns, ctx)
     if getattr(ns, "session_action", None) in {"rename", "pin", "unpin", "archive", "unarchive"}:
         return _organize_session(ns, ctx)
     if getattr(ns, "session_action", None) == "transcript":

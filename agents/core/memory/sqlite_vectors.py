@@ -85,12 +85,18 @@ def _connection(path: Path, *, create: bool) -> Iterator[sqlite3.Connection | No
             _harden_files(path)
 
 
-def _delete_where(conn: sqlite3.Connection, key: str, value: Any) -> int:
+def _rowids_where(conn: sqlite3.Connection, key: str, value: Any, namespace: str | None = None) -> list[int]:
+    """Read one row's metadata at a time: the store can be large, and what matches is not."""
     if not isinstance(key, str) or not key:
         raise ValueError("metadata key must be a nonempty string")
+    rows = (conn.execute("SELECT rowid, metadata FROM vectors") if namespace is None
+            else conn.execute("SELECT rowid, metadata FROM vectors WHERE namespace=?", (namespace,)))
+    return [row["rowid"] for row in rows if json.loads(row["metadata"]).get(key) == value]
+
+
+def _delete_where(conn: sqlite3.Connection, key: str, value: Any) -> int:
     conn.execute("BEGIN IMMEDIATE")
-    ids = [row["rowid"] for row in conn.execute("SELECT rowid, metadata FROM vectors")
-           if json.loads(row["metadata"]).get(key) == value]
+    ids = _rowids_where(conn, key, value)
     conn.executemany("DELETE FROM vectors WHERE rowid=?", ((rowid,) for rowid in ids))
     return len(ids)
 
@@ -294,6 +300,14 @@ class SQLiteVectorStore(VectorStore):
     def remove_where(self, key: str, value: Any) -> int:
         with _connection(self.path, create=True) as conn, conn:
             return _delete_where(conn, key, value)
+
+    def records_where(self, key: str, value: Any) -> list[dict]:
+        with _connection(self.path, create=True) as conn:
+            conn.execute("BEGIN")                                # both reads see the same rows
+            rows = [conn.execute("SELECT id, vector, metadata FROM vectors WHERE rowid=?", (rowid,)).fetchone()
+                    for rowid in _rowids_where(conn, key, value, self.namespace)]
+        return [{"id": row["id"], "vector": json.loads(row["vector"]), "metadata": json.loads(row["metadata"])}
+                for row in rows]
 
     def clear(self) -> None:
         with _connection(self.path, create=True) as conn, conn:

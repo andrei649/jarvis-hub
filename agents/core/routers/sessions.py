@@ -23,6 +23,11 @@ parts of a conversation from `GET /sessions` (each row says which session a resu
 `resume_id`, how many other sessions its conversation has: `continuations`, and whether it
 is an `earlier_part` still in use), and lets `POST /sessions/resume` take a `title`, which
 opens that conversation where it was last used.
+
+H141 adds the bulk delete (`POST /sessions/prune/review`, then `POST /sessions/prune` bound
+to what the review showed), the list of deletes that can be undone (`GET /sessions/deleted`)
+and the undo (`POST /sessions/deleted/{set_id}/restore`); all admin, never cached
+(``agents/core/session_prune.py``).
 """
 
 import base64
@@ -35,11 +40,19 @@ import sqlite3
 from typing import Annotated, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictBool,
+    StrictInt,
+    field_validator,
+    model_validator,
+)
 
-from agents.core import chat_cloud_history
+from agents.core import chat_cloud_history, session_prune
 from agents.core.app_state import get_orch
 from agents.core.commands import Principal
 from agents.core.memory.session_search import CURSOR_PATTERN
@@ -51,6 +64,7 @@ router = APIRouter(tags=["sessions"])
 _CURSOR_MAX_CHARS = 768  # Includes the optional project ID in the encoded view.
 _CURSOR_TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 _log = logging.getLogger(__name__)
+_SESSION_ID = r"^[A-Za-z0-9_-]{1,128}$"
 
 
 @router.post("/api/chat/cloud-history/preview", response_model=chat_cloud_history.HistoryChoice,
@@ -173,6 +187,11 @@ async def import_session(body: ImportSessionRequest | RestoreSessionRequest):
         import asyncio
         if isinstance(body, RestoreSessionRequest):
             result = await asyncio.to_thread(restore_transcript, orch.checkpoints, body.transcript, body.confirm_sha256)
+            if body.confirm_sha256:
+                # H141: what "undo this import" must still find (POST /sessions/prune).
+                from agents.core.session_prune import revision_of
+
+                result["revision"] = await asyncio.to_thread(revision_of, orch, result["session_id"])
             return JSONResponse(result, status_code=201 if body.confirm_sha256 else 200, headers=_NO_STORE)
         result = await asyncio.to_thread(import_turns, orch.checkpoints, source=body.source,
                                          external_id=body.external_id, turns=body.turns,
@@ -279,6 +298,103 @@ async def get_sessions_page(
         next_cursor = _encode_sessions_cursor(last.get("started_at"), last["id"], archived, project_id)
     return JSONResponse({"sessions": enriched, "next_cursor": next_cursor,
                          **({"project_id": project_id} if project_id is not None else {})}, headers=_NO_STORE)
+
+
+class ReviewPruneRequest(BaseModel):
+    """The chats by id, or a rule; never both, and never neither."""
+    model_config = ConfigDict(extra="forbid")
+    session_ids: list[Annotated[str, Field(pattern=_SESSION_ID)]] | None = Field(
+        default=None, min_length=1, max_length=session_prune.MAX_CHATS)
+    older_than_days: StrictInt | None = Field(default=None, ge=1, le=session_prune.MAX_DAYS)
+    empty_only: StrictBool = False
+    source: Literal["native", "claude", "codex", "hermes", "nerva"] | None = None
+    archived: Literal["any", "active", "archived"] = "any"
+
+    @model_validator(mode="after")
+    def _says_which(self):
+        rule = self.older_than_days is not None or self.empty_only or self.source is not None
+        if rule == (self.session_ids is not None) or (self.session_ids and self.archived != "any"):
+            raise ValueError("name the chats, or give a rule (older_than_days, empty_only, source)")
+        return self
+
+
+class PrunedChat(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    session_id: str = Field(pattern=_SESSION_ID)
+    revision: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
+class PruneRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    chats: list[PrunedChat] = Field(min_length=1, max_length=session_prune.MAX_CHATS)
+    confirm: str
+    request_id: UUID
+
+    @field_validator("chats")
+    @classmethod
+    def _once_each(cls, value):
+        if len({chat.session_id for chat in value}) != len(value):
+            raise ValueError("a chat is named twice")
+        return value
+
+
+async def _pruning(work):
+    """Run one step of :mod:`agents.core.session_prune` and answer its refusals."""
+    orch = get_orch()
+    if orch is None:
+        return JSONResponse({"error": "not initialized"}, status_code=503, headers=_NO_STORE)
+    try:
+        return JSONResponse(await work(orch), headers=_NO_STORE)
+    except session_prune.PruneRefused as exc:
+        return JSONResponse({"error": exc.reason.replace("_", " "), "reason": exc.reason,
+                             **exc.details},
+                            status_code=exc.status, headers=_NO_STORE)
+    except sqlite3.Error:
+        _log.warning("the session store did not answer", exc_info=True)
+        return JSONResponse({"error": "the session store is unavailable", "reason": "store_unavailable"},
+                            status_code=503, headers=_NO_STORE)
+
+
+@router.post("/sessions/prune/review", dependencies=[Depends(admin_guard)])
+async def review_prune(body: ReviewPruneRequest):
+    """H141 — which chats a delete would remove, each with the ``revision`` to confirm.
+
+    Deletes nothing. ``skipped`` names the chats that match but are left: the one in use,
+    and, for a rule, pinned ones and ones with a schedule."""
+    values = body.model_dump()
+    selection = session_prune.Selection(**{**values, "session_ids": tuple(values["session_ids"] or ())})
+    return await _pruning(lambda orch: session_prune.review(orch, selection))
+
+
+@router.post("/sessions/prune", dependencies=[Depends(admin_guard)])
+async def prune_sessions(body: PruneRequest):
+    """H141 — delete the reviewed chats, each backed up first. Needs ``confirm: "DELETE"``.
+
+    409 ``changed`` names the chats that are not what was reviewed; this call deleted
+    nothing then, and a ``set_id`` beside it holds what an earlier call with the same
+    ``request_id`` did delete. Otherwise ``deleted`` and ``failed`` say what happened to
+    each chat (``sessions`` of its ``parts`` are gone), and ``set_id`` is what
+    ``POST /sessions/deleted/{set_id}/restore`` brings back. The same ``request_id`` again
+    continues an interrupted or failed delete, also between the parts of one chat."""
+    from agents.core.session_archive import CONFIRM
+
+    if body.confirm != CONFIRM:
+        return JSONResponse({"error": 'a permanent delete requires confirm: "DELETE"',
+                             "reason": "confirm_required"}, status_code=400, headers=_NO_STORE)
+    chats = [chat.model_dump() for chat in body.chats]
+    return await _pruning(lambda orch: session_prune.prune(orch, chats, str(body.request_id)))
+
+
+@router.get("/sessions/deleted", dependencies=[Depends(admin_guard)])
+async def get_deleted_sessions():
+    """H141 — the deletes that can still be undone, newest first, single ones included."""
+    return await _pruning(session_prune.deleted_sets)
+
+
+@router.post("/sessions/deleted/{set_id}/restore", dependencies=[Depends(admin_guard)])
+async def restore_deleted_sessions(set_id: Annotated[str, Path(pattern=r"^[bc]-[0-9a-f]{16}$")]):
+    """H141 — undo a delete: its chats come back under their own ids, as they were."""
+    return await _pruning(lambda orch: session_prune.restore(orch, set_id))
 
 
 @router.get("/sessions", dependencies=[Depends(user_guard)])
@@ -473,7 +589,7 @@ async def rename_session(session_id: str, body: RenameSessionRequest, req: Reque
 
 
 _DELETE_STATUS = {"active_session": 409, "session_busy": 409, "has_continuations": 409, "not_found": 404,
-                  "recall_unavailable": 503}
+                  "changed": 409, "recall_unavailable": 503}
 
 
 @router.delete("/sessions/{session_id}", dependencies=[Depends(admin_guard)])
@@ -508,7 +624,9 @@ async def delete_session(session_id: str, confirm: str = "", lineage: bool = Fal
     except session_archive.SessionDeleteError as exc:
         gone = ({"deleted": exc.deleted, "backups": getattr(exc, "backups", []), "pruned": getattr(exc, "pruned", [])}
                 if getattr(exc, "deleted", None) else {})
-        return JSONResponse({"error": exc.reason.replace("_", " "), "reason": exc.reason, **gone},
+        said = ("the chat changed while it was being deleted, so it was kept; try again"
+                if exc.reason == "changed" else exc.reason.replace("_", " "))
+        return JSONResponse({"error": said, "reason": exc.reason, **gone},
                             status_code=_DELETE_STATUS.get(exc.reason, 500))
     return JSONResponse(result, headers=_NO_STORE)
 

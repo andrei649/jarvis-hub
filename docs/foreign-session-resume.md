@@ -24,7 +24,7 @@ structured output.
 ## Move one Nerva conversation
 
 1. In the source profile, open **Console → Sessions**. Look in **archived** if necessary. Preview the conversation and choose **download portable JSON**. Keep that file private. Secret redaction is best effort and the text remains readable.
-2. Switch to the destination profile and check the hub address. In **Sessions**, choose the file under **Restore one portable chat**. Choosing a file sends it to that hub for validation. No chat is created during preview. Check the source ID, turn count, suggested title, archive and pin.
+2. Switch to the destination profile and check the hub address. In **Sessions**, choose the file under **Restore portable chats**. Choosing a file sends it to that hub for validation. No chat is created during preview. Check the source ID, turn count, suggested title, archive and pin.
 3. Cancel to discard the preview or confirm to save the copy. A new copy receives a new ID. The panel shows its list and final name. If that name was taken, Nerva appends a number. Open the chat yourself when ready. Importing never sends a message or runs a tool.
 
 The portable file (version 2) carries the retained user and assistant text, a display title when available, and whether the chat was pinned and archived. Nerva stamps those choices when saving. Original times for pinning and archiving, the reason for archiving, hidden conversation parts, original agent identity, project membership, files, tool activity and executable state do not transfer. Archive controls the list a chat appears in. Imported text stays owner-only and carries imported provenance. Review it before using it in a new message.
@@ -46,6 +46,35 @@ nerva sessions restore conversation.json --confirm PREVIEW_SHA256
 Export creates a new file and refuses to overwrite an existing path. The confirmation digest identifies the reviewed file. It does not authenticate its author. The CLI checks the file before sending it again and the hub checks the submitted text. Neither step grants native provenance to imported turns.
 
 The checkpoint store upgrades the existing import table in a transaction to recognize Nerva as a source alongside Claude and Codex. Keep a backup before upgrading if you plan to downgrade. An older hub cannot interpret new Nerva import receipts. The native mobile app remains frozen. Use the web panel or CLI for transfer.
+
+### Import several conversations
+
+Under **Restore portable chats**, choose several `.json` files, or a `.jsonl` file with one portable chat per line. A file can hold up to 32 MiB and one import lists up to 100 chats. Text that is not a portable chat is refused in the browser and is not sent. The hub previews the rest. Tick the chats to keep and confirm once. Each chat is imported against the hash of its own preview, so one that fails does not stop the others.
+
+**Undo import** beside an imported chat deletes that copy again. A single imported file has the same button. It works only while the chat is as it was imported. A chat you have used, renamed, moved, pinned or archived since is kept, and so is one that got a note, a checklist or a schedule. The button is gone once you close the result or leave the panel; after that, tick the chat and delete it. An undone import is a deleted chat, so it appears under **recently deleted**. All imports you undo while the panel stays open count as one delete there. A chat that was already here before the import has no undo.
+
+## Delete several conversations and undo it
+
+In **Console → Sessions**, tick the chats and choose **delete selected**, or let a rule find them: **delete empty chats** finds chats with nothing in them, and **delete old chats** finds chats not used for a number of days, from one source if you want. Only the chats you can see count as selected.
+
+A review opens first. It names each chat with its message count and last use, marks pinned chats that you ticked yourself, and says which chats are kept and why. A rule never takes a pinned chat, the open chat, or a chat with a schedule or a running task. One review holds up to 200 chats. Nothing is deleted until you confirm. If any chat in the list changed after the review, nothing is deleted and a new review opens. A new message, title, pin, project, note, checklist item, schedule or continued part all count as a change. If a chat changes later, while the delete is running, that chat is kept and named in the result, and the others still go. Deleting a single chat works the same way: it is kept, and you are asked to try again.
+
+Each chat is written to an encrypted backup before it is deleted. A chat whose backup fails is not deleted. A chat that was kept is not listed as deleted and does not use up one of the kept deletes. A continued chat is deleted part by part, the newest first, so a delete can stop in the middle of one. The result then says how many parts are gone. **Try the rest again** finishes that delete. **Undo** brings the whole delete back under the same chat ids: messages, title, pin, project, notes, checklist, continued parts and the long-term recall entries of the memory index in use. The stored files come back byte for byte. In a copy made before this version, a turn that contains a special line separator (U+2028, U+2029 or U+0085) comes back whole, but always with U+2028. **Recently deleted** lists the deletes that can still be undone. The hub keeps the ten newest deletes, or the number in `NERVA_SESSION_BACKUP_KEEP`. Deleting many chats together counts as one.
+
+An undo does not overwrite anything. If another chat has taken the id, that chat is named and left alone. If the same chat is open in a different version, for example because you brought back an older delete, the list says so and keeps the button. Delete the open version first, then bring the other one back. If the title is taken, a number is added. Schedules tied to the chat come back paused. Results of actions you approved, a chosen personality, loaded skills and a link to a messaging channel do not come back. A task that was running is not started again. Deleting all your memory also deletes these copies. A copy that cannot be removed is named in the answer, and the rest is still erased.
+
+The list in the console refreshes every 5 seconds while the tab is visible and nothing is ticked or open, so chats made in another window or by another process appear by themselves. It refreshes every 30 seconds when activity or read status is shown.
+
+```text
+nerva sessions prune --older-than 90 --source hermes
+nerva sessions prune --empty
+nerva sessions prune SESSION_ID SESSION_ID
+nerva sessions prune --empty --apply REVIEW_SHA256
+nerva sessions undelete
+nerva sessions undelete SET
+```
+
+Without `--apply` the command only shows the review and prints the command that confirms it. The confirmation deletes the conversations of that review and refuses if the list has changed. If a continued chat goes only in part, the command says so and names the part to review next.
 
 ## Import from the CLI host
 

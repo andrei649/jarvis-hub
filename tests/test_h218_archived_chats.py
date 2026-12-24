@@ -398,7 +398,8 @@ async def test_the_backup_and_the_deletes_run_off_the_event_loop(cp, stores, mon
     monkeypatch.setattr(sa, "_write_backup", spy("backup", sa._write_backup))
     monkeypatch.setattr(cp, "delete_session_rows", spy("rows", cp.delete_session_rows))
     await _delete(cp, stores)
-    assert seen == [("collect", False), ("backup", False), ("rows", False)]
+    # H141: read once more after the backup, so a change made meanwhile keeps the chat
+    assert seen == [("collect", False), ("backup", False), ("collect", False), ("rows", False)]
 
 
 async def test_the_deleted_rows_are_not_left_in_the_database_files(cp, stores):

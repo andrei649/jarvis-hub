@@ -10,6 +10,7 @@ import logging
 import re
 import sqlite3
 import threading
+from collections.abc import Callable
 from datetime import datetime, timezone
 from typing import Optional
 
@@ -1079,21 +1080,155 @@ class CheckpointManager:
     def session_rows_for_backup(self, session_id: str) -> dict:
         """H218 — everything this store keeps about one session, for the backup a
         permanent delete takes first, and the chats continued from it (``continued_by``)."""
+        with self._lock:
+            return self._session_rows_locked(session_id)
+
+    def _session_rows_locked(self, session_id: str) -> dict:
         out: dict = {name: [] if many else None for _table, name, _key, many in self._SESSION_TABLES}
         out["continued_by"] = []
         if not self._conn:
             return out
-        with self._lock:
-            for table, name, key, many in self._SESSION_TABLES:
-                cursor = self._conn.execute(f"SELECT * FROM {table} WHERE {key}=?", (session_id,))  # nosec B608 - fixed table names
-                columns = [d[0] for d in cursor.description]
-                rows = [dict(zip(columns, r)) for r in cursor.fetchall()]
-                out[name] = rows if many else (rows[0] if rows else None)
-            out["continued_by"] = [r[0] for r in self._conn.execute(
-                "SELECT session_id FROM session_continuations WHERE parent_id=?", (session_id,)).fetchall()]
+        for table, name, key, many in self._SESSION_TABLES:
+            cursor = self._conn.execute(f"SELECT * FROM {table} WHERE {key}=?", (session_id,))  # nosec B608 - fixed table names
+            columns = [d[0] for d in cursor.description]
+            rows = [dict(zip(columns, r)) for r in cursor.fetchall()]
+            out[name] = rows if many else (rows[0] if rows else None)
+        out["continued_by"] = [r[0] for r in self._conn.execute(
+            "SELECT session_id FROM session_continuations WHERE parent_id=?", (session_id,)).fetchall()]
         return out
 
-    def delete_session_rows(self, session_id: str, *, expired: tuple[str, str] | None = None) -> dict | None:
+    # H141 — rows the delete of a session removes through triggers. Copied beside the rows
+    # above so an undo brings them back (which words were the owner's, a cut-off reply, what
+    # tools were started). The micro view is left out: it is rebuilt from the transcript.
+    _SESSION_EXTRAS = ("session_own_messages", "session_reply_fragments", "session_tool_attempts",
+                       "hermes_import_parts")
+
+    def session_extras_for_backup(self, session_id: str) -> dict:
+        """H141 — the rows of ``_SESSION_EXTRAS`` for one session, by table name."""
+        if not self._conn:
+            return {}
+        with self._lock:
+            return self._session_extras_locked(session_id)
+
+    def _session_extras_locked(self, session_id: str) -> dict:
+        return {table: self._rows_locked(table, session_id) for table in self._existing_extras_locked()}
+
+    def _existing_extras_locked(self) -> list[str]:
+        have = {row[0] for row in self._conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        return [table for table in self._SESSION_EXTRAS if table in have]
+
+    def _rows_locked(self, table: str, session_id: str) -> list[dict]:
+        cursor = self._conn.execute(f"SELECT * FROM {table} WHERE session_id=?", (session_id,))  # nosec B608 - fixed table names
+        columns = [d[0] for d in cursor.description]
+        return [dict(zip(columns, row)) for row in cursor.fetchall()]
+
+    def _insert_row_locked(self, table: str, row: dict) -> None:
+        """Insert a backed-up row, with the columns this version of the table has."""
+        known = [r[1] for r in self._conn.execute(f"PRAGMA table_info({table})")]  # nosec B608 - fixed table names
+        columns = [name for name in known if name in row]
+        self._conn.execute(
+            f"INSERT INTO {table}({','.join(columns)}) VALUES({','.join('?' * len(columns))})",  # nosec B608 - names from the schema
+            [row[name] for name in columns])
+
+    def restore_session_rows(self, records: list[dict], *, at: str) -> dict[str, dict]:
+        """H141 — put one deleted conversation's rows back from its backups (the session
+        others continue first), all in one transaction: ``{id: {title, existing}}``.
+
+        A session that is already back is left as it is. Raises ``ValueError`` with the
+        reason, and writes nothing, when an id now names another chat (``id_in_use``), when
+        the same import was made again (``imported_again``), or when the chat this one
+        continues is gone (``parent_missing``). ``at`` is stamped as ``kept_at``, so neither
+        retention nor an old confirmation deletes the chat again; the record's ``copy`` is added to
+        ``restored_copies``. Unattended work does not
+        start by itself: a schedule comes back paused and a running task is left out."""
+        if not self._conn:
+            raise sqlite3.OperationalError("no connection")
+        from .session_titles import MAX_HUMAN_TITLE_CHARS, sync_title_keys, title_fields
+
+        out: dict[str, dict] = {}
+        with self._lock, self._conn:
+            self._conn.execute("BEGIN IMMEDIATE")
+            for record in records:
+                sid, session = record["session_id"], record.get("session")
+                if not isinstance(session, dict) or session.get("id") != sid:
+                    raise ValueError("copy_unreadable")
+                row = self._conn.execute("SELECT instance_id FROM sessions WHERE id=?", (sid,)).fetchone()
+                if row is not None:
+                    if row[0] != session.get("instance_id"):
+                        raise ValueError("id_in_use")
+                    out[sid] = {"existing": True}
+                    continue
+                self._restore_one_locked(sid, record, at)
+                out[sid] = {"existing": False}
+            sync_title_keys(self._conn)
+            for sid, state in out.items():
+                raw = self._conn.execute("SELECT metadata FROM sessions WHERE id=?", (sid,)).fetchone()[0]
+                title = title_fields(raw)["title"]
+                if title and not state["existing"]:
+                    distinct = self._distinct_locked(sid, title, MAX_HUMAN_TITLE_CHARS)
+                    if distinct != title:
+                        title = distinct
+                        self._write_title_locked(sid, {**json.loads(raw), "title": title})
+                state["title"] = title
+        return out
+
+    def _restore_one_locked(self, sid: str, record: dict, at: str) -> None:
+        import secrets
+
+        def taken(table: str, column: str, value) -> bool:
+            return value is not None and self._conn.execute(
+                f"SELECT 1 FROM {table} WHERE {column}=?", (value,)).fetchone() is not None  # nosec B608 - fixed names
+
+        for table, name, key, many in self._SESSION_TABLES:
+            if name != "session" and not many and taken(table, key, sid):
+                raise ValueError("id_in_use")
+        imported, continued = record.get("import"), record.get("continuation")
+        if imported and (taken("session_imports", "request_id", imported.get("request_id"))):
+            raise ValueError("imported_again")
+        if continued:
+            parent = self._conn.execute("SELECT instance_id FROM sessions WHERE id=?",
+                                        (continued.get("parent_id"),)).fetchone()
+            if parent is None or parent[0] != continued.get("parent_instance_id"):
+                raise ValueError("parent_missing")
+            if taken("session_continuations", "request_id", continued.get("request_id")):
+                raise ValueError("id_in_use")
+        binding = record.get("history_instance")
+        if binding:                              # before the session: its insert trigger makes a blank one
+            task = json.loads(binding.get("background_task") or "null")
+            if isinstance(task, dict) and task.get("status") in ("queued", "running"):
+                binding = {**binding, "background_task": None}
+            self._insert_row_locked("session_history_instances", binding)
+        session = dict(record["session"])
+        try:
+            meta = json.loads(session.get("metadata") or "{}")
+        except ValueError:
+            meta = {}
+        meta = {**meta, "kept_at": at} if isinstance(meta, dict) else {"kept_at": at}
+        if record.get("copy"):                   # which copies this chat has come back from
+            before = meta.get("restored_copies")
+            meta["restored_copies"] = [*(before if isinstance(before, list) else []), record["copy"]][-100:]
+        self._insert_row_locked("sessions", {**session, "metadata": json.dumps(meta, ensure_ascii=False),
+                                             "title_key": None})
+        for table, name, _key, many in self._SESSION_TABLES:
+            if name in ("session", "history_instance"):
+                continue
+            for row in (record.get(name) or []) if many else filter(None, [record.get(name)]):
+                row = {column: value for column, value in row.items() if not (many and column == "id")}
+                if name == "heartbeat":
+                    state = json.loads(row["state"])
+                    if state.get("status") in ("active", "running"):
+                        state.update(status="paused", next_at=None, reason="Conversation was deleted and restored")
+                    state["revision"] = secrets.token_hex(16)
+                    row["state"] = json.dumps(state)
+                self._insert_row_locked(table, row)
+        extras = record.get("extras") or {}
+        for table in self._existing_extras_locked():
+            for row in extras.get(table) or []:
+                if row.get("session_id") == sid:
+                    self._insert_row_locked(table, row)
+
+    def delete_session_rows(self, session_id: str, *, expired: tuple[str, str] | None = None,
+                            unchanged: Callable[[dict], bool] | None = None) -> dict | None:
         """H218 — remove one session's rows (see ``_SESSION_TABLES``). The freed pages are
         zeroed and the write-ahead log emptied, so the rows are not left readable in the
         database files — the same erasure ``data_purge._purge_db`` does for a forget.
@@ -1101,11 +1236,17 @@ class CheckpointManager:
         H262 review — ``expired`` (``(before, archived_before)``, retention's delete): the
         session row goes first, and only while it is still expired (``_DELETE_EXPIRED_SQL``), in
         the same transaction as the rest. A pin, an unarchive or a resume that landed since
-        any earlier check matches nothing: everything is rolled back and None returned."""
-        with self._lock:
-            return self._delete_session_rows_locked(session_id, expired=expired)
+        any earlier check matches nothing: everything is rolled back and None returned.
 
-    def _delete_session_rows_locked(self, session_id: str, *, expired: tuple[str, str] | None = None) -> dict | None:
+        H141 — ``unchanged`` is asked about the rows as they are inside that transaction (the
+        shape of :meth:`session_rows_for_backup`, plus ``extras``): when it says no, nothing is
+        deleted and None is returned. No other thread or process can write them between its
+        answer and the delete. It must not call this store: the lock is held."""
+        with self._lock:
+            return self._delete_session_rows_locked(session_id, expired=expired, unchanged=unchanged)
+
+    def _delete_session_rows_locked(self, session_id: str, *, expired: tuple[str, str] | None = None,
+                                    unchanged: Callable[[dict], bool] | None = None) -> dict | None:
         """Caller holds the checkpoint lock. Commit the deletion and clean the local database files."""
         counts = {table: 0 for table, _name, _key, _many in self._SESSION_TABLES}
         if not self._conn:
@@ -1113,7 +1254,11 @@ class CheckpointManager:
         secure = self._conn.execute("PRAGMA secure_delete").fetchone()[0]
         self._conn.execute("PRAGMA secure_delete = ON")
         try:
-            tables = self._SESSION_TABLES
+            tables, now = self._SESSION_TABLES, None
+            if unchanged is not None:
+                if not self._conn.in_transaction:
+                    self._conn.execute("BEGIN IMMEDIATE")        # what is read now is what goes
+                now = {**self._session_rows_locked(session_id), "extras": self._session_extras_locked(session_id)}
             if expired is not None:
                 before, archived_before = expired
                 counts["sessions"] = self._conn.execute(
@@ -1122,6 +1267,9 @@ class CheckpointManager:
                     self._conn.rollback()
                     return None
                 tables = tuple(t for t in tables if t[0] != "sessions")
+            if now is not None and not unchanged(now):
+                self._conn.rollback()
+                return None
             for table, _name, key, _many in tables:
                 counts[table] = self._conn.execute(f"DELETE FROM {table} WHERE {key}=?", (session_id,)).rowcount  # nosec B608 - fixed table names
             self._conn.commit()
@@ -1129,6 +1277,9 @@ class CheckpointManager:
                 self._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
             except sqlite3.Error:
                 logger.warning("session rows deleted, but the write-ahead log could not be emptied", exc_info=True)
+        except BaseException:
+            self._conn.rollback()                                # a stop in the middle deletes nothing
+            raise
         finally:
             if not secure:
                 self._conn.execute("PRAGMA secure_delete = OFF")

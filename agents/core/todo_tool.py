@@ -465,6 +465,20 @@ class TodoStore:
         with self._lock:
             return self._plans.pop(str(session_id or ""), None) is not None
 
+    def put_back(self, session_id: str, view: Mapping[str, Any]) -> bool:
+        """H141 — a deleted session's plan as :meth:`read` showed it, each item with the
+        posture and the taint it had. Never over a plan written since."""
+        todos = [dict(item) for item in view.get("todos") or ()]
+        with self._lock:
+            if not todos or session_id in self._plans:
+                return False
+            self._plans[self._session(session_id)] = {
+                "todos": todos, "updated_at": view.get("updated_at"),
+                "agent": view.get("agent", ""), "posture": view.get("posture", "")}
+            while len(self._plans) > self._max:
+                self._plans.popitem(last=False)
+            return True
+
     def clear(self) -> int:
         """Forget every plan (a memory purge). Returns how many there were."""
         with self._lock:

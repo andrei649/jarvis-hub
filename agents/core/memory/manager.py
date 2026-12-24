@@ -740,6 +740,26 @@ class MemoryManager:
                 removed += await asyncio.to_thread(remove_session, self._vector_path, session_id)
             return removed
 
+    async def session_embeddings(self, session_id: str) -> list[dict] | None:
+        """H141 — the turn embeddings :meth:`forget_session_embeddings` would remove, for
+        the copy an undo restores from; None when the store cannot list them."""
+        try:
+            async with self._store_lock:
+                return await asyncio.to_thread(self.vectors.records_where, "session", session_id)
+        except Exception:
+            logger.warning("turn embeddings could not be copied before a delete", exc_info=True)
+            return None
+
+    async def restore_session_embeddings(self, session_id: str, records: list[dict]) -> int:
+        """H141 — store a deleted session's embeddings again, each with the metadata (and
+        the trust marks) it had; how many the store now holds."""
+        restored = 0
+        for record in records:
+            if record["metadata"].get("session") != session_id or len(record["vector"]) != self.vectors.dimension:
+                continue
+            restored += bool(await self.store_embedding(record["id"], record["vector"], record["metadata"]))
+        return restored
+
     async def get_context(self, session_id: str, last_n: int = 10) -> str:
         async with self._lock:
             self._ensure_rewind_ready(session_id)

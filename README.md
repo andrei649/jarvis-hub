@@ -197,7 +197,7 @@ to attach the passage to your current draft.
 ### Move one conversation between Nerva profiles
 
 Open **Console → Sessions**, preview the conversation and choose **download portable JSON**.
-In the destination profile, select the file in **Restore one portable chat**. Review the title,
+In the destination profile, select the file in **Restore portable chats**. Review the title,
 archive and pin before confirming. Keep the file private because it contains readable text.
 The [transfer guide](docs/foreign-session-resume.md#move-one-nerva-conversation) covers older
 exports, what stays behind and the equivalent CLI commands.
