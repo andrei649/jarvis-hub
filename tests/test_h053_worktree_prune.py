@@ -7,6 +7,9 @@ whose branch is merged, after archiving its untracked files. It never loses one:
 never replaces an earlier archive, an untracked nested repository keeps its tree, and so
 does a file that changes after it was archived or any change made after the tree was
 checked (a new untracked or git-ignored file, an edit, a commit).
+
+D23: the preview names the conversation that holds a tree and reports the tree of a deleted
+one as abandoned; the automatic reclaim keeps every dirty, shared, held or hand-made tree.
 """
 
 from __future__ import annotations
@@ -308,3 +311,179 @@ def test_a_change_after_the_tree_was_checked_keeps_the_tree(owned, monkeypatch, 
     assert (tree / changed).is_file() and "nerva/late" in _branches(repo)
     if late != "commit":
         assert (tree / changed).read_bytes() == b"written after the tree was checked\n"
+
+
+# ── D23: a tree is tied to the conversation that holds it ─────────────────────────
+
+@pytest.fixture
+def chats(owned, monkeypatch):
+    """A hub's own conversation store, and how the owner deletes a chat for good."""
+    from agents.core.checkpoint import CheckpointManager
+    from agents.core.memory import conversation, persistence
+    from agents.core.session_archive import delete_session
+
+    memory = owned / "memory"
+    memory.mkdir()
+    (owned / "state").mkdir()
+    monkeypatch.setattr(persistence, "MEMORY_DIR", memory)
+    monkeypatch.setattr(conversation, "MEMORY_DIR", memory)
+    store = CheckpointManager(str(owned / "state" / "checkpoints.db"))
+    store.initialize()
+
+    async def delete(session_id: str) -> None:
+        await delete_session(session_id, checkpoints=store, backup_root=owned / "backups",
+                             archive_root=owned / "transcripts")
+
+    yield SimpleNamespace(store=store, delete=delete)
+    store.close()
+
+
+def _hub(repo: Path, store, session: str = "chat-now", **settings) -> SimpleNamespace:
+    values = {"llm.project_dir": str(repo), **{k.replace("__", "."): v for k, v in settings.items()}}
+    return SimpleNamespace(session_id=session, checkpoints=store,
+                           get_setting=lambda key, default=None: values.get(key, default))
+
+
+async def _in_chat(hub: SimpleNamespace, session: str, args: str) -> str:
+    hub.session_id = session
+    return await worktree_commands.worktree_command(SimpleNamespace(orch=hub, args=args))
+
+
+def _tree_line(reply: str, name: str) -> str:
+    return next(line for line in reply.splitlines() if f"[nerva/{name}]" in line)
+
+
+@pytest.fixture
+def tick(monkeypatch):
+    """The opt-in automatic reclaim, run as the autonomy tick runs it, on trees old enough."""
+    from agents.core.autonomy import mode
+
+    monkeypatch.setattr(mode, "describe", lambda orch, agent=None: {"effective": "ask"})
+    monkeypatch.setattr(worktrees.time, "time", lambda: 10**10)
+
+    async def run(hub) -> dict[str, dict]:
+        report = await worktree_commands.opportunistic_reclaim(hub, force=True)
+        assert report is not None
+        return _rows(report)
+
+    return run
+
+
+async def test_the_automatic_reclaim_never_removes_a_dirty_shared_or_held_tree(owned, chats, tick):
+    from agents.core.autonomy.queue import TaskQueue
+
+    repo = _repo(owned)
+    hub = _hub(repo, chats.store, autonomy__worktree_auto_reclaim=True)
+    hub.autonomy_queue = TaskQueue(str(owned / "state" / "queue.db")).initialize()
+    made = {}
+
+    def tree(name: str, branch: str | None = None, folder: Path | None = None) -> Path:
+        made[name] = Path(worktrees.create(repo, (folder or repo / ".worktrees") / name, branch or f"nerva/{name}").path)
+        return made[name]
+
+    tree("spare")                                                     # the control: nobody's, clean, merged
+    (tree("edited") / "app.py").write_bytes(b"print('changed')\n")
+    (tree("scratch") / "notes.txt").write_bytes(b"only copy\n")
+    for name, sessions in {"held": ["open"], "put-away": ["archived"], "shared": ["deleted", "open"],
+                           "abandoned": ["deleted"]}.items():
+        tree(name)
+        for kind in sessions:
+            session = f"{kind}-{name}"
+            chats.store.create_session_record(session)
+            worktrees.set_session_tree(session, {"path": str(made[name])})
+            if kind == "deleted":
+                await chats.delete(session)
+            elif kind == "archived":
+                chats.store.set_archived(session, True)
+    waiting = tree("waiting")
+    hub.autonomy_queue.enqueue("jarvis", "toolrpc.file_write", "an edit the owner has not answered",
+                               payload={"tool": "file_write", "args": {"path": str(waiting / "a.py"),
+                                                                       "tree": str(waiting)}})
+    running = tree("running", "sub/running")
+    hub.autonomy_queue.delegation_start({
+        "delegation_id": "d1", "spawn_id": "sub-1", "boot_id": "another-process", "kind": "delegate",
+        "parent": "jarvis", "agent": "sub", "parent_session": "open-held", "child_session": "session::sub-1",
+        "goal": "work", "background": True, "created_at": 1.0, "worktree": {"path": str(running)}})
+    tree("by-hand", "feature/by-hand")                                # the owner's own branch
+    tree("elsewhere", folder=repo / "trees")                          # and the owner's own place
+
+    rows = await tick(hub)
+    assert rows["spare"]["removed"] is True and not made.pop("spare").exists()
+    assert {name: rows[name]["reason"] for name in made} == {
+        "edited": "uncommitted_changes", "scratch": "untracked_files", "held": "in_use", "put-away": "in_use",
+        "shared": "in_use", "abandoned": "abandoned", "waiting": "waiting_for_approval", "running": "in_use",
+        "by-hand": "owner_tree", "elsewhere": "owner_tree"}
+    assert all(path.is_dir() and not rows[name]["removed"] for name, path in made.items())
+    assert (made["scratch"] / "notes.txt").read_bytes() == b"only copy\n"
+    assert not (owned / "archive").exists()
+
+
+async def test_the_dry_run_names_the_holding_conversation_and_reports_a_deleted_ones_tree_as_abandoned(owned, chats):
+    repo = _repo(owned)
+    hub = _hub(repo, chats.store)
+    for session in ("open", "archived", "deleted", "deleted-dirty", "looking"):
+        chats.store.create_session_record(session)
+        if session != "looking":
+            assert "now works in its own tree" in await _in_chat(hub, session, f"new t-{session}")
+    trees = {name: repo / ".worktrees" / f"t-{name}" for name in ("open", "archived", "deleted", "deleted-dirty")}
+    (trees["deleted-dirty"] / "app.py").write_bytes(b"print('not saved anywhere else')\n")
+    chats.store.set_archived("archived", True)
+    assert "keep (in_use)" in _tree_line(await _in_chat(hub, "looking", "prune"), "t-deleted")   # before the delete
+    await chats.delete("deleted")
+    await chats.delete("deleted-dirty")
+    before = _snapshot(repo)
+
+    reply = await _in_chat(hub, "looking", "prune")
+    assert "nothing was removed" in reply and _snapshot(repo) == before
+    assert "keep (in_use) — held by conversation open" in _tree_line(reply, "t-open")
+    assert "keep (in_use) — held by conversation archived (archived)" in _tree_line(reply, "t-archived")
+    assert "removable (clean_and_pushed) — abandoned: conversation deleted no longer exists" in _tree_line(
+        reply, "t-deleted")
+    dirty = _tree_line(reply, "t-deleted-dirty")
+    assert "keep (uncommitted_changes) — abandoned: conversation deleted-dirty no longer exists" in dirty
+
+    # Only the owner's --apply removes it, and only because it is clean and pushed.
+    reply = await _in_chat(hub, "looking", "prune --apply")
+    assert "Reclaimed 1 tree" in reply and not trees["deleted"].exists()
+    assert (trees["deleted-dirty"] / "app.py").read_bytes() == b"print('not saved anywhere else')\n"
+    assert trees["open"].is_dir() and trees["archived"].is_dir()
+    assert worktrees.session_tree("deleted") is None                  # a restored chat never lands in a reused folder
+    assert worktrees.session_tree("deleted-dirty") is not None        # its tree is still there to go back to
+
+
+async def test_a_chat_that_was_never_saved_or_cannot_be_read_still_holds_its_tree(owned, chats):
+    repo = _repo(owned)
+    hub = _hub(repo, None)
+    await _in_chat(hub, "unsaved", "new fresh")
+    hub.checkpoints = chats.store
+    assert "keep (in_use)" in _tree_line(await _in_chat(hub, "looking", "prune --apply"), "fresh")
+    await _in_chat(hub, "saved", "new kept")
+    assert chats.store.session_row("saved")                           # taking a tree saves a brand-new chat
+    chats.store.close()                                               # the conversation store is not readable
+    hub.checkpoints = SimpleNamespace(session_row=lambda _sid: (_ for _ in ()).throw(OSError("disk")))
+    assert "keep (in_use)" in _tree_line(await _in_chat(hub, "looking", "prune --apply"), "kept")
+    (owned / "state" / "sessions.json").write_text("{half a file", encoding="utf-8")
+    reply = await _in_chat(hub, "looking", "prune --apply")
+    assert "keep (holders_unreadable)" in _tree_line(reply, "kept") and "Reclaimed 0" in reply
+    assert (repo / ".worktrees" / "kept").is_dir() and (repo / ".worktrees" / "fresh").is_dir()
+
+
+async def test_the_checkout_the_owner_works_in_is_never_reclaimed(owned, chats, tick):
+    repo = _repo(owned)
+    mine = Path(worktrees.create(repo, repo / ".worktrees" / "mine", "nerva/mine").path)
+    hub = _hub(mine, chats.store, autonomy__worktree_auto_reclaim=True)      # llm.project_dir is that tree
+    assert (await tick(hub))["mine"]["reason"] == "project_folder"
+    assert "keep (project_folder)" in _tree_line(await _in_chat(hub, "looking", "prune --apply"), "mine")
+    assert mine.is_dir()
+
+
+def test_a_childs_tree_with_new_files_or_an_unanswered_edit_is_kept_when_the_child_ends(owned):
+    repo = _repo(owned)
+    wrote = worktrees.create_child_tree(repo, "wrote")
+    (Path(wrote.path) / "new.py").write_bytes(b"new = 1\n")
+    report = worktrees.finish_child_tree(wrote)
+    assert (report["kept"], report["reason"], report["changed_files"]) == (True, "has_changes", ["new.py"])
+    assert (Path(wrote.path) / "new.py").read_bytes() == b"new = 1\n" and not (owned / "archive").exists()
+    asked = worktrees.create_child_tree(repo, "asked")
+    report = worktrees.finish_child_tree(asked, waiting={Path(asked.path) / "later.py"})
+    assert (report["kept"], report["reason"]) == (True, "waiting_for_approval") and Path(asked.path).is_dir()

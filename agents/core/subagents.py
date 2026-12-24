@@ -1746,9 +1746,14 @@ class SubAgentManager:
             else:
                 from . import worktrees
 
+                def finish() -> dict:
+                    return worktrees.finish_child_tree(
+                        worktrees.ChildTree(repo=tree["repo"], path=tree["path"], branch=tree["branch"],
+                                            base=tree["base"]),
+                        waiting=worktrees.waiting_paths(self._get_store()))   # D23: an unanswered edit's tree
+
                 try:
-                    report = await asyncio.to_thread(worktrees.finish_child_tree, worktrees.ChildTree(
-                        repo=tree["repo"], path=tree["path"], branch=tree["branch"], base=tree["base"]))
+                    report = await asyncio.to_thread(finish)
                 except Exception as exc:  # noqa: BLE001
                     report = {**tree, "kept": True, "reason": f"finish_failed: {type(exc).__name__}"}
                 rec["worktree"] = {**tree, **report}

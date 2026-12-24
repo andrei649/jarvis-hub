@@ -5949,6 +5949,16 @@ class TaskQueue:
                     "SELECT * FROM subagent_delegations ORDER BY created_at DESC LIMIT ?", (bound,)).fetchall()
         return [_delegation_row(dict(r)) for r in rows]
 
+    def delegation_trees(self) -> list[dict]:
+        """D23 — every sub-agent that was given a git worktree, newest first: its status, the
+        conversation it was spawned from, its own session and the tree's folder."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT spawn_id, status, parent_session, child_session, "
+                "json_extract(worktree_json, '$.path') AS path FROM subagent_delegations "
+                "WHERE worktree_json IS NOT NULL ORDER BY created_at DESC, rowid DESC").fetchall()
+        return [dict(row) for row in rows if row["path"]]
+
     def delegation_history(self) -> list[dict]:
         """The last 50 retained delegation summaries, without result or path columns."""
         with self._lock:

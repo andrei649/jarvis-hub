@@ -46,6 +46,14 @@ scratch past the archive's limits, already in the classification, so the preview
 archived, so one that changed keeps the tree; and the tree is read once more right before
 git removes it, so a change, an untracked or a git-ignored file that appeared after it was
 classified keeps it too.
+
+**A tree is tied to who holds it** (D23, :class:`Owners`). Each row names the conversations a
+tree belongs to. One that no longer exists does not hold its tree any more: the row says
+``abandoned``, and the tree is removed only by the owner's own ``--apply``, only when it is
+clean and pushed. A tree also held by another conversation, a running sub-agent, an edit or
+command waiting for an answer, or the owner's own project folder is kept. Without the owner
+(``automatic``: the autonomy tick) only a tree Nerva made and nobody holds goes, and never
+one with an untracked file, archived or not.
 """
 from __future__ import annotations
 
@@ -413,9 +421,58 @@ def _size(path: Path) -> tuple[int, bool]:
     return total, True
 
 
+class Owners:
+    """Who holds a tree beyond this module's own bindings and leases. This one knows
+    nothing, so every bound conversation holds; the hub's (``worktree_commands.HubOwners``)
+    knows which conversations still exist."""
+
+    def refresh(self) -> None:
+        """Read again what is kept between calls (before a listing and before a removal)."""
+
+    def state(self, session_id: str, record: dict) -> str:
+        """``open``, ``archived``, ``deleted`` or ``unknown``; only ``deleted`` lets go."""
+        return "unknown"
+
+    def made_for(self, path: Path) -> str | None:
+        """The conversation whose sub-agent the tree was made for, when it is known."""
+        return None
+
+    def held(self, path: Path) -> str | None:
+        """Why something else holds the tree (a row's reason), or None."""
+        return None
+
+
+def _hold(path: Path, owners: Owners, row: dict[str, Any]) -> str | None:
+    """Why *path* is held now, or None. Fills the row's ``sessions`` and ``abandoned``."""
+    try:
+        bound = [(sid, rec) for sid, rec in _read_sessions(strict=True).items()
+                 if rec.get("path") and Path(rec["path"]).resolve() == path.resolve()]
+        row["sessions"] = [{"id": sid, "state": owners.state(sid, rec)} for sid, rec in bound]
+        made_for = None if bound else owners.made_for(path)
+        if made_for:
+            row["made_for"] = {"id": made_for, "state": owners.state(made_for, {})}
+        held = owners.held(path)
+    except Exception:  # noqa: BLE001 - who holds it is not known, so it is kept
+        logger.warning("who holds worktree %s could not be read; it is kept", path, exc_info=True)
+        return "holders_unreadable"
+    states = [entry["state"] for entry in row["sessions"]] or [(row.get("made_for") or {}).get("state")]
+    if str(path) in _leased_paths() or any(entry["state"] != "deleted" for entry in row["sessions"]):
+        return "in_use"
+    if held is None and all(state == "deleted" for state in states):
+        row["abandoned"] = True
+    return held
+
+
+def _made_here(repo: Path | str, tree: Tree) -> bool:
+    """A tree Nerva made: its own folder and a branch name it generates."""
+    return (Path(tree.path).parent == Path(repo).resolve() / TREES_DIR
+            and (tree.branch or "").startswith(GENERATED_PREFIXES))
+
+
 def classify(repo: Path | str, tree: Tree, *, now: float | None = None, min_age_seconds: float = 0.0,
-             in_use: set[str] | None = None, base: str | None = None) -> dict[str, Any]:
-    """One tree's row: age, size, verdict (``removable`` or ``keep``) and the reason."""
+             base: str | None = None, owners: Owners | None = None, automatic: bool = False) -> dict[str, Any]:
+    """One tree's row: age, size, verdict (``removable`` or ``keep``) and the reason.
+    *automatic*: nobody is there to look at the row, so whatever needs an owner is kept."""
     now = time.time() if now is None else now
     path = Path(tree.path)
     row: dict[str, Any] = {"path": tree.path, "branch": tree.branch, "head": (tree.head or "")[:12],
@@ -431,7 +488,8 @@ def classify(repo: Path | str, tree: Tree, *, now: float | None = None, min_age_
 
     if not path.exists():
         row.update(age_seconds=None, size_bytes=None)
-        return verdict("keep" if tree.primary else "stale", "missing")
+        # The folder may be on a disk that is not mounted: only the owner lets git forget it.
+        return verdict("keep" if tree.primary or automatic else "stale", "missing")
     try:
         row["age_seconds"] = round(max(0.0, now - path.stat().st_mtime), 1)
     except OSError:
@@ -443,8 +501,9 @@ def classify(repo: Path | str, tree: Tree, *, now: float | None = None, min_age_
         return verdict("keep", "primary_checkout")
     if tree.locked:
         return verdict("keep", "locked")
-    if str(path) in (in_use if in_use is not None else in_use_paths()):
-        return verdict("keep", "in_use")
+    held = _hold(path, owners or Owners(), row)
+    if held is not None:
+        return verdict("keep", held)
     if is_protected(tree.branch, primary_branch):
         return verdict("keep", "protected_branch")
     if tree.branch is None:
@@ -469,6 +528,13 @@ def classify(repo: Path | str, tree: Tree, *, now: float | None = None, min_age_
         return verdict("keep", "unpushed_commits" if state["unpushed"] > 0 else "push_state_unknown")
     if row["age_seconds"] is not None and row["age_seconds"] < min_age_seconds:
         return verdict("keep", "too_recent")
+    if automatic:
+        if row.get("abandoned"):
+            return verdict("keep", "abandoned")
+        if not _made_here(repo, tree):
+            return verdict("keep", "owner_tree")
+        if state["untracked"]:
+            return verdict("keep", "untracked_files")
     if not state["untracked"]:
         return verdict("removable", "clean_and_pushed")
     # H053: scratch the archive would refuse keeps the tree here already, so the preview
@@ -480,11 +546,13 @@ def classify(repo: Path | str, tree: Tree, *, now: float | None = None, min_age_
     return verdict("keep", refused) if refused is not None else verdict("removable", "scratch_only")
 
 
-def classify_all(repo: Path | str, *, min_age_seconds: float = 0.0,
-                 now: float | None = None) -> list[dict[str, Any]]:
+def classify_all(repo: Path | str, *, min_age_seconds: float = 0.0, now: float | None = None,
+                 owners: Owners | None = None, automatic: bool = False) -> list[dict[str, Any]]:
     trees = list_trees(repo)
-    live = in_use_paths()
-    return [classify(repo, tree, now=now, min_age_seconds=min_age_seconds, in_use=live) for tree in trees]
+    owners = owners or Owners()
+    owners.refresh()
+    return [classify(repo, tree, now=now, min_age_seconds=min_age_seconds, owners=owners, automatic=automatic)
+            for tree in trees]
 
 
 def archive_root() -> Path:
@@ -634,7 +702,8 @@ def _still_clean(path: Path, *, base: str | None = None) -> bool:
 
 
 def reclaim(repo: Path | str, tree_path: Path | str, *, min_age_seconds: float = 0.0,
-            base: str | None = None, archive_to: Path | None = None) -> dict[str, Any]:
+            base: str | None = None, archive_to: Path | None = None, owners: Owners | None = None,
+            automatic: bool = False) -> dict[str, Any]:
     """Remove one tree when it classifies ``removable``: scratch archived first, the
     non-force ``git worktree remove``, then a generated branch's safe delete."""
     repo, tree_path = Path(repo), Path(tree_path).resolve()
@@ -642,7 +711,9 @@ def reclaim(repo: Path | str, tree_path: Path | str, *, min_age_seconds: float =
     tree = trees.get(tree_path)
     if tree is None:
         return {"path": str(tree_path), "removed": False, "reason": "not_a_worktree"}
-    row = classify(repo, tree, min_age_seconds=min_age_seconds, base=base)
+    owners = owners or Owners()
+    owners.refresh()
+    row = classify(repo, tree, min_age_seconds=min_age_seconds, base=base, owners=owners, automatic=automatic)
     out = {**row, "removed": False}
     if row["verdict"] == "stale":
         result = run_git(repo, "worktree", "prune", mutate=True)
@@ -665,11 +736,17 @@ def reclaim(repo: Path | str, tree_path: Path | str, *, min_age_seconds: float =
     if not _still_clean(tree_path, base=base):
         out["reason"] = "changed_since_classified"
         return out
+    owners.refresh()
+    held = _hold(tree_path, owners, dict(row))      # a chat restored, or a child started, meanwhile
+    if held is not None:
+        out["reason"] = held
+        return out
     removed = run_git(repo, "worktree", "remove", str(tree_path), mutate=True)
     if removed.returncode:
         out["reason"] = "git_remove_refused"
         return out
     out.update(removed=True, reason="removed")
+    _drop_bindings(tree_path)
     branch = tree.branch
     if branch and branch.startswith(GENERATED_PREFIXES):
         deleted = run_git(repo, "branch", "-d", branch, mutate=True)
@@ -678,13 +755,16 @@ def reclaim(repo: Path | str, tree_path: Path | str, *, min_age_seconds: float =
 
 
 def prune(repo: Path | str, *, min_age_seconds: float, apply: bool = False,
-          archive_to: Path | None = None) -> dict[str, Any]:
-    """Classify every tree; with *apply*, reclaim the removable ones."""
-    rows = classify_all(repo, min_age_seconds=min_age_seconds)
+          archive_to: Path | None = None, owners: Owners | None = None,
+          automatic: bool = False) -> dict[str, Any]:
+    """Classify every tree; with *apply*, reclaim the removable ones. *automatic* is the
+    reclaim nobody asked for: it also keeps what :func:`classify` says needs the owner."""
+    rows = classify_all(repo, min_age_seconds=min_age_seconds, owners=owners, automatic=automatic)
     results = []
     for row in rows:
         if apply and row["verdict"] in {"removable", "stale"}:
-            results.append(reclaim(repo, row["path"], min_age_seconds=min_age_seconds, archive_to=archive_to))
+            results.append(reclaim(repo, row["path"], min_age_seconds=min_age_seconds, archive_to=archive_to,
+                                   owners=owners, automatic=automatic))
         else:
             results.append({**row, "removed": False})
     return {"repo": str(repo), "applied": apply, "trees": results,
@@ -698,11 +778,13 @@ _LEASE_LOCK = threading.Lock()
 _BOUND: ContextVar[Path | None] = ContextVar("nerva_worktree_bound", default=None)
 
 
-def in_use_paths() -> set[str]:
+def _leased_paths() -> set[str]:
     with _LEASE_LOCK:
-        held = {path for path, count in _LEASES.items() if count > 0}
-    held.update(_session_tree_paths())
-    return held
+        return {path for path, count in _LEASES.items() if count > 0}
+
+
+def in_use_paths() -> set[str]:
+    return _leased_paths() | _session_tree_paths()
 
 
 def acquire(path: Path | str) -> None:
@@ -759,13 +841,19 @@ def sessions_path() -> Path:
     return data_path("worktrees", "sessions.json")
 
 
-def _read_sessions() -> dict[str, dict]:
+def _read_sessions(*, strict: bool = False) -> dict[str, dict]:
+    """The bindings by session. *strict* raises when the file is there and cannot be read:
+    a removal must not take that for "no conversation holds a tree"."""
     path = sessions_path()
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
+        if strict and not isinstance(data, dict):
+            raise ValueError("the bindings file does not hold an object")
     except FileNotFoundError:
         return {}
     except (OSError, ValueError):
+        if strict:
+            raise
         logger.warning("worktree session bindings unreadable; none applied")
         return {}
     return {str(k): v for k, v in data.items() if isinstance(v, dict)} if isinstance(data, dict) else {}
@@ -793,6 +881,20 @@ def set_session_tree(session_id: str, record: dict | None) -> None:
         else:
             data[key] = dict(record)
         _write_sessions(data)
+
+
+def _drop_bindings(path: Path) -> None:
+    """Forget the bindings to a tree that was just removed, so a deleted chat that is
+    restored later is never put into a new tree made under the same name."""
+    try:
+        with _SESSIONS_LOCK:
+            data = _read_sessions(strict=True)
+            kept = {sid: rec for sid, rec in data.items()
+                    if not rec.get("path") or Path(rec["path"]).resolve() != path}
+            if len(kept) != len(data):
+                _write_sessions(kept)
+    except (OSError, ValueError):
+        logger.warning("the bindings to the removed worktree %s could not be dropped", path, exc_info=True)
 
 
 def _session_tree_paths() -> set[str]:
@@ -897,10 +999,13 @@ def create_child_tree(project: Path | str, spawn_id: str) -> ChildTree:
     return ChildTree(repo=str(repo), path=tree.path, branch=f"sub/{name}", base=base)
 
 
-def finish_child_tree(child: ChildTree, *, archive_to: Path | None = None) -> dict[str, Any]:
-    """After a child ends: remove its tree when it made nothing (clean, no commits since
-    its base; scratch archived), else keep it and report the branch, commits and changed
-    files — the reviewable artefact."""
+def finish_child_tree(child: ChildTree, *, archive_to: Path | None = None,
+                      waiting: set[Path] | None = None) -> dict[str, Any]:
+    """After a child ends: remove its tree when it made nothing (no changed or new file, no
+    commits since its base), else keep it and report the branch, commits and changed files —
+    the reviewable artefact. *waiting* are the paths of calls the owner has not answered
+    (:func:`waiting_paths`): a tree one of them is for is kept, or the approved edit would
+    have nowhere to go."""
     repo, path = Path(child.repo), Path(child.path)
     release(child.path)
     report: dict[str, Any] = {"path": child.path, "branch": child.branch, "base": child.base[:12]}
@@ -917,8 +1022,11 @@ def finish_child_tree(child: ChildTree, *, archive_to: Path | None = None) -> di
     if state["ignored"]:
         report.update(kept=True, reason="ignored_files")
         return report
-    if state["tracked_changes"] or state["unpushed"] != 0:
+    if state["tracked_changes"] or state["untracked"] or state["unpushed"] != 0:
         report.update(kept=True, reason="has_changes")
+        return report
+    if waits_for(path, waiting or set()):
+        report.update(kept=True, reason="waiting_for_approval")
         return report
     try:
         result = reclaim(repo, path, base=child.base, archive_to=archive_to)
@@ -931,11 +1039,36 @@ def finish_child_tree(child: ChildTree, *, archive_to: Path | None = None) -> di
     return report
 
 
+#: Queued calls that name a file or folder, and every state in which one can still run.
+_WAITING_KINDS = ("toolrpc.file_write", "toolrpc.file_patch", "toolrpc.file_delete", "toolrpc.terminal_run")
+_WAITING_STATES = ("proposed", "blocked", "deferred", "approved", "running")
+
+
+def waiting_paths(queue: Any) -> set[Path]:
+    """The files and folders that queued, unfinished tool calls name (raises when the queue
+    cannot be read: the caller then keeps the tree)."""
+    if not callable(getattr(queue, "list", None)):
+        return set()
+    found: set[Path] = set()
+    for kind in _WAITING_KINDS:
+        for status in _WAITING_STATES:
+            for task in queue.list(status=status, kind=kind, limit=10_000):
+                args = (task.payload or {}).get("args") or {}
+                found.update(Path(args[key]).resolve() for key in ("tree", "path", "cwd")
+                             if isinstance(args.get(key), str) and os.path.isabs(args[key]))
+    return found
+
+
+def waits_for(tree: Path, waiting: set[Path]) -> bool:
+    tree = tree.resolve()
+    return any(tree == path or tree in path.parents for path in waiting)
+
+
 __all__ = [
-    "ARCHIVE_MAX_BYTES", "ChildTree", "GENERATED_PREFIXES", "PROTECTED_BRANCHES", "TREES_DIR", "Tree",
+    "ARCHIVE_MAX_BYTES", "ChildTree", "GENERATED_PREFIXES", "Owners", "PROTECTED_BRANCHES", "TREES_DIR", "Tree",
     "WorktreeRefused", "apply_session_tree", "archive_scratch", "bind_session_tree", "bound_tree", "check_branch", "classify",
     "classify_all", "config_refusal", "create", "create_child_tree", "finish_child_tree", "git_out",
     "in_use_paths", "is_protected", "lease", "list_trees", "main_repo", "prune", "reclaim", "repo_root",
     "require_plain", "run_git", "session_tree", "set_session_tree", "tree_scope", "tree_state",
-    "valid_name", "write_refusal",
+    "valid_name", "waiting_paths", "waits_for", "write_refusal",
 ]

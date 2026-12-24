@@ -1733,9 +1733,9 @@ spawned while `llm.project_dir` is a git repository inside the file roots works 
 only inside that tree. Creating it is refused (and the spawn fails `worktree_unavailable`,
 the child never runs unisolated) under the emergency stop, in plan mode, for a repository
 whose git config could make git run a program, and — Action Kernel on — without a
-`file.write` grant. An unchanged tree is removed when the child ends (untracked scratch
-archived to `<data>/worktrees/archive`); a changed one is kept and its branch and changed
-files are returned to the parent. Off: children share the project folder as before. The
+`file.write` grant. An unchanged tree is removed when the child ends; one with a changed or a
+new file, or that an edit or command still waiting for the owner's answer is for, is kept, and
+its branch and changed files are returned to the parent. Off: children share the project folder as before. The
 read-only `/review` reviewer never gets a tree.
 
 **`autonomy.subagent_stall_seconds`** (default 120, whole seconds 10..3600). A running
@@ -1745,8 +1745,10 @@ record, its durable row and its transcript. It is a warning: the time limit stop
 **`autonomy.worktree_auto_reclaim`** (default **off**; forced off in safe mode). On: at most
 once an hour the autonomy tick reclaims the project's worktrees older than
 **`autonomy.worktree_reclaim_max_age_hours`** (default 72, 1..8760) that are clean, pushed,
-unlocked, not on a protected branch and not in use — the same rule as `/worktree prune
---apply`. It is skipped while the approval mode is `off`, under the emergency stop, and —
+unlocked, not on a protected branch and not in use. It takes less than `/worktree prune
+--apply`: it keeps a tree with untracked files (`untracked_files`), one the owner made by hand
+(`owner_tree`: outside `.worktrees`, or on a branch name Nerva does not generate), one whose
+conversation was deleted (`abandoned`) and one whose folder is missing. It is skipped while the approval mode is `off`, under the emergency stop, and —
 Action Kernel on — without a `file.write` grant.
 
 **`/worktree prune`** (H053). Without `--apply` it is a preview and changes nothing on disk:
@@ -1762,7 +1764,15 @@ of them (`scratch_too_large`). `--apply` also keeps a tree, with the reason on i
 an untracked file changes after it was archived (`scratch_kept`: the changed file stays in
 the tree, the earlier copy stays in the archive), or when the tree gained an edit, a commit,
 or a new untracked or git-ignored file after it was checked (`changed_since_classified`).
-The autonomy tick's reclaim follows the same rules.
+
+Each line also says who holds the tree (D23). `held by conversation <id>` is a chat that moved
+into it with `/worktree new`; an archived chat still holds its tree. When that chat was deleted
+for good the line says `abandoned`: the tree is no longer in use, and `--apply` removes it only
+when it is clean and pushed. A chat that still exists, a running sub-agent, a waiting edit or
+command (`waiting_for_approval`), an editor's folder, the project folder itself
+(`project_folder`) and the checkout the hub runs from (`hub_checkout`) keep a tree under
+`--apply` too, and so does a list of holders or a queue that cannot be read
+(`holders_unreadable`).
 
 **Rollback:** turn the switches off; kept trees stay where they are (`/worktree list`), and
 archives stay under `<data>/worktrees/archive`.

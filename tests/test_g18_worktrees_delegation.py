@@ -104,7 +104,10 @@ def test_untracked_scratch_is_archived_never_deleted(owned):
     notes.parent.mkdir()
     notes.write_text("keep me")
     report = worktrees.finish_child_tree(child)
-    assert report["kept"] is False and report["archive"]
+    # D23: nobody asked for this removal, so the new file keeps the tree; the owner's prune archives it.
+    assert (report["kept"], report["reason"]) == (True, "has_changes") and notes.read_text() == "keep me"
+    report = worktrees.reclaim(repo, child.path)
+    assert report["removed"] is True and report["archive"]
     with tarfile.open(report["archive"]) as archive:
         assert archive.extractfile("notes/scratch.txt").read() == b"keep me"
     assert not Path(child.path).exists()
