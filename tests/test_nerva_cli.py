@@ -149,8 +149,9 @@ def test_the_command_tree_is_discoverable_and_complete():
                                "pause", "pin", "prune", "purge", "reports", "restore", "resume", "rollback",
                                "run", "status", "unpin", "usage"]
     # H202: Hermes's profile create/rename/delete beside the SOUL editor; retire deletes
-    # nothing and restore brings an agent back.
-    assert tree["agents"] == ["create", "list", "rename", "restore", "retire"]
+    # nothing and restore brings an agent back. H260: config shows and changes one agent's
+    # model and switch on every surface.
+    assert tree["agents"] == ["config", "create", "list", "rename", "restore", "retire"]
     # H250 + H036: the management verbs for isolated named profiles beside create/list/start/status.
     assert tree["profile"] == ["create", "delete", "describe", "export", "import", "list", "rename",
                                "start", "status"]

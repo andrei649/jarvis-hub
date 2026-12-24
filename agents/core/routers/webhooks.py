@@ -48,7 +48,7 @@ from pydantic.json_schema import SkipJsonSchema
 
 from agents.core.action_origin import INBOUND_ACTION_ORIGIN, bind_action_origin, reset_action_origin
 from agents.core.security.taint import TaintedStr
-from agents.core.turn_runtime import TURN_CAPACITY_REPLY, TURN_STALLED_REPLY
+from agents.core.turn_runtime import TURN_CAPACITY_REPLY, TURN_STALLED_REPLY, nothing_sent
 from agents.core.web_helpers import nocache_json, error_json
 from agents.core.app_state import get_orch
 from agents.core.routers._deps import admin_guard, audit_door
@@ -934,6 +934,9 @@ async def _run_delivery(orch, store, hook: dict, live: dict, hook_id: str, raw: 
         if reply == TURN_STALLED_REPLY:
             # The owner hears it where the hook delivers, and the hook and the sender see a failure.
             delivery = _record(store, hook_id, channel, False, "the turn was ended: it made no progress for too long")
+            return _answer({"ok": False, "target": hook["target"], "response": reply, "delivery": delivery})
+        if nothing_sent(reply):                 # H260: the model set for this agent cannot answer
+            delivery = _record(store, hook_id, channel, False, "the model set for the turn could not answer")
             return _answer({"ok": False, "target": hook["target"], "response": reply, "delivery": delivery})
         return _answer({"ok": True, "target": hook["target"], "response": reply, "delivery": delivery})
 

@@ -233,13 +233,17 @@ NO_VISIBLE_ANSWER_REPLY = (
 #: A compatible backend's failure marker: this, the profile id that was called, then ``]``.
 ENDPOINT_FAILURE_PREFIX = "[Endpoint error: "
 
+#: H076, H260 — how every refusal opens that is given instead of asking a model: the model set
+#: for the turn cannot answer, or the agent it names is turned off.
+NOTHING_SENT_PREFIX = "⚠️ Nothing was sent:"
+
 #: H681 — the exact replies a backend answers a failed call with. ``is_degraded_reply``
 #: reads any text opening with "[" or "⚠️" as degraded, which is right for scoring a
 #: generation but wrong for a caller that must tell a failed call from an answer that
 #: happens to be a JSON array or a "[1]" list: that caller asks here.
 BACKEND_FAILURE_PREFIXES = (
     CLOUD_SELECTION_UNAVAILABLE_REPLY,
-    "⚠️ Nothing was sent:",      # H076: the model chosen for the turn cannot answer
+    NOTHING_SENT_PREFIX,
     *BANK_FIGURES_REPLIES,
     "⚠️ No local language model is available.",
     "⚠️ I can't reach the local ",

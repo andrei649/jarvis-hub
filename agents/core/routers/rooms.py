@@ -212,6 +212,7 @@ async def rooms_message(room_id: str, req: Request):
         )
     prompt = store.context_for(room_id) + text
     from agents.core import agent_overrides
+    from agents.core.turn_runtime import nothing_sent
 
     off = agent_overrides.refusal_here(orch, target, "room")   # H260: the hub's words, not the agent's
     try:
@@ -230,7 +231,7 @@ async def rooms_message(room_id: str, req: Request):
             logsafe(e),
         )
         reply = "[error: the agent could not process this message]"
-    if off:
+    if off or nothing_sent(reply):
         target = "jarvis"
     try:
         store.add_message(room_id, "assistant", reply, agent=target)

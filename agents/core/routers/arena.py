@@ -8,7 +8,7 @@ from fastapi.responses import JSONResponse
 
 from agents.core.web_helpers import nocache_json, error_json
 from agents.core.app_state import get_orch
-from agents.core.turn_runtime import not_answered
+from agents.core.turn_runtime import not_answered, nothing_sent
 
 
 router = APIRouter(tags=["arena"])
@@ -33,13 +33,16 @@ async def arena_run(req: Request):
         agents = (body or {}).get("agents") or []
         if len(agents) < 2 or not orch:
             return JSONResponse({"error": "provide candidates or >=2 agents"}, status_code=400)
-        # H260: an agent that is off gives a refusal, which is not an answer to vote on.
+        # H260: a refusal is not an answer to vote on, and it names the agent. One that is off is
+        # known before any model is asked; a model that cannot answer, when its turn comes.
         for aid in agents:
             if isinstance(aid, str) and (off := agent_overrides.refusal_here(orch, aid, "arena")):
                 return JSONResponse({"error": off}, status_code=409)
         for aid in agents:
             try:
                 reply = await orch.handle_input(query, channel="arena", agent_override=aid)
+                if nothing_sent(reply):
+                    return JSONResponse({"error": reply}, status_code=409)
                 candidates[aid] = f"[error:{reply}]" if not_answered(reply) else reply
             except Exception as e:
                 candidates[aid] = f"[error:{e}]"

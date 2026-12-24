@@ -416,9 +416,18 @@ async def place(orch: Any, text: Any, *, surface: str, session_id: str | None = 
         run.leave(inside)
 
 
+def nothing_sent(reply: Any) -> bool:
+    """Whether *reply* is the hub's refusal: the model set for the turn cannot answer (H076),
+    or the agent it names is turned off (H260)."""
+    from .llm.base import NOTHING_SENT_PREFIX
+
+    return isinstance(reply, str) and reply.startswith(NOTHING_SENT_PREFIX)
+
+
 def not_answered(reply: Any) -> bool:
-    """Whether *reply* says that the turn never ran (the hub was full) or was ended."""
-    return isinstance(reply, str) and reply in (TURN_CAPACITY_REPLY, TURN_STALLED_REPLY)
+    """Whether *reply* says that the turn never ran (the hub was full, or refused it:
+    :func:`nothing_sent`) or was ended."""
+    return isinstance(reply, str) and (reply in (TURN_CAPACITY_REPLY, TURN_STALLED_REPLY) or nothing_sent(reply))
 
 
 def stale_after(orch: Any) -> float | None:
@@ -548,6 +557,6 @@ __all__ = [
     "SIDE_QUESTION_PLACES", "STALE_SETTING", "SessionState", "SlotGate", "TURN_CAPACITY_REPLY",
     "TURN_STALLED_REPLY", "TurnAbandoned", "TurnRun", "TurnStopped", "WARM_IDLE_SECONDS", "WARM_SESSION_LIMIT",
     "bind_lease", "cap", "enclosing_run", "gate_for", "holds", "needs_place", "not_answered", "note_refusal",
-    "note_turn_progress", "outside_any_turn", "place", "refusal_reply", "reset_lease", "run_abandoned",
+    "nothing_sent", "note_turn_progress", "outside_any_turn", "place", "refusal_reply", "reset_lease", "run_abandoned",
     "run_stopped", "speaking", "stale_after", "sweep",
 ]

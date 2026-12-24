@@ -2503,10 +2503,12 @@ who set it and what it inherits. The change is used by the next turn and survive
   `llm.chat_cloud_models`, as above.
 - Model order, narrowest first: next message, conversation, chat or topic, this agent on this
   surface, channel, this agent, hub-wide, Nerva's own routing. A scheduled job's own model wins
-  over all of them. No other model answers in place of one that is down.
+  over all of them. No other model answers in place of one that is down or has lost its approval:
+  the message is refused with the reason. A workflow step, crew member, eval case or MCP call
+  counts that as a failure, a note is not rewritten with it, and no arena match is made from it.
 - An agent that is off takes no message, handoff or heartbeat. A message, job, workflow step or
-  webhook that names it is refused, not given to another agent, and no arena match is made with it. A message that would have reached
-  it by topic goes to the other agents or to `jarvis`; if only `frigga`, `ultron`, `howard` or
+  webhook that names it is refused, not given to another agent, and no arena match is made with
+  it. A message that would have reached it by topic goes to the other agents or to `jarvis`; if only `frigga`, `ultron`, `howard` or
   another local agent would have taken it, that turn is held to local models. `jarvis` cannot be
   turned off.
 - A value the hub cannot read turns off every agent but `jarvis` and holds turns to local models

@@ -474,6 +474,68 @@ async def test_a_blind_match_with_an_agent_that_is_off_is_not_made(hub, http, mo
 
 
 @on_the_hub
+@pytest.mark.parametrize("door", ["arena", "step", "crew", "mcp", "room", "webhook", "notes", "eval", "job"])
+async def test_the_refusal_of_an_agents_own_model_is_nowhere_taken_for_its_answer(
+        hub, http, approved, monkeypatch, tmp_path, door):
+    """The model was approved when it was saved and is not any more."""
+    from agents import web
+    from agents.core.observability.datasets import DatasetStore
+    from agents.core.routers import eval as eval_router
+    from agents.core.routers import webhooks
+    from agents.core.webhooks import WebhookStore
+    from agents.core.workflows.engine import WorkflowEngine, _step_failed
+    from agents.core.workflows.hierarchical import HierarchicalManager
+    from agents.core.workflows.pipeline import WorkflowStep
+
+    for agent in ("friday", "jarvis"):
+        await put(http, agent, {"model": f"ollama:{SHARED}"})
+    approved.update(friday=["another-model"], jarvis=["another-model"])
+    why = "is not approved to use that model"
+
+    if door == "arena":
+        made = []
+        monkeypatch.setattr(hub.orch.arena, "create_match", lambda *a, **k: made.append(a) or {"id": "m"})
+        got = await http.post("/api/arena/run", json={"query": "which?", "agents": ["friday", "stark"]})
+        assert not made and got.status_code == 409 and why in got.json()["error"]
+    elif door == "step":
+        step = WorkflowStep(id="one", agent_id="friday", prompt_template="sum up")
+        out = await WorkflowEngine(hub.orch)._run_step(step, {})
+        assert why in out and _step_failed(step, out, {}), out
+    elif door == "crew":
+        out = await HierarchicalManager(hub.orch)._run("friday", "sum up")
+        assert why in out and out.startswith("[error:"), out
+    elif door == "mcp":
+        got = await web._build_mcp_server().call_tool("ask_friday", {"text": "sum up"})
+        assert got.get("isError") is True, got
+    elif door == "room":
+        room = (await http.post("/api/rooms", json={"name": "h260", "agents": ["jarvis", "friday"]})).json()
+        room_id = (room.get("room") or room)["id"]
+        said = (await http.post(f"/api/rooms/{room_id}/message", json={"message": "@friday hello"})).json()
+        assert why in said["reply"] and said["agent"] == "jarvis"              # the hub's words
+    elif door == "webhook":
+        monkeypatch.setattr(webhooks, "_webhook_store", WebhookStore(path=tmp_path / "hooks.json"))
+        hook = (await http.post("/api/webhooks", json={"target": "friday"})).json()
+        got = (await http.post(f"/api/webhooks/{hook['id']}", json={"text": "hello"},
+                               headers={"X-Webhook-Token": hook["token"]})).json()
+        assert why in got["response"] and got["ok"] is False and got["delivery"]["ok"] is False
+    elif door == "job":
+        ran = await _pinned_job(hub.orch, {}, tmp_path)
+        assert why in ran and "'status': 'ok'" not in ran and "'status': 'fail" in ran, ran
+    elif door == "notes":
+        hub.orch.notes.set(hub.orch.session_id, "keep me")
+        got = await http.post("/api/notes/rewrite", json={"instruction": "shorter", "save": True})
+        assert hub.orch.notes.get(hub.orch.session_id) == "keep me"
+        assert got.status_code == 503 and why in got.json()["error"]
+    else:
+        store = DatasetStore(root=tmp_path / "evals")
+        monkeypatch.setattr(eval_router, "_dataset_store", store)
+        store.save_version("d", [{"name": "c", "prompt": "say it", "expect_contains": "approved"}])
+        got = (await http.post("/api/eval/datasets/run", json={"name": "d"})).json()
+        assert got["passed"] == 0 and got["total"] == 1, got
+    assert nothing_sent(hub)
+
+
+@on_the_hub
 async def test_the_context_meter_measures_against_the_agents_own_model(hub, http):
     await put(http, "jarvis", {"model": "ollama:only-ollama"}, "web")
     assert "model only-ollama" in await hub.say("/context")
