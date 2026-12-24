@@ -382,6 +382,15 @@ class Outgoing:
     skills_generation: int = 0
 
 
+class _ChatGone(Exception):
+    """The hub no longer has the conversation a message was for; it ran nothing (H697)."""
+
+
+def _chat_is_gone(exc: Any) -> bool:
+    """The hub's exact word for it, not the 404 of a hub without the route."""
+    return exc.status == 404 and "session_not_found" in (exc.reason, exc.code)
+
+
 class Repl:
     """One interactive chat. The main thread reads the keyboard; one worker thread
     runs turns, one at a time, from the queue. Questions a turn asks (clarify,
@@ -413,6 +422,8 @@ class Repl:
         self._generation = 0
         #: Ctrl+C stopped a turn: queued messages wait for the next Enter (review m5).
         self.queue_held = False
+        #: H697: the open conversation was deleted elsewhere. Messages wait until /switch.
+        self.gone = False
         self._refs_down_until = 0.0
         self.stopped = False
         self.exit_armed_at: float | None = None
@@ -822,7 +833,7 @@ class Repl:
 
         if rest == "new":
             with self._lock:
-                self.session_id = None
+                self.session_id, self.gone = None, False
                 self._generation += 1
                 self.clear_skills(quiet_if_empty=True)
             self.say("the next message starts in the hub's current conversation "
@@ -860,7 +871,7 @@ class Repl:
             self.say("switched; the running turn finishes in its own conversation "
                      "(Ctrl+C still stops it)")
         with self._lock:
-            self.session_id = chosen
+            self.session_id, self.gone = chosen, False
             self._generation += 1
             self.clear_skills(quiet_if_empty=True)
         self.say(f"now in {chosen}")
@@ -995,9 +1006,12 @@ class Repl:
         self.staged_images, self.staged_clipboard = [], False
         with self._wake:
             busy = self.running or bool(self.queue)
+            gone = self.gone
             self.queue.append(item)
             self._wake.notify_all()
-        if busy:
+        if gone:
+            self.say(f"({len(self.queue)} waiting: choose a conversation with /switch first)")
+        elif busy:
             self.say(f"(queued: {len(self.queue)} waiting for the running turn)")
 
     def _work(self) -> None:
@@ -1036,9 +1050,28 @@ class Repl:
                 self.vision_turn(item)
                 return
             self._chat_turn(item, session, generation, secrets.token_hex(16))
+        except _ChatGone:
+            self._keep_unsent(item, generation)
         finally:
             with self._lock:
                 self.inflight = None
+
+    def _keep_unsent(self, item: Outgoing, generation: int) -> None:
+        """H697: the conversation was deleted in another window. The message goes back to the
+        front of the queue, and nothing is sent anywhere until the owner says where to go on."""
+        with self._wake:
+            self.queue.appendleft(item)
+            self.queue_held = True
+            self.gone = self.gone or generation == self._generation
+            waiting = len(self.queue)
+            gone = self.gone
+        self.say("this conversation is no longer available: it was deleted in another window or by a retention rule")
+        if gone:
+            self.say(f"your message was not sent; {waiting} waiting here. /switch lists your conversations; "
+                     "/switch N or /switch new goes on there and sends what waits, /queue clear drops it")
+        else:           # the owner had already moved on while it was on its way
+            self.say(f"your message was not sent; {waiting} waiting here. Enter sends to the conversation you are "
+                     "in now, /queue clear drops")
 
     def _chat_turn(self, item: Outgoing, session: str | None, generation: int, turn_id: str) -> None:
         from .chat_prompts import POLL_SECONDS, TURN_TIMEOUT_SECONDS, _pending, _PollRefused
@@ -1103,6 +1136,8 @@ class Repl:
             if isinstance(exc, HubUnavailable):
                 self.say("no hub is reachable; the message was not sent")
             elif isinstance(exc, HubError):
+                if _chat_is_gone(exc):
+                    raise _ChatGone from None
                 from .nerva import _plain
 
                 self.say(f"the hub refused the turn (HTTP {exc.status}): {_plain(exc.reason, 200)}")
@@ -1193,6 +1228,9 @@ class Repl:
                              "notices": event.get("notices"), "outcome": event.get("outcome")}
                     break
         except HubError as exc:
+            if not started and _chat_is_gone(exc):
+                self._stream_ok = True             # the route is there: the refusal is its answer
+                raise _ChatGone from None
             if not started and exc.status in (404, 405):
                 self._stream_ok = False
                 return False
@@ -1352,7 +1390,7 @@ class Repl:
 
     def release_queue(self) -> None:
         with self._wake:
-            if not self.queue_held:
+            if not self.queue_held or self.gone:
                 return
             self.queue_held = False
             self._wake.notify_all()
@@ -1431,7 +1469,7 @@ class Repl:
     def say_resume_hint(self) -> None:
         """H223 — how to come back to this conversation (the hub keeps it)."""
         with self._lock:
-            session = self.session_id
+            session = None if self.gone else self.session_id
         if isinstance(session, str) and _SESSION_ID.match(session):
             self.say(f"resume this conversation: nerva chat -i -r {session}")
 

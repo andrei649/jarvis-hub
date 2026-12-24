@@ -82,6 +82,12 @@ the hub restarted, they say that the reply stopped. **Stop** in the editor and `
 in the terminal still end the turn on the hub at once. If the terminal is
 killed instead, the hub goes on with the reply for the time described above.
 
+If the conversation open in `nerva chat -i` was deleted in another window, the
+terminal says so at your next message. That message was not sent and waits, with
+any you type after it. `/switch` lists your conversations. `/switch N` or
+`/switch new` goes on there and sends what waits once, in order. `/queue clear`
+drops it.
+
 ### Use a two-way connection
 
 In desktop Chat, **Options → Use a two-way connection** carries new replies
