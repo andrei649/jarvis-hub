@@ -234,8 +234,8 @@ def test_an_import_never_touches_a_board_that_is_there(homes, monkeypatch):
     # A board made while this import was at work: it is not seen before, and still not replaced.
     put_together = transfer._put_together
 
-    def meanwhile(home, stage, database, slug, *rest):
-        made = put_together(home, stage, database, slug, *rest)
+    def meanwhile(home, stage, database, slug, *rest, **options):
+        made = put_together(home, stage, database, slug, *rest, **options)
         if slug == "same":
             kb.create_board("same", name="Made meanwhile")
         return made
