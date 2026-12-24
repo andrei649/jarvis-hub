@@ -405,6 +405,24 @@ the same cards: a card that could run is **blocked** until you unblock it, one b
 cards worked in a folder (give the board its folder here), had a project this profile does not know,
 or came without an attachment.
 
+### When a card is stuck or keeps failing
+
+- **Its worker is gone** (Nerva stopped while an agent worked on the card). With worker dispatch on, the
+  next Nerva releases such cards by itself, on every board. With it off, or to do it now: **Check and
+  recover interrupted run** on the card, or `nerva kanban reclaim <card>`.
+- **You want to stop a worker that runs**: **Terminate run** in the card's worker history, or the same
+  `reclaim` command. **Stop the worker and reassign** (`nerva kanban reassign <card> <agent> --reclaim`)
+  also gives the card to another agent.
+
+Either way the card is then **blocked** until you unblock it, so you can first look at what the worker
+already did: what it changed is not undone. Nothing that worker still tries to write on the card counts.
+A result it had already recorded is kept.
+
+A card that fails twice in a row stops by itself and says so. Change that number for every card with the
+setting `llm.kanban_failure_limit` (1 to 20), for one card with `--max-retries` when you create it, or for
+one round with `nerva kanban dispatch --failure-limit N`. Unblock the card to let it try again, or give it
+to another agent; the count starts from zero. Stopping Nerva or terminating a run is not counted.
+
 ## 9. Upgrading
 
 See [UPGRADE.md](UPGRADE.md) (Windows `UPDATE.bat`, or `git pull` + `./install.sh

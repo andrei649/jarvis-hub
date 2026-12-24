@@ -336,6 +336,8 @@ DEFAULTS: list[dict[str, Any]] = [
     dict(category="llm", key="kanban_network_attachments", value=False, label="Kanban URL attachments (requires separate approval for each URL and redirect)", kind="toggle"),
     dict(category="llm", key="kanban_max_workers", value=2, label="Maximum concurrent Kanban workers across all agents", kind="number"),
     dict(category="llm", key="kanban_max_workers_per_agent", value=1, label="Maximum concurrent Kanban workers per agent", kind="number"),
+    # H467: a card may carry its own limit (max retries), which wins over this one.
+    dict(category="llm", key="kanban_failure_limit", value=2, label="Stop a Kanban card after this many failed attempts in a row, until you unblock it (1-20)", kind="number"),
     dict(category="llm", key="operating_guidance", value={"enabled": True, "flags": {}, "platform_overrides": {}, "agents": {}},
          label="Model operating guidance: enabled, independent flags, per-agent overrides and channel presentation", kind="json"),
     # Native execute_code remains owner opt-in. Sessions follow that switch by default;
@@ -1716,7 +1718,7 @@ _LEARNING_INT_BOUNDS = {
 _TURN_CEILING_KEYS = frozenset({"tool_loop_web_search_cap", "tool_loop_subagent_spawn_cap"})
 
 
-#: H262 — the data lifecycle's whole-number knobs and their bounds, per (category, key):
+#: H262 — the data lifecycle's whole-number knobs (and H467's) and their bounds, per (category, key):
 #: a day count or an interval, never a fraction, a bool or a negative.
 _LIFECYCLE_INT_BOUNDS: dict[tuple[str, str], tuple[int, int]] = {
     ("learning", "curator_stale_days"): (1, 36500),
@@ -1725,6 +1727,7 @@ _LIFECYCLE_INT_BOUNDS: dict[tuple[str, str], tuple[int, int]] = {
     ("retention", "conversation_ttl_days"): (0, 36500), ("retention", "audit_ttl_days"): (0, 36500),
     ("retention", "ingestion_ttl_days"): (0, 36500), ("retention", "min_interval_hours"): (1, 720),
     ("retention", "min_vacuum_interval_days"): (0, 365), ("memory", "auto_archive_days"): (0, 3650),
+    ("llm", "kanban_failure_limit"): (1, 20),
 }
 
 

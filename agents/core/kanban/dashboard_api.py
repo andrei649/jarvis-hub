@@ -37,7 +37,7 @@ from . import dispatch_store, projects
 from .chat_sources import BoardReference, recorded_source
 from .cli_upstream.board_selection import select_board
 from .context import kanban_scope, require_context, require_mutation
-from .dispatcher import preview_board
+from .dispatcher import failure_limit, preview_board, recovery_refusal
 from .task_creation import create_task as create_scoped_task
 from .task_creation import refuse_unfit_model
 from .upstream import kanban_db as kb
@@ -198,9 +198,7 @@ def _diagnostics(conn, ids: list[str] | None = None):
         return out
     events, runs = by_task("task_events"), by_task("task_runs")
     graph = kb.task_graph_contexts(conn, ids)
-    # The pinned diagnostic engine's defaults are static; config-dependent
-    # thresholds remain unsupported until Nerva has a scoped config adapter.
-    config = kd.config_from_runtime_config({})
+    config = kd.config_from_runtime_config({"kanban": {"failure_limit": failure_limit(get_orch())}})
     return {r["id"]: [d.to_dict() for d in kd.compute_task_diagnostics(
         r, events[r["id"]], runs[r["id"]], config=config, graph=graph.get(r["id"]))]
             for r in tasks}
@@ -558,11 +556,19 @@ class BulkTaskBody(UpdateTaskBody):
 
 
 @router.post("/tasks/bulk")
-def bulk_update(payload: BulkTaskBody, board: str | None = None):
+async def bulk_update(payload: BulkTaskBody, board: str | None = None):
     if not payload.ids:
         raise _error(400, "ids is required")
-    if payload.reclaim_first:
-        _unavailable("worker reclaim")
+    kept: dict[str, str] = {}                # cards whose worker did not let go: nothing else is done to them
+    for task_id in dict.fromkeys(payload.ids) if payload.reclaim_first else ():
+        try:
+            await _reclaim_first(task_id, board)
+        except HTTPException as exc:
+            kept[task_id] = str(exc.detail)
+    return await asyncio.to_thread(_bulk_update, payload, board, kept)
+
+
+def _bulk_update(payload: BulkTaskBody, board: str | None, kept: dict[str, str]):
     change = UpdateTaskBody(**payload.model_dump(exclude={"ids", "archive", "reclaim_first"}))
     if payload.archive:
         change.status = "archived"
@@ -570,6 +576,9 @@ def bulk_update(payload: BulkTaskBody, board: str | None = None):
         _refuse_unsafe_pin(change, [task for task_id in payload.ids if (task := kb.get_task(conn, task_id))])
         outcomes = []
         for task_id in payload.ids:
+            if task_id in kept:
+                outcomes.append({"id": task_id, "ok": False, "error": kept[task_id]})
+                continue
             try:
                 _apply_patch(conn, task_id, change, slug)
                 outcomes.append({"id": task_id, "ok": True})
@@ -972,7 +981,7 @@ class EmptyBody(StrictBody):
 
 
 class ReasonBody(StrictBody):
-    reason: str | None = None
+    reason: str | None = Field(default=None, max_length=500)
 
 
 class RecoverRunBody(StrictBody):
@@ -983,7 +992,9 @@ class RecoverRunBody(StrictBody):
 class ReassignBody(StrictBody):
     profile: str | None = None
     reclaim_first: bool = False
-    reason: str | None = None
+    #: With reclaim_first: the run the owner was looking at. Another one keeps its card.
+    expected_run_id: int | None = Field(default=None, strict=True, ge=1, le=2**63 - 1)
+    reason: str | None = Field(default=None, max_length=500)
 
 
 class ExportBoardBody(StrictBody):
@@ -1063,6 +1074,7 @@ def get_config():
         "dispatch_enabled": enabled,
         "max_workers": max(0, min(max_w, 16)),
         "max_workers_per_agent": max(0, min(max_per, 16)),
+        "failure_limit": failure_limit(orch),
         "columns": list(COLUMNS),
     }
 
@@ -1257,6 +1269,33 @@ def inspect_run(run_id: int, board: str | None = None):
         }
 
 
+async def _take_back(owner, board: str, task_id: str, run_id: int, *, reason: str | None, **options) -> dict:
+    """Take a card from run *run_id* and answer what happened, or refuse with the reason."""
+    with kanban_scope(replace(owner, board=board)):
+        result = await _dispatch_adapter().recover_interrupted(
+            task_id, board=board, expected_run_id=run_id, reason=reason, **options)
+    if result.get("ok"):
+        return result
+    status = {"owner_required": 403, "governed_worker_unavailable": 503}.get(result.get("reason"), 409)
+    raise _error(status, recovery_refusal(result))
+
+
+async def _reclaim_first(task_id: str, board: str | None, *, expected_run_id: int | None = None,
+                         reason: str | None = None) -> int | None:
+    """Before a change to a card that is being worked on: its worker lets go. The run that ended."""
+    owner = _scope(mutate=True)
+    with _conn(board, mutate=True) as (slug, conn):
+        task = _task(conn, task_id)
+        if task.status != "running" or task.current_run_id is None:
+            return None
+        if expected_run_id not in (None, task.current_run_id):
+            raise _error(409, "This attempt is no longer current. Check the history for a newer attempt.")
+    result = await _take_back(owner, slug, task_id, task.current_run_id, reason=reason, stop_active=True)
+    if result["status"] == "board_effect_preserved":
+        raise _error(409, "This run had already recorded its outcome. Refresh the card and look at it first.")
+    return task.current_run_id
+
+
 @router.post("/runs/{run_id}/terminate")
 async def terminate_run(run_id: int, payload: ReasonBody, board: str | None = None):
     owner = _scope(mutate=True)
@@ -1264,23 +1303,8 @@ async def terminate_run(run_id: int, payload: ReasonBody, board: str | None = No
         run = _run(conn, run_id)
         if run.ended_at is not None or run.status != "running":
             raise _error(409, "This run has already ended.")
-    with kanban_scope(replace(owner, board=slug)):
-        result = await _dispatch_adapter().recover_interrupted(
-            run.task_id,
-            board=slug,
-            expected_run_id=run.id,
-            reason=payload.reason or "terminated from HUD",
-        )
-    if result.get("ok"):
-        return {"ok": True, "run_id": run.id, "status": result.get("status", "terminated")}
-    reason = result.get("reason")
-    if reason == "active_attempt":
-        raise _error(409, "This worker is still active.")
-    if reason == "owner_required":
-        raise _error(403, "Termination requires the owner of this board.")
-    if reason == "governed_worker_unavailable":
-        _unavailable("governed worker termination")
-    raise _error(409, "This run could not be terminated. Refresh its run history.")
+    result = await _take_back(owner, slug, run.task_id, run.id, reason=payload.reason, stop_active=True)
+    return {"ok": True, "run_id": run.id, "status": result["status"]}
 
 
 @router.post("/tasks/{task_id}/reclaim")
@@ -1288,35 +1312,24 @@ async def reclaim(task_id: str, payload: RecoverRunBody, board: str | None = Non
     owner = _scope(mutate=True)
     with _conn(board, mutate=True) as (slug, conn):
         _task(conn, task_id)
-    with kanban_scope(replace(owner, board=slug)):
-        result = await _dispatch_adapter().recover_interrupted(
-            task_id, board=slug, expected_run_id=payload.expected_run_id, reason=payload.reason)
-    if result.get("ok"):
-        return result
-    reason = result.get("reason")
-    if reason == "active_attempt":
-        raise _error(409, "This worker is still active.")
-    if reason == "owner_required":
-        raise _error(403, "Recovery requires the owner of this board.")
-    if reason == "recovery_busy":
-        raise _error(409, "A board update is in progress. Refresh the run history and try again.")
-    if reason == "replaced_attempt":
-        raise _error(409, "This attempt is no longer current. Check the history for a newer attempt.")
-    if reason == "governed_worker_unavailable":
-        _unavailable("governed worker recovery")
-    raise _error(409, "This attempt could not be verified for recovery. Refresh its run history.")
+    return await _take_back(owner, slug, task_id, payload.expected_run_id, reason=payload.reason)
 
 
 @router.post("/tasks/{task_id}/reassign")
-def reassign(task_id: str, payload: ReassignBody, board: str | None = None):
+async def reassign(task_id: str, payload: ReassignBody, board: str | None = None):
     _scope(mutate=True)
+    ended = None
     if payload.reclaim_first:
-        _unavailable("worker reclaim")
+        ended = await _reclaim_first(task_id, board, expected_run_id=payload.expected_run_id, reason=payload.reason)
     with _conn(board, mutate=True) as (_slug, conn):
+        if _task(conn, task_id).status == "running":
+            raise _error(409, "A worker is on this card. Stop the worker and reassign (reclaim_first), or wait "
+                              "for it to finish.")
         _active_guard(conn, task_id)
         if not kb.reassign_task(conn, task_id, payload.profile or None, reclaim_first=False, reason=payload.reason):
             raise _error(409, "reassignment refused")
-        return {"ok": True, "task_id": task_id, "assignee": payload.profile or None}
+        return {"ok": True, "task_id": task_id, "assignee": payload.profile or None,
+                **({"reclaimed_run_id": ended} if ended is not None else {})}
 
 
 @router.post("/tasks/{task_id}/specify")

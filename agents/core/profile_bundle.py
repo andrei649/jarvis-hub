@@ -206,6 +206,7 @@ _RESTRICTIVE: dict[str, bool] = {
 #: in most of them, so a zero stays behind.
 _CAPPED = frozenset().union(
     _names("llm", "cost_confirm_usd_per_mtok kanban_max_workers kanban_max_workers_per_agent "
+                  "kanban_failure_limit "
                   "tool_loop_web_search_cap tool_loop_subagent_spawn_cap model_pull_max_gb"),
     _names("security", "sandbox_timeout sandbox_memory"),
     _names("learning", "review_daily_budget"),

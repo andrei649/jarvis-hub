@@ -500,7 +500,8 @@ def test_task_log_run_inspect_and_terminate_routes(tmp_path, monkeypatch):
 
     terminated_calls = []
 
-    async def recover_interrupted(tid, *, board, expected_run_id, reason):
+    async def recover_interrupted(tid, *, board, expected_run_id, reason, stop_active):
+        assert stop_active is True, "terminate also stops a worker that still runs (H467)"
         terminated_calls.append((tid, board, expected_run_id, reason))
         return {"ok": True, "status": "recovered"}
 

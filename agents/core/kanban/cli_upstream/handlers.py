@@ -29,7 +29,6 @@ from .ops import (
     _cmd_gc,
     _cmd_tail,
     _cmd_watch,
-    _kanban_config,
 )
 from .output import (
     _ATTACHMENT_FIELDS,
@@ -389,15 +388,16 @@ def _cmd_show(args: argparse.Namespace) -> int:
     if task.max_retries is not None:
         print(f"  max-retries: {task.max_retries} (task)")
     else:
-        cfg_val = _kanban_config().get("failure_limit")
+        cfg_val = getattr(args, "_nerva_config", {}).get("kanban", {}).get("failure_limit")
         if cfg_val is not None and int(cfg_val) != kb.DEFAULT_FAILURE_LIMIT:
-            print(f"  max-retries: {int(cfg_val)} (config kanban.failure_limit)")
+            print(f"  max-retries: {int(cfg_val)} (setting llm.kanban_failure_limit)")
         else:
             print(f"  max-retries: {kb.DEFAULT_FAILURE_LIMIT} (default)")
     field("created", f"{_fmt_ts(task.created_at)} by {task.created_by or '-'}")
 
     # Diagnostics up top so CLI users see distress signals before scrolling.
-    diags = kd.compute_task_diagnostics(task, events, runs, graph=graph)
+    diags = kd.compute_task_diagnostics(task, events, runs, graph=graph,
+                                        config=kd.config_from_runtime_config(getattr(args, "_nerva_config", {})))
     if diags:
         print(f"\n  Diagnostics ({len(diags)}):")
         _print_diagnostics(diags, "    ", with_kind=False)
@@ -466,22 +466,16 @@ def _cmd_set_model(args: argparse.Namespace) -> int:
     return 0
 
 
-def _cmd_reclaim(args: argparse.Namespace) -> int:
-    with kbc.connect_closing() as conn:
-        ok = kb.reclaim_task(conn, args.task_id, reason=getattr(args, "reason", None))
-    return _ok_or_err(ok, f"cannot reclaim {args.task_id} (not running or unknown id)",
-                      f"Reclaimed {args.task_id}")
-
-
 def _cmd_reassign(args: argparse.Namespace) -> int:
+    # ``--reclaim`` was carried out before this, through the dispatcher's fence (H467): the
+    # pinned reclaim sends signals by process id and puts the card back to work by itself.
     profile = _none_profile(args.profile)
-    reclaim = bool(getattr(args, "reclaim", False))
     with kbc.connect_closing() as conn:
-        ok = kb.reassign_task(conn, args.task_id, profile, reclaim_first=reclaim, reason=getattr(args, "reason", None))
+        ok = kb.reassign_task(conn, args.task_id, profile, reason=getattr(args, "reason", None))
     return _ok_or_err(
         ok,
         f"cannot reassign {args.task_id} (unknown id, or still running — pass --reclaim to release first)",
-        f"Reassigned {args.task_id} to {profile or '(unassigned)'}" + (" (claim reclaimed)" if reclaim else ""),
+        f"Reassigned {args.task_id} to {profile or '(unassigned)'}",
     )
 
 
@@ -1127,7 +1121,7 @@ _HANDLERS = {
     "init": _cmd_init, "create": _cmd_create, "swarm": _cmd_swarm,
     "list": _cmd_list, "ls": _cmd_list, "show": _cmd_show,
     "assign": _cmd_assign, "set-model": _cmd_set_model,
-    "reclaim": _cmd_reclaim, "reassign": _cmd_reassign,
+    "reassign": _cmd_reassign,
     "diagnostics": _cmd_diagnostics, "diag": _cmd_diagnostics,
     "link": _cmd_link, "unlink": _cmd_unlink, "claim": _cmd_claim,
     "comment": _cmd_comment, "attach": _cmd_attach,

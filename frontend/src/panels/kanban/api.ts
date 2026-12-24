@@ -71,7 +71,7 @@ export const fetchDiagnostics = (slug: string, severity?: string) => apiGet<Boar
 export const fetchHomeChannels = (slug: string, taskId?: string) => apiGet<HomeChannelsResponse>(homeChannelsPath(slug, taskId), { admin: true });
 export const fetchRun = (slug: string, runId: number | string) => apiGet<{run: KanbanRunDetail}>(scopedPath(`/runs/${encodeURIComponent(String(runId))}`, slug), { admin: true });
 export const inspectRun = (slug: string, runId: number | string) => apiGet<RunProcessInspection>(scopedPath(`/runs/${encodeURIComponent(String(runId))}/inspect`, slug), { admin: true });
-export const terminateRun = (slug: string, runId: number | string, reason?: string) => apiPost<{ok?: boolean}>(scopedPath(`/runs/${encodeURIComponent(String(runId))}/terminate`, slug), reason ? { reason } : {}, { admin: true });
+export const terminateRun = (slug: string, runId: number | string, reason?: string) => apiPost<{ok?: boolean; status?: string}>(scopedPath(`/runs/${encodeURIComponent(String(runId))}/terminate`, slug), reason ? { reason } : {}, { admin: true });
 export const fetchLog = (slug: string, id: string) => apiGet<{exists: boolean; content: string}>(scopedPath(`/tasks/${encodeURIComponent(id)}/log`, slug), { admin: true });
 export const createTask = (slug: string, body: Record<string, unknown>) => apiPost<{task: KanbanTask; warning?: string}>(scopedPath('/tasks', slug), body, { admin: true });
 export const patchTask = (slug: string, id: string, body: Record<string, unknown>) => apiPatch(scopedPath(`/tasks/${encodeURIComponent(id)}`, slug), body, { admin: true });
@@ -82,7 +82,7 @@ export const addComment = (slug: string, id: string, body: string, resumeAfterEv
     { body, ...(resumeAfterEvent === undefined ? {} : { resume_after_event: resumeAfterEvent }) }, { admin: true });
 export const addLink = (slug: string, parent_id: string, child_id: string) => apiPost<{ok: boolean; gated: boolean}>(scopedPath('/links', slug), { parent_id, child_id }, { admin: true });
 export const removeLink = (slug: string, parent_id: string, child_id: string) => apiDelete<{ok: boolean}>(unlinkPath(slug, parent_id, child_id), { admin: true });
-export const reassignTask = (slug: string, id: string, body: { profile?: string | null; reclaim_first?: boolean; reason?: string | null }) => apiPost<{ok: boolean; task_id: string; assignee: string | null}>(scopedPath(`/tasks/${encodeURIComponent(id)}/reassign`, slug), body, { admin: true });
+export const reassignTask = (slug: string, id: string, body: { profile?: string | null; reclaim_first?: boolean; expected_run_id?: number; reason?: string | null }) => apiPost<{ok: boolean; task_id: string; assignee: string | null; reclaimed_run_id?: number}>(scopedPath(`/tasks/${encodeURIComponent(id)}/reassign`, slug), body, { admin: true });
 export const reclaimTask = (slug: string, id: string, expectedRunId: number, reason?: string) => apiPost<{ok?: boolean; status?: string}>(scopedPath(`/tasks/${encodeURIComponent(id)}/reclaim`, slug), { expected_run_id: expectedRunId, ...(reason ? { reason } : {}) }, { admin: true });
 export const specifyTask = (slug: string, id: string) => apiPost<{ok?: boolean}>(scopedPath(`/tasks/${encodeURIComponent(id)}/specify`, slug), {}, { admin: true });
 export const decomposeTask = (slug: string, id: string) => apiPost<{ok?: boolean; children?: string[]}>(scopedPath(`/tasks/${encodeURIComponent(id)}/decompose`, slug), {}, { admin: true });

@@ -44,6 +44,8 @@ function eventText(event: KanbanEvent): string {
         ? `Owner joined${str('joined_by') ? ` (${str('joined_by')})` : ''}${str('status') ? ` → ${str('status')}` : ''}`
         : `Unblocked${str('status') ? ` → ${str('status')}` : ''}`;
     case 'reclaimed': return `Reclaimed${str('reason') ? ` · ${str('reason')}` : ''}`;
+    case 'nerva_hub_recovery': return (str('how') === 'owner_stopped' ? 'You ended the run' : 'Released from a lost worker')
+      + (str('reason') ? ` · ${str('reason')}` : '');
     case 'specified': return 'Specified';
     case 'promoted': return 'Promoted';
     case 'scheduled': return `Scheduled${str('reason') ? ` · ${str('reason')}` : ''}`;
@@ -224,11 +226,17 @@ function TaskDetails({
     } finally { setBusy(false); }
   };
   const upload = (file: File) => void mutate(() => api.uploadAttachment(slug, id, file));
-  const submitReassign = (profileValue: string) => {
+  /** With `fromRun`, the worker of that run is stopped first; the card then waits for the owner. */
+  const submitReassign = (profileValue: string, fromRun?: number) => {
     void mutate(() => api.reassignTask(slug, id, {
       profile: profileValue || null,
+      ...(fromRun === undefined ? {} : { reclaim_first: true, expected_run_id: fromRun }),
       ...(workerReason.trim() ? { reason: workerReason.trim() } : {}),
-    }), () => setNotice(profileValue ? `Reassigned to ${profileValue}.` : 'Task unassigned.'));
+    }), result => {
+      const ended = (result as {reclaimed_run_id?: number} | null)?.reclaimed_run_id;
+      setNotice((profileValue ? `Reassigned to ${profileValue}.` : 'Task unassigned.')
+        + (ended === undefined ? '' : ` Run #${ended} was ended; unblock the task to let it go on.`));
+    });
   };
   const runTaskEstimate = async () => {
     setBusy(true); setError(''); setNotice('');
@@ -256,8 +264,10 @@ function TaskDetails({
     finally { setBusy(false); }
   };
   const stopRun = (runId: number | string) => {
-    void mutate(() => api.terminateRun(slug, runId, workerReason.trim() || undefined), () => {
-      setNotice(`Run #${runId} terminated.`);
+    void mutate(() => api.terminateRun(slug, runId, workerReason.trim() || undefined), result => {
+      const status = (result as {status?: string} | null)?.status;
+      setNotice(status === 'board_effect_preserved' ? `Run #${runId} had already saved its result; that is kept.`
+        : `Run #${runId} ended. The task waits for you: unblock it to let it go on.`);
       setInspectedRun(null);
     });
   };
@@ -288,7 +298,7 @@ function TaskDetails({
     if (action.kind === 'reclaim') {
       recover();
     } else if (action.kind === 'reassign') {
-      if (!action.payload?.reclaim_first) submitReassign(reassignTarget);
+      submitReassign(reassignTarget, action.payload?.reclaim_first && activeRun ? Number(activeRun.id) : undefined);
     } else if (action.kind === 'unblock') {
       void patch({ status: 'ready' });
     } else if (action.kind === 'cli_hint' && typeof action.payload?.command === 'string') {
@@ -342,7 +352,7 @@ function TaskDetails({
         {task.status === 'ready' && !task.assignee && <div className="kb-alert">{k.ui.readyUnassignedBanner}</div>}
         {task.status === 'blocked' && task.block_kind === 'needs_input' && <div className="kb-notice" role="status">{k.ui.decisionNeededBanner}</div>}
         {!!task.diagnostics?.length && <Section title={k.diagnosticsN(task.diagnostics.length)}>{task.diagnostics.map((d, i) => <article className="kb-diagnostic" key={`${d.kind}-${i}`} style={{borderLeft:`3px solid ${SEVERITY_TONE[d.severity]}`}}><strong>{d.title}</strong><p>{d.detail}</p><div className="kb-inline-actions">{d.actions.map((a, j) => {
-          const supported = (a.kind === 'reclaim' && Boolean(activeRun)) || (a.kind === 'reassign' && !a.payload?.reclaim_first) || a.kind === 'unblock' || a.kind === 'cli_hint';
+          const supported = (a.kind === 'reclaim' && Boolean(activeRun)) || (a.kind === 'reassign' && (!a.payload?.reclaim_first || (Boolean(activeRun) && reassignTarget !== (task.assignee || '')))) || a.kind === 'unblock' || a.kind === 'cli_hint';
           return <button key={j} type="button" disabled={busy || !supported} onClick={() => handleDiagnosticAction(a)}>{supported ? a.label : `${a.label} · unavailable`}</button>;
         })}</div></article>)}</Section>}
         <Section title={k.description}>{editBody ? <form onSubmit={e => { e.preventDefault(); void patch({body: bodyDraft}).then(ok => { if (ok) setEditBody(false); }); }}><textarea aria-label={k.editDescription} value={bodyDraft} onChange={e => setBodyDraft(e.target.value)} /><footer><button type="button" onClick={() => setEditBody(false)}>{k.cancel}</button><button type="submit" disabled={busy}>{k.ui.saveDescription}</button></footer></form> : <><div className="kb-markdown">{task.body ? <Markdown text={task.body} className="md" /> : <span className="kb-muted">{k.ui.noDescriptionShort}</span>}</div><button type="button" onClick={() => setEditBody(true)}>{k.editDescription}</button></>}</Section>
@@ -488,6 +498,8 @@ function TaskDetails({
           <div className="kb-inline-actions">
             {activeRun && <button type="button" disabled={busy} onClick={recover}>{k.ui.recoverInterruptedRun}</button>}
             <button type="button" disabled={busy} onClick={() => submitReassign(reassignTarget)}>{reassignTarget === (task.assignee || '') ? k.ui.reassign : reassignTarget ? `Retry assigning to ${reassignTarget}` : 'Retry unassigning'}</button>
+            {activeRun && reassignTarget !== (task.assignee || '') && <button type="button" disabled={busy}
+              onClick={() => submitReassign(reassignTarget, Number(activeRun.id))}>{k.ui.stopAndReassign}</button>}
             <button type="button" disabled={busy} onClick={() => void runTaskEstimate()}>{k.estimate}</button>
             <button type="button" disabled={busy} onClick={() => void mutate(() => api.specifyTask(slug, id))}>{k.ui.specify}</button>
             <button type="button" disabled={busy} onClick={() => void mutate(() => api.decomposeTask(slug, id))}>{k.ui.decompose}</button>

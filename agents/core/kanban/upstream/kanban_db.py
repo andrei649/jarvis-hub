@@ -2022,8 +2022,8 @@ def _has_sticky_block(conn: sqlite3.Connection, task_id: str) -> bool:
     policy independent of ``consecutive_failures``, so ``recompute_ready``'s
     counter check cannot see them — without this the trip is promoted back to
     ``ready`` in the same tick and the card respawns forever. A plain
-    (unified-budget) ``gave_up`` carries no marker and is judged by the counter,
-    so raising ``failure_limit`` or ``assign_task`` to a fresh profile still
+    (unified-budget) ``gave_up`` carries no marker and is judged by the counter
+    against the limit it stopped at, so ``assign_task`` to a fresh profile still
     releases it; a task with no such event at all (direct DB edit) auto-recovers.
     """
     row = conn.execute(
@@ -2072,6 +2072,18 @@ def _resume_status_from_events(conn: sqlite3.Connection, task_id: str) -> str:
     return "ready"
 
 
+def _tripped_limit(conn: sqlite3.Connection, task_id: str) -> int | None:
+    """The limit a card without its own stopped at, while that stop stands (Nerva, H467). Whoever
+    finishes or lists another card does not know the owner's limit, and must not undo the stop."""
+    row = conn.execute(
+        "SELECT payload FROM task_events WHERE task_id = ? AND kind = 'gave_up' AND id > COALESCE("
+        "  (SELECT MAX(id) FROM task_events WHERE task_id = ? AND kind = 'unblocked'), 0) "
+        "ORDER BY id DESC LIMIT 1", (task_id, task_id),
+    ).fetchone()
+    limit = _json_dict(row["payload"]).get("effective_limit") if row else None
+    return limit if type(limit) is int and limit > 0 else None
+
+
 def recompute_ready(conn: sqlite3.Connection, failure_limit: int = None) -> int:
     """Promote ``todo``/``blocked`` tasks whose parents are all done/archived;
     returns the count. Opens its own IMMEDIATE txn — call OUTSIDE any write txn.
@@ -2079,7 +2091,7 @@ def recompute_ready(conn: sqlite3.Connection, failure_limit: int = None) -> int:
     ``blocked`` is skipped when sticky (explicit ``kanban_block``) or when
     ``consecutive_failures`` reached the limit (else the breaker could never
     trip). Limit order matches ``_record_task_failure``: ``max_retries`` >
-    ``failure_limit`` > ``DEFAULT_FAILURE_LIMIT``.
+    the limit the card stopped at > ``failure_limit`` > ``DEFAULT_FAILURE_LIMIT``.
 
     1. The most recent block event was a worker-initiated ``kanban_block`` — those stay blocked until an
     explicit ``kanban_unblock`` (#28712).
@@ -2113,7 +2125,7 @@ def recompute_ready(conn: sqlite3.Connection, failure_limit: int = None) -> int:
                     task_limit = row["max_retries"]
                     effective_limit = (
                         int(task_limit) if task_limit is not None
-                        else int(failure_limit)
+                        else _tripped_limit(conn, task_id) or int(failure_limit)
                     )
                     if failures >= effective_limit:
                         continue

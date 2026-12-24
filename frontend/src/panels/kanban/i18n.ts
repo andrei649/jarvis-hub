@@ -328,6 +328,7 @@ type KanbanMessages = {
     workerControls: string
     reasonOptional: string
     recoverInterruptedRun: string
+    stopAndReassign: string
     reassign: string
     specify: string
     decompose: string
@@ -662,6 +663,7 @@ export const en: KanbanMessages = {
     workerControls: 'Worker controls',
     reasonOptional: 'Reason (optional)',
     recoverInterruptedRun: 'Check and recover interrupted run',
+    stopAndReassign: 'Stop the worker and reassign',
     reassign: 'Reassign',
     specify: 'Specify',
     decompose: 'Decompose',
@@ -996,6 +998,7 @@ export const ro: KanbanMessages = {
     workerControls: 'Controale worker',
     reasonOptional: 'Motiv (opțional)',
     recoverInterruptedRun: 'Verifică și recuperează rularea întreruptă',
+    stopAndReassign: 'Oprește lucrătorul și realocă',
     reassign: 'Realocă',
     specify: 'Specifică',
     decompose: 'Descompune',
@@ -1329,6 +1332,7 @@ const ja: KanbanMessages = {
     workerControls: 'ワーカー操作',
     reasonOptional: '理由（任意）',
     recoverInterruptedRun: '中断された実行を確認して回復',
+    stopAndReassign: 'ワーカーを停止して再割り当て',
     reassign: '再割り当て',
     specify: '仕様化',
     decompose: '分解',
@@ -1659,6 +1663,7 @@ const zh: KanbanMessages = {
     workerControls: '工作单元控制',
     reasonOptional: '原因（可选）',
     recoverInterruptedRun: '检查并恢复中断的运行',
+    stopAndReassign: '停止工作进程并重新分配',
     reassign: '重新分配',
     specify: '细化规格',
     decompose: '分解任务',
@@ -1989,6 +1994,7 @@ const zhHant: KanbanMessages = {
     workerControls: '工作單元控制',
     reasonOptional: '原因（選填）',
     recoverInterruptedRun: '檢查並復原中斷的執行',
+    stopAndReassign: '停止工作程序並重新指派',
     reassign: '重新指派',
     specify: '細化規格',
     decompose: '分解任務',

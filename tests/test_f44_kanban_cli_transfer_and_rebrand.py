@@ -147,7 +147,7 @@ async def test_cli_dispatch_dry_run_previews_without_mutating_or_requiring_live_
         assert "dry-run" in dry_text["output"].lower()
         assert t1 in dry_text["output"]
 
-        # Non-default --failure-limit remains explicitly unbound.
+        # A --failure-limit outside 1-20 is refused (H467 binds the others).
         unbound_fl = await execute_command(orch, ["dispatch", "--dry-run", "--failure-limit", "99"], OWNER)
         assert not unbound_fl["ok"] and unbound_fl["reason"] == "adapter_unbound"
 

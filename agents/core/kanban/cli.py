@@ -12,6 +12,7 @@ from . import dispatcher
 from .cli_parser import build_parser
 from .cli_upstream import boards, handlers, ops
 from .cli_upstream.board_selection import selected_board
+from .cli_upstream.output import _err
 from .cli_upstream.sink import capture, emit
 from .context import KanbanContext, current_context, kanban_scope, scope_is_bound
 from .runtime import _DELEGATED
@@ -61,7 +62,7 @@ def _owner(principal) -> bool:
 
 
 _UNBOUND = frozenset({
-    "swarm", "claim", "reclaim",
+    "swarm", "claim",
     "tail", "daemon", "watch", "gc", "specify", "decompose",
     "notify-subscribe", "notify-unsubscribe", "heartbeat",
 })
@@ -83,8 +84,9 @@ def _preflight(args, context):
     action = args.kanban_action
     if action in _UNBOUND:
         return f"kanban {action}: Nerva effect adapter is not bound"
-    if action == "dispatch" and args.failure_limit != kb.DEFAULT_FAILURE_LIMIT:
-        return "kanban dispatch: failure-limit adapter is not bound"
+    if (action == "dispatch" and args.failure_limit is not None
+            and not 1 <= args.failure_limit <= dispatcher.MAX_FAILURE_LIMIT):
+        return f"kanban dispatch: --failure-limit takes 1 to {dispatcher.MAX_FAILURE_LIMIT}"
     if action == "boards":
         sub = args.boards_action or "list"
         if sub in _UNBOUND_BOARD:
@@ -126,14 +128,13 @@ def _preflight(args, context):
         targets = [args.child_id]
     elif action in {"edit", "assign", "set-model", "reassign", "request-review", "request-changes"}:
         targets = [args.task_id]
-    if action == "reassign" and args.reclaim:
-        return "kanban reassign --reclaim: active-worker reclaim adapter is not bound"
-    if targets:
+    if targets and not (action == "reassign" and args.reclaim):
         with kb.connect_closing() as conn:
             for tid in targets:
                 task = kb.get_task(conn, tid)
                 if task is not None and (task.claim_lock or task.worker_pid):
-                    return f"kanban {action}: active-worker transition adapter is not bound"
+                    return (f"kanban {action}: a worker is on {tid}. Take the card back first with "
+                            f"`nerva kanban reclaim {tid}`, or wait for it to finish")
     if action in {"complete", "request-review"}:
         if getattr(args, "force", False):
             return f"kanban {action}: active-worker force adapter is not bound"
@@ -158,6 +159,36 @@ def _preflight(args, context):
                 if task.completion_contract not in (None, "local-only"):
                     return f"kanban {action}: GitHub/PR acceptance adapter is not bound"
     return None
+
+
+async def _take_back(orch, args, board) -> tuple[int, bool]:
+    """``reclaim``, and the first half of ``reassign --reclaim``: the exit code, and whether a
+    worker had to let go."""
+    action, run_id = args.kanban_action, getattr(args, "run_id", None)
+    with kb.connect_closing() as conn:
+        task = kb.get_task(conn, args.task_id)
+    if task is None:
+        return _err(f"kanban {action}: no such task: {args.task_id}"), False
+    if run_id is None:
+        if task.status != "running" or task.current_run_id is None:
+            return (0 if action == "reassign" else _err(f"kanban reclaim: no worker is on {task.id}")), False
+        run_id = task.current_run_id
+    autonomy = getattr(orch, "_autonomy", None)
+    controller = autonomy.kanban_dispatcher() if autonomy else None
+    result = (await controller.recover_interrupted(task.id, board=board, expected_run_id=run_id,
+                                                   reason=args.reason, stop_active=True)
+              if controller is not None else {"ok": False, "reason": "governed_worker_unavailable"})
+    if not result["ok"]:
+        return _err(f"kanban {action}: {dispatcher.recovery_refusal(result)}"), False
+    said = {
+        "stopped": f"Stopped run #{run_id} of {task.id}. The card is blocked; `nerva kanban unblock {task.id}` lets it go on.",
+        "recovered": f"Released {task.id} from run #{run_id}, {dispatcher.released_because(result)}. Check what it left, then "
+                     f"`nerva kanban unblock {task.id}` lets the card go on.",
+        "already_recovered": f"Run #{run_id} of {task.id} was taken back before; nothing changed.",
+        "board_effect_preserved": f"Run #{run_id} of {task.id} had already recorded its outcome; that is kept.",
+    }[result["status"]]
+    emit(said)
+    return 0, True
 
 
 async def execute_command(orch, argv, principal, session_id=None, profile="owner", *, owner_command=None):
@@ -230,10 +261,18 @@ async def execute_command(orch, argv, principal, session_id=None, profile="owner
                         await asyncio.to_thread(refuse_unfit_model, *pin)
                     except ValueError as exc:
                         return _refused("local_model_unsafe", f"kanban {action}: {exc}")
+                args._nerva_config = {"kanban": {"failure_limit": dispatcher.failure_limit(orch)}}
                 args._nerva_profiles = tuple(
                     name for name in (getattr(orch, "agents", {}) or {})
                     if isinstance(name, str) and name
                 )
+                if action == "reclaim" or (action == "reassign" and args.reclaim):
+                    kb.init_db()
+                    code, took = await _take_back(orch, args, board)
+                    if code == 0 and action == "reassign":
+                        args.reclaim = False                    # done, with its fence; the rest is a plain reassign
+                        code = int(handlers._HANDLERS[action](args) or 0)
+                    return _result(code, out.getvalue(), err.getvalue(), "command_failed" if code else None)
                 if action == "dispatch":
                     limit = 4 if args.max is None else args.max
                     if args.dry_run:
@@ -263,15 +302,21 @@ async def execute_command(orch, argv, principal, session_id=None, profile="owner
                     if owner_command is not None:
                         if owner_command.orch is not orch or owner_command.principal is not principal:
                             return _refused("owner_required")
-                        answer = await controller.request_owner_command(owner_command, board=board, limit=limit)
+                        answer = await controller.request_owner_command(owner_command, board=board, limit=limit,
+                                                                         failure_limit=args.failure_limit)
                     else:
-                        answer = await controller.request(principal, board=board, limit=limit)
+                        answer = await controller.request(principal, board=board, limit=limit,
+                                                           failure_limit=args.failure_limit)
                     if args.json:
                         emit(__import__("json").dumps(answer, ensure_ascii=False, indent=2))
                     elif answer.get("ok") is True:
                         emit(f"Dispatch {answer.get('status', 'queued')}: {len(answer.get('queued') or [])} queued")
                         for item in answer.get("queued") or []:
                             emit(f"  {item.get('task_id')}: {item.get('status')} ({item.get('queue_id')})")
+                        for item in answer.get("reclaimed") or []:
+                            emit(f"  {item['task_id']}: released from run #{item['run_id']}, "
+                                 f"{dispatcher.released_because(item)}; "
+                                 "it waits for you")
                     else:
                         emit(f"kanban dispatch: {answer.get('reason') or 'refused'}")
                     return _result(0 if answer.get("ok") is True else 1, out.getvalue(), err.getvalue(),

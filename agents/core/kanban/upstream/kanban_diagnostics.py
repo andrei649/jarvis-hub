@@ -124,6 +124,17 @@ def _latest_gave_up_is_terminal_provider(events: Iterable[Any]) -> bool:
     return False
 
 
+def _standing_trip(events: Iterable[Any]) -> dict:
+    """The event of the breaker stop that still holds the card, or ``{}``."""
+    for ev in reversed(list(events)):
+        kind = _event_kind(ev)
+        if kind == "gave_up":
+            return _parse_payload(ev)
+        if kind in {"unblocked", "promoted", "completed", "claimed"}:
+            return {}
+    return {}
+
+
 def _cli_hint(label: str, command: str, *, suggested: bool = False) -> DiagnosticAction:
     return DiagnosticAction(kind="cli_hint", label=label, payload={"command": command},
                             suggested=suggested)
@@ -367,6 +378,10 @@ def _failure_threshold(cfg: dict) -> Any:
 _OUTCOME_LABELS = {"spawn_failed": "spawn", "timed_out": "timeout", "crashed": "crash"}
 
 
+def _times(number: int) -> str:
+    return "once" if number == 1 else f"{number} times"
+
+
 def _rule_repeated_failures(task, events, runs, now, cfg) -> list[Diagnostic]:
     """``consecutive_failures`` >= cfg["failure_threshold"] (legacy key
     ``spawn_failure_threshold``), regardless of failure mode — the kernel keeps
@@ -384,8 +399,16 @@ def _rule_repeated_failures(task, events, runs, now, cfg) -> list[Diagnostic]:
     # A terminal provider error (credential revoked, model gone) blocks the card after ONE
     # attempt, below any threshold; it still needs an operator, so diagnose it now.
     terminal_trip = _latest_gave_up_is_terminal_provider(events)
-    if not terminal_trip and (failures is None or failures < threshold):
+    trip = _standing_trip(events) if _task_field(task, "status") == "blocked" else {}
+    if not terminal_trip and not (trip and failures) and (failures is None or failures < threshold):
         return []
+    # What stopped the card is the limit of that moment, not the one set since.
+    failure_limit = _positive_int(trip.get("effective_limit"), failure_limit)
+    whose = "this card's own limit" if trip.get("limit_source") == "task" else "the limit for every card"
+    stopped = f"stopped after {failure_limit} failed attempt{'' if failure_limit == 1 else 's'} ({whose})"
+    stop_rule = (f"It {stopped} and waits for you." if trip else
+                 f"The dispatcher circuit breaker is configured for {failure_limit} consecutive "
+                 "non-success attempts.")
     failures = failures or 0
     last_err = _first_field(task, "last_failure_error", "last_spawn_error")
     assignee = _task_field(task, "assignee")
@@ -408,6 +431,10 @@ def _rule_repeated_failures(task, events, runs, now, cfg) -> list[Diagnostic]:
         task_id = _task_field(task, "id")
         if task_id:
             actions.append(_log_hint_action(task_id))
+    if trip and not terminal_trip:
+        actions.append(DiagnosticAction(
+            kind="unblock", suggested=True,
+            label=f"Let it try again: nerva kanban unblock {_task_field(task, 'id')}"))
     actions.extend(_generic_recovery_actions(task, running=_is_running(task)))
 
     severity = "critical" if failures >= threshold * 2 else "error"
@@ -424,17 +451,18 @@ def _rule_repeated_failures(task, events, runs, now, cfg) -> list[Diagnostic]:
     elif err_snippet:
         title = f"Agent {outcome_label} x{failures}: {err_snippet.splitlines()[0][:160]}"
         detail = (
-            f"This task has failed {failures} times in a row (most recent: {outcome_label}). Full "
-            f"last error:\n\n{err_snippet}\n\nThe dispatcher circuit breaker is configured for "
-            f"{failure_limit} consecutive non-success attempts. Fix the root cause and reclaim or "
+            f"This task has failed {_times(failures)} in a row (most recent: {outcome_label}). Full "
+            f"last error:\n\n{err_snippet}\n\n{stop_rule} Fix the root cause and "
             f"unblock the task to retry."
         )
     else:
         title = f"Agent {outcome_label} x{failures} (no error recorded)"
         detail = (
-            f"This task has failed {failures} times in a row (most recent: {outcome_label}) but no "
-            f"error text was captured. Check the suggested command or the worker log."
+            f"This task has failed {_times(failures)} in a row (most recent: {outcome_label}) but no "
+            f"error text was captured. {stop_rule} Check the suggested command or the worker log."
         )
+    if trip and not terminal_trip:
+        title += f" — {stopped}"
     return [Diagnostic(
         kind="repeated_failures", severity=severity,
         title=title, detail=detail, actions=actions,

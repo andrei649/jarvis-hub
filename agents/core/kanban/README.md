@@ -77,6 +77,25 @@ the private upstream launcher/Git implementations are not activated. Dead
 launcher bodies after explicit unresolved seams were removed; the pinned
 reference remains the source for the remaining adapters.
 
+A dispatch pass has three phases: reclaim, promote, propose. Reclaim lets go of
+every card whose worker is provably gone: the OS lock of its receipt is free, or,
+for a claim without a usable receipt, the claim ran out and no heartbeat came for
+15 minutes. `tick()` proposes on the default board only but reclaims on every
+board. `recover_interrupted()` is the one way a card leaves a run from outside
+(HTTP `reclaim`, `runs/{id}/terminate`, `reassign` and `bulk` with `reclaim_first`,
+CLI `reclaim`, `reassign --reclaim`): it compares the run id in the board's write
+transaction and holds the card as `needs_input`; the pinned `reclaim_task`, which
+signals by process id and requeues, is not bound. With `stop_active` a live run is
+ended on the board first and its turn is cancelled after that, or at its next
+heartbeat when it runs in another process. Every board tool of a worker checks
+that its run is still the current one. Recovery needs `llm.kanban` and the queue,
+not the dispatch switches.
+
+The circuit breaker is `_record_task_failure`: a card's `max_retries`, else the
+limit of its dispatch (`dispatch --failure-limit`), else `llm.kanban_failure_limit`.
+A card stays stopped at the limit it stopped at, whatever is set later, until the
+owner unblocks or reassigns it. Cancelling a turn (shutdown) does not count.
+
 Restart recovery reconnects an interrupted proposal-to-queue handoff by its
 durable submission identity. A terminal queue attempt releases only its own
 still-current run on the next intake. Existing queue reaping handles stranded
