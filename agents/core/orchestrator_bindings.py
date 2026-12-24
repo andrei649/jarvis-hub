@@ -43,7 +43,7 @@ ExternalBindingCallsite = tuple[str, int, int]
 
 EXTERNAL_BINDING_WRITERS: Mapping[str, tuple[ExternalBindingCallsite, ...]] = MappingProxyType(
     {
-        "ambient_runtime": (("agents/core/ambient/runtime.py", 216, 16),),
+        "ambient_runtime": (("agents/core/ambient/runtime.py", 218, 16),),
         "acquisition": (("agents/core/autonomy_coordinator.py", 1766, 8),),
         "cloud_images": (("agents/core/autonomy_coordinator.py", 2227, 8),),
         "cloud_videos": (("agents/core/creative/video_generation.py", 831, 4),),
@@ -60,7 +60,7 @@ EXTERNAL_BINDING_WRITERS: Mapping[str, tuple[ExternalBindingCallsite, ...]] = Ma
         "task_executor": (("agents/core/autonomy_coordinator.py", 2755, 8),),
         "last_memory_maintenance": (("agents/core/scheduler_service.py", 618, 8),),
         "channel_inbox": (("agents/web.py", 760, 4),),
-        "oracle_bridge": (("agents/core/plugin_manager.py", 383, 8),),
+        "oracle_bridge": (("agents/core/plugin_manager.py", 397, 8),),
         "permission_ledger": (("agents/core/autonomy_coordinator.py", 2582, 12),),
         "work_runs": (("agents/core/autonomy_coordinator.py", 2617, 12),),
         "company_runtime": (("agents/core/scheduler_service.py", 381, 12),),

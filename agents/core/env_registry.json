@@ -4126,6 +4126,17 @@
    "required_when": "",
    "doc": ".env.example"
   },
+  "VECTOR_DIMENSION": {
+   "aliases": [],
+   "namespace": "other",
+   "type": "text",
+   "default": null,
+   "default_varies": false,
+   "section": "Recall Embeddings (long-term memory)",
+   "purpose": "Engine that turns text into vectors for fused recall (vector ⊕ graph). EMBED_BACKEND=lmstudio → LM Studio /v1/embeddings (default, on the 1234 port) EMBED_BACKEND=ollama → dedicated Ollama embedding model Temporary recall can fall back to a…",
+   "required_when": "",
+   "doc": ".env.example"
+  },
   "XIAOMI_API_KEY": {
    "aliases": [],
    "namespace": "other",

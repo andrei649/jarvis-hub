@@ -1081,5 +1081,19 @@
   "GET /api/skills/ledger": "admin",
   "GET /api/skills/ledger/{entry_id}": "admin",
   "POST /api/jobs/suggestions/{key}": "admin",
-  "POST /api/skills/ledger/{entry_id}/restore": "admin"
+  "POST /api/skills/ledger/{entry_id}/restore": "admin",
+  "DELETE /api/admin/integrations/apps/{service}": "admin",
+  "GET /api/admin/profile-bundle": "admin",
+  "GET /api/profile-scope": "user",
+  "GET /api/skills/consolidation": "admin",
+  "GET /chat/stream/live": "user",
+  "POST /api/admin/integrations/proof": "admin",
+  "POST /api/admin/profile-bundle/import": "admin",
+  "POST /api/admin/profile-bundle/preview": "admin",
+  "POST /api/oauth/{service}/disconnect": "admin",
+  "POST /api/skills/consolidation/{batch_id}/retire": "admin",
+  "POST /api/skills/consolidation/{batch_id}/undo": "admin",
+  "POST /chat/stream/attach": "user",
+  "PUT /api/admin/integrations/apps/{service}": "admin",
+  "PUT /api/admin/integrations/local": "admin"
 }
