@@ -434,6 +434,28 @@ def test_a_file_written_with_windows_line_ends_counts_as_gits_own(upd):  # noqa:
     assert _run(upd.work, "status", "--porcelain", env=upd.env) == ""
 
 
+def test_a_file_that_a_power_cut_filled_with_zeros_is_not_the_owners(upd):  # noqa: F811
+    first = _head(upd)
+    second = _publish(upd, files={"README.md": "two\n" * 40, "added.txt": "more\n" * 40})
+    (upd.work / "README.md").write_bytes(b"two\ntwo\n" + b"\0" * 152)
+    (upd.work / "added.txt").write_bytes(b"\0" * 200)
+    _run(upd.work, "fetch", "-q", env=upd.env)
+    done = update_repair.put_back(upd.work, first, second)
+    assert done["ok"] and not done["kept"], done
+    assert _run(upd.work, "status", "--porcelain", env=upd.env) == ""
+
+
+def test_a_file_that_the_new_version_makes_a_folder_comes_back(upd):  # noqa: F811
+    first = _publish(upd, files={"thing": "a file\n"})
+    _run(upd.work, "merge", "-q", "--ff-only", first, env=upd.env)
+    (upd.upstream / "thing").unlink()
+    second = _publish(upd, files={"thing/part.py": "X = 1\n"})
+    _run(upd.work, "merge", "-q", "--ff-only", second, env=upd.env)
+    done = update_repair.put_back(upd.work, first, second)
+    assert done["ok"] and done["restored"] == ["thing"] and done["removed"] == ["thing/part.py"], done
+    assert _run(upd.work, "status", "--porcelain", env=upd.env) == ""
+
+
 def test_a_folder_that_leads_out_of_the_checkout_is_not_followed(upd):  # noqa: F811
     first = _head(upd)
     second = _publish(upd, files={"extra/file.txt": "theirs\n"})

@@ -335,7 +335,7 @@ def check_unfinished_update(root: Path, env=None) -> Check:
     record = update_repair.read_record(resolve_data_root(root, env) / "update" / "current.json")
     if record is None or not update_repair.is_cut_off(record):
         return _result("update_finished", True, "no_update_cut_off")
-    if update_repair._alive((record.get("runner") or {}).get("pid")):
+    if update_repair._working(record.get("runner")):
         return Check("update_finished", WARN, "update_running", "an update is being applied now")
     return Check("update_finished", FAIL, "update_cut_off",
                  f"cut off while {record.get('interrupted_at') or update_repair.step_of(record)}: start Nerva again, or "

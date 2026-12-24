@@ -385,7 +385,8 @@ def _mend_cut_off_update() -> bool:
         tmp = path.with_name(f".{path.name}.tries")
         tmp.write_text(json.dumps(record, indent=2, sort_keys=True), encoding="utf-8")
         os.replace(tmp, path)          # the record is the only way back: never half written
-        said = repair.mend_checkout(path=path)
+        said = repair.mend_checkout(path=path, say=lambda line: print(
+            f"Nerva: an update was cut off. {line}", file=sys.stderr))
     except FileNotFoundError:
         return False
     except Exception as exc:  # noqa: BLE001 — the start goes on, and its own error says what is wrong

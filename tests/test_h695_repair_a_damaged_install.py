@@ -90,6 +90,7 @@ def built(tmp_path_factory):
 def install(built):
     """The install as it was after installing, with data, an owner's edit and an untracked file."""
     b, data = built, built.tmp / "data"
+    (b.work / ".git/index.lock").unlink(missing_ok=True)
     for args in (("reset", "-q", "--hard", b.first), ("clean", "-fdq"), ("stash", "clear")):
         _run(b.work, *args, env=b.env)
     shutil.rmtree(b.site)
@@ -185,7 +186,10 @@ def test_an_update_killed_while_it_installs_packages_is_named_and_repaired_and_t
 
 
 def _cut_short(i) -> None:
-    """Git killed while it wrote version two over version one, among its files the updater itself."""
+    """The computer went off while git wrote version two over version one, among its files the updater
+    itself. Git's lock is still there, and since then other programs got the numbers of the updater and
+    of its git (this test's own process stands for them)."""
+    _run(i.work, "fetch", "-q", env=i.env)
     _run(i.work, "stash", "push", "--message", "nerva-update-r1", env=i.env)
     stash = _run(i.work, "rev-parse", "stash@{0}", env=i.env)
     path = i.work / "agents/core/hub_update_apply.py"
@@ -195,18 +199,22 @@ def _cut_short(i) -> None:
     (i.work / "agents/core/brand_new.py").write_text("NEW = 1\n" * 3, encoding="utf-8", newline="\n")
     from hashlib import sha256
 
+    lock, then = i.work / ".git/index.lock", time.time() - 60
+    lock.write_bytes(b"half an index")
+    os.utime(lock, (then, then))
+    reused = {"pid": os.getpid(), "start": "1", "at": then - 1}
     (i.data / "update").mkdir()
     (i.data / "update/current.json").write_text(json.dumps({
         "id": "r1", "kind": "update", "phase": "backed_up", "from": i.first, "to": i.second, "branch": "main",
-        "runner": {"pid": 2 ** 22 + 7, "start": "1"}, "merge_started": True, "stashing": True, "stash": stash,
+        "runner": reused, "helper": reused, "merge_started": True, "stashing": True, "stash": stash,
         "stash_parent": i.first, "untracked": sha256(b"?? notes.txt").hexdigest(), "dependencies_changed": True,
         "migrations": True, "boots": 0, "started_at": time.time()}), encoding="utf-8")
 
 
 @pytest.mark.parametrize("way", ["what UPDATE.bat runs", "the next start"])
 def test_an_updater_that_is_itself_half_written_is_put_right(install, way):
-    """With UPDATE.bat the packages are damaged too: one is gone, one has lost a file and still
-    reads as the right version."""
+    """With UPDATE.bat the installer's own file is cut short and the packages are damaged too: one is
+    gone, one has lost a file and still reads as the right version."""
     i = install
     _cut_short(i)
     if way == "the next start":
@@ -216,15 +224,34 @@ def test_an_updater_that_is_itself_half_written_is_put_right(install, way):
         assert _record(i)["phase"] == "rolled_back_restarting"            # the hub that starts closes it
         assert not _record(i).get("data_restore_staged")                  # nothing new ran on the data
     else:
+        code, said = i.run("scripts/update_repair.py", "--check")
+        assert code == 1 and "update: cut off while writing the new files" in said, said
+        assert (i.work / ".git/index.lock").exists() and _record(i)["phase"] == "backed_up"
+        installer = i.work / "scripts/bootstrap.py"
+        installer.write_bytes(installer.read_bytes()[:3000])
         shutil.rmtree(next(i.site.glob("nerva_base-*.dist-info")))
         (i.site / "nerva_base.py").unlink()
         (i.site / "nerva_kept.py").unlink()
         code, said = i.run("scripts/update_repair.py")
         assert code == 0 and "cut off while writing the new files" in said, said
+        assert "missing or cut short: scripts/bootstrap.py" in said, said
         assert "nerva-base (missing), nerva-kept (damaged)" in said and "nothing is damaged" in said, said
         assert _record(i) is None and _receipt(i)["result"] == "rolled_back"
     assert not (i.work / "agents/core/brand_new.py").exists()
     _as_version_one(i)
+
+
+def test_a_lock_the_update_did_not_make_is_named_and_left(install):
+    i = install
+    _cut_short(i)
+    lock = i.work / ".git/index.lock"
+    os.utime(lock, (time.time() - 9000, time.time() - 9000))
+    try:
+        code, said = i.run("scripts/update_repair.py")
+        assert code == 1 and "index.lock" in said and "delete that file" in said, said
+        assert lock.exists() and _record(i)["phase"] == "backed_up"
+    finally:
+        lock.unlink()
 
 
 def test_an_environment_whose_python_and_pip_are_gone_is_made_again_and_kept_aside(install):
@@ -315,13 +342,16 @@ def test_update_bat_runs_the_repair_and_reads_no_line_after_it(tmp_path):
     assert any("scripts\\update_repair.py !HOW!" in line for line in code[last:])
     assert code[-1] == ")" and code[-2].strip() == "exit /b !RC!"
     assert "git pull" not in text and "goto" not in text
+    # an empty program ends with 0 too, so it is its answer that counts
+    asks = subprocess.run([sys.executable, str(REPO / "scripts/update_repair.py"), "--help"], capture_output=True, text=True)
+    assert '--help 2>nul | findstr /C:"--files"' in text and "--files" in asks.stdout
     if os.name != "nt":
         return
     folder = tmp_path / "my install"
     (folder / "scripts").mkdir(parents=True)
     (folder / "UPDATE.bat").write_text(text, encoding="utf-8", newline="")
     (folder / "scripts/update_repair.py").write_text(
-        "import pathlib, sys\nif '--help' in sys.argv: sys.exit(0)\n"
+        "import pathlib, sys\nif '--help' in sys.argv: sys.exit(print('--files'))\n"
         "print('ASKED', *sys.argv[1:])\n"
         "pathlib.Path('UPDATE.bat').write_text('echo REPLACED\\n' * 400)\nsys.exit(3)\n", encoding="utf-8")
     for word, asked in (("", "ASKED --update"), ("stash", "ASKED --update --stash"), ("check", "ASKED --check"),
@@ -332,3 +362,9 @@ def test_update_bat_runs_the_repair_and_reads_no_line_after_it(tmp_path):
                              env={**os.environ, "PATH": f"{Path(sys.executable).parent};{os.environ['PATH']}"})
         assert ran.returncode == 3 and asked in ran.stdout.splitlines(), ran.stdout + ran.stderr
         assert "Not finished" in ran.stdout and "REPLACED" not in ran.stdout
+    (folder / "UPDATE.bat").write_text(text, encoding="utf-8", newline="")
+    (folder / "scripts/update_repair.py").write_bytes(b"")               # and no git checkout to take it from
+    ran = subprocess.run(["cmd", "/d", "/c", "UPDATE.bat"], cwd=folder, text=True, capture_output=True,
+                         stdin=subprocess.DEVNULL, timeout=60,
+                         env={**os.environ, "PATH": f"{Path(sys.executable).parent};{os.environ['PATH']}"})
+    assert ran.returncode == 1 and "[OK]" not in ran.stdout and "is damaged" in ran.stdout, ran.stdout + ran.stderr

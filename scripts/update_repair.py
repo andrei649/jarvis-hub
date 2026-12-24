@@ -42,6 +42,7 @@ logger = logging.getLogger("jarvis.update_repair")
 REPO_ROOT = Path(__file__).resolve().parent.parent
 LOCK_FILE = "requirements-beta.lock"
 CHUNK = 200
+BOOTSTRAP = "scripts/bootstrap.py"
 #: Only code the hub needs to start; a deleted document or a changed setting is the owner's.
 CODE = ("agents", "scripts", "serve.py")
 _SHA = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
@@ -158,7 +159,9 @@ def _whole(have: bytes, blob: bytes | None) -> bool:
 
 
 def _begins(have: bytes, blob: bytes | None) -> bool:
-    """Whether *have* is the beginning of *blob*: a file git was still writing."""
+    """Whether *have* is the beginning of *blob*: a file git was still writing. A power cut can leave
+    zeros where the rest was going to be."""
+    have = have.rstrip(b"\0")
     return blob is not None and (blob.startswith(have) or _lf(blob).startswith(_lf(have).removesuffix(b"\r")))
 
 
@@ -208,6 +211,7 @@ def put_back(root: Path, base: str, other: str, git: Git | None = None) -> dict:
         mode_a, mode_b, sha_a, sha_b, _status = meta.decode("ascii")[1:].split()
         if "160000" not in (mode_a, mode_b):
             rows.append((os.fsdecode(name), mode_a, mode_b, sha_a, sha_b))
+    rows.sort(key=lambda row: set(row[3]) != {"0"})   # what goes makes room first: a folder where a file was
     code, _out, err = git("reset", "-q", base)
     if code != 0:
         out["problem"] = err[-200:] or "git reset failed"
@@ -351,29 +355,79 @@ def _alive(pid: object) -> bool:
     return True
 
 
-def mend_checkout(root: Path = REPO_ROOT, path: Path | None = None, git: Git | None = None) -> str | None:
+def _working(mark: object) -> bool:
+    """Whether the process a record names still runs. Its number may be another program's after a
+    restart of the computer: the start time tells, where the module that reads it loads."""
+    if not isinstance(mark, dict) or not _alive(mark.get("pid")):
+        return False
+    try:
+        if str(REPO_ROOT) not in sys.path:
+            sys.path.insert(0, str(REPO_ROOT))
+        from agents.core.exec_cache import _pid_alive
+
+        return _pid_alive(mark["pid"], str(mark.get("start") or ""))
+    except Exception:  # noqa: BLE001 — that module may be damaged: then the number alone counts
+        return True
+
+
+def clear_git_locks(root: Path, helper: object, branch: object, git: Git, say: Callable[[str], None],
+                    wait: float = 5.0) -> str | None:
+    """Remove the lock files the update's own git left when it was stopped: the one that still
+    blocks git, or None. Only when the record says that a git of the update was at work
+    (``helper``), and only a lock from that time: any other one belongs to another program."""
+    began = float(helper.get("at") or 0) if isinstance(helper, dict) else None
+    names = ["index.lock", "HEAD.lock", "ORIG_HEAD.lock", "refs/stash.lock", "logs/refs/stash.lock"]
+    if branch:
+        names.append(f"refs/heads/{branch}.lock")
+    for name in names:
+        code, out, _ = git("rev-parse", "--git-path", name)
+        if code != 0 or not out.strip():
+            continue
+        path = Path(root) / os.fsdecode(out.strip())      # an absolute answer stays as it is
+        until = time.monotonic() + wait
+        try:
+            while path.exists() and time.monotonic() < until and time.time() - path.stat().st_mtime < wait:
+                time.sleep(0.2)                       # a git command of the owner ends in this time
+            if not path.exists():
+                continue
+            if began is None or not began - 300 - wait <= path.stat().st_mtime <= began + 300 + wait:
+                return str(path)
+            path.unlink()
+            say(f"removed {name}, which the git that was cut off left behind")
+        except OSError:
+            return str(path)
+    return None
+
+
+def mend_checkout(root: Path = REPO_ROOT, path: Path | None = None, git: Git | None = None,
+                  say: Callable[[str], None] = lambda line: None) -> str | None:
     """Put the files back without Nerva's own modules: what was done, or None when there was
-    nothing of an update to put back. The record then says ``rolling_back``: the code that is back
-    finishes the rest (packages, data, the owner's changes) with its full rules."""
+    nothing of an update to put back, or something is in the way (*say* gets what). The record then
+    says ``rolling_back``: the code that is back finishes the rest (packages, data, the owner's
+    changes) with its full rules."""
     path = path or record_path()
     record = read_record(path)
     if record is None or not is_cut_off(record):
         return None
     if record.get("merge_started") is False and record.get("kind") == "update":
         return None
-    if any(_alive((record.get(key) or {}).get("pid")) for key in ("runner", "helper")
-           if isinstance(record.get(key), dict)):
+    if busy := next((mark for key in ("runner", "helper") if _working(mark := record.get(key))), None):
+        say(f"process {busy['pid']} is working on the update that is on record: wait until it has finished")
         return None
     base, other = str(record.get("from")), str(record.get("to"))
     if record["kind"] == "rollback":
         base, other = other, base
     git = git or git_of(Path(root))
+    if lock := clear_git_locks(Path(root), record.get("helper"), record.get("branch"), git, say):
+        say(f"another git command holds {lock}: when none runs, delete that file and try again")
+        return None
     code, head, _err = git("rev-parse", "--verify", "--quiet", "HEAD")
     if code != 0 or head.decode().strip() not in (base, other):
         return None
     step = step_of(record)
     done = put_back(Path(root), base, other, git)
     if not done["ok"]:
+        say(f"git could not put them back: {done['problem']}")
         return None
     if record["phase"] != "rolling_back" and record["kind"] == "update":
         record.setdefault("interrupted_at", step)
@@ -552,8 +606,14 @@ def main(argv: list[str] | None = None, *, root: Path = REPO_ROOT, say: Callable
         if program != "git":
             say(f"git: the one on the PATH does not run; using {program}")
         git = git_of(root, program)
-        if not args.check and (mended := mend_checkout(root, git=git)):
+        if not args.check and (mended := mend_checkout(root, git=git, say=lambda line: say(f"files: {line}"))):
             say(f"files: {mended}")
+        if any(BOOTSTRAP in names for names in damaged_code(root, git)):      # what follows needs it whole
+            say(f"files: 1 missing or cut short: {BOOTSTRAP}")
+            if args.check or not restore_code(root, [BOOTSTRAP], git):
+                say(f"files: {'run this without --check' if args.check else '`git checkout HEAD -- ' + BOOTSTRAP + '`'}"
+                    " puts it back")
+                return 1
     python, problem = environment(root, say, change=not args.check)
     if python is None:
         say(f"environment: {problem}")
@@ -568,6 +628,10 @@ def main(argv: list[str] | None = None, *, root: Path = REPO_ROOT, say: Callable
                 return 1
             say("files: put back as this version has them")
     if not _imports(python, root):
+        record = read_record(record_path())
+        if args.check and record and is_cut_off(record):
+            say(f"update: cut off while {step_of(record)}; run this without --check to put it right")
+            return 1
         say("files: Nerva's own modules do not load, and git finds nothing cut off to put back. "
             "`git status` lists the files that differ from the version you have")
         return 1

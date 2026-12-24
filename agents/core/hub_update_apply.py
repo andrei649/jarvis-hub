@@ -1573,31 +1573,9 @@ def _end_helper(receipt: dict, log) -> bool:
 
 
 def _clear_git_locks(receipt: dict, log, helper: Any) -> str | None:
-    """Remove the lock files the update's own git left when it was stopped: the one that still
-    blocks git, or None. Only when the record says that a git of the update was at work
-    (``helper``), and only a lock from that time: any other one belongs to another program."""
-    began = float(helper.get("at") or 0) if isinstance(helper, dict) else None
-    names = ["index.lock", "HEAD.lock", "ORIG_HEAD.lock", "refs/stash.lock", "logs/refs/stash.lock"]
-    if receipt.get("branch"):
-        names.append(f"refs/heads/{receipt['branch']}.lock")
-    for name in names:
-        code, out, _ = _git("rev-parse", "--git-path", name)
-        if code != 0 or not out:
-            continue
-        path = Path(out) if os.path.isabs(out) else hub_update.repo_root() / out
-        until = time.monotonic() + LOCK_WAIT_S
-        try:
-            while path.exists() and time.monotonic() < until and time.time() - path.stat().st_mtime < LOCK_WAIT_S:
-                time.sleep(0.2)                       # a git command of the owner ends in this time
-            if not path.exists():
-                continue
-            if began is None or not began - 300 - LOCK_WAIT_S <= path.stat().st_mtime <= began + 300 + LOCK_WAIT_S:
-                return str(path)
-            path.unlink()
-            log(f"removed {name}, which the git that was cut off left behind")
-        except OSError:
-            return str(path)
-    return None
+    """:func:`update_repair.clear_git_locks` for the update of this record."""
+    return update_repair.clear_git_locks(hub_update.repo_root(), helper, receipt.get("branch"), _raw_git, log,
+                                         LOCK_WAIT_S)
 
 
 def _give_back_stash(receipt: dict, log) -> None:
