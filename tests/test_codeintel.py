@@ -202,9 +202,27 @@ def test_a_call_through_an_import_reaches_the_changed_function(name, text):
     "def go(thing):\n    return thing.helper(1)\n",                     # a method of a value passed in
     "from json import helper\ndef go():\n    return helper(1)\n",       # an import of the same name
     "class C:\n    def helper(self):\n        return 1\ndef go():\n    return 'helper(1)'\n",
+    # a base class that is not in the diff may have the method first
+    "from ext import U\nclass K:\n    def m(self):\n        pass\nclass C(U, K):\n    def go(self):\n        self.m()\n",
+    "class K:\n    def m(self):\n        pass\nclass N:\n    m = print\nclass C(N, K):\n    def go(self):\n        self.m()\n",
+    # these run where `go` is defined, not when it is called
+    "@helper(3)\ndef go():\n    return 1\n",
+    "def go(x=helper(3)) -> helper(4):\n    return x\n",
 ])
 def test_a_call_the_text_does_not_settle_is_left_out(text):
     assert _flow({}, {"pkg/lib.py": _HELP + text}) == []
+
+
+def test_what_runs_when_a_nested_function_is_defined_is_a_call_of_the_one_around_it():
+    text = "def outer():\n    @helper(3)\n    def go(helper=1):\n        return helper\n    return go\n"
+    assert _flow({}, {"m.py": _HELP + text}) == [("outer", "m.py:helper", "added")]
+
+
+@pytest.mark.timeout(20)
+@pytest.mark.parametrize("bases", ["C.D", ", ".join(["C"] * 40)], ids=["its own member", "itself many times"])
+def test_a_class_that_is_its_own_base_does_not_stop_the_review(bases):
+    text = f"class C({bases}):\n    def go(self):\n        self.gone()\n        return C()\n"
+    assert _flow({}, {"m.py": text}) == [("C.go", "m.py:C", "added")]
 
 
 def test_calls_between_methods_follow_self_super_and_a_new_object():
@@ -264,6 +282,14 @@ def test_a_renamed_file_keeps_its_calls_and_names_only_what_changed():
      "class C:\n    @property\n    def p(self):\n        return 1\n\n    @p.setter\n    def p(self, v):\n        v()\n",
      [("C.p", "modified")]),
     ("def a():\n    return 1\n\n\ndef b():\n    return 2\n", "def b():\n    return 2\n\n\ndef a():\n    return 1\n", []),
+    # the first method of a class, or the last nested function, leaves the lines around it as they were
+    ("class C:\n    x = 1\n\n    y = 2\n", "class C:\n    x = 1\n\n    y = 2\n\n    def m(self):\n        return 1\n",
+     [("C.m", "added")]),
+    ("def f():\n    a = 1\n\n    def g():\n        pass\n\n    b = 2\n\n    return b\n",
+     "def f():\n    a = 1\n\n    b = 2\n\n    return b\n", [("f.g", "removed")]),
+    # a blank line inside a text is part of what the function says
+    ('def f():\n    s = """a\n\nb"""\n\n    def g():\n        return s\n',
+     'def f():\n    s = """a\nb"""\n\n    def g():\n        return s\n', [("f", "modified")]),
     ("match 1:\n    case 1:\n        def f():\n            return 1\n",
      "match 1:\n    case 1:\n        def f():\n            return 2\n", [("f", "modified")]),
 ])
@@ -285,3 +311,15 @@ def test_a_file_too_large_or_too_deep_to_read_is_reported_and_does_not_stop_the_
     unread = found["a.py"]["unread"]
     assert reason is None or unread["reason"] == reason
     assert found["b.py"]["functions"][0]["qualname"] == "helper"
+
+
+@pytest.mark.timeout(30)
+def test_many_changed_files_or_one_name_defined_many_times_are_read_in_seconds():
+    from agents.core.codeintel import analyse_changes
+
+    calls = "from absent import gone\ndef go():\n" + "    gone(1)\n" * 50
+    files = [{"path": f"a/b/c/m{n}.py", "old_path": f"a/b/c/m{n}.py", "old": "", "new": calls} for n in range(800)]
+    same = "def g():\n    return 1\n" * 20_000
+    files.append({"path": "g.py", "old_path": "g.py", "old": same, "new": same.replace("1", "2")})
+    found = analyse_changes(files)
+    assert found["data_flow"] == [] and len(found["files"]["g.py"]["functions"]) == 20_000

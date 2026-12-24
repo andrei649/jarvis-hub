@@ -27,6 +27,7 @@ MAX_PASSED_CHARS = 80
 
 _FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
 _SCOPES = (*_FUNCTIONS, ast.ClassDef)
+_UNKNOWN = ("unknown",)     # the name is bound, to something the text does not settle
 
 
 @dataclass(eq=False)
@@ -37,6 +38,8 @@ class _Symbol:
     line: int
     end: int
     text: list[str] = field(default_factory=list)
+    #: `text` without the blank lines that only separate code
+    code: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -69,14 +72,30 @@ def _last_line(node: ast.AST, lines: list[str]) -> int:
     return end
 
 
+def _parameters(function: ast.AST) -> list[ast.arg]:
+    args = function.args
+    return [a for a in (*args.posonlyargs, *args.args, args.vararg, *args.kwonlyargs, args.kwarg) if a]
+
+
+def _header(scope: ast.AST) -> list[ast.AST]:
+    """What runs where a function or class is defined, not when it is called."""
+    if isinstance(scope, ast.ClassDef):
+        return [*scope.decorator_list, *scope.bases, *scope.keywords]
+    parts = (*scope.decorator_list, *scope.args.defaults, *scope.args.kw_defaults,
+             *(a.annotation for a in _parameters(scope)), scope.returns)
+    return [part for part in parts if part]
+
+
 def _own_nodes(scope: ast.AST) -> Iterator[ast.AST]:
-    """Every node of *scope* that is not inside a function or class nested in it."""
-    waiting = list(ast.iter_child_nodes(scope))[::-1]
+    """Every node that runs in *scope*: of a function or class nested in it, only the header."""
+    if isinstance(scope, _FUNCTIONS):
+        yield from _parameters(scope)
+    waiting = scope.body[::-1]
     while waiting:
         node = waiting.pop()
         yield node
-        if not isinstance(node, _SCOPES):
-            waiting.extend(list(ast.iter_child_nodes(node))[::-1])
+        inner = _header(node) if isinstance(node, _SCOPES) else list(ast.iter_child_nodes(node))
+        waiting.extend(inner[::-1])
 
 
 def _bound_names(scope: ast.AST, qualname: str, kind: str) -> dict[str, tuple]:
@@ -122,17 +141,17 @@ def _read_module(source: str, path: str, key: str) -> _Module:
         # Outer symbols come first, so each line ends up with the innermost one around it.
         owner[first:symbol.end + 1] = [symbol] * (symbol.end + 1 - first)
         names[qualname] = _bound_names(node, qualname, kind)
-    text: list[str] = []
+    quoted: set[int] = set()    # lines that start inside a string
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Constant, ast.JoinedStr)) and node.end_lineno > node.lineno:
+            quoted.update(range(node.lineno + 1, node.end_lineno + 1))
+    outside = _Symbol(tree, "", "module", 1, len(lines))
     for number, line in enumerate(lines, 1):
-        (owner[number].text if owner[number] else text).append(line)
-    # The blank lines around a nested function belong to nobody: taking one out must not
-    # list what is around it.
-    holders = {s.qualname.rpartition(".")[0] for s in symbols}
-    for symbol in symbols:
-        if symbol.qualname in holders:
-            symbol.text = [line for line in symbol.text if line.strip()]
-    return _Module(path, key, symbols, [line for line in text if line.strip()], names,
-                   {s.qualname: s for s in symbols})
+        holder = owner[number] or outside
+        holder.text.append(line)
+        if line.strip() or number in quoted:
+            holder.code.append(line)
+    return _Module(path, key, symbols, outside.code, names, {s.qualname: s for s in symbols})
 
 
 def _parse(source: str, path: str, key: str, side: str) -> _Module | dict:
@@ -161,12 +180,24 @@ def _changed_symbols(old: _Module, new: _Module) -> list[dict]:
     for side, module in enumerate((old, new)):
         for symbol in module.symbols:
             named.setdefault(symbol.qualname, ([], []))[side].append(symbol)
-    for before, after in named.values():
+    # The blank lines around a nested function belong to nobody: putting one in or taking it
+    # out must not list what is around it.
+    holders = {name.rpartition(".")[0] for name in named}
+    for name, (before, after) in named.items():
+        own = "code" if name in holders else "text"
         # One name can be defined twice (a property and its setter): the equal ones cancel out.
-        for symbol in list(after):
-            same = next((n for n, was in enumerate(before) if was.text == symbol.text), None)
-            if same is not None:
-                del before[same], after[after.index(symbol)]
+        equal: dict[tuple[str, ...], list[_Symbol]] = {}
+        for symbol in before:
+            equal.setdefault(tuple(getattr(symbol, own)), []).append(symbol)
+        unmatched = []
+        for symbol in after:
+            twins = equal.get(tuple(getattr(symbol, own)))
+            if twins:
+                twins.pop(0)
+            else:
+                unmatched.append(symbol)
+        left = {id(symbol) for twins in equal.values() for symbol in twins}
+        before, after = [symbol for symbol in before if id(symbol) in left], unmatched
         for index in range(max(len(before), len(after))):
             was = before[index] if index < len(before) else None
             now = after[index] if index < len(after) else None
@@ -181,6 +212,8 @@ class _Version:
 
     def __init__(self, modules: list[_Module]) -> None:
         self.files = {module.path: module for module in modules}
+        self._imports: dict[tuple[str, int, str], tuple | None] = {}
+        self._from_bases: dict[tuple[str, str, str], tuple | None] = {}
 
     def _file(self, base: str) -> _Module | None:
         for suffix in PYTHON_SUFFIXES:
@@ -210,12 +243,15 @@ class _Version:
             return (binding[0], module, binding[1])
         if binding[0] == "import":
             _, level, dotted, name = binding
-            found = self._import(module, level, dotted)
+            key = (module.path, level, dotted)
+            if key not in self._imports:
+                self._imports[key] = self._import(module, level, dotted)
+            found = self._imports[key]
             return self._member(found, name, depth + 1) if found and name else found
         return None
 
     def _member(self, thing: tuple | None, name: str, depth: int = 0) -> tuple | None:
-        if thing is None or depth > 8:      # imports and base classes can go round in a circle
+        if thing is None or thing == _UNKNOWN or depth > 8:     # imports and base classes can go round in a circle
             return None
         if thing[0] == "module":
             module = self._file(thing[1])
@@ -227,16 +263,27 @@ class _Version:
             return None
         if name in module.names[qualname]:
             own = module.names[qualname][name]
-            return ("symbol", module, own[1]) if own[0] == "symbol" else None
+            return ("symbol", module, own[1]) if own[0] == "symbol" else _UNKNOWN
         return self._inherited(module, symbol, name, depth)
 
     def _inherited(self, module: _Module, symbol: _Symbol, name: str, depth: int) -> tuple | None:
-        around = symbol.qualname.rpartition(".")[0]
-        for base in symbol.node.bases:
-            found = self._member(self._thing(module, around, base), name, depth + 1)
-            if found:
-                return found
-        return None
+        key = (module.path, symbol.qualname, name)
+        if key not in self._from_bases:
+            self._from_bases[key] = _UNKNOWN    # what a class that is its own base finds here
+            around = symbol.qualname.rpartition(".")[0]
+            found = None
+            for base in symbol.node.bases:
+                above = self._thing(module, around, base)
+                # A base whose text is not here may have the name before the next base does.
+                found = self._member(above, name, depth + 1) if self._is_class(above) else _UNKNOWN
+                if found:
+                    break
+            self._from_bases[key] = found
+        return self._from_bases[key]
+
+    @staticmethod
+    def _is_class(thing: tuple | None) -> bool:
+        return bool(thing) and thing[0] == "symbol" and isinstance(thing[1].by_name[thing[2]].node, ast.ClassDef)
 
     def _name(self, module: _Module, scope: str, name: str) -> tuple | None:
         start = scope
@@ -265,7 +312,7 @@ class _Version:
             return self._member(self._thing(module, scope, inner), node.attr)
         if isinstance(node, ast.Call):
             made = self._thing(module, scope, node.func)
-            if made and made[0] == "symbol" and isinstance(made[1].by_name[made[2]].node, ast.ClassDef):
+            if self._is_class(made):
                 return ("instance", made[1], made[2])
         return None
 
@@ -285,12 +332,12 @@ class _Version:
                         continue
                     try:
                         target = self._thing(module, symbol.qualname, node.func)
+                        made = self._member(target, "__init__") if self._is_class(target) else None
                     except RecursionError:
                         continue
                     if target is None or target[0] != "symbol":
                         continue
                     callee = (target[1].key, target[2])
-                    made = self._member(target, "__init__")
                     if made and made[0] == "symbol" and (made[1].key, made[2]) in changed:
                         callee = (made[1].key, made[2])
                     if callee in changed:

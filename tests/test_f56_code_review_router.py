@@ -415,3 +415,11 @@ async def test_a_link_in_the_checkout_does_not_lead_the_review_to_a_file_outside
     payload = await _review(monkeypatch, tmp_path, {}, {})
     assert "hidden" not in str(payload["data_flow"]) + str([f["functions"] for f in payload["files"]])
     assert "'outside'" not in str(payload)
+
+
+async def test_a_script_renamed_to_a_python_file_lists_only_the_function_that_changed(monkeypatch, tmp_path):
+    before = "".join(f"def f{n}():\n    return {n}\n\n\n" for n in range(9))
+    payload = await _review(monkeypatch, tmp_path, {"my tool": before},
+                            {"my tool": None, "my tool.py": before.replace("return 3", "return 33")}, stage=True)
+    assert [(f["path"], f["status"], f["additions"]) for f in payload["files"]] == [("my tool.py", "renamed", 1)]
+    assert _functions(payload) == {"my tool.py": [("f3", "modified")]}

@@ -281,15 +281,17 @@ def _read_repo_diff(repo_path: str | None, *, base_ref: str, staged: bool) -> di
     }
 
 
-def _full_versions(repo_root: Path, compared: str) -> list[dict[str, str]] | str:
-    """Both versions of each changed Python file, or why they could not be read.
+def _full_versions(repo_root: Path, compared: str, renamed_from: list[str]) -> list[dict[str, str]] | str:
+    """Both versions of each changed Python file, or why they could not be read. *renamed_from*:
+    the old names that git needs to see a script renamed to a Python file as a rename.
 
     They come from git, as one diff with every line in it: no file of the checkout is opened
     here, so a link in it cannot lead the reader outside the approved folder."""
     try:
         proc = worktrees.run_git(
             repo_root, *_DIFF_ARGS, "--unified=1000000", compared, "--",
-            *(f"*{suffix}" for suffix in codeintel.PYTHON_SUFFIXES), limit=MAX_SOURCE_BYTES,
+            *(f"*{suffix}" for suffix in codeintel.PYTHON_SUFFIXES),
+            *(f":(literal){name}" for name in renamed_from), limit=MAX_SOURCE_BYTES,
         )
     except (OSError, subprocess.SubprocessError):
         return "unavailable"
@@ -319,7 +321,10 @@ def _read_reviewed_diff(repo_path: str | None, *, base_ref: str, staged: bool) -
         item["functions"] = None  # not a Python file
     if not python:
         return diff
-    versions = _full_versions(Path(diff["repo_path"]), "--cached" if staged else diff["base_ref"])
+    versions = _full_versions(
+        Path(diff["repo_path"]), "--cached" if staged else diff["base_ref"],
+        [item["old_path"] for item in python if not item["old_path"].endswith(codeintel.PYTHON_SUFFIXES)],
+    )
     changes = codeintel.analyse_changes([] if isinstance(versions, str) else versions)
     missing = {
         "functions": [],
