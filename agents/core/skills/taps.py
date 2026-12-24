@@ -214,7 +214,8 @@ def builtin_taps() -> list[dict]:
                      "status": "active", "repo": catalog.index.get("repository"), "commit": catalog.commit,
                      "release_tag": None, "skills": len(catalog.index.get("skills", [])),
                      "install": "catalog",
-                     "note": "vendored with this hub (Adopt lane); installs offline, byte-checked"})
+                     "note": "vendored with this hub (Adopt lane), byte-checked; installs offline, except the "
+                             "skills with code, which are fetched and wait for your review"})
     except Exception as exc:  # noqa: BLE001 — a broken catalog is listed as such
         rows.append({"id": BUILTIN_CATALOG, "builtin": True, "kind": "vendored", "trust": "official",
                      "status": "unavailable", "error": type(exc).__name__})
@@ -749,7 +750,9 @@ def search(query: str = "", *, tap: str = "", limit: int = 40, imported: list | 
                                 "installable": bool(r.get("installable")), "install": "catalog",
                                 "reason": "" if r.get("installable") else r.get("why") or r.get("reason") or "",
                                 "required_env": r.get("required_env") or [],
-                                "injection_flags": r.get("injection_flags") or [], "_score": score})
+                                "injection_flags": r.get("injection_flags") or [],
+                                **({"carries_code": True, "code_copied": True} if r.get("carries_code") else {}),
+                                "_score": score})
     if tap in ("", BUILTIN_PIN):
         try:
             pin = _import_pin()
@@ -758,7 +761,7 @@ def search(query: str = "", *, tap: str = "", limit: int = 40, imported: list | 
         for entry in pin.skills if pin else ():
             score = _score(needle, entry.slug, "", [entry.tier])
             if score is not None:
-                decided, why = hermes_catalog.decision(entry.slug)
+                decided, why = hermes_catalog.pin_decision(entry.slug)
                 offered = decided != hermes_catalog.EXCLUDED
                 results.append({"tap": BUILTIN_PIN, "trust": "official", "slug": entry.slug,
                                 "description": f"{entry.tier} · {pin.release_tag}", "commit": pin.commit,

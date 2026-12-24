@@ -23,11 +23,11 @@ Nothing here is a second skills system:
   ``required_env`` is declared to the code tool only for a vouched skill
   (``tools.declare_skill_environment``). The injection flags are shown in the listing before
   install, as the local migration's review card shows them.
-* **Code is not carried.** A Hermes skill with a script (``.py``, ``.sh``, ``.mjs`` …) is
-  listed as ``upstream_only`` with its file list, and the catalog refuses to install it:
-  Nerva's import paths copy a SKILL.md and plain data only, and the one path that carries
-  code (a signed marketplace package, ``marketplace.install_from_zip``) is the owner's to
-  take. A skill with other non-data files (HTML, images, PDFs) is ``excluded``.
+* **Code comes another way.** A Hermes skill with a script (``.py``, ``.sh``, ``.mjs`` …) is
+  ``upstream_only``: the index holds the sha256 of each of its files and not the files. An
+  install (:mod:`.catalog_package`) fetches exactly those bytes, scans the whole package and
+  leaves it quarantined until the owner approves its files. :func:`install` and :func:`repair`
+  here refuse it. A skill with other non-data files and no code (HTML, images) is ``excluded``.
 
 Every skill of the catalog, and every one of the older pin (``hermes_pin_v2.json``), has one
 decision with its reason in ``hermes_selection.json`` (H337), three office skills neither lists
@@ -66,6 +66,10 @@ INDEX_FORMAT = "nerva-hermes-skills-catalog/1"
 CATALOG_ROOTS = ("skills", "optional-skills")
 #: What ``POST /skills/import`` takes as ``source`` for a catalog install.
 REQUEST_SOURCE = "hermes-catalog"
+#: ``source_catalog`` of an install record: the vendored bytes, or a package with code whose
+#: files were fetched at the catalog's commit (:mod:`.catalog_package`).
+VENDORED, PACKAGE = "vendored", "package"
+CATALOG_INSTALLS = frozenset({VENDORED, PACKAGE})
 #: The importer's ``source`` for the installed folder: the same as the pinned Hermes import.
 INSTALL_SOURCE = "hermes"
 UPSTREAM_REPOSITORY = "NousResearch/hermes-agent"
@@ -84,6 +88,8 @@ EXECUTABLE_SUFFIXES = frozenset({
     ".so", ".dylib", ".dll", ".exe", ".bin", ".applescript", ".scpt",
 })
 EXECUTABLE_NAMES = frozenset({"Makefile", "Dockerfile", "Justfile", "Rakefile"})
+#: Upstream's ``.gitattributes`` gives these CRLF in a checkout; git holds, and GitHub serves, LF.
+_CRLF_CHECKOUT = frozenset({".ps1", ".bat", ".cmd"})
 #: The largest supporting file a catalog skill may carry (the SKILL.md cap is the validator's).
 MAX_FILE_BYTES = 256 * 1024
 MAX_FILES = 64
@@ -91,6 +97,7 @@ MAX_FILES = 64
 RESERVED_TOP = frozenset({"SKILL.md", "manifest.json", "SKILL.sig", "PENDING_REVIEW",
                           "EXTERNAL_SOURCE", "OWNER_APPROVED_IN_PROCESS"})
 _PART = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+_PACKAGE_PART = re.compile(r"^(?:[A-Za-z0-9_][A-Za-z0-9._-]{0,126}[A-Za-z0-9_-]|[A-Za-z0-9_]|\.gitignore)$")
 _ENV_MENTION = re.compile(r"\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*_(?:API_KEY|TOKEN|SECRET|KEY|PASSWORD)\b")
 _DESCRIPTION_CHARS = 300
 
@@ -110,19 +117,33 @@ def is_executable_file(rel: str) -> bool:
     return name in EXECUTABLE_NAMES or PurePosixPath(rel).suffix.lower() in EXECUTABLE_SUFFIXES
 
 
-def safe_extra_path(rel: str) -> bool:
-    """Whether ``rel`` may be written as a supporting file of an installed skill: a plain
-    relative path of safe parts, data by name, not a hub record at the folder's top."""
+def _safe_path(rel: str, part_name: re.Pattern[str], reserved: frozenset[str]) -> bool:
     if not isinstance(rel, str) or not rel or "\\" in rel or len(rel) > 512:
         return False
     pure = PurePosixPath(rel)
     if pure.is_absolute() or pure.as_posix() != rel or len(pure.parts) > 5:
         return False
-    if any(part in ("", ".", "..") or not _PART.match(part) for part in pure.parts):
+    if any(part in ("", ".", "..") or not part_name.fullmatch(part) for part in pure.parts):
         return False
-    if len(pure.parts) == 1 and pure.name in RESERVED_TOP:
-        return False
-    return is_data_file(rel)
+    # A disk that ignores case reads ``Main.py`` as ``main.py``.
+    return not (len(pure.parts) == 1 and pure.name.casefold() in {name.casefold() for name in reserved})
+
+
+def safe_extra_path(rel: str) -> bool:
+    """Whether ``rel`` may be written as a supporting file of an installed skill: a plain
+    relative path of safe parts, data by name, not a hub record at the folder's top."""
+    return _safe_path(rel, _PART, RESERVED_TOP) and is_data_file(rel)
+
+
+def safe_package_path(rel: str) -> bool:
+    """The same for a file of a package with code, whatever it is by name. A ``main.py`` at the
+    top is refused: it is what the loader runs inside the hub, not in the closed container."""
+    return _safe_path(rel, _PACKAGE_PART, RESERVED_TOP | {"main.py"}) and "__pycache__" not in rel.casefold()
+
+
+def is_catalog_file(rel: Any) -> bool:
+    """A path an install record of the catalog can name."""
+    return isinstance(rel, str) and (rel == "SKILL.md" or safe_extra_path(rel) or safe_package_path(rel))
 
 
 # ── building the index (scripts/hermes_vendor.py catalog) ───────────────────────
@@ -208,7 +229,10 @@ def build_index(upstream: Path, commit: str) -> dict:
             if not linked:
                 for path in sorted(folder.rglob("*")):
                     if path.is_file():
-                        files[path.relative_to(folder).as_posix()] = path.read_bytes()
+                        data = path.read_bytes()
+                        if path.suffix.lower() in _CRLF_CHECKOUT:
+                            data = data.replace(b"\r\n", b"\n")
+                        files[path.relative_to(folder).as_posix()] = data
             nested = [rel for rel in files if rel != "SKILL.md" and PurePosixPath(rel).name == "SKILL.md"]
             try:
                 text = files.get("SKILL.md", b"").decode("utf-8")
@@ -332,6 +356,23 @@ def decision(slug: str) -> tuple[str, str]:
     return selection().get(slug, (AVAILABLE, ""))
 
 
+def pin_decision(slug: str) -> tuple[str, str]:
+    """:func:`decision` for the older pin's import, which copies a SKILL.md and its references
+    only: what carries programs now is not offered there, but from the catalog."""
+    decided, why = decision(slug)
+    if decided != EXCLUDED and slug in _with_code():
+        return EXCLUDED, f"It carries programs, which this import does not copy. Install it from {REQUEST_SOURCE}."
+    return decided, why
+
+
+def _with_code() -> frozenset[str]:
+    try:
+        rows = load().index.get("skills", [])
+    except CatalogError:
+        return frozenset()
+    return frozenset(str(row.get("slug")) for row in rows if row.get("kind") == KIND_UPSTREAM_ONLY)
+
+
 #: Never imported from Hermes, at any commit (docs/decisions/2026-09-01-hermes-evaluation-scope-and-
 #: anthropic-skill-terms.md): only a new decision of the owner takes one off this list.
 REFUSED_BY_OWNER = frozenset({"docx", "pdf", "powerpoint", "xlsx"})
@@ -364,8 +405,9 @@ def listing(imported: list | None = None, root: Path | None = None) -> dict:
             # What code it carries, by name: the owner sees it before taking the code path.
             row["code_files"] = [f["path"] for f in files if f.get("executable")]
         row["decision"], row["why"] = decision(str(item.get("slug") or ""))
-        row["installable"] = item.get("kind") == KIND_INSTRUCTION and row["decision"] != EXCLUDED
-        if item.get("kind") == KIND_INSTRUCTION and item.get("slug") in installed:
+        row["carries_code"] = item.get("kind") == KIND_UPSTREAM_ONLY
+        row["installable"] = item.get("kind") != KIND_EXCLUDED and row["decision"] != EXCLUDED
+        if item.get("kind") != KIND_EXCLUDED and item.get("slug") in installed:
             row["installed_commit"] = installed[item["slug"]]
         rows.append(row)
     rows.sort(key=lambda row: DECISIONS.index(row["decision"]))
@@ -428,7 +470,7 @@ def provenance(catalog: Catalog, entry: dict, files: dict[str, bytes]) -> dict:
         "source_commit": commit,
         "source_path": f"{entry['path']}/SKILL.md",
         "content_sha256": hashlib.sha256(files["SKILL.md"]).hexdigest(),
-        "source_catalog": "vendored",
+        "source_catalog": VENDORED,
         "provenance": f"imported from Hermes @{commit[:8]}",
         "source_files": [{"path": rel, "sha256": hashlib.sha256(data).hexdigest()}
                          for rel, data in sorted(files.items())],
@@ -547,9 +589,8 @@ def resolve(catalog: Catalog, ident: str) -> dict | None:
 
 
 def shown_kind(row: dict) -> str:
-    """The row's kind as the owner meets it: instructions that are left out count as excluded."""
-    kind = str(row.get("kind") or "")
-    return KIND_EXCLUDED if kind == KIND_INSTRUCTION and row.get("installable") is False else kind
+    """The row's kind as the owner meets it: a skill that is left out counts as excluded."""
+    return KIND_EXCLUDED if row.get("installable") is False else str(row.get("kind") or "")
 
 
 def browse(rows: list, *, search: str = "", category: str = "", kind: str = "", decided: str = "",
@@ -582,21 +623,21 @@ def _offered(entry: dict | None, *, held: bool = False) -> tuple[dict | None, In
     decision made later to leave it out does not take its repair away."""
     if entry is None:
         return None, InstallRefusal("not_found")
-    if entry.get("kind") == KIND_UPSTREAM_ONLY:
-        return None, InstallRefusal(
-            "upstream_only", "this Hermes skill carries code; the catalog installs instructions only",
-            tuple(f["path"] for f in entry.get("files") or [] if f.get("executable")))
-    if entry.get("kind") != KIND_INSTRUCTION:
-        return None, InstallRefusal("excluded", str(entry.get("reason") or ""))
     decided, why = decision(str(entry.get("slug") or ""))
+    if entry.get("kind") == KIND_EXCLUDED:
+        return None, InstallRefusal("excluded", str(entry.get("reason") or ""))
     if decided == EXCLUDED and not held:
         return None, InstallRefusal("excluded", why)
+    if entry.get("kind") == KIND_UPSTREAM_ONLY:
+        return None, InstallRefusal(
+            "upstream_only", "this Hermes skill carries code, so its files are not on this machine",
+            tuple(f["path"] for f in entry.get("files") or [] if f.get("executable")))
     return entry, None
 
 
 def catalog_record(target: Path, entry: dict) -> dict | None:
     """The provenance sidecar of ``target`` when a catalog install of ``entry`` wrote it
-    (plain folder, plain ``manifest.json``, ``source_catalog: vendored``, the entry's
+    (plain folder, plain ``manifest.json``, a ``source_catalog`` of ours, the entry's
     ``source_path`` and a ``source_files`` list); None for anything else: the owner's own
     skill, another source's import, the older network import of Hermes."""
     sidecar = target / "manifest.json"
@@ -607,7 +648,7 @@ def catalog_record(target: Path, entry: dict) -> dict | None:
     except (OSError, UnicodeDecodeError, json.JSONDecodeError):
         return None
     if not (isinstance(data, dict) and data.get("imported") is True and data.get("source") == INSTALL_SOURCE
-            and data.get("source_catalog") == "vendored"
+            and data.get("source_catalog") in CATALOG_INSTALLS
             and data.get("source_path") == f"{entry['path']}/SKILL.md"
             and isinstance(data.get("source_files"), list)):
         return None
@@ -622,7 +663,7 @@ def file_state(target: Path, record: dict) -> dict[str, list[str]]:
     root = target.resolve()
     for item in record.get("source_files") or []:
         rel = item.get("path") if isinstance(item, dict) else None
-        if not isinstance(rel, str) or (rel != "SKILL.md" and not safe_extra_path(rel)):
+        if not is_catalog_file(rel):
             continue
         parts = PurePosixPath(rel).parts
         if any(target.joinpath(*parts[:i + 1]).is_symlink() for i in range(len(parts))):

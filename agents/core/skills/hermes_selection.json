@@ -30,26 +30,33 @@
   "For training and serving models, not for a personal assistant.": [
    "accelerate", "axolotl", "chroma", "dspy", "evaluating-llms-harness", "faiss", "flash-attention", "lambda-labs", "llama-cpp", "modal",
    "nemo-curator", "peft", "pytorch-lightning", "saelens", "segment-anything-model", "serving-llms-vllm", "simpo", "slime", "tensorrt-llm", "torchtitan"],
-  "A special interest, not a personal assistant's work.": ["bioinformatics", "minecraft-modpack-server", "neuroskill-bci", "pokemon-player"]
+  "A special interest, not a personal assistant's work.": ["bioinformatics", "minecraft-modpack-server", "neuroskill-bci", "pokemon-player"],
+  "It carries programs. At least one of its Python scripts needs nothing but Python.": [
+   "ai-presenter-video", "cloudflare-temporary-deploy", "fastmcp", "fitness-nutrition", "github", "grounded-citations", "har-derived-api-client",
+   "memento-flashcards", "oss-forensics"],
+  "It carries programs. Its Python scripts need the network, a package or another program, which Nerva's closed container does not have.": [
+   "arxiv", "ast-grep", "canvas", "comfyui", "dcf-model", "drug-discovery", "evm", "excalidraw", "excel-author", "hyperliquid", "maps",
+   "meme-generation", "pixel-art", "polymarket", "reddit-reading", "rss-feeds", "solana", "stocks", "watchers", "youtube-content"],
+  "It carries programs, none of them a Python script, so Nerva runs none of them.": [
+   "auteur", "gitnexus-explorer", "here-now", "hyperframes", "manim-video", "p5js", "setup-wizard-generator", "system-atlas", "tldraw-offline"],
+  "It carries programs, and its text reads like an instruction to a model, so Nerva leaves it out of the list the model sees.": [
+   "darwinian-evolver"]
  },
  "excluded": {
   "The owner refused it on 2026-09-01 for the license of an earlier version. Taking it is a new decision of the owner.": [
-   "docx", "powerpoint", "xlsx"],
-  "It carries programs. Nerva copies text and data only, and does this itself.": [
-   "blocked-page-recovery", "comfyui", "github", "google-workspace", "grounded-citations", "microsoft-office", "stocks", "telephony", "watchers"],
-  "It carries programs. Nerva copies text and data only.": [
-   "ai-presenter-video", "anatomy", "arxiv", "ast-grep", "auteur", "canvas", "cloudflare-temporary-deploy", "darwinian-evolver", "dcf-model",
-   "drug-discovery", "evm", "excalidraw", "excel-author", "fastmcp", "fitness-nutrition", "gitnexus-explorer", "har-derived-api-client", "here-now",
-   "hyperframes", "hyperliquid", "kanban-video-orchestrator", "manim-video", "maps", "mcp-oauth-remote-gateway", "meme-generation",
-   "memento-flashcards", "oss-forensics", "p5js", "pdf", "pixel-art", "polymarket", "reddit-reading", "research-paper-writing", "rss-feeds",
-   "scrollcraft", "setup-wizard-generator", "solana", "system-atlas", "tldraw-offline", "unbroker", "youtube-content"],
+   "docx", "pdf", "powerpoint", "xlsx"],
+  "It does the work of the four office skills the owner refused on 2026-09-01. Taking it is a new decision of the owner.": ["microsoft-office"],
+  "It carries programs, and is larger than the owner's review can show whole.": ["anatomy", "research-paper-writing"],
+  "It carries programs, and Nerva's package check refuses a line in them.": ["scrollcraft"],
   "It holds files of a kind or size Nerva does not copy.": ["architecture-diagram", "concept-diagrams", "pretext", "pytorch-fsdp", "unsloth"],
   "It gets around a site's or a model's protections, or searches for people.": [
-   "domain-intel", "godmode", "obliteratus", "osint-investigation", "scrapling", "sherlock", "web-pentest"],
-  "It would spend money or send messages outside Nerva's own approvals.": ["imessage", "shop", "stripe-link-cli", "stripe-projects"],
+   "blocked-page-recovery", "domain-intel", "godmode", "obliteratus", "osint-investigation", "scrapling", "sherlock", "web-pentest"],
+  "It would spend money or send messages outside Nerva's own approvals.": [
+   "google-workspace", "imessage", "shop", "stripe-link-cli", "stripe-projects", "telephony", "unbroker"],
   "It opens this computer to the internet.": ["pinggy-tunnel"],
   "It is about running or changing Hermes, not Nerva.": [
-   "actual-setup", "hermes-agent", "hermes-agent-skill-authoring", "hermes-s6-container-supervision", "inspecting-hermes-desktop-dom"],
+   "actual-setup", "hermes-agent", "hermes-agent-skill-authoring", "hermes-s6-container-supervision", "inspecting-hermes-desktop-dom",
+   "kanban-video-orchestrator", "mcp-oauth-remote-gateway"],
   "The project no longer ships it in the version Nerva holds.": [
    "airtable", "audiocraft-audio-generation", "clip", "duckduckgo-search", "guidance", "honcho", "huggingface-hub", "huggingface-tokenizers",
    "instructor", "llava", "mpp-agent", "notion", "openclaw-migration", "outlines", "pinecone", "pinecone-research", "qdrant", "searxng-search",

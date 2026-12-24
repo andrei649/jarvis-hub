@@ -116,6 +116,11 @@ class Plan:
         return hashlib.sha256(told.encode("utf-8")).hexdigest()
 
 
+def runnable(path: str) -> bool:
+    """Whether a skill's file of this path is a script that can run here."""
+    return _SCRIPT.fullmatch(path) is not None
+
+
 def scripts_of(skill: Any) -> list[str]:
     """The scripts of a loaded skill that can be run here, in name order."""
     return sorted(path for path in getattr(skill, "view_files", None) or {} if _SCRIPT.fullmatch(path))

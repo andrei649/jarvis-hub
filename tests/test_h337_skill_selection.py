@@ -40,13 +40,14 @@ def test_each_skill_of_both_pins_has_exactly_one_decision_and_a_reason():
 def test_what_is_offered_can_be_installed_and_what_is_recommended_reaches_the_model():
     for slug, (decided, why) in hermes_catalog.selection().items():
         row = CATALOG.get(slug)
-        if decided != "excluded":
-            assert row["kind"] == "instruction", slug
+        if decided != "excluded":                        # with code: tests/test_h336_catalog_packages.py
+            assert row["kind"] == "instruction" or "carries programs" in why, slug
         if decided == "recommended":                     # nothing more is needed for it to work
+            assert row["kind"] == "instruction", slug
             assert not (row["injection_flags"] or row["required_env"] or row["required_credential_files"]), slug
             assert set(row["platforms"]) == {"linux", "macos", "windows"}, slug
-        if "refused" in why:
-            assert slug in hermes_catalog.REFUSED_BY_OWNER == frozenset(OFFICE) and row is None
+        if why.startswith("The owner refused"):
+            assert slug in hermes_catalog.REFUSED_BY_OWNER == frozenset(OFFICE) and (row is None or slug == "pdf")
         elif "carries programs" in why:
             assert row["reason"] == "carries_code", slug
         if "no longer ships" in why:
@@ -120,7 +121,7 @@ def test_the_upstream_pdf_skill_stays_outside_both_imports(owner, monkeypatch): 
     """Nerva's own Workspace reads and cites PDF scans (tests/test_workspace_ocr.py)."""
     monkeypatch.setattr(owner.orch.skill_importer, "import_from_hermes",
                         lambda *_a, **_k: pytest.fail("the network was asked"), raising=False)
-    for source, status, words in (("hermes-catalog", 422, "carries code, which the catalog does not install"),
+    for source, status, words in (("hermes-catalog", 422, "The owner refused it on 2026-09-01"),
                                   ("hermes", 404, "not found in hermes")):
         reply = owner.client.post("/skills/import", json={"source": source, "skill": "pdf"}, headers=ADMIN)
         assert (reply.status_code, words in reply.json()["error"]) == (status, True), reply.text
@@ -176,14 +177,16 @@ def test_the_search_the_preview_and_the_counts_say_what_an_install_would_do(owne
     assert {slug for tap, slug in rows if tap == "hermes"} == PINNED.keys()
     assert {slug for tap, slug in rows if tap == "hermes-catalog"} == CATALOG.keys()
     for (tap, slug), row in rows.items():
-        decided, why = hermes_catalog.decision(slug)
+        decided, why = (hermes_catalog.pin_decision if tap == "hermes" else hermes_catalog.decision)(slug)
         assert row["installable"] is (decided != "excluded"), (tap, slug)
         assert row["reason"] == ("" if row["installable"] else why), (tap, slug)
     view = owner.client.post("/api/skills/taps/preview", json={"tap": "hermes-catalog", "skill": "pinggy-tunnel"},
                              headers=ADMIN).json()
     assert (view["installable"], view["reason"]) == (False, hermes_catalog.decision("pinggy-tunnel")[1])
     offered = sum(decided != "excluded" for decided, _why in map(hermes_catalog.decision, CATALOG))
-    assert integrations_catalog.skills_summary()["installable"] == offered == 113
+    assert integrations_catalog.skills_summary()["installable"] == offered == 113 + 39
+    # The older pin copies no program, so it does not offer what carries one.
+    assert rows[("hermes-catalog", "arxiv")]["installable"] and "hermes-catalog" in rows[("hermes", "arxiv")]["reason"]
 
 
 def test_what_the_owner_refused_is_not_taken_from_that_repository_by_another_door(owner, monkeypatch):  # noqa: F811
@@ -240,9 +243,9 @@ def test_the_command_counts_and_filters_by_what_is_offered(owner):  # noqa: F811
         assert nerva.main(["skills", "catalog", *words], context=ctx) == 0
         return out.getvalue()
 
-    assert "113 installable, 55 carry code, 17 not offered" in said()
-    assert json.loads(said("--kind", "excluded", "--json"))["matched"] == 17
-    assert json.loads(said("--kind", "upstream_only", "--json"))["matched"] == 55
+    assert "113 installable, 39 with code that waits for your review, 33 not offered" in said()
+    assert json.loads(said("--kind", "excluded", "--json"))["matched"] == 33
+    assert json.loads(said("--kind", "upstream_only", "--json"))["matched"] == 39
     offered = json.loads(said("--kind", "instruction", "--json"))
     assert offered["matched"] == 113 and all(row["installable"] for row in offered["skills"])
 
@@ -264,7 +267,7 @@ def test_the_page_of_an_excluded_skill_says_so_and_does_not_send_the_owner_to_im
     pages = repo_root / "docs/hermes/catalog"
     index = (pages / "README.md").read_text(encoding="utf-8")
     for slug in PINNED:
-        decided, why = hermes_catalog.decision(slug)
+        decided, why = hermes_catalog.pin_decision(slug)
         page = (pages / f"{slug}.md").read_text(encoding="utf-8")
         assert ("request import" in page) is (decided != "excluded") and (why in page or decided != "excluded"), slug
         assert re.search(rf"^\| \[`{re.escape(slug)}`\].*\| {decided} \|$", index, re.M), slug

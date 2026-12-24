@@ -5,8 +5,8 @@ catalog**: they sit on disk, pinned to one upstream commit, and do nothing until
 one. This is the page Hermes keeps for its `optional-skills` (`hermes skills browse --source
 official`, `hermes skills install official/<category>/<skill>`), for Nerva.
 
-How it is built and refreshed (the vendor script, the manifest, why a skill with code is not
-installable) is in [`docs/hermes/ADOPT_LANE.md`](hermes/ADOPT_LANE.md) → "Skills (slice 3)".
+How it is built and refreshed (the vendor script, the manifest, how a skill with code is
+checked) is in [`docs/hermes/ADOPT_LANE.md`](hermes/ADOPT_LANE.md) → "Skills (slice 3)".
 
 ## What is in it (pin `9c0560f8`)
 
@@ -15,7 +15,7 @@ installable) is in [`docs/hermes/ADOPT_LANE.md`](hermes/ADOPT_LANE.md) → "Skil
 | Kind | Count | What you can do |
 |---|---|---|
 | installable (`instruction`) | 125 | install, repair. Instructions and plain data (`.md`, `.txt`, `.yaml`, `.yml`, `.json`, `LICENSE`) only |
-| carries code (`upstream_only`) | 55 | browse only: the list shows which code files it carries. The catalog refuses it (422) |
+| carries code (`upstream_only`) | 55 | read, install, repair, for 39 of them. The files are fetched, scanned and wait for your approval ([below](#a-skill-that-carries-code)) |
 | excluded | 5 | browse only, with the reason (HTML templates, or a reference over 256 KB) |
 
 By category:
@@ -45,7 +45,7 @@ By category:
 | `web` | 1 | 0 | 1 | 0 |
 
 Of the 125, Nerva leaves out 12 by [its own decision](hermes/ADOPT_LANE.md#what-nerva-recommends-offers-and-leaves-out-h337),
-so 113 can be installed and 17 of the 185 are not offered. The tables above count kinds of file, not decisions.
+so 113 can be installed, and of the 55 with code 16, so 39 can. 33 of the 185 are not offered. The tables above count kinds of file, not decisions.
 
 The live numbers are the catalog's own: `nerva skills catalog` prints them on its first line,
 and `GET /skills/imported` carries them as `hermes_catalog.decisions` (and the kinds as `counts`).
@@ -100,7 +100,7 @@ the admin token.
 nerva skills catalog                          # at most 100 rows, like `hermes skills browse`
 nerva skills catalog --search mail            # slug, name, category, description or tags
 nerva skills catalog --category mlops
-nerva skills catalog --kind upstream_only     # the skills that carry code, with their files
+nerva skills catalog --kind upstream_only     # the skills that carry code and are offered, with their files
 nerva skills catalog --limit 20 --json
 ```
 
@@ -119,8 +119,9 @@ nerva skills catalog install email/agentmail      # or: agentmail, official/emai
 Installing is an **owner action**: the admin token (`JARVIS_ADMIN_TOKEN`), through
 `POST /api/skills/catalog/install`, or the panel's **install** button. It does **not** need
 `DEV_MODE`, unlike every other skill import, because these bytes are pinned to one upstream
-commit, checked file by file against `agents/vendor/hermes/MANIFEST.json` before every write
-(a difference writes nothing and answers 503), and carry instructions only. A user token
+commit and checked file by file before every write: against `agents/vendor/hermes/MANIFEST.json`
+(a difference writes nothing and answers 503), or, for a skill with code, against the digests in the
+catalog. A user token
 cannot install; `POST /skills/import` (any source, the catalog's included) keeps its
 `DEV_MODE` gate.
 
@@ -130,6 +131,30 @@ validator, a folder of that name that you or another source wrote is left alone 
 the intent log as `skill.install`. An installed catalog skill has no more trust than any
 import: its text is read as data until you vouch for it, and a key it declares is offered to
 the code tool only after that.
+
+### A skill that carries code
+
+```bash
+nerva skills catalog install excalidraw           # the same command, or the panel's buttons
+```
+
+The catalog ships the sha256 of every file of these skills, not the files. **Read it** in the
+Skills Import panel fetches them and shows each file, what the package check found, what the skill asks for,
+which of its programs Nerva could run and which it never runs. Nothing is written.
+
+Installing fetches the files again from GitHub, at the catalog's commit, and refuses:
+
+- a file that is not the one the catalog names (422 `digest_mismatch`);
+- a package the check calls dangerous (403 `scan_dangerous`, with the line). `--force` does not change that;
+- a package your review could not show whole, or with a file that would run inside the hub (422
+  `package_too_large`, `package_unsafe`), or with a file that is not text (422 `invalid_skill`).
+
+What is installed waits in **PENDING SKILLS**, with the text of every file. Until you approve it no model is
+offered the skill and none of it runs. After that its Python scripts run only in the
+[closed container](#skill-sources-taps-and-setup-values), which has no network and only Python's own library. The
+reason beside each skill says whether one of its scripts is content with that. Shell and JavaScript files are never run by Nerva.
+Change a file and its scripts stop until you approve the files again. An update or a repair replaces the
+whole folder, keeps a copy of the old one, and needs your approval again; a file you added counts as an edit.
 
 ## Repair
 
@@ -301,10 +326,9 @@ skill installed from the marketplace has versions of its own and no entry here.
 
 ## What it does not do
 
-- **Skills that carry code** (55) are not installable from the catalog. Nerva's imports copy a
-  SKILL.md and plain data only; code reaches Nerva only as a marketplace package (an admin
-  install whose code is scanned and is not run in-process without a keyed signature or your
-  approval). A scanned, approved package path for these 55 is still open (Hermes ledger H336).
+- It gives a skill's script no network and no extra packages, so many of these scripts cannot do
+  their work here. You can read them, and run a copy yourself.
+- 16 of the 55 skills with code are left out by decision, with the reason in the list.
 - There is no uninstall verb here: remove the folder, or use the skill batch delete.
 
 ## Two official pins, on purpose

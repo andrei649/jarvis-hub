@@ -32,7 +32,7 @@ from agents.core.security.store_seal import MaskedEdit, restore_edit
 from agents.core.web_helpers import error_json, logger, nocache_json
 from agents.core import app_state
 from agents.core.app_state import get_orch
-from agents.core.skills import hermes_catalog, pinned_update
+from agents.core.skills import catalog_package, hermes_catalog, pinned_update
 from agents.core.skills.marketplace import BrokerOnlyInstall, StaleMarketplaceRevision
 from agents.core.skills.mutation_ledger import SkillLedgerError
 from agents.core.skills.bundles import MAX_MEMBER_PATH_CHARS
@@ -120,7 +120,7 @@ async def pinned_hermes_catalog():
         pin = _load_hermes_pin()
     except SkillImportError:
         return JSONResponse({"error": "Hermes pin unavailable"}, status_code=503)
-    decided = {entry.slug: hermes_catalog.decision(entry.slug) for entry in pin.skills}
+    decided = {entry.slug: hermes_catalog.pin_decision(entry.slug) for entry in pin.skills}
     return {"repository": pin.repository, "release_tag": pin.release_tag,
             "commit": pin.commit, "tree": pin.tree,
             "skills": [{"slug": entry.slug, "tier": entry.tier, "reference_count": len(entry.files),
@@ -976,6 +976,9 @@ def _import_refused(importer, skill_name, source) -> JSONResponse:
     reason, refusal = _import_outcome(importer)
     if reason == "ledger_unavailable":
         return _import_not_recorded(skill_name)
+    if reason == "write_failed":
+        return JSONResponse({"ok": False, "error": f"the files of the skill '{skill_name}' could not be put in place; "
+                                                    "nothing was installed", "reason": "write_failed"}, status_code=500)
     if reason == "name_taken":
         # H349: its SKILL.md declares the name of a skill installed from another folder.
         return JSONResponse({"ok": False, "error": f"the skill '{skill_name}' in {source} declares the name of a "
@@ -1019,6 +1022,10 @@ async def skills_import(req: Request):
         # Adopt lane slice 3: a skill of the vendored Hermes catalog, offline, through the
         # same _save_skill gates as the pinned import (no network call). Its bytes are
         # pinned to one upstream commit and verified against MANIFEST.json before a write.
+        # One that carries code (H336) is fetched, scanned and quarantined instead.
+        packaged = await _catalog_package(orch, skill_name)
+        if packaged is not None:
+            return packaged
         try:
             ok, refused = await hermes_catalog.install(orch.skill_importer, skill_name)
         except OSError:
@@ -1035,12 +1042,13 @@ async def skills_import(req: Request):
 
 
 async def _import_remote(orch, source: str, skill_name: str, body: dict, *,
-                         update_from: str | None = None, force: bool = False, site_pin=None):
+                         update_from: str | None = None, force: bool = False, site_pin=None, plan=None):
     """The one remote import: an exact pin, ``skill.install`` crossed before and after the
     fetch, governed egress per request, a quarantined copy pending review. ``POST
     /skills/import`` and a skill tap's install (H025, routers/skill_taps.py) both end here.
-    ``site_pin`` (H335) is the pin of an approved website or registry source; a request body
-    cannot carry one. ``update_from`` (H024, the update routes) is the commit the owner saw installed: the skill
+    ``site_pin`` (H335) is the pin of an approved website or registry source, or of a catalog
+    skill with code (H336, whose checked replacement is ``plan``); a request body cannot carry one.
+    ``update_from`` (H024, the update routes) is the commit the owner saw installed: the skill
     this source put there is then replaced in place, the old folder kept as a copy."""
     from agents.core.action_origin import current_action_origin
     from agents.core.kernel import Action, Verdict
@@ -1068,7 +1076,7 @@ async def _import_remote(orch, source: str, skill_name: str, body: dict, *,
         entry = next((item for item in pin.skills if item.slug == slug), None)
         if entry is None:
             return JSONResponse({"ok": False, "error": f"Skill '{skill_name}' not found in hermes"}, status_code=404)
-        decided, why = hermes_catalog.decision(slug)
+        decided, why = hermes_catalog.pin_decision(slug)
         if decided == hermes_catalog.EXCLUDED and update_from is None:
             return JSONResponse({"ok": False, "error": why, "reason": "excluded"}, status_code=422)
     elif site_pin is None:
@@ -1088,7 +1096,8 @@ async def _import_remote(orch, source: str, skill_name: str, body: dict, *,
     if refused_why:
         return JSONResponse({"ok": False, "error": refused_why, "reason": "excluded"}, status_code=422)
     expected_files = [{"path": path, "content_sha256": digest} for path, digest in expected_pin.references]
-    expected_source = source if source in {"hermes", "openclaw"} else source.rsplit("/", 1)[-1]
+    expected_source = (site_pin.kind if site_pin is not None else source if source in {"hermes", "openclaw"}
+                       else source.rsplit("/", 1)[-1])
     expected_install = {
         "kind": "skill.install", "action": "import", "name": slug, "source": expected_source,
         **expected_pin.identity(),
@@ -1097,8 +1106,11 @@ async def _import_remote(orch, source: str, skill_name: str, body: dict, *,
         "pinned": True, "requested_by": "owner", "approval_mode": "owner",
         "quarantined": True, "risk_tier": 3,
     }
-    plan, replacing = None, {}
-    if update_from is not None:
+    replacing = {}
+    if plan is not None:
+        expected_install.update(plan.payload())
+        replacing = {"update": plan}
+    elif update_from is not None:
         try:
             plan = await asyncio.to_thread(
                 pinned_update.prepare, orch.skill_importer.skills_dir, slug, repo=expected_pin.repo,
@@ -1314,6 +1326,79 @@ async def skills_imported():
                          "updates_opted_out": _opted_out_of_updates(orch.skill_importer)})
 
 
+#: What a code of the remote import means for a catalog skill with code, and what helps.
+_PACKAGE_WHY = {
+    "authorization_unavailable": "the action kernel could not be asked, so nothing was fetched",
+    "egress_denied": "the hub may not reach raw.githubusercontent.com, where the files of this skill are",
+    "fetch_failed": "GitHub did not give the hub every file of this skill; try again",
+    "source_identity_mismatch": "what GitHub answered is not this skill",
+    "digest_mismatch": "a file GitHub served is not the one the catalog names",
+    "install_denied": "the action kernel refused this install",
+    "invalid_skill": "a file of this skill is not text, or its SKILL.md is not valid",
+    "staging_failed": "the skill's files could not be written",
+}
+
+
+async def _catalog_package(orch, ident: str, *, repair: bool = False, force: bool = False,
+                           update: bool = False):
+    """H336 — install, repair or update a catalog skill that carries code; None when ``ident`` is
+    no such skill. The files are fetched at the catalog's commit, each checked against the digest
+    this release ships, the package is scanned, and it waits for the owner's review: nothing of
+    it runs, and no model is offered it, before the owner approves the files they read."""
+    from agents.core.skills import package_scan
+
+    importer = orch.skill_importer
+    try:
+        catalog, entry = await asyncio.to_thread(catalog_package.locate, ident)
+    except hermes_catalog.CatalogError as exc:
+        return _catalog_refusal(ident, hermes_catalog.InstallRefusal("catalog_unavailable", str(exc)))
+    if not catalog_package.carries_code(entry):
+        return None
+    slug = entry["slug"]
+    target = Path(importer.skills_dir) / slug
+    held = await asyncio.to_thread(hermes_catalog.catalog_record, target, entry) is not None
+    pin, refused = catalog_package.offered(catalog, entry, held=held)
+    if refused is not None:
+        return _catalog_refusal(ident, refused)
+    plan, about = None, {"skill": slug, "path": entry["path"], "commit": catalog.commit}
+    if repair or held:
+        try:
+            plan = await asyncio.to_thread(catalog_package.plan, Path(importer.skills_dir), pin, entry, force=force,
+                                           update=update)
+        except pinned_update.UpdateRefused as exc:
+            if exc.reason in ("local_edits", "not_installed", "not_from_catalog"):
+                return _catalog_refusal(ident, hermes_catalog.InstallRefusal(exc.reason, exc.message, exc.files))
+            return JSONResponse(exc.as_dict(), status_code=exc.status)
+        if plan.intact:
+            return {"ok": True, "action": "repair", "status": "intact", "changed": False, **about, "restored": [],
+                    "replaced": [], "backed_up": [], "backup_dir": "", "audited": False}
+    elif target.exists() or target.is_symlink():
+        return JSONResponse({"ok": False, "reason": "exists",
+                             "error": f"a skill folder or name '{slug}' is already taken by a skill the catalog did "
+                                      "not install; nothing was written. Remove or rename it first"}, status_code=409)
+    with package_scan.reporting() as scan:
+        result = await _import_remote(orch, hermes_catalog.REQUEST_SOURCE, slug, {}, site_pin=pin, plan=plan)
+    if isinstance(result, JSONResponse):
+        said = json.loads(bytes(result.body))
+        if said.get("reason") in _PACKAGE_WHY and "problems" not in said:
+            said["error"] = f"the catalog skill '{slug}' was not installed: {_PACKAGE_WHY[said['reason']]}. " \
+                            "Nothing was changed"
+            return JSONResponse(said, status_code=result.status_code)
+        return result
+    result.update(about, quarantined=True, changed=True, action="install" if plan is None else "repair",
+                  code_files=[f["path"] for f in entry["files"] if f.get("executable")],
+                  restored=list(plan.restored) if plan else [], replaced=list(plan.replaced) if plan else [],
+                  backed_up=list(plan.replaced) if plan else [], backup_dir=str(plan.backup or "") if plan else "")
+    if scan.get("findings"):
+        result["scan"] = scan
+    if plan is None:
+        result["audited"] = _record_intent(
+            orch, "skill.install", f"the owner installed {slug}, which carries code, from the Hermes catalog "
+                                   f"@{catalog.commit[:8]}; it waits for review",
+            {**about, "status": result["status"], "scan": scan.get("verdict"), "package_sha256": scan.get("content_sha256")})
+    return result
+
+
 def _catalog_refusal(skill_name, refused) -> JSONResponse:
     """Why the Hermes catalog did not hand a skill to the importer."""
     if refused.reason == "not_found":
@@ -1321,13 +1406,16 @@ def _catalog_refusal(skill_name, refused) -> JSONResponse:
                              "reason": "not_found"}, status_code=404)
     if refused.reason == "upstream_only":
         return JSONResponse({"ok": False, "reason": "upstream_only", "code_files": list(refused.files),
-                             "error": f"the Hermes skill '{skill_name}' carries code, which the catalog does "
-                                      "not install; nothing was written. Code reaches Nerva only as a "
-                                      "marketplace package: an admin install whose code is scanned and is "
-                                      "not run in-process without a keyed signature or the owner's "
-                                      "approval"}, status_code=422)
+                             "error": f"the Hermes skill '{skill_name}' carries code and was not fetched; nothing was "
+                                      "written. Install it from the catalog (POST /api/skills/catalog/install)"},
+                            status_code=422)
+    if refused.reason in ("package_too_large", "package_unsafe"):
+        return JSONResponse({"ok": False, "reason": refused.reason, "code_files": list(refused.files),
+                             "error": f"the Hermes skill '{skill_name}' is not installed: {refused.detail}; nothing "
+                                      "was written"}, status_code=422)
     if refused.reason == "excluded":
         return JSONResponse({"ok": False, "reason": "excluded", "why": refused.detail,
+                             **({"code_files": list(refused.files)} if refused.files else {}),
                              "error": f"the Hermes skill '{skill_name}' is not in the installable catalog "
                                       f"({refused.detail}); nothing was written"}, status_code=422)
     if refused.reason == "not_installed":
@@ -1388,9 +1476,10 @@ async def catalog_install(body: CatalogInstallBody):
     """H336 — the owner installs or repairs one skill of the vendored Hermes catalog
     (Hermes: ``hermes skills install official/<category>/<skill>``, ``repair-official``).
 
-    An admin route, for this catalog only: its skills are pinned to one upstream commit,
-    byte-verified against MANIFEST.json before every write, and carry instructions and
-    plain data only. ``POST /skills/import`` (admin too) takes the same catalog as source
+    An admin route, for this catalog only: its skills are pinned to one upstream commit and
+    byte-verified before every write. Those of instructions and plain data ship with the hub;
+    the files of one that carries code are fetched, scanned and quarantined for the owner's
+    review (:func:`_catalog_package`). ``POST /skills/import`` (admin too) takes the same catalog as source
     ``hermes-catalog`` without repair; its remote sources cross the action kernel and
     governed egress for each request. ``skill`` is a slug, ``<category>/<skill>``,
     the upstream path or ``official/<category>/<skill>``. A skill a catalog install already
@@ -1399,11 +1488,12 @@ async def catalog_install(body: CatalogInstallBody):
     keeps a copy first; with ``update`` a file the owner deleted or added refuses it as well.
     A write is recorded in the intent log as ``skill.install`` or
     ``skill.repair``."""
-    import asyncio
-
     orch = get_orch()
     if not orch or getattr(orch, "skill_importer", None) is None:
         return JSONResponse({"error": "not initialized"}, status_code=503)
+    packaged = await _catalog_package(orch, body.skill, repair=body.repair, force=body.force, update=body.update)
+    if packaged is not None:
+        return packaged
     try:
         result, refused = await hermes_catalog.owner_install(
             orch.skill_importer, body.skill, repair_it=body.repair, force=body.force, update=body.update,

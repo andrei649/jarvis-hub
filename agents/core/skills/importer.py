@@ -44,6 +44,7 @@ from . import mutation_ledger, package_scan
 from .remote_pin import RemoteImportAuthorization, RemoteImportRefused, RemoteSkillPin
 
 if TYPE_CHECKING:
+    from .catalog_package import PackagePin
     from .pinned_update import UpdatePlan
     from .site_sources import SitePin
 
@@ -592,7 +593,7 @@ class SkillImporter:
         )
 
     async def import_from_site(
-        self, skill_name: str, *, pin: "SitePin",
+        self, skill_name: str, *, pin: "SitePin | PackagePin",
         authorization: RemoteImportAuthorization | None = None,
         update: Optional["UpdatePlan"] = None,
     ) -> bool:
@@ -641,16 +642,17 @@ class SkillImporter:
         }
 
     async def _import_from_github(
-        self, repo: str, skill_name: str, *, pin: "RemoteSkillPin | SitePin | None",
+        self, repo: str, skill_name: str, *, pin: "RemoteSkillPin | SitePin | PackagePin | None",
         authorization: RemoteImportAuthorization | None, source: str,
         update: Optional["UpdatePlan"] = None,
     ) -> bool:
         self.last_refusal = []
         if pin is None:
             raise RemoteImportRefused("missing_pin")
+        from .catalog_package import PackagePin
         from .site_sources import SitePin
 
-        if not isinstance(pin, (RemoteSkillPin, SitePin)) or pin.repo != repo:
+        if not isinstance(pin, (RemoteSkillPin, SitePin, PackagePin)) or pin.repo != repo:
             raise RemoteImportRefused("invalid_pin")
         authorization = self._require_authorization(authorization)
         skill_slug = _safe_slug(skill_name)
@@ -667,6 +669,9 @@ class SkillImporter:
                 content = await self._fetch_exact_bytes(client, pin.url_of(path), digest,
                                                         budget=budget)
                 references[path.removeprefix(pin.entry_path.rsplit("/", 1)[0] + "/")] = content
+        package = isinstance(pin, PackagePin)
+        if package:
+            pin.accept(references)
         if pin.entry_path.endswith("/SKILL.md"):
             try:
                 skill_md = raw.decode("utf-8")
@@ -693,12 +698,13 @@ class SkillImporter:
             provenance={**pin.identity(),
                         "source_path": pin.entry_path,
                         "content_sha256": pin.content_sha256,
-                        "source_files": payload["files"], "quarantined": True,
+                        "source_files": pin.recorded_files() if package else payload["files"], "quarantined": True,
                         # The hub built this text; without its digest an edit could not be told.
                         **({} if manifest is None else {
                             "skill_md_sha256": hashlib.sha256(skill_md.encode("utf-8")).hexdigest()})},
             reference_files=references,
             update=update,
+            package=package,
         )
 
     def _parse_manifest(self, content: str, filename: str) -> Optional[dict]:
@@ -731,11 +737,13 @@ class SkillImporter:
         update: Optional["UpdatePlan"] = None,
         trust: str = package_scan.COMMUNITY,
         admission: Optional[package_scan.Admission] = None,
+        package: bool = False,
     ) -> bool:
         """Score one imported skill (H332), then write it (:meth:`_write_skill`), both off
         the event loop. A dangerous package writes nothing, and :meth:`outcome` says
         ``scan_dangerous`` with the report. ``trust`` is ``builtin`` only for bytes this release ships or pins;
-        ``admission`` is the answer for these same bytes when the caller has asked already."""
+        ``admission`` is the answer for these same bytes when the caller has asked already.
+        ``package``: ``reference_files`` are the files of a catalog skill with code (H336)."""
         self.last_refusal = []
         self.last_conflict = ""
         self.last_created = None
@@ -762,7 +770,7 @@ class SkillImporter:
             saved = await _off_loop(
                 self._write_skill, skill_name, source, skill_md_text=skill_md_text, manifest=manifest,
                 skill_md_bytes=skill_md_bytes, provenance=provenance, extra_files=extra_files,
-                reference_files=reference_files, update=update,
+                reference_files=reference_files, update=update, package=package,
                 review_note=admission.review_note(source) if admission.queued else "")
             if saved:
                 held = admission.queued or reference_files is not None or bool((provenance or {}).get("quarantined"))
@@ -783,6 +791,7 @@ class SkillImporter:
         reference_files: Optional[dict[str, bytes]] = None,
         update: Optional["UpdatePlan"] = None,
         review_note: str = "",
+        package: bool = False,
     ) -> bool:
         """Write one scored skill. ``extra_files`` (Adopt lane slice 3, the Hermes
         catalog) are supporting files of plain data (``references/x.md`` …) written beside
@@ -894,9 +903,12 @@ class SkillImporter:
             return sidecar
 
         if reference_files is not None:
+            from .hermes_catalog import safe_package_path
+
             # The complete verified directory is prepared away from the live name.
             # An existing owner copy (and its approval) is never replaced here without a plan.
             if update is None and (target_dir.exists() or target_dir.is_symlink()):
+                _OUTCOME.set(ImportOutcome(False, "exists"))
                 return False
             # An update keeps the install id, so the owner's pin and stored values stay with it.
             install_id = uuid.uuid4().hex if update is None else self._install_id(target_dir)
@@ -907,7 +919,10 @@ class SkillImporter:
             try:
                 (stage / "SKILL.md").write_bytes(body)
                 for relative, content in reference_files.items():
-                    if not relative.startswith("references/") or not _safe_reference_path(
+                    if package:
+                        if not safe_package_path(relative):
+                            return False
+                    elif not relative.startswith("references/") or not _safe_reference_path(
                         _skill_folder((provenance or {}).get("source_path", "")) + relative,
                         (provenance or {}).get("source_path", ""),
                     ):
@@ -924,6 +939,7 @@ class SkillImporter:
                 if update is not None:
                     update.publish(stage, _publish_stage_no_replace)
                 elif target_dir.exists() or target_dir.is_symlink():
+                    _OUTCOME.set(ImportOutcome(False, "exists"))
                     return False
                 else:
                     with mutation_ledger.mutation(target_dir, "import", actor="owner", origin=source, skill=new_name):
@@ -933,6 +949,7 @@ class SkillImporter:
                 logger.warning("Rejected skill import: the skill ledger could not record it", exc_info=True)
                 return False
             except OSError:
+                _OUTCOME.set(ImportOutcome(False, "write_failed"))
                 logger.warning("Could not atomically save verified Hermes skill '%s'", slug,
                                exc_info=True)
                 return False
@@ -1029,10 +1046,10 @@ class SkillImporter:
                 recorded = [f.get("path") for f in old.get("source_files", []) if isinstance(f, dict)]
             except (OSError, UnicodeDecodeError, json.JSONDecodeError, AttributeError):
                 recorded = []
-            from .hermes_catalog import safe_extra_path
+            from .hermes_catalog import safe_extra_path, safe_package_path
 
             for rel in recorded:
-                if isinstance(rel, str) and rel not in extras and safe_extra_path(rel):
+                if isinstance(rel, str) and rel not in extras and (safe_extra_path(rel) or safe_package_path(rel)):
                     stale = target_dir / rel
                     if _is_plain_file(stale, max_bytes=1 << 30) and _really_inside(stale, root):
                         stale.unlink()

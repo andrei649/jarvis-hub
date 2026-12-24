@@ -7,14 +7,16 @@
    An `installable` row is installed by POST /skills/import with source "hermes-catalog" or,
    from its buttons here, by the owner route POST /api/skills/catalog/install (admin, actA),
    which also repairs; a 409 `local_edits` names the edited files and offers a forced repair
-   that keeps a copy of each on the hub. An `upstream_only` row carries code and is shown with
-   its code files and no install button, an `excluded` row with its reason. A response without
+   that keeps a copy of each on the hub. An `upstream_only` row carries code: it is shown with
+   its code files, can be read before it is installed (POST /api/skills/taps/preview) and lands
+   held for review. One that is not offered shows its reason. A response without
    the key (an older hub) shows no catalog section at all — never an empty catalog. */
 import React, { useEffect, useState } from 'react';
 // The panels keep their last answer in a `note` state, so the kit's note style is noteS here.
 import { useApi, arr, mono, note as noteS, asLive, Card, State, Row, Tag, Btn, actA, inpS, Json } from '../panel-kit';
 import { apiDelete, apiGet, apiPost, apiPut } from '../api/client';
 import { readDemoMode } from '../demo-mode';
+import { PackageScan } from './package-scan';
 import { SourcePreview } from './skill-files';
 import { SkillSites } from './skill-sites';
 import { LABEL, MONO, IDENT } from '../theme/type';
@@ -422,7 +424,7 @@ export function SkillTaps({ onInstalled }: { onInstalled?: (skill: string) => vo
               <Tag>{String(r.tap)} @{String(r.commit || '').slice(0, 8)}</Tag>
               {arr(r, 'required_env').map((k: any) => <Tag key={`renv-${k}`} c="var(--amber)">needs {String(k)}</Tag>)}
               {arr(r, 'injection_flags').length ? <Tag c="var(--red)">injection-like text</Tag> : null}
-              {r.carries_code ? <Tag c="var(--amber)">has code (not copied)</Tag> : null}
+              {r.carries_code ? <Tag c="var(--amber)">{r.code_copied ? 'has code' : 'has code (not copied)'}</Tag> : null}
             </div>
             {r.description ? <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginTop: 2 }}>{String(r.description)}</div> : null}
             {!r.installable && r.reason ? <Note>not installable: {String(r.reason)}</Note> : null}
@@ -457,9 +459,9 @@ export function SkillTaps({ onInstalled }: { onInstalled?: (skill: string) => vo
 /** The views of the vendored catalog: every row is in one of the last three. */
 const CATALOG_VIEWS = {
   recommended: (r: any) => r.decision === 'recommended',
-  instruction: (r: any) => r.installable === true,
-  upstream_only: (r: any) => r.kind === 'upstream_only',
-  excluded: (r: any) => r.installable !== true && r.kind !== 'upstream_only',
+  instruction: (r: any) => r.installable === true && r.kind !== 'upstream_only',
+  upstream_only: (r: any) => r.installable === true && r.kind === 'upstream_only',
+  excluded: (r: any) => r.installable !== true,
 };
 
 export function SkillsImportPanel() {
@@ -533,8 +535,8 @@ export function SkillsImportPanel() {
     actA(IMPORT_PATH, { skill, source: sourceValue, ...(pin ? { pin } : {}) },
       (r: any) => {
         setBusy(false);
-        if (source === 'hermes-catalog' && r?.ok === true) {
-          /* The vendored catalog lane installs instruction-only bytes checked against their manifest. */
+        if (source === 'hermes-catalog' && r?.ok === true && r?.quarantined !== true) {
+          /* The vendored catalog lane: bytes checked against their manifest; one with code answers quarantined. */
           setNote({ ok: true, text: `imported · skill=${r.skill ?? '—'} · source=${r.source ?? '—'}` });
         } else if (r?.quarantined !== true || r?.status !== 'installed_review_required') {
           setNote({ ok: false, text: 'unexpected import response — reload the inventory before retrying' });
@@ -562,6 +564,17 @@ export function SkillsImportPanel() {
   /* H336 — the owner route; its own answer says what happened. */
   const [catBusy, setCatBusy] = useState('');
   const [catNote, setCatNote] = useState(null);   // {ok, text, edited?: {slug, files}}
+  /* A skill with code, read at the catalog's commit before it is installed. */
+  const [catPreview, setCatPreview] = useState<null | { slug: string; view?: any; error?: string }>(null);
+  const catalogPreview = (slug: string) => {
+    if (catPreview?.slug === slug) { setCatPreview(null); return; }
+    setCatPreview({ slug });
+    const land = (next: { view?: any; error?: string }) =>
+      setCatPreview((cur) => (cur?.slug === slug ? { slug, ...next } : cur));
+    apiPost(TAPS_PREVIEW_PATH, { tap: 'hermes-catalog', skill: slug }, { admin: true })
+      .then((view: any) => land({ view }))
+      .catch((err: any) => land({ error: `not shown · HTTP ${err?.status || '?'} · ${String(err?.body?.detail || refusal(err).text)}` }));
+  };
   const catalogInstall = (slug: string, repair: boolean, force = false) => {
     if (catBusy) return;
     setCatBusy(slug); setCatNote(null);
@@ -572,10 +585,11 @@ export function SkillsImportPanel() {
         const restored = arr(r, 'restored').map(String);
         const replaced = arr(r, 'replaced').map(String);
         const parts = [`${r && r.action === 'install' ? 'installed' : 'repair'} · ${r && r.skill != null ? r.skill : slug} · ${status}`];
+        if (r && r.quarantined) parts.push('nothing of it runs until you read and approve its files in PENDING SKILLS');
         if (restored.length) parts.push(`restored ${restored.join(', ')}`);
         if (replaced.length) parts.push(`replaced ${replaced.join(', ')} (a copy was kept)`);
         if (r && r.audited === false && r.changed) parts.push('not recorded in the intent log');
-        setCatNote({ ok: true, text: parts.join(' · ') });
+        setCatNote({ ok: true, text: parts.join(' · '), scan: r && r.scan });
         reload();
       },
       (err) => {
@@ -583,7 +597,7 @@ export function SkillsImportPanel() {
         setCatBusy('');
         const b: any = err && err.body;
         const edited = b && b.reason === 'local_edits' ? { slug, files: arr(b, 'files').map(String) } : null;
-        setCatNote({ ok: false, text: `refused · HTTP ${x.status || '?'} · ${x.text}`, edited });
+        setCatNote({ ok: false, text: `refused · HTTP ${x.status || '?'} · ${x.text}`, edited, scan: b && b.scan });
       });
   };
 
@@ -719,9 +733,9 @@ export function SkillsImportPanel() {
       {source === 'hermes-catalog' && (
         <Note>
           the vendored Hermes catalog installs offline from the bytes shipped with this hub, checked against
-          their manifest, through the same import gates (name check, provenance), with the same admin token. Only instruction skills
-          install; a skill that carries code is refused. The list is below — its buttons are the owner’s
-          install and repair.
+          their manifest, through the same import gates (name check, provenance), with the same admin token. A skill that
+          carries code is fetched from GitHub at the same commit, checked against the digests shipped with this hub,
+          scanned, and waits for your review. The list is below — its buttons are the owner’s install and repair.
         </Note>
       )}
 
@@ -781,7 +795,7 @@ export function SkillsImportPanel() {
               <>
                 <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
                   <select aria-label="catalog kind" value={catKind} onChange={(ev) => setCatKind(ev.target.value as keyof typeof CATALOG_VIEWS)} style={inpS}>
-                    {([['recommended', 'recommended'], ['instruction', 'installable'], ['upstream_only', 'carries code'],
+                    {([['recommended', 'recommended'], ['instruction', 'text only'], ['upstream_only', 'carries code'],
                       ['excluded', 'not offered']] as const).map(([view, words]) =>
                       <option key={view} value={view}>{words} ({catRows.filter((r) => r && CATALOG_VIEWS[view](r)).length})</option>)}
                   </select>
@@ -789,7 +803,8 @@ export function SkillsImportPanel() {
                     value={catQ} onChange={(ev) => setCatQ(ev.target.value)} />
                 </div>
                 {catShown.slice(0, CAT_LIMIT).map((r: any) => (
-                  <Row key={`cat-${r.path || r.slug}`}>
+                  <React.Fragment key={`cat-${r.path || r.slug}`}>
+                  <Row>
                     <div style={{ flex: 1, minWidth: 0 }}>
                       <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
                         <span style={{ ...mono, color: 'var(--accent-light)' }}>{String(r.slug || '—')}</span>
@@ -807,6 +822,12 @@ export function SkillsImportPanel() {
                       {arr(r, 'unmapped_keys').length
                         ? <Note>kept in its SKILL.md, not read by Nerva: {arr(r, 'unmapped_keys').map(String).join(', ')}</Note> : null}
                     </div>
+                    {r.installable === true && r.kind === 'upstream_only' && (
+                      <button className="tool-btn" aria-expanded={catPreview?.slug === String(r.slug)}
+                        aria-label={`read ${r.slug} first`} onClick={() => catalogPreview(String(r.slug))}>
+                        {catPreview?.slug === String(r.slug) ? 'close' : 'read it'}
+                      </button>
+                    )}
                     {r.installable === true && !r.installed_commit && (
                       <button className="tool-btn" disabled={!!catBusy}
                         aria-label={`install ${r.slug}`}
@@ -814,7 +835,7 @@ export function SkillsImportPanel() {
                         {catBusy === String(r.slug) ? 'installing…' : 'install'}
                       </button>
                     )}
-                    {r.kind === 'instruction' && r.installed_commit && (
+                    {r.kind !== 'excluded' && r.installed_commit && (
                       <button className="tool-btn" disabled={!!catBusy}
                         aria-label={`repair ${r.slug}`}
                         onClick={() => catalogInstall(String(r.slug), true)}>
@@ -822,12 +843,16 @@ export function SkillsImportPanel() {
                       </button>
                     )}
                   </Row>
+                  {catPreview?.slug === String(r.slug) && (catPreview.error ? <Fail>{catPreview.error}</Fail>
+                    : catPreview.view ? <SourcePreview view={catPreview.view} /> : <Note>reading and scanning…</Note>)}
+                  </React.Fragment>
                 ))}
                 {catShown.length > CAT_LIMIT && <Note>{catShown.length - CAT_LIMIT} more — narrow the filter</Note>}
                 {catShown.length === 0 && <Note>no catalog row matches</Note>}
                 {catNote && ((catNote as any).ok
                   ? <Good>{(catNote as any).text}</Good>
                   : <Fail>{(catNote as any).text}</Fail>)}
+                {catNote && <PackageScan scan={(catNote as any).scan} installed />}
                 {catNote && (catNote as any).edited && (
                   <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap', marginTop: 4 }}>
                     <Note>you edited {(catNote as any).edited.files.join(', ')}. A forced repair replaces them with the
@@ -843,8 +868,9 @@ export function SkillsImportPanel() {
                   installed skills are imports like any other: their text is read as data until you vouch for it, and a
                   key they declare is offered to the code tool only after that. Install and repair are <b>owner</b>
                   actions (admin token, POST {CATALOG_INSTALL_PATH}): the catalog is pinned,
-                  checked byte for byte against its manifest and carries instructions only. Repair restores deleted
-                  files and refuses over your edits unless you choose to replace them.
+                  checked byte for byte. A skill that carries code is not on this machine: installing it fetches its files,
+                  scans them and holds them in PENDING SKILLS.
+                  Repair restores deleted files and refuses over your edits unless you choose to replace them.
                 </Note>
               </>
             )}

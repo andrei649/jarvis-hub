@@ -832,17 +832,18 @@ def build_parser() -> argparse.ArgumentParser:
     catalog.add_argument("--search", "-q", default="", help="text in the slug, name, category, description or tags")
     catalog.add_argument("--category", "-c", default="", help="only this category (mlops, creative, ...)")
     catalog.add_argument("--kind", choices=("instruction", "upstream_only", "excluded"), default="",
-                         help="instruction (installable), upstream_only (carries code) or excluded (not offered)")
+                         help="instruction (text only), upstream_only (carries code) or excluded (not offered)")
     catalog.add_argument("--recommended", action="store_true", help="only what Nerva recommends (H337)")
     catalog.add_argument("--limit", "-n", type=int, default=100, help="at most this many rows (1-100)")
     catalog.add_argument("--json", action="store_true")
     catalog_verbs = catalog.add_subparsers(dest="catalog_action", required=False, metavar="action")
     catalog_install = catalog_verbs.add_parser(
-        "install", help="install one instruction skill from the catalog; works without DEV_MODE (admin)")
+        "install", help="install one skill from the catalog; one that carries code is fetched, scanned and waits "
+                        "for your review (admin)")
     catalog_install.add_argument("skill", help="<category>/<skill>, official/<category>/<skill> or the slug")
     catalog_install.add_argument("--json", action="store_true")
     catalog_repair = catalog_verbs.add_parser(
-        "repair", help="restore an installed catalog skill's deleted or edited files from the vendored "
+        "repair", help="restore an installed catalog skill's deleted or edited files to the catalog's "
                        "bytes (admin)")
     catalog_repair.add_argument("skill", help="<category>/<skill> or the slug")
     catalog_repair.add_argument("--force", "-f", action="store_true",
@@ -6265,23 +6266,41 @@ def _skill_verify(ns: argparse.Namespace, ctx: Context) -> int:
 _CATALOG_INSTALL_PATH = "/api/skills/catalog/install"
 
 
+def _say_package_waits(reply: Mapping[str, Any], ctx: Context) -> None:
+    """What the hub just placed of a skill that carries code, and what the owner does next."""
+    code = [str(path) for path in reply.get("code_files") or []]
+    if code:
+        ctx.say(f"  it carries code: {_plain(', '.join(code), 300)}")
+    scan = reply.get("scan") if isinstance(reply.get("scan"), Mapping) else {}
+    for found in [row for row in scan.get("findings") or [] if isinstance(row, Mapping)][:10]:
+        ctx.say(f"  the package check found: {_plain(found.get('path'), 120)}:{_plain(found.get('line'), 8)} "
+                f"{_plain(found.get('message'), 200)}")
+    ctx.say("  nothing of it runs, and no model is offered it, until you read and approve its files: "
+            "PENDING SKILLS on the Skills page")
+
+
 def _skill_catalog(ns: argparse.Namespace, ctx: Context) -> int:
     """H336 — ``nerva skills catalog``: Hermes's ``skills browse --source official`` (the
     catalog rows of ``GET /skills/imported``, filtered here and capped at 100 like Hermes),
     ``install`` and ``repair`` (``POST /api/skills/catalog/install``, admin, no DEV_MODE: the
-    vendored catalog is pinned, byte-verified and instruction-only). A skill that carries
-    code is listed with its code files and refused by the hub."""
+    catalog is pinned and byte-verified). The files of a skill that carries code are fetched
+    and scanned by the hub, and wait for the owner's review."""
     from agents.core.skills import hermes_catalog
 
     action = getattr(ns, "catalog_action", None)
     if action in ("install", "repair"):
         body = {"skill": ns.skill, "repair": action == "repair", "force": bool(getattr(ns, "force", False))}
         try:
-            reply = ctx.client().post(_CATALOG_INSTALL_PATH, body)
+            # The hub fetches a skill with code file by file before it answers.
+            reply = ctx.client().post(_CATALOG_INSTALL_PATH, body, timeout=600.0)
         except HubError as exc:
             if exc.status == 409 and "edited" in str(exc.reason):
                 ctx.err.write(f"{_plain(exc.reason, 400)}\nrerun with --force to replace them; a copy of each "
                               "edited file is kept on the hub\n")
+                return EXIT_FAILED
+            if exc.code in ("scan_dangerous", "kernel_denied", "install_denied", "egress_denied"):
+                # A 403 about this package, not about the token that was sent.
+                ctx.err.write(f"{_plain(exc.reason, 600)}\n")
                 return EXIT_FAILED
             raise
         if not isinstance(reply, Mapping) or reply.get("ok") is not True:
@@ -6297,7 +6316,8 @@ def _skill_catalog(ns: argparse.Namespace, ctx: Context) -> int:
             return EXIT_OK
         if reply.get("action") == "install":
             ctx.say(f"installed {name} from the Hermes catalog @{commit} ({_plain(reply.get('path'), 160)})")
-            ctx.say("  it is an imported skill: its text is read as data until you vouch for it")
+            if not reply.get("quarantined"):
+                ctx.say("  it is an imported skill: its text is read as data until you vouch for it")
         else:
             ctx.say(f"{'updated' if status == 'updated' else 'repaired'} {name} from the Hermes catalog @{commit}")
             for key, word in (("restored", "restored"), ("replaced", "replaced your edit of"),
@@ -6306,6 +6326,8 @@ def _skill_catalog(ns: argparse.Namespace, ctx: Context) -> int:
                     ctx.say(f"  {word} {_plain(rel, 200)}")
             if reply.get("backup_dir"):
                 ctx.say(f"  copies in {_plain(reply.get('backup_dir'), 300, keep_tail=True)}")
+        if reply.get("quarantined"):
+            _say_package_waits(reply, ctx)
         if not reply.get("audited"):
             ctx.say("note: the intent log could not record this change")
         return EXIT_OK
@@ -6330,12 +6352,12 @@ def _skill_catalog(ns: argparse.Namespace, ctx: Context) -> int:
     kinds = [hermes_catalog.shown_kind(row) for row in rows if isinstance(row, dict)]
     ctx.say(f"Hermes catalog @{_plain(str(catalog.get('commit') or '')[:8], 8)}: "
             f"{kinds.count(hermes_catalog.KIND_INSTRUCTION)} installable, "
-            f"{kinds.count(hermes_catalog.KIND_UPSTREAM_ONLY)} carry code, "
+            f"{kinds.count(hermes_catalog.KIND_UPSTREAM_ONLY)} with code that waits for your review, "
             f"{kinds.count(hermes_catalog.KIND_EXCLUDED)} not offered")
     for row in shown:
         kind = row.get("kind")
-        mark = "code" if kind == "upstream_only" else "installed" if row.get("installed_commit") \
-            else "excluded" if row.get("installable") is False else "install"
+        mark = "installed" if row.get("installed_commit") else "excluded" if row.get("installable") is False \
+            else "code" if kind == "upstream_only" else "install"
         where = f"{row.get('category')}/{row.get('slug')}" if row.get("category") else row.get("slug")
         line = f"  {mark:<9} {_plain(where, 70):<40} {_plain(row.get('description'), 90)}"
         ctx.say(line.rstrip())

@@ -3,6 +3,7 @@
 import React from 'react';
 import { Row, Tag, arr, mono, note as noteS } from '../panel-kit';
 import { LABEL } from '../theme/type';
+import { PackageScan } from './package-scan';
 
 const META: React.CSSProperties = { ...noteS, fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' };
 export const CODE_BOX: React.CSSProperties = { ...mono, fontSize: 'var(--n-fs-meta)', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere',
@@ -60,7 +61,7 @@ export function SourcePreview({ view }: { view: any }) {
           {findings ? `${findings} finding(s)` : scan.complete ? 'scanned · nothing found' : 'not scanned whole'}
         </Tag>
         {view.installed && <Tag>a skill of this name is installed</Tag>}
-        {view.carries_code && <Tag c="var(--amber)">carries code (not copied)</Tag>}
+        {view.carries_code && <Tag c="var(--amber)">{view.code_copied ? 'carries code' : 'carries code (not copied)'}</Tag>}
         {view.license && <Tag>{String(view.license)}</Tag>}
       </Row>
       {view.description && <div style={META}>{String(view.description)}</div>}
@@ -69,6 +70,12 @@ export function SourcePreview({ view }: { view: any }) {
         <span style={mono}>{String(view.commit)}</span>
       </div>
       {!view.installable && <div style={{ ...META, color: 'var(--amber)' }}>not installable: {String(view.reason || 'its source refuses it')}</div>}
+      {view.code_copied && <>
+        <PackageScan scan={view.package_check} />
+        {([['Nerva can run these, only in its closed container and only after your approval', 'runs_in_container'],
+          ['Nerva never runs these', 'never_run']] as const).filter(([, key]) => arr(view, key).length)
+          .map(([label, key]) => <div key={key} style={META}>{label}: <span style={mono}>{arr(view, key).join(', ')}</span></div>)}
+      </>}
       <div style={{ ...LABEL, fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginTop: 6 }}>SECURITY SCAN</div>
       {arr(scan, 'injection').map((r: any) => (
         <div key={`i-${r.path}`} style={{ ...META, color: 'var(--red)' }}>

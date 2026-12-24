@@ -248,7 +248,7 @@ const CATALOG = {
     { slug: 'agentmail', category: 'email', kind: 'instruction', installable: true,
       description: 'Give the agent its own inbox', required_env: ['AGENTMAIL_API_KEY'],
       unmapped_keys: ['metadata.hermes.homepage'], injection_flags: [], files: 6 },
-    { slug: 'comfyui', category: 'creative', kind: 'upstream_only', installable: false,
+    { slug: 'comfyui', category: 'creative', kind: 'upstream_only', installable: true, carries_code: true,
       description: 'Drive ComfyUI', code_files: ['scripts/run.py'], required_env: [], files: 9 },
   ],
 };
@@ -327,14 +327,56 @@ describe('SkillsImportPanel — the vendored Hermes catalog', () => {
     expect(screen.queryByRole('button', { name: 'install agentmail' })).toBeNull();
   });
 
-  it('shows a skill that carries code with its code files and no install button', async () => {
-    mockRoutes(() => null, { imported: [], hermes_catalog: CATALOG });
+  it('shows a skill that carries code, lets the owner read it, and says that it waits once installed', async () => {
+    const check = { verdict: 'caution', decision: 'queue', findings: [
+      { rule: 'x', category: 'y', severity: 'high', path: 'scripts/run.py', line: 7, message: 'starts another program' }] };
+    const fn = mockRoutes((u, method) => {
+      if (u === '/api/skills/taps/preview' && method === 'POST') {
+        return { status: 200, body: { tap: 'hermes-catalog', skill: 'comfyui', installable: true, carries_code: true, code_copied: true,
+          runs_in_container: ['scripts/run.py'], never_run: ['setup.sh'], package_check: check, scan: { complete: true, findings: 0 },
+          files: [{ path: 'scripts/run.py', size: 9, text: 'print(1)' }] } };
+      }
+      if (u === '/api/skills/catalog/install' && method === 'POST') {
+        return { status: 200, body: { ok: true, action: 'install', status: 'installed_review_required', skill: 'comfyui',
+          quarantined: true, changed: true, audited: true, scan: check } };
+      }
+      return null;
+    }, { imported: [], hermes_catalog: CATALOG });
     render(<SkillsImportPanel />);
     await waitFor(() => expect(screen.getByText(/HERMES CATALOG · vendored/)).toBeTruthy());
     fireEvent.change(screen.getByLabelText('catalog kind'), { target: { value: 'upstream_only' } });
     expect(screen.getByText('comfyui')).toBeTruthy();
     expect(screen.getByText(/code it carries: scripts\/run.py/)).toBeTruthy();
-    expect(screen.queryByRole('button', { name: 'install comfyui' })).toBeNull();
+    fireEvent.click(btn('read comfyui first'));
+    await waitFor(() => expect(screen.getByLabelText('text of scripts/run.py').textContent).toBe('print(1)'));
+    expect(bodyOf(posts(fn)[0])).toEqual({ tap: 'hermes-catalog', skill: 'comfyui' });
+    expect(screen.getByText(/It will be held for your review/)).toBeTruthy();
+    expect(screen.getByText(/only in its closed container/).textContent).toContain('scripts/run.py');
+    expect(screen.getByText(/Nerva never runs these/).textContent).toContain('setup.sh');
+    expect(screen.queryByText('carries code (not copied)')).toBeNull();
+    fireEvent.click(btn('install comfyui'));
+    await waitFor(() => expect(screen.getByText(/nothing of it runs until you read and approve its files/)).toBeTruthy());
+    expect(bodyOf(posts(fn)[1])).toEqual({ skill: 'comfyui', repair: false, force: false });
+    expect(screen.getAllByText(/starts another program/).length).toBe(2);
+  });
+
+  it('shows the line that refuses a dangerous package, and offers no install of one that is left out', async () => {
+    const left = { ...CATALOG.skills[1], slug: 'godmode', installable: false, decision: 'excluded', why: 'It gets around protections.' };
+    mockRoutes((u, method) => (u === '/api/skills/catalog/install' && method === 'POST'
+      ? { status: 403, body: { ok: false, reason: 'scan_dangerous', error: 'the package check refuses it',
+        scan: { verdict: 'dangerous', decision: 'block', findings: [
+          { rule: 'x', category: 'y', severity: 'critical', path: 'scripts/run.py', line: 3, message: 'runs what it downloads' }] } } }
+      : null), { imported: [], hermes_catalog: { ...CATALOG, skills: [...CATALOG.skills, left] } });
+    render(<SkillsImportPanel />);
+    await waitFor(() => expect(screen.getByText(/HERMES CATALOG · vendored/)).toBeTruthy());
+    fireEvent.change(screen.getByLabelText('catalog kind'), { target: { value: 'upstream_only' } });
+    expect(screen.queryByText('godmode')).toBeNull();
+    fireEvent.click(btn('install comfyui'));
+    await waitFor(() => expect(screen.getByText(/runs what it downloads/)).toBeTruthy());
+    expect(screen.getByText(/It cannot be installed or approved/)).toBeTruthy();
+    fireEvent.change(screen.getByLabelText('catalog kind'), { target: { value: 'excluded' } });
+    expect(screen.getByText('not offered: It gets around protections.')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'install godmode' })).toBeNull();
   });
 
   it('says why a skill is recommended or not offered, and offers no install for the second', async () => {
@@ -348,7 +390,7 @@ describe('SkillsImportPanel — the vendored Hermes catalog', () => {
     await waitFor(() => expect(screen.getByText(/HERMES CATALOG · vendored/)).toBeTruthy());
     const kinds = screen.getByLabelText('catalog kind');
     expect(Array.from((kinds as HTMLSelectElement).options).map((o) => o.textContent))
-      .toEqual(['recommended (1)', 'installable (2)', 'carries code (1)', 'not offered (1)']);
+      .toEqual(['recommended (1)', 'text only (2)', 'carries code (1)', 'not offered (1)']);
     fireEvent.change(kinds, { target: { value: 'recommended' } });
     expect(screen.getByText('A way of working on code that any model can follow.')).toBeTruthy();
     expect(btn('install spike').disabled).toBe(false);

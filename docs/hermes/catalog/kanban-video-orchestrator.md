@@ -24,7 +24,7 @@ instructions and does not establish that the skill is installed or executable in
 
 ## Owner path in Nerva
 
-Nerva leaves this skill out: It carries programs. Nerva copies text and data only.
+Nerva leaves this skill out: It is about running or changing Hermes, not Nerva.
 `POST /skills/import` answers 422 `excluded` for it. How the decisions are made and changed is in
 [the Adopt lane guide](../ADOPT_LANE.md#what-nerva-recommends-offers-and-leaves-out-h337).
 

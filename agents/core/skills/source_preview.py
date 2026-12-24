@@ -45,7 +45,7 @@ from ..code_guidance import (
     _ext,
     scan,
 )
-from . import command_text, hermes_catalog, taps
+from . import catalog_package, command_text, hermes_catalog, isolated_run, package_scan, taps
 from .readable import bounded
 
 #: How long the lines of one skill are read for commands (a few seconds for most, over this
@@ -109,6 +109,8 @@ class Source:
     #: Where each path is served; empty for a repository at a commit.
     urls: dict[str, str] = field(default_factory=dict)
     kind: str = "github"
+    #: An install copies the programs too (a catalog skill with code, H336).
+    code_copied: bool = False
 
 
 def locate(tap: str, skill: str) -> Source:
@@ -147,8 +149,8 @@ def _folder(entry_path: str) -> str:
 
 
 def _left_out(skill: str) -> str:
-    """Why Nerva's own decision leaves an upstream skill out (H337); "" when it is offered."""
-    decided, why = hermes_catalog.decision(skill)
+    """Why Nerva's own decision leaves a skill of the older pin out (H337); "" when it is offered."""
+    decided, why = hermes_catalog.pin_decision(skill)
     return why if decided == hermes_catalog.EXCLUDED else ""
 
 
@@ -158,16 +160,29 @@ def _in_catalog(skill: str) -> Source:
         entry = catalog.entry(skill)
         if entry is None:
             raise taps.TapRefused("skill_not_in_tap")
+        if catalog_package.carries_code(entry):
+            return _package(catalog, skill, entry)
         vendored = entry.get("kind") == hermes_catalog.KIND_INSTRUCTION
         local = hermes_catalog.verified_files(catalog, entry) if vendored else {}
     except hermes_catalog.CatalogError as exc:
         raise taps.TapRefused("store_unavailable", "the vendored catalog does not match its manifest") from exc
-    code = entry.get("kind") == hermes_catalog.KIND_UPSTREAM_ONLY
-    why = _left_out(skill) or ("" if vendored else "it carries code, which the catalog does not install" if code
-                               else str(entry.get("reason") or "it is not in the installable catalog"))
+    decided, why = hermes_catalog.decision(skill)
+    why = (why if decided == hermes_catalog.EXCLUDED else "" if vendored
+           else str(entry.get("reason") or "it is not in the installable catalog"))
     return Source(taps.BUILTIN_CATALOG, skill, "official", str(catalog.index.get("repository") or ""),
                   catalog.commit, str(entry.get("path") or ""), local=local, installable=not why, reason=why,
-                  carries_code=code, about=entry)
+                  about=entry)
+
+
+def _package(catalog: hermes_catalog.Catalog, skill: str, entry: dict) -> Source:
+    """A catalog skill with code: its files are read from GitHub, at the digests the catalog
+    holds. One that is left out is described from the catalog and nothing is fetched."""
+    pin, refused = catalog_package.offered(catalog, entry)
+    return Source(taps.BUILTIN_CATALOG, skill, "official", str(catalog.index.get("repository") or ""),
+                  catalog.commit, str(entry.get("path") or ""),
+                  ((pin.entry_path, pin.content_sha256), *pin.references) if pin else (), local=None if pin else {},
+                  installable=pin is not None, reason=refused.detail if refused else "", carries_code=True,
+                  code_copied=pin is not None, about=entry)
 
 
 async def read(source: Source, fetch: taps.Fetch) -> dict[str, bytes]:
@@ -199,12 +214,26 @@ def report(source: Source, files: dict[str, bytes], *, installed: bool) -> dict[
         "tap": source.tap, "skill": source.skill, "trust": source.trust, "repository": source.repository,
         "commit": source.commit, "folder": source.folder, "installable": source.installable,
         "reason": source.reason, "carries_code": source.carries_code, "installed": installed,
+        **(_programs(files) if source.code_copied else {}),
         "description": str(about.get("description") or ""), "version": str(about.get("version") or ""),
         "license": str(about.get("license") or ""), "tags": list(about.get("tags") or [])[:32],
         "access": {key: list(about.get(key) or [])[:64] for key in
                    ("required_env", "required_credential_files", "undeclared_env_mentions", "platforms")},
         "scan": _scan(files, raw), "files": shown, "more_files": more,
     }
+
+
+def _programs(files: dict[str, bytes]) -> dict[str, Any]:
+    """What an install of a package with code would do: the check that can refuse it (H332), which
+    of its programs Nerva can run, always in the closed container, and which it never runs."""
+    runs = [path for path in sorted(files) if isolated_run.runnable(path)]
+    check = package_scan.review(package_scan.files_of(files), trust=package_scan.COMMUNITY)
+    if check["decision"] != package_scan.BLOCK:
+        check["decision"] = package_scan.QUEUE          # however clean, it waits for the owner's review
+    return {"code_copied": True, "runs_in_container": runs,
+            "never_run": [path for path in sorted(files)
+                          if path not in runs and hermes_catalog.is_executable_file(path)],
+            "package_check": check}
 
 
 def _metadata(text: str) -> dict:

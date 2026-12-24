@@ -422,7 +422,7 @@ def _skill_record(manifest: Mapping) -> tuple[dict | None, str]:
         return None, "no tap can list the folder it came from"
     folder, slug = parts
     clean = _plain(name, 128) if isinstance(name, str) else slug
-    if manifest.get("source") == hermes_catalog.INSTALL_SOURCE and manifest.get("source_catalog") == "vendored":
+    if manifest.get("source") == hermes_catalog.INSTALL_SOURCE and manifest.get("source_catalog") in hermes_catalog.CATALOG_INSTALLS:
         return {"name": clean, "kind": "catalog", "identifier": f"{folder}/{slug}", "slug": slug,
                 "commit": commit, "content_sha256": sha}, ""
     repo = manifest.get("source_repository")
@@ -812,14 +812,15 @@ def _import(ns: argparse.Namespace, ctx) -> int:
             failed += 1
             outcome.update(result="mismatch", reason=skill["why"])
         if skill["step"] == "install":
+            wait: dict = {}
             if skill["kind"] == "optional":
                 path, body = OPTIONAL_INSTALL, {"name": skill["slug"]}
             elif skill["kind"] == "catalog":
-                path, body = CATALOG_INSTALL, {"skill": skill["identifier"]}
+                path, body, wait = CATALOG_INSTALL, {"skill": skill["identifier"]}, {"timeout": _UPDATE_WAIT}
             else:
                 path, body = TAP_INSTALL, {"tap": skill["tap"], "skill": skill["slug"]}
             try:
-                reply = client.post(path, body)
+                reply = client.post(path, body, **wait)
                 ok = isinstance(reply, Mapping) and (
                     reply.get("status") == "installed_review_required" if skill["kind"] == "optional"
                     else reply.get("ok") is True)
@@ -932,7 +933,7 @@ def _recorded_catalog_files(record: Mapping) -> dict[str, str]:
         rel = item.get("path") if isinstance(item, Mapping) else None
         sha = item.get("sha256") if isinstance(item, Mapping) else None
         if (isinstance(rel, str) and isinstance(sha, str)
-                and (rel == "SKILL.md" or hermes_catalog.safe_extra_path(rel))):
+                and hermes_catalog.is_catalog_file(rel)):
             out[rel] = sha
     return out
 
@@ -1113,7 +1114,7 @@ def _diff(ns: argparse.Namespace, ctx) -> int:
             ctx.say(_EDIT_WORDS[item["status"]].format(rel=rel))
             continue
         if not item["diff"]:
-            ctx.say(f"~ {rel}: you changed it (the bytes it was installed with are no longer on this "
+            ctx.say(f"~ {rel}: you changed it (the bytes it was installed with are not on this "
                     "machine, so no line diff)")
             continue
         for line in item["diff"].splitlines():
@@ -1432,9 +1433,11 @@ def _check(ns: argparse.Namespace, ctx) -> int:
     for row in catalog_rows:
         try:
             reply = client.post(CATALOG_INSTALL, {"skill": row["identifier"], "repair": True,
-                                                  "force": bool(ns.force)})
+                                                  "force": bool(ns.force)}, timeout=_UPDATE_WAIT)
             ok = isinstance(reply, Mapping) and reply.get("ok") is True
-            results.append({"skill": row["skill"], "result": "updated" if ok else "failed"})
+            held = {k: str(reply.get(k) or "") for k in ("previous_commit", "commit", "backup")} | {
+                "review_required": True, "folder": ""} if ok and reply.get("quarantined") else {}
+            results.append({"skill": row["skill"], "result": "updated" if ok else "failed", **held})
             failed += 0 if ok else 1
         except HubError as exc:
             failed += 1
@@ -1595,6 +1598,8 @@ def _opt(ns: argparse.Namespace, ctx) -> int:
 
 def installed_stock_folders(skills_dir: Path) -> list[str]:
     """Folder names under ``skills_dir`` whose sidecar says a catalog or optional install wrote them."""
+    from agents.core.skills.hermes_catalog import CATALOG_INSTALLS
+
     names = []
     try:
         with os.scandir(skills_dir) as iterator:
@@ -1609,7 +1614,7 @@ def installed_stock_folders(skills_dir: Path) -> list[str]:
             continue
         data = _sidecar(Path(entry.path))
         if data and data.get("imported") is True and (
-                (data.get("source") == "hermes" and data.get("source_catalog") == "vendored")
+                (data.get("source") == "hermes" and data.get("source_catalog") in CATALOG_INSTALLS)
                 or data.get("source") == OPTIONAL_SOURCE):
             names.append(entry.name)
     return names

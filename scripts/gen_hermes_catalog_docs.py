@@ -61,7 +61,7 @@ def _skill_page(pin, entry) -> str:
         )
     else:
         lines.append("None in this pin.")
-    decided, why = hermes_catalog.decision(entry.slug)
+    decided, why = hermes_catalog.pin_decision(entry.slug)
     lines.extend(["", "## Owner path in Nerva", ""])
     lines.extend([
         f"Nerva leaves this skill out: {why}",
@@ -119,7 +119,7 @@ def _index_page(pin) -> str:
         "| --- | --- | ---: | --- |",
     ]
     lines.extend(
-        f"| [`{entry.slug}`]({entry.slug}.md) | {entry.tier} | {len(entry.files)} | {hermes_catalog.decision(entry.slug)[0]} |"
+        f"| [`{entry.slug}`]({entry.slug}.md) | {entry.tier} | {len(entry.files)} | {hermes_catalog.pin_decision(entry.slug)[0]} |"
         for entry in entries
     )
     lines.append("")

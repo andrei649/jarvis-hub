@@ -487,12 +487,10 @@ def test_a_catalog_skill_is_shown_from_the_verified_copy_without_a_request(hub):
     shown = {f["path"]: f["sha256"] for f in view["files"]}
     assert shown == {f["path"]: f["sha256"] for f in entry["files"]}
     assert view["installable"] is True and hub.requests == []
-    # One that carries code is described and refused, never shown as installable.
-    code = next(e for e in hermes_catalog.load().index["skills"] if e["kind"] == hermes_catalog.KIND_UPSTREAM_ONLY
-                and hermes_catalog.load().entry(e["slug"]) is e)
-    view = preview(hub, taps.BUILTIN_CATALOG, code["slug"]).json()
-    assert view["installable"] is False and view["reason"] and view["files"] == []
-    assert view["scan"]["complete"] is False
+    # One that is left out is described from the catalog, never shown as installable or fetched.
+    view = preview(hub, taps.BUILTIN_CATALOG, "godmode").json()
+    assert view["carries_code"] and view["installable"] is False and view["reason"] and view["files"] == []
+    assert view["scan"]["complete"] is False and hub.requests == []
 
 
 def test_an_import_pin_skill_is_previewed_at_the_pin(hub, monkeypatch):

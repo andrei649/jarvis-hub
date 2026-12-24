@@ -42,6 +42,7 @@ INSTALL = "/api/skills/catalog/install"
 IMPORT = "/skills/import"
 SKILL = "agentmail"                      # optional-skills/email/agentmail: SKILL.md + references
 WITH_CODE = "comfyui"
+LEFT_OUT = "godmode"                     # carries code, and Nerva does not offer it
 
 
 def _entry(slug):
@@ -108,8 +109,8 @@ def test_a_user_token_cannot_install_and_skills_import_is_admin_only(owner, monk
 
 def test_code_excluded_and_unknown_skills_are_refused_and_nothing_is_written(owner):
     before = _tree(owner.home)
-    code = owner.client.post(INSTALL, json={"skill": WITH_CODE}, headers=ADMIN)
-    assert code.status_code == 422 and code.json()["reason"] == "upstream_only" and code.json()["code_files"]
+    code = owner.client.post(INSTALL, json={"skill": LEFT_OUT}, headers=ADMIN)
+    assert code.status_code == 422 and code.json()["reason"] == "excluded" and code.json()["code_files"]
     excluded = owner.client.post(INSTALL, json={"skill": "creative/pretext"}, headers=ADMIN)
     assert excluded.status_code == 422 and excluded.json()["reason"] == "excluded"
     for ident in ("no-such-skill", "../etc/passwd", "email/../../x", "nope/agentmail"):
@@ -226,7 +227,7 @@ class _FakeHub:
     def get(self, path):
         return self.request("GET", path)
 
-    def post(self, path, body=None):
+    def post(self, path, body=None, **_kw):
         return self.request("POST", path, body if body is not None else {})
 
 
@@ -245,7 +246,7 @@ def test_cli_browse_is_capped_at_100_and_says_so():
     hub = _catalog_hub()
     code, out, err = _cli(["skills", "catalog"], hub)
     assert code == EXIT_OK, err
-    assert "113 installable, 55 carry code, 17 not offered" in out
+    assert "113 installable, 39 with code that waits for your review, 33 not offered" in out
     assert "showing 100 of 185" in out
     assert sum(1 for line in out.splitlines() if line.startswith("  ") and not line.startswith("   ")) == 100
     code, out, _ = _cli(["skills", "catalog", "--json"], hub)
