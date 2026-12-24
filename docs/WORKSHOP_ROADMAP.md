@@ -130,6 +130,18 @@ criteria below still apply. Browser trials used disposable profiles.
 
 The benchmark holds the detailed run history. Update the summary here when a result changes the next action or closes a requirement.
 
+<a id="wp-18-closing-list"></a>
+
+### Proposed closing list for WP-18
+
+Written 2026-12-23. This is a proposal until the owner accepts it. The [trial register](research/2026-12-03-peer-trials.csv) leaves 179 of 240 pairs without a trial, and the row does not say which of them are enough. The proposal:
+
+1. One trial each in the ChatGPT, Claude and Google Antigravity apps, with the same two files and the same two prompts. Each trial includes an export and a restore. A failure is a valid result.
+2. Figma Make, Miro, Gemini Notebook and every other pair are optional. A later result can still be added to the register.
+3. The six Hermes cases stay out, because the [September 1 decision](decisions/2026-09-01-hermes-evaluation-scope-and-anthropic-skill-terms.md) withholds permission to install or run Hermes.
+
+The files, the prompts and the expected answers are in [the owner step](OWNER_TASKS.md#step-wp-18). Owner: write "accepted" and the date here, or change the list.
+
 ## Delivery sequence
 
 Priority follows the order of the four milestones. Row dependencies reference the numeric part of the WP ID. Each row can close independently when its acceptance case passes on the supported product surface. A source comparison or a local candidate can justify a priority; a release claim needs observed behavior on the integrated revision.
@@ -198,6 +210,8 @@ WP-02 and WP-04 through WP-17 have local acceptance evidence. Publication and ho
 ### Earlier backlog rows still open
 
 Of the 23 open checkboxes on December 5 (`WP-03`, `WP-18`, and 21 earlier rows), several point to the same owner decision or hardware gate. Use `python scripts/backlog.py show <ID>` for the acceptance evidence on each named row.
+
+**2026-12-23:** The exact owner steps for these rows are in [OWNER_TASKS.md](OWNER_TASKS.md#steps-that-finish-the-older-backlog-rows). DRA-45 is closed, because the evaluation it asked to track now has an owner entry, a protocol and a test. The evaluation itself has not been run and stays open as GAP-4.
 
 | Earlier rows | What remains |
 |---|---|

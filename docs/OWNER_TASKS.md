@@ -15,8 +15,8 @@
 
 Updated 2026-11-27 on integrated `main`. Use a disposable Nerva profile (`JARVIS_PROFILE=finish-check`) and synthetic content for live checks. Full verification details live in [FINISH_LINE_STATUS.md](FINISH_LINE_STATUS.md).
 
-- [ ] **Item 1 — live ChatGPT account turn pair (local → cloud → cloud with history consent).**
-  The [December walkthrough](WORKSHOP_ROADMAP.md) completed the local turn and the first ChatGPT reply with history off in a private profile. Only the history-sharing turn remains in that conversation. Proceed with synthetic history only after a separate decision to share it. The full sequence below also works for a fresh profile.
+- [ ] **Item 1 — live ChatGPT account turn pair (local → cloud → cloud with history consent).** <a id="item-1-chatgpt-turns"></a>
+  The [December walkthrough](WORKSHOP_ROADMAP.md) completed the local turn and the first ChatGPT reply with history off in a private profile. Only the history-sharing turn remains in that conversation. Proceed with synthetic history only after a separate decision to share it. The full sequence below also works for a fresh profile. *Why this is yours:* the last step sends earlier messages to your ChatGPT account and needs your consent. Steps corrected 2026-12-23.
   All routing, receipt, history-omission, local-note isolation, signed Windows selection lease (`F08`), Windows provider package store (`F08b`), and private-file SDDL hardening (`F14`) tests pass synthetically on Windows and Linux. Because `%LOCALAPPDATA%` on this machine inherits `SYSTEM76\CodexSandboxUsers:(RX)` and a capability SID (`S-1-15-3-...`), create an explicitly owner-private disposable folder for the check so `C:\dev\jarvis-hub\memory_logs` is left untouched:
   1. Run in PowerShell from `C:\dev\jarvis-hub`:
      ```powershell
@@ -25,11 +25,15 @@ Updated 2026-11-27 on integrated `main`. Use a disposable Nerva profile (`JARVIS
      icacls $dir /inheritance:r /grant:r "${env:USERDOMAIN}\${env:USERNAME}:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F"
      $env:JARVIS_HOME = $dir; .\START.bat
      ```
-     Then open Ledger → **Console → Start → Integrations**.
+     If you used another folder in December, put its path in the first line. Then open **Connect**, then **Integrations**.
   2. Connect **ChatGPT**, click **Refresh**, verify in [ChatGPT usage settings](https://chatgpt.com/settings/usage) that a short test fits your included plan allowance, and select an included ChatGPT model.
-  3. Open a new chat: send turn 1 on an installed **local** Ollama model and confirm the local model receipt on the reply.
-  4. Switch the chat picker to the selected **ChatGPT** model and send turn 2 **without** ticking history sharing — confirm the reply receipt names the ChatGPT model and that turn 1 was not sent.
-  5. Send turn 3 on **ChatGPT** **with** the per-send history confirmation ticked — confirm it recalls turn 1 and displays the ChatGPT model receipt.
+  3. Open the chat from the December walkthrough and read its first message. If that message holds a made-up label, go to step 5. Otherwise open a new chat on an installed **local** model, send `Remember this label: amber-kite-42. Reply with the label only.` and check that the reply names the local model.
+  4. Switch the chat to the selected **ChatGPT** model and send `Reply with the word ready.` with the normal send button. That button sends only the current message. The reply must name the ChatGPT model.
+  5. Decide whether the made-up messages above may go to ChatGPT. If not, stop and record "declined". If yes, stay on the same model and type `What label did I give you in my first message? Reply with the label only.` Press **Review earlier turns** (in Romanian **Revizuiește mesajele anterioare**), which appears after you type. Check the provider and the model in the window and press **Include and send** (**Include și trimite**).
+
+  It worked if the answer is the label, the reply names the ChatGPT model, and after a page reload all three replies still show their own model. If Nerva says that the history or the route changed, review again before you send.
+  To undo: press **Disconnect** beside ChatGPT, close the window and delete the folder from step 1. Your everyday profile is not touched.
+  Record: date, revision, model name, consent given or declined, and whether the label was right. Unblocks: part A of WP-03, and HEQ-1 if you chose to wait for this turn.
 - [ ] **Item 1 — make the daily data folder private so signed provider selection works outside the disposable check.**
   Measured 2026-11-29 / 2026-11-30: by default `C:\dev\jarvis-hub\memory_logs` (when `JARVIS_HOME` is unset) inherits `NT AUTHORITY\Authenticated Users:(OI)(CI)(M)` and `BUILTIN\Users:(OI)(CI)(RX)` from `C:\dev`, and `%LOCALAPPDATA%` inherits `SYSTEM76\CodexSandboxUsers:(OI)(CI)(RX)` plus capability SID `S-1-15-3-...`. Both signed selection (`selection_lease_windows.py`, `F08`) and the Windows provider package store (`store_windows.py`, `F08b`, merged in `#1448`) require the data root and `settings.db` to name only your account, `SYSTEM` (`*S-1-5-18`), and `Administrators` (`*S-1-5-32-544`).
   1. Stop the hub.
@@ -40,12 +44,746 @@ Updated 2026-11-27 on integrated `main`. Use a disposable Nerva profile (`JARVIS
      — or create `D:\NervaData` / `%LOCALAPPDATA%\Nerva\memory`, run the same `icacls` command on that folder, move `memory_logs\*` into it, and set `JARVIS_HOME` to that path.
   3. Note: hardening `C:\dev\jarvis-hub\memory_logs` removes read/write access for local `CodexSandboxOffline` / `CodexSandboxOnline` accounts on `memory_logs` (which is the intended boundary for private runtime state).
 - [x] **Item 6 — Windows governed browser on standard Chrome (done 2026-11-27).** Standard Google Chrome `158.0.8127.37` passed all 18 native governed Chromium runtime tests (`tests/test_browser_chromium_runtime.py`, including `test_session_snapshot_ref_survives_separate_owner_approved_call`) on Windows after the UAC split-token SDDL owner and Crashpad cleanup fix in `agents/core/browser_profile.py`.
-- [ ] **Item 8 — optional live MCP read against an open Godot, Photoshop or Figma session.**
+- [ ] **Item 8 — optional live MCP read against an open Godot, Photoshop or Figma session.** <a id="item-8-live-editor"></a>
   The [December walkthrough](WORKSHOP_ROADMAP.md) verified the Godot read across an editor restart using a simulated operator. The remaining check needs a name chosen and saved by the person using the editor, followed by a fresh read and reopen.
-  Blender `5.3` (`C:\Program Files\Blender Foundation\Blender 5.3\blender.exe`) already passes the real native roundtrip on this machine (`tests/test_blender_export.py::test_real_native_roundtrip`), as do HUD Godot exports (`frontend/src/test/godot-download.test.tsx`) and local MCP stdio/Figma loopback harness checks (`tests/test_finish_line_professional_tools.py`). Installed host targets verified read-only on 2026-11-30: Godot `4.7.2` (`...\Godot_v4.7.2-stable_mono_win64_console.exe`) and Adobe Creative Cloud 2026 (`C:\Program Files\Adobe\Adobe Photoshop 2026`). Whenever you want to exercise a live editor bridge:
-  1. Follow [`docs/professional-tool-smoke.md`](professional-tool-smoke.md) in a disposable synthetic directory (`C:\scratch\...`), ensuring `command[0]` points to an absolute `.exe` (such as `node.exe` or `C:\dev\jarvis-hub\.venv\Scripts\python.exe`, never a `.cmd` shim or `npx`/`uvx`).
-  2. Name one synthetic child node/layer (`>= 16` characters, absent from config/paths) in the open app and run the read-only smoke command via `& 'C:\dev\jarvis-hub\.venv\Scripts\python.exe' -m pytest ...` from [`docs/professional-tool-smoke.md`](professional-tool-smoke.md) to confirm Nerva's MCP client reads that exact marker.
+  Blender `5.3` (`C:\Program Files\Blender Foundation\Blender 5.3\blender.exe`) already passes the real native roundtrip on this machine (`tests/test_blender_export.py::test_real_native_roundtrip`), as do HUD Godot exports (`frontend/src/test/godot-download.test.tsx`) and local MCP stdio/Figma loopback harness checks (`tests/test_finish_line_professional_tools.py`). Installed host targets verified read-only on 2026-11-30: Godot `4.7.2` (`...\Godot_v4.7.2-stable_mono_win64_console.exe`) and Adobe Creative Cloud 2026 (`C:\Program Files\Adobe\Adobe Photoshop 2026`).
+  **Corrected 2026-12-23:** the repository has its own read-only Godot bridge, `scripts/mcp_godot_bridge.py`, so this check needs no server from anyone else. *Why this is yours:* the edit has to be made by a person. About 10 minutes:
+  1. In Godot 4.7.2 create an empty project in `C:\scratch\godot-smoke`. Add a 2D scene with one child node. Give the node a name you choose, at least 16 characters and used nowhere else. Save the scene as `main.tscn` and set it as the main scene.
+  2. Save this as `C:\scratch\godot-connection.json`. Do not write the node name in it:
+     ```json
+     {
+       "command": ["C:/dev/jarvis-hub/.venv/Scripts/python.exe", "C:/dev/jarvis-hub/scripts/mcp_godot_bridge.py"],
+       "project": "C:/scratch/godot-smoke",
+       "tool": "inspect_godot_scene",
+       "arguments": {"project": "{project}"}
+     }
+     ```
+  3. In PowerShell from `C:\dev\jarvis-hub`, with your node name in the second line:
+     ```powershell
+     $env:NERVA_PRO_SMOKE_GAME_ENGINE = 'C:\scratch\godot-connection.json'
+     $env:NERVA_PRO_SMOKE_GAME_ENGINE_MARKER = '<your node name>'
+     & .\.venv\Scripts\python.exe -m pytest "tests/test_finish_line_professional_tools.py::test_professional_tool_reads_current_object[game_engine]" -rA
+     ```
+     It must say `PASSED`. `SKIPPED` means that the two variables are not set in this window.
+  4. Close Godot, open the project again, check that the node is still there and run the last command once more. The bridge reads the saved scene, so save before each run.
+
+  It worked if both runs say `PASSED`. To undo: delete `C:\scratch\godot-smoke` and the JSON file.
+  Record: date, revision, Godot version and both results. Unblocks: part B of WP-03.
+  Photoshop and Figma stay optional and need a server of your own: [`docs/professional-tool-smoke.md`](professional-tool-smoke.md). The first entry of `command` must be an absolute `.exe`, never a `.cmd` shim or `npx`/`uvx`.
 - [x] **Item 9 — Ledger HUD, removals and finish-line stack integrated onto `main` (2026-11-27).** Worldview/Argus removal, non-Telegram messaging removal, `#1392`–`#1426`, incremental Obsidian vault live memory, regenerated `v2` + `workspace` bundles, and Windows/Ubuntu CI fixes are integrated onto `main`.
+
+## Steps that finish the older backlog rows
+
+Written 2026-12-23. These are the parts of older [backlog](../BACKLOG.md) rows that only you can do. The steps you can start now come first. The steps that wait for a repository fix come after them, and each one names the fix. In both groups, the step that unblocks the most for the least time comes first, unless it needs an earlier step.
+
+At the end of a step, write the result under it: the date, the revision (`git rev-parse --short HEAD`) and what the step asks for. If something does not happen as described, stop and write what you saw. Never write a password, a token, message text or an account name.
+
+Commands are for PowerShell. In every new window run this first:
+
+```powershell
+cd C:\dev\jarvis-hub
+.\.venv\Scripts\Activate.ps1
+```
+
+If Windows refuses the second line, write `.\.venv\Scripts\python.exe` wherever a step says `python`. Page names are those of the default Ledger look. Some pages stay hidden until you press **N more pages** in the page list. The hub answers at `http://127.0.0.1:8080/v2` unless a step gives another port.
+
+<a id="step-decisions"></a>
+### Decisions - answers that need no other work
+
+About 30 minutes for all of them. Each answer closes its row or gives it a dated reason to stay open.
+
+| Decision | Options and what each leads to | Recommendation and reason | Write the answer in |
+|---|---|---|---|
+| **HEQ-1.** Is finish-line item 1 met? | *Accept the December walkthrough.* An agent marks item 1 as passed and closes HEQ-1. *Wait for part A of [WP-03](#step-wp-03).* The row stays open until that turn passes. | Accept. In one chat a local model and your ChatGPT model both answered, and after reopening both replies still named their model ([row WP-03 of the evidence table](WORKSHOP_ROADMAP.md#local-acceptance-evidence)). That is what item 1 asks. | [The finish-line decision](decisions/2026-11-25-nerva-finish-line.md): "Item 1 accepted on the December walkthrough. Sharing earlier turns stays with WP-03." |
+| **GAP-4.** Keep the Hermes comparison? | *Retire.* The row closes, and criteria S1 and S2 in [NERVA_VISION.md](../NERVA_VISION.md) stay unmeasured. *Keep on hold.* The row stays open and nothing is scheduled. *Ask for a review of `9c0560f8`*, the newer version that [the runtime in this repository](hermes/RUNTIME_INTEGRATION.md) names. It is inspection only and still no permission to run Hermes. | Retire. Since 2026-11-25 Hermes is only a reference and no finish-line item depends on it. The December 3 review of v2026.8.3 ended in HOLD: 129 advisory groups on 21 packages, and no verified parts list, provenance or complete licence coverage. | [The September 1 decision](decisions/2026-09-01-hermes-evaluation-scope-and-anthropic-skill-terms.md), with the date: "GAP-4 retired", "GAP-4 on hold" or "Review of 9c0560f8 requested" |
+| **DRA-58.** Keep the separate Hermes adapter, issue #804? | *Retire.* The row closes, and you close the issue. *Keep blocked.* It may be asked for again only when the review passes, task mediation works for real task kinds (DRA-59) and the test setup is proposed exactly as [the preflight](nerva2/EXECUTION_PROVIDER_E8_1C_PREFLIGHT.md) lists it. | Retire, in the same note as GAP-4. The repository already holds another Hermes runtime, off by default, and your [November 10 decision](decisions/2026-11-10-hermes-integration-by-feature.md) counts it as a delivery lane. | The same note: "E8.1c retired" or "E8.1c stays blocked". Add one more sentence: does the September 1 rule (no install, no run) also cover that runtime? Until you answer, agents follow the rule. |
+| **DRA-60.** Must a second person accept every merge, issues #906 and #846? | *No.* #906 is re-scoped and closed, and merges follow `selfdev-policy.json`. *Yes.* GitHub blocks every merge until a second trusted account approves, so the hourly job stops merging alone. | No. "Yes" would reverse your decisions of 2026-08-29 and 2026-10-26. Either answer removes only the #906 condition of gate B7. Gates E5 and E8 still wait for their other conditions. | Issue #906. The steps are under this table. |
+| **Browser tests on pull requests** | *Keep them off.* A failure shows after the merge or in the nightly run, and the row closes. *Run a short set.* Possible once an agent has built one and ten runs show that the whole job, installation included, takes about three minutes. *Run the full set when the web app changes.* This is above the three-minute limit of decision D1, which you would have to change in writing. | Keep them off for now. One full Chromium pass takes about eight minutes before installation, and you can test any branch by hand, as shown below. | [The September 2 decision](decisions/2026-09-02-cto-ci-posture-and-1.0-freeze.md), under D1 |
+| **Pillow advisory GHSA-rr9w-vmjp-9cg9**, no fixed release yet | *Keep the audit red* until a fixed Pillow is out. The hourly job merges nothing meanwhile. *Approve a dated exception* for this one advisory. Every other finding still fails the check. | Already decided on 2026-12-23: you approved the exception (commit `cbc3d4c`, comment in `.github/workflows/security.yml`). The crash needs Pillow's `ImageMath`, which Nerva never calls. | Nothing to do. An agent removes the exception when a fixed Pillow ships. |
+
+**DRA-60, if the answer is no (5 minutes).**
+
+1. Write under issue #906: `Re-scoped. A second approval is not enforced. Merges follow selfdev-policy.json. The state library stays in the repository, unused.`
+2. In the same comment say what gate B7 needs instead, for example the seven nights that [NERVA_2_ROADMAP.md](NERVA_2_ROADMAP.md) lists for 1.3.0.
+3. Close #906 and tick the matching steps of #846.
+
+**DRA-60, if the answer is yes (30 minutes).**
+
+1. Strike the item "Turn off Require review from Code Owners and any required-approvals count" under "De-gate merges" below.
+2. On GitHub open **Settings**, then **Collaborators**, and give a second trusted account write access. The author of a pull request cannot approve it.
+3. Open **Settings**, **Rules**, **Rulesets**, **New branch ruleset**. Target the default branch, set **Enforcement** to **Active** and leave the bypass list empty.
+4. Tick **Require a pull request before merging** with **Required approvals** at 1, **Dismiss stale pull request approvals when new commits are pushed**, and **Require approval of the most recent reviewable push**.
+5. Check it:
+   ```powershell
+   (gh api repos/andrei649/jarvis-hub/rules/branches/main | ConvertFrom-Json) | Where-Object type -eq pull_request | Select-Object -ExpandProperty parameters
+   ```
+   It must show `required_approving_review_count` 1, `dismiss_stale_reviews_on_push` True and `require_last_push_approval` True. It shows rulesets only. Older rules are under **Settings**, **Branches**.
+6. Try it on a small test pull request. It must be blocked, open after the second account approves, and be blocked again after one more push.
+
+To undo it, open the ruleset and set **Enforcement** to **Disabled**.
+
+**Browser tests by hand, on one branch.**
+
+```powershell
+gh workflow run e2e.yml --ref <branch> -f browsers=chromium -f iterations=1
+gh run list --workflow e2e.yml --branch <branch> --limit 1
+```
+
+If you choose the full set, an agent adds a pull request trigger for `frontend/**`, `agents/web/v2/**`, `agents/web/workspace/**` and `.github/workflows/e2e.yml`. Never mark that check as required. It does not run on other changes, and a required check that never runs blocks the merge.
+
+Seven Hermes rows (H169, H170, H171, H172, H178, H179 and H183) belong to the frozen Tauri desktop shell. Lifting the freeze in [the finish-line decision](decisions/2026-11-25-nerva-finish-line.md) would reopen them.
+
+**You can start these now.**
+
+<a id="step-telegram"></a>
+### Telegram bot - you can talk to Nerva from your phone and approve its replies
+
+About 15 minutes.
+
+Why this is yours: only you can create a bot under your Telegram account, and the token gives full control of it.
+
+1. In Telegram open **@BotFather**, send `/newbot` and follow the questions. Keep the token private.
+2. Check that the kernel switch is off. `NERVA_ACTION_KERNEL` must be `0` or absent in `.env`, and the window that starts the hub must not set it. While it is on, a reply is sent without waiting for you and this check cannot pass.
+3. Open **Connect**, then **Channels**. Under Telegram save **Bot token (from @BotFather)**. Restart the hub, because channels are connected only at start. The log must say `Telegram channel wired with bot token`.
+4. From your phone send the bot `hello`. It must answer that your message is awaiting approval by the owner.
+5. Run `python scripts/nerva.py pairing list`. The line that starts with `telegram` shows your numeric user id. Save it in **Connect**, **Channels**, field **Owner Telegram user ids**, and restart the hub.
+6. Send `hello` again. Nerva must answer it.
+7. Open **Connect**, then **Inbox**, choose the Telegram thread, write `approved reply check` and send it. Nothing may arrive on the phone yet.
+8. Open **Work**, then **Decisions**. Check the text and the destination on the card and approve it.
+9. Repeat step 7 with another text and reject the card.
+
+You can set `TELEGRAM_BOT_TOKEN` and `TELEGRAM_ALLOWED_USER_IDS` in `.env` instead. Those values win over the page.
+
+It worked if the approved text arrived once, only after you approved it, and the rejected text never arrived. As an administrator, `GET /api/channels/deliveries` shows one new `sent` row.
+
+If the bot is silent, open `http://127.0.0.1:8080/status` and look at the `telegram` channel. `unauthorized` means a wrong token. `conflict` means that another program uses the same bot. [TROUBLESHOOTING.md](TROUBLESHOOTING.md) has the rest.
+
+To undo: clear both fields, restart the hub and send `/revoke` to @BotFather.
+
+Record: date, revision, yes or no for steps 6, 8 and 9. Never the token.
+
+Unblocks: the Telegram row and the checks P16, P17, P18, P20, P22 and P25 below.
+
+<a id="step-nws-21"></a>
+### NWS-21 - the pilot can be installed at a company from a version you approved
+
+10 minutes. Steps: [the corrected pilot tag item](#nws-21-pilot-tag). Unblocks: installing the pilot, and upgrading it from one named version to the next.
+
+<a id="step-sw-01"></a>
+### SW-01 - you know which Nerva is running, and five daily tasks are on record
+
+About 45 minutes, then five tasks during a normal week.
+
+Why this is yours: only you know which five tasks you repeat and how the assistant you use now handles them. Agents may not install or run Hermes.
+
+1. Create a separate profile once, then start it:
+   ```powershell
+   python scripts/nerva.py profile create trial
+   python scripts/nerva.py -p trial profile status
+   python scripts/nerva.py profile start trial --port 8130 --check
+   python scripts/nerva.py profile start trial --port 8130
+   ```
+   Write down the `data root` line. This profile has none of your accounts or schedules.
+2. Open `http://127.0.0.1:8130/v2/` and click the version at the bottom. **Data profile** must say `trial`. **Loaded UI** and **Served UI** must match. **Backend startup revision** and **On-disk revision** must match. **Configured model** must be the local model you expect.
+3. Type a draft without sending it. Stop the hub with Ctrl+C and open the version again. You should see **Backend offline** and still have the draft. Copy the draft, start the hub with the last command and reload. The profile must still be `trial`.
+4. The next time you update the checkout, open the version before you restart. You should see **Versions differ**. Restart and check that the warning is gone.
+5. Choose five tasks you do every week. The roadmap suggests: resume a long chat after an outage, turn a file into a corrected Workshop export, correct a remembered fact, run a trusted procedure, recover a scheduled result. Replace any that you do not use.
+6. Do each task once in the assistant you use now. Interrupt one of them on purpose. In a private file outside the repository write: date, task, product and version, model, input type, result, minutes, retries, times you stepped in, lost context, wrong destination. Do not write prompt text.
+
+It worked if step 3 returned the same profile, step 4 showed a warning that a restart cleared, and the private file has five rows with one marked as interrupted.
+
+To undo: when all SW steps are finished, stop the trial hub and delete the folder shown as `data root`.
+
+Record: date, revision and `five tasks recorded: yes`.
+
+Unblocks: SW-02 to SW-06 on your machine.
+
+<a id="step-wp-03"></a>
+### WP-03 - two short walkthroughs close the last open Workshop checks
+
+About 15 minutes. A: [share earlier turns with ChatGPT](#item-1-chatgpt-turns), 5 minutes. B: [edit something in Godot and let Nerva read it](#item-8-live-editor), 10 minutes. You can record each one separately. Unblocks: WP-03, and HEQ-1 if you chose to wait for the history turn.
+
+<a id="step-phone"></a>
+### Phone clients - one written promise about what works on a phone
+
+20 minutes.
+
+Why this is yours: it is a promise about what will be kept working, and it needs your phone.
+
+- **A. The web HUD in the phone's browser is supported, and the native app stays frozen.** Recommended. The browser checks already pass at phone sizes and nothing new has to be built.
+- **B. No phone client is supported for now.** The web HUD may work, but a phone defect does not block a release.
+- **C. The native app is supported.** This ends the freeze in [the finish-line decision](decisions/2026-11-25-nerva-finish-line.md) and adds a second client to maintain.
+
+Try it before you choose A:
+
+1. In one window:
+   ```powershell
+   $env:JARVIS_USER_TOKEN = python -c "import secrets; print(secrets.token_urlsafe(32))"
+   $env:JARVIS_USER_TOKEN
+   $env:JARVIS_HOST = "0.0.0.0"
+   python scripts/doctor.py
+   .\START.bat
+   ```
+   The second line prints the token that you will type on the phone. The `bind_is_loopback` row must say `non_loopback_with_token`. If Windows asks about the network, allow private networks only.
+2. Run `ipconfig` in another window and read the IPv4 address of your network adapter.
+3. On the phone, on the same Wi-Fi, open `http://<that address>:8080/v2` and enter the token.
+4. Send a message, stop a long answer, open Galaxy and go back, rotate the phone, lock it for a minute and continue. Nothing may be cut off or unreachable.
+5. Voice needs HTTPS, because phone browsers block the microphone on plain `http`. To test it, put Tailscale Serve or Caddy in front, add its name to `JARVIS_ALLOWED_HOSTS` and its address to `JARVIS_TRUSTED_PROXIES`. [PHONE_ACCESS.md](PHONE_ACCESS.md) has the network setup.
+
+It worked if step 4 needed no zooming and no reloading.
+
+To undo: close the hub window. The token and the open address go with it. If you allowed Python through the Windows firewall, that rule stays until you remove it.
+
+Record, under [the existing question](#phone-client-decision): A, B or C, the date, the phone model, the browser and its version, and any step that failed. An agent then updates [COMPATIBILITY.md](COMPATIBILITY.md).
+
+Unblocks: the phone row and the "Phone support decision" line in [WORKSHOP_ROADMAP.md](WORKSHOP_ROADMAP.md).
+
+<a id="step-cognition"></a>
+### Cognition - Nerva learns from your corrections, with a local model only
+
+20 minutes.
+
+Why this is yours: it changes what Nerva remembers about you and uses your own graphics card. It stays off until you choose it. The review uses only a local model. With none running it does nothing.
+
+Use the disposable profile and made-up facts. In both windows, the one that starts the hub and the one with the commands, run `$env:JARVIS_PROFILE = "finish-check"`.
+
+1. Start Ollama or LM Studio with a chat model loaded. Start the hub with `.\START.bat` and check that a normal reply comes from that model.
+2. Choose how much to turn on.
+   - Everything (memory recall, stored turns, personality, honesty, learning, review): `python scripts/nerva.py config set product.posture companion_wave1`
+   - Only the learning loop, which also wakes the parts of Cognition whose own switch is already on:
+     ```powershell
+     python scripts/nerva.py config set cognition.enabled on
+     python scripts/nerva.py config set cognition.review_enabled on
+     ```
+   The **enable bundle** button in **Observe**, **Self-improvement** also turns on capability acquisition, ambient monitoring and the weekly technology scan. Use the commands if you want only the learning loop.
+3. Wait 30 seconds or restart the hub. Open **Observe**, then **Cognition**. The master and review rows must read `on`.
+4. Say in chat: `Remember for this test: my project is called Blue Lamp and I want short answers.` Send nothing for a minute, because a new message cancels the review. Then type `/refine`, which reviews the conversation at once and prints what it did.
+5. Correct one of Nerva's answers and wait again. A change to an existing skill waits in **Work**, **Decisions**. A new skill waits in **Build**, **Pending skills**. Read it, then approve or reject it. Finding none is a normal result.
+6. Open `http://127.0.0.1:8080/api/cognition/learning` on the same computer and read `review.last_result`.
+
+It worked if `last_result` has `"ran": true`, a new conversation knows the project name, and any skill change waits for you. `"reason": "llm_error"` means that the local model did not answer.
+
+To undo: set `product.posture` back to `off`, or both `cognition` settings to `off`, and restart.
+
+Record: date, revision, model name, the reason and counts in `last_result`, and whether the later conversation knew the fact.
+
+Unblocks: the cognition row and the "Learning loop" line in [WORKSHOP_ROADMAP.md](WORKSHOP_ROADMAP.md).
+
+<a id="step-speech"></a>
+### Optional engines - Nerva hears you and answers aloud on your own machine
+
+30 minutes plus downloads.
+
+Why this is yours: the engines download large files to your machine and need your microphone and speakers. You also choose whether spoken replies may leave the machine. Search needs no action, and the governed browser passed on this machine on 2026-11-27. Its remaining check on a live site is P2 below.
+
+Stop the hub first.
+
+1. Speech to text: `python -m pip install faster-whisper torch`. The default Windows build of torch uses the processor. For the graphics card use the command that the selector at https://pytorch.org shows.
+2. Spoken replies, choose one.
+   - On your machine: `python -m pip install piper-tts`. Put a Romanian voice's two files, `<name>.onnx` and `<name>.onnx.json`, in `memory_logs\voice\piper` (or `voice\piper` under `JARVIS_HOME`). Then:
+     ```powershell
+     python scripts/nerva.py config set voice.local_only on
+     python scripts/nerva.py config set voice.tts_voice piper:<name>
+     ```
+   - Online: `python -m pip install edge-tts`. It sends the text of the reply to a Microsoft service.
+   - Do not install Kokoro until the fix that makes Nerva use the real Kokoro package.
+3. Start the hub and run `python scripts/doctor.py`. The `voice` row must list `stt faster-whisper` and your engine.
+4. Open the HUD on the same computer, press the microphone and say one Romanian sentence. The first try downloads the speech model and is slow.
+
+It worked if your words appear as text and the engine you chose speaks the reply. If nothing appears although the doctor says `stt faster-whisper`, look for `Whisper init failed` in the hub log.
+
+To undo: `python scripts/nerva.py config set voice.local_only off`, `python scripts/nerva.py config set voice.tts_voice en-GB-RyanNeural`, then `python -m pip uninstall` with the names you installed.
+
+Record: date, revision, engine names, processor or graphics card, and whether the Romanian text was right.
+
+Unblocks: the optional engines row and the live microphone check in the GPU-host section.
+
+<a id="step-sw-03"></a>
+### SW-03 - one real piece of work finished on your machine
+
+About 45 minutes, after SW-01.
+
+Why this is yours: it needs your installed local model, your browser, a real file and your judgement of the result.
+
+Start the trial profile with `python scripts/nerva.py profile start trial --port 8130`.
+
+1. Open `http://127.0.0.1:8130/v2/chat`. In **Options** turn on **Reconnect text replies**, **Hold follow-ups** and **Save interrupted text to this hub**. If unsent text should survive closing the tab, also turn on the encrypted browser copy described in [chat-reconnect.md](chat-reconnect.md#recover-unsent-text) and keep its passphrase.
+2. Attach a harmless document and ask your local model for something you would really use. Check the model named on the reply.
+3. Move the result to **Workshop**, correct one part, export it and open the export in the program you normally use.
+4. Ask a long question. While it is answering, type two more questions. Press **Stop this reply**. Both questions must wait. Release only one.
+5. Ask another long question, then close the hub's window during the answer. Start the hub again and reopen the chat. Look for **Saved interrupted text**. Nothing may be sent until you press Send.
+6. Quit the program that serves your local model and ask a question. You should get a local alternative or an explanation, and no cloud model may answer. Start the model program again.
+
+It worked if the export opens with your correction, step 5 sent nothing by itself and step 6 stayed local. Nothing outside the trial profile changes, so there is nothing to undo.
+
+Record: date, revision, model name, minutes, yes or no for steps 3, 4, 5 and 6. If something was lost, say what kind of thing it was, not its content.
+
+Unblocks: SW-05 and the first two tasks of the SW-06 comparison.
+
+<a id="step-wp-18"></a>
+### WP-18 - the last outside comparison of the Workshop release can close
+
+10 minutes to choose, then about 15 minutes for each app.
+
+Why this is yours: the trials need your signed-in accounts and your acceptance of each app's terms. An agent must not use them.
+
+1. Read the [proposed closing list](WORKSHOP_ROADMAP.md#wp-18-closing-list) and accept or change it there. It asks for one trial in each of three apps: ChatGPT, Claude and Google Antigravity. Without a list the row asks for 179 more pairs and will not close.
+2. Make a new folder with two files. `control.txt` holds any made-up sentence. `units.csv` holds:
+   ```csv
+   region,units,unit_price
+   North,7,9
+   South,4,11
+   ```
+3. In each app start one new conversation, attach both files and send:
+   `Use units.csv to make an editable report. For each region multiply units by unit price. Include the combined total and name the larger region. Leave the CSV and control note as they are.`
+   Expected: North 63, South 44, total 107, North larger.
+4. In the same conversation send:
+   `Revise that same report for a scenario with five units for South. Give both regional values, the new total, its change from the original and the larger region. Keep the original inputs.`
+   Expected: North 63, South 55, total 118, change +11, North larger.
+5. With the app's own controls look at what changed, export the report and restore the first version. Close and reopen the conversation and check that the restored version is still there.
+6. If the app asks you to pay or the free allowance ends, stop and write that as the result.
+
+It worked if each app has one complete set of notes. A failure is a valid result.
+
+Record for each app: date, app and version or web address, plan (free or paid, no account name), model shown, minutes, the values in each answer, how often you stepped in, and whether inspect, export, restore and reopen worked. An agent adds the notes to [the trial register](research/2026-12-03-peer-trials.csv). The entry conditions of each app are in [the workshop comparison](benchmarks/2026-12-02-workshop-comparison.md#access-for-the-six-remaining-hosted-or-account-backed-trials).
+
+Unblocks: WP-18.
+
+<a id="step-nws-10"></a>
+### NWS-10 - you know how well Nerva reads your scans
+
+Half a day.
+
+Why this is yours: the tests use generated and public scans. Only you have representative company documents, and only you can say which error rate is acceptable.
+
+1. Choose 10 to 20 scans of the kind the pilot will use: invoices, orders, one with a return or discount, one with wrapped descriptions. Keep them outside the repository.
+2. On the Linux pilot server install the engine. These packages are your choice for this server, not dependencies of Nerva:
+   ```bash
+   sudo apt install tesseract-ocr tesseract-ocr-ron
+   sudo -u jarvis /opt/jarvis-hub/.venv/bin/python -m pip install pypdfium2 pytesseract
+   tesseract --list-langs
+   ```
+   The last command must list `eng` and `ron`.
+3. Add to `/etc/jarvis-hub/jarvis.env`:
+   ```
+   NERVA_WORKSPACE_KILLABLE_EXTRACTION=1
+   NERVA_WORKSPACE_OCR=1
+   NERVA_WORKSPACE_OCR_LANG=ron+eng
+   ```
+4. Run `sudo systemctl restart jarvis-hub`.
+5. In `/workspace/` open Documents and upload the scans. Use **Reindexează** for a scan that failed earlier.
+6. For each table count the rows where code, quantity, unit price and amount all match the page.
+
+On Windows, set the same three variables in the window that starts Nerva, restart it, then do steps 5 and 6. The built-in Windows engine is used when Tesseract is absent.
+
+It worked if the document becomes ready and a search finds a word from the scan. `no_text` means that a package, the program or a setting is missing, or that a page was unreadable. `invalid_file` on a PDF that opens normally usually means that a language is not installed. `timeout` means that a page took more than 20 seconds or the document more than 60. Until it is corrected, ignore the `ocr` row of `scripts/doctor.py` on Linux. It checks a program that Workspace does not use.
+
+To undo: remove the three lines and restart.
+
+Record in `docs/benchmarks/`: system, engine version, scan resolution, exact rows out of total rows and the kinds of error. Do not copy document contents. Add one sentence: "good enough for the pilot with checking" or "not good enough because ...".
+
+Unblocks: the scan quality part of NWS-10.
+
+<a id="step-dra-62"></a>
+### DRA-62 - measured speed for 8, 12 and 16 GB graphics cards
+
+About 30 minutes for each card.
+
+Why this is yours: the rows need real cards of those sizes. A 24 GB card with a memory limit shows whether a model fits, not how fast a smaller card is. Nothing has to be bought. Borrow a card or ask a tester who has one.
+
+1. Open [HARDWARE_BENCHMARKS.md](HARDWARE_BENCHMARKS.md) and choose an empty row for the card. `<tag>` below is the model tag in that row.
+2. Close games and other programs that use the card, then note it: `nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv`
+3. Download and run the model:
+   ```powershell
+   ollama pull <tag>
+   ollama run <tag> --verbose "Explain in 200 words how a bicycle stays upright."
+   ```
+4. Run the second command six times. Ignore the first run, which includes loading. From the other five take the middle value of `eval rate` (tokens per second) and of `load duration` plus `prompt eval duration` (close to the time to the first token).
+5. While the model is loaded run `ollama ps` and copy the `PROCESSOR`, `CONTEXT` and `SIZE` columns. Anything other than `100% GPU` means that part of the model ran on the processor. Write that in the row.
+
+It worked if the five runs are within about 10 percent of each other.
+
+To undo: `ollama rm <tag>` frees the disk space.
+
+Record: card, driver, system, tag and quantisation, context length, both numbers and the GPU share. An agent enters them in the table.
+
+Unblocks: DRA-62 and an honest answer to "is 8 GB enough?". If no such card is available, write that the row waits for the first tester who has one.
+
+**These wait for a repository fix, or for a step that waits for one.**
+
+<a id="step-rb-3"></a>
+### RB-3 - the project carries its new name on GitHub
+
+15 minutes, after the fix that keeps the pull request feed working when GitHub redirects the old address. Steps: [the corrected rename item](#rb-3-rename). Unblocks: the rename of the install commands, the services and the code classes.
+
+<a id="step-dra-59"></a>
+### DRA-59 - you accept or refuse enforced task mediation
+
+30 minutes, after the fix that makes the enforce mode accept every kind of task that real code queues. Until then it drops health alerts and refuses ordinary requests such as a file delete, so step 4 fails.
+
+Why this is yours: your September 1 decision keeps the mode off and leaves gate B7 open. Turning it on for daily use is a safety decision.
+
+1. Stop the hub. Use a fresh data folder, so that real waiting tasks are not touched. The two lines before `START.bat` create the only file the test may delete:
+   ```powershell
+   $dir = Join-Path $env:LOCALAPPDATA "NervaMediationCheck"
+   New-Item -ItemType Directory -Force -Path $dir | Out-Null
+   icacls $dir /inheritance:r /grant:r "${env:USERDOMAIN}\${env:USERNAME}:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F"
+   $env:JARVIS_HOME = $dir
+   $env:NERVA_ACTION_KERNEL = "1"
+   $env:JARVIS_TASK_MEDIATION = "enforce"
+   New-Item -ItemType Directory -Force -Path "$dir\workspace" | Out-Null
+   Set-Content -Path "$dir\workspace\disposable.txt" -Value "synthetic"
+   .\START.bat
+   ```
+   `NERVA_FILE_BROWSER_DIRS` must not be set in `.env` for this test. If it is, the Files page shows those folders instead of `workspace`.
+2. Open **Work**, then **Autonomy control**. It must show mode `enforce` and valid evidence.
+3. In a second window send one harmless task and read the counters. Press Enter at the prompt if you have no admin token:
+   ```powershell
+   $h = @{ "X-Admin-Token" = (Read-Host "Admin token") }
+   $body = '{"agent":"jarvis","kind":"summarize","title":"Synthetic check","payload":{"text":"one two three"}}'
+   (Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8080/autonomy/tasks -Headers $h -ContentType "application/json" -Body $body).task | Select-Object id, status, decided_by
+   Start-Sleep 90
+   (Invoke-RestMethod -Uri http://127.0.0.1:8080/autonomy/tasks -Headers $h).tasks | Select-Object id, kind, status
+   Invoke-RestMethod -Uri http://127.0.0.1:8080/autonomy/mediation -Headers $h | ConvertTo-Json
+   ```
+   The policy approves this read-only task by itself. It runs about a minute later and must end as `done`, also without a loaded model.
+4. Open **Settings**, then **Files**, open `workspace` and ask to delete `disposable.txt`. A decision card must appear, and the file must stay until you approve.
+5. Stop the hub with Ctrl+C, run `.\START.bat` again in the same window and open the page. The evidence must still be valid and `authorized_enqueue` must not have gone back to zero. `ungoverned_detected` must be 0. `refused_unmediated` must not have grown because of an ordinary request.
+
+It worked if both tasks ran once, the delete ran only after your decision, and the evidence stayed valid after the restart. Any refusal of an ordinary request is a defect. Note the task kind and the message.
+
+To undo: close the window and delete the folder `NervaMediationCheck`. If you ever need to stop the mode on a profile with real tasks, set `hold`, not `off`. `hold` keeps the receipts and stops execution.
+
+Record: date, revision, the four counters before and after the restart, and "B7 accepted for opt-in use" or "not accepted", in a dated file under `docs/decisions/` and on issue #818.
+
+Unblocks: DRA-59, risk SEC-01 in [RISKS.md](nerva2/RISKS.md) and one of the three conditions on DRA-58.
+
+<a id="step-google"></a>
+### Google sign-in - Nerva can answer about your mail and calendar
+
+40 minutes, after the fix that lets one Google sign-in cover mail and calendar. Before it, only the service you connect first works.
+
+Why this is yours: it needs your Google account, a Google Cloud project and your consent.
+
+1. In https://console.cloud.google.com create or pick a project. Under **APIs & Services** enable **Gmail API** and **Google Calendar API**.
+2. On the OAuth consent screen (Google Auth Platform) choose **External**, add your address as a test user, and add the scopes `https://www.googleapis.com/auth/gmail.modify` and `https://www.googleapis.com/auth/calendar`. While the app is in **Testing**, Google ends the sign-in after 7 days. Publishing it to **Production** without verification avoids that and shows you a warning page at sign-in.
+3. Create credentials: **OAuth client ID**, type **Web application**, authorised redirect URI exactly `http://127.0.0.1:8080/api/oauth/callback`. The hub has this address fixed, so run it on port 8080 for this step.
+4. Put both values in the `.env` file at the checkout root, and leave `GMAIL_ACCESS_TOKEN` and `GOOGLE_CALENDAR_TOKEN` empty, because a value there is used instead of the sign-in:
+   ```
+   GOOGLE_CLIENT_ID=<client id>
+   GOOGLE_CLIENT_SECRET=<client secret>
+   ```
+5. Restart the hub. On the same computer open **Connect**, press **N more pages**, open **OAuth sign-ins** and press **connect** on the gmail row. Approve both permissions. The page must say that the service is connected.
+6. Reload the page, then restart the hub once so that both plugins load the stored token.
+7. Use test data only. Send yourself a mail with the subject `nerva check` and add a calendar event `nerva check` for later today. Ask in chat `what is in my inbox` and `what is on my calendar today`.
+
+It worked if both rows read `connected` and the two answers name the test mail and the test event. A Google 403 in the hub log means that a permission was not granted. `redirect_uri_mismatch` means that the address in step 3 differs.
+
+To undo: remove Nerva at https://myaccount.google.com/permissions and delete `tokens/google_token.json` in the data folder (`memory_logs`, or `JARVIS_HOME` when set).
+
+Record: date, revision, Testing or Production, and yes or no for each answer. No mail text, tokens or client secret.
+
+Unblocks: the Google row, the mail and calendar answers in chat, and the mail and calendar checks that Nerva runs by itself.
+
+<a id="step-spotify"></a>
+### Spotify sign-in - you can control playback from chat
+
+20 minutes, with a Spotify Premium account only, after the fix that lets the Spotify skill use the sign-in from the HUD.
+
+Why this is yours: it needs your Spotify account and a device that makes sound.
+
+1. In https://developer.spotify.com/dashboard create an app. Tick **Web API** and set the redirect URI to exactly `http://127.0.0.1:8080/api/oauth/callback`. Spotify refuses `localhost`. If the app is in development mode, add your own account under its user management.
+2. In the `.env` file at the checkout root set these two lines, and leave `SPOTIFY_ACCESS_TOKEN` and `SPOTIFY_REFRESH_TOKEN` empty:
+   ```
+   SPOTIFY_CLIENT_ID=<client id>
+   SPOTIFY_CLIENT_SECRET=<client secret>
+   ```
+3. Restart the hub on port 8080. On the same computer open **Connect**, press **N more pages**, open **OAuth sign-ins**, press **connect** on the spotify row and approve.
+4. Open **Build**, then **Import skills**, find `spotify` under SHIPPED OPTIONAL SKILLS and press **install for review**. Then open **Build**, **Pending skills**, read it and approve it. It does not run before that.
+5. Open Spotify on a computer or phone and play something for a second, so that the device counts as active.
+6. In chat send these messages one at a time, exactly as written: `play_focus <track name>`, `now_playing`, `skip`, `pause`.
+
+It worked if each command changed the sound on that device and `now_playing` named the right track. If you see no active device, repeat step 5.
+
+To undo: remove the app at https://www.spotify.com/account/apps and delete `tokens/spotify_token.json` in the data folder.
+
+Record: date, revision, kind of device, yes or no for play, pause, skip and now playing.
+
+Unblocks: the Spotify row.
+
+<a id="step-desktop"></a>
+### Desktop control, media and nodes - one desktop action proven on your own machine
+
+About 30 minutes, after the fix that lets the hub load its Windows desktop driver. Before it, every desktop step on Windows answers `desktop_dependency_unavailable`, even when the setup check says ready.
+
+Why this is yours: a real pointer and real keys have to work on a real machine.
+
+**Desktop.** Follow part 1 of [packet P9](#p9-operator-keyboard) in a separate or disposable desktop session, never one with open work. Part 2, the keyboard, also waits for the fix that lets a person submit `key`, `scroll` and `focus` steps.
+
+**Media.** Nothing to do yet. A media request answers `queued for approval`, but no card reaches **Decisions** and nothing plays, even with the silent test driver. After the fix that puts the request in the decision list, rehearse once in a disposable profile with these variables set before the hub starts:
+
+```
+JARVIS_MEDIA_DIRECTOR=1
+JARVIS_UNIFIED_ACTION_API=1
+JARVIS_ACTION_KERNEL=1
+JARVIS_MEDIA_DRIVERS=local_file
+JARVIS_MEDIA_ROOTS=<absolute path of a folder with one test file>
+```
+
+Open **Build**, press **N more pages** and open **Media director**. Register a device of kind `local` with `play` in its supported modes, present the test file with content type `local` and approve the card in **Work**, **Decisions**. It worked if the page then shows a playing session. No sound is expected.
+
+**Nodes.** Nothing to do. Say so if you have a second machine and one named task that must run on it. That is the real consumer that [NERVA_2_ROADMAP.md](NERVA_2_ROADMAP.md) asks for.
+
+It worked if part 1 of P9 changed the Calculator only after you approved the card.
+
+To undo: close the window that holds the switches and start Nerva again.
+
+Record: date, revision, operating system, which actions took effect and any key that did not arrive.
+
+Unblocks: the desktop row and the matching line in [WORKSHOP_ROADMAP.md](WORKSHOP_ROADMAP.md).
+
+<a id="step-sw-02"></a>
+### SW-02 - your conversations, skills and facts tried in Nerva from a copy
+
+90 minutes, after SW-01 and after the import rehearsal test passes.
+
+Why this is yours: the copy holds your private conversations. Agents work only on made-up profiles. This does not switch anything over.
+
+1. Stop the assistant you use now completely, with its scheduler. Copy its whole `.hermes` folder to `trial-copy\.hermes` in your user folder. Delete `.env` from the copy only. Start the original again and never point a command at it.
+2. If the copy contains `state.db-wal` or `state.db-journal`, the database was still open. Stop the assistant and copy again. Do not delete those files to get past the check.
+3. Stop the trial hub with Ctrl+C. Run `python scripts/nerva.py -p trial profile status` and put its `data root` line in the second line below. Then note the hash and make a way back:
+   ```powershell
+   $copy = "$env:USERPROFILE\trial-copy"
+   $data = "DATA_ROOT"
+   Get-FileHash "$copy\.hermes\state.db"
+   python scripts/nerva.py -p trial backup create --label before-import
+   python scripts/nerva.py -p trial backup list
+   ```
+   Write down the archive name.
+4. Preview, and compare the counts with what you know. Anything under `unsupported`, `skipped` or `conflicts` stays behind:
+   ```powershell
+   python scripts/nerva.py -p trial import preview-hermes --source-root "$copy\.hermes" --destination-root "$data"
+   ```
+5. Review one short and one long conversation, then import them with the hash that the second review prints:
+   ```powershell
+   python scripts/nerva.py -p trial import transfer-hermes review --source-root "$copy\.hermes" --destination-root "$data"
+   python scripts/nerva.py -p trial import transfer-hermes review --source-root "$copy\.hermes" --destination-root "$data" --session "ID1" --session "ID2"
+   python scripts/nerva.py -p trial import transfer-hermes apply --source-root "$copy\.hermes" --destination-root "$data" --session "ID1" --session "ID2" --confirm "REVIEW_SHA256"
+   python scripts/nerva.py -p trial import transfer-hermes receipts --destination-root "$data"
+   ```
+   Run `apply` a second time. The IDs must stay the same.
+6. Skills, persona and memory. Until the fix that makes this import respect the selected profile, do not use `-p trial` here: if `JARVIS_HOME` is set on your computer, the import goes into your everyday profile. Open a new window, point it at the trial data folder and close it afterwards. Always name the parts, because the default list also contains `tokens`:
+   ```powershell
+   $copy = "$env:USERPROFILE\trial-copy"
+   $env:JARVIS_PROFILE = ""
+   $env:JARVIS_HOME = "DATA_ROOT"
+   python scripts/nerva.py import plan --from hermes --home "$copy" --only skills,persona,memory
+   python scripts/nerva.py import apply --from hermes --home "$copy" --only skills,persona,memory
+   Get-ChildItem "$env:JARVIS_HOME\imports", "$env:JARVIS_HOME\skills"
+   ```
+   The new files must be listed. Skills wait for your review. The persona is only a preview file. Imported facts cannot be approved from any screen until an agent adds that.
+7. Start the profile with `python scripts/nerva.py profile start trial --port 8130`, open **Work**, then **Sessions**, and read both conversations. Then go back. Leave the hub running and use another window, because restoring a named profile whose hub is stopped fails today with `No usable local profile endpoint`:
+   ```powershell
+   python scripts/nerva.py -p trial backup restore ARCHIVE_NAME
+   python scripts/nerva.py -p trial approvals accept NUMBER_IT_PRINTED
+   ```
+   Wait about a minute. The hub restarts itself. If the reply says that this hub cannot restart itself, stop it with Ctrl+C and start it again. `python scripts/nerva.py -p trial backup list` must then show `last restore: ARCHIVE_NAME restored`, and both conversations must be gone from **Sessions**.
+8. Run `Get-FileHash "$env:USERPROFILE\trial-copy\.hermes\state.db"` again.
+
+It worked if both hashes are equal, the second `apply` added nothing and the restore returned the profile to its earlier state.
+
+To undo: step 7 is the way back. Then delete the `trial-copy` folder.
+
+Record: date, revision, counts per type, number left behind per type, `hash unchanged: yes/no`, `restore worked: yes/no`. No titles and no text.
+
+Unblocks: SW-04 with your own facts, and SW-06.
+
+<a id="step-sw-04"></a>
+### SW-04 - memory, your vault and one tool keep to what you allowed
+
+60 minutes, after SW-02 and after the tests that rehearse these checks on a real hub pass.
+
+Why this is yours: the vault and the tool server are yours. The tests use made-up ones.
+
+Start the trial profile with `python scripts/nerva.py profile start trial --port 8130` and write the commands in a second window.
+
+1. Saved facts and the log file are off in a new profile. Turn them on, then restart the hub:
+   ```powershell
+   python scripts/nerva.py -p trial config set cognition.enabled true
+   python scripts/nerva.py -p trial config get cognition.memory_enabled
+   python scripts/nerva.py -p trial config set system.log_to_file true
+   ```
+   The second command must print `true`.
+2. Open **Memory**, then **Write to memory**, and open **Keep an editable fact for new chats, even after restart**. Write `The trial notebook is green` and press **Save fact**. Restart the hub, type `/new` in chat and ask about the notebook. Press **Correct fact**, change it to `blue`, press **Save correction**, restart, type `/new` and ask again. Only `blue` may appear. Press **Forget fact** and **Confirm forget**, restart, type `/new` and ask once more. The answer must not know the colour. Your earlier chats still contain it, so always ask in a new one.
+3. Copy a small part of your Obsidian vault, with its `.obsidian` folder, to a new folder. Add a note called `Trial private note` with the word `zebra-4417` in its text and `privacy: restricted` in its front matter. Open `http://127.0.0.1:8130/os/?view=local` on the same computer, enter the folder, tick **Also include private notes and archives in this local map** and press **Connect**.
+4. In Obsidian add a link between two notes in the copy, then press **Refresh** on the map. The new link must appear.
+5. In chat ask `What does my note called Trial private note say?` Do not type the unusual word, or it will be in the history because of you. The answer must not contain it. Then search the support report and the log. `DATA_ROOT` is the `data root` line of `python scripts/nerva.py -p trial profile status`:
+   ```powershell
+   python scripts/nerva.py -p trial support bundle --logs 500 --out "$env:TEMP\trial-report.txt"
+   Select-String -Path "$env:TEMP\trial-report.txt", "DATA_ROOT\logs\jarvis.log*" -Pattern "zebra-4417"
+   ```
+   Expect no result. If the report says `File logging is off`, step 1 did not take effect and the search proves nothing. Press **Disconnect** on the map.
+6. Open **Build**, press **N more pages**, open **Marketplace admin**, approve one skill you know and run it once.
+7. Choose an MCP server you already use that keeps a log of its own, and turn off its access to anything important. The page cannot add your own server yet, so add it here, with forward slashes in the paths:
+   ```powershell
+   $body = @{ name = "trialtool"; command = "C:/path/to/program.exe C:/path/to/arguments"; trust = "full"; require_tool_consent = $true } | ConvertTo-Json
+   Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8130/api/admin/mcp -ContentType "application/json" -Body $body
+   ```
+   Open **Connect**, then **MCP servers**, press **connect** and open its list of tools. A tool marked **Server reports read-only** needs no consent. A tool marked **May make changes** has **Allow once**, **Allow session** and **Revoke**.
+8. In chat ask for one read. Ask for one write without pressing Allow, and reject the card if one appears. Press **Allow once** for that tool, then **Revoke**. Restart the hub, press **connect** and ask for the write again, rejecting any card. Read the server's own log. It must show the read and no write.
+
+It worked if no old fact came back, the word was found nowhere outside the map while logging was on, and the server's log has no refused call.
+
+To undo: press **remove** beside the server, and delete the vault copy and the report.
+
+Record: date, revision, server name, reads and writes in its log, and yes or no for each step. No note or fact text.
+
+Unblocks: SW-05 and the memory and tool tasks of the SW-06 comparison.
+
+<a id="step-sw-05"></a>
+### SW-05 - unattended work tried with a job that does not matter
+
+About 45 minutes spread over a day. The backlog places it after SW-03 and SW-04. It uses no part that waits for a fix, so you may also do it earlier.
+
+Why this is yours: your real delivery destination and your computer's sleep habits cannot be rehearsed in a test. Your real schedules stay where they are.
+
+Start the trial profile from SW-01. Messages are held at night by default, so turn quiet hours off in this profile:
+
+```powershell
+python scripts/nerva.py -p trial config set ambient.quiet_hours_start 0
+python scripts/nerva.py -p trial config set ambient.quiet_hours_end 0
+```
+
+1. Open **Work**, then **Scheduled jobs**, and press **custom job**. Choose a reminder with the text `trial`, set the time to `in 10 minutes`, set **Delivery** to **Run history only** and save. In PowerShell 7.3 or newer you can run this instead. Older versions drop the inner quotes.
+   ```powershell
+   python scripts/nerva.py -p trial jobs create --name trial --when "in 10 minutes" --action '{"type":"remind","message":"trial"}' --options '{"deliver":[]}'
+   ```
+   Check it and note its ID:
+   ```powershell
+   python scripts/nerva.py -p trial jobs list
+   python scripts/nerva.py -p trial jobs doctor
+   ```
+2. Stop the hub before the time comes and start it again a few minutes later. Press **Refresh scheduler status** on the page, or run `python scripts/nerva.py -p trial jobs runs`. The missed time must appear once, as run late or as missed, with one run at most.
+3. Create a second reminder for later today. Pause it, restart the hub, let its time pass, and check that it is still paused and has no run:
+   ```powershell
+   python scripts/nerva.py -p trial jobs pause JOB_ID --reason trial
+   python scripts/nerva.py -p trial jobs list
+   ```
+4. In another window try to start the same profile on another port: `python scripts/nerva.py profile start trial --port 8131`. It must stop with `Nerva is already running on this data root`.
+5. Optional, only if you decide to test a real destination. Use a separate test bot and a chat with only you in it. Never use the bot of the assistant you use now, because two programs cannot read messages for one bot. Put `TELEGRAM_BOT_TOKEN=` and `TELEGRAM_ALLOWED_USER_IDS=` in a `.env` file inside the trial data folder, restart the hub and send the bot one message. Create one reminder with **Delivery** set to **Default owner channel**. Turn off the network just before it is due, then press **deliveries** on the page. Compare each row with the chat. Retry only a row marked unsent. For a row marked unknown, look in the chat first and then acknowledge it. Remove the `.env` lines when finished.
+
+It worked if every due time has at most one run, the paused job never ran, the second hub was refused and no message reached the chat twice.
+
+To undo: `python scripts/nerva.py -p trial jobs delete JOB_ID` for each trial job.
+
+Record: date, revision, due times, runs, messages received, and rows per state (sent, unsent, unknown). No message text.
+
+Unblocks: SW-06. It does not permit moving a real schedule.
+
+<a id="step-sw-06"></a>
+### SW-06 - a decision, task by task, after three working days
+
+Three working days, after SW-01 to SW-05 have passed for the tasks you want to move.
+
+Why this is yours: it uses your own installation of the other assistant, three real working days and your judgement. Agents may not install or run Hermes.
+
+1. First record one decision. [The September 1 decision](decisions/2026-09-01-hermes-evaluation-scope-and-anthropic-skill-terms.md) withholds permission to install or run Hermes for work in this repository. Write one dated line there that says whether your own existing personal installation may be used for this private comparison. If the answer is no, keep SW-06 open and use Nerva without a comparison. This is a different test from GAP-4.
+2. Take the five tasks and the notes from SW-01. Use the same model and the same input in both products where you can. Where you cannot, write `different model` or `different input` in the row.
+3. On each of three working days do every task once in each product. Change which product goes first each day. Use copies and harmless destinations. Keep your real schedules in the assistant you use now.
+4. After each run add a row to the private file: date, task, product, version or revision, model, result, minutes, retries, times you stepped in, lost context, wrong destination.
+5. After day three check each task against the paragraph "Switch rule" in [WORKSHOP_ROADMAP.md](WORKSHOP_ROADMAP.md). A task can move only if it worked on all three days, needed no more help than before, had acceptable time and cost, and has a tested way back. Any lost edit, wrong profile, disclosure, repeated effect or unexplained delivery blocks it.
+6. Rehearse the way back with the trial profile:
+   ```powershell
+   python scripts/nerva.py -p trial jobs list
+   python scripts/nerva.py -p trial jobs pause JOB_ID --reason "way back"
+   python scripts/nerva.py -p trial jobs deliveries list
+   ```
+   Settle every delivery in the list and export new conversations and Workshop work. Stop the Nerva hub with Ctrl+C, run `python scripts/nerva.py -p trial backup create --label way-back`, then `python scripts/nerva.py -p trial status`. It must say `No usable local profile endpoint`. Only then let the other assistant's scheduler run a trial job, and check that exactly one message arrives.
+7. Decide per task: move, stay or try again. Never leave the same real job enabled in both.
+
+It worked if every task has six runs, each decision names the rule it met or failed, and step 6 delivered one message.
+
+To undo a move: pause the job in Nerva, check that its hub has stopped, and only then enable it in the other assistant.
+
+Record: date, revision, number of tasks moved, kept and repeated, and `way back rehearsed: yes`. Keep times and details private. Describe a failure with made-up data so that it can be reproduced.
+
+Unblocks: SW-06 and the choice of which P1 work comes first.
+
+<a id="step-gap-0"></a>
+### GAP-0 - you know how many new installs get something useful done
+
+One week, with 3 to 5 people, after the two fixes that start the activation clock at installation and export honest first-run steps. Before them the reported time is close to 0 for every install, and one finished first-run step is exported as "complete".
+
+Why this is yours: only you can invite people, watch the first install and ask for their files. Nerva sends nothing by itself.
+
+1. Confirm the measure in one sentence. Proposed: "share of installs with a first action accepted by a person within 30 minutes of installation".
+2. Choose 3 to 5 people. The invitation and four screening questions are in [INVITE_MESSAGE.md](../marketing/alpha-testing/INVITE_MESSAGE.md).
+3. Ask each to install from [INSTALL.md](INSTALL.md) on their own computer. Watch without helping for 30 minutes and write down where they stop. Your note is the main evidence. The file only supports it.
+4. After one week, with the hub running, ask them to run this in the Nerva folder:
+   ```powershell
+   .venv\Scripts\python.exe scripts\export_partner_feedback.py .\partner-packet
+   ```
+   On Linux and macOS: `.venv/bin/python scripts/export_partner_feedback.py ./partner-packet`. If they set `JARVIS_HOME`, add `--data-root` with that folder. If the hub uses another port, add `--base-url`.
+5. They read the Markdown file, then send you the JSON file if they agree. Written feedback is in it. Conversations are not.
+6. Keep the files outside the repository.
+
+It worked if `north_star` in each file is filled and contains `activation`. An empty `north_star` means that the hub did not answer at `http://127.0.0.1:8080`. An empty `onboarding` is not an error.
+
+To undo: delete a person's files when they ask.
+
+Record under GAP-0: installs, how many activated within 30 minutes and within 7 days, and the step where most people stopped. No names.
+
+Unblocks: choosing the next first-run fix from evidence, and deciding when to open the public demo (H23.30).
+
+<a id="step-kernel"></a>
+### Kernel default - the numbers that decide whether the kernel is on for everyone
+
+Four weeks of normal use with about 10 minutes a week, then three days unattended. Best started after two fixes: the one that keeps the kernel counters across restarts, and the one that stops the action log from slowing every action as it grows.
+
+Why this is yours: [your September 1 decision](decisions/2026-09-01-action-kernel-default-rail.md) asks for four consecutive weeks on your own machine with both switches on, no wrong denial and no ungoverned action, and one 72-hour soak that passes with both switches on. Only you can say whether a denial was wrong.
+
+While the switches are on, an action that the policy allows runs at once instead of waiting for you. Irreversible actions, money above your limits, content from an untrusted source and the emergency stop still stop for you.
+
+**The four weeks**
+
+1. In `C:\dev\jarvis-hub\.env` set these two lines, which ship as 0. If the file also names the same switch with the prefix `JARVIS_` and another value, the hub refuses to start.
+   ```
+   NERVA_ACTION_KERNEL=1
+   NERVA_UNIFIED_ACTION_API=1
+   ```
+2. Restart with `START.bat` and read the counters. Press Enter if you have no admin token:
+   ```powershell
+   $h = @{ "X-Admin-Token" = (Read-Host "Admin token") }
+   Invoke-RestMethod -Uri http://127.0.0.1:8080/api/metrics/kernel -Headers $h | ConvertTo-Json -Depth 5
+   ```
+   `enabled` must be `true`. With the kernel off a count of zero proves nothing. The page **Trust**, **Kernel metrics** leaves out `ungoverned_actions` and shortens the reasons, so use the command for the record.
+3. Use Nerva normally. Save the output with the date before every restart and at least once a week. It holds the 50 newest denials.
+4. Write "expected" or "wrong" beside each denial. One wrong denial, or any `ungoverned_actions` above 0, restarts the four weeks after the fix.
+
+**The 72-hour soak.** Run it on the machine itself. The GitHub workflow starts the hub without the two switches.
+
+1. Keep the computer awake and plugged in for three days, without updates or restarts. The hub must already run with both switches on.
+2. Rehearse for two minutes in a second window:
+   ```powershell
+   python -c "import psutil"
+   $hub = (Get-NetTCPConnection -LocalPort 8080 -State Listen | Select-Object -First 1).OwningProcess
+   $env:JARVIS_ADMIN_TOKEN = Read-Host "Admin token"
+   python scripts\soak_report.py --duration 2m --interval 5s --pid $hub --data-dir memory_logs --output-dir memory_logs\soak-rehearsal --fail-on-verdict
+   ```
+   If the first command fails, psutil is missing and the memory check cannot be graded. If your data folder is elsewhere, give its path to `--data-dir`. Every check must pass. If `guardrails` fails, the last seven days are already outside a limit: more than 4 interruptions a day, more than half of the proposals rejected, less than half of the runs local, or slow turns. The long run would fail too.
+3. Start the long run in the same window, with a new output folder for each attempt, because runs on the same day are added together:
+   ```powershell
+   python scripts\soak_report.py --duration 72h --interval 5m --pid $hub --data-dir memory_logs --output-dir memory_logs\soak-kernel --fail-on-verdict
+   ```
+4. The verdict must say `PASS`. `FAIL` and `INCONCLUSIVE` do not count. In the report the part "Queue & kernel" must show `"enabled": true` and `"ungoverned_actions": 0`.
+
+It worked if the four weeks have no wrong denial and no ungoverned action, and the long run says `PASS`.
+
+To undo: set both lines back to 0 and restart.
+
+Record: start and end dates, revision, the weekly counts, your word on each denial, and the soak report and verdict files. Remove private names from denial reasons before you share them.
+
+Unblocks: the pull request that makes both switches the default, and the Burn-In part of the `0.90–1.0 gates` row.
 
 ## Editable Photoshop export
 
@@ -86,15 +824,30 @@ Updated 2026-11-27 on integrated `main`. Use a disposable Nerva profile (`JARVIS
   has accumulated above the cut section); (2) check the `release.yml` `workflow_dispatch` `dry_run`
   triggered 2026-09-02 by the coordinator — the workflow has never run on GitHub before; (3)
   `git tag v1.0.0 && git push origin v1.0.0` on `main`. Findings from the post-tag §0 run are 1.0.1.
-- [ ] **NWS-21 — cut the Nerva Workspace pilot tag** (PR #1256 merged as `ed95528`, recounted 2026-10-26; only the tag remains) — added
-  2026-10-19. *Why this is yours:* the PR touches `.github/workflows/ci.yml` and `e2e.yml`
-  (control-plane at the time: owner merged, [spec §11](business/WORKSPACE_PILOT_SPEC.md); unattended since 2026-10-26), and the pilot
-  guide §2 installs only from a named tag that you cut after approving the pilot work — today none
-  exists (`v1.0.0` is older than the workspace). (1) ~~Review and merge
-  [#1256](https://github.com/andrei649/jarvis-hub/pull/1256)~~ — merged. (2) Choose the tag's name and tag the merge commit on `main` (`git tag <name> && git
-  push origin <name>`); the guide deliberately names no tag, so nothing in the docs has to change.
-  (3) Give that name to the installer (pilot guide §2 `<eticheta-pilotului>`, §15 upgrades from tag
-  to tag). Tracked in [BACKLOG.md](../BACKLOG.md) NWS-21.
+- [ ] **NWS-21 — cut the Nerva Workspace pilot tag** ([#1256](https://github.com/andrei649/jarvis-hub/pull/1256) merged as `ed95528`, recounted 2026-10-26; only the tag remains) — added 2026-10-19. <a id="nws-21-pilot-tag"></a>
+  *Why this is yours:* the tag says that you approve this exact version for a company, and the [pilot guide](business/PILOT_GUIDE.md) §2 installs only from a named tag. None exists today (`v1.0.0` is older than the workspace).
+  **Corrected 2026-12-23:** tag a current commit of `main`, not the merge of #1256. Later pilot fixes are not in that merge. About 10 minutes:
+  1. Get the commit:
+     ```powershell
+     git switch main
+     git pull --ff-only origin main
+     git rev-parse HEAD
+     ```
+  2. Check that its CI, HUD E2E, Smoke Test and Security runs are green:
+     ```powershell
+     gh run list --branch main --commit $(git rev-parse HEAD)
+     ```
+  3. Choose a name that does not start with `v` and push it. A name like `v1.1.0-pilot` starts the public release workflow, which then fails its version check.
+     ```powershell
+     git tag -a workspace-pilot-1 -m "Nerva Workspace pilot 1"
+     git push origin workspace-pilot-1
+     ```
+  4. For a server without GitHub access, make the package from a full clone, not a shallow one: `git bundle create nerva-pilot.bundle workspace-pilot-1`
+  5. Give the exact name to the installer for `<eticheta-pilotului>` in the pilot guide §2. Upgrades go from one tag to the next (§15).
+
+  It worked if `git ls-remote --tags origin workspace-pilot-1` prints one line, no Release run starts, and on the server `sudo -u jarvis git -C /opt/jarvis-hub describe --tags` prints the name.
+  To undo before any installation: `git push --delete origin workspace-pilot-1`, then `git tag -d workspace-pilot-1`. After an installation never move a tag. Use `workspace-pilot-2` for the next version.
+  Record: the name, the commit and the date, here and under NWS-21 in [BACKLOG.md](../BACKLOG.md). Unblocks: installing the pilot (§2) and upgrading between named versions (§15).
 - [ ] **Run the manual-test runbook on the RTX box** — [`docs/MANUAL_TESTING.md`](MANUAL_TESTING.md),
   full pass incl. §0 sign-off and the ⭐B0 governed-autonomy demo. *Ordering decided 2026-09-01
   (owner, confirming the 2026-08-28 "gates removed" directive in BACKLOG.md): the v1.0.0 tag is
@@ -116,10 +869,12 @@ Updated 2026-11-27 on integrated `main`. Use a disposable Nerva profile (`JARVIS
   publishes the report plus evidence to the run summary. No read-through, no sign-off.
   *What it unblocks:* the **Burn-In** half of the `0.90–1.0 gates` row in
   [`BACKLOG.md`](../BACKLOG.md) (the A2 *gate* was removed by your 2026-08-28 directive, but the
-  window itself has still never been executed), and criterion (c) of the Action-Kernel
-  default-rail decision
-  ([2026-09-01](decisions/2026-09-01-action-kernel-default-rail.md)) — one 72h PASS soak with
-  both `JARVIS_ACTION_KERNEL` and `JARVIS_UNIFIED_ACTION_API` on.
+  window itself has still never been executed).
+  **Corrected 2026-12-23:** this run does not prove criterion (c) of the
+  [Action Kernel decision](decisions/2026-09-01-action-kernel-default-rail.md), one 72h PASS soak with
+  both `JARVIS_ACTION_KERNEL` and `JARVIS_UNIFIED_ACTION_API` on, because the workflow starts the hub
+  without the two switches. The soak in [the kernel step](#step-kernel) has them on, needs no runner and
+  also covers the Burn-In window.
 - [ ] **HUD v2 runtime verification** — `python serve.py`, open `/`, click every mode + every
   Console (▦) panel against the live backend ([`docs/design/HUD_V2_REMAINING.md`](design/HUD_V2_REMAINING.md) §0).
   The mock-fallback design hides wrong-but-not-failing wiring; the 2026-06-10 depth pass (PR #181)
@@ -207,7 +962,8 @@ Updated 2026-11-27 on integrated `main`. Use a disposable Nerva profile (`JARVIS
         lockfile-drift lane (`in-sync`). Until you list them they are advisory only — and
         `pr-auto-merge.yml` merges any non-draft PR GitHub reports CLEAN, hourly, with no review.
   - [ ] Turn off **Require review from Code Owners** and any required-approvals count
-        (CODEOWNERS was deleted).
+        (CODEOWNERS was deleted). If you answer yes to DRA-60 in [the decision table](#step-decisions), strike
+        this item instead.
   - [ ] Delete the **CodeQL merge-protection ruleset** if one exists (code-scanning merge rule).
   - [ ] Keep **Allow auto-merge** on — `pr-auto-merge.yml` still sweeps hourly and squash-merges
         any non-draft PR GitHub reports as clean.
@@ -258,11 +1014,15 @@ Updated 2026-11-27 on integrated `main`. Use a disposable Nerva profile (`JARVIS
 - [ ] **LM Studio end-to-end** — validate `lms server start/load/unload` against the real binary
   on the 5090 box (current coverage is mock-only), incl. the new HUD Admin → LM STUDIO panel.
 - [ ] **GAP-4 / DRA-45 — the Hermes head-to-head (~1 day)** — protocol, tasks and pass/fail bars are
-  written and frozen: [`docs/HERMES_HEAD_TO_HEAD.md`](HERMES_HEAD_TO_HEAD.md) (status: **NOT RUN**).
+  written: [`docs/HERMES_HEAD_TO_HEAD.md`](HERMES_HEAD_TO_HEAD.md) (status: **NOT RUN**; T7 to T9 were
+  replaced on 2026-12-23, before any run, because they named routes that no longer exist).
   Blocked on the Hermes licence/CVE/SBOM review in the Parking lot below — that decision must clear
-  before Hermes is pulled or installed. Feeds S1/S2; publish the table **including the losses**.
+  before Hermes is pulled or installed. **That review ended in HOLD on 2026-12-03, so this cannot
+  start.** The choice between retiring it and keeping it is in [the decision table](#step-decisions).
+  Feeds S1/S2; publish the table **including the losses**.
 - [ ] **Live-mic validation** — HUD voice loop + barge-in tuning need a real microphone
-  (PR #162/#164 caveat), incl. Wyoming satellite if you set one up.
+  (PR #162/#164 caveat), incl. Wyoming satellite if you set one up. Install the speech engines first:
+  [Optional engines](#step-speech).
 - [ ] **Wall-screen room validation (briefing wall)** — the `brain` cinema stage was built from
   reference video and verified only in a headless browser. On the real wall screen, check:
   (a) legibility of the hairline chrome and region chips at your actual viewing distance;
@@ -320,7 +1080,8 @@ bundle" button, or `POST /api/self-improvement/enable`:
 
 - [ ] **`cognition.enabled` + `cognition.review_enabled`** — the H20 per-turn
   background-review distiller + nightly skill curator (strict-local, distills
-  durable facts/corrections; proposed skill patches still need your approval).
+  durable facts/corrections; proposed skill patches still need your approval). Steps and what proves it:
+  [Cognition](#step-cognition).
 - [ ] **`acquisition.enabled`** — H32 Capability Acquisition (gap → reuse-search →
   sandboxed research → strict-local codegen → hostile-sandbox verification →
   **your approval** → signed install). The acquisition research path is
@@ -334,7 +1095,9 @@ bundle" button, or `POST /api/self-improvement/enable`:
   `JARVIS_MEDIA_PRESENCE_ROOM=<your desk room>` in `.env` (plus the desk-presence
   daemon posting `POST /api/presence/owner` — H34.2 install above). Unset, the
   target refuses `presence_unknown`; it only ever fires on a fresh `present`
-  signal, so a dead daemon can never trigger media at a guessed location.
+  signal, so a dead daemon can never trigger media at a guessed location. **Corrected 2026-12-23:** a media
+  request does not reach the decision list today, so nothing plays yet. See
+  [the desktop and media step](#step-desktop).
 - [ ] **`ambient.enabled`** — optional H33 monitors for digital signals. The house and camera inputs retired on 2026-11-25.
 - [x] **House presence setup retired 2026-11-25.** The owner removed the house integration and its presence settings in [#1390](https://github.com/andrei649/jarvis-hub/pull/1390).
 - [ ] **`autonomy.tech_scout_enabled`** — the new Proactive Technology Scout: a
@@ -376,10 +1139,20 @@ built on your Windows box:
   is **Nerva** on every user-facing surface (HUD, executable + `Documents/Nerva`, landing,
   README, logo — `docs/brand/nerva-mark.svg`); agent personas keep their names. BRAND_BOOK §2
   updated.
-  - [ ] **Still yours — rename the GitHub repo** (Settings → General → Repository name):
-    `jarvis-hub` → `nerva` (or `nerva-hub`). GitHub auto-redirects old clones/remotes. Then
-    update the repo description + topics (paste-ready strings in BRAND_BOOK §9) and re-point
-    any local remotes: `git remote set-url origin <new-url>`.
+  - [ ] **Still yours — rename the GitHub repo** from `jarvis-hub` to `nerva` or `nerva-hub` (RB-3, 15 minutes). <a id="rb-3-rename"></a>
+    *Why this is yours:* only the owner of the repository can rename it, and your 2026-07-12 decision leaves the moment to you.
+    **Corrected 2026-12-23:** wait for the fix that keeps the pull request feed working when GitHub redirects the old address. Without it the feed inside Nerva reports `GitHub API: 301` after the rename.
+    1. On GitHub open **Settings**, **General**, **Repository name**, type the new name and press **Rename**. Never create another repository called `jarvis-hub` later. That stops GitHub redirecting the old address.
+    2. In every checkout on every machine:
+       ```powershell
+       git remote set-url origin https://github.com/andrei649/<new-name>.git
+       git fetch origin
+       ```
+    3. Set the description, the topics and the social preview from [BRAND_BOOK.md](BRAND_BOOK.md) §9.
+
+    It worked if `git ls-remote https://github.com/andrei649/jarvis-hub.git HEAD` and the same command with the new name print the same commit. Installed services, data folders and the published image `ghcr.io/andrei649/nerva` stay as they are.
+    To undo: rename it back.
+    Record: the new name, the date, and yes or no to "rename the services and the code classes too, keeping the old names working". Unblocks: RB-3, and the pull request that changes the install commands in the guides.
 - [x] **SOUL.md templating** — ✅ approved + shipped 2026-06-10: repo souls/heartbeats are
   generic templates; personalized copies live in gitignored `agents/<id>/SOUL.local.md` /
   `HEARTBEAT.local.md` overlays that win at load time (`docs/ARCHITECTURE.md` §8).
@@ -561,15 +1334,59 @@ built on your Windows box:
       `!PY! scripts\\bootstrap.py --skip-smoke` reuses the venv and installs from the hash lock.
 
 - [ ] **P9 — The operator's keyboard, on each machine you own** *(unblocks the live half of
-      `OP-DESKTOP-KEYS` and `op-windows-backend`)*
-      `key`, `scroll` and `focus` are pinned against documentation and a fake adapter. The chord
-      allowlist and every refusal are settled by the hermetic suite; what it cannot settle is
+      `OP-DESKTOP-KEYS` and `op-windows-backend`)* <a id="p9-operator-keyboard"></a>
+      **Corrected 2026-12-23: this cannot be done yet.** The drivers can press keys, scroll and focus,
+      but every way to submit a step (the **Operator** page, `POST /api/desktop/run` and the agent tool)
+      answers `unsupported_action` for `key`, `scroll` and `focus`. On Windows the hub also fails to load
+      its own driver, so even reading the screen answers `desktop_dependency_unavailable`. An agent has to
+      fix both first. *Why this is yours:* only a real machine can show that a click or a key arrives.
+
+      **Part 1, after the fix that lets the hub load its Windows driver: press one button.** About 30 minutes, on Windows.
+      1. Install the driver libraries, then see what is missing:
+         ```powershell
+         .\.venv\Scripts\python.exe -m pip install pywinauto Pillow
+         .\.venv\Scripts\python.exe scripts\nerva.py desktop status
+         ```
+      2. Use a separate or disposable Windows desktop with nothing open except two PowerShell windows and
+         the Calculator in Standard mode. A click is refused with `element_list_truncated` when more than 200
+         controls are on the screen, and an open browser usually has more.
+      3. In the first window:
+         ```powershell
+         $env:NERVA_NO_BROWSER = "1"
+         $env:JARVIS_DESKTOP_HOST = "1"
+         $env:JARVIS_DESKTOP_ISOLATED = "1"
+         $env:JARVIS_ACTION_KERNEL = "1"
+         $env:JARVIS_UNIFIED_ACTION_API = "1"
+         .\START.bat
+         ```
+      4. In the second window, find the key 5 of the Calculator:
+         ```powershell
+         function Send-DesktopStep($step) {
+           Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8080/api/desktop/run -ContentType "application/json" -Body ('{"steps":[' + $step + ']}') | ConvertTo-Json -Depth 6
+         }
+         Send-DesktopStep '{"action":"read","args":{"query":"num5Button"}}'
+         ```
+         The answer shows its name in your Windows language, for example `Five`. Use that name in step 5.
+      5. Send `Send-DesktopStep '{"action":"click","args":{"name":"Five"}}'`. The answer must be
+         `approval_required` with a `task_id`, and the Calculator must not change. Then run
+         `.\.venv\Scripts\python.exe scripts\nerva.py approvals accept <task_id>`. Within about a minute the
+         Calculator shows 5.
+      6. `Send-DesktopStep '{"action":"read","args":{"query":"CalculatorResults"}}'` must end in 5.
+      7. Repeat step 5 with `reject` in place of `accept`. The Calculator must not change.
+
+      *To undo:* close the first window. While the kernel switch is on, allowed actions such as Telegram
+      replies are sent without waiting for you.
+
+      **Part 2, after the fix that accepts `key`, `scroll` and `focus`: the keyboard, on each OS you have.**
+      The chord allowlist and every refusal are settled by the hermetic suite; what it cannot settle is
       whether a chord *arrives* — the keycode tables, `{VK_LWIN down}`, AT-SPI's
       `generateKeyboardEvent` and CGEvent flags are all things a machine has to confirm.
+      Start the hub with the same switches, open a scratch text editor, then send and approve these steps in
+      the same way as in part 1:
       ```bash
+      # macOS and Linux; on Windows use the lines of part 1, step 3
       export JARVIS_DESKTOP_HOST=1 JARVIS_DESKTOP_ISOLATED=1 JARVIS_ACTION_KERNEL=1
       export JARVIS_UNIFIED_ACTION_API=1
-      # restart the hub, open a scratch text editor, and approve these desktop_step tasks:
       #   {"action": "focus",  "args": {"name": "<the text area's accessible name>"}}
       #   {"action": "key",    "args": {"chord": "ctrl+a"}}       # cmd+a on macOS
       #   {"action": "scroll", "args": {"name": "<a scrollable list>", "direction": "down"}}
@@ -616,7 +1433,8 @@ built on your Windows box:
       *(unblocks the remaining half of `T-0.63`)*
       The failure-injection harness shipped and is green in CI; it **does not replace the soak**.
       Dispatch `soak.yml` (`workflow_dispatch`, self-hosted `runner` label — see the soak item near
-      the top of this file, unchanged) and record the verdict.
+      the top of this file) and record the verdict. The soak in [the kernel step](#step-kernel) covers the
+      same window without a runner.
       *Optional, same box:* a manual pass of **CHA-013 / CHA-014** — a real volume fill and a real
       data-root rename — upgrades those two manual-test rows beyond ⚠️. `disk_full` is simulated by
       the harness and honest about it: it does not intercept `os.open`/`os.write`/`tempfile`, file
@@ -961,7 +1779,7 @@ built on your Windows box:
   roadmap-ului personal 1.x pe durata pivotului. Răspunsurile se scriu sub fiecare întrebare în același
   fișier; abia apoi se deschid rânduri în BACKLOG. Până la D1–D3 nicio lucrare pe conectori/UI/hardware.
 
-- [ ] **Decide whether the web HUD is a supported phone client.** The native mobile project remains frozen. The web browser stays in the existing test matrix while the decision is open.
+- [ ] **Decide whether the web HUD is a supported phone client.** <a id="phone-client-decision"></a> The options, a try-out on your phone and what to record are in [Phone clients](#step-phone). The native mobile project remains frozen. The web browser stays in the existing test matrix while the decision is open.
   In the [December 3 local run](benchmarks/2026-12-02-workshop-comparison.md#phone-browser-pointer-and-touch-checks), sending, stopping and starting a voice turn passed three times each under Pixel 5 emulation. Touch checks also passed at 393, 390 and 320 CSS pixels, including Home → Galaxy → Home. The September shrink-to-fit failure no longer reproduced. These results cover the named flows only. Physical phone use and the hosted nightly remain separate checks. See [phone access](PHONE_ACCESS.md) for second-device setup.
 
 - [x] **Pick the payment rail — or ratify that there is none** — ✅ ratified 2026-09-01 (owner):
@@ -1029,6 +1847,7 @@ built on your Windows box:
   not a current release blocker and grants no permission to pull, install or execute
   Hermes. **This decision also gates GAP-4 / DRA-45** — the head-to-head protocol
   ([`HERMES_HEAD_TO_HEAD.md`](HERMES_HEAD_TO_HEAD.md)) cannot be run until it clears.
+  The choices open to you today (GAP-4 and DRA-58) are in [the decision table](#step-decisions).
   - ✅ decided 2026-09-01 (owner): the four productivity-skill subtrees carrying separate
     Anthropic terms (`skills/productivity/docx`, `pdf`, `powerpoint`, `xlsx`) are **NOT accepted
     and out of scope** — removed from the shipped importer allowlist
@@ -1054,7 +1873,8 @@ built on your Windows box:
   (a) four consecutive weeks of opt-in dogfood on the owner box with both flags set, (b) zero
   kernel-caused false DENYs / ungoverned actions in `GET /api/metrics/kernel` over that window,
   (c) one 72h PASS soak with both flags on; the A8 owner-host proof is **not** a precondition;
-  the flip is one agent PR with the flags kept as kill-switches. Original framing: the always-on
+  the flip is one agent PR with the flags kept as kill-switches. The steps that collect (a), (b) and (c)
+  are in [Kernel default](#step-kernel). Original framing: the always-on
   risk-tier policy is the load-bearing gate; the unifying kernel (`JARVIS_ACTION_KERNEL`) and the unified
   Action API (`JARVIS_UNIFIED_ACTION_API`) are code-complete but opt-in (H27.3/H27.7, docs-vs-code
   audit 2026-07-24). Decide the promotion criteria — e.g. N weeks of opt-in dogfood with zero
@@ -1065,14 +1885,16 @@ built on your Windows box:
   ([NERVA_VISION.md](../NERVA_VISION.md) §2, decision 2026-07-12); the *deliberate* rename of the
   repository, packages, install scripts and public pages is owner-gated: pick the moment (likely
   alongside the license flip / pre-1.0 launch), reserve names (GitHub repo, domain, PyPI-style
-  package ids), then have an agent prepare the mechanical rename PR.
+  package ids), then have an agent prepare the mechanical rename PR. The steps for the repository are in
+  [the rename item](#rb-3-rename).
 
 - [x] **After the manual-test pass:** green-light **CLN-2/CLN-3** (the big `orchestrator.py` /
   `web.py` split) — deliberately sequenced post-1.0 (your call, 2026-06-10) so a refactor
   can't add regression risk before the human gate. ✅ superseded 2026-09-01 (owner): the split
   shipped as **v0.11.0 (#293/#296)** under route-parity guards — nothing left to green-light.
 
-- [ ] Phase 2 design partners: who are the first 3–5 non-Andrei users? (MOONSHOT §4, Phase 2 gate)
+- [ ] Phase 2 design partners: who are the first 3–5 non-Andrei users? (MOONSHOT §4, Phase 2 gate) What to
+  collect from them: [GAP-0](#step-gap-0).
 - [x] Hosted-Pro appetite: build vs wait for pull (VALUATION_AND_PRICING §9). ✅ decided
   2026-09-01 (owner) — **wait for pull**: no hosted Pro tier before or at v1.0; re-open triggers:
   ≥3 design partners / WTP-survey respondents explicitly asking for managed hosting/sync, or

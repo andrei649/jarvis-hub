@@ -293,14 +293,17 @@ machine rows are green; what remains is evidence, not code:
   needs the owner box to actually run it; collect and file the evidence.
 - **GAP-4 / DRA-45** — the Hermes head-to-head on the owner's machine: 10 tasks, publish the
   table including losses (~1 day, feeds S1/S2). ~~DRA-45's tracking gap (no finder, cluster or
-  owner-lane entry owned this)~~ **closed** — the protocol is written and frozen,
+  owner-lane entry owned this)~~ **closed** — the protocol is written (T7 to T9 were replaced on
+  2026-12-23, before any run),
   [`docs/HERMES_HEAD_TO_HEAD.md`](HERMES_HEAD_TO_HEAD.md) (pinned by
   `tests/test_hermes_head_to_head_protocol.py`), and it now has a row in `docs/OWNER_TASKS.md`.
   Status **NOT RUN**: the measurement itself is owner-gated behind the Hermes licence/CVE review.
   *Owner decision 2026-09-01:* the four Anthropic-terms productivity subtrees are out of scope
   (removed from the importer allowlist); a **static-only** fresh review is commissioned against
-  the exact pinned artifact (v2026.8.3 / 3c27eb6) — **PASS/HOLD: pending**; pull-for-execution,
-  install and execute stay **WITHHELD**, so the head-to-head still cannot run.
+  the exact pinned artifact (v2026.8.3 / 3c27eb6). It ended in **HOLD** on 2026-12-03, recorded in the
+  `BACKLOG.md` DRA-45 row; pull-for-execution, install and execute stay **WITHHELD**, so the
+  head-to-head still cannot run. The owner can retire it or keep it on hold:
+  [the decision table](OWNER_TASKS.md#step-decisions).
 - **Live-eval owner run** — `companion_eval --live-gate` against the real local model (the
   release-gate owner row stays FAIL until run).
 - **A7 design partners** — recruit 1–3, ≥2 weeks usage, north-star measured on real usage;
