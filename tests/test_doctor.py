@@ -788,6 +788,8 @@ def test_every_way_the_answering_hub_can_differ_is_named(preview, change, status
 
 def test_a_hub_on_a_data_folder_no_hub_uses_is_named_and_a_down_hub_is_not_judged(preview):
     root, env, _said, data = preview
+    (data / "hub.lock").write_text("", encoding="ascii")      # an offline operation leaves it empty
+    assert doctor.check_running_hub(root, env=env).reason == "wrong_build:other_data"
     (data / "hub.lock").unlink()
     assert doctor.check_running_hub(root, env=env).reason == "wrong_build:other_data"
     down = doctor.check_running_hub(root, env=env, readyz=doctor.Check("readyz", doctor.WARN, "server_not_running"))

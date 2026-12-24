@@ -6,6 +6,7 @@ import subprocess
 import sys
 from types import SimpleNamespace
 
+import psutil
 import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
@@ -138,6 +139,15 @@ def test_a_child_of_the_named_app_reports_it_from_a_real_process():
     done = subprocess.run([sys.executable, "-c", nested], cwd=status._ROOT, capture_output=True, text=True, timeout=60,
                           env={**os.environ, SHELL: str(os.getpid())}, check=True)
     assert done.stdout.split() == ["desktop", "unknown"], done.stderr
+
+
+def test_on_windows_the_process_before_the_parent_counts_only_behind_a_venv_launcher(monkeypatch):
+    """Without a venv there is no launcher in between: that process started some other hub, not this program."""
+    parent = os.getppid()
+    monkeypatch.setattr(sys, "prefix", sys.base_prefix)
+    assert service_status._starter_pids("win32") == (parent,)
+    monkeypatch.setattr(sys, "prefix", os.path.join(sys.base_prefix, "a-venv"))
+    assert service_status._starter_pids("win32") == (parent, psutil.Process(parent).ppid())
 
 
 @pytest.mark.parametrize(("launched", "block", "expected"), [

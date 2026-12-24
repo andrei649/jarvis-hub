@@ -5826,7 +5826,9 @@ export interface paths {
         };
         /**
          * Runtime Identity
-         * @description Compare the running server and loaded tab with the installed checkout and HUD.
+         * @description Compare the running server and loaded tab with the installed checkout and HUD. D13:
+         *     also which process answers (port, pid) and who started it, so that an old preview left
+         *     running is told from the hub under test.
          */
         get: operations["runtime_identity_api_status_runtime_get"];
         put?: never;
@@ -10670,7 +10672,7 @@ export interface paths {
         };
         /**
          * Kg Map
-         * @description H206 — bounded whole-map read for the memory explorer's canvas.
+         * @description H206 — bounded whole-map read of the knowledge graph alone.
          *
          *     Names, types, relation edges and the time each name first appeared in the
          *     bi-temporal store. Never property values: the map carries structure, so a map
@@ -12773,7 +12775,8 @@ export interface paths {
          *     facts of both curated rings (``memory``: the agent's notes, ``user``: the user
          *     profile), the skills it learned (``skill``) and the fact store's rows (``facts``).
          *     ``store`` keeps one store; past ``limit`` the newest are kept. ``total`` and
-         *     ``counts`` cover every entry; ``drift`` says a ring could not be read back.
+         *     ``counts`` cover every entry; ``drift`` says a ring could not be read back and
+         *     ``missing`` names a store that could not be read at all.
          */
         get: operations["dashboard_today_entries_api_dashboard_today_entries_get"];
         put?: never;
@@ -14659,6 +14662,32 @@ export interface paths {
          *     the owner at the existing prompt-VC commit route.
          */
         post: operations["learning_evolve_api_learning_evolve_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/learning/graph": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Learning Graph
+         * @description H445 — everything it learned as one graph, oldest first: the knowledge graph's
+         *     entities and relations, the facts it keeps and the skills, each under the id its edit
+         *     and its delete take (``memory/learning_graph.py``). Never an entity's property values.
+         *
+         *     ``limit`` bounds each kind on its own; ``clipped`` says which was cut. ``missing`` names
+         *     a store that could not be read (``graph`` | ``rings`` | ``skills`` | ``facts``): the rest
+         *     is still answered, and what is absent is never passed off as empty.
+         */
+        get: operations["learning_graph_api_learning_graph_get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -23847,6 +23876,17 @@ export interface components {
             profile: string | null;
             /** Scope */
             scope: ("named" | "custom" | "default") | null;
+            /** Port */
+            port: number | null;
+            /** Pid */
+            pid: number;
+            /**
+             * Started By
+             * @enum {string}
+             */
+            started_by: "desktop" | "service" | "container" | "terminal" | "unknown";
+            /** Service Manager */
+            service_manager: ("systemd" | "launchd" | "s6" | "nssm") | null;
         };
         /** SandboxExecuteBody */
         SandboxExecuteBody: {
@@ -48439,6 +48479,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+        };
+    };
+    learning_graph_api_learning_graph_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

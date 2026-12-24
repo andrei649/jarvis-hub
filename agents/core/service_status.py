@@ -310,10 +310,11 @@ def probe(env: Mapping[str, str] | None = None, *, identity: Any = None, platfor
 
 
 def _starter_pids(platform: str = sys.platform) -> tuple[int, ...]:
-    """The process that started this one. On Windows also the one before it: a venv's
-    ``python.exe`` is a launcher that starts the real interpreter."""
+    """The process that started this one. In a venv on Windows also the one before it: the
+    venv's ``python.exe`` is a launcher that starts the real interpreter. Without a venv that
+    process started the parent, so its mark is not about this program."""
     parent = os.getppid()
-    if platform != "win32":
+    if platform != "win32" or sys.prefix == sys.base_prefix:
         return (parent,)
     try:
         import psutil

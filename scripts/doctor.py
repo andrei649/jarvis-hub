@@ -977,7 +977,8 @@ def _own_build(root: Path, env) -> dict:
         own["data_root"] = resolve_data_root(root, env)
         try:
             # Every hub writes its process id here when it takes the folder as its own.
-            own["hub_pid"] = int((own["data_root"] / HUB_LOCK_FILE).read_text(encoding="ascii"))
+            # An offline operation on the folder leaves the file empty: no hub has it.
+            own["hub_pid"] = int((own["data_root"] / HUB_LOCK_FILE).read_text(encoding="ascii").strip() or 0)
         except FileNotFoundError:
             own["hub_pid"] = 0
     except Exception:  # noqa: BLE001  (a broken install, a refused profile: other rows name it)
