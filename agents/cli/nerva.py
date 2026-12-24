@@ -949,13 +949,18 @@ def build_parser() -> argparse.ArgumentParser:
     webhook_subscribe.add_argument("--type", dest="target_type", choices=("agent", "workflow"), default="agent")
     webhook_subscribe.add_argument("--name", default="", help="a label for the hook (default: the target)")
     webhook_subscribe.add_argument("--signed", action="store_true",
-                                   help="HMAC-signed deliveries (X-Signature-256 over the raw body) instead of a token")
+                                   help="HMAC-signed deliveries (X-Signature-256, or GitHub's X-Hub-Signature-256, over the raw body) "
+                                        "instead of a token")
     webhook_subscribe.add_argument("--events", default="",
                                    help="comma-separated event names the hook runs, e.g. push,issues (empty: every event)")
     webhook_subscribe.add_argument("--prompt", default="",
-                                   help="prompt template over the payload, e.g. '{event} on {repository.full_name}'")
+                                   help="prompt template over the payload, e.g. '{event} on {repository.full_name}'; "
+                                        "with github_review, what the reviewer should look at, sent as written")
     webhook_subscribe.add_argument("--deliver", choices=_WEBHOOK_DESTINATIONS, default="log",
-                                   help="where the reply goes: the log, or one of your own channels")
+                                   help="where the reply goes: the log, one of your own channels, or github_review: "
+                                        "a review of each pull request, drafted for your approval (needs --signed and --repo)")
+    webhook_subscribe.add_argument("--repo", default="", metavar="OWNER/NAME",
+                                   help="the GitHub repository a github_review hook reviews")
     webhook_subscribe.add_argument("--deliver-only", action="store_true",
                                    help="skip the agent: the rendered text goes straight to the channel")
     webhook_subscribe.add_argument("--description", default="")
@@ -5946,7 +5951,7 @@ def cmd_goal(ns: argparse.Namespace, ctx: Context) -> int:
 _PAIRING_STATUSES = ("allowed", "pending", "blocked")
 #: Where a hook may deliver (agents/core/webhooks.py DELIVER_CHOICES), spelled here so the
 #: parser builds without importing the hub.
-_WEBHOOK_DESTINATIONS = ("log", "telegram", "voice")
+_WEBHOOK_DESTINATIONS = ("log", "telegram", "voice", "github_review")
 _WEBHOOK_PATH = "/api/webhooks"
 
 
@@ -6652,7 +6657,7 @@ def _webhook_line(hook: dict) -> str:
              f"{hook.get('target_type')}:{hook.get('target')}", kind, "on" if hook.get("enabled") else "off"]
     deliver = hook.get("deliver") or "log"
     if deliver != "log":
-        parts.append(f"-> {deliver}")
+        parts.append(f"-> {deliver}" + (f" {hook['repo']}" if deliver == "github_review" and hook.get("repo") else ""))
     if hook.get("deliver_only") is True:
         parts.append("deliver only")
     if hook.get("events_unreadable"):
@@ -6702,6 +6707,8 @@ def cmd_webhook(ns: argparse.Namespace, ctx: Context) -> int:
         }
         if ns.filter is not None:
             body["filter"] = _json_option("--filter", ns.filter)
+        if ns.repo:
+            body["repo"] = ns.repo
         reply = client.post(_WEBHOOK_PATH, body)
         reply = reply if isinstance(reply, dict) else {}
         if ns.json:
@@ -6713,10 +6720,14 @@ def cmd_webhook(ns: argparse.Namespace, ctx: Context) -> int:
         if reply.get("signed"):
             ctx.say(f"signing secret: {reply.get('signing_secret')}")
             ctx.say("The sender signs each raw body: X-Signature-256: sha256=<HMAC-SHA256 with this secret>.")
+            ctx.say("GitHub does this itself: put the secret in the webhook's Secret field, content type application/json.")
             ctx.say("Save it now: the signing secret is shown once and never again.")
         else:
             ctx.say(f"X-Webhook-Token: {reply.get('token')}")
             ctx.say("Save it now: the token is shown once and never again.")
+        if reply.get("deliver") == "github_review":
+            ctx.say(f"Each pull request of {reply.get('repo')} gets a review drafted for your approval. "
+                    "Nothing is posted until you approve it.")
         return EXIT_OK
     path = f"{_WEBHOOK_PATH}/{quote(ns.hook_id, safe='')}"
     if ns.action == "remove":
@@ -6757,7 +6768,10 @@ def cmd_webhook(ns: argparse.Namespace, ctx: Context) -> int:
             f"· hook {'on' if test.get('enabled') else 'off'}")
     outcome, reason = test.get("outcome"), test.get("reason") or ""
     if outcome == "run":
-        ctx.say(f"would run {test.get('target')}, reply to {test.get('deliver')}")
+        if test.get("deliver") == "github_review":
+            ctx.say(f"would run {test.get('target')}, its review waits for your approval")
+        else:
+            ctx.say(f"would run {test.get('target')}, reply to {test.get('deliver')}")
     elif outcome == "deliver_only":
         ctx.say(f"would deliver only to {test.get('deliver')}: no turn")
     elif outcome in ("skipped", "filtered"):

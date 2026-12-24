@@ -1047,6 +1047,7 @@ class SubAgentManager:
         # H20.6 hardening: total-spawn budget (refundable IterationBudget) on top
         # of the concurrency cap — None keeps today's unbounded-total behavior.
         self.budget = budget
+        self._outside_spawns = 0          # H648: the spawns somebody outside set off, of that budget
         # H486: how many spawns one tool-loop turn may make (Hermes caps delegate_task at
         # 50 per turn). Read at each spawn (a setting reader in prod); 0 = no ceiling, an
         # unreadable value = the shipped ceiling. Keyed on the tool loop's own turn token,
@@ -1266,7 +1267,7 @@ class SubAgentManager:
                     tools: Optional[Iterable[str]] = None, context: Optional[str] = None,
                     answer_schema: Optional[dict] = None, focused: bool = False,
                     read_only: bool = False, kind: str = "delegate", background: bool = False,
-                    confine: Optional[str] = None,
+                    confine: Optional[str] = None, outside: bool = False,
                     _admitted: Optional[asyncio.Future] = None,
                     _resume_from: Optional[dict] = None) -> dict:
         """Spawn an isolated sub-agent for `task` — the one place a child starts.
@@ -1277,6 +1278,9 @@ class SubAgentManager:
         (H404, the /review reviewer) gives it only the tools that declared themselves
         read-only and runs it under the kernel's read-only floor. `background` marks a
         spawn whose result nobody waits for: it is delivered once, later, by a claim.
+        `outside` marks a spawn somebody other than the owner set off (a webhook's sender,
+        H648): together those may use half of the total-spawn budget, so a stranger cannot
+        spend the owner's own delegations (``outside_budget_exhausted``).
 
         Refused while new spawns are stopped (the emergency stop, the kill switch, the
         owner's pause: ``estop_engaged`` / ``kill_switch_halted`` / ``spawn_paused``, or
@@ -1343,6 +1347,9 @@ class SubAgentManager:
                 # nothing else — no network, no session or memory search — so nothing it
                 # read can leave the box. Without a folder to confine it to, no tools.
                 allowed = (self._read_only_tools(allowed) & REVIEWER_TOOLS) if confine else frozenset()
+            if outside and self.budget is not None and self._outside_spawns >= self.outside_cap():
+                return {"ok": False, "reason": "outside_budget_exhausted",
+                        "used": self._outside_spawns, "max_total": self.outside_cap()}
             # The halt read awaited above; close_admission can run while it waits.
             # Acquire synchronously under this gate immediately before consuming any
             # budget, slot or durable record. A live parent's ContextVar cannot admit a
@@ -1361,6 +1368,8 @@ class SubAgentManager:
                 if self.budget is not None and not self.budget.consume():
                     return {"ok": False, "reason": "spawn_budget_exhausted",
                             "used": self.budget.used, "max_total": self.budget.max_total}
+                if outside:
+                    self._outside_spawns += 1
                 if turn is not None:
                     self._note_turn_spawn(turn)
                 self._counter += 1
@@ -2359,6 +2368,10 @@ class SubAgentManager:
                                   "detail": str(result.get("detail") or "")[:200]}
             out.append(row)
         return out
+
+    def outside_cap(self) -> int:
+        """How many spawns of the budget people outside may set off: half of it, rounded up."""
+        return (self.budget.max_total + 1) // 2 if self.budget is not None else 0
 
     def get(self, spawn_id: str) -> Optional[dict]:
         r = self._spawns.get(spawn_id)

@@ -60,7 +60,7 @@ def _is_irreversible(kind: str, title: str) -> bool:
 
 def outgoing_message(task: Union[dict, object]) -> tuple[str, str] | None:
     """``(where it goes, the words the chat will get)`` for a task that sends a written
-    message (H062), else None.
+    message (H062) or posts a drafted pull request review (H648), else None.
 
     For the cards an owner decides on. It is not part of :func:`preview_task`, whose summary
     also goes to shared channels and is spoken aloud. The words are shown as the transport
@@ -79,6 +79,14 @@ def outgoing_message(task: Union[dict, object]) -> tuple[str, str] | None:
         to, text = f"{args.get('channel')} ({args.get('destination')})", args.get("text")
     elif t.get("kind") == "channel.reply":
         to, text = str(payload.get("channel") or ""), payload.get("text")
+    elif t.get("kind") == "writeback.github.review_pull":
+        # H648: the pull request review a webhook drafted, posted as written once approved.
+        from ..webhook_review import where
+
+        fields = payload.get("fields")
+        if not isinstance(fields, dict):
+            return None
+        to, text = where(fields), fields.get("body")
     else:
         return None
     return (sanitize_text(to), sanitize_text(text)) if isinstance(text, str) and text else None

@@ -187,32 +187,50 @@ def _env_credentials() -> list[tuple[str, str]]:
             if value not in _IGNORE_ENV_VALUES]
 
 
-def redact_secrets(text: str) -> str:
-    """*text* with every credential value and every known key format masked."""
+#: What is sent in place of a text whose credentials could not be masked.
+WITHHELD = "A reply could not be checked before sending, so it was withheld."
+
+
+class Uncheckable(ValueError):
+    """The text cannot be kept as it is written: str() of this says why, for the owner."""
+
+
+def _masked(text: str) -> str:
+    """*text* with every credential value and every known key format masked, or
+    :class:`Uncheckable` when that could not be done."""
     out = text
     try:
         # Longest first, so a value that contains another is masked whole.
         for name, value in sorted(_env_credentials(), key=lambda item: -len(item[1])):
             if value in out:
                 out = out.replace(value, f"[REDACTED:{name}]")
-    except Exception:
+    except Exception as exc:
         logger.warning("outbound credential masking unavailable; reply withheld",
                        exc_info=True)
-        return "A reply could not be checked before sending, so it was withheld."
+        raise Uncheckable("the text could not be checked for keys") from exc
     redactor = _known_redactor
     if redactor is not None:
         try:
             masked_text = redactor(out)
-            if not isinstance(masked_text, str):
-                return "A reply could not be checked before sending, so it was withheld."
-            out = masked_text
-        except Exception:
+        except Exception as exc:
             logger.warning("outbound known-secret redactor failed; reply withheld",
                            exc_info=True)
-            return "A reply could not be checked before sending, so it was withheld."
+            raise Uncheckable("the text could not be checked for keys") from exc
+        if not isinstance(masked_text, str):
+            raise Uncheckable("the text could not be checked for keys")
+        out = masked_text
     for name, pattern in _compiled():
         out = pattern.sub(f"[REDACTED:{name}]", out)
     return _PASSWORD_LITERAL.sub(_mask_password, out)
+
+
+def redact_secrets(text: str) -> str:
+    """*text* with every credential value and every known key format masked; the fixed
+    :data:`WITHHELD` sentence when that could not be done."""
+    try:
+        return _masked(text)
+    except Uncheckable:
+        return WITHHELD
 
 
 # A whole reply that is a backend failure marker: "[<Provider> [API] [stream] error[: detail]]".
@@ -313,14 +331,35 @@ def _strip_cancellation(text: str) -> str:
     return "\n".join(line for line in text.split("\n") if line.strip() != MARKER)
 
 
+def _printable(text: str) -> str:
+    out = text.replace("\r\n", "\n").replace("\r", "\n")
+    out = _CRASH_CHARS.sub("", out)
+    out = _strip_format(out)
+    return _strip_cancellation(out)
+
+
+def sanitize_document(text: str) -> str:
+    """:func:`sanitize_text` for a text that is kept and sent later as somebody's own words
+    (a drafted review, H648). A chat reply that cannot be checked is replaced by a notice;
+    here a notice would be kept as if it were the text, so this raises
+    :class:`Uncheckable` instead."""
+    out = _printable(text)
+    if _provider_error_parts(out) is not None:
+        raise Uncheckable("the text is only a model failure message")
+    try:
+        return _masked(out)
+    except Uncheckable:
+        raise
+    except Exception as exc:
+        logger.warning("outbound key patterns unavailable; text withheld", exc_info=True)
+        raise Uncheckable("the text could not be checked for keys") from exc
+
+
 def sanitize_text(text: str) -> str:
     """The plain-string sanitizer: crash characters, cancellation lines, secrets."""
     if not text:
         return text
-    out = text.replace("\r\n", "\n").replace("\r", "\n")
-    out = _CRASH_CHARS.sub("", out)
-    out = _strip_format(out)
-    out = _strip_cancellation(out)
+    out = _printable(text)
     # Internal cancellation lines are not prose. Remove them before deciding
     # whether the complete visible reply is a provider failure envelope.
     mapped = map_provider_error(out)
@@ -341,7 +380,7 @@ def sanitize_outbound(message: Any) -> Any:
     except Exception:
         # The gate must not lose the message, and must not send it raw either.
         logger.warning("outbound sanitizer failed; sending a notice instead", exc_info=True)
-        return "A reply could not be checked before sending, so it was withheld."
+        return WITHHELD
     attrs = getattr(message, "__dict__", None) or {}
     changed_attrs = {key: sanitize_text(value) if isinstance(value, str) else value
                      for key, value in attrs.items()}

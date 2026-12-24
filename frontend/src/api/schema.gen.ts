@@ -24468,7 +24468,7 @@ export interface components {
              * @default log
              * @enum {string}
              */
-            deliver: "log" | "telegram" | "voice";
+            deliver: "log" | "telegram" | "voice" | "github_review";
             /**
              * Deliver Only
              * @default false
@@ -24486,6 +24486,11 @@ export interface components {
                 op: "eq" | "ne" | "contains" | "startswith" | "endswith" | "glob" | "in" | "exists" | "missing";
                 value?: unknown;
             }[];
+            /**
+             * Repo
+             * @default
+             */
+            repo: string;
         };
         /**
          * WebhookTestBody
@@ -24566,7 +24571,7 @@ export interface components {
              * Deliver
              * @enum {string}
              */
-            deliver?: "log" | "telegram" | "voice";
+            deliver?: "log" | "telegram" | "voice" | "github_review";
             /** Deliver Only */
             deliver_only?: boolean;
             /** Description */
@@ -24578,6 +24583,8 @@ export interface components {
                 op: "eq" | "ne" | "contains" | "startswith" | "endswith" | "glob" | "in" | "exists" | "missing";
                 value?: unknown;
             }[];
+            /** Repo */
+            repo?: string;
         };
         /** WorkflowRunBody */
         WorkflowRunBody: {

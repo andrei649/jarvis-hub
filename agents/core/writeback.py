@@ -39,12 +39,14 @@ onto a Todoist/Notion write instead of falling through to the LLM handler.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 from dataclasses import dataclass
 from typing import Callable, Optional
 from urllib.parse import urlparse
 
+from . import webhook_review as _review
 from . import writeback_connectors as _wbc
 from .automation_contracts import ContractTemplate, predicate
 from .autonomy.dry_run import preview_task
@@ -147,6 +149,8 @@ _reg("notion", "append_block", ("page_id", "text"), (), "Append to Notion page")
 _reg("github", "create_issue", ("repo", "title"),
      ("body", "labels", "assignees"), "Create GitHub issue")
 _reg("github", "comment_issue", ("repo", "issue", "body"), (), "Comment on GitHub issue")
+_reg("github", _review.ACTION, ("repo", "pull", "commit", "body"), (),
+     "Post a comment-only review on GitHub pull request")
 _reg("google_calendar", "create_event", ("summary", "start", "end"),
      ("calendar_id", "description", "location", "attendees"), "Create Calendar event")
 
@@ -190,7 +194,7 @@ def _human_target(target: str, fields: dict) -> str:
     """A readable target string for the preview / decision card."""
     if target == "github":
         repo = fields.get("repo", "")
-        issue = fields.get("issue")
+        issue = fields.get("issue") or fields.get("pull")
         return f"{repo}#{issue}" if issue else (repo or "github")
     if target == "notion":
         return fields.get("title") or fields.get("page_id") or "notion"
@@ -317,6 +321,18 @@ def build_request(target: str, action: str, fields: dict, credentials: dict) -> 
         return {"method": "POST",
                 "url": f"https://api.github.com/repos/{repo}/issues/{issue}/comments",
                 "headers": _github_headers(token), "json": {"body": f.get("body", "")}}
+
+    if target == "github" and action == _review.ACTION:
+        # H648: checked again here, because the owner can edit a card before approving it:
+        # the text is posted as it was approved or not at all. ``event`` is fixed: this
+        # write can comment, never approve or request changes.
+        problem = _review.field_problem(f)
+        if problem:
+            raise ValueError(f"unsupported write-back: {problem}")
+        return {"method": "POST",
+                "url": f"https://api.github.com/repos/{f['repo']}/pulls/{f['pull']}/reviews",
+                "headers": _github_headers(token),
+                "json": {"commit_id": f["commit"], "event": "COMMENT", "body": f["body"]}}
 
     if target == "google_calendar" and action == "create_event":
         cal = f.get("calendar_id") or "primary"
@@ -554,6 +570,11 @@ class WriteBackBroker:
         if missing:
             return {"ok": False, "reason": "missing_fields", "missing": missing,
                     "required": list(spec.required)}
+        if (target, action) == ("github", _review.ACTION):
+            clean = _review.as_posted(clean)         # the card holds the words that would be sent
+            problem = _review.field_problem(clean)
+            if problem:
+                return {"ok": False, "reason": "invalid_fields", "detail": problem}
 
         kind = f"{self.KIND_PREFIX}{target}.{action}"
         cred_name = _credential_name(target, account_id=account_id)
@@ -645,6 +666,12 @@ class WriteBackBroker:
                     "target": target, "action": action}
         target = (target or "").lower()
         action = (action or "").lower()
+        if (target, action) == ("github", _review.ACTION):
+            problem = await asyncio.to_thread(_review.field_problem, fields)
+            if problem:              # nothing is sent, and the task says why
+                self._record("writeback.refuse", "invalid_fields", target=target)
+                return {"status": "refused", "reason": "invalid_fields", "detail": problem,
+                        "target": target, "action": action}
         # Credentials are resolved here — at action time, behind approval. The
         # worker only dispatches APPROVED tasks, so reaching this point means the
         # human (or policy) already approved the write.

@@ -4315,14 +4315,17 @@ function LocalImageProposalPreview({ args }: { args: any }) {
    so it is not sent twice. Every request decision is posted by api/decisions.ts, and while the
    demo sample is on none of them is enabled; nor are the approve and reject of the skill
    changes and skill batches below, which this page passes the demo flag (§1.4). */
-/** H062: the words a card would send and the chat they go to, in view before the decision. */
+/** H062: the words a card would send and the chat they go to, in view before the decision.
+    H648: also the review a webhook drafted, with its pull request and commit. */
 function MessageToSend({ task }) {
   const tool = task.kind === 'toolrpc.channel_send';
-  const text = tool ? task.payload?.args?.text : task.kind === 'channel.reply' ? task.payload?.text : null;
+  const review = task.kind === 'writeback.github.review_pull' ? task.payload?.fields : null;
+  const text = tool ? task.payload?.args?.text : review ? review.body : task.kind === 'channel.reply' ? task.payload?.text : null;
   if (typeof text !== 'string' || !text) return null;
   return (
     <div role="region" aria-label="Message to send" style={{ margin: '4px 0 8px 12px', fontSize: 'var(--n-fs-meta)', maxHeight: 320, overflow: 'auto', overflowWrap: 'anywhere' }}>
-      <div style={{ color: 'var(--ink-2)' }}>To {tool ? `${task.payload.args.channel} (${task.payload.args.destination})` : task.payload.channel}</div>
+      <div style={{ color: 'var(--ink-2)' }}>To {tool ? `${task.payload.args.channel} (${task.payload.args.destination})`
+        : review ? `${review.repo}#${review.pull}, a comment-only review of commit ${review.commit}` : task.payload.channel}</div>
       <div style={{ whiteSpace: 'pre-wrap' }}>{text}</div>
     </div>
   );
@@ -4704,7 +4707,7 @@ export function DecisionInboxPanel() {
                     <div style={{ display: 'flex', gap: 5, marginTop: 3, flexWrap: 'wrap', alignItems: 'center' }}>
                       {preview.data.irreversible && <Tag c="var(--red)">irreversible</Tag>}
                       <Tag c={preview.data.would_execute ? 'var(--green)' : 'var(--ink-2)'}>{preview.data.would_execute ? 'would execute' : 'would queue'}</Tag>
-                      {['toolrpc.terminal_run', 'toolrpc.file_patch', 'toolrpc.channel_send', 'channel.reply'].includes(t.kind)
+                      {['toolrpc.terminal_run', 'toolrpc.file_patch', 'toolrpc.channel_send', 'channel.reply', 'writeback.github.review_pull'].includes(t.kind)
                         ? (preview.data.effects || []).map((ef, k) => (
                           <div key={k} style={{ width: '100%', overflowWrap: 'anywhere' }}>
                             {ef.field} <code style={{ whiteSpace: 'pre-wrap' }}>{String(ef.value)}</code>

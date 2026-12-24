@@ -374,8 +374,9 @@ def _turn_is_guest() -> bool:
     surface (a non-admin HUD token, a non-owner on Telegram or another chat channel, the
     embedded widget, a guest API key) or an inbound turn nobody vouched for. Such a turn is
     given none of the owner's private context: no live plugin data (calendar, mail, money,
-    social), no core memory and no long-term recall. Internal turns (a heartbeat, a job, a
-    workflow) and the owner on any channel are not guests. Undecidable reads as a guest."""
+    social), no core memory, no long-term recall, no agent notes and none of Howard's message
+    archive (``Agent.build_prompt``). Internal turns (a heartbeat, a job, a workflow) and the
+    owner on any channel are not guests. Undecidable reads as a guest."""
     try:
         from .tool_profiles import PRINCIPAL_GUEST, classify_turn
 
@@ -6079,7 +6080,8 @@ class Orchestrator:
             parts.append(persona_block)
         parts.extend(block for block in (overlay, channel_block) if block)
 
-        agent_context = await self.memory.get_agent_context(agent_id)
+        # H648 review: what an agent keeps about the owner is not a guest's either.
+        agent_context = None if _turn_is_guest() else await self.memory.get_agent_context(agent_id)
         if agent_context:
             parts.append(f"Agent context: {agent_context}")
 

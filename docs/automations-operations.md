@@ -512,6 +512,71 @@ historical runs. The current web Jobs panel retains its diagnostic view and
 legacy note editor; dedicated controls for these operations and cross-job source
 selection remain open.
 
+## Review GitHub pull requests from a webhook
+
+A webhook can start one of your agents when a pull request is opened or updated. The
+agent writes a review. The review waits in your approvals, and nothing is posted to
+GitHub until you approve it. The feature is off until you create such a hook.
+
+1. Store a GitHub token in Nerva under the name `github_token` (`POST /api/secrets/broker`
+   with the admin token). Use a fine-grained token limited to the repository, with
+   *Pull requests: read and write* and *Contents: read*. A public repository can be read
+   without a token, but nothing can be posted without one.
+2. Create the hook. In the desktop, open **WEBHOOKS**, tick **HMAC-signed**, choose
+   **deliver to: github_review** and enter the repository. Or in a terminal:
+   `nerva webhook subscribe friday --signed --deliver github_review --repo OWNER/NAME`.
+   The signing secret is shown once.
+3. In the repository on GitHub open **Settings, Webhooks, Add webhook**. Paste the hook's
+   address and secret, choose content type `application/json`, and select only the
+   **Pull requests** event. GitHub must be able to reach the address, so use your tunnel
+   or VPN address, not `127.0.0.1`.
+4. Press **test** on the hook (or `nerva webhook test ID`). It says whether a pull request
+   would be reviewed. It fetches nothing and drafts nothing.
+
+What happens to each delivery:
+
+| Step | Rule |
+| --- | --- |
+| Signature | The body must be signed with the hook's secret, in `X-Hub-Signature-256` (GitHub) or `X-Signature-256`. GitHub's older SHA-1 header is not accepted. A wrong signature gets 401 and starts nothing. |
+| Which changes | Only *opened*, *reopened*, *synchronize* (new commits) and *ready for review*, only for the hook's own repository. Draft pull requests are skipped. |
+| Duplicates | GitHub's delivery id runs once: **Redeliver** on a delivery that finished returns its outcome. Each commit of a pull request is reviewed once by a hook, whatever the delivery id and after a restart. A hook remembers its last 500 reviewed commits. An older one can be reviewed again if its delivery is sent again. A delivery that failed, or that the event list or filter turned away, is read again when you redeliver it. |
+| Review | The agent runs as a read-only sub-agent with no tools and its own session. It gets the title, the description and at most 40,000 characters of the diff, marked as untrusted data, and none of your memory, message archive, files, connected accounts or chats. The agent keeps its own persona file (`SOUL.md`, or your `SOUL.local.md`) and the names of its skills, so do not choose an agent whose persona holds something a reviewer should not know. The hook's prompt is what it should look at, sent as written. |
+| Draft | One card in the Decision Inbox, on Telegram and in the terminal, with the whole text, the pull request and the commit. No autonomy mode approves it. A key found in the text is masked. A review longer than one card is cut, and says so. |
+| Posting | After you approve, the card's text is posted as a review that only comments. It cannot approve the pull request or request changes. The text is checked for keys once more; if the check fails or would change it, nothing is posted. |
+
+**On a public repository anyone can open a pull request**, and each push to it starts a
+review, which costs a model call and leaves a card. All review hooks together can start at
+most half of the sub-agents one hub start allows (25 of 50 by default), so strangers cannot
+use up the ones you need. After that no pull request is reviewed until the hub restarts. To
+review only people who work on the repository, give the hook this payload filter:
+`[{"path": "pull_request.author_association", "op": "in", "value": ["OWNER", "MEMBER", "COLLABORATOR"]}]`.
+
+The diff of a private repository is read by the model the agent uses. For a model on this
+machine, choose an agent that runs locally. GitHub waits 10 seconds for an answer. Nerva
+answers within 8, with `"review": "running"` when the review is still being written. How it
+ended is on the hook, under last delivery.
+
+If no draft appears, check in this order:
+
+1. **GitHub, Webhooks, Recent Deliveries.** No delivery: the event is not selected. A
+   connection error: GitHub cannot reach the address. 401: the secret differs. 403: the
+   hook is switched off. 503: the receiver is off, sub-agents are paused or all of them are
+   busy; the answer says which.
+2. **The answer to the delivery.** `skipped` names the reason, such as another repository,
+   a draft or a commit that was already reviewed.
+3. **The hook's last delivery.** 401, 403 or 404 for the diff means the stored token cannot
+   read the repository. "The reviewer did not answer" means the model failed.
+   One hub start allows 50 sub-agents (`autonomy.max_subagent_spawns_per_boot`). Reviews
+   count towards it and may use at most half, and the last delivery says when that half is
+   used up. Restart the hub, or raise the setting and restart.
+4. Fix the cause and press **Redeliver**. If the hub stopped in the middle of a review, the
+   same delivery answers 409 for up to ten minutes and then runs.
+5. **An approved draft that is not on GitHub.** The task counts as done, and its result
+   carries the reason. `credential_not_configured`: there is no `github_token`.
+   `invalid_fields`: the text could not be posted as approved. Nothing was sent to GitHub in
+   these two cases. `client_error`: GitHub refused the review or did not answer, so look at
+   the pull request before you post it yourself.
+
 ## When nobody is there to approve
 
 A job runs at its scheduled time whether or not you are there to answer. Nerva

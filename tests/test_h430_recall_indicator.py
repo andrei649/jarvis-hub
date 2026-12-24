@@ -359,7 +359,7 @@ async def test_a_non_owner_and_a_non_howard_agent_report_no_archive(monkeypatch)
     assert await _in_turn(lambda: _async(howard.build_prompt, "x"), admin=False) == []
     pepper = Agent("pepper", {"name": "Pepper", "model": "m", "plugins": []})
     assert await _in_turn(lambda: _async(pepper.build_prompt, "x")) == []
-    assert archive.searches == ["x"]
+    assert archive.searches == [], "H648 review: a guest's text never searches the owner's archive"
 
 
 async def _async(fn, *args):

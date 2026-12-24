@@ -6,7 +6,7 @@ non-owner on Telegram (or any chat channel), and the embedded widget. Each binds
 non-owner principal (and the inbound doors an inbound origin). For each:
 
 * no live plugin data (calendar, mail, money, social) is gathered for the prompt;
-* no long-term recall and no core-memory block reaches the prompt;
+* no long-term recall, no core-memory block and nothing of Howard's archive reaches the prompt;
 * the turn writes nothing into the entity index or the knowledge graph, and the learning
   ledger keeps its metrics without its words.
 
@@ -100,6 +100,29 @@ def test_a_guest_gets_no_plugin_data_and_no_recall(door, monkeypatch):
         assert asyncio.run(orch._recall_block("what do you know about me?")) == ""
     with _bound(*OWNERS["HUD owner"]):
         assert asyncio.run(orch._gather_plugin_data("calendar and inbox?", None))["calendar"] == "OWNER-SECRET-MEETING"
+
+
+@pytest.mark.parametrize("door", [*sorted(GUESTS), "stranger's webhook", *sorted(OWNERS)])
+def test_only_the_owners_turns_read_howards_message_archive(door, monkeypatch):
+    """H648 review: the archive is the owner's private messages, and the speaker's text
+    picks which of them are fetched."""
+    from agents.core.agent import Agent
+    from agents.core.ingestion import pipeline
+
+    searched = []
+
+    def search(text, k=5, only_me=False):
+        searched.append(text)
+        return [SimpleNamespace(text="redflowerpot", score=0.9)]
+
+    monkeypatch.setattr(pipeline, "get_shared_pipeline",
+                        lambda: SimpleNamespace(search_similar=search, messages=["redflowerpot"]))
+    howard = Agent.__new__(Agent)
+    howard.id, howard.name = "howard", "Howard"
+    bound = {**GUESTS, **OWNERS, "stranger's webhook": (None, "inbound")}[door]
+    with _bound(*bound):
+        prompt = howard.build_prompt("where is the key?", {})
+    assert ("redflowerpot" in prompt) is (door in OWNERS) and bool(searched) is (door in OWNERS)
 
 
 class _Spy:

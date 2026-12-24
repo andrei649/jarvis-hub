@@ -143,7 +143,7 @@ def test_web_is_not_offered_because_nothing_in_the_hub_receives_it(hub):
     from agents.core import webhooks
 
     client, _events, _turns = hub
-    assert webhooks.DELIVER_CHOICES == ("log", "telegram", "voice")
+    assert webhooks.DELIVER_CHOICES == ("log", "telegram", "voice", "github_review")
     refused = client.post("/api/webhooks", json={"target": "jarvis", "deliver": "web"}, headers=_ADMIN)
     assert refused.status_code == 422 and "no receiver" in refused.text
     hook = _hook(client)
@@ -179,7 +179,7 @@ def test_the_schema_names_the_destinations():
 
     schemas = web.app.openapi()["components"]["schemas"]
     for name in ("WebhookCreateBody", "WebhookUpdateBody"):
-        assert schemas[name]["properties"]["deliver"]["enum"] == ["log", "telegram", "voice"]
+        assert schemas[name]["properties"]["deliver"]["enum"] == ["log", "telegram", "voice", "github_review"]
 
 
 # ── what the owner sees ──────────────────────────────────────────────────────────

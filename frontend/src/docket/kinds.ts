@@ -28,6 +28,7 @@ const SENTENCES = {
   'toolrpc.desktop_run': ['Acts on this computer’s desktop.', 'Acționează pe desktopul acestui calculator.'],
   'desktop.step': ['Acts on this computer’s desktop.', 'Acționează pe desktopul acestui calculator.'],
   'toolrpc.channel_send': ['Sends a message to one of your named channels.', 'Trimite un mesaj într-unul dintre canalele tale cu nume.'],
+  'writeback.github.review_pull': ['Posts a comment-only review on a GitHub pull request.', 'Publică o recenzie, doar cu comentarii, la un pull request de pe GitHub.'],
   'toolrpc.speak': ['Speaks aloud in a room.', 'Vorbește cu voce tare într-o cameră.'],
   'toolrpc.image_generate': ['Generates an image.', 'Generează o imagine.'],
   'plugin.egress': ['Sends a request from a plugin to the internet.', 'Trimite o cerere de la un plugin către internet.'],
