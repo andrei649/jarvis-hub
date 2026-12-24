@@ -220,6 +220,9 @@ _NUMBERS_NOT_FORCED = {
     "sessions.stall_seconds",
     # H061: two bounds on running turns, each read back into its range; neither is a permission.
     "sessions.max_concurrent_sessions", "sessions.stale_turn_seconds",
+    # H065: when an unanswered request expires. An expired one does not run and can no longer
+    # be approved; 0 or an unreadable value lets it wait, so no value approves anything.
+    "autonomy.approval_expiry_minutes",
     # the size and cadence of one review (how many a day is forced)
     "learning.review_max_tokens", "learning.review_every_n", "learning.review_idle_gap_s",
     "learning.review_max_facts",
