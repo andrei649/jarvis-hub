@@ -28,7 +28,7 @@ NOT_HELD = {
     "a fixed question to this machine, or a worker of the hub's own code": """
         code_context.py environment_probe.py file_tools.py hardware.py host_probe.py
         kanban/upstream/kanban_db_dispatch.py kanban/upstream/sqlite_runtime.py macos_tcc_anchor.py
-        power.py service_status.py workspace/extract.py workspace/extract_process.py""",
+        power.py profile_bundle_import.py service_status.py workspace/extract.py workspace/extract_process.py""",
     "a media tool on a local file, which may be no playlist or manifest (local_media)": """
         blender_preview.py channels/audio_container.py channels/inbound_video.py creative/video_renderer.py
         desktop_drivers/capture.py video_analysis.py""",
@@ -38,7 +38,8 @@ NOT_HELD = {
         hub_gateway_link.py""",
     "a program the owner chose for one job": """
         autonomy/remediation.py desktop_host.py memory/vault_sync.py security/secret_sources/bitwarden.py
-        security/secret_sources/onepassword.py security/secret_sources/registry.py voice/local_providers.py""",
+        security/secret_sources/command.py security/secret_sources/onepassword.py security/secret_sources/registry.py
+        voice/local_providers.py""",
     "not a start: a text about one, a patch of one, or arguments for one": """
         code_guidance.py observability/media_reality.py observability/operator_reality.py""",
 }
