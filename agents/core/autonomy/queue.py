@@ -6254,11 +6254,12 @@ class TaskQueue:
         return [{**dict(row), "goal": " ".join(row["goal"].split())} for row in rows]
 
     def runnable(self, limit: int = 10, max_tier: Optional[int] = None, *,
-                 task_id: int | None = None, kind: str | None = None) -> list[Task]:
+                 task_id: int | None = None, kind: str | None = None,
+                 exclude: tuple[int, ...] = ()) -> list[Task]:
         """Approved tasks that have not exhausted their retry budget.
 
         `max_tier` (optional) caps the risk tier — the night shift passes 1 to
-        batch only reversible/read-only work.
+        batch only reversible/read-only work. `exclude` are ids that wait for something else.
         """
         if task_id is not None and (type(task_id) is not int or task_id <= 0):
             raise ValueError("task_id must be a positive integer")
@@ -6279,6 +6280,9 @@ class TaskQueue:
         if kind is not None:
             clause += " AND kind=?"
             params.append(kind)
+        if exclude:
+            clause += f" AND id NOT IN ({','.join('?' * len(exclude))})"
+            params += exclude
         params.append(limit)
         with self._lock:
             rows = self._conn.execute(

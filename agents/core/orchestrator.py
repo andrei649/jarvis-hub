@@ -1357,6 +1357,7 @@ class Orchestrator:
         # Proactive Event Watcher — personal event trigger layer.
         self.event_watcher = None
         self._autonomy_task: Optional[asyncio.Task] = None
+        self._board_watch_task: Optional[asyncio.Task] = None
         # The learning loop was created as a bare local in start_channels() and
         # dropped, so nothing could ever stop it. Held here like its siblings.
         self._learning_task: Optional[asyncio.Task] = None
@@ -2635,6 +2636,8 @@ class Orchestrator:
         self._scheduler.schedule_all()
         self._autonomy_task = asyncio.create_task(self._autonomy.loop())
         self._autonomy_task.add_done_callback(_log_task_result)
+        self._board_watch_task = asyncio.create_task(self._autonomy.watch_boards())
+        self._board_watch_task.add_done_callback(_log_task_result)
         # Oracle GitHub watcher is OFF by default: it polls a GitHub repo every 30s,
         # which a privacy-first local product should not do unsolicited. It's a
         # dev/dogfooding feature — enable with JARVIS_ORACLE_WATCH=1 or the
@@ -2689,7 +2692,7 @@ class Orchestrator:
         # ticking after shutdown, against a hub that had closed its backends. The
         # settings watcher was cancelled but not awaited, so it could still be
         # running when this returned.
-        for _task_attr in ("_settings_watcher_task", "_autonomy_task", "_learning_task"):
+        for _task_attr in ("_settings_watcher_task", "_autonomy_task", "_board_watch_task", "_learning_task"):
             await self._cancel_task(_task_attr)
         # The Oracle GitHub watcher polls every 30s when enabled; nothing stopped it.
         from agents.core.lifecycle_budget import CLOSE_STEP_BUDGET, bounded

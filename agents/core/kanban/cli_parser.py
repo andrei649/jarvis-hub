@@ -119,6 +119,10 @@ _BOARD_SPECS = [
     _cmd("show", [_json_flag()], aliases=["current"], help="Print the currently-active board slug"),
     _cmd("rename", [_SLUG, _arg("name", help="New display name")],
          help="Change a board's human-readable display name (slug is immutable)"),
+    _cmd("pause", [_arg("slug", nargs="?", help="Board slug (default: the current board)")],
+         help="Propose and start nothing on a board until you resume it"),
+    _cmd("resume", [_arg("slug", nargs="?", help="Board slug (default: the current board)")],
+         help="Let work start on a paused board again"),
     _cmd("set-default-workdir", [
         _SLUG,
         _arg("path", nargs="?", help="Absolute path to use as default workdir. Omit to clear."),
@@ -334,6 +338,10 @@ _SPECS = [
         _TASK_ID,
         _arg("reason", nargs="*", help="Reason/timing note (also appended as a comment)"),
         _bulk_ids("schedule"),
+        _arg("--at", metavar="WHEN",
+             help="When the task goes on by itself: a date ('2026-12-31 09:00', on your clock), a delay (+2h, "
+                  "'in 3 days') or 'tomorrow at 9'. Give a parked task a new date the same way. Without it, the task "
+                  "waits until you unblock it"),
     ], help="Park one or more tasks in Scheduled (waiting on time, not human input)"),
     _cmd("unblock", [
         _reason("Optional reason/note — recorded as a comment before unblocking. Quote multi-word reasons."),

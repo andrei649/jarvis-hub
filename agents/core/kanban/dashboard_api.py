@@ -33,7 +33,7 @@ from agents.core.file_tools import FileScope, FileScopeError
 from agents.core.security.store_seal import MaskedEdit, restore_edit
 from agents.core.web_helpers import MaskedRoute
 
-from . import dispatch_store, projects
+from . import dispatch_store, projects, wakes
 from .chat_sources import BoardReference, recorded_source
 from .cli_upstream.board_selection import select_board
 from .context import kanban_scope, require_context, require_mutation
@@ -281,11 +281,13 @@ def get_board(tenant: str | None = None, include_archived: bool = False, board: 
         summaries = kb.latest_summaries(conn, [t.id for t in tasks])
         starts = kb.current_run_started_ats(conn, [t.id for t in tasks])
         diags = _diagnostics(conn)
+        dates = wakes.dates(conn)
         for task in tasks:
             summary = summaries.get(task.id)
             view = _task_view(task, summary=summary[:200] if summary else None, run_start=starts.get(task.id))
             view.update(link_counts=link_counts.get(task.id, {"parents": 0, "children": 0}),
-                        comment_count=comment_counts.get(task.id, 0), progress=progress.get(task.id))
+                        comment_count=comment_counts.get(task.id, 0), progress=progress.get(task.id),
+                        wake_at=dates.get(task.id))
             if diags.get(task.id):
                 view["diagnostics"] = diags[task.id]
                 view["warnings"] = _warnings_summary(diags[task.id])
@@ -296,6 +298,7 @@ def get_board(tenant: str | None = None, include_archived: bool = False, board: 
                 "tenants": [r[0] for r in conn.execute("SELECT DISTINCT tenant FROM tasks WHERE tenant IS NOT NULL ORDER BY tenant")],
                 "assignees": [r[0] for r in conn.execute("SELECT DISTINCT assignee FROM tasks WHERE assignee IS NOT NULL AND status != 'archived' ORDER BY assignee")],
                 "latest_event_id": conn.execute("SELECT COALESCE(MAX(id), 0) FROM task_events").fetchone()[0],
+                "dispatch_paused": wakes.is_paused(conn),
                 "now": int(time.time())}
 
 
@@ -314,6 +317,7 @@ def get_task(task_id: str, board: str | None = None, run_state_type: str | None 
         if task.status == "done" and (source := recorded_source(task.result, view["latest_summary"])):
             view["board_source_sha256"] = source[2]
         view["recoverable_run_id"] = dispatch_store.recoverable_run_id(conn, task)
+        view["wake_at"] = wakes.dates(conn, task_id).get(task_id)
         task_diags = _diagnostics(conn, [task_id]).get(task_id, [])
         if task_diags:
             view["diagnostics"] = task_diags
@@ -451,6 +455,8 @@ class UpdateTaskBody(StrictBody):
     body: str | None = None
     result: str | None = None
     block_reason: str | None = None
+    #: With status "scheduled": when the card goes on by itself, as `nerva kanban schedule --at` reads it.
+    wake_at: str | None = Field(default=None, max_length=200)
     summary: str | None = None
     metadata: dict | None = None
     model_override: str | None = None
@@ -461,6 +467,9 @@ class UpdateTaskBody(StrictBody):
 
 
 def _apply_patch(conn, task_id: str, payload: UpdateTaskBody, board: str):
+    if payload.wake_at is not None and payload.status != "scheduled":
+        raise _error(400, "wake_at needs status 'scheduled'")
+    wake_at = None if payload.wake_at is None else wakes.parse_date(payload.wake_at)
     if payload.title is not None and not payload.title.strip():
         raise _error(400, "title cannot be empty")
     task = _active_guard(conn, task_id, destructive=payload.status in {"triage", "todo", "ready", "archived"})
@@ -492,7 +501,7 @@ def _apply_patch(conn, task_id: str, payload: UpdateTaskBody, board: str):
     elif payload.status == "blocked":
         ok = kb.block_task(conn, task_id, reason=payload.block_reason)
     elif payload.status == "scheduled":
-        ok = kb.schedule_task(conn, task_id, reason=payload.block_reason)
+        ok = kb.schedule_task(conn, task_id, reason=payload.block_reason, wake_at=wake_at)
     elif payload.status == "archived":
         ok = kb.archive_task(conn, task_id)
     elif payload.status in {"triage", "todo", "ready"}:
@@ -817,6 +826,8 @@ class CreateBoardBody(StrictBody):
 
 
 class RenameBoardBody(StrictBody):
+    #: True: nothing on this board is proposed or started until it is set to false.
+    dispatch_paused: bool | None = Field(default=None, strict=True)
     name: str | None = None
     description: str | None = None
     icon: str | None = None
@@ -899,7 +910,7 @@ def list_boards(include_archived: bool = False):
     for meta in kb.list_boards(include_archived=include_archived):
         slug = _managed_board(meta["slug"])
         counts = _board_counts(slug)
-        meta.update(is_current=(slug == _board(None)), counts=counts,
+        meta.update(is_current=(slug == _board(None)), counts=counts, dispatch_paused=wakes.board_is_paused(slug),
                     total=sum(n for status, n in counts.items() if status != "archived"))
         boards.append(_annotate_board(meta))
     return {"boards": boards, "current": _board(None)}
@@ -925,6 +936,13 @@ def create_board(payload: CreateBoardBody):
 def rename_board(slug: str, payload: RenameBoardBody):
     _scope(mutate=True)
     slug = _board(slug)
+    if payload.dispatch_paused is not None:
+        with _conn(slug, mutate=True) as (_slug, conn):
+            wakes.set_paused(conn, payload.dispatch_paused)
+        if payload.model_fields_set == {"dispatch_paused"}:
+            # board.json stays as it is: an approval covers it, and a pause must not void one.
+            return {"board": {**_annotate_board(kb.read_board_metadata(slug)),
+                              "dispatch_paused": payload.dispatch_paused}}
     updates = _board_workspace_updates(payload, kb.read_board_metadata(slug))
     was = kb.read_board_metadata(slug)
     try:                                  # H495: as the board was shown, with its credentials masked
@@ -933,7 +951,7 @@ def rename_board(slug: str, payload: RenameBoardBody):
         raise _error(400, str(exc)) from None
     meta = kb.write_board_metadata(slug, name=name, description=description,
                                    icon=payload.icon, color=payload.color, **updates)
-    return {"board": _annotate_board(meta)}
+    return {"board": {**_annotate_board(meta), "dispatch_paused": wakes.board_is_paused(slug)}}
 
 
 @router.delete("/boards/{slug}")
@@ -1072,6 +1090,7 @@ def get_config():
         "board": _board(None),
         "profile": context.profile,
         "dispatch_enabled": enabled,
+        "dispatch_paused": wakes.board_is_paused(_board(None)),
         "max_workers": max(0, min(max_w, 16)),
         "max_workers_per_agent": max(0, min(max_per, 16)),
         "failure_limit": failure_limit(orch),

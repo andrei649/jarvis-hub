@@ -14,6 +14,7 @@ import sys
 import time
 from pathlib import Path
 
+from .. import wakes
 from ..cli_parser import build_parser  # noqa: F401  (re-exported: hermes_cli.main, run_slash)
 from ..context import require_context
 from ..upstream import kanban_db as kb
@@ -356,12 +357,13 @@ def _cmd_show(args: argparse.Namespace) -> int:
         runs = kb.list_runs(conn, args.task_id, **rsk)
         # Workers hand off via task_runs.summary; tasks.result stays NULL unless set.
         latest_summary = kb.latest_summary(conn, args.task_id)
+        wake_at = wakes.dates(conn, args.task_id).get(args.task_id)
         if not want_json:
             graph = kb.task_graph_context(conn, task.id)
 
     if want_json:
         _print_json({
-            "task": _task_to_dict(task), "latest_summary": latest_summary, "parents": parents, "children": children,
+            "task": {**_task_to_dict(task), "wake_at": wake_at}, "latest_summary": latest_summary, "parents": parents, "children": children,
             "comments": [_obj_dict(c, ("author", "body", "created_at")) for c in comments],
             "events": [_obj_dict(e, ("kind", "payload", "created_at", "run_id")) for e in events],
             "runs": [_obj_dict(r, _SHOW_RUN_FIELDS) for r in runs],
@@ -405,6 +407,8 @@ def _cmd_show(args: argparse.Namespace) -> int:
         field("started", _fmt_ts(task.started_at))
     if task.completed_at:
         field("completed", _fmt_ts(task.completed_at))
+    if wake_at is not None:
+        field("wakes", wakes.shown(wake_at))
     if parents:
         field("parents", ", ".join(parents))
     if children:
@@ -819,11 +823,22 @@ def _cmd_schedule(args: argparse.Namespace) -> int:
     reason = _joined_words(args.reason)
     author = _profile_author()
     ids = _bulk_ids(args)
-    suffix = f": {reason}" if reason else ""
+    try:
+        wake_at = None if args.at is None else wakes.parse_date(args.at)
+    except ValueError as exc:
+        return _err(f"kanban schedule: {exc}")
+    suffix = (f" until {wakes.shown(wake_at)}" if wake_at is not None else "") + (f": {reason}" if reason else "")
     with kbc.connect_closing() as conn:
         op = _commented(conn, reason, author, "SCHEDULED", lambda tid: kb.schedule_task(
-            conn, tid, reason=reason, expected_run_id=_worker_run_id_for(tid)))
-        return _bulk_apply(ids, op, lambda tid: f"Scheduled {tid}{suffix}", lambda tid: f"cannot schedule {tid}")
+            conn, tid, reason=reason, expected_run_id=_worker_run_id_for(tid), wake_at=wake_at))
+
+        def refused(tid):
+            task = kb.get_task(conn, tid)
+            if task is not None and task.status == "scheduled":
+                return f"{tid} is parked already; `--at` gives it a new date, `nerva kanban unblock {tid}` lets it go on now"
+            return f"cannot schedule {tid}" + (f" (it is {task.status})" if task else "")
+
+        return _bulk_apply(ids, op, lambda tid: f"Scheduled {tid}{suffix}", refused)
 
 
 def _cmd_unblock(args: argparse.Namespace) -> int:

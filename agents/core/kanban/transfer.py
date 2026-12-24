@@ -35,6 +35,7 @@ from agents.core.security.log_redaction import scrub_record
 from agents.core.security.store_scrub import scrub_stored_text
 from agents.core.security.store_seal import mask_database, open_text
 
+from . import wakes
 from .cli_upstream.board_selection import select_board
 from .context import kanban_scope, require_context, require_mutation
 from .upstream import kanban_db as kb
@@ -220,6 +221,8 @@ def export_board_archive(
     known = kb.read_board_metadata(norm_slug)
     meta = {"slug": norm_slug, **{key: known.get(key) for key in ("name", "description", "icon", "color", "created_at")}}
     # H495: an exported board goes somewhere else, so its credentials are masked in it.
+    if wakes.board_is_paused(norm_slug):
+        meta["dispatch_paused"] = True
     meta_bytes = (json.dumps(scrub_record(meta), indent=2, ensure_ascii=False) + "\n").encode("utf-8")
 
     tasks_count = 0
@@ -475,9 +478,11 @@ class _Made(NamedTuple):
     dropped: int
     foreign: int
     homeless: int
+    dated: int
 
 
-def _put_together(home: Path, stage: Path, staged_db: Path, slug: str, words: dict, projects: set[str]) -> _Made:
+def _put_together(home: Path, stage: Path, staged_db: Path, slug: str, words: dict, projects: set[str],
+                  *, paused: bool) -> _Made:
     """Make the board *slug* in the empty data home *home*, with every path it holds written as it
     will be once the board is in its place."""
     attachments = require_scoped_path(kb.attachments_root(slug))
@@ -489,7 +494,10 @@ def _put_together(home: Path, stage: Path, staged_db: Path, slug: str, words: di
                 cards = {row["id"] for row in conn.execute("SELECT id FROM tasks")}
                 files = _received_files(stage, slug, cards)
                 dropped, foreign = _settle_references(conn, attachments, files, projects)
+            wakes.wake_due(conn)                             # its date came on the way: held like a ready one
             kb.recompute_ready(conn)
+            if paused:
+                wakes.set_paused(conn, True)
             with kb.write_txn(conn):
                 held = _hold(conn)
                 conn.execute("UPDATE task_runs SET status = 'blocked', outcome = 'interrupted', ended_at = ? "
@@ -498,7 +506,8 @@ def _put_together(home: Path, stage: Path, staged_db: Path, slug: str, words: di
                 homeless = conn.execute(
                     "SELECT COUNT(*) FROM tasks WHERE workspace_kind != 'scratch' "
                     "AND status NOT IN ('done', 'archived')").fetchone()[0]
-        return _Made(kb.board_dir(slug), str(meta.get("name") or slug), counts, held, dropped, foreign, homeless)
+                dated = len(wakes.dates(conn))
+        return _Made(kb.board_dir(slug), str(meta.get("name") or slug), counts, held, dropped, foreign, homeless, dated)
 
 
 def import_board_archive(
@@ -531,11 +540,12 @@ def import_board_archive(
 
         requested_slug = _managed_slug((slug or "").strip() or str(meta.get("slug") or "imported"))
         words = {key: meta[key] for key in ("name", "description", "icon", "color") if isinstance(meta.get(key), str)}
+        paused = meta.get("dispatch_paused", False) is not False
         names, projects = _free_names(requested_slug, allow_rename=allow_rename), _projects_here()
         with _staging() as home:
             target_slug = next(names)
             while True:
-                made = _put_together(home, stage, staged_db, target_slug, words, projects)
+                made = _put_together(home, stage, staged_db, target_slug, words, projects, paused=paused)
                 folder = require_scoped_path(kb.board_dir(target_slug))
                 folder.parent.mkdir(parents=True, exist_ok=True)
                 try:
@@ -560,6 +570,12 @@ def import_board_archive(
                         "itself. Read and unblock what should go on here."
                         + (f" Of these, {_count(held['running'], 'was', 'were')} running on the other computer."
                            if held["running"] else ""))
+    if made.dated:
+        warnings.append(f"{_count(made.dated, 'parked card keeps its date and goes', 'parked cards keep their dates and go')} "
+                        "on by itself then. Like any card, it starts only after you dispatch this board and approve it.")
+    if paused:
+        warnings.append("Dispatch is paused on this board, as it was on the other computer: nothing on it starts until "
+                        f"you resume it (`nerva kanban boards resume {target_slug}`, or the board's menu).")
     if made.homeless:
         warnings.append(f"{_count(made.homeless, 'open card', 'open cards')} worked in a folder of the other computer. "
                         "Give this board its folder here before you let them go on (`nerva kanban boards "
@@ -578,6 +594,7 @@ def import_board_archive(
         "renamed": target_slug != requested_slug,
         "requested_board": requested_slug,
         "activated": bool(activate),
+        "dispatch_paused": paused,
         "current": current,
         "parked_running": held["running"],
         "held": waiting,

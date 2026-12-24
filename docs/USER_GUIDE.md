@@ -448,16 +448,34 @@ approvals. Nothing on the new board starts by itself, since the old computer may
 the same cards: a card that could run is **blocked** until you unblock it, one by one
 (`nerva kanban unblock <card> …`) or by selecting several in the HUD. The answer also says how many
 cards worked in a folder (give the board its folder here), had a project this profile does not know,
-or came without an attachment.
+or came without an attachment. A parked card keeps its date (below); one whose date passed on the way is
+blocked like the others. A board on which dispatch was paused arrives paused.
 
 A board appears only when it is complete. When Nerva stops in the middle of an import there is no board;
 import the archive again.
 
+### Park a card until a date, or pause a board
+
+- `nerva kanban schedule <card> --at '2026-12-31 09:00'` parks a card until then; `--at +2h`, `'in 3 days'`
+  and `'tomorrow at 9'` work too, on your clock, up to a year ahead. In the HUD it is **Goes on by itself**
+  on the card. Do the same again to change the date; `nerva kanban unblock <card>` lets the card go on now.
+  Without `--at` it waits until you unblock it.
+- On its date the card is ready again, or waits in **Todo** while a card it depends on is open. Nerva looks
+  once a minute (setting `system.autonomy_tick`). When Nerva was off or stopped by the emergency stop, the
+  card goes on at the first look after that. It starts no work by itself: a worker still needs your approval.
+  An approval that was already waiting when you parked the card with a note is out of date: answer it either
+  way, and the card is proposed again.
+- `nerva kanban boards pause <board>` (or **Pause dispatch** in the board's menu) keeps a board from
+  proposing or starting anything, also after a restart. What you had approved waits and runs after
+  `boards resume`. A worker that is on a card finishes it, and dates still come.
+
+All of this works as `/kanban …` in your own chat as well.
+
 ### When a card is stuck or keeps failing
 
-- **Its worker is gone** (Nerva stopped while an agent worked on the card). With worker dispatch on, the
-  next Nerva releases such cards by itself, on every board. With it off, or to do it now: **Check and
-  recover interrupted run** on the card, or `nerva kanban reclaim <card>`.
+- **Its worker is gone** (Nerva stopped while an agent worked on the card). The next Nerva releases such
+  cards by itself, on every board, also with worker dispatch off or the board paused. To do it now: **Check
+  and recover interrupted run** on the card, or `nerva kanban reclaim <card>`.
 - **You want to stop a worker that runs**: **Terminate run** in the card's worker history, or the same
   `reclaim` command. **Stop the worker and reassign** (`nerva kanban reassign <card> <agent> --reclaim`)
   also gives the card to another agent.

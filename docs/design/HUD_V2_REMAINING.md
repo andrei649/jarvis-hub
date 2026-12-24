@@ -1126,6 +1126,8 @@ passage keeps its board and task ID, and all selected sources are rechecked
 before the chat request starts.
 The same selection can be saved directly to the connected Obsidian inbox.
 The owner reviews the passages and their source fingerprints in the note editor.
+A card's page parks it until a date and changes that date; the board's menu
+pauses and resumes dispatch on that board (H037/H075).
 There is no tenant configuration UI yet.
 Approved worker intake (`POST /api/autonomy/kanban/dispatch`) is available through
 `AutonomyControlPanel` (`frontend/src/panels/autonomy-legacy.tsx`), the admin API

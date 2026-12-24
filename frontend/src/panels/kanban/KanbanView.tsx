@@ -302,7 +302,9 @@ export function KanbanView({ onDiscussResult }: { onDiscussResult?: (ref: { boar
     try {
       const result = await api.dispatch(activeSlug);
       if (!sameScope(activeSlug, operationGeneration)) return;
-      if (!result.ok || result.status === 'refused') {
+      if (result.reason === 'board_paused') {
+        setNotice(''); setError(k.ui.boardPaused);
+      } else if (!result.ok || result.status === 'refused') {
         setNotice(''); setError(`Dispatch refused: ${result.reason || 'the server did not accept the request'}`);
       } else if (result.status === 'busy') {
         setError(''); setNotice(k.ui.dispatchBusy);
@@ -321,12 +323,13 @@ export function KanbanView({ onDiscussResult }: { onDiscussResult?: (ref: { boar
   return <section className="nerva-kanban" aria-label={k.title}>
     <div className="kb-header">
       <div><span className="kb-eyebrow">NERVA · KANBAN</span><h2>{k.title}</h2></div>
-      <BoardSwitcher boards={boards?.boards || []} current={activeSlug} projects={projects} onSwitch={setSlug} onRefresh={refresh} onError={setError} onNotice={setNotice} />
+      <BoardSwitcher boards={boards?.boards || []} current={activeSlug} projects={projects} paused={board?.dispatch_paused === true} onSwitch={setSlug} onRefresh={refresh} onError={setError} onNotice={setNotice} />
       <button type="button" onClick={() => setShowOps(v => !v)}>{k.ui.statsAndDiagnostics}{boardDiagnostics?.count ? ` · ⚠ ${boardDiagnostics.count}` : ''}</button>
       <button type="button" onClick={() => setAddStatus('triage')}>{k.newTask}</button>
     </div>
     {error && <div className="kb-alert" role="alert">{error}<button type="button" aria-label={k.ui.dismissError} onClick={() => setError('')}><span aria-hidden="true">×</span></button></div>}
     {notice && <div className="kb-notice" role="status">{notice}</div>}
+    {board?.dispatch_paused && <div className="kb-notice" role="note">{k.ui.boardPaused}</div>}
     <section className="kb-active-workers" aria-label={k.ui.activeWorkers} aria-live="polite">
       <h3>{k.ui.activeWorkers}{workersState === 'ready' && activeWorkers?.workers.length ? ` (${activeWorkers.workers.length})` : ''}</h3>
       {workersState === 'loading' ? <span className="kb-muted">{k.ui.loadingActiveWorkers}</span>

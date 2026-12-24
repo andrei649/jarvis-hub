@@ -329,6 +329,16 @@ type KanbanMessages = {
     reasonOptional: string
     recoverInterruptedRun: string
     stopAndReassign: string
+    wakeDate: string
+    parkUntil: string
+    changeDate: string
+    wakeNow: string
+    wakesOn: (when: string) => string
+    parkedUntilYou: string
+    wakeDateNote: string
+    pauseDispatch: string
+    resumeDispatch: string
+    boardPaused: string
     reassign: string
     specify: string
     decompose: string
@@ -358,7 +368,7 @@ export const en: KanbanMessages = {
   locked: {
     review: 'Review is entered by the dispatcher when a review agent takes the card.',
     running: 'Running is set by the dispatcher when a worker claims the card.',
-    scheduled: 'Scheduled needs a wake-up time — agents set it; it can’t be dragged into.'
+    scheduled: 'Scheduled needs a date: open the card and park it there. It can’t be dragged into.'
   },
   arcRunning: 'An agent is working on this now.',
   arcStale: 'Claimed, but no worker heartbeat for 2+ minutes — the dispatcher will reclaim it.',
@@ -664,6 +674,16 @@ export const en: KanbanMessages = {
     reasonOptional: 'Reason (optional)',
     recoverInterruptedRun: 'Check and recover interrupted run',
     stopAndReassign: 'Stop the worker and reassign',
+    wakeDate: 'Goes on by itself',
+    parkUntil: 'Park until then',
+    changeDate: 'Change the date',
+    wakeNow: 'Let it go on now',
+    wakesOn: (when: string) => `Waits until ${when}`,
+    parkedUntilYou: 'Parked until you let it go on.',
+    wakeDateNote: 'On your clock. On that date the card is ready again, or waits for the cards it depends on. It still starts only after you approve it.',
+    pauseDispatch: 'Pause dispatch',
+    resumeDispatch: 'Resume dispatch',
+    boardPaused: 'Dispatch on this board is paused. Nothing on it is proposed or started, not even a card you approved. Resume it from the board actions.',
     reassign: 'Reassign',
     specify: 'Specify',
     decompose: 'Decompose',
@@ -693,7 +713,7 @@ export const ro: KanbanMessages = {
   locked: {
     review: 'Starea Verificare este setată de dispecer când un agent de revizuire preia cardul.',
     running: 'Starea În execuție este setată de dispecer când un worker preia cardul.',
-    scheduled: 'Starea Programate necesită o oră de trezire — agenții o setează; nu poate fi trasă manual.'
+    scheduled: 'Starea Programate cere o dată: deschide cardul și parchează-l acolo. Nu poate fi trasă manual.'
   },
   arcRunning: 'Un agent lucrează la această sarcină acum.',
   arcStale: 'Preluată, dar fără semnal de viață de peste 2 minute — dispecerul o va recupera.',
@@ -999,6 +1019,16 @@ export const ro: KanbanMessages = {
     reasonOptional: 'Motiv (opțional)',
     recoverInterruptedRun: 'Verifică și recuperează rularea întreruptă',
     stopAndReassign: 'Oprește lucrătorul și realocă',
+    wakeDate: 'Continuă singur',
+    parkUntil: 'Parchează până atunci',
+    changeDate: 'Schimbă data',
+    wakeNow: 'Lasă-l să continue acum',
+    wakesOn: (when: string) => `Așteaptă până la ${when}`,
+    parkedUntilYou: 'Parcat până îl lași tu să continue.',
+    wakeDateNote: 'După ceasul tău. La acea dată cardul este din nou gata sau așteaptă cardurile de care depinde. Pornește tot numai după ce îl aprobi.',
+    pauseDispatch: 'Oprește temporar pornirea lucrului',
+    resumeDispatch: 'Reia pornirea lucrului',
+    boardPaused: 'Pornirea lucrului pe acest panou este oprită temporar. Nimic nu se propune și nu pornește, nici un card aprobat de tine. O reiei din acțiunile panoului.',
     reassign: 'Realocă',
     specify: 'Specifică',
     decompose: 'Descompune',
@@ -1028,7 +1058,7 @@ const ja: KanbanMessages = {
   locked: {
     review: 'レビューは、レビューエージェントがカードを取得するとディスパッチャによって設定されます。',
     running: '実行中は、ワーカーがカードを取得するとディスパッチャによって設定されます。',
-    scheduled: 'スケジュールには起動時刻が必要です — エージェントが設定します。ドラッグでは移動できません。'
+    scheduled: 'スケジュールには日時が必要です。カードを開いてそこで保留にしてください。ドラッグでは移動できません。'
   },
   arcRunning: 'エージェントが現在作業中です。',
   arcStale: '取得済みですが、2分以上ワーカーのハートビートがありません — ディスパッチャが再取得します。',
@@ -1333,6 +1363,16 @@ const ja: KanbanMessages = {
     reasonOptional: '理由（任意）',
     recoverInterruptedRun: '中断された実行を確認して回復',
     stopAndReassign: 'ワーカーを停止して再割り当て',
+    wakeDate: '自動で再開',
+    parkUntil: 'その時まで保留',
+    changeDate: '日時を変更',
+    wakeNow: '今すぐ再開',
+    wakesOn: (when: string) => `${when} まで待機`,
+    parkedUntilYou: 'あなたが再開するまで保留中です。',
+    wakeDateNote: 'あなたの時計の時刻です。その日時にカードは準備完了に戻るか、依存するカードを待ちます。開始には引き続きあなたの承認が必要です。',
+    pauseDispatch: 'ディスパッチを一時停止',
+    resumeDispatch: 'ディスパッチを再開',
+    boardPaused: 'このボードのディスパッチは一時停止中です。承認済みのカードも含め、何も提案・開始されません。ボードの操作から再開できます。',
     reassign: '再割り当て',
     specify: '仕様化',
     decompose: '分解',
@@ -1362,7 +1402,7 @@ const zh: KanbanMessages = {
   locked: {
     review: '审查状态由调度器在审查代理领取卡片时设置。',
     running: '运行中由调度器在工作单元领取卡片时设置。',
-    scheduled: '排期需要唤醒时间 — 由代理设置；无法拖入。'
+    scheduled: '排期需要日期：打开卡片并在其中搁置。无法拖入。'
   },
   arcRunning: '有代理正在处理它。',
   arcStale: '已领取，但超过 2 分钟没有工作单元心跳 — 调度器将重新领取。',
@@ -1664,6 +1704,16 @@ const zh: KanbanMessages = {
     reasonOptional: '原因（可选）',
     recoverInterruptedRun: '检查并恢复中断的运行',
     stopAndReassign: '停止工作进程并重新分配',
+    wakeDate: '自动继续',
+    parkUntil: '搁置到那时',
+    changeDate: '更改日期',
+    wakeNow: '立即继续',
+    wakesOn: (when: string) => `等待至 ${when}`,
+    parkedUntilYou: '已搁置，直到你让它继续。',
+    wakeDateNote: '按你的时钟。到时卡片会重新就绪，或等待它依赖的卡片。仍需你批准后才会开始。',
+    pauseDispatch: '暂停调度',
+    resumeDispatch: '恢复调度',
+    boardPaused: '此面板的调度已暂停。不会提议或启动任何内容，包括你已批准的卡片。可在面板操作中恢复。',
     reassign: '重新分配',
     specify: '细化规格',
     decompose: '分解任务',
@@ -1693,7 +1743,7 @@ const zhHant: KanbanMessages = {
   locked: {
     review: '審查狀態由排程器在審查代理領取卡片時設定。',
     running: '執行中由排程器在工作單元領取卡片時設定。',
-    scheduled: '排程需要喚醒時間 — 由代理設定；無法拖入。'
+    scheduled: '排程需要日期：開啟卡片並在其中擱置。無法拖入。'
   },
   arcRunning: '有代理正在處理它。',
   arcStale: '已領取，但超過 2 分鐘沒有工作單元心跳 — 排程器將重新領取。',
@@ -1995,6 +2045,16 @@ const zhHant: KanbanMessages = {
     reasonOptional: '原因（選填）',
     recoverInterruptedRun: '檢查並復原中斷的執行',
     stopAndReassign: '停止工作程序並重新指派',
+    wakeDate: '自動繼續',
+    parkUntil: '擱置到那時',
+    changeDate: '變更日期',
+    wakeNow: '立即繼續',
+    wakesOn: (when: string) => `等待至 ${when}`,
+    parkedUntilYou: '已擱置，直到你讓它繼續。',
+    wakeDateNote: '依你的時鐘。到時卡片會重新就緒，或等待它相依的卡片。仍需你核准後才會開始。',
+    pauseDispatch: '暫停調度',
+    resumeDispatch: '恢復調度',
+    boardPaused: '此面板的調度已暫停。不會提議或啟動任何內容，包括你已核准的卡片。可在面板操作中恢復。',
     reassign: '重新指派',
     specify: '細化規格',
     decompose: '分解任務',

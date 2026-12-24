@@ -629,6 +629,21 @@ class AutonomyCoordinator:
             logger.warning("approval mode sync failed; the live policy is unchanged", exc_info=True)
             return "unknown"
 
+    async def watch_boards(self):
+        """Look after the Kanban boards once a tick: lost workers, parked cards whose date has come,
+        cards that no longer wait for another one (H037). Apart from :meth:`loop`, which waits for
+        the work it starts: a card's date comes while a worker is busy too. It starts no work."""
+        while True:
+            await asyncio.sleep(autonomy_tick_seconds(self._orch))
+            from agents.core import estop
+            if estop.check_paused("kanban", logger):
+                continue
+            try:
+                if self._orch.get_setting("llm.kanban", False) is True:
+                    await self.kanban_dispatcher().watch()
+            except Exception:
+                logger.warning("The Kanban boards could not be looked after", exc_info=True)
+
     async def loop(self):
         """Periodically run approved autonomy tasks (the self-tasking worker).
 
@@ -2600,6 +2615,9 @@ class AutonomyCoordinator:
         # then stops the worker (KanbanExecutionRefused). Raise running_ttl_seconds above
         # the largest card cap to let such a card run to its own cap.
         executor.register(KanbanDispatcher.KIND, _kanban_worker, self_bounded=True)
+        hold_kind = getattr(self._orch.autonomy, "hold_kind", None)
+        if hold_kind is not None:
+            hold_kind(KanbanDispatcher.KIND, lambda task: self.kanban_dispatcher().held(task))
         self._wire_url_monitor(executor)
         self._wire_cloud_image(executor)
         self._wire_kanban_network(executor)

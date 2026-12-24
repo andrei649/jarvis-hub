@@ -62,10 +62,15 @@ def _owner(principal) -> bool:
 
 
 _UNBOUND = frozenset({
-    "swarm", "claim",
-    "tail", "daemon", "watch", "gc", "specify", "decompose",
+    "swarm", "claim", "gc", "specify", "decompose",
     "notify-subscribe", "notify-unsubscribe", "heartbeat",
 })
+#: These would run until stopped, and a command here answers once. What does their work instead.
+_ENDLESS = {
+    "tail": "`nerva kanban show <task>` prints what happened to a card, `nerva kanban runs <task>` its attempts",
+    "watch": "the board page updates itself; `nerva kanban list` and `nerva kanban show <task>` read it here",
+    "daemon": "the hub looks after every board by itself; `nerva kanban dispatch` proposes work now",
+}
 _UNBOUND_BOARD = frozenset({"delete"})
 
 
@@ -82,6 +87,8 @@ def _parse(argv):
 
 def _preflight(args, context):
     action = args.kanban_action
+    if action in _ENDLESS:
+        return f"kanban {action}: not here, it would not end. Instead: {_ENDLESS[action]}"
     if action in _UNBOUND:
         return f"kanban {action}: Nerva effect adapter is not bound"
     if (action == "dispatch" and args.failure_limit is not None
@@ -289,6 +296,7 @@ async def execute_command(orch, argv, principal, session_id=None, profile="owner
                                 f"{len(would)} would queue, {len(skipped)} skipped "
                                 f"(max_workers={preview.get('max_workers')}, "
                                 f"per_agent={preview.get('max_workers_per_agent')})"
+                                + ("; the board is paused" if preview["dispatch_paused"] else "")
                             )
                             for item in would:
                                 emit(f"  would queue {item.get('id')}: @{item.get('assignee')} ({item.get('title')})")
@@ -317,6 +325,9 @@ async def execute_command(orch, argv, principal, session_id=None, profile="owner
                             emit(f"  {item['task_id']}: released from run #{item['run_id']}, "
                                  f"{dispatcher.released_because(item)}; "
                                  "it waits for you")
+                    elif answer.get("reason") == dispatcher.BOARD_PAUSED:
+                        emit(f"kanban dispatch: board {board!r} is paused, so nothing was proposed. "
+                             f"`nerva kanban boards resume {board}` lets it go on")
                     else:
                         emit(f"kanban dispatch: {answer.get('reason') or 'refused'}")
                     return _result(0 if answer.get("ok") is True else 1, out.getvalue(), err.getvalue(),

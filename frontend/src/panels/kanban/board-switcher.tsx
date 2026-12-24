@@ -6,8 +6,8 @@ import { errText } from './KanbanView';
 
 type DialogKind = 'new' | 'settings' | 'rename' | 'archive' | 'export' | 'import' | null;
 
-export function BoardSwitcher({ boards, current, projects, onSwitch, onRefresh, onError, onNotice }: {
-  boards: BoardMeta[]; current: string; projects: KanbanProject[]; onSwitch: (slug: string) => void;
+export function BoardSwitcher({ boards, current, projects, paused, onSwitch, onRefresh, onError, onNotice }: {
+  boards: BoardMeta[]; current: string; projects: KanbanProject[]; paused: boolean; onSwitch: (slug: string) => void;
   onRefresh: () => Promise<void>; onError: (value: string) => void; onNotice?: (value: string) => void;
 }) {
   const k = useKanban();
@@ -48,6 +48,15 @@ export function BoardSwitcher({ boards, current, projects, onSwitch, onRefresh, 
       const res = await api.switchBoard(current);
       await onRefresh();
       onNotice?.(k.ui.activeServerBoardSet(res.current || current));
+    } catch (err) {
+      onError(errText(err));
+    }
+  };
+  const togglePause = async () => {
+    setShowActions(false);
+    try {
+      await api.updateBoard(current, { dispatch_paused: !paused });
+      await onRefresh();
     } catch (err) {
       onError(errText(err));
     }
@@ -121,6 +130,7 @@ export function BoardSwitcher({ boards, current, projects, onSwitch, onRefresh, 
     <div className="kb-actions"><button type="button" aria-label={k.ui.moreBoardActions} onClick={() => setShowActions(v => !v)}><span aria-hidden="true">⋯</span></button>
       {showActions && <div className="kb-actions-menu">
         <button type="button" onClick={() => void pinServerBoard()}>{k.ui.setActiveBoard}</button>
+        <button type="button" onClick={() => void togglePause()}>{paused ? k.ui.resumeDispatch : k.ui.pauseDispatch}</button>
         <button type="button" onClick={() => { setDialog('rename'); setShowActions(false); }}>{k.renameBoardTitle}</button>
         <button type="button" onClick={() => { setDialog('archive'); setShowActions(false); }} disabled={current === 'default'}>{k.ui.archiveBoard}</button>
         <button type="button" onClick={() => { setDialog('export'); setShowActions(false); }}>{k.ui.exportBoard}</button>

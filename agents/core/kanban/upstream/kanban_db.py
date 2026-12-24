@@ -3647,7 +3647,7 @@ def unblock_task(
     with write_txn(conn, allow_nested=allow_nested):
         resume_status = (
             _resume_status_from_events(conn, task_id)
-            if _task_status(conn, task_id) == "blocked"
+            if _task_status(conn, task_id) in ("blocked", "scheduled")
             else "ready"
         )
         _reclaim_dangling_run(
@@ -3963,10 +3963,11 @@ def delete_task(conn: sqlite3.Connection, task_id: str) -> bool:
 
 def schedule_task(
     conn: sqlite3.Connection, task_id: str, *, reason: str | None = None,
-    expected_run_id: int | None = None,
+    expected_run_id: int | None = None, wake_at: int | None = None,
 ) -> bool:
     """Park in ``scheduled`` (waiting on time, not a human; not dispatchable)
-    until ``unblock_task`` re-gates it."""
+    until ``unblock_task`` re-gates it, or until *wake_at* (Nerva, H037), which
+    also gives a card that is parked already a new date."""
     with write_txn(conn):
         params: list[Any] = [task_id]
         sql = """
@@ -3976,8 +3977,9 @@ def schedule_task(
                    claim_expires= NULL,
                    worker_pid   = NULL
              WHERE id = ?
-               AND status IN ('todo', 'ready', 'running', 'blocked')
+               AND (status IN ('todo', 'ready', 'running', 'blocked') OR (status = 'scheduled' AND ?))
         """
+        params.append(wake_at is not None)
         if expected_run_id is not None:
             sql += " AND current_run_id = ?"
             params.append(int(expected_run_id))
@@ -3986,7 +3988,8 @@ def schedule_task(
         run_id = _end_or_synthesize_run(
             conn, task_id, outcome="scheduled", status="scheduled", summary=reason, synthesize=bool(reason),
         )
-        _append_event(conn, task_id, "scheduled", {"reason": reason}, run_id=run_id)
+        _append_event(conn, task_id, "scheduled",
+                      {"reason": reason, **({} if wake_at is None else {"wake_at": wake_at})}, run_id=run_id)
         return True
 
 

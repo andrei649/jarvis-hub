@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { Markdown } from '../../markdown';
 import { fetchWorkshopContext, projectLink, WorkshopProjects } from '../../workshop-projects';
+import { showDateTime } from '../../clock';
 import * as api from './api';
 import { ago, shortId } from './board';
 import { columnLabel, useKanban } from './i18n';
@@ -48,7 +49,8 @@ function eventText(event: KanbanEvent): string {
       + (str('reason') ? ` · ${str('reason')}` : '');
     case 'specified': return 'Specified';
     case 'promoted': return 'Promoted';
-    case 'scheduled': return `Scheduled${str('reason') ? ` · ${str('reason')}` : ''}`;
+    case 'scheduled': return `Scheduled${typeof data.wake_at === 'number' ? ` until ${showDateTime(data.wake_at * 1000)}` : ''}${str('reason') ? ` · ${str('reason')}` : ''}`;
+    case 'deadline_woken': return `Its date came${str('status') ? ` → ${str('status')}` : ''}`;
     case 'archived': return 'Archived';
     case 'reprioritized': return `Priority changed to ${data.priority ?? '?'}`;
     default: return [event.kind.replace(/_/g, ' '), ...Object.entries(data).filter(([, v]) => v != null && typeof v !== 'object').map(([key, v]) => `${key}=${String(v)}`)].join(' · ');
@@ -113,6 +115,8 @@ function TaskDetails({
   const [actions, setActions] = useState(false);
   const [reassignTarget, setReassignTarget] = useState('');
   const [workerReason, setWorkerReason] = useState('');
+  const [wakeAt, setWakeAt] = useState('');
+  useEffect(() => setWakeAt(''), [id]);
   const [taskEstimate, setTaskEstimate] = useState<TaskEstimate | null>(null);
   const [linkDir, setLinkDir] = useState<'parent' | 'child'>('parent');
   const [linkTarget, setLinkTarget] = useState('');
@@ -438,6 +442,15 @@ function TaskDetails({
       </main>
       <aside className="kb-drawer-aside">
         <Section title={k.ui.statusLabel}><label>{k.ui.statusLabel}<select aria-label={k.ui.statusLabel} value={task.status} disabled={busy} onChange={e => { if (isLockedTarget(e.target.value)) { setError(k.ui.lockedLaneError); return; } void patch({status:e.target.value}); }}>{columns.map(c => <option key={c} value={c} disabled={isLockedTarget(c) && c !== task.status}>{columnLabel(k,c)}</option>)}</select></label></Section>
+        {['todo', 'ready', 'blocked', 'scheduled'].includes(task.status) && <Section title={k.ui.wakeDate}>
+          {task.status === 'scheduled' && <div>{task.wake_at ? k.ui.wakesOn(showDateTime(task.wake_at * 1000)) : k.ui.parkedUntilYou}</div>}
+          <form className="kb-link-form" onSubmit={e => { e.preventDefault(); void mutate(() => api.patchTask(slug, id, { status: 'scheduled', wake_at: wakeAt }), () => setWakeAt('')); }}>
+            <input aria-label={k.ui.wakeDate} type="datetime-local" value={wakeAt} onChange={e => setWakeAt(e.target.value)} />
+            <button type="submit" disabled={busy || !wakeAt}>{task.status === 'scheduled' ? k.ui.changeDate : k.ui.parkUntil}</button>
+            {task.status === 'scheduled' && <button type="button" disabled={busy} onClick={() => void patch({ status: 'ready' })}>{k.ui.wakeNow}</button>}
+          </form>
+          <p className="kb-muted">{k.ui.wakeDateNote}</p>
+        </Section>}
         <Section title={k.assignee}>
           <select aria-label={k.ui.assignProfile} value={task.assignee || ''} disabled={busy} onChange={e => { setReassignTarget(e.target.value); submitReassign(e.target.value); }}>
             <option value="">{k.ui.unassignedCap}</option>

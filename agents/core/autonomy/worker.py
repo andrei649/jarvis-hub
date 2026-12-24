@@ -818,6 +818,8 @@ class AutonomyWorker:
         self.executor = executor
         self._parallel_tick_lock = asyncio.Lock()
         self._recall_refused: set[int] = set()     # H484: logged once, not every tick
+        #: H037: by kind, whether an approved row has to wait although it could run.
+        self._kind_holds: dict[str, Callable[[Task], bool]] = {}
         self.notifier = notifier
         self.budget = budget or InterruptBudget()
         self.delivery_broker = delivery_broker or getattr(self.budget, "delivery_broker", None)
@@ -866,6 +868,19 @@ class AutonomyWorker:
         adapter.attach_judge(judge, loop=loop, capacity=capacity)
         adapter.attach_audit(audit)
         self.approval_judge = adapter
+
+    def hold_kind(self, kind: str, held: Callable[[Task], bool]) -> None:
+        """Let *held* say which approved rows of *kind* wait. They stay approved, take no place in a
+        tick from other work, and run on the first tick after it says no."""
+        self._kind_holds[kind] = held
+
+    def _on_hold(self, task: Task) -> bool:
+        held = self._kind_holds.get(task.kind)
+        return held is not None and held(task)
+
+    def _rows_on_hold(self) -> tuple[int, ...]:
+        return tuple(task.id for kind in self._kind_holds for task in self.queue.active_kind_tasks(kind)
+                     if task.status == TaskStatus.APPROVED.value and self._on_hold(task))
 
     def smart_terminal_approved(self, task_id: int) -> bool:
         adapter = self.approval_judge
@@ -2352,7 +2367,9 @@ class AutonomyWorker:
         if self._halted():
             logger.warning("kill-switch engaged — autonomy tick skipped (tasks held)")
             return {"ran": 0, "done": 0, "failed": 0, "halted": True, "held": 0, "reaped": reaped}
-        runnable = (self.queue.runnable(limit=limit, max_tier=max_tier) if task_id is None
+        waiting = self._rows_on_hold() if task_id is None else ()
+        runnable = (self.queue.runnable(limit=limit, max_tier=max_tier, **({"exclude": waiting} if waiting else {}))
+                    if task_id is None
                     else self.queue.runnable(limit=limit, max_tier=max_tier, task_id=task_id))
         if parallel_kind is None:
             summary = await self._run_runnable(runnable)
@@ -2362,6 +2379,7 @@ class AutonomyWorker:
                 refill_limit=max(0, limit - len(runnable)), admission=parallel_admission,
                 max_tier=max_tier,
             )
+        summary["held"] += len(waiting)
         return {**summary, "reaped": reaped}
 
     async def _run_parallel(self, runnable, kind, total_cap, agent_cap, *,
@@ -2416,7 +2434,9 @@ class AutonomyWorker:
                     slots = max(0, current_total - len(active) - len(pending))
                     if slots == 0 or current_agent == 0:
                         continue
-                    candidates = self.queue.runnable(limit=16, max_tier=effective_tier, kind=kind)
+                    waiting = self._rows_on_hold()
+                    candidates = self.queue.runnable(limit=16, max_tier=effective_tier, kind=kind,
+                                                     **({"exclude": waiting} if waiting else {}))
                     for task in candidates:
                         if (refill_limit == 0 or slots == 0):
                             break
@@ -2511,6 +2531,9 @@ class AutonomyWorker:
             # backup.restore is the hub's: it can restart itself) stays APPROVED,
             # unclaimed, for that process's worker.
             if irreversible.held_here(task):
+                held += 1
+                continue
+            if self._on_hold(task):          # H037: the owner paused its board since it was picked
                 held += 1
                 continue
             # H484: in OFF, or under a floor raised since, nothing the policy approved on its

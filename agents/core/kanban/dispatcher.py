@@ -18,10 +18,11 @@ from agents.core.autonomy.queue import TaskQueue, TaskQueueError, TaskStatus
 from agents.core.commands import CommandContext
 from agents.core.install_identity import _pid_alive
 from agents.core.kernel import Action, Decision, Verdict, kernel_enabled
+from agents.core.maintenance_commands import _finish_worker_before_cancellation
 from agents.core.paths import data_path
 from agents.core.tool_profiles import classify_turn
 
-from . import child_resume, child_store
+from . import child_resume, child_store, wakes
 from . import dispatch_store as store
 from .context import KanbanContext, kanban_scope, require_mutation
 from .upstream import kanban_db as kb
@@ -38,6 +39,8 @@ _ACTIVE: dict[str, Callable[[], object]] = {}
 #: What a run taken from its worker is called in the queue row of that worker.
 RECLAIMED = "kanban_run_reclaimed"
 MAX_FAILURE_LIMIT = 20
+#: Why a board the owner paused proposes nothing.
+BOARD_PAUSED = "board_paused"
 logger = logging.getLogger(__name__)
 
 
@@ -203,6 +206,7 @@ def preview_board(conn, *, board: str, limit: int = 8, orch=None) -> dict:
     slots = max(0, cap - len(running))
     max_pick = min(max(1, min(int(limit), 16)), slots)
 
+    paused = wakes.is_paused(conn)
     would_queue: list[dict] = []
     skipped: list[dict] = []
     for task in reviews[:1] + ready + reviews[1:]:
@@ -212,6 +216,9 @@ def preview_board(conn, *, board: str, limit: int = 8, orch=None) -> dict:
             "status": task.status,
             "assignee": task.assignee,
         }
+        if paused:
+            skipped.append({**entry, "reason": BOARD_PAUSED})
+            continue
         if not task.assignee:
             skipped.append({**entry, "reason": "unassigned"})
             continue
@@ -236,6 +243,7 @@ def preview_board(conn, *, board: str, limit: int = 8, orch=None) -> dict:
         "dry_run": True,
         "board": board,
         "runtime_ready": runtime_ready,
+        "dispatch_paused": paused,
         "max_workers": cap,
         "max_workers_per_agent": agent_cap,
         "queued": [],
@@ -252,6 +260,7 @@ class KanbanDispatcher:
         self.orch = orch
         self.home = Path(home) if home is not None else data_path("kanban")
         self.runner = runner
+        self._unwell: set[str] = set()          # boards that could not be read, said once each
 
     def _enabled(self):
         return all(
@@ -305,35 +314,69 @@ class KanbanDispatcher:
         return await self._dispatch(board=board, limit=limit, failure_limit=failure_limit)
 
     async def tick(self):
+        """One whole pass: look after every board, then propose work on the default one."""
+        watched = await self.watch()
         answer = await self._dispatch(board="default", limit=4)
-        reclaimed = [*answer.get("reclaimed", ()), *await self._reclaim_on_other_boards()]
+        reclaimed = [*watched["reclaimed"], *answer.get("reclaimed", ())]
         return {**answer, "reclaimed": reclaimed} if reclaimed else answer
 
-    async def _reclaim_on_other_boards(self):
-        """Work is proposed by itself on the default board only, but a card whose worker is gone
-        is let go on every board."""
-        worker, queue = self._runtime()
-        if worker is None:
-            return []
-        with kanban_scope(KanbanContext(self.home, "dispatcher", can_mutate=True)):
-            boards = [meta["slug"] for meta in kb.list_boards(include_archived=False)
-                      if meta["slug"] != kb.DEFAULT_BOARD and kb.kanban_db_path(meta["slug"]).is_file()]
-        reclaimed = []
+    async def watch(self):
+        """Look after every board: let go of the cards whose worker is gone, wake the parked ones
+        whose date has come, and promote what no longer waits for another card. None of it starts
+        work, so it needs neither the switches that do nor a board that is not paused."""
+        found = {"ok": True, "status": "watched", "reclaimed": [], "woken": []}
+        queue = self._recovery_queue()
+        if queue is None:
+            return {**found, "ok": False, "status": "refused", "reason": "governed_worker_unavailable"}
         async with _LOCKS.setdefault(str(self.home.resolve()), asyncio.Lock()):
-            for board in boards:
-                with kanban_scope(KanbanContext(self.home, "dispatcher", board=board, can_mutate=True)):
-                    try:
-                        with (kbc._dispatch_tick_lock(self.home / "nerva-host", strict=True) as host_held,
-                              kbc._dispatch_tick_lock(kb.kanban_db_path(board), strict=True) as held):
-                            if not host_held or not held:
-                                continue
-                            with kb.connect_closing(board=board) as conn:
-                                if kb.list_tasks(conn, status="running", limit=1):
-                                    store.initialize(conn)
-                                    reclaimed += self._reclaim_stale(conn, queue, board)
-                    except Exception:
-                        logger.warning("Kanban board %s could not be checked for lost workers", board, exc_info=True)
-        return reclaimed
+            for board in await _finish_worker_before_cancellation(self._boards):
+                reclaimed, woken = await _finish_worker_before_cancellation(self._watch_board, board, queue)
+                found["reclaimed"] += reclaimed
+                found["woken"] += [{"board": board, "task_id": task_id} for task_id in woken]
+        return found
+
+    def _boards(self):
+        with kanban_scope(KanbanContext(self.home, "dispatcher", can_mutate=True)):
+            return [meta["slug"] for meta in kb.list_boards(include_archived=False)
+                    if kb.kanban_db_path(meta["slug"]).is_file()]
+
+    def _watch_board(self, board, queue):
+        """One board of :meth:`watch`; one that cannot be read does not keep the others waiting."""
+        with kanban_scope(KanbanContext(self.home, "dispatcher", board=board, can_mutate=True)):
+            try:
+                with (kbc._dispatch_tick_lock(self.home / "nerva-host", strict=True) as host_held,
+                      kbc._dispatch_tick_lock(kb.kanban_db_path(board), strict=True) as held):
+                    if not host_held or not held:
+                        return [], []
+                    with kb.connect_closing(board=board) as conn:
+                        reclaimed = []
+                        if kb.list_tasks(conn, status="running", limit=1):
+                            store.initialize(conn)
+                            reclaimed = self._reclaim_stale(conn, queue, board)
+                        woken = wakes.wake_due(conn)
+                        kb.recompute_ready(conn, failure_limit=failure_limit(self.orch))
+                self._unwell.discard(board)
+                return reclaimed, woken
+            except Exception:
+                self._say_unwell(board)
+                return [], []
+
+    def _say_unwell(self, board):
+        if board not in self._unwell:
+            self._unwell.add(board)
+            logger.warning("Kanban board %s could not be read: nothing on it is woken, recovered or started "
+                           "until it can (this is said once)", board, exc_info=True)
+
+    def held(self, task):
+        """Whether the approved row *task* has to wait because the owner paused its board. Its
+        approval stays; a board whose state cannot be read counts as paused."""
+        board = (task.payload or {}).get("board")
+        try:
+            with kanban_scope(KanbanContext(self.home, "dispatcher", board=board)):
+                return wakes.board_is_paused(board)
+        except Exception:
+            self._say_unwell(str(board))
+            return True
 
     def _recovery_queue(self):
         """Letting go of a card starts nothing, so it does not need the switches that start work:
@@ -664,7 +707,10 @@ class KanbanDispatcher:
             child_resume.initialize(conn)
             child_store.reconcile(conn, queue)
             reclaimed = self._reclaim_stale(conn, queue, board)
+            wakes.wake_due(conn)
             kb.recompute_ready(conn, failure_limit=own_limit or failure_limit(self.orch))
+            if wakes.is_paused(conn):
+                return {**_refused(BOARD_PAUSED), **({"reclaimed": reclaimed} if reclaimed else {})}
             resumes = child_resume.candidates(conn, queue)
             pending = {}
             for record in store.submissions(conn):
@@ -719,7 +765,9 @@ class KanbanDispatcher:
             agent_cap = int(self.orch.get_setting("llm.kanban_max_workers_per_agent", 1))
             agent_cap = max(0, min(agent_cap, cap))
             running = kb.list_tasks(conn, status="running")
-            active_queue = queue.active_kind_tasks(self.KIND)
+            # What waits on a paused board takes no place from the boards that go on.
+            active_queue = [q for q in queue.active_kind_tasks(self.KIND)
+                            if q.status == "running" or not self.held(q)]
             untracked_running = [t for t in running if t.id not in pending]
             counts = Counter(t.agent for t in active_queue)
             counts.update(t.assignee for t in untracked_running)

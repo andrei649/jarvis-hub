@@ -70,19 +70,32 @@ and atomically settles the same running queue execution as failed, so new work
 does not wait for crash recovery. A successor or externally settled queue row
 is preserved; unavailable storage retains the existing crash-reaper fallback.
 
-This is an integration in progress. Full multi-board/event watchers,
-FileScope workspaces/projects, goal judging,
+This is an integration in progress. Proposing by itself on boards other than the default, FileScope workspaces/projects, goal judging,
 channel delivery and the board/dashboard/native
 consumers still need their Nerva bindings. Unsupported effects return errors;
 the private upstream launcher/Git implementations are not activated. Dead
 launcher bodies after explicit unresolved seams were removed; the pinned
 reference remains the source for the remaining adapters.
 
-A dispatch pass has three phases: reclaim, promote, propose. Reclaim lets go of
+A dispatch pass has four phases: reclaim, wake, promote, propose. The first three are
+`KanbanDispatcher.watch()`: every board, off the event loop, whenever `llm.kanban` is on, whatever
+the dispatch switches say. `AutonomyCoordinator.watch_boards()` runs it once a tick beside the
+worker loop, which can be busy with a turn for half an hour; under the emergency stop it waits.
+A board that cannot be read is named once in the log and does not hold up the others.
+
+A date (`schedule --at`, `wake_at` in the task PATCH) is part of the `scheduled` event that parked the
+card, so it survives a restart and a board archive, and the newest event replaces an older date.
+`wakes.wake_due` lets the card go through `unblock_task`, which looks at its parents again, and records
+`deadline_woken` in the same write. An import wakes what is overdue before it holds the cards.
+
+`boards pause` (PATCH `dispatch_paused`) is kept in `nerva_board_state` in the board's database, not in
+`board.json`, which an approval covers. A paused board proposes nothing; its approved rows stay approved
+(`AutonomyWorker.hold_kind`) and take no capacity from other boards. The archive carries the pause.
+
+Reclaim lets go of
 every card whose worker is provably gone: the OS lock of its receipt is free, or,
 for a claim without a usable receipt, the claim ran out and no heartbeat came for
-15 minutes. `tick()` proposes on the default board only but reclaims on every
-board. `recover_interrupted()` is the one way a card leaves a run from outside
+15 minutes. `tick()` proposes on the default board only. `recover_interrupted()` is the one way a card leaves a run from outside
 (HTTP `reclaim`, `runs/{id}/terminate`, `reassign` and `bulk` with `reclaim_first`,
 CLI `reclaim`, `reassign --reclaim`): it compares the run id in the board's write
 transaction and holds the card as `needs_input`; the pinned `reclaim_task`, which

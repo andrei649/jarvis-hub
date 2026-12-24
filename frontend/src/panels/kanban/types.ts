@@ -31,6 +31,8 @@ export interface KanbanTask {
   current_run_id?: null | number
   /** Present only when the native hub can check this exact run for recovery. */
   recoverable_run_id?: null | number
+  /** When a parked card goes on by itself, in seconds; null when it waits for you. */
+  wake_at?: null | number
 }
 
 export interface KanbanColumn {
@@ -39,6 +41,8 @@ export interface KanbanColumn {
 }
 
 export interface KanbanBoard {
+  /** The owner paused this board: nothing on it is proposed or started. */
+  dispatch_paused?: boolean
   columns: KanbanColumn[]
   tenants: string[]
   assignees: string[]

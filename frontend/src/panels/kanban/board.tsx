@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState, type DragEvent, type FormEvent } from 'react';
+import { showDateTime } from '../../clock';
 import * as api from './api';
 import { columnHelp, columnLabel, useKanban } from './i18n';
 import {
@@ -63,6 +64,7 @@ function Card({ task, selected, onOpen, onSelect, onDelete, onMove, columns, fal
     <div className="kb-card-title">{task.title || task.id}</div>
     {task.status === 'done' && <div className="kb-card-source">{result ? k.result : latestSummary ? k.latestSummary : k.noRecordedResult}</div>}
     {snippet && <div className="kb-card-summary">{snippet}</div>}
+    {task.status === 'scheduled' && task.wake_at && <div className="kb-card-source">{k.ui.wakesOn(showDateTime(task.wake_at * 1000))}</div>}
     <div className="kb-card-meta">
       {task.assignee && <span className="kb-avatar" title={task.assignee}>{task.assignee.slice(0, 1).toUpperCase()}</span>}
       {task.status === 'done' && task.assignee && <span role="note" aria-label={`${k.assignee}: ${task.assignee}`}>{task.assignee}</span>}
