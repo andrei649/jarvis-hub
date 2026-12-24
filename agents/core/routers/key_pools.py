@@ -34,7 +34,6 @@ from .integrations_setup import (
     WRITE_GUARDS,
     _audit,
     _entry,
-    _key_consent,
     _managed_refused,
     _QuietRoute,
     bring_key_pools_live,
@@ -123,10 +122,11 @@ async def llm_auth_profiles():
 
 @router.post("/api/llm/auth-profiles/{provider}/keys", dependencies=WRITE_GUARDS)
 async def llm_pool_key_add(req: Request, body: PoolKeyBody, provider: str = Provider):
+    from agents.core import integrations_catalog
     from agents.core.llm import key_pools
 
     entry = _entry(f"model.{provider}")
-    consent = _key_consent(entry) if entry is not None else None
+    consent = integrations_catalog.key_consent(entry) if entry is not None else None
     if consent and not body.acknowledge_training:
         return nocache_json({"error": "selection_guard", "detail": consent["message"],
                              "needs": ["acknowledge_training"], "guards": [consent]}, status_code=409)

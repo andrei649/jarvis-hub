@@ -389,6 +389,13 @@ def _not_editable(name: str) -> Refused:
                    **({"setting": setting} if setting else {}))
 
 
+def _several_keys_of(name: str) -> str:
+    """The provider whose several keys the variable *name* lists (H372), or ""."""
+    from .llm.key_pools import pooled_profiles
+
+    return next((profile.id for profile in pooled_profiles() if name == f"{profile.auth_env}S"), "")
+
+
 def resolve(name: Any) -> Target:
     """The place *name* belongs to; :class:`Refused` for a name that is not declared or not
     the owner's to change here."""
@@ -414,6 +421,10 @@ def resolve(name: Any) -> Target:
     target = _variable(canonical)
     if target is not None:
         return target
+    if provider := _several_keys_of(canonical):
+        raise Refused("not_editable", f"{canonical} lists several keys of one provider: add each to its key pool "
+                      f"instead (`nerva auth add {provider}`), or edit the line in your .env file and restart the "
+                      "hub. Nothing was changed", name=canonical)
     if env_registry.canonical(text) is not None:
         raise _not_editable(canonical)
     raise _undeclared(text)
@@ -743,6 +754,7 @@ def _has_key(entry, environ: Mapping[str, str]) -> bool:
 def _set_key(target: Target, value: Any, *, same_key: bool, given: Mapping[str, bool], audit: Any) -> None:
     from . import integration_keys
     from . import integrations_catalog as catalog
+    from .llm import key_pools
 
     try:
         clean = integration_keys.clean_key(value if isinstance(value, str) else "")
@@ -769,16 +781,16 @@ def _set_key(target: Target, value: Any, *, same_key: bool, given: Mapping[str, 
              f"{target.shown} set for {primary.display_name}")
     integration_keys.set_key(target.name, clean, allowed=catalog.managed_keys(), owner=primary.id,
                              keep_owners=same_key)
+    # H372: setting a key again takes it back into the key pools it was removed from.
+    key_pools.readmit([target.name], clean)
     for entry in readers:
         catalog.LAST_TEST.pop(entry.id, None)
 
 
 def key_pool(name: str, environ: Mapping[str, str]) -> str:
     """The set variable whose several keys chats use instead of *name*, or ""."""
-    from .security.secret_sources.leases import POOLS
-
-    pool = POOLS.get(name, "")
-    return pool if pool and _layer(pool, environ) is not None else ""
+    several = f"{name}S"
+    return several if _several_keys_of(several) and _layer(several, environ) is not None else ""
 
 
 def _set_choice(target: Target, value: Any, environ: Mapping[str, str], *, given: Mapping[str, bool],

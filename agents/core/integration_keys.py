@@ -70,10 +70,10 @@ HINT_MIN_LENGTH = 20
 #: (``PluginManager.build``), right after :func:`apply_stored`. The owner's own app at that
 #: account is the panel's (``integrations_catalog.ACCOUNT_APPS``).
 OWNER_KEYS: dict[str, str] = {
-    "GMAIL_ACCESS_TOKEN": "Gmail access token (else the one the Google sign-in stores)",
-    "GOOGLE_CALENDAR_TOKEN": "Google Calendar access token (else the one the Google sign-in stores)",
-    "SPOTIFY_ACCESS_TOKEN": "Spotify access token (else the one the Spotify sign-in stores)",
-    "SPOTIFY_REFRESH_TOKEN": "Spotify refresh token (else the one the Spotify sign-in stores)",
+    "GMAIL_ACCESS_TOKEN": "Gmail access token (else the one the Google sign-in stores)",  # nosec B105 - what it is, not a value
+    "GOOGLE_CALENDAR_TOKEN": "Google Calendar access token (else the one the Google sign-in stores)",  # nosec B105 - what it is, not a value
+    "SPOTIFY_ACCESS_TOKEN": "Spotify access token (else the one the Spotify sign-in stores)",  # nosec B105 - what it is, not a value
+    "SPOTIFY_REFRESH_TOKEN": "Spotify refresh token (else the one the Spotify sign-in stores)",  # nosec B105 - what it is, not a value
 }
 
 _LOCK = threading.Lock()

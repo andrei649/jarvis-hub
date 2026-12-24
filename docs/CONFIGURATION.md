@@ -27,6 +27,7 @@ Where several places are named, the first one that exists is used.
 |---|---|---|---|---|
 | A setting (category.key) | no | `<data root>/settings.db` | Settings, or `nerva config set category.key value` | a running hub picks most of them up within 30 s; the ones only a start reads say so when they are set |
 | A model, search or media provider's key | yes | `<data root>/security/secrets.enc` | Integrations, or `nerva config set EXA_API_KEY` (asked without echo) | at once from the HUD; `nerva config reload` after the terminal |
+| More keys for one model provider (its key pool) | yes | `<data root>/security/secrets.enc`; or listed in one .env line (DEEPSEEK_API_KEYS) | `nerva auth add <provider>` or the HUD; the .env line in your editor | at once; a changed .env line at the next start |
 | Your own app at Google, Spotify or Nous (client id and secret) | yes | `<data root>/security/secrets.enc` | Integrations, or `nerva config set GOOGLE_CLIENT_SECRET` | at once from the HUD; `nerva config reload` after the terminal |
 | An account's access token given by hand (Google, Spotify) | yes | `<data root>/security/secrets.enc` | `nerva config set SPOTIFY_REFRESH_TOKEN`, or Settings → Configuration | restart the hub |
 | A key kept outside Nerva (1Password, a vault, a password manager) | yes | there; its reference and the token that opens the source are in `<data root>/security/secrets.enc` | `nerva secrets` (docs/SECRET_SOURCES.md) | within a few seconds |

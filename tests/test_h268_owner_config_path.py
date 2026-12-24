@@ -33,7 +33,7 @@ from tests.platform_marks import posix_fifo
 ADMIN = {"X-Admin-Token": "h268-owner-only"}
 USER = "h268-user-only"
 KEY = "h268-synthetic-key-0123456789-WXYZ"
-NAMES = ("EXA_API_KEY", "GEMINI_API_KEYS", "GOOGLE_CLIENT_ID", "NERVA_CODEX_IMAGE_OAUTH_TOKEN", "DEEPSEEK_API_KEY", "GEMINI_API_KEY", "DASHSCOPE_API_KEY", "GOOGLE_CLIENT_SECRET",
+NAMES = ("EXA_API_KEY", "GEMINI_API_KEYS", "GOOGLE_CLIENT_ID", "NERVA_CODEX_IMAGE_OAUTH_TOKEN", "DEEPSEEK_API_KEY", "DEEPSEEK_API_KEYS", "GEMINI_API_KEY", "DASHSCOPE_API_KEY", "GOOGLE_CLIENT_SECRET",
          "SPOTIFY_REFRESH_TOKEN", "TELEGRAM_BOT_TOKEN", "TELEGRAM_ALLOWED_USER_IDS", "SEARXNG_URL",
          *(prefix + tail for prefix in ("JARVIS_", "NERVA_") for tail in (
              "PORT", "LOG_LEVEL", "LSP_TIMEOUT_SECONDS", "SHUTDOWN_TIMEOUT", "WEB_BACKEND", "VIDEO_PROVIDER", "HARDENED",
@@ -275,6 +275,25 @@ def test_a_key_that_several_others_replace_is_not_called_in_effect(box):
     box.env.write_text("GEMINI_API_KEYS=one,two\n", encoding="utf-8")
     code, out, err = run(box, "set", "GEMINI_API_KEY", KEY, "--acknowledge-training")
     assert code == EXIT_OK and "not used" in out and "GEMINI_API_KEYS" in out, (out, err)
+
+
+def test_every_provider_with_a_key_pool_says_which_variable_replaces_the_key(box):
+    box.env.write_text("DEEPSEEK_API_KEYS=one-key-of-two,two-key-of-two\n", encoding="utf-8")
+    code, out, err = run(box, "set", "DEEPSEEK_API_KEY", KEY, "--acknowledge-training")
+    assert code == EXIT_OK and "not used" in out and "DEEPSEEK_API_KEYS" in out, (out, err)
+    code, _, err = run(box, "set", "DEEPSEEK_API_KEYS", KEY)       # a list goes to the pool, one key at a time
+    assert code != EXIT_OK and "nerva auth add deepseek" in err and KEY not in err, err
+
+
+def test_a_key_removed_from_its_pool_is_used_again_once_it_is_set_here(box):
+    from agents.core.llm import key_pools
+
+    assert run(box, "set", "DEEPSEEK_API_KEY", KEY, "--acknowledge-training")[0] == EXIT_OK
+    key_pools.remove("deepseek", None)
+    assert key_pools.build("deepseek").size == 0
+    code, _, err = run(box, "set", "DEEPSEEK_API_KEY", KEY, "--acknowledge-training")
+    assert code == EXIT_OK, err
+    assert [p.api_key for p in key_pools.build("deepseek")._profiles] == [KEY]
 
 
 def test_a_sign_in_that_cannot_work_is_not_stored(box):
