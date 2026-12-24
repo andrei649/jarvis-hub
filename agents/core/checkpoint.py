@@ -145,6 +145,7 @@ class CheckpointManager:
     #: H262 review — how long another process waits for the database's write lock (a
     #: VACUUM holds it for its whole run) before a write fails.
     BUSY_TIMEOUT_S = 30
+    CLOSE_WAIT_S = 5
 
     def __init__(self, db_path: str = None):
         if db_path is None:
@@ -1672,8 +1673,17 @@ class CheckpointManager:
             reader[1].close()
 
     def close(self):
+        """Closing a connection that another thread is executing on ends the process, and the save
+        lane (H426) may still be at it. One that a disk holds longer than this stays open: it is
+        the process's end that closes it."""
         with self._read_lock:
             self._close_reader()
-        if self._conn:
-            self._conn.close()
-            self._conn = None
+        if not self._lock.acquire(timeout=self.CLOSE_WAIT_S):
+            logger.warning("the session database was still being written when it was to be closed")
+            return
+        try:
+            if self._conn:
+                self._conn.close()
+                self._conn = None
+        finally:
+            self._lock.release()

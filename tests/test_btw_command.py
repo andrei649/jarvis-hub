@@ -626,7 +626,7 @@ async def test_the_web_lease_helper_holds_no_lease_for_a_side_question():
     class Orch:
         entered = 0
 
-        def turn_lease(self, session_id=None):
+        def turn_lease(self, session_id=None, **_):
             orch = self
 
             @asynccontextmanager

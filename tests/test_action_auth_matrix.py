@@ -1266,6 +1266,7 @@ def _exercise(kind, spy, tmp_path, monkeypatch=None):
         "roompeer.invite",
         "roompeer.confirm",
         "roompeer.call",
+        "a2a.task",
     }:
         # A governed autonomy task proposal crosses the injected kernel
         # before it can reach the queue. The task is never dispatched here, so

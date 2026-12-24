@@ -1,7 +1,7 @@
 """H246: a task given to another hub is decided by the owner there, answered, and the answer comes back to who asked.
 
 ``home`` takes tasks: the real routes, the real approval queue and worker, a stand-in for the agent's turn. ``laptop``
-sends them with the real egress client. ``test_h246_two_real_hubs.py`` does it with two running installations.
+sends them with the real egress client. ``test_h245_two_real_hubs.py`` does it with two running installations.
 """
 from __future__ import annotations
 

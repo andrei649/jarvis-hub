@@ -3874,7 +3874,7 @@ class Orchestrator:
 
     @asynccontextmanager
     async def turn_lease(self, session_key: Optional[str] = None, *, idle_only: bool = False,
-                         max_wait: Optional[float] = None):
+                         max_wait: Optional[float] = None, reads: bool = False):
         """One turn at a time per session (Hermes absorption 0.5).
 
         Yields True once this async context holds the session's lease and False when
@@ -3895,7 +3895,9 @@ class Orchestrator:
 
         ``max_wait`` is for a reader that shows a page of a conversation and can go on
         without it: it waits no longer than that, takes no place (nothing is answered) and
-        leaves a conversation the sweep let go on disk.
+        leaves a conversation the sweep let go on disk. ``reads`` is for one that needs the
+        conversation and says nothing in it. Neither counts as someone having spoken: a page
+        that reads every second would otherwise keep back whatever waits for an idle chat.
         """
         from .restart_runtime import runtime_for
 
@@ -4016,7 +4018,7 @@ class Orchestrator:
             if arrived_token is not None:
                 MESSAGE_ARRIVED.reset(arrived_token)
             turn_runtime.reset_lease(tokens)
-            if run.owns(key):
+            if run.owns(key) and not (reader or reads):
                 finished[key] = time.monotonic()
             run.let_go(key)
             run.leave(inside)

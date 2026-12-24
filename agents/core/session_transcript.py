@@ -60,7 +60,7 @@ async def _leased(orch, session_id, **lease):
     """Hold the turn lease of one existing session and yield the identity it has now."""
     if not is_valid_session_id(session_id):
         raise ContinuationRefused("invalid_identifier", 422)
-    async with orch.turn_lease(session_id, **lease) as acquired:
+    async with orch.turn_lease(session_id, reads=True, **lease) as acquired:
         if not acquired:
             raise ContinuationRefused("source_busy")
         cp = orch.checkpoints

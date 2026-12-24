@@ -48,6 +48,25 @@ async def test_one_off_survives_restart_and_coexists_with_recurring_work(hub, tm
 
 
 @pytest.mark.asyncio
+async def test_a_page_that_reads_the_conversation_does_not_keep_the_work_back(hub):
+    """Only someone who spoke gets the two quiet seconds; an open page reads all the time."""
+    from agents.core.session_transcript import _leased
+
+    await start(hub)
+    async with hub.turn_lease(SID):
+        pass
+    await bg.scan(hub)
+    assert not hub.seen                                  # someone just spoke
+    hub._turn_finished_at.clear()
+    async with _leased(hub, SID):                        # what the page's routes read it under
+        pass
+    async with _leased(hub, SID, max_wait=1):
+        pass
+    await bg.scan(hub)
+    assert [row[0] for row in hub.seen] == ["Summarize these notes"]
+
+
+@pytest.mark.asyncio
 async def test_clear_during_recurring_turn_keeps_its_notice(hub, monkeypatch):
     await decide(hub, "start")
     hub._turn_finished_at.clear()

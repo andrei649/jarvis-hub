@@ -37,7 +37,7 @@ class Orch:
     def get_setting(self, key, default=None):
         return self.settings.get(key, default)
 
-    def turn_lease(self, session_id=None):
+    def turn_lease(self, session_id=None, **_):
         from contextlib import asynccontextmanager
 
         @asynccontextmanager

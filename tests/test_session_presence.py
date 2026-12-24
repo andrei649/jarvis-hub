@@ -19,7 +19,7 @@ def host(tmp_path, monkeypatch):
     checkpoints.initialize()
 
     @asynccontextmanager
-    async def turn_lease(_sid):
+    async def turn_lease(_sid, **_):
         yield True
 
     orch = SimpleNamespace(checkpoints=checkpoints, session_id="selected", memory=None,

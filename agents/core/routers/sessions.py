@@ -1279,7 +1279,7 @@ async def view_session(session_id: str, req: Request, expected_session_instance:
         # H140: a page that reopens while its reply is being written must not wait for that
         # reply. The running turn has loaded this history, so the saved rows are read as they are.
         writing = running(session_id, instance)
-        async with contextlib.nullcontext(True) if writing else orch.turn_lease(session_id) as acquired:
+        async with contextlib.nullcontext(True) if writing else orch.turn_lease(session_id, reads=True) as acquired:
             if not acquired:
                 raise ContinuationRefused("source_busy")
             with reading(cp) as conn:

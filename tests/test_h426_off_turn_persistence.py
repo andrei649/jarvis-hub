@@ -21,6 +21,7 @@ import asyncio
 import json
 import logging
 import os
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -797,3 +798,19 @@ assert persist_lane.LANE.busy()
     assert done.returncode == 0, done.stderr
     saved = json.loads((tmp_path / "h426_script.json").read_text(encoding="utf-8"))
     assert [turn["content"] for turn in saved["turns"]] == ["said just before the end"]
+
+
+def test_the_session_database_is_not_closed_under_a_save_that_is_still_running(tmp_path, monkeypatch, caplog):
+    """Closing a connection another thread executes on ends the whole process, so the close waits; and not for ever."""
+    from agents.core.checkpoint import CheckpointManager
+
+    manager = CheckpointManager(str(tmp_path / "sessions.db"))
+    manager.initialize()
+    conn = manager._conn
+    with manager._lock:                                  # a save, on its own thread
+        monkeypatch.setattr(CheckpointManager, "CLOSE_WAIT_S", 0.05)
+        manager.close()
+        assert conn.execute("SELECT 1").fetchone()[0] == 1 and "still being written" in caplog.text
+    manager.close()
+    with pytest.raises(sqlite3.ProgrammingError):
+        conn.execute("SELECT 1")
