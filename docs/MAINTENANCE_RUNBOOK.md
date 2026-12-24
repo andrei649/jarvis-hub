@@ -183,10 +183,24 @@ the tree (`codeql.yml`, `e2e.yml` and the other heavy workflows have no `pull_re
 `security.yml` and `lockfile.yml` were deleted by #981 and **restored on 2026-09-02** by CTO
 decision D1b — they post `Secret scan (gitleaks)`, `SAST (semgrep)`, `Dependency audit (pip-audit)`,
 `SAST (bandit — blocking gate)` and `in-sync` on every PR again, and `ci.yml` posts `hud-v2-build`
-on PRs — but none of them is *required* until the owner says so). The **settings** half is owner-side and cannot be observed
-from the repo — `docs/OWNER_TASKS.md` itself notes that if #981 was merged via admin bypass rather
+on PRs — but none of them is *required* until the owner says so). The **settings** half is owner-side and is not
+in the tree — `docs/OWNER_TASKS.md` itself notes that if #981 was merged via admin bypass rather
 than by clearing the settings, the stale names are still there. This deadlock is what that looks
 like.
+
+**See what GitHub enforces.** One command reads it and changes nothing:
+
+```
+python scripts/check_repo_controls.py
+```
+
+It needs the `gh` program, signed in as an administrator of the repository. It reads both places where GitHub
+keeps rules for `main` (rulesets, and the older branch protection) and says which one each rule comes from:
+how many approvals are required, whether an old approval is dropped after a push, whether the last push needs
+someone else's approval, and which checks are required. Next to each required check it says whether a workflow
+of this checkout reports it on a pull request; a line with `no workflow in this checkout posts it` is the
+deadlock of this section. The last part lists the differences from `selfdev-policy.json`. A part that it
+could not read is marked `UNKNOWN`, and the exit code is then 1: that is not the same as "no rule".
 
 **Resolution ladder:**
 

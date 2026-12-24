@@ -123,7 +123,7 @@ About 30 minutes for all of them. Each answer closes its row or gives it a dated
    ```powershell
    (gh api repos/andrei649/jarvis-hub/rules/branches/main | ConvertFrom-Json) | Where-Object type -eq pull_request | Select-Object -ExpandProperty parameters
    ```
-   It prints two blocks. The rule set `main check`, which exists since June, keeps 0 and False. The block of the new rule set must show `required_approving_review_count` 1, `dismiss_stale_reviews_on_push` True and `require_last_push_approval` True. GitHub applies the stricter of the two. The command shows rule sets only. Older rules are under **Settings**, **Branches**.
+   It prints two blocks. The rule set `main check`, which exists since June, keeps 0 and False. The block of the new rule set must show `required_approving_review_count` 1, `dismiss_stale_reviews_on_push` True and `require_last_push_approval` True. GitHub applies the stricter of the two. The command shows rule sets only. `python scripts/check_repo_controls.py` reads the older branch protection too and compares both with `selfdev-policy.json`.
 6. Try it on a small test pull request. It must be blocked, open after the second account approves, and be blocked again after one more push.
 
 To undo it, open the new rule set and set its enforcement status back to **Disabled**. Leave `main check` as it is.
@@ -1145,7 +1145,9 @@ Unblocks: FB1, and the macOS part of packets P4 and P7.
   required checks no longer block. *If you merged it via admin bypass rather than clearing the
   settings, the sub-items below still apply to every future PR.* **Reversible:**
   [`docs/restore/`](restore/README.md) keeps every removed gate as an independent patch —
-  restore one gate or all of them, with the exact check names to re-add here. Original task:
+  restore one gate or all of them, with the exact check names to re-add here.
+  To see which of the settings below are still on, run `python scripts/check_repo_controls.py`; it changes
+  nothing. Original task:
   - [ ] Remove **all required status checks** — the names to drop: `test (windows-latest)`,
         `nerva-movement`, `boundary`, `review (correctness)` / `review (boundary)` /
         `review (tests)`, `Secret scan (gitleaks)`, `SAST (semgrep)`, `SAST (bandit — blocking gate)`,
