@@ -77,7 +77,9 @@ async def digest_run(body: DigestRunBody):
     client = PluginHTTPClient.for_plugin("digest")
 
     async def _fetch(url: str) -> str:
-        resp = await client.get(url)
+        # Google News answers with a redirect that adds the reader's language. Each hop is
+        # checked against the plugin's allowed hosts like the first request.
+        resp = await client.get(url, follow_redirects=True)
         resp.raise_for_status()
         return resp.text
 

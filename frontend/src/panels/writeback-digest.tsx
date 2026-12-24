@@ -345,7 +345,7 @@ export function WritebackDigestPanel() {
       {/* ── digest ───────────────────────────────────────────────────────────── */}
       <Head
         k="TOPIC DIGEST"
-        note="POST /api/digest/run — fetches public RSS/Atom feeds server-side and ranks them by weight × idea-reality. No GET exists, so nothing runs until you ask."
+        note="POST /api/digest/run — fetches public RSS, Atom and JSON feeds server-side and ranks them by weight × idea-reality. No GET exists, so nothing runs until you ask."
       />
 
       <div style={{ display: 'grid', gridTemplateColumns: 'minmax(140px,1fr) 80px', gap: 6 }}>
@@ -412,6 +412,7 @@ export function WritebackDigestPanel() {
                 : <span style={{ ...noteS, color: 'var(--accent-light)' }}>{String((it && it.title) || '—')}</span>}
               <Right>
                 {it && it.source && <Tag>{String(it.source)}</Tag>}
+                {it && typeof it.date === 'string' && <Tag>{it.date || 'no date given'}</Tag>}
                 {it && it.reality != null && <Tag>reality {String(it.reality)}</Tag>}
                 {it && it.score != null && <Tag>score {String(it.score)}</Tag>}
                 {it && it.tainted && <Tag c={AMBER}>external · {String(it.taint_source || '')}</Tag>}
@@ -422,7 +423,7 @@ export function WritebackDigestPanel() {
       )}
 
       <Note>
-        user tier · fetches public RSS/Atom feeds server-side; every item is third-party, untrusted
+        user tier · fetches public RSS, Atom and JSON feeds server-side; the date is the feed&rsquo;s own; every item is third-party, untrusted
         content (each carries tainted:true), never a Nerva finding.
       </Note>
     </Card>

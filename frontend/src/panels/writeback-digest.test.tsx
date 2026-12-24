@@ -247,6 +247,19 @@ describe('WRITEBACK & DIGEST · digest', () => {
     expect(seen).toHaveLength(1);
   });
 
+  it('shows the date each feed gave, and says so when an item has none', async () => {
+    const item = (title: string, date?: string) => ({ title, link: `https://example.org/${title}`, source: 'news', reality: 0.5, score: 1, ...(date === undefined ? {} : { date }) });
+    mockFetch({ digestPost: ok({ topic: 'acme', count: 3, sources: ['news'], items: [item('dated', '2026-03-02T07:30:00Z'), item('undated', ''), item('older-hub')] }) });
+    render(<WritebackDigestPanel />);
+    await waitFor(() => expect(screen.getByText('run digest')).toBeTruthy());
+    fireEvent.click(screen.getByText('run digest'));
+
+    await waitFor(() => expect(body()).toContain('2026-03-02T07:30:00Z'));
+    expect(screen.getByText('dated').parentElement.textContent).toContain('2026-03-02T07:30:00Z');
+    expect(screen.getByText('undated').parentElement.textContent).toContain('no date given');
+    expect(screen.getByText('older-hub').parentElement.textContent).not.toContain('date');
+  });
+
   it('states the ambiguity of a zero-item run instead of calling it "no results"', async () => {
     mockFetch({ digestPost: ok({ topic: 'agents', count: 0, sources: ['hn', 'reddit', 'arxiv', 'youtube', 'news'], items: [] }) });
     render(<WritebackDigestPanel />);
