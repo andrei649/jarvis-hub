@@ -178,7 +178,7 @@ Written 2026-12-23. This is a proposal until the owner accepts it. The [trial re
 2. Figma Make, Miro, Gemini Notebook and every other pair are optional. A later result can still be added to the register.
 3. The six Hermes cases stay out, because the [September 1 decision](decisions/2026-09-01-hermes-evaluation-scope-and-anthropic-skill-terms.md) withholds permission to install or run Hermes.
 
-The files, the prompts and the expected answers are in [the owner step](OWNER_TASKS.md#step-wp-18). Owner: write "accepted" and the date here, or change the list.
+The commands that write the files and the prompts, and the expected answers, are in [the owner step](OWNER_TASKS.md#step-wp-18). Owner: write "accepted" and the date here, or change the list.
 
 ## Delivery sequence
 

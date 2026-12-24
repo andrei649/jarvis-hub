@@ -222,17 +222,36 @@ def make_kit(folder: Path) -> list[str]:
 # -- the answer sheet -----------------------------------------------------------------------
 
 _KEY_SHAPES = re.compile(
-    r"(?<![A-Za-z0-9])(?:sk|pk|rk|ghp|gho|ghs|ghr|github_pat|glpat|hf|gsk|xox[a-z]|npm|pypi|ya29|AKIA|ASIA|AIza)"
+    r"(?<![A-Za-z0-9])(?:sk|pk|rk|ghp|gho|ghs|ghr|github_pat|glpat|hf|gsk|whsec|xox[a-z]|npm|pypi|ya29|AKIA|ASIA|AIza)"
     r"(?:[-_.]?(?=[A-Za-z0-9_-]*\d)[A-Za-z0-9_-]{8,}|_[A-Za-z0-9]{16,})"
     r"|(?<![A-Za-z0-9])(?=[A-Za-z]*\d)(?=\d*[A-Za-z])[A-Za-z0-9]{20,}"
     r"|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.IGNORECASE)
-_NAME = (r"(?:pass(?:word|wd|code|phrase)|pwd|parol[aă]|pin|cookie|(?:api|access|private|secret|auth|session)[ _-]?"
-         r"(?:key|token|cookie)|(?:recovery|login|sign-in|verification)[ _-]?code|token|secret|bearer)")
+_LOGIN_WORD = r"(?:pass(?:word|wd|code|phrase|key)|pwd|parol[aă])"
+_CODE_FOR = r"(?:recovery|login|sign-in|verification|confirmation|security|one[ -]time|2fa|sms|pin)"
+_NAME = (rf"(?:{_LOGIN_WORD}|pin(?:code)?|otp|cookie|(?:api|access|private|secret|auth|session|licen[cs]e)[ _-]?"
+         rf"(?:key|token|cookie)|{_CODE_FOR}[ _-]?code|cod(?:ul)? de (?:verificare|acces|securitate)"
+         r"|(?:secret|seed|recovery)[ _-]phrase|token|secret|bearer)")
+#: A word with a letter and a digit, which an ordinary word seldom is.
+_MIXED = r"(?=\S*[a-z])(?=\S*\d)\S{6,}"
 #: A name such as password or API key, then a value: any value after a mark, one with a digit or a sign without it.
 _NAMED = re.compile(rf"(?<![a-z]){_NAME}[\"']?\s*(?:(?::|=|->)\s*\S{{3,}}|(?:is|was)?\s*(?=\S*[\d!@#$%^&*])\S{{4,}})"
                     rf"|(?<![a-z])(?:pass(?:word|wd|code|phrase)|pwd|parol[aă])\s+(?:is|was|este)\s+\S{{4,}}"
-                    rf"|(?=\S*\d)\S{{6,}}\s+(?:is|was)\s+(?:my|the)\s+{_NAME}", re.IGNORECASE)
-_LINK = re.compile(r"(?:[a-z][a-z0-9+.-]*://\S+|\b(?:[a-z0-9-]+\.)+[a-z]{2,}/\S+)", re.IGNORECASE)
+                    rf"|(?=\S*\d)\S{{6,}}\s+(?:is|was)\s+(?:my|the)\s+{_NAME}"
+                    # the password I used was VALUE, parola mea este VALUE, password (old) - VALUE
+                    rf"|(?<![a-z]){_LOGIN_WORD}(?:[^.;\n]{{0,40}}\s(?:is|was|este|era)|\s*\([^()]{{0,40}}\))?[\s\"':=–-]+"
+                    r"(?=\S*[\d!@#$%^&*])\S{4,}"
+                    # pass VALUE, my key is VALUE, sessionid=VALUE, login NAME / VALUE
+                    rf"|(?<![a-z])(?:(?:pass|pw)[\s:=-]+|key\s+(?:is|was)\s+|session[ _-]?id[\s:=]+"
+                    rf"|(?:login|user(?:name)?)\s+\S+\s*/\s*){_MIXED}"
+                    # the six digits of a sign-in code
+                    r"|(?<!error )(?<!status )(?<!exit )\bcode\s+(?:(?:is|was)\s+)?\d{3}[ -]?\d{3}\b"
+                    rf"|(?<![a-z]){_CODE_FOR}[ _-]?code\s+\d{{3}}[ -]\d{{3}}\b", re.IGNORECASE)
+#: Without https:// a name that ends as a file does (units.csv/control.txt) is not a site: these are no domains.
+_LINK = re.compile(r"(?:[a-z][a-z0-9+.-]*://\S+|\b(?:[a-z0-9-]+\.)+"
+                   r"(?!(?:csv|txt|docx?|xlsx?|pptx?|pdf|html?|json|png|js)\b)[a-z]{2,}[/?#]\S+)", re.IGNORECASE)
+#: A telephone number written with spaces, and a folder that names its user.
+_PERSONAL = re.compile(r"\+\d(?:[ ().-]*\d){8,13}|(?<![\d.])0\d{2,3}([ .-])\d{3}\1\d{3,4}(?![\d.])"
+                       r"|(?<![a-z0-9.])(?:[a-z]:)?[\\/](?:users|home)[\\/]\w+", re.IGNORECASE)
 _PLAIN_LINK = re.compile(r"https?://[a-z0-9.-]+/?[.,;)]?", re.IGNORECASE)
 
 
@@ -251,8 +270,8 @@ def _private(line: str) -> str | None:
             or SecretScanner().scan(line).findings
             or any(True for text in (line, value) for _ in keys_in_text(text, webhook=True))):
         return "looks like a credential"
-    if PIIScanner().scan(line).findings:
-        return "holds an e-mail address, a phone number or another personal number"
+    if PIIScanner().scan(line).findings or _PERSONAL.search(line):
+        return "holds an e-mail address, a phone number, another personal number or a folder with a user name"
     if any(not _PLAIN_LINK.fullmatch(link) for link in _LINK.findall(line)):
         return "holds a link to a page; write only the site, such as claude.ai"
     return None

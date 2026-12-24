@@ -206,6 +206,11 @@ CREDENTIALS = [
     "API key " + "Zk81-LmQ0", "recovery code " + "4821-9931", "0123456789abcdef" * 2, "ａｐｉ ｋｅｙ： " + "Zk81LmQ0",
     "https://user:" + "s3cretpw@example.com", "-----BEGIN " + "PRIVATE KEY-----",
     "api_" + "key=abcdefgh", "hunter2x is my " + "password", "hf" + "_AbCdEfGhIjKlMnOpQr", "gl" + "pat-Zk81LmQ0ab",
+    "the pass" + "word I used was hunter2x", "parola mea este " + "ursulet9", "pass" + "word - hunter2x",
+    "pass" + "word (temporary) hunter2x", "user ana pass " + "hunter2x", "pw " + "hunter2x", "login ana / " + "hunter2x!",
+    "my key is " + "Zk81LmQ0", "license key " + "ABCD-1234-EFGH", "session" + "id=Zk81LmQ0ab", "OTP " + "482193",
+    "one-time code " + "482193", "2FA code " + "482 193", "the code was " + "482193", "cod de verificare " + "482193",
+    "pincode " + "4821", "wh" + "sec_abcdEFGHijkl1234", "secret phrase: " + "apple river stone",
 ]
 
 
@@ -224,7 +229,9 @@ def test_a_credential_is_refused_wherever_it_stands_and_not_repeated(kit, run, r
 
 
 @pytest.mark.parametrize("value", ["wrote to someone@example.com", "see https://claude.ai/chat/abc",
-                                   "chatgpt.com/share/xyz", "called 0712345678"])
+                                   "chatgpt.com/share/xyz", "called 0712345678", "called +40 712 345 678",
+                                   "called 0712 345 678", "chatgpt.com?conv=xyz", "saved in C:\\Users\\ana\\trial",
+                                   "saved in /home/ana/trial"])
 def test_a_personal_address_or_a_link_to_a_conversation_is_refused(kit, run, value):
     code, _, err = run("check", fill(kit, Notes=value))
     assert code == 2 and "Line" in err
@@ -234,6 +241,9 @@ def test_a_personal_address_or_a_link_to_a_conversation_is_refused(kit, run, val
     "The app was slow: two retries, 180.7K tokens and 17 calls", "It used https://claude.ai in Chrome 141.0.7390.54",
     "Export gave report-2026-12-24-final.docx; the password prompt never came", "Totalul e corect, dar în €",
     "The token count was 180.7K and the task board kept every item", "Claude asked for my password again, so I stopped",
+    "It read units.csv/control.txt and left both alone", "Error code 429 after message 2, error code 500123 later",
+    "The first pass: three values right, the second pass 63/44", "The key point was gpt-5.2 ignoring South",
+    "The password field appeared 3 times", "Build 26200.7462, change +11, totals 107 118", "It opened a one-time code page twice",
 ])
 def test_an_ordinary_note_is_accepted(kit, run, register, value):
     code, _, err = run("add", fill(kit, Notes=value))
