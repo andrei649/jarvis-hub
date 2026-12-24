@@ -61,15 +61,15 @@ leave out the timestamp and the nonce.
 - **Size.** A body over 64,000 bytes is refused (413) without being read to the end.
 - **Replay.** A task is accepted once. The same request again gets 409 `replayed`, also after a
   restart. A peer that is not sure its task arrived adds an `Idempotency-Key`; its retry then gets
-  the first answer again and no second task. One peer's requests never make the hub forget another's. A peer that signs the body
-  alone may send 2,000 accepted tasks with one shared secret; then it gets 403
-  `timestamp_required` until it sends the timestamp and the nonce, or you remove and add the peer
-  for a new secret.
+  the first answer again and no second task. One peer's requests never make the hub forget
+  another's. A peer that signs the body alone may send 2,000 accepted tasks with one shared
+  secret; then it gets 403 `timestamp_required` until it sends the timestamp and the nonce, or you
+  remove and add the peer for a new secret.
 - **Pace.** 60 tasks a minute, 5 in one conversation (up to 20 if you raise it) and 100 undecided
-  tasks per peer; more gets 429. The A2A port holds 64 connections
-  at a time and closes each after about 30 seconds.
+  tasks per peer; more gets 429. The A2A port holds 64 connections at a time, at most 16 from one
+  address, and closes each after about 30 seconds.
 - **Hub credentials.** The A2A port does not read an owner or user credential, so nobody can try
   one there.
 
-Each accepted task, and each one a limit above refused from a peer whose signature was right, is one
-line in the signed audit log, without its text.
+Each accepted task is one line in the signed audit log, without its text. So is each one refused from
+a peer whose signature was right: suspended, `timestamp_required`, `replayed` or too many.

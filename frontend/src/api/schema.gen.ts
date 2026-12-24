@@ -1512,7 +1512,8 @@ export interface paths {
         };
         /**
          * A2A Agent Card
-         * @description Public: our advertised, signed Agent Card — only when A2A is enabled.
+         * @description Public: our advertised, signed Agent Card — only when A2A is enabled and answers
+         *     the caller's address (H563).
          */
         get: operations["a2a_agent_card__well_known_agent_card_get"];
         put?: never;
@@ -1551,7 +1552,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** A2A List Peers */
+        /**
+         * A2A List Peers
+         * @description The peers, and where they reach this hub (H563): the address in effect and why.
+         */
         get: operations["a2a_list_peers_api_a2a_peers_get"];
         put?: never;
         /**

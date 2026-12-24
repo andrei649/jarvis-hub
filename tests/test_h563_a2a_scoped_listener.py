@@ -211,6 +211,23 @@ def test_idle_connections_neither_pile_up_nor_keep_the_peers_out(world, monkeypa
     assert world.send("alice", {"task": "real work"}, "nonce-0001").status_code == 200
 
 
+def test_one_address_cannot_hold_every_connection(world, monkeypatch):
+    from agents.core import a2a_listener
+
+    monkeypatch.setattr(a2a_listener, "MAX_CONNECTIONS", 4)
+    monkeypatch.setattr(a2a_listener, "MAX_PER_ADDRESS", 2)
+    held = [socket.create_connection(("127.0.0.1", world.port), timeout=5, source_address=("127.0.0.2", 0))
+            for _ in range(8)]
+    try:
+        # The connections are taken in order, so the peer's arrives after all of the stranger's.
+        assert world.send("alice", {"task": "real work"}, "nonce-0001").status_code == 200
+        held_by = [conn.client[0] for conn in a2a_listener._running._server.server_state.connections]
+        assert held_by.count("127.0.0.2") == 2
+    finally:
+        for sock in held:
+            sock.close()
+
+
 # ── two switches open the network, and either one closes it ──────────────────────────
 
 
@@ -312,6 +329,26 @@ def test_a_hub_on_the_network_does_not_offer_a2a_to_the_network_by_itself(world,
     for name in ("alice", "mallory"):
         world.reg.set_peer_policy(name, allowed=False)
     assert ask(arrived) == 404
+
+
+def test_on_the_hubs_own_port_the_owner_reads_which_address_answers(world, monkeypatch, caplog):
+    from agents.core import a2a_listener
+
+    monkeypatch.setenv(PORT, "")
+    monkeypatch.setenv(HOST, "0.0.0.0")
+    world.sync()
+    monkeypatch.setenv("JARVIS_HOST", "127.0.0.1")                   # only a proxy can bring a peer here
+    note = world.shown()["note"]
+    assert "NERVA_HOST keeps that port on this computer" in note
+    monkeypatch.setenv("JARVIS_HOST", "0.0.0.0")
+    assert "at every address of the hub" in world.shown()["note"]
+    monkeypatch.setenv(HOST, "192.0.2.7")
+    assert "at 192.0.2.7" in world.shown()["note"]
+    # A peer that knocks at another address is refused for that reason, not for a missing setting.
+    monkeypatch.setattr(a2a_listener, "_refusal_said", False)
+    assert TestClient(web.app, client=ELSEWHERE, base_url="http://192.0.2.8").get(CARD).status_code == 404
+    said = [r.getMessage() for r in caplog.records if "another computer was refused" in r.getMessage()]
+    assert len(said) == 1 and "NERVA_A2A_HOST is 192.0.2.7" in said[0]
 
 
 # ── a port that cannot be opened ─────────────────────────────────────────────────────

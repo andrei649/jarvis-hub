@@ -60,10 +60,11 @@ PEER_HEADERS = frozenset(name.encode() for name in (
 #: Set on a request's scope by :class:`PeerDoor`; no client can set a scope key.
 OWN_PORT_KEY = "nerva.a2a_own_port"
 LOOPBACK = "127.0.0.1"
-#: Connections the A2A port holds at a time (one more is dropped), and the seconds one may
-#: last: a stranger who opens many and sends nothing neither keeps the peers out nor uses up
-#: the hub's sockets.
+#: Connections the A2A port holds at a time, in all and from one address (one more is dropped),
+#: and the seconds one may last: a stranger who opens many and sends nothing does not use up the
+#: hub's sockets, and from one address does not keep the peers out.
 MAX_CONNECTIONS = 64
+MAX_PER_ADDRESS = 16
 CONNECTION_SECONDS = 30.0
 #: Seconds between two looks at the rule and the socket.
 CHECK_SECONDS = 15.0
@@ -86,8 +87,7 @@ _NOTES = {
     "no_peer": "NERVA_A2A_HOST names a network address, but no peer is allowed yet, so A2A answers only "
                "this computer.",
     "loopback": "A2A answers only this computer.",
-    "network": "A2A answers the network at this address. The signature does not hide a task's text: use a VPN "
-               "or a TLS proxy.",
+    "network": "The signature does not hide a task's text: use a VPN or a TLS proxy.",
 }
 
 
@@ -148,9 +148,10 @@ def answers_on_the_hub(client: str, arrived_at: str, registry: Callable[[], A2AR
         return True
     if not _refusal_said:          # one line a run: a stranger may knock for days
         _refusal_said = True
+        why = (f"NERVA_A2A_HOST is {rule.host}, and the request arrived at another address of the hub."
+               if rule.network else _NOTES[rule.why])
         logger.warning("[SECURITY] a request to A2A from another computer was refused. %s To let your peers in, set "
-                       "NERVA_A2A_HOST, and NERVA_A2A_PORT for a port of its own (docs/A2A_PEERS.md).",
-                       _NOTES[rule.why])
+                       "NERVA_A2A_HOST, and NERVA_A2A_PORT for a port of its own (docs/A2A_PEERS.md).", why)
     return False
 
 
@@ -199,7 +200,10 @@ class _Connection(AutoHTTPProtocol):
 
     def connection_made(self, transport) -> None:
         super().connection_made(transport)
-        if len(self.connections) > MAX_CONNECTIONS:
+        address = self.client and self.client[0]
+        from_there = sum(1 for other in self.connections if other.client and other.client[0] == address)
+        if len(self.connections) > MAX_CONNECTIONS or from_there > MAX_PER_ADDRESS:
+            self.connections.discard(self)     # now, so that a burst of refused ones takes no room
             transport.abort()
             return
         # A request under way at the deadline may still finish; then the connection goes.
@@ -341,6 +345,15 @@ def _shown(host: str, port: int) -> str:
     return f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
 
 
+def _where_on_the_hub(rule: Scope) -> str:
+    """The address half of the note when A2A shares the hub's port."""
+    if not rule.network:
+        return ""
+    if is_loopback(env_str("JARVIS_HOST", "127.0.0.1").strip() or LOOPBACK):
+        return ". NERVA_HOST keeps that port on this computer, so other computers reach it only through a proxy"
+    return " at every address of the hub" if ipaddress.ip_address(rule.host).is_unspecified else f" at {rule.host}"
+
+
 def describe(rule: Scope, bound: tuple[str, int] | None = None, problem: str = "") -> dict:
     address = _shown(*bound) if bound else ""
     note = _NOTES[rule.why]
@@ -349,7 +362,7 @@ def describe(rule: Scope, bound: tuple[str, int] | None = None, problem: str = "
     elif address:
         note = f"Peers reach {address}, and nothing else of the hub answers there. {note}"
     elif rule.port is None and rule.why != "off":
-        note = f"Peers use the hub's own port. {note}"
+        note = f"Peers use the hub's own port{_where_on_the_hub(rule)}. {note}"
     return {"enabled": rule.why != "off", "own_port": rule.port is not None, "address": address,
             "network": rule.network and (rule.port is None or bool(address)), "note": note}
 
