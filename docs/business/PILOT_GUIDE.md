@@ -28,7 +28,8 @@ proprii pentru angajați, departamente și roluri:
   (SMTP), audit cu lanț HMAC verificabil, statistici de utilizare.
 
 **Ce nu face acest pilot:** nu există OIDC/SAML nativ (doar SSO printr-un proxy, §11), nici
-conectori ERP/CRM/contabilitate, nici OCR (§18). Spațiul de lucru nu folosește niciodată
+conectori ERP/CRM/contabilitate (§18). PDF-urile scanate se citesc doar dacă porniți OCR-ul local
+(§4.1). Spațiul de lucru nu folosește niciodată
 memoria, agenții sau conversațiile personale ale proprietarului hub-ului.
 
 **Arhitectura pe un server:**
@@ -338,6 +339,9 @@ NERVA_WORKSPACE_COOKIE_SECURE=1
 # NERVA_WORKSPACE_SESSION_MAX_DAYS=7     # 1..90
 # NERVA_WORKSPACE_MAX_CONCURRENT_LLM=2   # 1..16, apeluri simultane la model (chat + rapoarte)
 # NERVA_WORKSPACE_SCHEDULER=1            # rapoarte programate + curățenie
+# NERVA_WORKSPACE_KILLABLE_EXTRACTION=0  # 1 = cerut de OCR (§4.1)
+# NERVA_WORKSPACE_OCR=0                  # 1 = citește PDF-urile scanate (§4.1)
+# NERVA_WORKSPACE_OCR_LANG=eng           # limbile scanărilor, ex. ron+eng (§4.1)
 # NERVA_WORKSPACE_SSO_HEADER=            # §11
 # NERVA_WORKSPACE_SSO_SECRET=            # §11
 ```
@@ -355,6 +359,9 @@ secțiunea *Nerva Workspace*):
 | `NERVA_WORKSPACE_SESSION_MAX_DAYS` | 7 | Durata maximă a unei sesiuni, oricât de activă (1–90). |
 | `NERVA_WORKSPACE_MAX_CONCURRENT_LLM` | 2 | Câte apeluri la model rulează simultan în tot procesul (1–16); restul așteaptă până la 30 s. |
 | `NERVA_WORKSPACE_SCHEDULER` | pornit | Planificatorul intern (rapoarte programate, expirări, curățenie), la fiecare 30 s. |
+| `NERVA_WORKSPACE_KILLABLE_EXTRACTION` | oprit | Citește fișierele PDF și Office într-un proces separat, oprit la limita de timp sau de memorie. Cerut de OCR (§4.1). |
+| `NERVA_WORKSPACE_OCR` | oprit | Citește local paginile scanate ale PDF-urilor; are nevoie și de variabila de mai sus (§4.1). |
+| `NERVA_WORKSPACE_OCR_LANG` | `eng` | Limbile scanărilor, cu numele din Tesseract, legate cu `+` (`ron+eng`); fiecare trebuie instalată (§4.1). |
 | `NERVA_WORKSPACE_SSO_HEADER` / `_SSO_SECRET` | nesetate | SSO prin proxy; ambele sunt necesare (§11). |
 
 Valorile numerice peste maxim sunt aduse la maxim; zero, valorile negative și cele nenumerice
@@ -375,6 +382,77 @@ journalctl -u jarvis-hub -f        # așteptați "LLM backend online: …" și r
 curl -s http://127.0.0.1:8080/readyz
 curl -s http://127.0.0.1:8080/api/workspace/session   # {"enabled": true, "setup_required": true, …}
 ```
+
+### 4.1 PDF-uri scanate (OCR), opțional
+
+Un PDF scanat este o imagine: fără OCR, încărcarea lui se termină `failed` cu `no_text`. OCR-ul este
+**oprit** implicit și rulează doar pe acest server; niciun document nu pleacă la un furnizor. Pașii
+de mai jos sunt pentru Ubuntu și Debian; pachetele nu fac parte din instalarea Nerva.
+
+**1. Pachetele.** Programul Tesseract cu limba română, apoi cele două pachete Python, în `.venv`-ul
+hub-ului:
+
+```bash
+sudo apt install tesseract-ocr tesseract-ocr-ron
+sudo -u jarvis /opt/jarvis-hub/.venv/bin/python -m pip install pypdfium2 pytesseract
+tesseract --list-langs                    # trebuie să apară eng și ron
+```
+
+**2. Cele trei setări**, în `/etc/jarvis-hub/jarvis.env`. Primele două sunt necesare împreună:
+
+```ini
+NERVA_WORKSPACE_KILLABLE_EXTRACTION=1     # citirea documentelor într-un proces separat, care poate fi oprit
+NERVA_WORKSPACE_OCR=1
+NERVA_WORKSPACE_OCR_LANG=ron+eng          # fără ea se folosește doar engleza
+```
+
+**3. Verificarea, apoi repornirea:**
+
+```bash
+nerva-run -m agents.core.workspace ocr-check
+sudo systemctl restart jarvis-hub
+```
+
+`ocr-check` numește pe câte un rând `missing:` fiecare parte care lipsește (o setare oprită,
+`pypdfium2`, `pytesseract`, programul Tesseract, o limbă), cu remediul ei. Dacă nu lipsește nimic,
+citește o scanare de două pagini generată pe loc, prin același proces ca o încărcare, și se termină cu
+`OCR works here` (codul 0). Orice altceva se termină cu codul 1. Rândul `ocr` din
+`scripts/doctor.py` caută aceleași părți, dar nu citește nicio pagină.
+
+**4. Documentele încărcate înainte.** Un PDF scanat rămas `failed` cu `no_text` își păstrează
+originalul: apăsați **Reindexează** pe el. Reindexarea consumă din limita de 60 de încărcări pe oră (§12).
+
+**Limite.** Cel mult 50 de pagini scanate într-un document (peste: `too_many_pages`), 20 s pentru o
+pagină și 60 s pentru tot documentul, inclusiv așteptarea la coadă (peste: `timeout`), 512 MiB de
+memorie. O singură pagină fără text lizibil, chiar și una goală, face tot documentul `failed` cu
+`no_text`: scoateți paginile goale înainte de încărcare. Paginile care au deja text nu trec prin OCR.
+Imaginile (JPG, PNG, TIFF) nu se încarcă; salvați-le întâi ca PDF.
+
+> **Verificați cifrele pe pagina originală.** OCR-ul poate pierde o virgulă, un minus sau un rând și
+> poate confunda litere cu cifre, fără niciun semn în document. Nu folosiți o sumă, o cantitate sau un cod
+> citit dintr-o scanare fără să deschideți originalul.
+
+**Cât de bine citește scanările voastre.** Alegeți un PDF scanat și scrieți într-un fișier text
+rândurile lui de tabel, câte unul pe linie. Coloanele se pot despărți cu `|`, `;` sau Tab, iar `...` ține
+locul oricâtor cuvinte:
+
+```text
+SKU-101 | Cafea boabe | 12 | 2,35 | 28,20
+SKU-102 | ... | 3 | 19,90 | 59,70
+```
+
+```bash
+nerva-run -m agents.core.workspace ocr-check --pdf /cale/scanare.pdf --expect /cale/randuri.txt
+```
+
+Comanda arată câte rânduri au fost citite întocmai (`matched rows: 3/4`), numărul liniilor
+nepotrivite, timpul și limita de memorie, și se termină cu codul 1 dacă lipsește vreun rând. Nu afișează
+textul documentului, nu îl păstrează și nu îl trimite nicăieri. Folosiți căi absolute, spre fișiere pe
+care utilizatorul `jarvis` le poate citi.
+
+**Upgrade și oprire.** Upgrade-ul (§15) păstrează cele două pachete Python; dacă refaceți `.venv`,
+instalați-le din nou. Pentru oprire, scoateți cele trei setări și reporniți: documentele deja citite
+rămân, iar scanările noi răspund iar `no_text`.
 
 ## 5. Hostname dedicat în spatele Caddy
 
@@ -629,7 +707,8 @@ adaptată a Caddy (vizibilă prin API-ul lui de administrare).
 | Text | ≤ 10 000 000 de caractere extrase per document | `failed`: `too_much_text` |
 | DOCX/XLSX | arhiva: ≤ 2 000 de fișiere interne și ≤ 100 MiB decomprimat; ≤ 500 000 de elemente XML într-un paragraf, tabel, celulă sau parte mică (≈ un tabel Word de 5 000 de rânduri); adâncime ≤ 256; codurile de format numeric peste 255 de caractere sunt tăiate | `failed`: `too_much_text` / `invalid_file` |
 | Extracție | 60 s per document, **inclusiv așteptarea la coadă**; 2 extracții simultane în tot procesul (un fond de fire dedicat) | `failed`: `timeout` |
-| Fără text | un PDF scanat fără strat de text | `failed`: `no_text` (fișierul rămâne; se poate reindexa) |
+| Fără text | un PDF scanat fără strat de text, cât timp OCR-ul este oprit | `failed`: `no_text` (fișierul rămâne; se poate reindexa) |
+| OCR (§4.1) | ≤ 50 de pagini scanate per document; 20 s per pagină, în cele 60 s ale documentului; fiecare pagină scanată trebuie să dea text | `failed`: `too_many_pages` / `timeout` / `no_text` |
 | Asistent | ≤ 8 000 de caractere per întrebare; 30 de întrebări pe minut per utilizator (numărate din auditul append-only — ștergerea conversațiilor nu resetează contorul) | `422 invalid_request` / `429 rate_limited` |
 | Asistent | o singură întrebare în lucru per conversație | `409 conversation_busy` |
 | Model | `NERVA_WORKSPACE_MAX_CONCURRENT_LLM` (2) apeluri simultane, comune chatului și rapoartelor; așteptare ≤ 30 s pentru un loc | `503 model_busy`, `retry_after_seconds=10` |
@@ -950,6 +1029,9 @@ jurnal ale spațiului de lucru numesc comenzile în această formă, de exemplu
   …”): un rând semnat cu altă cheie ar rupe lanțul definitiv. Singura excepție este `audit-rekey`,
   a cărui treabă este tocmai o cheie diferită.
 
+`ocr-check` nu deschide datele spațiului de lucru, deci nu refuză din aceste motive; codul 2 înseamnă
+la el că fișierul dat cu `--pdf` sau `--expect` nu poate fi folosit.
+
 **Codul 1:** utilizator inexistent, cont dezactivat (la `reset-link`), configurare deja făcută (la
 `setup-code`), `--base-url` invalid, mediu care nu este gata (la `check`), lanț de audit rupt din
 alt motiv decât cheia (la `audit-rekey`). Linkurile, promovările și înlocuirea cheii de audit sunt auditate cu
@@ -961,6 +1043,7 @@ alt motiv decât cheia (la `audit-rekey`). Linkurile, promovările și înlocuir
 | `nerva-run -m agents.core.workspace reset-link --email ana@firma.ro --base-url https://nerva.firma.ro` | Un link nou: de invitație pentru un cont `invited`, de resetare a parolei pentru unul `active` (72 h, o singură folosire). Linkul se afișează pe ecran; dați-l persoanei pe un canal sigur. Un cont dezactivat trebuie întâi reactivat sau promovat. |
 | `nerva-run -m agents.core.workspace promote --email ana@firma.ro` | Face contul administrator (și îl reactivează dacă era dezactivat; fără parolă rămâne `invited` — emiteți apoi `reset-link`). Îi închide sesiunile. Pentru situația în care niciun administrator nu se mai poate autentifica. |
 | `nerva-run -m agents.core.workspace check` | Verificarea mediului, doar citire (baza de date deschisă numai pentru citire, nicio cheie creată), oricând — și cu serviciul oprit: dacă spațiul de lucru este pornit, directorul de date, baza de date și versiunea schemei, starea cheii de audit (`ok`, `missing`, `unreadable`, `mismatch`, cu amprentele cheilor, niciodată cheia). Se termină cu `ready` (codul 0) sau `NOT ready` (codul 1), cu remediul sub rândul greșit. De rulat după o restaurare sau o mutare (§14) și înainte de un upgrade. |
+| `nerva-run -m agents.core.workspace ocr-check` · `… ocr-check --pdf <scanare.pdf> --expect <rânduri.txt>` | Spune dacă OCR-ul funcționează aici și ce parte lipsește, apoi citește o scanare generată; cu `--pdf` și `--expect` numără rândurile citite întocmai din scanarea voastră (§4.1). Doar citire. |
 | `nerva-run -m agents.core.workspace audit-rekey` · `… audit-rekey --confirm` | **Doar pentru o cheie de audit pierdută cu adevărat** (nicio copie, nicăieri): dacă cheia serviciului mai există, puneți-o la loc. Fără `--confirm` arată ce ar face — câte rânduri au fost semnate cu altă cheie — și se termină cu codul 2, fără nicio modificare. Cu `--confirm` scrie un rând `audit.rekeyed` (actor `cli`), semnat cu cheia din mediu, care fixează toate rândurile anterioare; de acum hub-ul semnează cu ea. Rândurile semnate cu cheia veche nu mai pot fi verificate niciodată, dar o modificare sau o ștergere ulterioară a lor tot se vede. Refuză (fără nicio modificare) un lanț rupt din alt motiv decât cheia (restaurați o copie, §14) și un mediu fără nicio cheie (nu creează una). |
 
 `--base-url` este adresa hub-ului, așa cum o folosesc utilizatorii: schema și numele
@@ -1098,7 +1181,8 @@ sunt câmpurile `status`, `error_code`, `error_reason` și `delivery_state` din
 | Verificarea auditului răspunde `ok` după un `audit-rekey` | Normal: rândurile semnate cu cheia pierdută nu se mai pot verifica, dar sunt fixate de rândul `audit.rekeyed` („Cheia de audit înlocuită (din linia de comandă)” în listă). Pagina spune câte intrări a verificat și, separat, câte intrări de dinaintea schimbării cheii (intrarea #N, rândul re-cheierii) au fost semnate cu cheia pierdută și nu mai pot fi verificate; răspunsul API le numără în `unverified`, cu `rekeyed_at`. |
 
 **Documente.** Un document `failed` are un cod stabil: `invalid_file` (fișier corupt sau structură
-nevalidă), `encrypted_pdf`, `too_many_pages`, `no_text` (PDF scanat — faceți OCR înainte),
+nevalidă), `encrypted_pdf`, `too_many_pages`, `no_text` (PDF scanat cu OCR-ul oprit sau incomplet, ori o
+pagină scanată fără text lizibil: `nerva-run -m agents.core.workspace ocr-check` spune ce lipsește, §4.1),
 `timeout`, `too_much_text`, `interrupted` (extracția a fost oprită de o repornire sau de o cădere a
 hub-ului; curățenia planificatorului, §12, marchează astfel documentele rămase `processing` —
 **Reindexează** o reia). `404 file_missing` la descărcare sau reindexare: originalul lipsește de
@@ -1137,8 +1221,8 @@ fără traceback.
 
 ## 18. Limitele cunoscute ale pilotului
 
-- **Fără OCR:** un PDF scanat fără strat de text eșuează cu `no_text`; treceți-l printr-un OCR
-  înainte de încărcare.
+- **Scanările se citesc aproximativ:** OCR-ul local este oprit implicit și se instalează separat (§4.1);
+  cifrele citite dintr-o scanare se verifică pe pagina originală.
 - **Fără OIDC/SAML nativ:** SSO doar prin proxy (§11). Fără auto-provizionare a conturilor.
 - **Fără conectori ERP/CRM/contabilitate/e-Factura:** cunoașterea vine doar din documentele
   încărcate. Conectorii (MCP-first) sunt felia următoare.
