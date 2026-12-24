@@ -48,26 +48,19 @@ Updated 2026-11-27 on integrated `main`. Use a disposable Nerva profile (`JARVIS
   The [December walkthrough](WORKSHOP_ROADMAP.md) verified the Godot read across an editor restart using a simulated operator. The remaining check needs a name chosen and saved by the person using the editor, followed by a fresh read and reopen.
   Blender `5.3` (`C:\Program Files\Blender Foundation\Blender 5.3\blender.exe`) already passes the real native roundtrip on this machine (`tests/test_blender_export.py::test_real_native_roundtrip`), as do HUD Godot exports (`frontend/src/test/godot-download.test.tsx`) and local MCP stdio/Figma loopback harness checks (`tests/test_finish_line_professional_tools.py`). Installed host targets verified read-only on 2026-11-30: Godot `4.7.2` (`...\Godot_v4.7.2-stable_mono_win64_console.exe`) and Adobe Creative Cloud 2026 (`C:\Program Files\Adobe\Adobe Photoshop 2026`).
   **Corrected 2026-12-23:** the repository has its own read-only Godot bridge, `scripts/mcp_godot_bridge.py`, so this check needs no server from anyone else. *Why this is yours:* the edit has to be made by a person. About 10 minutes:
-  1. In Godot 4.7.2 create an empty project in `C:\scratch\godot-smoke`. Add a 2D scene with one child node. Give the node a name you choose, at least 16 characters and used nowhere else. Save the scene as `main.tscn` and set it as the main scene.
-  2. Save this as `C:\scratch\godot-connection.json`. Do not write the node name in it:
-     ```json
-     {
-       "command": ["C:/dev/jarvis-hub/.venv/Scripts/python.exe", "C:/dev/jarvis-hub/scripts/mcp_godot_bridge.py"],
-       "project": "C:/scratch/godot-smoke",
-       "tool": "inspect_godot_scene",
-       "arguments": {"project": "{project}"}
-     }
-     ```
-  3. In PowerShell from `C:\dev\jarvis-hub`, with your node name in the second line:
+  1. In PowerShell from `C:\dev\jarvis-hub`. The folder must be new or empty:
      ```powershell
-     $env:NERVA_PRO_SMOKE_GAME_ENGINE = 'C:\scratch\godot-connection.json'
-     $env:NERVA_PRO_SMOKE_GAME_ENGINE_MARKER = '<your node name>'
-     & .\.venv\Scripts\python.exe -m pytest "tests/test_finish_line_professional_tools.py::test_professional_tool_reads_current_object[game_engine]" -rA
+     .\.venv\Scripts\python.exe scripts/godot_walkthrough.py prepare C:\scratch\godot-smoke
      ```
-     It must say `PASSED`. `SKIPPED` means that the two variables are not set in this window.
-  4. Close Godot, open the project again, check that the node is still there and run the last command once more. The bridge reads the saved scene, so save before each run.
+  2. In Godot 4.7.2 import `C:\scratch\godot-smoke\project.godot` and open `main.tscn`. Rename the node `RenameMe` to a name you choose: at least 16 characters, only letters, digits, spaces, `_` and `-`, and not part of the folder path. Save with Ctrl+S.
+  3. Back in PowerShell, with your node name:
+     ```powershell
+     .\.venv\Scripts\python.exe scripts/godot_walkthrough.py check C:\scratch\godot-smoke --name "<your node name>"
+     ```
+     The first line must say `PASS`. Below it are the scene, the node and the SHA-256 of the file that was read.
+  4. Close Godot, open the project again, check that the node is still there and run the last command once more. The bridge reads the saved scene file, not unsaved editor memory, so save before each run.
 
-  It worked if both runs say `PASSED`. To undo: delete `C:\scratch\godot-smoke` and the JSON file.
+  It worked if both runs say `PASS`. To undo: delete `C:\scratch\godot-smoke`.
   Record: date, revision, Godot version and both results. Unblocks: part B of WP-03.
   Photoshop and Figma stay optional and need a server of your own: [`docs/professional-tool-smoke.md`](professional-tool-smoke.md). The first entry of `command` must be an absolute `.exe`, never a `.cmd` shim or `npx`/`uvx`.
 - [x] **Item 9 — Ledger HUD, removals and finish-line stack integrated onto `main` (2026-11-27).** Worldview/Argus removal, non-Telegram messaging removal, `#1392`–`#1426`, incremental Obsidian vault live memory, regenerated `v2` + `workspace` bundles, and Windows/Ubuntu CI fixes are integrated onto `main`.
