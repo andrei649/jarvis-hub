@@ -212,6 +212,7 @@ class _Read:
     """A reader's successful result, whatever the kind."""
 
     ok = True
+    cut = False
 
     @staticmethod
     def to_dict() -> dict:

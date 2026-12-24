@@ -17,6 +17,7 @@ FAILURE = "⚠️ The local LM Studio model hit an error and couldn't answer."
 class LocalOrder:
     cloud = False
     cloud_dispatch = None
+    unasked = False
 
     def __init__(self, backend, *, window=16000):
         self.backend = backend
@@ -41,6 +42,9 @@ class LocalOrder:
         pass
 
     def before_tools(self):
+        pass
+
+    def asking(self):
         pass
 
 

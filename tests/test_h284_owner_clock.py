@@ -252,6 +252,8 @@ async def test_the_page_is_told_the_zone(abroad, monkeypatch):
 #: The computer's own clock, on purpose, with the reason.
 ITS_OWN = {
     "agents/core/autonomy/jobs.py": "quiet hours, while the saved zone cannot be used",
+    "agents/core/autonomy/jobs_wake.py": "launchd reads the hour it is given on the computer's own clock",
+    "agents/core/llm/model_catalog.py": "the sentence is about the computer's clock, and says UTC",
     "agents/core/lifecycle_ledger.py": "before the hub can open its settings",
     "agents/core/conversation_clock.py": "a moment stored without a zone came off this computer's clock",
     "agents/core/checkpoint.py": "two moments are compared",

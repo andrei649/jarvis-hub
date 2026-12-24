@@ -494,8 +494,8 @@ async def test_disabled_company_mode_retains_only_relevant_effect_for_reenable(q
 
 def legacy_v2_blocked_run(path, task_id, monkeypatch):
     """A runs DB as the pre-v3 ledger (bd2bb70e) left a run blocked on one ask:
-    schema v2 (no ``approval_block_seq``), the run opened with the unchanged
-    ``open_run``, and the queued step written with that ledger's own SQL."""
+    schema v2 (no ``approval_block_seq``), the run and its queued step written with
+    that ledger's own SQL."""
     import sqlite3
 
     from agents.core.autonomy import work_runs
@@ -504,7 +504,13 @@ def legacy_v2_blocked_run(path, task_id, monkeypatch):
     with monkeypatch.context() as m:
         m.setattr(work_runs, 'MIGRATIONS', work_runs.MIGRATIONS[:2])
         old = WorkRunLedger(path, clock=lambda: 1000)
-        run = open_run(old)
+        run = work_runs.WorkRun(id='0123456789abcdef', goal_id='goal', title='goal', status='planning', approved_by='owner',
+                                budget=work_runs.Budget.from_dict(None), started_at=1000.0, updated_at=1000.0, deadline_at=0.0)
+        old._conn.execute(
+            """INSERT INTO runs (id, goal_id, title, status, approved_by, budget, steps_used, interrupts_used,
+                   started_at, updated_at, deadline_at, stop_reason, fingerprint)
+               VALUES (?, 'goal', 'goal', 'planning', 'owner', ?, 0, 0, 1000, 1000, 0, '', ?)""",
+            (run.id, work_runs._canonical(run.budget.as_dict()), work_runs._fingerprint(run.identity())))
         cur = old._conn.execute(
             """INSERT INTO steps (run_id, kind, summary, outcome, task_id, interrupted, at, detail)
                VALUES (?, 'ask', 'owner decision', 'queued', ?, 0, 1000, '{}')""", (run.id, task_id))

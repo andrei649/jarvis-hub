@@ -1513,7 +1513,7 @@ def test_only_the_known_places_vouch_for_text():
         ("core/orchestrator.py", "_channel_handler_admitted", "own_message"),
         ("core/chat_cloud_history.py", "prepare", "WebTurn"),
         ("core/chat_cloud_history.py", "preview", "WebTurn"),      # what would be sent; no turn runs
-        ("core/llm/selection_proof.py", "_send", "WebTurn"),       # a fixed check of a key, in no chat
+        ("core/llm/selection_proof.py", "_call", "WebTurn"),       # a fixed check of a key, in no chat
         ("core/session_heartbeat.py", "run_turn", "WebTurn"),      # taken back: the hub started it
         ("core/orchestrator.py", "_channel_turn", "_note_turn_message"),
         ("core/orchestrator.py", "_preprocess_turn", "_note_turn_message"),   # plain and streamed chat

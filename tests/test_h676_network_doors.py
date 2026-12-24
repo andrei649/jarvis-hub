@@ -59,7 +59,8 @@ class Hub:
         return [row for row in self.orch.intent_log.list(limit=10_000) if "unattended" in json.dumps(row, default=str)]
 
     def rpc(self, headers):
-        self.orch._runtime_settings["mcp.server_enabled"] = True      # a stored change reloads this
+        # A stored change reloads these. With a token the program is known by its token (H651, its own tests).
+        self.orch._runtime_settings.update({"mcp.server_enabled": True, "mcp.oauth_required": False})
         return self.client.post("/api/mcp/server/rpc", headers=headers, json={
             "jsonrpc": "2.0", "id": 1, "method": "tools/call",
             "params": {"name": "ask_jarvis", "arguments": {"text": "open an issue"}}})

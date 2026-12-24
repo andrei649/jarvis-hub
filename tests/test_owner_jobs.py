@@ -232,6 +232,7 @@ async def test_a_reminder_is_delivered_and_recorded(store, no_estop):
     snapshot = runner.snapshot()
     assert snapshot.pop("pulse")["state"] == "unavailable"
     assert snapshot.pop("owner")["state"] == "unowned"
+    assert snapshot.pop("wake")["trigger"] == "off"            # H459
     assert snapshot.pop("recovery") == {
         "scan": "not_run", "checked_at": None, "failures": 0, "recent": [], "more": False,
     }
