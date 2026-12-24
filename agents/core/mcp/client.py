@@ -1328,6 +1328,8 @@ class MCPServer:
             tells = isinstance(tools, dict) and tools.get("listChanged") is True
             if agreed.era == protocol.ERA_HANDSHAKE and (caps or tells) and hasattr(self._http, "listen"):
                 self._http.on_notification = self._http_notification
+                self._http.on_unauthorized = self._http_refused_outside_a_call
+                self._http.on_send_again = self._http_answer_again
                 self._http.listen()
         except MCPTransportError as exc:
             logger.warning("MCP HTTP connect refused (%s): %s", self.name, exc.reason)
@@ -2481,8 +2483,13 @@ class MCPServer:
         if http is None or not oauth_client.uses_sign_in(self):
             return False
         refused = sent[7:] if sent.startswith("Bearer ") else ""
-        token, self._renewal = await oauth_client.access_token(self.name, self.url, rejected=refused,
-                                                         pins=self.oauth)
+        # Carried to its end when the caller stops waiting: the old refresh token may be used up,
+        # and only this answer holds the next one.
+        renewing = asyncio.ensure_future(oauth_client.access_token(self.name, self.url, rejected=refused,
+                                                                   pins=self.oauth))
+        _LATE_ANSWERS.add(renewing)
+        renewing.add_done_callback(_LATE_ANSWERS.discard)
+        token, self._renewal = await asyncio.shield(renewing)
         if not token or self._http is not http or token == refused:
             return False
         for key in [k for k in http.headers if k.lower() == "authorization"]:
@@ -2597,6 +2604,27 @@ class MCPServer:
             self._reading_again = asyncio.get_running_loop().create_task(read_again())
             _LATE_ANSWERS.add(self._reading_again)
             self._reading_again.add_done_callback(_LATE_ANSWERS.discard)
+
+    async def _http_refused_outside_a_call(self, sent: str, renew: bool) -> bool:
+        """H553 — the server answered 401 to its own stream or to a late answer. A ping settles whether the
+        sign-in is over: it renews it, or ends the connection, as a call does. If the ping is welcome and only
+        this is not, the sign-in is renewed for it, when *renew* says that this was not tried yet. True: it was
+        tried, and there is no reason to try again."""
+        http = self._http
+        if http is None or self._stopped() or not await self.ping() or self._http is not http:
+            return False
+        held = next((value for name, value in http.headers.items() if name.lower() == "authorization"), "")
+        if not renew or held != sent:
+            return False
+        return await self._renew_bearer(sent) or self._renewal is None or _permanent_refusal(self._renewal)
+
+    def _http_answer_again(self, req: dict, out: dict) -> dict:
+        """The owner's answer did not arrive and is about to be sent once more. Not after a stop."""
+        method = str(req.get("method") or "")
+        return MCPHost.refusal(method, "stopped by the owner") if method != "ping" and self._stopped() else out
+
+    def _stopped(self) -> bool:
+        return self.host is not None and bool(self.host._halted(self.name))
 
     async def _http_server_request(self, req: dict) -> dict:
         """H553 — answer a request a Streamable HTTP server sent inside a response stream;

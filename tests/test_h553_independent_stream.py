@@ -6,11 +6,14 @@ Run with NERVA_MCP_SDK_PYTHON pointing to an interpreter with the official ``mcp
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
+import re
 
 import pytest
 
 from agents.core.autonomy.action_approvals import ActionApprovalQueue
+from agents.core.mcp import http_transport
 from agents.core.mcp.client import MCPManager, MCPServer
 from agents.core.mcp.host_requests import MCPHost, SamplingBudget
 from tests.test_h554_independent_mcp import sdk_server
@@ -180,3 +183,93 @@ async def test_the_sdks_server_asks_outside_a_call_and_hears_every_kind_of_answe
         finally:
             await manager.close_all()
         await until(lambda: streams()["now"] == 0)                  # and nothing is left open
+
+
+@contextlib.asynccontextmanager
+async def relay(url: str, linger: float):
+    """A proxy before the server. ``cut`` breaks Nerva's side of the event stream; the server's side stays open
+    for *linger* seconds more, as with a link that drops. Yields its address, ``cut`` and the statuses of each GET."""
+    port = int(url.split(":")[2].split("/")[0])
+    streams: list[asyncio.StreamWriter] = []
+    statuses: list[int] = []
+    serving: set[asyncio.Task] = set()
+
+    async def pump(reader, writer) -> None:
+        with contextlib.suppress(OSError):
+            while data := await reader.read(65536):
+                writer.write(data)
+                await writer.drain()
+
+    async def serve(reader, writer) -> None:
+        serving.add(asyncio.current_task())
+        up_reader, up_writer = await asyncio.open_connection("127.0.0.1", port)
+        first = re.sub(rb"(?i)\r\nconnection: keep-alive", b"\r\nConnection: close", await reader.read(65536))    # one request each
+        up_writer.write(first)
+        if stream := first.startswith(b"GET "):
+            head = await up_reader.readuntil(b"\r\n\r\n")
+            statuses.append(int(head.split()[1]))
+            writer.write(head)
+            if statuses[-1] == 200:
+                streams.append(writer)
+        down = asyncio.create_task(pump(up_reader, writer))
+        try:
+            await pump(reader, up_writer)
+            await asyncio.sleep(linger if stream else 0)
+        finally:
+            down.cancel()
+            up_writer.close()
+            writer.close()
+
+    server = await asyncio.start_server(serve, "127.0.0.1", 0)
+    try:
+        yield f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}/mcp", lambda: streams[-1].transport.abort(), statuses
+    finally:
+        server.close()
+        for task in serving:
+            task.cancel()
+        await asyncio.gather(*serving, return_exceptions=True)
+
+
+@pytest.mark.timeout(80)
+@pytest.mark.parametrize("forgetful", [False, True], ids=["no event store", "forgetful event store"])
+async def test_the_sdks_server_asks_again_after_a_dropped_link_it_noticed_late(tmp_path, monkeypatch, forgetful):
+    """Without an event store, the SDK's default, it answers 409 while it still holds the broken stream.
+    With one that forgot the last event it opens the stream and ends it at once."""
+    source = (ASKS_LATER.replace("        stream_id = self.kept[int(last_event_id) - 1][0]\n", "        return None\n") if forgetful
+              else ASKS_LATER.replace(", event_store=Events()", ""))
+    assert source != ASKS_LATER
+    monkeypatch.setattr(http_transport, "LISTEN_AGAIN_SECONDS", 0.1)
+    monkeypatch.setattr(http_transport, "LISTEN_AGAIN_MAX_SECONDS", 0.3)
+    queue = ActionApprovalQueue()
+
+    async def until(done, seconds: float = 20.0):
+        async with asyncio.timeout(seconds):
+            while not (value := done()):
+                await asyncio.sleep(0.02)
+        return value
+
+    async with sdk_server("sse", tmp_path, monkeypatch, source=source) as endpoint, relay(endpoint["url"], 1.0) as (url, cut, statuses):
+        manager = MCPManager(host=MCPHost(approvals=lambda: queue, budget=SamplingBudget(daily_tokens=20_000)))
+        server = MCPServer("asks-later", trust="full", elicitation={"enabled": True, "timeout": 10},
+                           transport="streamable-http", url=url)
+        manager.register(server)
+
+        async def refuse_the_next(marker: str) -> None:
+            await server.call_tool("later", {"marker": marker, "kind": "elicit"})
+            card = await until(lambda: next(iter(queue.list(status="pending")), None))
+            queue.decide(card["id"], False, by="owner")
+            heard = await until(lambda: [row for row in map(json.loads, (tmp_path / "receipts.jsonl").read_text(
+                encoding="utf-8").splitlines()) if row["marker"] == marker])
+            assert heard[0]["action"] == "decline"
+
+        try:
+            assert await server.connect(), server.last_error
+            await until(lambda: server._http.listening)
+            await refuse_the_next("before")
+            cut()
+            await until(lambda: len(statuses) > (http_transport.OPENED_IN_VAIN + 1 if forgetful else 1) and statuses[-1] == 200
+                        and server._http.listening)
+            assert (409 in statuses) != forgetful
+            await refuse_the_next("after")
+        finally:
+            await manager.close_all()

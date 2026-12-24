@@ -263,6 +263,10 @@ def _clean_headers(headers: dict | None) -> dict[str, str]:
     return out
 
 
+def _authorization(headers: dict[str, str]) -> str:
+    return next((value for name, value in headers.items() if name.lower() == "authorization"), "")
+
+
 def parse_sse_events(text: str, *, max_events: int = MAX_SSE_EVENTS) -> list[Any]:
     """Decode the JSON ``data:`` payloads of a ``text/event-stream`` body.
 
@@ -310,6 +314,15 @@ MAX_ASKED_AT_ONCE = 2
 LISTEN_IDLE_SECONDS = 300.0
 LISTEN_AGAIN_SECONDS = 1.0
 LISTEN_AGAIN_MAX_SECONDS = 60.0
+#: How long an answer that did not arrive is sent again, and after how many openings that
+#: brought nothing the last event's number is no longer sent: the server may have forgotten it.
+ANSWER_KEPT_SECONDS = 300.0
+OPENED_IN_VAIN = 6
+#: Answers to the ``GET`` that say the server has no stream of its own, answers that say only
+#: "not now", and those a server behind a proxy that is starting gives.
+_NO_STREAM = frozenset({405, 501})
+_NOT_NOW = frozenset({401, 408, 409, 425, 429})
+_AWAY = frozenset({502, 503, 504})
 #: Review m3 — the most one call may wait in total on answers to the server's own requests
 #: (approval cards, a model completion) before it is given up: past it the call times out
 #: and the server's pending request is withdrawn.
@@ -474,6 +487,11 @@ class StreamableHttpTransport:
         self.on_heard: Callable[[], None] | None = None
         #: Told of a notification on the server's own stream (:meth:`listen`), by its method.
         self.on_notification: Callable[[str], None] | None = None
+        #: Told of a 401 outside a call, with the Authorization value that was refused and whether
+        #: it may still be renewed for that alone; true when that was tried (:meth:`_listen`).
+        self.on_unauthorized: Callable | None = None
+        #: Asked before an answer is sent once more: the answer that may still go out.
+        self.on_send_again: Callable[[dict, dict], dict] | None = None
         #: Whether the server's own stream is open now; None when the server has none.
         self.listening: bool | None = False
         self._listener: asyncio.Task | None = None
@@ -697,7 +715,7 @@ class StreamableHttpTransport:
             if status == 401:
                 # G9: the server wants (another) sign-in. Answered with the credential this
                 # request carried, so a refresh replaces exactly the token that was refused.
-                return MCPUnauthorized(next((v for k, v in sent.items() if k.lower() == "authorization"), ""))
+                return MCPUnauthorized(_authorization(sent))
             if status not in _ACCEPTED_STATUSES:
                 logger.warning("MCP HTTP %s returned status %s", self.name, status)
                 self.last_failure = f"http_status:{status}"
@@ -711,7 +729,7 @@ class StreamableHttpTransport:
             raw = await self._read_capped(response, max_bytes=max_bytes)
             try:
                 messages = json.loads(raw.decode("utf-8"))
-            except (UnicodeDecodeError, json.JSONDecodeError):
+            except (ValueError, RecursionError):
                 logger.warning("MCP HTTP %s returned a non-JSON body", self.name)
                 self.last_failure = "not_json"
                 return {}
@@ -731,7 +749,7 @@ class StreamableHttpTransport:
             return {}
         try:
             message = json.loads((await self._read_capped(response, max_bytes=_MAX_ERROR_BYTES)).decode("utf-8"))
-        except (MCPTransportError, UnicodeDecodeError, json.JSONDecodeError):
+        except (MCPTransportError, ValueError, RecursionError):
             return {}
         if not isinstance(message, dict) or not isinstance(message.get("error"), dict) \
                 or (isinstance(message.get("id"), int) and message["id"] != req_id):
@@ -757,42 +775,48 @@ class StreamableHttpTransport:
         per call, later ones are refused at once."""
         if deadline is not None:
             deadline.pause()
-        method = str(message.get("method") or "")
-        if not self.initialized and method != "ping":
-            out = {"error": {"code": -32000, "message": "MCP handshake incomplete"}}
-        elif self.on_server_request is None:
-            out = {"error": {"code": -32601, "message": "method not supported by this client"}}
-        elif served > MAX_SERVER_REQUESTS_PER_CALL and method != "ping":
-            out = {"error": {"code": -32001, "message": "too many requests in one call"}}
-        else:
-            try:
-                out = await self.on_server_request(message)
-            except asyncio.CancelledError:
-                raise
-            except Exception:
-                logger.warning("MCP HTTP %s: answering %s failed", self.name, method[:60], exc_info=True)
-                out = {"error": {"code": -32603, "message": "internal error"}}
+        out = await self._outcome(message, served)
         if deadline is not None:
             deadline.resume()
         await self.post_answer(message, out)
 
-    async def post_answer(self, message: dict, out: dict) -> None:
+    async def _outcome(self, message: dict, served: int) -> dict:
+        """What the owner's host says to a request of the server, or why it is not asked."""
+        method = str(message.get("method") or "")
+        if not self.initialized and method != "ping":
+            return {"error": {"code": -32000, "message": "MCP handshake incomplete"}}
+        if self.on_server_request is None:
+            return {"error": {"code": -32601, "message": "method not supported by this client"}}
+        if served > MAX_SERVER_REQUESTS_PER_CALL and method != "ping":
+            return {"error": {"code": -32001, "message": "too many requests in one call"}}
+        try:
+            return await self.on_server_request(message)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.warning("MCP HTTP %s: answering %s failed", self.name, method[:60], exc_info=True)
+            return {"error": {"code": -32603, "message": "internal error"}}
+
+    async def post_answer(self, message: dict, out: dict) -> tuple[int, str]:
         """POST the JSON-RPC answer *out* to the server's request *message* (also used for
-        an answer the owner gave just before the call was cancelled, review m6)."""
+        an answer the owner gave just before the call was cancelled, review m6). What the
+        server said to it, and the Authorization value it was sent with."""
         method = str(message.get("method") or "")
         if message.get("id") in self._withdrawn:
-            return                                              # the server wants no answer any more
+            return 202, ""                                      # the server wants no answer any more
         error = out.get("error") if isinstance(out, dict) else None
         reply = {"jsonrpc": "2.0", "id": message.get("id"),
                  **({"result": out["result"]} if isinstance(out, dict) and "result" in out else
                     {"error": error or {"code": -32603, "message": "internal error"}})}
         payload = json.dumps(reply, separators=(",", ":")).encode("utf-8")
+        headers = self._request_headers()
         try:
-            async with self._client.stream("POST", self.url, headers=self._request_headers(),
-                                           content=payload) as response:
-                if int(response.status_code) not in _ACCEPTED_STATUSES:
+            async with self._client.stream("POST", self.url, headers=headers, content=payload) as response:
+                status = int(response.status_code)
+                if status not in _ACCEPTED_STATUSES:
                     logger.warning("MCP HTTP %s refused our answer to %s (status %s)",
-                                   self.name, method[:60], response.status_code)
+                                   self.name, method[:60], status)
+                return status, _authorization(headers)
         except PluginEgressError as exc:
             raise MCPTransportError("egress_blocked", str(exc)) from exc
 
@@ -828,7 +852,7 @@ class StreamableHttpTransport:
             data_lines.clear()
             try:
                 message = json.loads(payload)
-            except json.JSONDecodeError:
+            except (ValueError, RecursionError):        # a number too long, or nested too deep
                 continue
             if _is_server_request(message):
                 if answer:
@@ -846,7 +870,7 @@ class StreamableHttpTransport:
         if data_lines:
             try:
                 found = _match_response(json.loads("\n".join(data_lines)), req_id)
-            except json.JSONDecodeError:
+            except (ValueError, RecursionError):
                 found = None
             if found is not None:
                 return found
@@ -864,32 +888,62 @@ class StreamableHttpTransport:
                 asyncio.get_running_loop().create_task, self._listen(), name=f"mcp-stream-{self.name}")
 
     async def _listen(self) -> None:
-        wait = LISTEN_AGAIN_SECONDS
+        """Keep the stream open while the connection is agreed. A server that never opened it and
+        says that it has none is left alone; after it was open once, only a plain "no such method"
+        ends it. What went wrong once must not leave a server that looks connected and cannot ask."""
+        wait, had, in_vain, renew, warned = LISTEN_AGAIN_SECONDS, False, 0, True, False
         while self.initialized:
-            began = time.monotonic()
+            began, heard, status, sent, numbered = time.monotonic(), False, 0, "", bool(self._last_event)
             try:
-                heard = await self._open_stream()
+                heard, status, sent = await self._open_stream()
+            except PluginEgressError as exc:                    # no DNS, or stopped by the owner: both can end
+                logger.log(logging.DEBUG if warned else logging.WARNING,
+                           "MCP HTTP %s: its stream may not be opened: %s", self.name, exc)
+                warned = True
             except (httpx.HTTPError, OSError, TimeoutError, RuntimeError) as exc:     # RuntimeError: the circuit breaker
                 logger.debug("MCP HTTP %s: its stream was not opened (type=%s)", self.name, type(exc).__name__)
-                heard = False
-            except PluginEgressError as exc:
-                logger.warning("MCP HTTP %s: its stream may not be opened: %s", self.name, exc)
-                heard = None
-            if heard is None:
+            except Exception as exc:
+                logger.warning("MCP HTTP %s: its stream failed (type=%s)", self.name, type(exc).__name__)
+            lived = time.monotonic() - began
+            if self.listening:
+                self.listening, had, renew, warned = False, True, True, False
+            elif status == 401:
+                renew = not await self._refused(sent, renew) and renew
+            elif had and protocol.agreement_in_doubt(status, None):
+                async with self._lock:                          # replaced by a server that knows nothing of us?
+                    failure = self.last_failure
+                    if not await self._still_agreed(None):
+                        self.initialized = False
+                    self.last_failure = failure
+            if not self.initialized:
+                return
+            if status in _NO_STREAM or (status and not had and status < 500 and status not in _NOT_NOW):
                 self.listening = None
                 return
-            self.listening = False
-            if heard or time.monotonic() - began > LISTEN_AGAIN_MAX_SECONDS:
+            in_vain = in_vain + 1 if numbered and status and status not in _NOT_NOW | _AWAY and not heard \
+                and lived < 5 else 0
+            if in_vain >= OPENED_IN_VAIN:
+                self._last_event, in_vain = "", 0
+            if heard or lived > LISTEN_AGAIN_MAX_SECONDS:
                 wait = LISTEN_AGAIN_SECONDS
             else:
                 wait = min(wait * 2, LISTEN_AGAIN_MAX_SECONDS)
             await asyncio.sleep(max(wait, min(self._retry_ms / 1000, LISTEN_AGAIN_MAX_SECONDS)))
 
-    async def _open_stream(self) -> bool | None:
-        """One ``GET``, read until it ends. True: the server sent something on it. False: try again
-        later. None: do not, the server has no such stream or wants something else first."""
+    async def _refused(self, sent: str, renew: bool) -> bool:
+        """:attr:`on_unauthorized`, whose failure must not end the stream for good."""
+        try:
+            return self.on_unauthorized is not None and bool(await self.on_unauthorized(sent, renew))
+        except Exception as exc:
+            logger.warning("MCP HTTP %s: its sign-in was not renewed (type=%s)", self.name, type(exc).__name__)
+            return False
+
+    async def _open_stream(self) -> tuple[bool, int, str]:
+        """One ``GET``, read until it ends: whether the server sent something on it, the status, and
+        the Authorization value it was asked with. ``listening`` is set if it was a stream."""
         headers = {name: value for name, value in self._request_headers().items() if name != "Content-Type"}
         headers["Accept"] = "text/event-stream"
+        sent = _authorization(headers)
         if self._last_event:
             headers["Last-Event-ID"] = self._last_event
         async with self._client.stream(
@@ -900,40 +954,43 @@ class StreamableHttpTransport:
             if status == 404 and self.session_id:
                 logger.warning("MCP HTTP session expired (server=%s)", self.name)
                 self.session_id, self.initialized = None, False
-                return None
+                return False, status, sent
             ctype = (response.headers.get("content-type") or "").split(";")[0].strip().lower()
             if status != 200 or ctype != "text/event-stream":
-                return False if status >= 500 or status == 429 else None
+                return False, status, sent
             self.listening = True
             try:
-                return await self._read_stream(response)
+                return await self._read_stream(response), status, sent
             except httpx.HTTPError as exc:             # it broke off: no fault of the endpoint, so not for its breaker
                 logger.debug("MCP HTTP %s: its stream ended (type=%s)", self.name, type(exc).__name__)
-                return True
+                return True, status, sent
 
     async def _read_stream(self, response) -> bool:
         data: list[str] = []
-        size, heard = 0, False
+        size, heard, number = 0, False, self._last_event
         async for raw_line in response.aiter_lines():
             line = raw_line.rstrip("\r\n")
             size += len(line)
             if size > MAX_REPLY_BYTES:
                 logger.warning("MCP HTTP %s: a message on its stream is too large", self.name)
+                self._last_event = number                       # not to be sent the same one again
                 return False
             if line:
                 name, _, value = line.partition(":")
                 value = value.removeprefix(" ")
                 if name == "data":
                     data.append(value)
-                elif name == "id" and len(value) <= 1024 and value.isprintable():
-                    self._last_event = value
-                elif name == "retry" and value.isdigit():
+                elif name == "id" and len(value) <= 1024 and value.isascii() and value.isprintable() \
+                        and value == value.strip():             # else no header can carry it
+                    number = value
+                elif name == "retry" and value.isascii() and value.isdigit():
                     self._retry_ms = int(value[:9])
                 continue
             size = 0
+            self._last_event = number                           # only of a whole event: half of one is sent again
             if data:
                 heard = True
-                with contextlib.suppress(json.JSONDecodeError):
+                with contextlib.suppress(ValueError, RecursionError):
                     self._received(json.loads("\n".join(data)))
                 data.clear()
         return heard
@@ -965,10 +1022,28 @@ class StreamableHttpTransport:
         """Answer a request that came outside any call. At most :data:`MAX_ASKED_AT_ONCE` are open; the wait
         for the owner has the limits of the request itself (``host_requests``)."""
         served = MAX_SERVER_REQUESTS_PER_CALL + 1 if waiting >= MAX_ASKED_AT_ONCE else 1
+        out = await self._outcome(message, served)
+        wait, until = LISTEN_AGAIN_SECONDS, time.monotonic() + ANSWER_KEPT_SECONDS
+        while not await self._delivered(message, out):
+            if not self.initialized or time.monotonic() + wait > until:
+                logger.warning("MCP HTTP %s: an answer did not reach it", self.name)
+                return
+            await asyncio.sleep(wait)
+            wait = min(wait * 2, LISTEN_AGAIN_MAX_SECONDS)
+            if self.on_send_again is not None:
+                out = self.on_send_again(message, out)
+
+    async def _delivered(self, message: dict, out: dict) -> bool:
+        """Send an answer. False: it is worth sending again. A server that had it already knows
+        its request as answered and ignores the second."""
         try:
-            await self._answer(message, served, None)
-        except (httpx.HTTPError, OSError, TimeoutError, RuntimeError, MCPTransportError) as exc:
-            logger.warning("MCP HTTP %s: an answer did not reach it (type=%s)", self.name, type(exc).__name__)
+            status, sent = await self.post_answer(message, out)
+        except (httpx.HTTPError, OSError, TimeoutError, RuntimeError) as exc:
+            logger.debug("MCP HTTP %s: an answer was not sent (type=%s)", self.name, type(exc).__name__)
+            return False
+        if status == 401:
+            await self._refused(sent, False)
+        return status not in (401, 408, 425, 429) and status < 500
 
     async def _stop_listening(self) -> None:
         tasks = [task for task in (self._listener, *self._asked.values()) if task not in (None, asyncio.current_task())]
