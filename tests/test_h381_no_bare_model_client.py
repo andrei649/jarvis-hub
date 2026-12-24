@@ -3067,7 +3067,7 @@ def _mutated(rel: str, old: str, new: str) -> list[tuple[str, int, str]]:
 
 def test_reverting_a_real_backend_to_a_bare_client_is_caught():
     """The pre-DRA-23 shape, applied to the real Claude backend source."""
-    findings = _mutated("agents/core/llm/anthropic.py", 'llm_async_client("anthropic", timeout=120.0)',
+    findings = _mutated("agents/core/llm/anthropic.py", 'llm_async_client("anthropic", timeout=120.0, own_pool=True)',
                         "httpx.AsyncClient(timeout=120.0)")
     assert [(q, s) for q, _, s in findings] == [("ClaudeBackend.__init__", "builds a bare httpx client")]
     assert ("agents/core/llm/anthropic.py", "ClaudeBackend.__init__") not in PROMPT_SCOPE_ALLOWLIST
@@ -3205,7 +3205,7 @@ def test_a_model_sdk_re_export_through_another_repo_module_is_caught():
 # ── round-3 review: a bare client handed out by the function that builds it ─
 
 _GEMINI = "agents/core/llm/gemini.py"
-_GEMINI_LEDGERED = 'else llm_async_client("gemini", timeout=120.0))'
+_GEMINI_LEDGERED = 'else llm_async_client("gemini", timeout=120.0, own_pool=True))'
 _GEMINI_IMPORT = "from .egress import llm_async_client\n"
 _MODEL_SETUP_FACTORY = "calls agents/core/llm/model_setup.py:_client, which hands out a bare client"
 
@@ -3875,7 +3875,7 @@ def test_the_comfyui_backend_refuses_a_non_loopback_config(tmp_path):
 # ── round-5 review: a ledgered client turned bare, and the other ways in ─────
 
 _ANTHROPIC = "agents/core/llm/anthropic.py"
-_ANTHROPIC_LEDGERED = '                       else llm_async_client("anthropic", timeout=120.0))\n'
+_ANTHROPIC_LEDGERED = '                       else llm_async_client("anthropic", timeout=120.0, own_pool=True))\n'
 _HOOKS_PROBES = {
     # A new llm/ module stripping the request hooks off its own ledgered client.
     "agents/core/llm/zz_probe_hooks.py": (

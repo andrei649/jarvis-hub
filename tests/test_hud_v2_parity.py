@@ -938,7 +938,6 @@ COMPUTED_URL_CALLERS: dict[str, str] = {
     # The test above verifies each expression and its mounted UI consumer.
     **dict.fromkeys(KANBAN_HTTP_CONSUMERS, "frontend/src/panels/kanban/api.ts"),
     # H033/H372: the Auth Profiles panel builds `${AUTH_PROFILES_PATH}/${id}` and adds the suffix.
-    "/api/llm/auth-profiles/{provider}": "frontend/src/panels/auth-profiles.tsx",
     "/api/llm/auth-profiles/{provider}/keys": "frontend/src/panels/auth-profiles.tsx",
     "/api/llm/auth-profiles/{provider}/keys/{key_id}": "frontend/src/panels/auth-profiles.tsx",
     "/api/llm/auth-profiles/{provider}/reset": "frontend/src/panels/auth-profiles.tsx",

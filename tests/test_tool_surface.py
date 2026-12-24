@@ -147,7 +147,6 @@ NO_BUILTIN_TOOL_DOCS = {
 #: making no claim: the first claim one makes takes it off this list.
 IN_PASSING_DOCS = {
     "docs/LOCAL_IMAGE_SETUP.md": "the proposal `image_generate` makes and the approval payload that binds it",
-    "docs/PLAYWRIGHT_OPERATOR.md": "the exact `browser_run` plan the Operator submits",
     "docs/automations-operations.md": "the tools scheduled model work never gets (`clarify`)",
     "docs/hermes/code-execution-guide.md": "when to reach for `execute_code`, and the tools a script imports",
     "docs/hermes/openrouter-krea-image-guide.md": "the existing surfaces (`image_generate`) a provider plugs into",
@@ -1638,7 +1637,7 @@ def test_the_vocabulary_is_the_code_not_the_tests():
     assert not {"file_open", "skill_show", "shell_run", "browser_exec", "video_analyse"} & vocabulary
     # Defined only by tests: frontend test modules (sessions-recap / hermes-runtime-panel
     # tests mock `web_fetch`) and the pytest fixtures under tests/support (`make_app`).
-    assert not {"web_fetch", "approval_expired", "tool_denied", "kernel_granted", "workspace_unavailable",
+    assert not {"web_fetch", "tool_denied", "kernel_granted", "workspace_unavailable",
                 "make_app", "greeting_gate"} & vocabulary
     read = [path.relative_to(REPO).as_posix() for path in _vocabulary_paths()]
     assert read and not [rel for rel in read if is_test_path(rel)]

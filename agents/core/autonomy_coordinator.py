@@ -778,14 +778,13 @@ class AutonomyCoordinator:
             kwargs["title"] = AutonomyWorker._delegated_title(kwargs["title"])[0]
         return self._orch.autonomy_queue.enqueue(*args, **kwargs)
 
-    _SCRIPT_FLAGS = ('JARVIS_TERMINAL_TARGETS', 'JARVIS_TERMINAL_LOCAL_HOST')
-
     def _job_script_problem(self):
         """Why no scheduled script can run, or None. Asked before a run is spent (H452): the
         approved command is refused without the Action Kernel, so asking for it would be pointless."""
         from .env_config import env_flag
 
-        off = [flag for flag in (*self._SCRIPT_FLAGS, 'JARVIS_ACTION_KERNEL') if not env_flag(flag)]
+        off = [flag for flag in ('JARVIS_TERMINAL_TARGETS', 'JARVIS_TERMINAL_LOCAL_HOST', 'JARVIS_ACTION_KERNEL')
+               if not env_flag(flag)]
         if off:
             return f'scheduled scripts need {" and ".join(off)} set to 1 in the hub environment, then a restart'
         return self._job_task_problem() and 'governed local terminal script intake is unavailable'
@@ -811,7 +810,8 @@ class AutonomyCoordinator:
         from .autonomy.jobs_scripts import ScriptSubmissionRefused
         from .env_config import env_flag
 
-        if not all(env_flag(flag) for flag in self._SCRIPT_FLAGS) or self._job_task_problem():
+        if (not env_flag('JARVIS_TERMINAL_TARGETS') or not env_flag('JARVIS_TERMINAL_LOCAL_HOST')
+                or self._job_task_problem()):
             raise ScriptSubmissionRefused('governed local terminal script intake is unavailable')
         worker = self._orch.autonomy
         if payload.get('tool') != 'terminal_run' or payload.get('args', {}).get('target') != 'local-host':
