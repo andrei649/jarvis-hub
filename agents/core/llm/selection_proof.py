@@ -324,7 +324,7 @@ def _where(router: Any, agents: frozenset[str], message: str) -> dict[str, list]
         for agent in agents:
             try:
                 backend, model, _route = router.preview_backend(agent, message)
-            except Exception:  # noqa: BLE001 — the router refuses this agent's chat: it goes nowhere
+            except Exception:  # noqa: BLE001  # nosec B112 — the router refuses this agent's chat: it goes nowhere
                 continue
             out[agent] = _members(backend, model)
     finally:

@@ -8599,6 +8599,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/admin/integrations/apps/{service}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Account App Put */
+        put: operations["account_app_put_api_admin_integrations_apps__service__put"];
+        post?: never;
+        /**
+         * Account App Delete
+         * @description Remove the app values saved here; one set in ``.env`` stays and is named.
+         */
+        delete: operations["account_app_delete_api_admin_integrations_apps__service__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/admin/integrations": {
         parameters: {
             query?: never;
@@ -8610,6 +8631,43 @@ export interface paths {
         get: operations["integrations_list_api_admin_integrations_get"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/integrations/local": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Local Servers Put */
+        put: operations["local_servers_put_api_admin_integrations_local_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/integrations/proof": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Selected Model Proof
+         * @description One real, billed call through a route chats use now (``selection_proof.prove``).
+         */
+        post: operations["selected_model_proof_api_admin_integrations_proof_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -9652,6 +9710,29 @@ export interface paths {
         put?: never;
         /** Oauth Refresh */
         post: operations["oauth_refresh_api_oauth_refresh_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/oauth/{service}/disconnect": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Oauth Disconnect
+         * @description H158 — sign out of an account: the stored sign-in (a damaged one too) and the copies the
+         *     running plugins hold are dropped first, then Google is asked to end it on its side (Spotify has no such
+         *     request; the owner removes the app on Spotify's own page). Gmail and Google Calendar are
+         *     one Google sign-in, so ending one ends both, and the answer names them.
+         */
+        post: operations["oauth_disconnect_api_oauth__service__disconnect_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -19941,6 +20022,13 @@ export interface components {
                 [key: string]: unknown;
             } | null;
         };
+        /** AppBody */
+        AppBody: {
+            /** Client Id */
+            client_id?: string | null;
+            /** Client Secret */
+            client_secret?: string | null;
+        };
         /** AppearancePatch */
         AppearancePatch: {
             /** Revision */
@@ -21973,6 +22061,13 @@ export interface components {
             /** Task Id */
             task_id?: number | null;
         };
+        /** LocalBody */
+        LocalBody: {
+            /** Lm Studio Url */
+            lm_studio_url?: string | null;
+            /** Ollama Url */
+            ollama_url?: string | null;
+        };
         /** LocalDocsIndexBody */
         LocalDocsIndexBody: {
             /** Key */
@@ -23028,6 +23123,11 @@ export interface components {
         PromoteRequest: {
             /** Bench Agent */
             bench_agent: string;
+        };
+        /** ProofBody */
+        ProofBody: {
+            /** Route */
+            route: string;
         };
         /** ProposalDecision */
         ProposalDecision: {
@@ -39077,6 +39177,72 @@ export interface operations {
             };
         };
     };
+    account_app_put_api_admin_integrations_apps__service__put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                service: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AppBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    account_app_delete_api_admin_integrations_apps__service__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                service: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     integrations_list_api_admin_integrations_get: {
         parameters: {
             query?: never;
@@ -39093,6 +39259,72 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+        };
+    };
+    local_servers_put_api_admin_integrations_local_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LocalBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    selected_model_proof_api_admin_integrations_proof_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProofBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
@@ -40950,6 +41182,37 @@ export interface operations {
             };
             header?: never;
             path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    oauth_disconnect_api_oauth__service__disconnect_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                service: string;
+            };
             cookie?: never;
         };
         requestBody?: never;

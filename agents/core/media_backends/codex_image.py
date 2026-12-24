@@ -41,7 +41,7 @@ class CodexCredential:
         return result
 
 
-TOKEN_NAME = "NERVA_CODEX_IMAGE_OAUTH_TOKEN"
+TOKEN_NAME = "NERVA_CODEX_IMAGE_OAUTH_TOKEN"  # nosec B105 - the name of a setting, not its value
 
 
 def configured_source():
