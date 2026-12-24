@@ -8992,8 +8992,23 @@ class Orchestrator:
         if facts is not None and entities is not None:
             entities.resolver = facts.resolve
         updater = getattr(self, "kg_updater", None)
-        if updater is not None and not keeps_its_own_data(self.memory.graph):
+        if updater is None:
+            return
+        graph, edits = self.memory.graph, self.memory.graph_edits
+        behind = edits.started(graph, self.memory.graph_was_empty)
+        updater.followed = edits.followed
+        if not keeps_its_own_data(graph):
             updater.redraw()                     # H432: the default map starts empty, the timeline does not
+        elif behind:
+            try:
+                caught_up = updater.catch_up()
+            except Exception:
+                logger.warning("the facts Neo4j missed could not be compared", exc_info=True)
+                caught_up = False
+            if caught_up:
+                edits.caught_up()
+            else:
+                logger.warning("Neo4j does not hold every fact learned without it; the next start tries again")
 
     def _answer_tokens(self, agent_id: str, resp: str, text: str) -> tuple:
         """``(usage, what of it can be billed or None, input, output, cached tokens)`` of one answer."""

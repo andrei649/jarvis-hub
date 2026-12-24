@@ -699,9 +699,24 @@ async def _clear_live_stores(orch, mem, cleared: list[str], _note_failure) -> No
                     await left({"all": True})
                 except Exception as exc:
                     _note_failure("search memory left elsewhere", exc)
+            left = getattr(getattr(mem, "graph_edits", None), "forget_where_left", None)
+            if callable(left):                                  # H432: and the Neo4j it was moved from
+                try:
+                    if await asyncio.to_thread(left):
+                        cleared.append("graph left in Neo4j")
+                except Exception as exc:
+                    _note_failure("graph left in Neo4j", exc)
         finally:
             if locked:
                 store_lock.release()
+    # H432: the timeline of facts, from which recall answers and the map is drawn.
+    facts = getattr(orch, "bitemporal", None)
+    if facts is not None and hasattr(facts, "clear_memory"):
+        try:
+            facts.clear_memory()
+            cleared.append("facts")
+        except Exception as exc:
+            _note_failure("facts", exc)
     for attr in ("entities", "decay"):
         store = getattr(orch, attr, None)
         if store is not None and hasattr(store, "clear"):

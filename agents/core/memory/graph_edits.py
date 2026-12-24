@@ -15,6 +15,10 @@ down: nothing would bring it back, so there is nothing to remember about it.
 A graph with its own storage (Neo4j) already keeps edits, so there only ``deleted`` is
 used. When Neo4j is configured but unreachable the hub runs on a stand-in graph; an edit
 made there is not recorded, because it would never reach the server it was meant for.
+
+``neo4j`` (H432) says which Neo4j this profile has written to, and whether the timeline went on
+without it: the hub ran on another graph, or it did not answer. The next start that finds it
+brings it in line (``IncrementalKGUpdater.catch_up``), and a forget goes there too.
 """
 
 from __future__ import annotations
@@ -36,6 +40,14 @@ FILE = ("cognition", "graph_edits.json")
 NATIVE, BACKEND, STAND_IN = "native", "backend", "stand_in"
 
 
+def _address(graph=None) -> str:
+    """``host:port`` of *graph*, or of the Neo4j this hub is set up for."""
+    from . import graph as stores
+    from .providers import host_of
+
+    return host_of(getattr(graph, "url", None) or stores.NEO4J_URL)
+
+
 def _row(graph, name: str) -> dict | None:
     """*name* as *graph* holds it now, in the form kept here; ``None`` when it does not."""
     entity = graph.get_entity(name)
@@ -47,10 +59,12 @@ def _row(graph, name: str) -> dict | None:
 class GraphEdits(JsonStore):
     def __init__(self, path: str | Path | None = None, *, mode: str = NATIVE) -> None:
         self.mode = mode
+        self._at = ""                      # the Neo4j in use (``started``)
         super().__init__(data_path(*FILE) if path is None else path)
 
     def _serialize(self):
-        return {"entities": self._entities, "deleted": sorted(self._deleted)}
+        return {"entities": self._entities, "deleted": sorted(self._deleted),
+                **({"neo4j": self._neo4j} if self._neo4j else {})}
 
     def _deserialize(self, raw) -> None:
         raw = raw if isinstance(raw, dict) else {}
@@ -62,6 +76,9 @@ class GraphEdits(JsonStore):
             and isinstance(row.get("properties"), dict)
         }
         self._deleted = {n for n in deleted if isinstance(n, str)} if isinstance(deleted, list) else set()
+        mark = raw.get("neo4j")
+        self._neo4j: dict | None = {"at": mark["at"], "behind": bool(mark.get("behind"))} \
+            if isinstance(mark, dict) and isinstance(mark.get("at"), str) else None
 
     @property
     def deleted(self) -> frozenset[str]:
@@ -75,9 +92,10 @@ class GraphEdits(JsonStore):
         with self._lock:
             return frozenset(self._entities) if self.mode == NATIVE else frozenset()
 
-    def restore(self, graph) -> int:
-        """Put the edited entities back into a freshly seeded in-memory graph."""
-        if self.mode != NATIVE:
+    def restore(self, graph, empty: bool = False) -> int:
+        """Put the edited entities back into a freshly seeded in-memory graph, or into a Neo4j that
+        was *empty* before the seed (H432). One that held something keeps its own."""
+        if self.mode != NATIVE and not (self.mode == BACKEND and empty):
             return 0
         with self._lock:
             rows = [(name, row["type"], dict(row["properties"])) for name, row in self._entities.items()]
@@ -91,6 +109,8 @@ class GraphEdits(JsonStore):
         What is kept is *name* as the graph holds it now, read under the lock: of two edits
         made at once the later one on the map is the one written down, whichever comes here last."""
         if self.mode != NATIVE:
+            if self.mode == BACKEND:
+                self.followed(True)
             return self.mode == BACKEND
         with self._lock:
             row = _row(graph, name)
@@ -135,6 +155,64 @@ class GraphEdits(JsonStore):
         file up first and then erases it (``data_purge``)."""
         with self._lock:
             self._entities, self._deleted = {}, set()
+            if self.mode == BACKEND:                # emptied by the same forget; written down again with
+                self._neo4j = None                  # the next thing it is given (``followed``)
+
+    # ── the Neo4j this profile writes to, or left (H432) ──
+    def started(self, graph, empty: bool = False) -> bool:
+        """The hub starts on *graph*, which was *empty* before the seed. Whether it is a Neo4j the
+        timeline went on without."""
+        with self._lock:
+            before = self._neo4j
+            if self.mode == BACKEND:
+                self._at = _address(graph)
+                behind = empty or (before is not None and (before["behind"] or before["at"] != self._at))
+                self._neo4j = {"at": self._at, "behind": behind}
+            elif self.mode == STAND_IN:
+                self._neo4j = {"at": _address(), "behind": True}
+            elif before is not None:
+                self._neo4j = {**before, "behind": True}
+            if self._neo4j != before:
+                self._saved()
+            return self.mode == BACKEND and self._neo4j["behind"]
+
+    def caught_up(self) -> None:
+        with self._lock:
+            self._neo4j = {"at": self._at, "behind": False}
+            self._saved()
+
+    def followed(self, ok: bool) -> None:
+        """Something was written to the graph in use; *ok* when it took it. Until the next start that
+        finds a Neo4j answering, one miss leaves it behind."""
+        if self.mode != BACKEND or not self._at:
+            return
+        with self._lock:
+            mark = {"at": self._at, "behind": not ok or bool(self._neo4j and self._neo4j["behind"])}
+            if mark != self._neo4j:
+                self._neo4j = mark
+                self._saved()
+
+    def forget_where_left(self) -> bool:
+        """Empty the Neo4j this profile wrote to and does not use now; ``False`` when there is none.
+        Raises, in the owner's words, when it still holds what it had. Blocking."""
+        with self._lock:
+            mark = self._neo4j
+        if self.mode == BACKEND or mark is None:
+            return False
+        from .graph import Neo4jGraph
+
+        way_out = "Start Nerva with KNOWLEDGE_GRAPH_BACKEND=neo4j while it answers and forget again, or empty it yourself."
+        if mark["at"] != _address():
+            raise RuntimeError(f"Neo4j at {mark['at']} still holds what Nerva kept there, and NEO4J_URL now "
+                               f"names another address. Set it back. {way_out}")
+        try:
+            Neo4jGraph().clear()
+        except Exception as exc:
+            raise RuntimeError(f"Neo4j at {mark['at']} still holds what Nerva kept there ({exc}). "
+                               f"{way_out}") from exc
+        with self._lock:
+            self._neo4j = None
+        return True
 
     def _saved(self) -> bool:
         try:

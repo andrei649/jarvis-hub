@@ -23,6 +23,8 @@ logger = logging.getLogger("jarvis.memory.graph")
 NEO4J_URL = os.getenv("NEO4J_URL", "http://localhost:7474")
 NEO4J_USER = os.getenv("NEO4J_USER", "neo4j")
 NEO4J_PASSWORD = env_plain("NEO4J_PASSWORD") if "NEO4J_PASSWORD" in os.environ else "neo4j"
+#: How many lines ``Neo4jGraph.draw`` sends in one request, which counts whole or not at all.
+DRAWN_AT_ONCE = 100
 
 
 class KnowledgeGraph(ABC):
@@ -77,6 +79,19 @@ class KnowledgeGraph(ABC):
         if self.get_entity(name) is not None:
             return True
         return self.add_entity(name, entity_type)
+
+    def relation_type(self, relation: str) -> str:
+        """How this store spells *relation* on a line: what ``get_relations`` gives back for it."""
+        return relation
+
+    def draw(self, lines: list[tuple[str, str, str, dict]]) -> bool:
+        """H432 — draw many lines ``(source, relation, target, properties)`` at once, their
+        entities created where missing and never changed. ``False`` when some are not there."""
+        ok = True
+        for source, relation, target, properties in lines:
+            ok = (self.ensure_entity(source) and self.ensure_entity(target)
+                  and self.add_relation(source, relation, target, properties)) and ok
+        return ok
 
     def list_relations(self, limit: int = 500, names: Optional[list] = None) -> list[dict]:
         """Up to *limit* relations as ``{source, relation, target}`` (no properties).
@@ -443,15 +458,30 @@ class Neo4jGraph(KnowledgeGraph):
                         keys.extend(k for k in row[1] if isinstance(k, str))
         return (labels if found else None), keys
 
-    def ensure_entity(self, name: str, entity_type: str = "unknown") -> bool:
+    @staticmethod
+    def _ensure_statement(name: str, entity_type: str = "unknown") -> dict:
         # Bare MERGE on the name matches the node whatever its labels are, so it can
         # never duplicate an entity the owner re-typed; the label only applies on create.
         label = coerce_kg_label(entity_type)
-        results = self._call_neo4j([{
-            "statement": f"MERGE (n {{name: $name}}) ON CREATE SET n:{label} RETURN n",
-            "parameters": {"name": name},
-        }])
-        return len(results) > 0
+        return {"statement": f"MERGE (n {{name: $name}}) ON CREATE SET n:{label} RETURN n", "parameters": {"name": name}}
+
+    def ensure_entity(self, name: str, entity_type: str = "unknown") -> bool:
+        return len(self._call_neo4j([self._ensure_statement(name, entity_type)])) > 0
+
+    def relation_type(self, relation: str) -> str:
+        return coerce_kg_rel_type(relation)
+
+    def draw(self, lines: list[tuple[str, str, str, dict]]) -> bool:
+        ok = True
+        for at in range(0, len(lines), DRAWN_AT_ONCE):
+            self._call_neo4j([statement for source, relation, target, properties in lines[at:at + DRAWN_AT_ONCE]
+                              for statement in (self._ensure_statement(source), self._ensure_statement(target),
+                                                self._relation_statement(source, relation, target, properties))])
+            if error := self.last_error():
+                ok = False
+                if error != "rejected":        # it does not answer: do not wait for it once per request
+                    break
+        return ok
 
     def list_relations(self, limit: int = 500, names: Optional[list] = None) -> list[dict]:
         if names is not None:
@@ -466,7 +496,8 @@ class Neo4jGraph(KnowledgeGraph):
             {"limit": max(1, limit)},
         )
 
-    def add_relation(self, source: str, relation: str, target: str, properties: dict = None) -> bool:
+    @staticmethod
+    def _relation_statement(source: str, relation: str, target: str, properties: dict = None) -> dict:
         # AUD-12 (F11): the relationship type is interpolated into Cypher, so
         # coerce it to a safe identifier (a legitimate or free-form-but-safe type
         # like WORKS_AT or DAUGHTER is kept; only a non-identifier collapses to
@@ -493,8 +524,10 @@ class Neo4jGraph(KnowledgeGraph):
         )
         params = {"source": source, "target": target,
                   **{f"p_{k}": v for k, v in props.items()}}
-        results = self._call_neo4j([{"statement": cypher, "parameters": params}])
-        return len(results) > 0
+        return {"statement": cypher, "parameters": params}
+
+    def add_relation(self, source: str, relation: str, target: str, properties: dict = None) -> bool:
+        return len(self._call_neo4j([self._relation_statement(source, relation, target, properties)])) > 0
 
     def get_entity(self, name: str) -> Optional[dict]:
         rows = self.query(

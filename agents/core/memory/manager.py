@@ -211,8 +211,10 @@ class MemoryManager:
         else:
             mode = NATIVE
         self.graph_edits = GraphEdits(mode=mode)
+        #: H432 — a Neo4j that holds nothing yet gets what this profile knows (``_wire_fact_memory``).
+        self.graph_was_empty = mode == BACKEND and not self.graph.list_entities(1) and not self.graph.last_error()
         seed_graph(self.graph, skip=self.graph_edits.deleted)
-        self.graph_edits.restore(self.graph)
+        self.graph_edits.restore(self.graph, self.graph_was_empty)
 
     def _init_sqlite(self, beside: str = "") -> VectorStore:
         """The file of this profile; *beside* a service, the part of it that waits for that service."""

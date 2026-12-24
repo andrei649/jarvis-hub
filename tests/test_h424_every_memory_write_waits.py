@@ -877,6 +877,8 @@ WRITERS = {
     "agents/core/memory/entity.py:ingest_text": STORE,
     "agents/core/memory/graph.py:ensure_entity": STORE,
     "agents/core/memory/graph.py:replace_entity": STORE,
+    "agents/core/memory/graph.py:draw": STORE,
+    "agents/core/memory/incremental.py:catch_up": STORE,                  # what the timeline holds already (H432)
     "agents/core/memory/bitemporal.py:add_fact": STORE,
     "agents/core/memory/bitemporal.py:retract_entity": STORE,
     "agents/core/memory/graph.py:merge_entity": STORE,
@@ -953,13 +955,15 @@ READS = {"get", "search", "search_by_sender", "search_by_text_subset", "get_all"
          "added_path", "chars", "digest_path", "list", "lock_path", "render", "source_for", "source_map",
          "has_text_digest", "status", "answered_or_waiting", "ended_with", "full_kinds", "holds_several",
          "kept_from", "knows", "proposals", "records_where", "resolve", "review_merge", "review_retraction", "rows_of", "slot_state",
-         "trouble", "would_replace", "every", "search_words", "waiting", "texts_in"}
+         "trouble", "would_replace", "every", "search_words", "waiting", "texts_in",
+         "relation_type"}
 #: H447, too common as names to scan for: the timeline's own waiting list (a statement put
 #: there is filed by nobody but the owner, who decides it), and drawing on the map what the
 #: timeline already holds.
-AFTER_REVIEW = {"propose", "hold_if_retracted", "decide", "merge", "link", "unlink", "sync", "redraw"}
+AFTER_REVIEW = {"propose", "hold_if_retracted", "decide", "merge", "link", "unlink", "sync", "redraw",
+                "catch_up", "draw"}
 #: What a forget or a session delete calls.
-ERASES = {"clear", "delete", "forget", "remove_where",
+ERASES = {"clear", "clear_memory", "delete", "forget", "remove_where",
           "take_back"}                                                         # H600: what a failed move had sent
 #: Reads the ring's own file again; strength and tier of what is already there.
 UPKEEP = {"locked", "refresh_for_prompt", "reload", "sync_from_disk", "adopt_without_lock",

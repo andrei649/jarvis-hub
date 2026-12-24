@@ -1042,9 +1042,13 @@ class BiTemporalKG(JsonStore):
         return hits
 
     def clear(self) -> None:
+        self.clear_memory()
         with self._lock:
-            self._facts.clear()
-            self._aliases.clear()
-            self._proposals.clear()
-            self._seq = 0
             self._save()
+
+    def clear_memory(self) -> None:
+        """Drop everything held here, in memory only: the forget that calls this backs the file up
+        first and then erases it (``data_purge``). Left as it was, the running hub went on recalling
+        what was forgotten, and its next fact wrote all of it back."""
+        with self._lock:
+            self._facts, self._aliases, self._proposals, self._seq = [], {}, [], 0

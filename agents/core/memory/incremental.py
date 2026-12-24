@@ -16,7 +16,7 @@ from __future__ import annotations
 import logging
 import re
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from typing import Optional
 
 logger = logging.getLogger("jarvis.memory.incremental")
@@ -176,6 +176,8 @@ class IncrementalKGUpdater:
         self._graph = graph
         self._bt = bitemporal
         self._drawing = threading.Lock()
+        #: H432: told after each line whether the graph took it (``GraphEdits.followed``).
+        self.followed: Optional[Callable[[bool], None]] = None
         self.last_added: list[dict] = []
         self.last_held: list[dict] = []
 
@@ -221,7 +223,7 @@ class IncrementalKGUpdater:
                 drawn = {s: {(r["relation"], r["target"]) for r in self._graph.get_relations(s, "outgoing")}
                          for s in {line[0] for line in true}}
                 for (s, p, o), f in true.items():
-                    if (p, o) not in drawn[s]:      # once: the in-memory graph keeps duplicates
+                    if (self._spelled(p), o) not in drawn[s]:      # once: the in-memory graph keeps duplicates
                         self.link(s, p, o, f.get("source") or "timeline")
 
     def redraw(self) -> int:
@@ -232,6 +234,48 @@ class IncrementalKGUpdater:
         self.sync([f for f in true if not str(f["subject"]).startswith("ambient:")])
         return len(true)
 
+    def _spelled(self, predicate: str) -> str:
+        spell = getattr(self._graph, "relation_type", None)
+        return spell(predicate) if callable(spell) else predicate
+
+    def catch_up(self) -> bool:
+        """H432 — bring a graph that keeps its own data in line with the timeline after it was not in
+        use: draw what is true now and missing there, and take down what stopped being true. A name
+        that only such a line had put there goes with it. ``False`` when it did not take all of it.
+
+        Blocking; one listing, then only what differs."""
+        if self._graph is None or self._bt is None:
+            return False
+        with self._drawing:
+            rows = [f for f in self._bt.history("") if not str(f["subject"]).startswith("ambient:")]
+            true = {(f["subject"], self._spelled(f["predicate"]), f["object"]): f
+                    for f in self._bt.current() if not str(f["subject"]).startswith("ambient:")}
+            # Under the name it was said with too: that one may have been merged into another since.
+            ended = {(s, self._spelled(f["predicate"]), o) for f in rows
+                     for s, o in ((f["subject"], f["object"]),
+                                  (f.get("subject_said", f["subject"]), f.get("object_said", f["object"])))} - true.keys()
+            names = {end for s, _p, o in [*true, *ended] for end in (s, o)}
+            there = {(r["source"], r["relation"], r["target"])
+                     for r in self._graph.list_relations(1_000_000, sorted(names))}
+            if self._graph.last_error():
+                return False
+            gone = ended & there
+            for line in gone:
+                self._graph.delete_relation(*line)
+                if self._graph.last_error():
+                    return False
+            for name in {end for s, _p, o in gone for end in (s, o)} - {end for s, _p, o in true for end in (s, o)}:
+                entity = self._graph.get_entity(name)
+                if (entity and entity["type"] == "unknown" and not entity["properties"]
+                        and not self._graph.get_relations(name) and not self._graph.last_error()):
+                    self._graph.delete_entity(name)
+            return self._graph.draw([(s, f["predicate"], o, {"source": f.get("source") or "timeline"})
+                                     for (s, p, o), f in true.items() if (s, p, o) not in there])
+
+    def _tell(self) -> None:
+        if self.followed is not None:
+            self.followed(not self._graph.last_error())
+
     def link(self, subj: str, pred: str, obj: str, source: str) -> None:
         """Draw one line on the live graph."""
         if self._graph is None:
@@ -241,8 +285,12 @@ class IncrementalKGUpdater:
         ensure(subj, "unknown")
         ensure(obj, "unknown")
         self._graph.add_relation(subj, pred, obj, {"source": source})
+        self._tell()
 
     def unlink(self, fact: dict) -> bool:
         """Take one fact off the live graph; its entities stay."""
-        return bool(self._graph is not None and self._graph.delete_relation(
-            fact["subject"], fact["predicate"], fact["object"]))
+        if self._graph is None:
+            return False
+        off = bool(self._graph.delete_relation(fact["subject"], fact["predicate"], fact["object"]))
+        self._tell()
+        return off
