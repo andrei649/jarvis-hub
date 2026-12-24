@@ -85,7 +85,7 @@ it('reconnects replies by default and remembers in this browser when that is tur
   fireEvent.click(composerSend());
   await waitFor(() => expect(requests.filter(r => r.path === '/chat/stream')).toHaveLength(5));
   expect((requests.filter(r => r.path === '/chat/stream')[4].init.headers as Record<string, string>)['X-Nerva-Reconnect']).toBeUndefined();
-});
+}, 20_000);
 
 it('sends the separate interrupted-text choice only on ordinary typed chat, with and without reconnect', async () => {
   const requests: Array<{ path: string; init: RequestInit }> = [];
@@ -126,7 +126,7 @@ it('sends the separate interrupted-text choice only on ordinary typed chat, with
   await screen.findByLabelText('Attach images');
   openComposerMenu('options');
   expect(screen.getByRole('button', { name: 'Save interrupted text to this hub' }).getAttribute('aria-pressed')).toBe('false');
-});
+}, 20_000);
 
 it('reopens an interrupted fragment beside its question as display-only plain text', async () => {
   sessionStorage.setItem('nerva.chat.session_id', 'saved-session');

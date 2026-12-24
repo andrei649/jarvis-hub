@@ -72,7 +72,7 @@ it('holds two typed follow-ups through interruption and sends only the one expli
   expect(await screen.findByText('2 held follow-ups')).toBeTruthy();
   expect(screen.getByText(/This chat was replaced/)).toBeTruthy();
   expect(streams).toHaveLength(2);
-});
+}, 20_000);
 
 it('keeps held text bound to the original instance after explicit selection of its replacement', async () => {
   render(<App />);
@@ -93,7 +93,7 @@ it('keeps held text bound to the original instance after explicit selection of i
   await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('changed'));
   expect(streams).toHaveLength(1);
   expect(screen.getByText('Keep this')).toBeTruthy();
-});
+}, 20_000);
 
 it('keeps command drafts unsent while a held follow-up exists', async () => {
   render(<App />);

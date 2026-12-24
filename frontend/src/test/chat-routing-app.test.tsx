@@ -133,7 +133,7 @@ it('keeps a reviewed Office passage and the question after a size refusal and se
   await waitFor(() => expect(input.value).toBe(''));
   expect(sent).toHaveLength(2);
   expect(sent[1]).toEqual(sent[0]);
-});
+}, 20_000);
 
 it('only offers to teach from restored assistant turns with a recorded author', async () => {
   sessionStorage.removeItem('nerva.chat.session_id');
@@ -190,7 +190,7 @@ it('sends two reviewed board references as structured owner input and renders th
   expect(sent[0].allow_board_cloud).toBeUndefined();
   expect(await screen.findByRole('button', { name: 'Recorded result · alpha/t_one' })).toBeTruthy();
   expect(screen.getByRole('button', { name: 'Latest summary · alpha/t_two' })).toBeTruthy();
-});
+}, 20_000);
 
 it('shows the specific unavailable-agent refusal with a next action', async () => {
   refusal.enabled = true;

@@ -545,6 +545,49 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/chat/stream/live": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Live Streams
+         * @description The caller's own replies in this conversation that are still being written, or that
+         *     finished while no page was reading. Another credential's reply is not listed.
+         */
+        get: operations["live_streams_chat_stream_live_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/chat/stream/attach": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Attach Stream
+         * @description Continue a reply in this page after a reload or in another window. The turn ID names it,
+         *     X-Nerva-Reconnect is the new page's own key and the earlier page's key stops working.
+         *     Never starts a turn.
+         */
+        post: operations["attach_stream_chat_stream_attach_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/chat/pending": {
         parameters: {
             query?: never;
@@ -23851,6 +23894,19 @@ export interface components {
              */
             profile: string;
         };
+        /** StreamAttach */
+        StreamAttach: {
+            /** Session Id */
+            session_id: string;
+            /** Expected Session Instance */
+            expected_session_instance: string;
+            /**
+             * Take
+             * @description Take the reply over from a page that is still reading it.
+             * @default false
+             */
+            take: boolean;
+        };
         /** SubAgentBatchBody */
         SubAgentBatchBody: {
             /** Tasks */
@@ -25693,6 +25749,70 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+        };
+    };
+    live_streams_chat_stream_live_get: {
+        parameters: {
+            query: {
+                session_id: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    attach_stream_chat_stream_attach_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StreamAttach"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

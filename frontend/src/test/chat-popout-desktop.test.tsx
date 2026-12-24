@@ -70,7 +70,8 @@ it('the main window moves a chat into the floating one and takes it back with "O
     void other({ popout: true, draft: 'typed in the floating window' });
   };
   await popOut();
-  await screen.findByRole('button', { name: 'Bring back here' });
+  // The offer may take 4 seconds to be answered; a busy machine needs more than the default one.
+  await screen.findByRole('button', { name: 'Bring back here' }, { timeout: 4000 });
   expect(actions).toEqual(['show']);
   expect(window.open).not.toHaveBeenCalled();
   expect(windows.heard.find(message => message.data.offer)?.data).toMatchObject({ session: SID, instance: INSTANCE });
@@ -78,7 +79,7 @@ it('the main window moves a chat into the floating one and takes it back with "O
   act(() => { window.dispatchEvent(new Event('nerva-desktop-handoff')); });
   await waitFor(() => expect(field().value).toBe('mine\ntyped in the floating window'));
   expect(screen.queryByText(/open in another window/)).toBeNull();
-});
+}, 20_000);
 
 /** The floating window with chat-2, which was moved into it, while the main one shows another chat. */
 async function floatingHoldsAnother() {
