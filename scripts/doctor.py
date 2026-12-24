@@ -14,6 +14,8 @@ python              required   interpreter below the 3.12 floor (``python_too_ol
 venv                required   no ``.venv`` interpreter — run the bootstrap
 locks_in_sync       required   a ``requirements*.lock`` is stale or missing for its ``.txt``
                                (same rule as ``scripts/lock_deps.sh --check``)
+update_finished     required   an update was cut off (the detail names the step it was at);
+                               warned while one is being applied
 bind_is_loopback    required   ``JARVIS_HOST`` is set to a non-loopback address without a
                                token — ``boot_guards.assert_safe_bind`` would refuse to boot
 data_root_writable  required   the runtime-data root cannot be created/written
@@ -167,7 +169,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from scripts import bootstrap  # noqa: E402
+from scripts import bootstrap, update_repair  # noqa: E402
 
 LOCK_SOURCES = ("requirements.txt", "requirements-beta.txt", "requirements-dev.txt")
 LOCK_HEADER = "# source-sha256: "
@@ -182,7 +184,7 @@ WILDCARD_HOSTS = frozenset({"0.0.0.0", "::", "[::]"})  # nosec B104 — compared
 # stdlib-only; ``tests/test_doctor.py`` pins the two sets equal so they cannot drift.
 LOOPBACK_HOSTS = frozenset({"", "127.0.0.1", "::1", "localhost", "::ffff:127.0.0.1"})
 
-REQUIRED = ("python", "venv", "locks_in_sync", "bind_is_loopback", "data_root_writable")
+REQUIRED = ("python", "venv", "locks_in_sync", "update_finished", "bind_is_loopback", "data_root_writable")
 ADVISORY = ("runtimes", "readyz", "running_hub", "runtime_resolves", "provider_keys", "voice", "config_sources", "model_roles",
             "task_mediation", "smoke",
             "data_root_private", "host_resources", "ocr", "search_indexes", "ai_graph", "no_compromised_pkg",
@@ -202,6 +204,7 @@ HELP_SECTIONS = {
     "python": "recovery-sequence",
     "venv": "recovery-sequence",
     "locks_in_sync": "recovery-sequence",
+    "update_finished": "symptom-cause-fix",
     "bind_is_loopback": "symptom-cause-fix",
     "data_root_writable": "symptom-cause-fix",
     "runtimes": "local-model-servers",
@@ -325,6 +328,18 @@ def check_locks(root: Path) -> Check:
     if bad:
         return _result("locks_in_sync", False, bad[0], ";".join(bad))
     return _result("locks_in_sync", True, "locks_ok", ",".join(lock for _s, lock, _r in rows))
+
+
+def check_unfinished_update(root: Path, env=None) -> Check:
+    """H695 — an update that was cut off, with the step it was at. The next start puts it right."""
+    record = update_repair.read_record(resolve_data_root(root, env) / "update" / "current.json")
+    if record is None or not update_repair.is_cut_off(record):
+        return _result("update_finished", True, "no_update_cut_off")
+    if update_repair._alive((record.get("runner") or {}).get("pid")):
+        return Check("update_finished", WARN, "update_running", "an update is being applied now")
+    return Check("update_finished", FAIL, "update_cut_off",
+                 f"cut off while {record.get('interrupted_at') or update_repair.step_of(record)}: start Nerva again, or "
+                 "stop it and run scripts/update_repair.py")
 
 
 def check_bind(env=None) -> Check:
@@ -2039,6 +2054,7 @@ def run_doctor(root: Path = REPO_ROOT, *, env=None, opener=None,
         check_python(version_info),
         check_venv(root),
         check_locks(root),
+        check_unfinished_update(root, env),
         check_bind(env),
         check_data_root(root, env),
         check_runtimes(opener or urllib.request.urlopen),

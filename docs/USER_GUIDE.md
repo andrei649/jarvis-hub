@@ -627,6 +627,7 @@ card counts as stuck is up to you: `llm.kanban_diag_blocked_hours` (24), `llm.ka
 
 ## 9. Upgrading
 
-See [UPGRADE.md](UPGRADE.md) (Windows `UPDATE.bat`, or `git pull` + `./install.sh
---no-start` + restart; the venv is reused and schema migrations apply automatically).
+See [UPGRADE.md](UPGRADE.md) (close Nerva, then `UPDATE.bat` on Windows or `python3
+scripts/update_repair.py --update`; the venv is reused and schema migrations apply automatically).
+An update that was cut off is put right by the next start, or by the same program.
 Uninstall: `./uninstall.sh --confirm` / `UNINSTALL.bat` — your data root is never touched.

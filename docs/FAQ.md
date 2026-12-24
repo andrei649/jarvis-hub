@@ -60,7 +60,7 @@ Jarvis itself is **free and self-hosted**. Local models cost nothing to run. If 
 into a cloud provider, you pay that provider directly for usage.
 
 ### How do I update?
-Windows: double-click **`UPDATE.bat`**. Otherwise `git pull` + reinstall + restart. Schema
+Windows: close Nerva and double-click **`UPDATE.bat`**; run it again if it was cut off ([what it repairs](UPGRADE.md#when-an-update-was-cut-off-h624-h695)). Otherwise `git pull` + reinstall + restart. Schema
 migrations apply automatically. Full steps + version notes: [UPGRADE.md](UPGRADE.md).
 
 ### How do I back up, export, or delete my data?

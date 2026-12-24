@@ -120,7 +120,7 @@ a regular file, or its metadata check fails. It does not automatically select th
 loose requirements file; that requires explicit `--unlocked`. A regular lockfile
 that pip cannot read still reports `pip_install_failed`. This behavior belongs to
 `scripts/bootstrap.py` and its `install.sh` / `INSTALL.bat` wrappers; `UPDATE.bat`
-has a separate dependency installation path.
+installs from the same lock, through `scripts/update_repair.py`, and never from the loose file.
 
 The smoke child must exit successfully and report JSON `"ok": true`. Truthy
 strings, numbers, and objects do not count as a successful smoke result.
@@ -135,7 +135,7 @@ python scripts/doctor.py --smoke    # also run the install smoke (~30 s)
 
 Changes nothing; one named reason per row. Required rows (`FAIL` → exit 1): `python`,
 `venv`, `locks_in_sync` (same rule as `scripts/lock_deps.sh --check`),
-`bind_is_loopback` (what `boot_guards.assert_safe_bind` would refuse),
+`update_finished` (an update that was cut off), `bind_is_loopback` (what `boot_guards.assert_safe_bind` would refuse),
 `data_root_writable`. Advisory rows (`warn`, never exit 1): `runtimes`
 (`no_local_runtime`), `readyz` (`server_not_running` / `readyz_status:503` /
 `readyz_bad_reply` / `hub_url_invalid`),
@@ -352,8 +352,9 @@ by the service manager.
 - Start: `./start.sh` / `START.bat` → `http://127.0.0.1:8080/v2`.
 - A phone or a second device is a separate, token-gated decision:
   [`PHONE_ACCESS.md`](PHONE_ACCESS.md). The installer never makes it for you.
-- Update: `git pull` + `./install.sh --no-start` (or `UPDATE.bat`) — the venv is
-  reused, only changed dependencies are installed ([`UPGRADE.md`](UPGRADE.md)).
+- Update: `python3 scripts/update_repair.py --update` (Windows: `UPDATE.bat`) — the venv is
+  reused, only changed dependencies are installed, and an update that was cut off is put
+  right ([`UPGRADE.md`](UPGRADE.md)).
 - Uninstall: `./uninstall.sh --confirm` / `UNINSTALL.bat` removes `.venv` and the
   WorldView residue and **never** touches your data root
   (`agents/core/uninstall.py`, cross-checked against the installers by

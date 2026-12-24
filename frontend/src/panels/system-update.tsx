@@ -24,7 +24,7 @@ type Check = { version: string; install: string; restart: 'self' | 'manual'; bra
 type Action = { id: string; kind: string; status: 'running' | 'ok' | 'failed' };
 type Receipt = { id: string; kind: string; from: string | null; to: string | null; from_version?: string | null; to_version?: string | null;
   phase?: string; result?: string | null; reason?: string | null; rollback_reason?: string | null; action_id?: string | null;
-  data_restore_staged?: boolean; data_restored?: boolean; stash_restored?: boolean; action_needed?: string | null; log?: string[] };
+  data_restore_staged?: boolean; data_restored?: boolean; stash_restored?: boolean; action_needed?: string | null; interrupted_at?: string | null; log?: string[] };
 type Trust = { configured: boolean; mode: string | null; fingerprints?: string[]; commit?: string };
 type Plan = { can_apply: boolean; refused: string[]; from: string | null; to: string | null; from_version: string | null;
   to_version: string | null; commit_count: number; file_count: number; migrations: string[]; migrations_uncertain?: boolean;
@@ -32,6 +32,8 @@ type Plan = { can_apply: boolean; refused: string[]; from: string | null; to: st
   commits: { sha: string; subject?: string }[]; verdict?: { trusted: boolean; how?: string; signer?: string; reason?: string } | null };
 type Target = { ref: string | null; commit: string | null; signature: string; signer?: string | null; reason?: string | null };
 type UpdateCheck = Check & { trust?: Trust; target?: Target; in_progress?: Receipt | null; last_receipt?: Receipt | null };
+/** The step an update was at when Nerva or the computer stopped in the middle of it. */
+const cutOff = (r: Receipt) => (r.interrupted_at ? ` · cut off while ${r.interrupted_at}` : '');
 const short = (sha: string | null | undefined) => (sha ? sha.slice(0, 12) : '—');
 
 export function ago(s: number | null | undefined): string {
@@ -138,8 +140,8 @@ export function SystemUpdatePanel({ retryMs }: { retryMs?: number }) {
           <dt>Trust</dt><dd style={{ margin: 0, ...(c.trust?.configured ? mono : noteS) }}>{c.trust?.configured ? `${c.trust.mode} · ${c.trust.commit ? short(c.trust.commit) : (c.trust.fingerprints || []).join(', ')}` : 'none pinned (nerva update trust)'}</dd>
           {c.target?.commit && <><dt>Target</dt><dd style={{ margin: 0 }}><span style={mono}>{short(c.target.commit)}</span> ({c.target.ref}) · signature {c.target.signature === 'verified'
             ? <Tag c="var(--green)">verified</Tag> : <Tag c="var(--amber)">{c.target.signature}{c.target.reason ? `: ${c.target.reason}` : ''}</Tag>}</dd></>}
-          {flight && <><dt>In progress</dt><dd style={{ margin: 0 }}><Tag c="var(--amber)">{flight.kind} {flight.phase}</Tag> {short(flight.from)} → {short(flight.to)}{flight.action_needed ? ` · action needed: ${flight.action_needed}` : ''}</dd></>}
-          {last && <><dt>Last</dt><dd style={{ margin: 0 }}>{last.kind} {short(last.from)} → {short(last.to)} · {last.result || last.phase}{last.reason ? ` (${last.reason})` : ''}</dd></>}
+          {flight && <><dt>In progress</dt><dd style={{ margin: 0 }}><Tag c="var(--amber)">{flight.kind} {flight.phase}</Tag> {short(flight.from)} → {short(flight.to)}{cutOff(flight)}{flight.action_needed ? ` · action needed: ${flight.action_needed}` : ''}</dd></>}
+          {last && <><dt>Last</dt><dd style={{ margin: 0 }}>{last.kind} {short(last.from)} → {short(last.to)} · {last.result || last.phase}{last.reason ? ` (${last.reason})` : ''}{cutOff(last)}{last.action_needed ? ` · action needed: ${last.action_needed}` : ''}</dd></>}
         </dl>
       )}
       {c?.can_apply && !flight && <div style={{ fontSize: 'var(--n-fs-meta)', marginTop: 6 }}><Tag c="var(--green)">update available</Tag> plan it below, then request it: it runs once you accept its approval card</div>}
@@ -203,7 +205,7 @@ export function SystemUpdatePanel({ retryMs }: { retryMs?: number }) {
                 {' · '}{r.result || r.phase || 'pending'}
                 {r.data_restored ? ' · data restored' : r.data_restore_staged ? ' · data restore staged' : ''}
                 {r.stash_restored ? ' · stash restored' : ''}
-                {r.reason ? ` (${r.reason})` : ''}
+                {r.reason ? ` (${r.reason})` : ''}{cutOff(r)}
                 {r.action_needed ? ` · action needed: ${r.action_needed}` : ''}
               </div>
             ))

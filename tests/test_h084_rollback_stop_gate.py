@@ -335,6 +335,7 @@ def two_releases(request, tmp_path_factory):
     (work / "serve.py").write_text('print("the previous release starts")\n', encoding="utf-8")
     before = commit()
     for source in (REPO / "serve.py", REPO / "agents" / "__init__.py", REPO / "scripts" / "venv_ownership.py",
+                   REPO / "scripts" / "update_repair.py",
                    *(m for m in (REPO / "agents" / "core").glob("*.py") if m.name not in NOT_IN_THE_RELEASE)):
         shutil.copyfile(source, work / source.relative_to(REPO))
     if request.param == "guard_broken":

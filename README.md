@@ -137,7 +137,7 @@ python serve.py              # → http://127.0.0.1:8080
 python -m pytest             # full offline suite — current count auto-synced in STATUS.md
 ```
 
-_Also on Windows:_ **`UPDATE.bat`** pulls the latest and reinstalls. If something you added breaks the hub (a persona
+_Also on Windows:_ **`UPDATE.bat`** repairs an update that was cut off and moves to the newest version. If something you added breaks the hub (a persona
 overlay, a skill, a scheduled job, an MCP server), **`python serve.py --safe-mode`** starts it with
 only what ships: nothing of yours is deleted, the HUD says SAFE MODE, and a normal restart brings it all back.
 

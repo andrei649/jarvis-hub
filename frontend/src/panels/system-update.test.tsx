@@ -215,6 +215,18 @@ describe('Restart / Update panel', () => {
     expect(await screen.findByText(/action needed: the automatic rollback is held: the emergency stop is engaged/)).toBeTruthy();
   });
 
+  it('names the step an update was cut off at, in progress and afterwards (H695)', async () => {
+    const CUT = { ...CHECK, dirty: false, behind: 0,
+      in_progress: { id: 'r4', kind: 'update', from: 'a'.repeat(40), to: 'b'.repeat(40), phase: 'fast_forwarded',
+        interrupted_at: 'installing packages', action_needed: 'run `nerva update repair` with Nerva stopped' },
+      last_receipt: { id: 'r3', kind: 'update', from: 'c'.repeat(40), to: 'd'.repeat(40), result: 'rolled_back',
+        interrupted_at: 'writing the new files' } };
+    hub(() => ({ status: 200, body: CUT }));
+    render(<SystemUpdatePanel />);
+    expect(await screen.findByText(/cut off while installing packages · action needed: run `nerva update repair`/)).toBeTruthy();
+    expect(screen.getByText(/rolled_back · cut off while writing the new files/)).toBeTruthy();
+  });
+
   it('formats ages', () => {
     expect(ago(null)).toBe('fetch time unknown');
     expect(ago(30)).toBe('30s ago');

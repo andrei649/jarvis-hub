@@ -103,7 +103,7 @@ machine.
 1. **`INSTALL.bat`** — first run on a clean PC: checks/installs Python + Git, gets the code,
    builds the environment, then starts once and answers one scripted turn as a check.
 2. **`START.bat`** — launches Jarvis on `http://127.0.0.1:8080` and opens the HUD.
-3. **`UPDATE.bat`** — pulls the latest, reinstalls deps, re-runs tests. Anytime.
+3. **`UPDATE.bat`** — repairs an update that was cut off, then moves to the newest version. Close Nerva first.
 
 ### Linux / macOS
 

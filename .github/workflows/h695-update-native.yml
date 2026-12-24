@@ -1,0 +1,66 @@
+name: H695 an update that was cut off (macOS, Linux and Windows native)
+
+# UPDATE.bat hands over to scripts/update_repair.py. The tests kill a real update while pip installs, leave the
+# updater's own file half written, take packages and the whole environment away, and let the same programs put
+# it right. Git's line ends, read-only files, launchers and ended processes differ on each system, so only a run there says
+# whether it holds. A skipped case is not a pass, so this job fails on any.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - "UPDATE.bat"
+      - "serve.py"
+      - "scripts/update_repair.py"
+      - "scripts/bootstrap.py"
+      - "agents/core/hub_update.py"
+      - "agents/core/hub_update_apply.py"
+      - "agents/core/hub_update_repair.py"
+      - "tests/test_h695_repair_a_damaged_install.py"
+      - "tests/test_h624_interrupted_update.py"
+      - ".github/workflows/h695-update-native.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: h695-update-native-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  update:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-beta.lock
+      - run: pip install --require-hashes -r requirements.lock
+      - run: pip install --require-hashes -r requirements-beta.lock
+      - run: pip install --require-hashes -r requirements-dev.lock
+      - name: An update killed in the middle, and what puts it right
+        run: >-
+          python -m pytest tests/test_h695_repair_a_damaged_install.py tests/test_h624_interrupted_update.py -v --tb=short --timeout=300 --junitxml=h695-native-junit.xml
+        env:
+          JARVIS_TESTING: "1"
+      - name: Require that every case ran here
+        run: |
+          python - <<'PY'
+          import xml.etree.ElementTree as ET
+          root = ET.parse('h695-native-junit.xml').getroot()
+          suite = root if root.tag == 'testsuite' else root.find('testsuite')
+          counts = {key: int(suite.get(key, '-1')) for key in ('tests', 'failures', 'errors', 'skipped')}
+          print('H695 native JUnit:', counts)
+          assert counts['tests'] >= 28 and all(counts[key] == 0 for key in ('failures', 'errors', 'skipped'))
+          PY

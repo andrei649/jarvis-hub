@@ -37,7 +37,7 @@ NOT_HELD = {
     "the timer of the operating system, told when the hub is needed": """
         autonomy/jobs_wake.py""",
     "the hub's own update, or a command the owner runs": """
-        hermes_runtime/distribution.py hub_update.py hub_update_apply.py uninstall.py""",
+        hermes_runtime/distribution.py hub_update.py hub_update_apply.py hub_update_repair.py uninstall.py""",
     "the ssh client to a hub of the owner's, whose address the hub checks first and which runs no command": """
         hub_gateway_link.py""",
     "a program the owner chose for one job": """

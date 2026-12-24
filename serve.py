@@ -33,6 +33,9 @@ if __name__ == "__main__" and sys.argv[1:2] == ["--nerva-skill-scan-worker"]:
 sys.path.insert(0, str(Path(__file__).parent / "agents"))
 
 SAFE_MODE_SWITCH = "--safe-mode"
+#: H695: the way out of a damaged install, which works while the hub cannot start.
+REPAIR_HINT = ("Run UPDATE.bat, or: python scripts\\update_repair.py" if os.name == "nt" else
+               "Run: python3 scripts/update_repair.py")
 
 
 def _first_party_import_name(exc: ImportError) -> str | None:
@@ -51,10 +54,32 @@ def _report_first_party_import(exc: ImportError) -> None:
     print(
         f"Nerva: first-party startup import failed: {module}: {exc}. This may indicate "
         "a mismatched or incomplete install, or a code defect. Check that the checkout "
-        "and Python environment match; `nerva doctor` checks the environment and locks. "
+        f"and Python environment match; `nerva doctor` checks the environment and locks. {REPAIR_HINT} --files "
+        "puts back files that are cut short or missing. "
         "The traceback below contains the original error.",
         file=sys.stderr,
     )
+
+
+def _name_damaged_file(shown):
+    """H695: a file git or a crash cut short does not parse. Say which one and what puts it back,
+    before the traceback; an error in anything else is shown as it is."""
+    def show(kind, exc, trace) -> None:
+        name = getattr(exc, "filename", None) if isinstance(exc, SyntaxError) else None
+        try:
+            ours = bool(name) and Path(name).resolve().is_relative_to(Path(__file__).resolve().parent)
+        except (OSError, ValueError):
+            ours = False
+        if ours:
+            print(f"Nerva: {name} cannot be read as code (line {exc.lineno}). If you did not edit it, an update "
+                  f"was cut off there. {REPAIR_HINT} --files puts back files that are cut short or missing.",
+                  file=sys.stderr)
+        shown(kind, exc, trace)
+    return show
+
+
+if __name__ == "__main__":
+    sys.excepthook = _name_damaged_file(sys.excepthook)
 
 
 def apply_safe_mode_switch(argv=None) -> bool:
@@ -131,25 +156,19 @@ missing = [pkg for mod, pkg in (
     ("cryptography", "cryptography"),
 ) if importlib.util.find_spec(mod) is None]
 
-if missing:
-    print(f"Missing dependencies: {', '.join(missing)}")
-    print("Run: pip install -r requirements-beta.txt")
-    if LEDGER:
-        LEDGER.ended(LEDGER.EXIT, f"missing dependencies: {', '.join(missing)}", status=1)
-    sys.exit(1)
-
 if importlib.util.find_spec("numpy") is None:
     warnings.warn("numpy not installed — vector store will be slower")
 
 # H010 review r2: an image a self-restart exec'd is still in systemd's reload state with the
 # watchdog armed; keep it fed from here (before the app's slow imports) until READY=1.
-try:
-    from agents.core.sd_notify import continue_restart_keepalive  # noqa: E402
-except ImportError as exc:
-    _report_first_party_import(exc)
-    raise
+if not missing:   # it needs uvicorn, and a start without its packages ends below (H695)
+    try:
+        from agents.core.sd_notify import continue_restart_keepalive  # noqa: E402
+    except ImportError as exc:
+        _report_first_party_import(exc)
+        raise
 
-continue_restart_keepalive()
+    continue_restart_keepalive()
 
 # H689: a refused JARVIS_PROFILE stops the start here, named, before the hub is imported
 # (its stores open under the data root at import, and data_root() refuses the name).
@@ -304,17 +323,89 @@ def update_boot_guard() -> bool:
     try:
         from agents.core import hub_update_apply
 
-        moved = hub_update_apply.boot_guard()
+        with _kept_alive("putting an update right"):
+            moved = hub_update_apply.boot_guard(tuple(missing))
     except Exception as exc:  # noqa: BLE001 — the new code is broken: fall back, never crash here
         moved = _update_guard_fallback(exc)
     if not moved:
         return False
-    print("Nerva: the updated code did not start; rolled back to the previous commit", file=sys.stderr)
+    print("Nerva: the update did not go through; rolled back to the previous commit", file=sys.stderr)
     if LEDGER:
         LEDGER.ended(LEDGER.RESTART, "rolled the update back to the previous commit")
     if os.name != "nt":
         os.execv(sys.executable, list(sys.orig_argv))  # nosec B606 - this process's own argv
-    return True
+    # H695: this process has loaded part of the code that is gone. Windows has no exec that keeps
+    # the process its console or service waits for, so this one stays and passes the end on.
+    raise SystemExit(_run_previous_code())
+
+
+def _kept_alive(what: str):
+    """systemd's start timeout and watchdog are fed while packages are installed again. Without
+    the module (a damaged release, a missing package) the work goes on unfed: what a timeout cuts
+    off, the next start takes up."""
+    import contextlib
+
+    try:
+        from agents.core.sd_notify import keepalive
+
+        return keepalive(what)
+    except Exception:  # noqa: BLE001
+        return contextlib.nullcontext()
+
+
+def _run_previous_code() -> int:
+    import subprocess  # nosec B404 - this process's own command line, nothing from a request
+
+    child = subprocess.Popen([sys.executable, *list(sys.orig_argv)[1:]])  # nosec B603
+    while True:
+        try:
+            return child.wait()
+        except KeyboardInterrupt:      # Ctrl-C reaches the child too, and it ends in order
+            continue
+
+
+def _mend_cut_off_update() -> bool:
+    """H695: an update cut off while git wrote the files leaves modules that do not import, and
+    the ones that would put it right are among them. ``scripts/update_repair.py`` loads alone and
+    puts the files back; the code that is back then finishes the rest. At most three times, and
+    not while a stop is engaged (H084)."""
+    import json
+
+    try:
+        spec = importlib.util.spec_from_file_location(
+            "_nerva_update_repair", Path(__file__).resolve().parent / "scripts" / "update_repair.py")
+        repair = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(repair)
+        path = repair.record_path()
+        record = json.loads(path.read_text(encoding="utf-8"))
+        tries = int(record.get("mended") or 0)
+        if record.get("phase") not in repair.CUT_OFF.get(str(record.get("kind")), ()) or tries >= 3 or _fallback_stop():
+            return False
+        record["mended"] = tries + 1
+        tmp = path.with_name(f".{path.name}.tries")
+        tmp.write_text(json.dumps(record, indent=2, sort_keys=True), encoding="utf-8")
+        os.replace(tmp, path)          # the record is the only way back: never half written
+        said = repair.mend_checkout(path=path)
+    except FileNotFoundError:
+        return False
+    except Exception as exc:  # noqa: BLE001 — the start goes on, and its own error says what is wrong
+        print(f"Nerva: an update that was cut off could not be put right ({type(exc).__name__}). "
+              f"{REPAIR_HINT}", file=sys.stderr)
+        return False
+    if said:
+        print(f"Nerva: an update was {said}", file=sys.stderr)
+    return said is not None
+
+
+def _report_missing() -> None:
+    """Name the damaged step and what puts it right, and leave (H695)."""
+    print(f"Missing dependencies: {', '.join(missing)}")
+    print("Damaged step: the packages of this Python environment "
+          f"({sys.prefix if sys.prefix != sys.base_prefix else 'not the .venv of this install'}).")
+    print(f"{REPAIR_HINT} It installs the pinned packages again; your data is not touched.")
+    if LEDGER:
+        LEDGER.ended(LEDGER.EXIT, f"missing dependencies: {', '.join(missing)}", status=1)
+    sys.exit(1)
 
 
 def _fallback_stop() -> "str | None":
@@ -353,6 +444,8 @@ def _update_guard_fallback(exc: BaseException) -> bool:
     import re
     import subprocess  # nosec B404 - fixed argv, no shell
 
+    if _mend_cut_off_update():
+        return True
     try:
         from agents.core.paths import data_root
 
@@ -410,6 +503,8 @@ def _update_guard_fallback(exc: BaseException) -> bool:
 
 
 update_boot_guard()
+if missing:   # H695: after the guard, which may put back the packages an update took away
+    _report_missing()
 try:
     apply_staged_restore()
 except ImportError as exc:

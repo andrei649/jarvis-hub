@@ -897,6 +897,16 @@ def build_parser() -> argparse.ArgumentParser:
     update_apply.add_argument("--ref", default=None)
     update_apply.add_argument("--stash", action="store_true",
                               help="stash uncommitted changes first instead of refusing (never discards them)")
+    update_apply.add_argument("--offline", action="store_true",
+                              help="update here, with no hub running, to the newest commit of the branch this "
+                                   "checkout follows (what UPDATE.bat does)")
+    update_apply.add_argument("--yes", action="store_true", help="confirm an --offline update")
+    update_repair = update_verbs.add_parser(
+        "repair", help="find what an update that was cut off left damaged (git, pip, packages, code) and put it "
+                       "right; your data is not touched (the hub is not running)")
+    update_repair.add_argument("--check", action="store_true", help="only name what is damaged")
+    update_repair.add_argument("--files", action="store_true", help="also put back code files that are missing")
+    update_repair.add_argument("--json", action="store_true")
     update_rollback = update_verbs.add_parser(
         "rollback", help="queue a card to roll the last update back (--offline: the hub is not running)")
     update_rollback.add_argument("--restore-data", choices=("yes", "no"), default=None,
@@ -6700,8 +6710,59 @@ def cmd_estop(ns: argparse.Namespace, ctx: Context) -> int:
     return EXIT_OK
 
 
+def _update_here(ns: argparse.Namespace, ctx: Context) -> int:
+    """H695: repair or update this install with no hub running."""
+    from agents.core import hub_update_apply, hub_update_repair
+
+    try:
+        if ns.action == "apply":
+            if ns.ref:
+                ctx.say("--offline updates to the newest commit of the branch this checkout follows: leave out --ref")
+                return EXIT_USAGE
+            if not ns.yes:
+                ctx.say("an offline update replaces the code of this install: add --yes")
+                return EXIT_USAGE
+            done = hub_update_repair.apply_offline(ctx.say, stash=ns.stash)
+            receipt = done["receipt"] or {}
+            if done["status"] == "up_to_date":
+                ctx.say(f"already on the newest version ({done['plan']['from_version']}, {str(done['plan']['from'])[:12]})")
+            elif done["status"] == "updated":
+                ctx.say(f"updated to {receipt.get('to_version')} ({str(receipt.get('to'))[:12]}): start Nerva")
+                if receipt.get("stash"):
+                    ctx.say(f"your changes to the code are set aside in git: `git stash apply {receipt['stash'][:12]}`")
+            else:
+                why = receipt.get("rollback_reason") or receipt.get("reason") or "see the lines above"
+                ctx.say(f"not updated ({receipt.get('result')}): {hub_update_apply.STOP_WORDS.get(why, why)}")
+                if receipt.get("action_needed"):
+                    ctx.say(f"  action needed: {receipt['action_needed']}")
+            return EXIT_OK if done["status"] != "failed" else EXIT_FAILED
+        body = hub_update_repair.diagnose() if ns.check else hub_update_repair.repair(
+            (lambda line: None) if ns.json else ctx.say, files=ns.files)
+    except hub_update_apply.UpdateRefused as exc:
+        ctx.say(f"refused: {exc.code}{' — ' + exc.detail if exc.detail else ''}")
+        return EXIT_FAILED
+    if ns.json:
+        ctx.dump(body)
+        return EXIT_OK if body["ok"] else EXIT_FAILED
+    receipt = body.get("receipt") or {}
+    if receipt:
+        ctx.say(f"the {receipt.get('kind')} that was cut off while {receipt.get('interrupted_at')}: "
+                f"{str(receipt.get('result') or receipt.get('phase')).replace('_', ' ')}")
+        if receipt.get("action_needed"):
+            ctx.say(f"  action needed: {receipt['action_needed']}")
+    for part in body["parts"]:
+        ctx.say(f"  {'ok     ' if part['ok'] else 'DAMAGED'} {part['part']:<9} {part['problem'] or part['detail']}")
+        if not part["ok"] and part["fix"]:
+            ctx.say(f"            {part['fix']}")
+    ctx.say("nothing is damaged" if body["ok"] else
+            "run `nerva update repair` with Nerva stopped" if ns.check else "not everything could be put right")
+    return EXIT_OK if body["ok"] else EXIT_FAILED
+
+
 def cmd_update(ns: argparse.Namespace, ctx: Context) -> int:
     """H624: update the install to a trusted commit, through the hub's approval queue."""
+    if ns.action == "repair" or (ns.action == "apply" and ns.offline):
+        return _update_here(ns, ctx)
     if ns.action == "rollback" and ns.offline:
         from agents.core import hub_update_apply
 
@@ -6717,7 +6778,9 @@ def cmd_update(ns: argparse.Namespace, ctx: Context) -> int:
         ctx.say(f"checkout moved back to {str(done.get('to') if done.get('kind') == 'rollback' else done.get('from'))[:12]}"
                 + ("; the pre-update backup is staged for the next start" if done.get("data_restored") else "")
                 + " — start Nerva again")
-        return EXIT_OK if done.get("phase") == "rolled_back_restarting" else EXIT_FAILED
+        if done.get("action_needed"):
+            ctx.say(f"  action needed: {done['action_needed']}")
+        return EXIT_OK if done.get("phase") in ("rolled_back_restarting", "rolled_back") else EXIT_FAILED
     client = ctx.client()
     if ns.action == "status":
         body = client.get("/api/admin/ops/update/receipts") or {}
@@ -6736,11 +6799,14 @@ def cmd_update(ns: argparse.Namespace, ctx: Context) -> int:
                     f"{str(flight.get('to'))[:12]} ({flight.get('phase')})")
             if flight.get("action_needed"):
                 ctx.say(f"  action needed: {flight['action_needed']}")
+            elif flight.get("interrupted_at"):
+                ctx.say(f"  cut off while {flight['interrupted_at']}")
         rows = (body.get("receipts") or [])[-10:]
         for row in rows:
             ctx.say(f"  {row.get('id')} {row.get('kind'):<8} {str(row.get('from'))[:12]} → "
                     f"{str(row.get('to'))[:12]} {row.get('result') or row.get('phase')}"
-                    + (f" ({row.get('reason')})" if row.get("reason") else ""))
+                    + (f" ({row.get('reason')})" if row.get("reason") else "")
+                    + (f", cut off while {row['interrupted_at']}" if row.get("interrupted_at") else ""))
         if not flight and rows and rows[-1].get("action_needed"):
             ctx.say(f"  action needed: {rows[-1]['action_needed']}")
         if not flight and not rows:
@@ -11372,7 +11438,8 @@ _LOCAL_EDITS: dict[str, Callable[[argparse.Namespace], bool]] = {
     "kernel": lambda ns: ns.action == "mark",
     "memory": lambda ns: ns.action == "provider" and (ns.choice is not None or ns.revoke),
     "doctor": lambda ns: ns.ack is not None or ns.fix_acl,
-    "update": lambda ns: ns.action == "rollback" and ns.offline and ns.yes,
+    "update": lambda ns: (ns.action in ("rollback", "apply") and ns.offline and ns.yes)
+    or (ns.action == "repair" and not ns.check and not ns.json),
     "uninstall": lambda ns: ns.purge_data,
     "trial": lambda ns: ns.action in ("record", "return-path", "remove"),
 }

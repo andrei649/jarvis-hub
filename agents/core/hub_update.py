@@ -166,8 +166,30 @@ def _read_fetch_state() -> dict[str, Any] | None:
     return data
 
 
+#: The git this process runs: the one on the PATH, or another of this computer once that one
+#: turned out not to start (H695).
+_GIT_PROGRAM = {"path": "git", "looked": ""}
+
+
+def other_git() -> bool:
+    """Look once for a git that runs, after one failed (H695): on Windows the launcher on the
+    PATH outlives the program behind it. True when another one is used from here on, and the
+    command that failed never ran, so it can be run again."""
+    if _GIT_PROGRAM["looked"]:
+        return False
+    from scripts import update_repair
+
+    found = update_repair.find_git()
+    _GIT_PROGRAM["looked"] = found or "none"
+    if found is None or found == "git":
+        return False
+    logger.warning("the git on the PATH does not run; using another one of this computer")
+    _GIT_PROGRAM["path"] = found
+    return True
+
+
 def _git_argv(*args: str) -> list[str]:
-    return ["git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null",
+    return [_GIT_PROGRAM["path"], "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null",
             "-c", "core.pager=cat", "-c", "protocol.ext.allow=never", "--no-pager", *args]
 
 
@@ -181,6 +203,11 @@ def _git_env() -> dict[str, str]:
 
 
 def _git(*args: str, timeout: float = GIT_TIMEOUT_S) -> tuple[int, str, str]:
+    done = _git_once(*args, timeout=timeout)
+    return _git_once(*args, timeout=timeout) if done[0] not in (0, 124) and other_git() else done
+
+
+def _git_once(*args: str, timeout: float = GIT_TIMEOUT_S) -> tuple[int, str, str]:
     try:
         done = subprocess.run(_git_argv(*args), cwd=repo_root(), capture_output=True, text=True,  # nosec B603 B607
                               timeout=timeout, env=_git_env(), check=False)
@@ -248,7 +275,7 @@ def check() -> dict:
         reasons.append("no trusted signature key or pinned commit is configured, so no commit can be "
                        "verified: pin one first (`nerva update trust`), or update by hand (docs/UPGRADE.md)")
     in_flight = hub_update_apply.current()
-    body["in_progress"] = hub_update_apply._public(in_flight) if in_flight else None
+    body["in_progress"] = hub_update_apply._in_progress(in_flight) if in_flight else None
     last = hub_update_apply.receipts(1)
     body["last_receipt"] = hub_update_apply._public(last[-1]) if last else None
     if in_flight:

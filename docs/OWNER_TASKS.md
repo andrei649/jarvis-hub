@@ -1561,9 +1561,9 @@ built on your Windows box:
       *Also unproven, and only you have the hardware:* `install.sh` / `INSTALL.bat` / `START.bat` /
       `install.ps1` were syntax-checked and their Python was tested hermetically, but never executed
       end-to-end on real Linux / macOS / Windows. Run each once on a clean box.
-      *And a small follow-up nobody owns yet:* `UPDATE.bat` still installs from the loose
-      `requirements-beta.txt` and runs the full pytest suite; replacing its steps 3–4 with
-      `!PY! scripts\\bootstrap.py --skip-smoke` reuses the venv and installs from the hash lock.
+      `UPDATE.bat` now repairs, backs up and installs from the hash lock (H695). GitHub's Windows machine
+      runs it when a change touches it, your own computer never has: run it once there, then once more and
+      close its window while it installs, and run it again.
 
 - [ ] **P9 — The operator's keyboard, on each machine you own** *(unblocks the live half of
       `OP-DESKTOP-KEYS` and `op-windows-backend`)* <a id="p9-operator-keyboard"></a>

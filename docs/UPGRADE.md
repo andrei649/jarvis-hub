@@ -12,8 +12,21 @@ back-patching. Read the version notes below before a minor bump.
 
 ## How to upgrade
 
-**Windows (no terminal):** double-click **`UPDATE.bat`** — pulls the latest, installs deps,
-runs the tests.
+**Windows (no terminal):** close Nerva and double-click **`UPDATE.bat`**. It repairs what an
+earlier update left damaged, backs up the data, moves to the newest commit of the branch you
+follow, installs the pinned packages, and starts the new version once on a temporary data folder.
+If that fails, the version before it comes back. Then start Nerva with `START.bat`: that start
+checks the new version on your data and goes back by itself if it does not come up.
+
+- Changes of yours to the code stop the update, and it names the files. `UPDATE.bat stash` sets
+  them aside in git first and prints the command that brings them back. Files git does not track
+  stay where they are.
+- `UPDATE.bat check` only says what is damaged, `UPDATE.bat repair` only repairs, and
+  `UPDATE.bat test` runs the test suite after the update.
+- With no signing key pinned (below), it takes the newest commit without checking a signature, as
+  `git pull` does, and says so. With one pinned, an unsigned commit is refused.
+
+**macOS and Linux:** the same program is `python3 scripts/update_repair.py --update`.
 
 **Any OS (manual):**
 ```bash
@@ -87,12 +100,52 @@ nerva update rollback                                     # queues a card that r
   `requirements-beta.lock`, and restore the pre-update backup if a migration ran.
   `nerva update status` shows this as `auto_rollback_limits`.
 - **Dirty tree.** Uncommitted changes refuse the update; `nerva update apply --stash` stashes them
-  first (never discards them) and the receipt names the stash.
+  first (never discards them), and the receipt names the stash and the command that brings them back.
 - **Requirements.** The hub must be able to restart itself (started by `serve.py`, a service with
   the restart marker) so the new code can be checked; containers update by image.
 - **Not done by the updater:** rebuilding the HUD when `frontend/` changed (the plan says so),
-  channel `/update` commands, release bundles (below), and binding targets to a branch or tag
+  release bundles (below), and binding targets to a branch or tag
   pattern the owner pins (any trusted commit that fast-forwards HEAD is accepted).
+
+### When an update was cut off (H624, H695)
+
+The computer went off, the window was closed, or Nerva was killed while an update ran. **Start
+Nerva again.** The start sees the update that did not finish, and before it loads anything else it
+goes back to the version you had:
+
+- the files git had half written go back to that version. Only what git itself wrote is replaced;
+  a file you changed after the cut is kept and named in the log;
+- your changes that the update had set aside come back into the files. If you changed other files
+  since, they stay in `git stash list` and the receipt names them;
+- the packages of the previous lock are installed again, the ones pip was cut off in included;
+- your data stays as it is. The new version had not run on it, so there is nothing to restore.
+
+The receipt then says `cut off while …` with the step: backing up, setting your changes aside,
+writing the new files, installing packages, getting ready to restart, or going back to the previous
+version. `nerva update status` and Console → Restart / Update show it. The update can be asked for
+again.
+
+If Nerva does not start at all, stop it and run the repair by hand. It works when Nerva's own
+modules, its packages, pip or the whole `.venv` are damaged:
+
+```bash
+python3 scripts/update_repair.py --check     # name each damaged part, change nothing
+python3 scripts/update_repair.py             # put it right     (Windows: UPDATE.bat repair)
+nerva update repair                          # the same, while the command line still works
+```
+
+| Part | What the repair does |
+| --- | --- |
+| git | uses another git of this computer when the one on the PATH does not start; when there is none, says where to get one |
+| environment | makes a new `.venv` when its Python does not start, and keeps the old one as `.venv.damaged-<time>`; puts a missing pip back |
+| update | goes back from an update that was cut off, as above |
+| files | puts back code files that are empty or cut short; `--files` also puts back missing ones |
+| packages | installs what differs from the pinned lock, and again what has lost files |
+
+It refuses while a hub runs, for this profile or another one. Three things stay with you: a
+checkout you moved yourself after the cut is left as it is, a git lock file the update did not make
+is named and not removed, and packages that have to be downloaded need the network. While the
+emergency stop is on, the start does not go back by itself; the repair by hand does.
 
 ## Database migrations — automatic
 

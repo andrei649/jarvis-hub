@@ -249,6 +249,8 @@ h skills document list
 h skills document withdraw backup-runbook
 h skills publish-target add owner/repo --base main --path skills --key-name github_token
 ! update rollback --offline --yes
+r update repair --check --files --json
+- update apply --offline  # with --yes it updates this checkout: tests/test_h624_interrupted_update.py
 h update trust --gpg-key x --fingerprint 0123456789012345678901234567890123456789
 h update trust --ssh-key x --principal owner
 h jobs create --blueprint b --param A=b

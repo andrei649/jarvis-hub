@@ -583,6 +583,7 @@ def test_advisory_failures_do_not_fail_the_run(healthy_root):
     statuses = {c.name: c.status for c in report.checks}
     assert statuses["runtimes"] == doctor.WARN and statuses["readyz"] == doctor.WARN
     assert statuses["runtime_resolves"] == doctor.SKIP
+    assert report.by_name()["update_finished"].reason == "no_update_cut_off"     # H695
 
 
 def test_a_route_that_does_not_resolve_is_advisory_not_a_failed_install(healthy_root):

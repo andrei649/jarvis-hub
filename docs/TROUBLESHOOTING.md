@@ -22,8 +22,8 @@ Always in this order — each step assumes the ones before it passed. Stop at th
 that fails and fix that one; the later steps would only report its consequences.
 
 1. **Check the install.** `nerva doctor` (or `python scripts/doctor.py` when the CLI itself
-   will not start). Any `FAIL` row (`python`, `venv`, `locks_in_sync`, `bind_is_loopback`,
-   `data_root_writable`) means the hub cannot start — fix it first. `python_too_old:…` →
+   will not start). Any `FAIL` row (`python`, `venv`, `locks_in_sync`, `update_finished`,
+   `bind_is_loopback`, `data_root_writable`) means the hub cannot start — fix it first. `python_too_old:…` →
    install Python 3.12+. `venv_missing` or a `lock_stale:` / `lock_missing:` row: re-run
    `python scripts/bootstrap.py`. `source_missing:…` → a `requirements*.txt` the lock is
    built from is gone from the checkout: restore it (`git status` shows it deleted), then
@@ -70,6 +70,8 @@ that fails and fix that one; the later steps would only report its consequences.
 | `runtime_resolves` ok: `resident` or `cloud_selected` | the route works: the local model is loaded, or the cloud provider accepted the key | nothing to fix here — look further down this table |
 | `nerva doctor` row `python` FAIL (`python_too_old:…`) | interpreter below the 3.12 floor | install Python 3.12+, then `python scripts/bootstrap.py` |
 | row `venv` FAIL (`venv_missing`) or `locks_in_sync` FAIL | no `.venv`, or a `requirements*.lock` out of sync with its `.txt` | `python scripts/bootstrap.py` (re-creates the venv from the locks) |
+| row `update_finished` FAIL (`update_cut_off`), or warned (`update_running`) | the computer or Nerva stopped in the middle of an update; the row names the step. `update_running`: one is being applied now | start Nerva again, which goes back to the version before it, or run `python scripts/update_repair.py` with Nerva stopped ([UPGRADE.md](UPGRADE.md#when-an-update-was-cut-off-h624-h695)). While one runs, wait for it |
+| `Missing dependencies: …` and `Damaged step: the packages` when Nerva starts | packages of the `.venv` are gone, often after an install that was cut off | `python scripts/update_repair.py` installs the pinned ones; your data is not touched |
 | row `bind_is_loopback` FAIL (`non_loopback_without_token`) | `JARVIS_HOST` names a LAN address and no token is set: the hub refuses to boot | unset `JARVIS_HOST`, or set `JARVIS_ADMIN_TOKEN` before exposing it |
 | The hub will not start: `Refusing to start: unparseable value for JARVIS_HARDENED` (or another flag), exit status 78 | a safety-posture flag is set to a spelling Nerva does not read, and falling back to its default would leave a wider posture than you chose | write `1`/`true`/`yes`/`on` or `0`/`false`/`no`/`off` for the named variable in `.env` or the environment, then start again; [FLAGS.md](FLAGS.md) lists every posture flag and what a typo does to it |
 | The hub stopped or restarted by itself, and you want to know why | each run leaves one record, in the `lifecycle` folder of the data root (the last 20): the signal that stopped it, a restart it asked for, a refused configuration, the type and place of an exception, a start that hung (`its start timed out`: told to stop and still not ready after four minutes), a native crash, or a kill it could not record itself. "Suspected out of memory" means the kernel killed some process for memory while the hub ran | `nerva service show` lists the last runs, `nerva status` names the last one when no hub answers, and the hub prints it as it starts. The details are in the log: `nerva logs -n 100` |
