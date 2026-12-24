@@ -5,15 +5,15 @@
  * leaves one .webm per shot in `frontend/e2e/artifacts/footage/`, plus a
  * `manifest.json` describing what was filmed, from which source, and when.
  *
- * Everything about WHAT is filmed lives in the spec — the shot list, the palette
- * navigation, and the honesty assertions that make `--source demo` show its banner
+ * Everything about WHAT is filmed lives in the spec — the shot list, the way to
+ * each page, and the honesty assertions that make `--source demo` show its notice
  * and `--source live` prove it isn't secretly demo. This file is the thin part: it
  * sets FOOTAGE=1 (without which the `footage` project does not exist at all),
  * forwards the two knobs, and turns the per-shot sidecars into one manifest a human
  * or a producer can read. See docs/marketing/FOOTAGE_RUNBOOK.md.
  *
  *   node scripts/hud_footage.mjs                     # real data, 6s per shot
- *   node scripts/hud_footage.mjs --source demo       # seeded corpus, banner in frame
+ *   node scripts/hud_footage.mjs --source demo       # seeded corpus, notice in frame
  *   node scripts/hud_footage.mjs --seconds 12        # longer takes
  *   node scripts/hud_footage.mjs --shot trust-center # just one
  *
@@ -78,13 +78,22 @@ if (!existsSync(BUNDLE)) {
 const env = { ...process.env, FOOTAGE: '1', FOOTAGE_SOURCE: args.source };
 if (args.seconds !== null) env.FOOTAGE_SECONDS = args.seconds;
 
-const cmd = ['playwright', 'test', '--project=footage'];
+// Playwright's own entry file, run with this Node: on Windows `npx` is `npx.cmd`, which
+// Node does not start without a shell.
+const CLI = join(FRONTEND, 'node_modules', '@playwright', 'test', 'cli.js');
+if (!existsSync(CLI)) {
+  console.error('Playwright is not installed in frontend/.');
+  console.error('install it first:  cd frontend && npm ci && npx playwright install chromium');
+  process.exit(1);
+}
+
+const cmd = [CLI, 'test', '--project=footage'];
 if (args.shot) cmd.push('-g', args.shot);
 
 console.log(`▶ footage · source=${args.source}${args.seconds ? ` seconds=${args.seconds}` : ''}`
   + `${args.shot ? ` shot=${args.shot}` : ''}`);
 
-const run = spawnSync('npx', cmd, { cwd: FRONTEND, env, stdio: 'inherit' });
+const run = spawnSync(process.execPath, cmd, { cwd: FRONTEND, env, stdio: 'inherit' });
 if (run.error) {
   console.error(`could not launch Playwright: ${run.error.message}`);
   process.exit(1);
@@ -118,7 +127,7 @@ if (shots.length) {
   }
   console.log('\nReuse rule (TEASER_PACK.md §6): never stage fake data for a shot.');
   console.log(args.source === 'demo'
-    ? 'These are DEMO clips — keep the amber "DEMO DATA" banner in frame when you cut.'
+    ? 'These are DEMO clips — keep the "Demo sample on screen" notice in frame when you cut.'
     : 'These are LIVE clips — they show this machine\'s real state, empty surfaces included.');
 } else {
   console.error('\nno clips were produced.');

@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Nerva - The AI that works while you sleep</title>
-  <meta name="description" content="Nerva is a local-first personal AI operating system: 16 specialist agents, governed autonomy, living memory, and $0/month on your own hardware.">
+  <meta name="description" content="Nerva is a local-first personal AI operating system: 16 specialist agents, governed autonomy, opt-in living memory, and $0/month on your own hardware.">
   <style>
     :root {
       --void: #04070E;
@@ -225,19 +225,6 @@
       right: 36vw;
       bottom: 64px;
       max-width: 292px;
-    }
-
-    .meter {
-      height: 8px;
-      overflow: hidden;
-      border: 1px solid rgba(65, 245, 155, 0.3);
-      background: rgba(65, 245, 155, 0.08);
-    }
-
-    .meter div {
-      height: 100%;
-      width: 92%;
-      background: var(--green);
     }
 
     .hero-copy {
@@ -521,7 +508,6 @@
     <nav class="nav" aria-label="Page sections">
       <a href="#proof">Proof</a>
       <a href="#pillars">Pillars</a>
-      <a href="#demo">Demo</a>
       <a href="#self-host">Self-host</a>
     </nav>
   </header>
@@ -541,15 +527,16 @@
           <div class="node n5">Stark</div>
         </div>
         <aside class="hud-panel audit">
+          <span class="shot-label">Example</span>
           <strong>Trust Center</strong>
-          <p>chain verified - no tampering detected</p>
-          <div class="meter"><div></div></div>
-          <p><span class="green">local-first</span> by default, cloud opt-in by agent.</p>
+          <p>Chain intact: 128 sealed entries</p>
+          <p><span class="green">No cloud model configured</span></p>
         </aside>
         <aside class="hud-panel brief">
+          <span class="shot-label">Example</span>
           <strong>Morning Brief</strong>
-          <p>3 follow-ups, 1 approval, 0 silent irreversible actions.</p>
-          <p><span class="violet">living memory</span> feeds tomorrow from what happened today.</p>
+          <p>3 follow-ups, 1 approval waiting for you.</p>
+          <p><span class="violet">living memory</span>, once switched on, carries today into tomorrow.</p>
         </aside>
       </div>
 
@@ -559,31 +546,30 @@
         <p class="tagline">The AI that works while you sleep.</p>
         <p class="lede">
           A local-first personal AI operating system with 16 specialist agents, governed autonomy,
-          living memory, an approval queue, and a tamper-evident audit log. It runs on your own
-          hardware for $0/month; your data stays home unless you explicitly opt an agent into the
-          cloud.
+          opt-in living memory, an approval queue, and a hash-chained audit log. It runs on your own
+          hardware for $0/month, and no cloud model is used until you connect one yourself.
         </p>
         <div class="buttons" aria-label="Primary actions">
-          <a class="button primary" href="../../README.md">Self-host now</a>
+          <a class="button primary" href="https://github.com/andrei649/jarvis-hub#readme">Self-host now</a>
           <a class="button" href="#self-host">See how it installs</a>
         </div>
         <ul class="hero-points" aria-label="Key proof points">
           <li>16 agents</li>
           <li>Governed autonomy</li>
-          <li>Living memory</li>
+          <li>Opt-in living memory</li>
           <li>Zero cloud by default</li>
-          <li>Tamper-evident audit</li>
+          <li>Hash-chained audit</li>
           <li>$0 / month</li>
         </ul>
       </div>
     </section>
 
-    <section id="proof" class="proof-strip" aria-label="Verified product proof">
-      <div class="metric"><strong>17</strong><span>specialist agents</span></div>
-      <div class="metric"><strong>3,800+</strong><span>automated tests</span></div>
-      <div class="metric"><strong>363</strong><span>HTTP routes</span></div>
-      <div class="metric"><strong>7</strong><span>channels</span></div>
-      <div class="metric"><strong>$0</strong><span>monthly runtime meter</span></div>
+    <section id="proof" class="proof-strip" aria-label="Product counts">
+      <div class="metric"><strong>16</strong><span>specialist agents</span></div>
+      <div class="metric"><strong>40,000+</strong><span>automated backend tests</span></div>
+      <div class="metric"><strong>1,000+</strong><span>HTTP routes</span></div>
+      <div class="metric"><strong>3</strong><span>channels: web, voice and Telegram</span></div>
+      <div class="metric"><strong>$0</strong><span>a month on local models</span></div>
     </section>
 
     <section id="pillars" class="section" aria-labelledby="pillars-title">
@@ -597,21 +583,19 @@
         <div class="pillars">
           <article class="pillar">
             <h3>Private by architecture</h3>
-            <p>Local inference through LM Studio or Ollama. Cloud access is opt-in per agent, and strict-local agents are code-enforced to stay on the machine.</p>
+            <p>Local inference through LM Studio or Ollama. Cloud models are used only after you connect one. Frigga, Ultron and Howard are code-enforced never to use one; Athena is cloud-only and stays unavailable until you connect one.</p>
           </article>
           <article class="pillar">
             <h3>Proactive, not reactive</h3>
-            <p>A self-tasking queue can work around the clock, escalate what needs a decision, and learn which repeat approvals no longer deserve an interruption.</p>
+            <p>A self-tasking queue works around the clock, does the reversible things itself, and brings you what needs a decision.</p>
           </article>
           <article class="pillar">
             <h3>Governed, provably</h3>
-            <p>Every meaningful action passes the risk policy, approval queue, and tamper-evident audit log. The visible product is the control surface, not a staged demo.</p>
+            <p>Every autonomous action is checked against the risk policy and recorded in the hash-chained audit log. What cannot be undone waits in the approval queue, except a payment inside your spending caps. Set NERVA_AUDIT_KEY to make the log tamper-evident: an edited entry cannot be resealed without the key.</p>
           </article>
         </div>
       </div>
     </section>
-
-    
 
     <section id="self-host" class="section install" aria-labelledby="self-host-title">
       <div class="section-inner">
@@ -621,14 +605,19 @@
           <article class="install-box">
             <p>
               Nerva is built for a local machine first: Python, FastAPI, LM Studio/Ollama, and
-              the HUD served from the repo. The business-model honesty check is simple: the core
+              the interface served from the repo. The business-model honesty check is simple: the core
               system must be useful before it asks for a metered cloud dependency.
+            </p>
+            <p>
+              Voice needs one more install: faster-whisper, so that it can hear you. Of the speech engines
+              you can add, Piper and Kokoro speak on your machine; edge-tts is a Microsoft cloud service.
+              Telegram needs a bot of your own and the number of your chat with it. Living memory is off until you switch it on in Settings.
             </p>
           </article>
           <article class="install-box">
             <pre class="command-line">Windows: INSTALL.bat
 macOS/Linux: ./install.sh
-HUD: python serve.py</pre>
+Start it: python serve.py</pre>
           </article>
         </div>
       </div>

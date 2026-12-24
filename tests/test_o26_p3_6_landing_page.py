@@ -1,15 +1,103 @@
+import json
+import os
+import re
+import shutil
+import subprocess
+from html.parser import HTMLParser
 from pathlib import Path
 
+import pytest
 import yaml
+
+from tests.platform_marks import file_browser_posix
 
 ROOT = Path(__file__).resolve().parents[1]
 LANDING = ROOT / "marketing" / "landing" / "index.html"
 SHOT_LIST = ROOT / "marketing" / "landing" / "demo-shot-list.md"
 README = ROOT / "marketing" / "landing" / "README.md"
+ANNOUNCEMENT = ROOT / "docs" / "marketing" / "ANNOUNCEMENT.md"
+TEASER = ROOT / "docs" / "marketing" / "TEASER_PACK.md"
+DESIGN_BRIEF = ROOT / "docs" / "marketing" / "DESIGN_BRIEF.md"
+RUNBOOK = ROOT / "docs" / "marketing" / "FOOTAGE_RUNBOOK.md"
+FOOTAGE_RUNNER = ROOT / "scripts" / "hud_footage.mjs"
+STATUS = json.loads((ROOT / "project-status.json").read_text(encoding="utf-8"))
+
+# The one address the page may leave its own folder for.
+REPO_URL = "https://github.com/andrei649/jarvis-hub"
+# Copy that states a number or a channel. All of it is pasted in public as it stands.
+COUNTED = (LANDING, ANNOUNCEMENT, TEASER, DESIGN_BRIEF)
+# Channels and products that were removed; none may be offered to a reader again.
+REMOVED = ("discord", "slack", "whatsapp", "matrix", "ntfy", "worldview", "osint")
+_WORDS = {"fourteen": 14, "fifteen": 15, "sixteen": 16, "seventeen": 17, "eighteen": 18}
 
 
 def _read(path: Path) -> str:
     return path.read_text(encoding="utf-8")
+
+
+class _Page(HTMLParser):
+    """The page as a browser sees it: links, ids, loaded resources, and text per element."""
+
+    VOID = {"meta", "br", "img", "link", "input", "hr", "source"}
+
+    def __init__(self, html: str):
+        super().__init__(convert_charrefs=True)
+        self.links, self.ids, self.loads, self.tags = [], set(), [], []
+        self.panels, self.metrics, self._open = [], [], []
+        self.feed(html)
+        self.close()
+
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        self.tags.append(tag)
+        if attrs.get("id"):
+            self.ids.add(attrs["id"])
+        if tag == "a":
+            self.links.append(attrs.get("href"))
+        self.loads += [(tag, name) for name in
+                       ("src", "srcset", "poster", "data", "action", "background", "style")
+                       if name in attrs]
+        if tag in self.VOID:
+            return
+        classes = (attrs.get("class") or "").split()
+        box = [] if {"hud-panel", "metric"} & set(classes) else None
+        if box is not None:
+            (self.panels if "hud-panel" in classes else self.metrics).append(box)
+        self._open.append((tag, box))
+
+    def handle_endtag(self, tag):
+        while self._open and self._open.pop()[0] != tag:
+            pass
+
+    def handle_data(self, data):
+        for _tag, box in self._open:
+            if box is not None and data.strip():
+                box.append(data.strip())
+
+
+def _agent_claims(text: str) -> list[int]:
+    """Every "N agents" / "N specialist agents" in *text*, digits or words, over line breaks."""
+    text = re.sub(r"[\s>*]+", " ", text)
+    found = re.findall(r"\b(\w+) (?:specialist )?agents\b", text, re.IGNORECASE)
+    return [int(n) if n.isdigit() else _WORDS[n.lower()]
+            for n in found if n.isdigit() or n.lower() in _WORDS]
+
+
+def _channels() -> set[str]:
+    """The channel adapters that ship, read from the code rather than listed again here."""
+    names = set()
+    for path in (ROOT / "agents" / "core" / "channels").glob("*.py"):
+        names |= set(re.findall(r"^class (\w+)Channel\(ChannelAdapter\)", _read(path), re.M))
+    return {name.lower() for name in names}
+
+
+def _is_true_floor(claim: int, actual: int) -> bool:
+    """"N+" is true while the product has at least N, and still says something above half of it.
+
+    A floor, not the exact count: the counts move every day, and a page on somebody else's
+    host does not move with them.
+    """
+    return claim <= actual < 2 * claim
 
 
 def _active_agents() -> int:
@@ -30,15 +118,303 @@ def _active_agents() -> int:
 
 def test_landing_page_is_self_contained_static_html():
     html = _read(LANDING)
+    page = _Page(html)
 
     assert "<style>" in html
-    assert "<script" not in html.lower()
+    # One plain link to the repository is the only address in the file; nothing is loaded.
     assert "http://" not in html.lower()
-    assert "https://" not in html.lower()
+    assert html.lower().count("https://") == html.count(f'<a class="button primary" href="{REPO_URL}') == 1
+    assert not re.search(r"""["'(=]\s*//""", html), "a protocol-relative address loads from outside"
+    assert page.loads == []
+    assert not {"script", "link", "iframe", "object", "embed", "img", "video", "audio", "source",
+                "form", "base", "svg"} & set(page.tags)
+    assert "@import" not in html.lower()
+    assert "http-equiv" not in html.lower()
     assert "fetch(" not in html
     assert "xmlhttprequest" not in html.lower()
     assert "sendbeacon" not in html.lower()
     assert "url(" not in html.lower()
+
+
+def test_every_link_works_when_the_page_is_hosted_alone():
+    page = _Page(_read(LANDING))
+
+    outside = [link for link in page.links if not link.startswith("#")]
+    assert outside == [f"{REPO_URL}#readme"]
+    assert not [link for link in page.links if link.startswith("../")]
+    dead = [link for link in page.links if link.startswith("#") and link[1:] not in page.ids]
+    assert dead == []
+    # The installer clones the same repository, so the page and the product agree on its address.
+    assert REPO_URL in _read(ROOT / "install.sh")
+
+
+def test_the_agent_count_equals_project_status_everywhere_it_is_written():
+    assert STATUS["active_agents"] == _active_agents()
+    for path in COUNTED:
+        claims = _agent_claims(_read(path))
+        assert claims, f"{path.name} states no agent count"
+        assert set(claims) == {STATUS["active_agents"]}, f"{path.name} claims {claims}"
+
+
+def test_the_proof_strip_states_counts_the_product_has():
+    metrics = {label: value for value, label in _Page(_read(LANDING)).metrics}
+
+    assert metrics["specialist agents"] == str(STATUS["active_agents"])
+    for label, actual in (("automated backend tests", STATUS["tests"]["backend"]),
+                          ("HTTP routes", STATUS["routes"])):
+        floor = re.fullmatch(r"([\d,]+)\+", metrics[label])
+        assert floor, f"{label}: {metrics[label]!r} is not a floor"
+        assert _is_true_floor(int(floor[1].replace(",", "")), actual), (label, metrics[label], actual)
+    channels = _channels()
+    named = next(label for label in metrics if label.startswith("channels"))
+    assert metrics[named] == str(len(channels))
+    assert set(re.findall(r"\w+", named.lower())) - {"channels", "and"} == channels
+    assert len(metrics) == 5 and any(value == "$0" for value in metrics.values())
+
+
+def test_the_announcement_and_design_brief_state_counts_the_product_has():
+    for path in (ANNOUNCEMENT, DESIGN_BRIEF):
+        text = _read(path)
+        tests = re.findall(r"([\d,]+)\+ (?:automated |Python |backend )*tests", text)
+        routes = re.findall(r"([\d,]+)\+ HTTP routes", text)
+        assert tests and routes, path.name
+        for claim in tests:
+            assert _is_true_floor(int(claim.replace(",", "")), STATUS["tests"]["backend"]), (path.name, claim)
+        for claim in routes:
+            assert _is_true_floor(int(claim.replace(",", "")), STATUS["routes"]), (path.name, claim)
+        assert "363" not in text
+        assert f"{len(_channels())} channels" in text
+    bench = yaml.safe_load(_read(ROOT / "agents" / "_system" / "agents.yaml"))["bench"]
+    assert f"a bench of {len(bench)} more" in _read(ANNOUNCEMENT)
+
+
+@pytest.mark.parametrize("path", [*COUNTED, SHOT_LIST, RUNBOOK], ids=lambda path: path.name)
+def test_no_removed_channel_or_product_is_offered(path):
+    text = _read(path).lower()
+    assert [name for name in REMOVED if re.search(rf"\b{name}\b", text)] == []
+
+
+def test_every_sample_card_on_the_page_says_it_is_an_example():
+    """The two cards show made-up values, so each one says so itself, in visible text."""
+    panels = _Page(_read(LANDING)).panels
+    assert len(panels) == 2
+    for text in panels:
+        assert text[0].startswith("Example"), text
+
+
+def _snippets(path: Path) -> list[str]:
+    """*path* cut into the pieces a person copies: a paragraph, a list item, a table row, a
+    block of the page, its description. Each is pasted alone, so each has to be true alone.
+    """
+    text = _read(path)
+    if path.suffix == ".html":
+        described = re.findall(r'name="description" content="([^"]+)"', text)
+        pieces = re.split(r"</?(?:p|li|div|h\d|article|aside|footer)\b[^>]*>", text.split("<body>")[1])
+        pieces = described + [re.sub(r"<[^>]+>", "", piece) for piece in pieces]
+    else:
+        text = re.sub(r"^> ?", "", text, flags=re.M)
+        pieces = re.split(r"\n\s*\n|\n(?=\s*- |\s*\d+\. |\||#)", text)
+    return [flat for piece in pieces if (flat := re.sub(r"[\s*]+", " ", piece).strip())]
+
+
+# What a reader is promised, and the words that have to stand beside it in the same snippet.
+CONDITIONAL_PROMISES = {
+    "tamper evidence needs the key": (r"tamper", r"NERVA_AUDIT_KEY"),
+    "living memory is opt-in": (r"living memory", r"opt-in|switch(?:ed)? (?:it |living memory )?on|turns them on"),
+    "the brief needs a bot and the owner's chat": (r"brief each morning", r"Telegram.* which chat is yours"),
+    "the approval card needs both too": (r"to approve on Telegram|approval card", r"which chat is yours"),
+    "skill signatures are optional": (r"signed skills", r"you can require"),
+}
+
+
+@pytest.mark.parametrize("path", [*COUNTED, SHOT_LIST], ids=lambda path: path.name)
+@pytest.mark.parametrize("promise", CONDITIONAL_PROMISES)
+def test_a_snippet_pasted_alone_says_what_has_to_be_switched_on(path, promise):
+    wanted, condition = CONDITIONAL_PROMISES[promise]
+    snippets = _snippets(path)
+    assert len(snippets) > 5
+    assert [s for s in snippets if re.search(wanted, s, re.I) and not re.search(condition, s, re.I)] == []
+
+
+# Copy a launch text is taken from. MOONSHOT.md is left out: it states the vision, not the product.
+PUBLIC_COPY = sorted({
+    *COUNTED, SHOT_LIST, RUNBOOK, ROOT / "README.md", ROOT / "GO_LIVE_PLAN.md", ROOT / "docs" / "BRAND_BOOK.md",
+    ROOT / "docs" / "FEATURES.md", *(ROOT / "marketing").rglob("*.md"),
+})
+FEWER_QUESTIONS = re.compile(
+    r"stops? (?:re-?)?asking|\bask(?:s|ing)? (?:you )?less|fewer (?:questions|approvals|interruptions)"
+    r"|earn(?:s|ing)? (?:its )?autonomy|approve enough"
+    r"|\blearns?\b.{0,30}\b(?:ask|asking|approvals?|interrupt\w*)\b", re.I)
+
+
+def test_no_public_copy_promises_that_nerva_learns_to_ask_less():
+    """Under no condition: the next test shows that the setting for it does not make it true."""
+    broken = [(path.name, snippet[:160]) for path in PUBLIC_COPY for snippet in _snippets(path)
+              if FEWER_QUESTIONS.search(snippet)]
+    assert broken == []
+
+
+def test_earned_autonomy_never_removes_an_approval_request():
+    """Why the copy may not promise it. When the product changes, this fails and the copy may too."""
+    from agents.core.autonomy.policy import ASK, AutonomyPolicy
+    from agents.core.capability_manifests import ACTION_CAPABILITY_MANIFESTS
+
+    def perfect(_kind):
+        return {"total": 1000, "confidence": 0.99}
+
+    asked = 0
+    for mode in ("auto", "ask", "off"):
+        shipped = AutonomyPolicy(mode=mode)
+        earned = AutonomyPolicy(mode=mode, earned_autonomy_enabled=True, outcome_provider=perfect)
+        for kind in ACTION_CAPABILITY_MANIFESTS:
+            for payload in ({}, {"reversible": False}, {"amount": 10}, {"amount": 500}, {"blast_radius": 0.9}):
+                for floor in (None, 0, 1, 2, 3):
+                    action = {"kind": kind, **payload}
+                    before = shipped.decide(action, tier_floor=floor).outcome
+                    after = earned.decide(action, tier_floor=floor).outcome
+                    assert (before == ASK) == (after == ASK), (mode, action, floor, before, after)
+                    asked += before == ASK
+    assert asked > 1000
+
+
+def test_the_copy_conditions_match_the_defaults_that_ship():
+    """What the conditions above lean on. When a default changes, the copy may change too."""
+    from agents.core.llm.hybrid_router import CLOUD_ONLY_AGENTS, LOCAL_ONLY_AGENTS
+    from agents.core.settings_db import DEFAULTS
+
+    defaults = {(row["category"], row["key"]): row["value"] for row in DEFAULTS}
+    assert defaults["autonomy", "owner_chat_id"] == ""
+    assert defaults["cognition", "enabled"] is False
+    # Without a key the chain proves integrity only (AuditLog.chain_status).
+    env = _read(ROOT / ".env.example")
+    assert re.search(r"^NERVA_AUDIT_KEY=$", env, re.M)
+    assert re.search(r"^NERVA_REQUIRE_SIGNED_SKILLS=0$", env, re.M)
+    for text in (re.sub(r"\s+", " ", _read(p)) for p in (LANDING, ANNOUNCEMENT)):
+        assert "NERVA_AUDIT_KEY" in text
+        # Not every agent runs without a cloud model, and three never use one.
+        for name in CLOUD_ONLY_AGENTS | LOCAL_ONLY_AGENTS:
+            assert name.capitalize() in text
+        assert "never leaves your machine" not in text
+    without_cloud = STATUS["active_agents"] - len(CLOUD_ONLY_AGENTS)
+    assert f"{without_cloud} of them need no cloud model" in _read(TEASER)
+
+
+def test_voice_is_offered_with_what_the_installer_does_not_add():
+    for name in ("requirements.txt", "requirements-beta.txt"):
+        assert not re.search(r"^(?:faster-whisper|edge-tts|kokoro|piper)", _read(ROOT / name), re.M | re.I)
+    for text in (re.sub(r"\s+", " ", _read(p)) for p in (LANDING, ANNOUNCEMENT)):
+        assert "Voice needs one more install: faster-whisper" in text
+        assert "Piper and Kokoro speak on your machine" in text
+        assert re.search(r"edge-tts[^.]* is a Microsoft cloud service", text)
+
+
+OWNER_CHAT = 4242
+
+
+class _Phone:
+    """The Telegram channel as the hub drives it, delivering to a list."""
+
+    allowed_users: list = []
+
+    def __init__(self):
+        self.cards, self.messages, self.on_callback = [], [], None
+
+    async def send_card(self, chat_id, card):
+        self.cards.append((chat_id, card))
+        return True
+
+    async def send(self, text, chat_id=None, **_kwargs):
+        self.messages.append((chat_id, text))
+        return True
+
+
+def _held_sender(folder: Path) -> str:
+    """What the Pairing page shows after the owner writes to a new bot from a private chat."""
+    from agents.core.channels.pairing import SenderPairing
+
+    pairing = SenderPairing(folder / "pairing.json")
+    assert not pairing.gate_inbound("telegram", str(OWNER_CHAT))["allowed"]
+    (held,) = pairing.list_senders()
+    assert (held["status"], held["name"]) == ("pending", str(OWNER_CHAT))
+    return held["name"]
+
+
+@file_browser_posix
+async def test_the_filmed_approval_runs_after_the_owner_signs_in_every_mode(tmp_path, monkeypatch):
+    """The footage runbook's section 6.3, step by step, on the hub's own queue and executor."""
+    from agents.core import settings_db
+    from agents.core.autonomy import mode as mode_module
+    from agents.core.config import JarvisConfig
+    from agents.core.orchestrator import Orchestrator
+    from agents.core.routers import files
+
+    recipe = _read(RUNBOOK).split("### §6.3")[1].split("\n## ")[0]
+    assert "NERVA_FILE_BROWSER_DIRS" in recipe and "old-notes.txt" in recipe
+    assert "approval mode to *Ask*" not in recipe
+    assert "TELEGRAM_BOT_TOKEN" in recipe and "AUTONOMY_OWNER_CHAT_ID" in recipe
+
+    folder = tmp_path / "nerva-footage"
+    folder.mkdir()
+    monkeypatch.setenv("JARVIS_HOME", str(tmp_path / "data"))
+    monkeypatch.delenv("JARVIS_FILE_BROWSER_DIRS", raising=False)
+    monkeypatch.setenv("NERVA_FILE_BROWSER_DIRS", str(folder))
+    monkeypatch.setattr(settings_db, "DB_PATH", tmp_path / "settings.db")
+    monkeypatch.setattr(settings_db, "_initialized", False)
+    monkeypatch.setattr(settings_db, "_wal_set", False)
+    orch = Orchestrator(JarvisConfig())
+    monkeypatch.setattr(files, "get_orch", lambda: orch)
+    monkeypatch.setenv("AUTONOMY_OWNER_CHAT_ID", "")
+    phone = _Phone()
+
+    try:
+        orch.load_runtime_settings()
+        orch.autonomy_queue.initialize()
+        orch.autonomy.executor = orch._autonomy.build_executor().execute      # as the hub does at boot
+        orch.channels["telegram"] = phone
+        # A bot alone delivers nothing: neither the card nor the morning brief has a chat to go to.
+        orch._autonomy.wire()
+        assert orch.autonomy.notifier is None
+        assert await orch._scheduler.run_daily_digest("morning") == {"_scheduler_status": "failed"}
+        # With the chat the recipe reads off the Pairing page, both arrive there.
+        monkeypatch.setenv("AUTONOMY_OWNER_CHAT_ID", _held_sender(tmp_path))
+        orch._autonomy.wire()
+        assert await orch._scheduler.run_daily_digest("morning") is None
+        assert [chat for chat, _text in phone.messages] == [OWNER_CHAT]
+        # A perfect record and the setting on change nothing below: every delete still waits.
+        orch.autonomy.policy.earned_autonomy_enabled = True
+        orch.autonomy.policy.outcome_provider = lambda _kind: {"total": 1000, "confidence": 0.99}
+        for number, approval_mode in enumerate(mode_module.MODES, 1):
+            mode_module.set_global_mode(orch, approval_mode, actor="admin", surface="test")
+            note = folder / "old-notes.txt"
+            note.write_text("Notes from last spring\n", encoding="utf-8")
+            root = json.loads((await files.files_roots()).body)["roots"][0]["id"]
+            answer = await files.files_delete(files.FilesTargetBody(root=root, path=note.name))
+            task_id = json.loads(answer.body)["pending"]
+            await orch.autonomy.settle_pushes()
+            chat, card = phone.cards[-1]
+            assert (len(phone.cards), chat) == (number, OWNER_CHAT)
+            buttons = {b["callback_data"] for row in card["reply_markup"]["inline_keyboard"] for b in row}
+            assert f"aut:{task_id}:accept" in buttons
+            await orch.autonomy.tick()
+            assert orch.autonomy_queue.get(task_id).status == "blocked" and note.exists()
+
+            if number == 1:      # the button on the phone; a stranger's tap decides nothing
+                assert await phone.on_callback(task_id, "accept", chat_id=77, user_id=77) is None
+                assert await phone.on_callback(task_id, "accept", chat_id=OWNER_CHAT, user_id=OWNER_CHAT)
+            else:
+                await orch.autonomy.apply_decision(task_id, "accept", "admin")
+            await orch.autonomy.tick()
+            done = orch.autonomy_queue.get(task_id)
+            assert (done.status, note.exists()) == ("done", False), (approval_mode, done.result)
+    finally:
+        await orch.aclose()
+
+
+def test_marketing_documents_link_only_to_files_that_exist():
+    for path in (ANNOUNCEMENT, TEASER, DESIGN_BRIEF, RUNBOOK, SHOT_LIST, README):
+        for target in re.findall(r"\]\(([^)#]+)[^)]*\)", _read(path)):
+            if not target.startswith("https://"):
+                assert (path.parent / target).exists(), f"{path.name} links to {target}"
 
 
 def test_landing_page_uses_brand_tokens_and_verified_copy():
@@ -59,7 +435,7 @@ def test_landing_page_uses_brand_tokens_and_verified_copy():
         f"{_active_agents()} specialist agents",
         "governed autonomy",
         "approval queue",
-        "tamper-evident audit log",
+        "hash-chained audit log",
         "living memory",
         "$0/month",
     ]
@@ -81,11 +457,18 @@ def test_demo_shot_list_matches_teaser_pack_owner_scope():
         "Governed-autonomy moment",
         "Morning brief",
         "Frigga strict-local badge",
-        "WorldView globe",
     ]
 
     for shot in shots:
         assert shot in shot_list
+    # The teaser pack numbers the same shots, and the capture script films each of them.
+    section = _read(TEASER).split("## 6.")[1]
+    assert len(re.findall(r"^\d+\. \*\*", section, re.M)) == len(shots)
+    spec = _read(ROOT / "frontend" / "e2e" / "footage.spec.ts")
+    filmed = re.findall(r"^  \{ id: '([\w-]+)'", spec, re.M)
+    assert len(filmed) == len(shots)
+    for shot_id in filmed:
+        assert f"| `{shot_id}` |" in _read(RUNBOOK)
 
     assert "Owner records the actual footage in M4" in shot_list
     assert "Demo mode must be clearly badged" in shot_list
@@ -98,3 +481,33 @@ def test_landing_readme_documents_no_external_calls_contract():
     assert "No external scripts, stylesheets, fonts, images, or API calls" in readme
     assert "docs/marketing/TEASER_PACK.md" in readme
     assert "docs/BRAND_BOOK.md" in readme
+
+
+def test_the_footage_runner_starts_playwright_without_npx(tmp_path):
+    """On Windows `npx` is `npx.cmd`, which Node does not start without a shell."""
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node is not installed")
+    runner = tmp_path / "scripts" / "hud_footage.mjs"
+    bundle = tmp_path / "agents" / "web" / "v2" / "index.html"
+    cli = tmp_path / "frontend" / "node_modules" / "@playwright" / "test" / "cli.js"
+    for path in (runner, bundle, cli):
+        path.parent.mkdir(parents=True)
+    shutil.copyfile(FOOTAGE_RUNNER, runner)
+    bundle.write_text("<html></html>", encoding="utf-8")
+    cli.write_text("console.log('ran', process.argv.slice(2).join(' '), process.env.FOOTAGE,"
+                   " process.env.FOOTAGE_SOURCE); process.exit(7);\n", encoding="utf-8")
+    env = {**os.environ, "PATH": str(tmp_path)}
+
+    def film():
+        return subprocess.run([node, str(runner), "--source", "demo", "--shot", "hero"], env=env,
+                              capture_output=True, text=True, encoding="utf-8", timeout=60, check=False)
+
+    done = film()
+    assert "ran test --project=footage -g hero 1 demo" in done.stdout, done.stderr
+    assert done.returncode == 7
+
+    cli.unlink()
+    missing = film()
+    assert missing.returncode == 1
+    assert "npm ci" in missing.stderr

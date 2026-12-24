@@ -259,7 +259,7 @@ Chatbots are **reactive** — they wait for you. Workflow builders are **rigid**
 
 It doesn't wait to be asked. It monitors your system health, watches your email and calendar, scans its own logs for bugs, and consolidates every conversation into a knowledge graph every night. Every morning at 07:00 it delivers a prioritized brief.
 
-When it needs a decision, it sends a Telegram message with one-tap Approve/Reject. When you approve the same type of task 10 times in a row, it stops asking.
+When it needs a decision, it sends a Telegram message with one-tap Approve/Reject.
 
 ---
 
@@ -308,7 +308,7 @@ LM Studio + Ollama on local GPU. Zero API cost for 99% of tasks. Athena escalate
 
 > *"16 agents. One system. Your data stays home."*
 
-> *"Finally: an AI assistant that learns what to stop asking you."*
+> *"Finally: an AI that knows when to ask."*
 
 > *"From chat to cortex — the operating system for your life."*
 

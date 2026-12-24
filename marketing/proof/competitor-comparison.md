@@ -66,7 +66,7 @@ host wiring (OS overlay, screen-capture permission, OAuth setup), not new invent
 | **Governed autonomy** (approval queue) | ✅ | ❌ | ❌ | ❌ | ❌ |
 | **Tamper-evident audit log** | ✅ | ❌ | ❌ | ❌ | ❌ |
 | **Strict-local family agent** | ✅ | ❌ | ❌ | ❌ | ❌ |
-| Preference learning ("stops asking") | ✅ | ❌ | ◐ | ❌ | ◐ |
+| Preference learning (suggests which kinds of action to automate) | ◐ | ❌ | ◐ | ❌ | ◐ |
 | Open / self-hostable | ✅ | ✅ | ❌ | ✅ | ❌ |
 | Price | **$0/mo** | free | $50 dev | free/$ | $0–20/mo |
 

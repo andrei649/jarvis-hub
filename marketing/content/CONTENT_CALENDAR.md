@@ -19,7 +19,6 @@
 > Your assistant shouldn't wait to be asked.
 > Imagine 16 specialist agents that work 24/7 on *your* hardware — find their own work, do the safe
 > things silently, and ask you only when it matters.
-> Approve enough times, it learns to stop asking.
 
 **T-3 · Governance (the differentiator)**
 > The 2026 lesson: an autonomous AI agent with no brakes becomes the #1 infostealer target.
@@ -98,7 +97,7 @@
 
 1. We built the always-on AI agent everyone wanted in 2026 — with the governance, audit, and privacy the viral one was missing. Here's what's different. 🧵
 2. **It's local-first.** 16 specialist agents run on your own GPU via LM Studio/Ollama. Your calendar, email, family data — processed on your machine, not a hyperscaler's. $0/month.
-3. **It's proactive.** A self-tasking queue runs 24/7. It finds its own work, does reversible things silently, and escalates the rest. One tap to approve on Telegram. Approve enough → it stops asking.
+3. **It's proactive.** A self-tasking queue runs 24/7. It finds its own work, does reversible things silently, and escalates the rest. One tap to approve on Telegram.
 4. **It's governed.** Every action is risk-classified and gated: read-only and reversible run free; irreversible or costly wait for you. Every action lands in a tamper-evident, hash-chained audit log you can verify with one call.
 5. **It compounds.** Each night it reads the day's conversations into a knowledge graph and fuses that into every future answer. The longer you use it, the more it knows — zero config.
 6. **The proof it's real, not a demo:** during hardening, an audit caught that the *family* agent could fall back to the cloud if the local model was down. One line. Caught pre-launch. Now impossible by construction — with a test that fails if anyone reintroduces it. *That's what "governed" means here.*

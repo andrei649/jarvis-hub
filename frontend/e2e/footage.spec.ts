@@ -87,12 +87,6 @@ const SHOTS: Array<{ id: string; find: Way | null; title: string; teaser: string
   { id: 'strict-local', find: { query: 'Family', command: 'page:mode:family', path: '/v2/family', area: 'agents', mode: 'family' },
     title: 'Family · local-only',
     teaser: '§6.5 the strict-local / Frigga badge — the privacy proof point.' },
-  // §6.6 (WorldView globe, "optional") is deliberately absent: WorldView is a
-  // separate surface with its own server, not something this backend serves, so a
-  // clip of it cannot come from this lane. FOOTAGE_RUNBOOK.md says where it comes
-  // from instead. Adding a stub here would produce a file named worldview.webm
-  // containing something that is not WorldView, which is the exact failure mode the
-  // reuse rule exists to prevent.
 ];
 
 /* Both languages: in `live` the owner's synced appearance may say Romanian. */

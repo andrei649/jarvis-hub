@@ -47,8 +47,7 @@ ownership, privacy-by-architecture, governance, and $0 cost.
 2. **Why local-first** — data never leaves device/LAN; $0/mo; trains no one.
 3. **Governed, not just capable** — approval queue + tamper-evident audit log + strict-local family agent.
    *(These three are ours alone — brief §4.)*
-4. **Remembers like a brain** — knowledge graph + nightly consolidation + preference learning that
-   stops re-asking.
+4. **Remembers like a brain** — knowledge graph + nightly consolidation.
 5. **The last mile, closing** — floating-bar command service, one-hotkey screen reflex, and SaaS
    connectors: **cores built** (offline, tested); OS host overlay, screen-capture, and OAuth are the
    owner-gated wiring. *(Describe honestly — do not show as live.)*

@@ -21,9 +21,8 @@
 > What it is, in one paragraph: a personal AI operating system that runs **entirely on your own
 > hardware**. 16 specialist agents work 24/7 on your GPU (LM Studio / Ollama) — daily intel,
 > calendar, research, finance, home, family. Proactive, but with brakes: every autonomous action
-> passes a reversible/irreversible **approval queue** and lands in a **tamper-evident audit log**;
-> approve the same kind of thing enough times and it learns to stop asking. Memory compounds
-> nightly into a knowledge graph you can inspect, edit, and delete. The family agent **never
+> passes a reversible/irreversible **approval queue** and lands in a **tamper-evident audit log**.
+> Memory compounds nightly into a knowledge graph you can inspect, edit, and delete. The family agent **never
 > touches the internet** — enforced in code, not in a settings page. $0/month; cloud is a
 > per-agent opt-in.
 >

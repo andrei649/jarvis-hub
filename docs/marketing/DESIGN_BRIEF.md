@@ -49,7 +49,7 @@ a double rule under a total are the only ornaments, and both carry meaning.
 ## 2. Voice rules for any copy on an asset
 
 - Calm, specific, declarative. Butler, not hype-man.
-- Numbers over adjectives ("3,600+ tests, $0/month" beats "powerful").
+- Numbers over adjectives ("40,000+ tests, $0/month" beats "powerful").
 - Never: "revolutionary", "magic", "superhuman", "AI employee", "set and forget".
 - Always-true: every claim must trace to the repo (see the proof list in §5).
 
@@ -66,8 +66,8 @@ a double rule under a total are the only ornaments, and both carry meaning.
 
 ### B. The "three pillars" card — `1080 × 1080` (square, for social)
 Three registers, each opened by a 2px ink rule: a Barlow label + one Literata line:
-- `Private by architecture` — Local inference. Every cloud hop opt-in. Your data trains no one's model.
-- `Proactive, not reactive` — Works 24/7. Escalates only what matters. Learns to stop asking.
+- `Private by architecture` — Local inference. No cloud model until you connect one.
+- `Proactive, not reactive` — Works 24/7. Escalates only what matters.
 - `Governed, provably` — Every action sealed in the record; nothing risky without your signature.
 Lots of page around them. Wordmark small, bottom. No accent colour unless the card shows a signature.
 
@@ -104,16 +104,22 @@ badged — that honesty is the brand).
 
 ---
 
-## 5. Approved proof points (verified 2026-07-04 — safe to put on an asset)
+## 5. Approved proof points (safe to put on an asset)
+
+The counts are checked against `project-status.json` by `tests/test_o26_p3_6_landing_page.py`.
 
 Use these exact, conservative framings:
-- **16 specialist agents** (4 tiers) + 17 promotable bench agents.
-- **3,600+ automated Python tests** tracked in `STATUS.md`, plus frontend Vitest, mobile Jest, and Playwright HUD/flow suites.
-- **363 HTTP routes**; a real-time cockpit HUD; **7 channels** (web, voice, Telegram, Discord, Slack, email, sandbox).
-- **$0 / month** — local-first inference on owner hardware; cloud is per-agent opt-in.
-- **Tamper-evident audit log** (hash-chained, one-call integrity verify) · reversible/irreversible
-  **approval queue** · signed skills · kill-switch.
-- **Strict-local agents** (family, security, digital twin) — code-enforced to never reach the cloud.
+- **16 specialist agents** (4 tiers) + 14 promotable bench agents.
+- **40,000+ automated Python tests** tracked in `STATUS.md`, plus Vitest and Playwright suites for the interface.
+- **1,000+ HTTP routes**; one interface; **3 channels** (web, voice, Telegram).
+- **$0 / month** — local-first inference on owner hardware; no cloud model until the owner connects one.
+- **Hash-chained audit log** (one-call integrity verify; say "tamper-evident" only next to `NERVA_AUDIT_KEY`,
+  the key that makes it so) · reversible/irreversible **approval queue** · skill signatures the owner can
+  require · kill-switch.
+- **Living memory** is opt-in: say so wherever it is named.
+- Never say that approvals become rarer with use: a good record removes no approval request today.
+- **Strict-local agents** (family, security, digital twin) — code-enforced to never use a cloud model.
+  Athena is the opposite: cloud-only, unavailable until a cloud model is connected.
 - Runs on a **consumer GPU** via LM Studio / Ollama.
 
 > Since 2026-09-07 a ✅ in `BACKLOG.md` means *delivered*, not *proven* — so a capability claim also

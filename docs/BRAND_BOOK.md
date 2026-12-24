@@ -20,8 +20,7 @@
 
 **The category we create:** the **personal AI operating system** — not a chatbot, not a workflow
 builder. A persistent, proactive, *governed* cortex that runs on your own hardware, learns your
-life, finds its own work, and asks for a decision only when it genuinely needs one — then learns
-to stop asking.
+life, finds its own work, and asks for a decision only when it genuinely needs one.
 
 **The enemy:** renting your private life to a hyperscaler — and its mirror image, the ungoverned
 "viral agent" (the OpenClaw cautionary tale: plaintext secrets, unaudited autonomy, the #1
@@ -59,7 +58,7 @@ rename (owner task). Logo assets: `docs/brand/nerva-mark.svg` + `nerva-wordmark.
 
 **Secondary (rotate by context):**
 - *17 agents. One system. Your data stays home.*
-- *Finally: an AI assistant that learns what to stop asking you.*
+- *Finally: an AI that knows when to ask.*
 - *From chat to cortex — the operating system for your life.*
 - *Owned by you. Governed by you. $0/month.*
 
@@ -89,7 +88,7 @@ rename (owner task). Logo assets: `docs/brand/nerva-mark.svg` + `nerva-wordmark.
 |---|---|---|
 | **Private by architecture** | Your life never leaves your machine by default | Local LM Studio/Ollama inference; every cloud hop is per-agent opt-in; Frigga/Ultron/Howard are hard-coded `LOCAL_ONLY_AGENTS`; data trains no one's model |
 | **Governed autonomy** | It acts alone only where it's safe — and proves it | 4-tier risk policy (read-only → irreversible/money); approval inbox with one-tap Telegram decisions; tamper-evident Merkle audit log; signed skills, quarantine, kill-switch |
-| **It compounds** | More useful every week you use it | Nightly reflection → bi-temporal knowledge graph; fused recall (vector ⊕ graph RRF); preference learning ("learns to stop asking"); sleep-time consolidation |
+| **It compounds** | More useful every week you use it | Nightly reflection → bi-temporal knowledge graph; fused recall (vector ⊕ graph RRF); sleep-time consolidation |
 | **Production-grade** | Not a demo | **3,600+ automated Python tests** plus frontend Vitest, mobile Jest, and Playwright HUD/flow suites; 36× SQLite hot-path speedup; circuit breakers; CI + CodeQL; 363 HTTP routes; HUD/mobile approval queue and O26 quality gates merged |
 | **Yours, economically** | $0/month, no meter running | Runs on your GPU (~4B-active MoE); cloud only for explicitly approved agents; free self-host = the business model's honesty check |
 
@@ -301,8 +300,8 @@ hero until the demo GIF lands. (Before 2026-11-23 this was the HUD v2 cockpit on
    productionization layer is actively landing, with every principle (local-first, opt-in cloud,
    inspectable, budgeted interrupts)
    enforced in code, not in a values page.
-5. **The ask:** self-host it (one `INSTALL.bat` / `install.sh`), watch it earn autonomy one
-   approved action at a time.
+5. **The ask:** self-host it (one `INSTALL.bat` / `install.sh`), and sign its first
+   approved action.
 
 ---
 

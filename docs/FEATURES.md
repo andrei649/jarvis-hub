@@ -16,9 +16,10 @@
   for approval; the unifying **Action Kernel** mediation point (budgeted, auditable, revocable)
   is rolling out behind `JARVIS_ACTION_KERNEL` (opt-in while it hardens).
 - **Reversible/irreversible approval queue** — safe work happens silently; anything irreversible
-  or costly waits for your one-tap approval (web, Telegram, or the mobile app). With earned
-  autonomy switched on (`autonomy.earned_autonomy_enabled`, default off), approving the same
-  kind of action enough times lets the system *earn* the right to stop asking.
+  or costly waits for your one-tap approval (web, Telegram, or the mobile app). Earned
+  autonomy (`autonomy.earned_autonomy_enabled`, default off) never removes an approval request:
+  it only records an external action that already runs without one, and has a good record, as
+  `act` instead of `notify`.
 - **Tamper-evident audit log** — hash-chained (Merkle), with a one-call integrity check.
 - **Kill-switch, loop-breaker, quarantine, signed skills** — brakes that are code, not policy text.
 - **High-risk automation contracts** — payments, outbound calls, social posting, host control,
