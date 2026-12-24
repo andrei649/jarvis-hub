@@ -2427,7 +2427,7 @@ class Orchestrator:
     async def channel_handler(self, text: str, channel: str = "voice", **kwargs) -> Optional[str]:
         """Admit ingress before pending-input interception or conversation changes."""
         from .command_source import plaintext_restart
-        from .commands import _pause, _resume
+        from .commands import RECOVERY_HANDLERS
         from .restart_runtime import runtime_for
 
         runtime = runtime_for(self)
@@ -2446,7 +2446,7 @@ class Orchestrator:
                 command = registry.get(parsed[0]) if parsed else None
         # Only the actual built-in handlers get the recovery lane. Their normal
         # principal/access checks still run inside the admitted implementation.
-        control = command is not None and command.handler in (_pause, _resume)
+        control = command is not None and command.handler in RECOVERY_HANDLERS
         lease = runtime.acquire_control() if control else runtime.acquire("turn")
         if lease is None:
             # No model, pending-input mutation or outbound side effect is admitted.

@@ -686,6 +686,12 @@ def _resume(ctx: CommandContext) -> str:
     return "Emergency stop lifted; autonomous work resumes on the next tick." if estop.disengage() else "The emergency stop was not engaged."
 
 
+#: What still works while the hub drains for a restart: the emergency stop and its release.
+#: The handlers as :func:`build_default_registry` registers them (``channel_handler`` compares
+#: identity, so a command of the owner's that took one of these names gets no such lane).
+RECOVERY_HANDLERS = (_pause, _resume_hub)
+
+
 def _jobs(ctx: CommandContext) -> str:
     runner = getattr(ctx.orch, "jobs", None)
     if runner is None:
