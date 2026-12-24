@@ -55,6 +55,12 @@ runtime consent, and each conversation may spend $0.50. It runs against the same
 all three transports, and against a small standard-library server that needs no SDK. The last
 three rows of the table run over HTTP with JSON replies and against the standard-library server.
 
+With the Action Kernel on (`JARVIS_ACTION_KERNEL=1`) such a call is judged as a change on that server
+(`mcp.mutating`), once when the model asks and once more when the approved card runs. The kernel is told
+the server, its tool and the authority the card is bound to: the tool's definition, the address or
+command, and your grant. A stop of that one server (`mcp:<server>`) pressed after your approval holds the
+call back; `tests/test_h321_mcp_authority.py` runs both against the standard-library server.
+
 | The owner | Nerva result | Receipt |
 | --- | --- | --- |
 | Approves two cards and allows the tool once | One card runs. The other fails with `consent_required` | One `once` |

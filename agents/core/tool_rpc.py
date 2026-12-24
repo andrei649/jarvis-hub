@@ -275,6 +275,8 @@ _ANSWER_LABEL_KEYS = ("code_warnings", "code_warning_count")
 _PROPOSING_TOOLS = frozenset({"skill_propose", "propose_job"})
 
 _KIND_PREFIX = "toolrpc."
+#: H321 — a write on an MCP server whose definition, peer or grant cannot be told.
+_NO_AUTHORITY = "mcp_authority_unknown"
 _RISK_TIER = 2
 
 # ── H297: the result envelope ────────────────────────────────────────────────
@@ -569,6 +571,8 @@ class ToolRPCServer:
         self._visible: dict[str, Callable[[], bool]] = {}
         # H294 — what each registrar declared its tool stands on; read by the tool profile.
         self._available: dict[str, Callable[[], bool]] = {}
+        # H321 — the MCP server and the server's own tool a name stands for.
+        self._mcp_targets: dict[str, tuple[str, str]] = {}
         self._secrets = secret_broker
         self._enqueue = enqueue
         self._audit = audit
@@ -615,6 +619,7 @@ class ToolRPCServer:
         visible: Callable[[], bool] | None = None,
         replace: bool = False,
         available: Callable[[], bool] | None = None,
+        mcp_target: tuple[str, str] | None = None,
     ) -> "ToolRPCServer":
         """Expose one tool. ``gated=True`` ⇒ external/mutating ⇒ needs approval.
 
@@ -644,6 +649,12 @@ class ToolRPCServer:
         refuses a call whose approved card did not carry the class it belongs to —
         so a classed call can only ever run off an approval that named the class.
         Gated tools only: an ungated tool never produces a card to label.
+
+        ``mcp_target`` (H321) is ``(server, tool)`` for a tool that runs on a connected MCP
+        server. A gated one crosses the Action Kernel as ``mcp.mutating`` under that server's
+        name, with the class its classifier gave as the authority: the digest of the tool's
+        definition, its peer and the owner's grant that the approval card is bound to. A call
+        whose authority cannot be told is refused.
 
         ``gated_review`` is an async, registrar-owned continuation for a trusted
         custom intake. It sees the finalized arguments and persisted task id
@@ -746,6 +757,10 @@ class ToolRPCServer:
             raise ValueError("visible must be a zero-argument callable")
         if available is not None and not callable(available):
             raise ValueError("available must be a zero-argument callable")
+        if mcp_target is not None and not (
+                isinstance(mcp_target, tuple) and len(mcp_target) == 2
+                and all(isinstance(part, str) and part for part in mcp_target)):
+            raise ValueError("mcp_target must be the server's name and the tool's")
         if capability_id is not None:
             if (
                 not isinstance(capability_id, str)
@@ -817,6 +832,10 @@ class ToolRPCServer:
             self._available.pop(name, None)
         else:
             self._available[name] = available
+        if mcp_target is None:
+            self._mcp_targets.pop(name, None)
+        else:
+            self._mcp_targets[name] = mcp_target
         return self
 
     def availability_checks(self) -> dict[str, Callable[[], bool]]:
@@ -854,6 +873,7 @@ class ToolRPCServer:
         self._effects.pop(key, None)
         getattr(self, "_visible", {}).pop(key, None)
         self._available.pop(key, None)
+        self._mcp_targets.pop(key, None)
         current = asyncio.current_task()
         tasks = [task for task in tuple(spec.get("active_tasks", ())) if task is not current]
         if cancel_inflight:
@@ -1178,7 +1198,16 @@ class ToolRPCServer:
             # ORIZONT-24 K1 wave-3: mediate the gated tool through the Action Kernel
             # first (default-off). A DENY (halted kill-switch / over-budget / runaway
             # loop) refuses it before it even reaches the approval queue.
-            denied = self._kernel_denial(name, args, effective_actor)
+            authority = None
+            if self._is_mcp(name, spec):
+                bound, unknown = self._classify(spec, args)
+                if unknown is not None:
+                    self._record("toolrpc.classify_failed", f"{name}: {unknown}", agent=effective_actor)
+                    return refused(unknown)
+                authority = bound.get("class")
+                if authority is None or name not in self._mcp_targets:
+                    return refused(_NO_AUTHORITY)
+            denied = self._kernel_denial(name, args, effective_actor, authority=authority)
             if denied is not None:
                 self._record(
                     "toolrpc.kernel_denied",
@@ -1324,7 +1353,7 @@ class ToolRPCServer:
         if spec is None:
             record_tool_refused()
             return {"status": "failed", "reason": "tool_not_allowed", "tool": name}
-        if spec.get("capability_id") == f"tool:mcp.{name}" and not spec["gated"]:
+        if self._is_mcp(name, spec) and not spec["gated"]:
             record_tool_refused()
             return {"status": "failed", "reason": "approval_class_mismatch", "tool": name}
         args, denial = self._run_preflight(spec, args, name)
@@ -1375,7 +1404,11 @@ class ToolRPCServer:
                     "tool": name,
                 }
         if spec["gated"]:
-            denied = self._kernel_denial(name, args, effective_actor)
+            authority = labels.get("class") if self._is_mcp(name, spec) else None
+            if self._is_mcp(name, spec) and (authority is None or name not in self._mcp_targets):
+                record_tool_refused()
+                return {"status": "failed", "reason": _NO_AUTHORITY, "tool": name}
+            denied = self._kernel_denial(name, args, effective_actor, authority=authority)
             if denied is not None:
                 record_tool_refused()
                 self._record(
@@ -1394,7 +1427,7 @@ class ToolRPCServer:
             from .turn_outcome import file_execution_scope
 
             conversation = None
-            if spec.get("capability_id") == f"tool:mcp.{name}":
+            if self._is_mcp(name, spec):
                 # A card no conversation asked for counts for none, whatever the worker runs in.
                 conversation = ("", "")
                 try:
@@ -1653,12 +1686,20 @@ class ToolRPCServer:
             return frozenset(self._scrub(v) for v in obj)
         return obj
 
-    def _kernel_denial(self, name: str, args: dict, actor: str) -> Optional[str]:
+    def _is_mcp(self, name: str, spec: dict) -> bool:
+        return name in self._mcp_targets or spec.get("capability_id") == f"tool:mcp.{name}"
+
+    def _kernel_denial(self, name: str, args: dict, actor: str, *,
+                       authority: str | None = None) -> Optional[str]:
         """ORIZONT-24 K1 wave-3: ask the Action Kernel whether this gated tool may run.
 
         Returns a deny-reason string (block) or ``None`` (allow). Default-off: no kernel
         bound, or ``JARVIS_ACTION_KERNEL`` unset → ``None`` (unchanged behavior). Only the
         arg *keys* go in the payload, never values (which may carry secrets/PII).
+
+        H321: with *authority*, the call is a write on a connected MCP server. It crosses as
+        ``mcp.mutating``, in that server's own kill-switch scope, and names the server, its
+        tool and the authority the owner's card is bound to.
         """
         if self._kernel is None:
             return None
@@ -1666,11 +1707,21 @@ class ToolRPCServer:
         from agents.core.kernel import Action, Verdict, kernel_enabled
         if not kernel_enabled():
             return None
-        decision = self._kernel(Action(
-            kind="tool.rpc", agent=actor,
-            title=f"tool-rpc {name}",
-            payload={"tool": name, "args_keys": sorted((args or {}).keys()), "target": name},
-            origin=current_action_origin()))
+        payload = {"tool": name, "args_keys": sorted((args or {}).keys()), "target": name}
+        if authority is not None:
+            server, tool = self._mcp_targets[name]
+            decision = self._kernel(Action(
+                kind="mcp.mutating", agent=actor,
+                title=f"mcp write {server}: {tool}",
+                payload={**payload, "server": server, "mcp_tool": tool, "authority": authority},
+                scope=f"mcp:{server}",
+                origin=current_action_origin()))
+        else:
+            decision = self._kernel(Action(
+                kind="tool.rpc", agent=actor,
+                title=f"tool-rpc {name}",
+                payload=payload,
+                origin=current_action_origin()))
         return decision.reason if decision.verdict is Verdict.DENY else None
 
     def _record(self, action: str, why: str, **meta) -> None:

@@ -247,13 +247,15 @@ ACTION_CAPABILITY_MANIFESTS: dict[str, CapabilityManifest] = {
     ),
     "mcp.mutating": _action(
         "mcp.mutating",
-        "Invoke an identity-checked mutating MCP route tool.",
+        "Make a change through MCP: a connected server's tool after its approval card, or a hub "
+        "route for an identified MCP client.",
         required=("tool", "args"),
         supports=("tool-rpc", "mutate"),
         rollback=RollbackContract(
             mode="implementation_specific",
             description="Use the adapter rollback declared by the route specification.",
-            limitations="Unavailable when the adapter declares no compensating operation.",
+            limitations=("Unavailable when the adapter declares no compensating operation, and for a "
+                         "connected server, whose own effects Nerva cannot undo."),
         ),
         implementation="agents.core.mcp.route_tools:MutatingRouteTool.call",
     ),

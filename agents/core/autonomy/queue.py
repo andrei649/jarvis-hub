@@ -919,7 +919,7 @@ class TaskQueue:
                 return None
             value = self._mediation_classifier(str(kind))
             if value is None and self._is_live_gated_tool(str(kind)):
-                value = self._mediation_classifier("tool.rpc")
+                value = self._mediation_classifier(self._tool_contract(str(kind)))
             if isinstance(value, bool):
                 return value
             if value is None:
@@ -935,8 +935,15 @@ class TaskQueue:
 
     def bind_gated_tools(self, holds: Callable[[str], bool]) -> None:
         """Let the hub's tool server say which gated tools it holds right now. Such a tool's
-        card (``toolrpc.<name>``) is under the ``tool.rpc`` contract; no other kind is."""
+        card (``toolrpc.<name>``) is under the ``tool.rpc`` contract, or under ``mcp.mutating``
+        for a connected MCP server's tool (H321); no other kind is."""
         self._gated_tool = holds
+
+    @staticmethod
+    def _tool_contract(kind: str) -> str:
+        from ..mcp.schema_normalize import PROVIDER_NAME_PREFIX
+
+        return "mcp.mutating" if kind.startswith(f"toolrpc.{PROVIDER_NAME_PREFIX}") else "tool.rpc"
 
     def _is_live_gated_tool(self, kind: str) -> bool:
         prefix, _dot, name = kind.partition(".")
@@ -952,7 +959,7 @@ class TaskQueue:
         stays unclassified."""
         value = self._classification(row["kind"])
         if value is None and row["mediation_receipt"] and str(row["kind"]).startswith("toolrpc."):
-            return self._classification("tool.rpc")
+            return self._classification(self._tool_contract(str(row["kind"])))
         return value
 
     def _clock_ms(self) -> int:

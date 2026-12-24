@@ -54,7 +54,8 @@ ACTION_REGISTRY: dict[str, Mediation] = {
     # loop). The B3 strict-egress-downgrade audit landed earlier; this is the routing half.
     "plugin.egress": Mediation.KERNEL,
     # Wave 3 (in progress) — MCP mutating tools route through kernel.authorize after
-    # the per-identity gate (a DENY blocks the write: kill-switch / budget / loop).
+    # the per-identity gate (a DENY blocks the write: kill-switch / budget / loop). A write
+    # on a connected MCP server crosses under it too, at the ask and at the run (H321).
     "mcp.mutating": Mediation.KERNEL,
     # Owner-authorized local-model autonomy. Chat/MCP start-load-unload requests
     # fail closed unless the kernel is enabled and explicitly GRANTs this

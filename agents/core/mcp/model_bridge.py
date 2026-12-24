@@ -14,7 +14,9 @@ offers from, so every governance seam a built-in tool crosses applies to it unch
   provider serializers (Anthropic, OpenAI Chat, OpenAI Responses, xAI, Gemini) ship the
   same repaired shape;
 * a tool the server did not declare read-only is registered ``gated``: the call becomes
-  an approval card and runs only from :meth:`ToolRPCServer.execute` once approved;
+  an approval card and runs only from :meth:`ToolRPCServer.execute` once approved. It crosses
+  the Action Kernel as ``mcp.mutating``, with the server, its tool and the authority the card is
+  bound to (:meth:`MCPServer.card_class`), when it is asked for and again when it runs (H321);
 * every tool declares ``untrusted_output``: its result is fenced as data and raises the
   turn's taint (Hermes absorption 5a), and it is never parallel-safe (the server's
   concurrency is unknown).
@@ -229,6 +231,7 @@ class MCPModelBridge:
                         **({"classifier": self._classifier(str(row["server"]), str(row["tool"]),
                                                         str(row["definition_digest"]))}
                            if gated else {}),
+                        mcp_target=(str(row.get("server") or ""), str(row.get("tool") or "")),
                         description=_description(row),
                         input_schema=row.get("input_schema"),
                         capability_id=CAPABILITY_PREFIX + name,
