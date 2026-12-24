@@ -77,19 +77,20 @@ Governance (MOONSHOT §5):
   ``JARVIS_FILE_TOOLS`` is set. Roots come from ``JARVIS_FILE_ROOTS``
   (default ``data_path('workspace')``); the byte cap from
   ``JARVIS_FILE_MAX_BYTES`` (default 2 000 000).
-* H505 — beside the secret-looking names, the scope refuses by location: the
-  ``/etc/systemd`` tree and Nerva's own state in the data root it runs from
-  (:func:`_is_denied_system_or_hub_state` — the credential folders, the stores that
-  decide what the agent may do and who may command it, the listed state folders;
-  ``workspace/`` stays open).
+* H505 — beside the secret-looking names, the scope refuses by location
+  (:func:`_is_denied_system_or_hub_state`): the ``/etc/systemd`` tree, the credential
+  folders even when a root names one (:data:`_DENIED_DIRS`), and everything in
+  a data root of this installation — the running hub's, the unprofiled one, every other
+  profile's — except its content folders (:data:`_HUB_CONTENT_DIRS`: ``workspace/``,
+  ``outputs/``, …). The list names what is open, so a store nobody listed is refused.
   ``file_list`` and ``file_search`` meet entries without resolving each one, so they
   ask the same question (:func:`_state_denier`). ``JARVIS_FILE_WRITE_ROOTS`` confines
   ``file_write`` / ``file_patch`` / ``file_delete`` to narrower roots; a handler bound
   to a tree or a board card's workspace keeps it, and a setting that names only
   refused roots leaves nothing writable (:func:`_write_scope_from_env`). All of it is
   defence in depth for these six tools, not a sandbox: an approved terminal command is
-  not bound by it, and state in the data root that is not on the list stays reachable
-  under a root that covers the data root.
+  not bound by it, and a store its own setting (or a link) puts outside the data root is
+  an ordinary file there.
 * H661 — ``file_read`` pages (``offset`` / ``next_offset``), and the coordinator may
   hand it the tool-result spill directory as a read-only door (``spill_dirs``): an
   exact, absolute spill-file path is readable even when ``JARVIS_FILE_ROOTS`` points
@@ -142,6 +143,7 @@ import sys
 import tempfile
 import threading
 import time
+import unicodedata
 import uuid
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Mapping, Sequence
@@ -163,7 +165,13 @@ from agents.core.local_docs import (
     page_ranges,
     pdf_coverage_warning,
 )
-from agents.core.paths import data_path
+from agents.core.paths import (
+    data_path,
+    install_root,
+    is_profile_name,
+    profiles_root,
+    user_skills_dir,
+)
 from agents.core.tool_result_store import SPILL_DIRNAME as _SPILL_DIRNAME
 from agents.core.tool_result_store import is_reference as _is_spill_reference
 from agents.core.tool_rpc import (
@@ -289,10 +297,11 @@ MAX_GLOB_ALTERNATIVES = 32
 # filename or extension from the lists below, and any secret directory
 # component (``.ssh``, ``.aws``, ...). A doubtful case refuses — the safe side.
 SECRET_FILE_NAMES = frozenset({
-    ".env", ".envrc", ".netrc", ".npmrc", ".pypirc", ".htpasswd", ".pgpass",
+    ".env", ".envrc", ".netrc", "_netrc", ".npmrc", ".pypirc", ".htpasswd", ".pgpass",
     ".git-credentials", "credentials", "credentials.json", "secrets.yaml",
     "secrets.yml", "secrets.json", "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519",
-    "known_hosts", "authorized_keys", "shadow", "passwd", "sudoers", "master.key",
+    "known_hosts", "authorized_keys", "shadow", "shadow-", "gshadow", "gshadow-",
+    "passwd", "opasswd", "sudoers", "master.key",
 })
 SECRET_FILE_PREFIXES = (".env.", "id_rsa", "id_ed25519", "id_ecdsa", "id_dsa")
 SECRET_FILE_SUFFIXES = (
@@ -303,29 +312,36 @@ SECRET_PATH_PARTS = frozenset({
     ".ssh", ".aws", ".gnupg", ".azure", ".kube", ".docker", ".password-store",
     "Keychains", ".config/gcloud", ".config/gh", "sudoers.d", ".git",
 })
-_HUB_SELF_STATE_DIRS = frozenset({
-    "keys", "checkpoints", "file_snapshots", "sessions", "oauth",
-    "mcp_tokens", "mcp-tokens", "pairing", "secrets", "audit", "vector_memory",
-    # Where the hub keeps its credentials: the folders it never delivers a file from
-    # (``channels.media_delivery.protected_roots``) — ``security`` holds the secret store
-    # and its key, the token and sign-in databases and the audit log.
-    "security", "tokens", "vault", "config",
-    # These tools' own snapshots and checkpoint history (:class:`SnapshotStore`).
-    "file_tools",
-    # H346: what an undo puts back into an installed skill.
-    "skill_ledger",
+#: H505 — credential folders refused wherever they lie, a root the owner put on the folder
+#: itself included (:data:`SECRET_PATH_PARTS` only sees names *below* a root).
+_DENIED_DIRS = frozenset({
+    ".ssh", ".aws", ".gnupg", ".azure", ".kube", ".docker", ".password-store", "sudoers.d",
+    ".git",
 })
-_HUB_SELF_STATE_FILES = frozenset({
-    "settings.db", "memory.db", "autonomy.db", "audit.db", "sessions.db",
-    "state.db", "webhooks.json", "pairing.json", "auth_profiles.json",
-    # The stores that decide what the agent may do and who may command it.
-    "permissions.db", "action_approvals.json", "kill_switch.json", "sender_pairing.json",
-    # Who may command it from another machine: the A2A peers with the shared HMAC secrets
-    # they sign with, kept in clear (``a2a.DEFAULT_PATH``), the remote room members
-    # (``room_peers.DEFAULT_STATE_PATH``) and the OpenAI-compatible API's bearer keys
-    # (``openai_api.store.OpenAIApiStore``).
-    "a2a.json", "room_peers.json", "openai_api.db",
+#: The ones that take two names to recognise: the GitHub and Google Cloud sign-ins, the
+#: macOS keychains, and the folder that holds the hub's own backup and signing keys unless
+#: ``JARVIS_KEY_DIR`` moves it (``backup._key_dir``).
+_DENIED_DIR_PAIRS = frozenset({
+    (".config", "gh"), (".config", "gcloud"), (".config", "jarvis"), ("library", "keychains"),
 })
+
+#: H505 — the folders of a data root that hold content, not state. Everything else in a data
+#: root is refused, so a store that is added later is refused without being listed: to open a
+#: folder here, first check that no store, key or authority file lives in it
+#: (``research_reports`` holds its cipher key, ``media`` its device list). ``*`` is one name.
+_HUB_CONTENT_DIRS: tuple[tuple[str, ...], ...] = (
+    ("workspace",),                                      # the tools' default root, and spills
+    ("outputs",), ("reports",), ("media", "generated"),  # what the hub delivers files from
+    ("plans",),                                          # the file /plan names to the model
+    ("drive_ai",),                                       # the owner's synced Drive documents
+    ("souls",),                                          # a profile's personas: a write names
+                                                         # the class on its card (H506)
+    # A board card's own folder and the files attached to it, on the default board and on
+    # a named one (``kanban_db.workspaces_root`` / ``attachments_root``, home ``kanban``).
+    ("kanban", "kanban", "workspaces"), ("kanban", "kanban", "attachments"),
+    ("kanban", "kanban", "boards", "*", "workspaces"),
+    ("kanban", "kanban", "boards", "*", "attachments"),
+)
 
 SECRET_NAME_TOKENS = frozenset(
     {word for base in SECRET_ENV_SUBSTRINGS for word in (base, f"{base}S")}
@@ -377,44 +393,108 @@ def looks_secret_name(name: str) -> bool:
     return any(token in SECRET_NAME_TOKENS for token in _name_tokens(lowered))
 
 
-def _hub_state_roots() -> tuple[Path, Path] | None:
-    """``(data root, its default workspace)``, resolved — ``None`` when they cannot be."""
+def _fold(text: str) -> str:
+    """*text* as a case-insensitive file system compares names (macOS, Windows)."""
+    return (text if text.isascii() else unicodedata.normalize("NFC", text)).casefold()
+
+
+def _parts_below(path: Path, base: Path) -> tuple[str, ...] | None:
+    """*path*'s components below *base* (``()`` for *base* itself), or ``None`` outside it.
+
+    On a case-insensitive file system ``~/NERVA`` opens ``~/nerva`` and resolving keeps the
+    caller's spelling, so a prefix that differs only in case is asked of the file system.
+    """
+    depth = len(base.parts)
+    if path == base or base in path.parents:
+        return path.parts[depth:]
+    if len(path.parts) < depth:
+        return None
+    head = Path(*path.parts[:depth])
+    if _fold(str(head)) != _fold(str(base)):
+        return None
     try:
-        return data_path().resolve(), data_path("workspace").resolve()
+        same = os.path.samefile(head, base)
+    except FileNotFoundError:
+        same = False
+    except OSError:
+        same = True                 # it cannot be told apart from the data root
+    return path.parts[depth:] if same else None
+
+
+@dataclass(frozen=True)
+class _HubPlaces:
+    """Where this installation keeps its state (real paths)."""
+
+    data_roots: tuple[Path, ...]    # the running hub's, then the unprofiled one
+    profiles: tuple[Path, ...]      # hold every named profile's data root
+    beside: tuple[Path, ...]        # what the hub keeps next to a data root, all refused
+
+
+def _hub_places() -> _HubPlaces | None:
+    """The places, resolved now — ``None`` when the data root cannot be determined."""
+    try:
+        data, install = data_path(), install_root()
+        real = data.resolve()
+        roots = (real,) if install == data else tuple(dict.fromkeys((real, install.resolve())))
+        named = list(roots)
+        # A data root reached through a link has its neighbours beside the link.
+        named += [base.parent.resolve() / base.name
+                  for base in dict.fromkeys((data, install))
+                  if base.is_symlink() or (hasattr(base, "is_junction") and base.is_junction())]
+        beside = [base.parent / name for base in named
+                  for name in (f"{base.name}-forget-archives", f".{base.name}-channel-claims")]
+        skills = user_skills_dir()  # a packaged install's: a skill is changed by its own tools
+        if skills is not None:
+            beside.append(skills.resolve())
     except (OSError, RuntimeError):
         return None
+    return _HubPlaces(roots, tuple(profiles_root(base) for base in named), tuple(beside))
 
 
-def _is_denied_system_or_hub_state(resolved: Path, roots: tuple[Path, Path] | None = None) -> bool:
-    """H505: deny system credential/service trees and Nerva's own runtime state under JARVIS_HOME.
+def _is_hub_content(path: Path, parts: Sequence[str]) -> bool:
+    """True when *parts*, below a data root, are in a content folder (:data:`_HUB_CONTENT_DIRS`)
+    or name an existing folder on the way to one, which a listing shows and a walk enters."""
+    names = tuple(_fold(part) for part in parts)
+    for shape in _HUB_CONTENT_DIRS:
+        if all(want in ("*", name) for want, name in zip(shape, names, strict=False)) and (
+                len(names) >= len(shape) or path.is_dir()):
+            return True
+    return False
 
-    *roots* is :func:`_hub_state_roots` when the caller already holds it (a listing or a
-    walk asks about many paths); without it the data root is located here.
+
+def _is_denied_system_or_hub_state(resolved: Path, places: _HubPlaces | None = None) -> bool:
+    """H505: deny system service and credential trees, and Nerva's own runtime state.
+
+    In a data root only :data:`_HUB_CONTENT_DIRS` is open. *places* is :func:`_hub_places`
+    when the caller already holds it (a listing or a walk asks about many paths); without
+    it they are located here. When they cannot be located, nothing can be told apart from
+    the hub's state and everything is refused.
     """
     posix = resolved.as_posix()
     if posix == "/etc/systemd" or posix.startswith("/etc/systemd/"):
         return True
-    roots = roots or _hub_state_roots()
-    if roots is None:
-        return False
-    data_root, ws_root = roots
-    if resolved == ws_root or ws_root in resolved.parents:
-        return False
-    if data_root not in resolved.parents:
-        return False
-    rel_parts = resolved.relative_to(data_root).parts
-    if not rel_parts:
-        return False
-    first = rel_parts[0].lower()
-    if first in _HUB_SELF_STATE_DIRS:
+    names = tuple(_fold(part) for part in resolved.parts)
+    if not _DENIED_DIRS.isdisjoint(names) or any(
+            pair in _DENIED_DIR_PAIRS for pair in zip(names, names[1:], strict=False)):
         return True
-    if len(rel_parts) == 1:
-        if first in _HUB_SELF_STATE_FILES:
+    places = places or _hub_places()
+    if places is None:
+        return True
+    for root in places.data_roots:
+        parts = _parts_below(resolved, root)
+        if parts and not _is_hub_content(resolved, parts):
             return True
-        if any(first == f"{db}{ext}" for db in _HUB_SELF_STATE_FILES if db.endswith(".db")
-               for ext in ("-wal", "-shm", "-journal")):
+    for folder in places.profiles:
+        parts = _parts_below(resolved, folder)
+        if not parts:
+            continue
+        if not is_profile_name(_fold(parts[0])):
+            return True             # what a removal or an import keeps between profiles
+        if len(parts) == 1:
+            return not resolved.is_dir()
+        if not _is_hub_content(resolved, parts[1:]):
             return True
-    return False
+    return any(_parts_below(resolved, folder) is not None for folder in places.beside)
 
 
 def _state_denier() -> Callable[[Path], bool]:
@@ -423,25 +503,50 @@ def _state_denier() -> Callable[[Path], bool]:
     ``file_list`` and ``file_search`` meet entries without resolving each through
     :meth:`FileScope.resolve`, so under a broad root (a home folder that also holds the
     data root) they would show, and search inside, what ``file_read`` refuses. They ask
-    here instead. The data root is located once, and an entry that cannot be refused —
-    outside ``/etc/systemd`` and the data root, or inside the default workspace — is
-    answered from its spelling, so a large tree pays no path arithmetic per entry. Every
-    other entry gets the scope's own answer. Entries must be real paths (no symlink in
-    them), as a walk that follows no link produces below a resolved directory.
+    here instead. The places are located once, and an entry that cannot be refused —
+    outside all of them, or inside the default workspace — is answered from its spelling,
+    so a large tree pays no path arithmetic per entry. Every other entry gets the scope's
+    own answer. Entries must be real paths (no symlink in them), as a walk that follows no
+    link produces below a directory the scope resolved (so none lies in a folder of
+    :data:`_DENIED_DIRS`), and the caller hides those folders by name (:func:`_has_secret_part`).
     """
-    roots = _hub_state_roots()
-    data = work = ""
-    if roots is not None:
-        data, work = (os.path.normcase(str(root)).rstrip(os.sep) + os.sep for root in roots)
+    places = _hub_places()
+    if places is None:
+        return lambda entry: True
+    guarded = tuple(_fold(str(base)) for base in
+                    (*places.data_roots, *places.profiles, *places.beside))
+    work = _fold(str(places.data_roots[0] / "workspace")) + os.sep
 
     def denied(entry: Path) -> bool:
-        if not entry.as_posix().startswith("/etc/systemd"):
-            spelled = os.path.normcase(str(entry))
-            if not data or not spelled.startswith(data) or spelled.startswith(work):
-                return False
-        return _is_denied_system_or_hub_state(entry, roots)
+        spelled = _fold(str(entry))
+        if ".config" not in spelled and not entry.as_posix().startswith("/etc/systemd") and (
+                spelled.startswith(work) or not spelled.startswith(guarded)):
+            return False
+        return _is_denied_system_or_hub_state(entry, places)
 
     return denied
+
+
+#: ``(setting, root)`` pairs already warned about: one warning each per process.
+_warned_state_roots: set[tuple[str, str]] = set()
+
+
+def _warn_refused_roots(setting: str, scope: FileScope) -> FileScope:
+    """Say once that a root *setting* names is itself refused by location (H505).
+
+    The root is kept: every path in it answers ``secret_path``, and a setting whose roots
+    are all refused must not fall back to one the owner did not name.
+    """
+    for root in scope.roots:
+        key = (setting, str(root))
+        if key not in _warned_state_roots and _is_denied_system_or_hub_state(root):
+            _warned_state_roots.add(key)
+            logger.warning(
+                "%s lists %s, which is a system or credential folder or part of Nerva's own "
+                "state, so the file tools refuse everything in it. In the data root they open "
+                "only %s; for other files name a folder outside the data root", setting, root,
+                ", ".join("/".join(shape) for shape in _HUB_CONTENT_DIRS))
+    return scope
 
 
 def _has_secret_part(relative_parts: Sequence[str]) -> bool:
@@ -595,7 +700,9 @@ class FileScope:
         default applies (:func:`_without_workspace_data`, BACKLOG NWS-17).
         """
         roots = _without_workspace_data(ROOTS_ENV, env_list(ROOTS_ENV))
-        return cls(roots or [str(data_path("workspace"))])
+        if not roots:
+            return cls([str(data_path("workspace"))])
+        return _warn_refused_roots(ROOTS_ENV, cls(roots))
 
     @property
     def roots(self) -> tuple[Path, ...]:
@@ -613,7 +720,8 @@ class FileScope:
         Refuses with :class:`FileScopeError`: ``bad_path`` (not a bounded string),
         ``outside_scope`` (lexically outside every root — ``..`` traversal
         included), ``symlink_escape`` (lexically inside, but a symlink points out)
-        and ``secret_path`` (a secret-looking name or directory component).
+        and ``secret_path`` (a secret-looking name or directory component, or a place
+        refused by location: :func:`_is_denied_system_or_hub_state`).
         """
         if not isinstance(path, str) or not path or len(path) > MAX_PATH_CHARS:
             raise FileScopeError("bad_path")
@@ -675,7 +783,7 @@ def _write_scope_from_env() -> FileScope | None:
         return None
     kept = _without_workspace_data(WRITE_ROOTS_ENV, named)
     if kept:
-        return FileScope(kept)
+        return _warn_refused_roots(WRITE_ROOTS_ENV, FileScope(kept))
     if not _warned_no_write_root:
         _warned_no_write_root = True
         logger.warning(

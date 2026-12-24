@@ -423,7 +423,7 @@ def attached_block() -> str:
 def complete(prefix: str, *, scope=None, limit: int = MAX_COMPLETIONS) -> list[dict]:
     """In-scope completions for what follows ``@file:`` (directories end with ``/``; a path
     with a space in it is quoted)."""
-    from .file_tools import FileScopeError, _has_secret_part
+    from .file_tools import FileScopeError, _has_secret_part, _state_denier
 
     text = str(prefix or "")
     if len(text) > 1024:        # a NUL or a bad path is refused by the scope below
@@ -432,10 +432,11 @@ def complete(prefix: str, *, scope=None, limit: int = MAX_COMPLETIONS) -> list[d
     root = scope.roots[0]
     head, _, stem = text.rpartition("/")
     try:
-        folder = scope.resolve(head) if head else root
+        folder = scope.resolve(head or str(root))
     except (FileScopeError, RuntimeError):
         return []
     items = []
+    denied = _state_denier()    # H505: what an @file: reference refuses by location is not offered
     try:
         entries = sorted(os.scandir(folder), key=lambda e: e.name)
     except OSError:             # missing, or not a directory
@@ -452,9 +453,10 @@ def complete(prefix: str, *, scope=None, limit: int = MAX_COMPLETIONS) -> list[d
             if scope.root_for(target.resolve()) is None:
                 continue
             relative = target.resolve().relative_to(scope.root_for(target.resolve())).parts
+            refused = denied(target.resolve())
         except (OSError, ValueError):
             continue
-        if _has_secret_part(relative):
+        if refused or _has_secret_part(relative):
             continue
         is_dir = entry.is_dir()
         path = f"{rel}{'/' if is_dir else ''}"

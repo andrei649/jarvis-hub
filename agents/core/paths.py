@@ -175,6 +175,11 @@ _PROFILE_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
 ROOT_OVERRIDES = ("JARVIS_HOME", "JARVIS_MEMORY_DIR", "JARVIS_USER_HOME")
 
 
+def is_profile_name(name: str) -> bool:
+    """True when *name* is spelled as a profile's name (it need not exist)."""
+    return _PROFILE_RE.fullmatch(name) is not None
+
+
 def _profile_raw(environ: "Mapping[str, str] | None" = None) -> str:
     if environ is not None:
         return str(environ.get(PROFILE_ENV, "") or "").strip()

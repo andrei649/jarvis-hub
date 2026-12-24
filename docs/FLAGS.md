@@ -228,19 +228,25 @@ root and these are still refused:
 
 - **Credential stores and secret-looking names** — `.ssh`, `.aws`, `.gnupg`, `.kube`, `.docker`,
   `.azure`, `.config/gh`, `.config/gcloud`, `.password-store`, `.git`; `.env`, `.envrc`, `.env.*`,
-  `.netrc`, `.pgpass`, `.npmrc`, `.pypirc`, `.git-credentials`; key and certificate files
+  `.netrc`, `_netrc`, `.pgpass`, `.npmrc`, `.pypirc`, `.git-credentials`; key and certificate files
   (`id_rsa*`, `*.pem`, `*.key`, …); and any name with a word such as `key`, `token`, `secret`,
   `password`, `credential` or `auth` in it as a whole word (`api_key.txt`, not `keyboard.md`).
-- **System files** — `passwd`, `shadow`, `sudoers`, `sudoers.d` and the `/etc/systemd` tree.
-- **Nerva's own state, in the data root it runs from** — the folders that hold its credentials
-  (`security`, `tokens`, `vault`, `secrets`, `config`, `oauth`, `keys`, `mcp_tokens`), the stores
-  that decide what the agent may do and who may command it (`settings.db`, `autonomy.db`,
-  `permissions.db`, `action_approvals.json`, `kill_switch.json`, `sender_pairing.json`,
-  `webhooks.json`; from another machine `a2a.json` — the A2A peers and the shared secrets they
-  sign with, kept in clear — `room_peers.json` and `openai_api.db`), these tools' own snapshots
-  (`file_tools`), and `sessions`, `checkpoints`, `vector_memory`, `audit`. The exact names are
-  `_HUB_SELF_STATE_DIRS` and `_HUB_SELF_STATE_FILES` in `agents/core/file_tools.py`. The data
-  root's `workspace/` folder stays yours to use.
+- **System files** — `passwd`, `opasswd`, `shadow`, `gshadow`, `sudoers`, `sudoers.d` and the
+  `/etc/systemd` tree.
+- **Everything in Nerva's data root except its content folders.** Open are `workspace/`,
+  `outputs/`, `reports/`, `media/generated/`, `plans/` (the files `/plan` writes), `drive_ai/` (your
+  synced Drive documents), `souls/` (a profile's personas; the card for a change says that the file
+  steers future runs) and, for the board, each card's own folder and attachments. All the rest
+  is refused without being listed by name — databases, consent and permission stores, hooks,
+  scripts, skills, sessions, logs, backups — so a store that a later version adds is refused too.
+  The open folders are `_HUB_CONTENT_DIRS` in `agents/core/file_tools.py`. The same holds for the
+  data root of every other profile of this installation and for what Nerva keeps beside a data root
+  (`…-forget-archives`, `.…-channel-claims`, a packaged install's `skills/`). `~/.config/jarvis`,
+  where backup and signing keys are kept, is refused as a whole.
+
+A root you put *on or inside* one of these folders (say `<data root>/logs` or `~/.ssh`) opens
+nothing: Nerva logs one WARNING with the setting and the folder. Move the files into `workspace/`, or
+name another folder.
 
 Any of these, named directly, gets `secret_path` from all six tools (`file_read`, `file_list`,
 `file_search`, `file_write`, `file_patch`, `file_delete`), and a refused write never becomes an
@@ -261,12 +267,10 @@ Unset or blank, a write may land wherever a read may.
 **Limits — defence in depth, not a sandbox.** All of this binds the six file tools only. A
 terminal command you approve runs as the hub's user under the terminal's own approval, not under
 this list or the write roots. Names are matched by convention, so a secret in an ordinarily named
-file is not recognised. Only the running hub's data root is recognised (another profile's, and
-the install root a profile runs beside, are ordinary folders), and state in it that is not listed
-above — `notes.json`, `run_history.json`, `payments.json`, `extensions/consent.json` or `logs/`,
-for example — stays reachable: do not put the data root, or a folder above it, in
-`JARVIS_FILE_ROOTS`. A restore you run yourself (`restore_snapshot`, a checkpoint rollback) is not
-held to the write roots.
+file is not recognised. A store you moved out of the data root, with its own setting (such as
+`JARVIS_KEY_DIR` or `JARVIS_FORGET_ARCHIVE_DIR`) or with a link, is an ordinary file where it now
+lies: do not put such a folder in `JARVIS_FILE_ROOTS`. A restore you run yourself
+(`restore_snapshot`, a checkpoint rollback) is not held to the write roots.
 
 **Cost:** the model loop can read and — after your approval — replace or delete files
 inside the roots you named. Snapshots have no retention/GC yet.
