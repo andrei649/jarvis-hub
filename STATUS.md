@@ -4,7 +4,7 @@
 
 The [current Hermes comparison](docs/research/2026-12-02-hermes-capability-refresh.md) covers changes since the [original 697 contracts](HERMES_STATUS.md). The original assessment preserves partial and excluded rows.
 
-> **Current version:** v1.0.0 · **Tests:** ~50,229 reported + frontend **6,314 vitest** + mobile **534 jest** · **HTTP routes:** 1161
+> **Current version:** v1.0.0 · **Tests:** ~51,573 reported + frontend **6,392 vitest** + mobile **534 jest** · **HTTP routes:** 1169
 >
 > These are tracked counts. See the [test results](docs/benchmarks/2026-12-02-workshop-comparison.md#order-table-release-checks) for passes, skips and failures. The tables below record earlier releases, including features later removed. Use the [backlog](BACKLOG.md) for current priorities.
 >
