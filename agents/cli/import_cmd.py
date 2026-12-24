@@ -20,6 +20,8 @@ from agents.core.skills.importer import (
 )
 
 _SECTIONS = ("skills", "persona", "memory", "tokens")
+_DEFAULT_ONLY = "skills,persona,memory"          # tokens are copied only when --only names them
+_ONLY_HELP = f"comma list: {','.join(_SECTIONS)} (default {_DEFAULT_ONLY}: tokens are copied only when named)"
 
 
 def _load_import_module():
@@ -37,7 +39,7 @@ def _data_root_for(ctx) -> Path:
 def register_parser(verbs):
     imp = verbs.add_parser(
         "import",
-        help="migrate skills, persona, memory and tokens from Hermes, OpenClaw, Claude Code or Codex (offline)",
+        help="migrate skills, persona, memory and, when named, tokens from Hermes, OpenClaw, Claude Code or Codex (offline)",
     )
     ops = imp.add_subparsers(dest="operation", required=True)
 
@@ -69,14 +71,14 @@ def register_parser(verbs):
     plan_p = ops.add_parser("plan", help="dry-run migration plan (writes nothing)")
     plan_p.add_argument("--from", dest="source", default="all", choices=(*MIGRATION_SOURCES, "all"))
     plan_p.add_argument("--home", default=None, help="home directory holding the installs (default ~)")
-    plan_p.add_argument("--only", default=",".join(_SECTIONS), help="comma list: skills,persona,memory,tokens")
+    plan_p.add_argument("--only", default=_DEFAULT_ONLY, help=_ONLY_HELP)
     plan_p.add_argument("--skills-dir", default=None)
     plan_p.add_argument("--json", action="store_true")
 
     apply_p = ops.add_parser("apply", help="apply governed migration (quarantined skills, queued memory)")
     apply_p.add_argument("--from", dest="source", default="all", choices=(*MIGRATION_SOURCES, "all"))
     apply_p.add_argument("--home", default=None, help="home directory holding the installs (default ~)")
-    apply_p.add_argument("--only", default=",".join(_SECTIONS), help="comma list: skills,persona,memory,tokens")
+    apply_p.add_argument("--only", default=_DEFAULT_ONLY, help=_ONLY_HELP)
     apply_p.add_argument("--skills-dir", default=None)
     apply_p.add_argument("--overwrite-tokens", action="store_true")
     apply_p.add_argument("--update", action="store_true", help="re-import changed skills into quarantine")
@@ -105,6 +107,9 @@ async def _run_migration(ns: argparse.Namespace, ctx, *, apply: bool) -> int:
     unknown = set(sections) - set(_SECTIONS)
     if unknown:
         ctx.err.write(f"unknown sections: {', '.join(sorted(unknown))}\n")
+        return 2
+    if getattr(ns, "overwrite_tokens", False) and (refused := ni.overwrite_needs_tokens(sections)):
+        ctx.err.write(refused + "\n")
         return 2
 
     home = Path(ns.home) if ns.home else None
@@ -158,6 +163,8 @@ async def _run_migration(ns: argparse.Namespace, ctx, *, apply: bool) -> int:
         ctx.say(f"→ {report['source']['source']} at {report['source']['root']} [{mode}]")
         for section in sections:
             ctx.say(ni._summary_line(section, report["sections"].get(section)))
+    if line := ni.tokens_left_line(reports):
+        ctx.say(line)
     if not apply:
         ctx.say("  (nothing written — run `nerva import apply` to execute)")
     return 0
@@ -343,6 +350,8 @@ def run(ns: argparse.Namespace, ctx) -> int:
             if rep.get("archive_dir"):
                 ctx.say(f"  archived backup: {rep['archive_dir']}")
         if dry:
+            if line := ni.cleanup_token_line(reports):
+                ctx.say(line)
             ctx.say("  (dry-run only — re-run with `--apply --confirm` to archive & remove)")
         return 0 if all(rep["ok"] for rep in reports) else 1
 

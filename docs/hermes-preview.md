@@ -28,6 +28,21 @@ Use a complete database backup if a journal is present. Never remove the origina
 
 Keep the original installation intact. Before switching, follow the [daily trial and rollback checks](WORKSHOP_ROADMAP.md).
 
+## Import skills, persona and memory
+
+This is a separate command with its own source selection. `--home` is the folder that contains `.hermes`. Put `-p NAME` before `import` for a named profile: everything it writes, `cleanup` archives included, then goes to that profile's folder, unless you choose another one with `--skills-dir` or `--archive-dir`.
+
+```text
+python -m agents.cli.nerva -p NAME import plan --from hermes --home "FOLDER_WITH_HERMES"
+python -m agents.cli.nerva -p NAME import apply --from hermes --home "FOLDER_WITH_HERMES"
+```
+
+Skills arrive quarantined, persona files become a preview, and memory facts wait in a queue file.
+
+Tokens stay where they are unless you name them. `plan` and `apply` say how many they found in the token files (`.env` for Hermes) and left behind. To include them, run the same command with `--only skills,persona,memory,tokens`. They are then saved in Nerva's encrypted store and never printed. `--overwrite-tokens` also needs `tokens` in `--only`. The count covers those files only: a key that you wrote into a memory note, a persona file or a skill is part of that text and is imported with it.
+
+`import cleanup` moves the old files, token files included, to an archive in the profile's folder. Import the tokens that you want in Nerva before you confirm it.
+
 ## Transfer selected conversations
 
 Use the same complete, offline `state.db` copy. Select the destination Nerva profile with `JARVIS_HOME` and, for a named profile, `-p NAME`. `--destination-root` must equal that selected profile's actual data root (`<JARVIS_HOME>-profiles/NAME` for a named profile). Stop its hub and coordinator first. The commands below use the default profile as an example; replace the quoted paths and IDs with your own local values.

@@ -30,7 +30,8 @@ What each foreign artefact becomes (and what it never becomes):
   nothing self-authorizes a knowledge-graph write. Injection-flagged lines are
   denied at the contract and reported, not queued.
 * **tokens**   (.env / openclaw.json / settings.json env) → ``SecretStore`` under the
-  original name, never printed (reports carry a masked form only).
+  original name, never printed (reports carry a masked form only). Copied only when
+  ``--only`` names ``tokens``; otherwise the report says how many were left behind.
 
 Default is a dry run that writes nothing; ``--apply`` is the owner's explicit
 opt-in. No network, no subprocesses, no symlink following.
@@ -82,6 +83,8 @@ KG_WRITE_KIND = "kg.write"
 SKILL_INSTALL_KIND = "skill.install"
 IMPORT_ORIGIN = "external"
 SECTIONS: tuple[str, ...] = ("skills", "persona", "memory", "tokens")
+#: What an import copies when the person names nothing: never the tokens.
+DEFAULT_SECTIONS: tuple[str, ...] = ("skills", "persona", "memory")
 
 _MAX_FACTS_PER_FILE = 200
 _MAX_OBJECT_CHARS = 500
@@ -350,6 +353,12 @@ class TokenCandidate:
         return {"name": self.name, "masked": self.masked, "origin_file": self.origin_file}
 
 
+def _token_name(key: str) -> str:
+    """*key* as a token name: unchanged when it is one, else the nearest that is (``my-key`` → ``my_key``)."""
+    name = re.sub(r"[^A-Za-z0-9_]", "_", key)[:128]
+    return f"_{name}"[:128] if name[:1].isdigit() else name
+
+
 def _strip_quotes(value: str) -> str:
     value = value.strip()
     if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
@@ -367,7 +376,7 @@ def parse_env_tokens(text: str, origin_file: str = "") -> tuple[TokenCandidate, 
             continue
         value = _strip_quotes(match.group(2))
         if value:
-            out.append(TokenCandidate(match.group(1), value, origin_file))
+            out.append(TokenCandidate(_token_name(match.group(1)), value, origin_file))
     return tuple(out)
 
 
@@ -397,7 +406,7 @@ def parse_json_tokens(text: str, origin_file: str = "", *, prefix: str = "") -> 
         # Claude Code settings.json carries plain env names — keep them verbatim.
         for key, value in data["env"].items():
             if isinstance(key, str) and isinstance(value, str) and value.strip() and _SECRET_NAME_RE.search(key):
-                out.append(TokenCandidate(key, value.strip(), origin_file))
+                out.append(TokenCandidate(_token_name(key), value.strip(), origin_file))
         data = {k: v for k, v in data.items() if k != "env"}
     _json_secret_walk(data, root, out, origin_file)
     return tuple(out)
@@ -417,7 +426,7 @@ def parse_toml_tokens(text: str, origin_file: str = "", *, prefix: str = "") -> 
     if isinstance(data.get("env"), dict):
         for key, value in data["env"].items():
             if isinstance(key, str) and isinstance(value, str) and value.strip() and _SECRET_NAME_RE.search(key):
-                out.append(TokenCandidate(key, value.strip(), origin_file))
+                out.append(TokenCandidate(_token_name(key), value.strip(), origin_file))
         data = {k: v for k, v in data.items() if k != "env"}
     _json_secret_walk(data, root, out, origin_file)
     return tuple(out)
@@ -431,12 +440,15 @@ def collect_tokens(source: DetectedSource) -> tuple[TokenCandidate, ...]:
             text = path.read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError):
             continue
-        if path.suffix == ".json":
-            items = parse_json_tokens(text, str(path), prefix=source.source.replace("-", "_"))
-        elif path.suffix == ".toml":
-            items = parse_toml_tokens(text, str(path), prefix=source.source.replace("-", "_"))
-        else:
-            items = parse_env_tokens(text, str(path))
+        try:
+            if path.suffix == ".json":
+                items = parse_json_tokens(text, str(path), prefix=source.source.replace("-", "_"))
+            elif path.suffix == ".toml":
+                items = parse_toml_tokens(text, str(path), prefix=source.source.replace("-", "_"))
+            else:
+                items = parse_env_tokens(text, str(path))
+        except RecursionError:                             # nested too deep to be a settings file
+            continue
         for item in items:
             if item.name not in seen:
                 seen.add(item.name)
@@ -887,6 +899,10 @@ class ImportRunner:
             report["sections"]["memory"] = self._memory(dry_run)
         if "tokens" in self.sections:
             report["sections"]["tokens"] = self._tokens(dry_run)
+        else:
+            report["tokens_left_behind"] = {
+                "count": len(collect_tokens(self.source)), "include_with": with_tokens(self.sections),
+            }
         return report
 
     async def plan(self) -> dict:
@@ -1088,6 +1104,38 @@ def _default_skills_dir() -> Path:
     return user_skills_dir() or (app_root() / "skills")
 
 
+def with_tokens(sections) -> str:
+    """The ``--only`` that adds the tokens to *sections*."""
+    return "--only " + ",".join([*(s for s in sections if s != "tokens"), "tokens"])
+
+
+def tokens_left_line(reports: list[dict]) -> str:
+    """One line on the tokens the person did not name, or "" when there are none."""
+    left = [(r["source"]["source"], r["tokens_left_behind"]) for r in reports if "tokens_left_behind" in r]
+    left = [(name, row) for name, row in left if row["count"]]
+    if not left:
+        return ""
+    total = sum(row["count"] for _name, row in left)
+    found = ", ".join(f"{name} {row['count']}" for name, row in left)
+    return (f"  ({total} token{'' if total == 1 else 's'} left behind, not copied: {found}. To include them, "
+            f"run the same command with {left[0][1]['include_with']})")
+
+
+def overwrite_needs_tokens(sections) -> str:
+    """Why ``--overwrite-tokens`` is refused for *sections*, or ""."""
+    if "tokens" in sections:
+        return ""
+    return f"--overwrite-tokens replaces saved tokens, so name them too: {with_tokens(sections)}"
+
+
+def cleanup_token_line(reports: list[dict]) -> str:
+    """What a cleanup preview says about token files, or "" when it found none."""
+    if not any(item["section"] == "tokens" for rep in reports for item in rep["items"]):
+        return ""
+    return ("  (token files go to the archive, not into Nerva. To keep their tokens in Nerva, first run "
+            "the import with --only tokens and the same --from and --home)")
+
+
 def _summary_line(section: str, rows) -> str:
     if rows is None:
         return f"  {section:8s} —"
@@ -1106,8 +1154,9 @@ def build_parser() -> argparse.ArgumentParser:
                         choices=(*MIGRATION_SOURCES, "all"))
     parser.add_argument("--home", default=None, help="home directory holding the installs (default ~)")
     parser.add_argument("--apply", action="store_true", help="write (default: dry run)")
-    parser.add_argument("--only", default=",".join(SECTIONS),
-                        help="comma list of sections: skills,persona,memory,tokens")
+    parser.add_argument("--only", default=",".join(DEFAULT_SECTIONS),
+                        help="comma list of sections: skills,persona,memory,tokens "
+                             "(default skills,persona,memory: tokens are copied only when named)")
     parser.add_argument("--skills-dir", default=None)
     parser.add_argument("--overwrite-tokens", action="store_true")
     parser.add_argument(
@@ -1504,8 +1553,14 @@ async def _main_async(args) -> int:
             if rep.get("archive_dir"):
                 print(f"  archived backup: {rep['archive_dir']}")
         if dry:
+            if line := cleanup_token_line(cleanup_reports):
+                print(line)
             print("  (nothing removed — re-run with --cleanup --apply --confirm to archive & remove)")
         return 0 if all(rep["ok"] for rep in cleanup_reports) else 1
+
+    if args.overwrite_tokens and (refused := overwrite_needs_tokens(sections)):
+        print(refused, file=sys.stderr)
+        return 2
 
     secret_store = None
     pending_store = None
@@ -1550,6 +1605,8 @@ async def _main_async(args) -> int:
             report["sections"].get("skills"), applied_update=args.apply and args.update
         ):
             print(line)
+    if line := tokens_left_line(reports):
+        print(line)
     if not args.apply:
         print("  (nothing written — re-run with --apply; memory facts still queue for your approval)")
     return 0
@@ -1560,7 +1617,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.preview_hermes:
         if (not args.source_root or not args.destination_root or args.apply or args.cleanup or
                 args.confirm or args.update or args.overwrite_tokens or args.home or args.skills_dir or
-                args.only != ",".join(SECTIONS) or args.source != "hermes"):
+                args.only != ",".join(DEFAULT_SECTIONS) or args.source != "hermes"):
             print("Preview needs --from hermes, --source-root and --destination-root without write options.", file=sys.stderr)
             return 2
         try:
