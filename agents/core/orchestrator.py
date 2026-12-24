@@ -4214,6 +4214,7 @@ class Orchestrator:
         hook_turn = _owner_hook_turn_started(text, channel, session_id)
         try:
             from .turn_compaction import TurnCompaction, compaction_scope
+            from .turn_usage import receipt_scope
 
             settings = getattr(self, "get_setting", None)
             settings = settings if callable(settings) else lambda _key, default: default
@@ -4243,7 +4244,7 @@ class Orchestrator:
                     owner=current_principal().admin is True,
                 )
             )
-            with compaction_scope(state), steer_scope, session_runtime.turn_scope(channel) as choices:
+            with compaction_scope(state), steer_scope, receipt_scope(), session_runtime.turn_scope(channel) as choices:
                 reply = await self._handle_input(text, channel, agent_override, session_id)
                 choices.replied = not is_failed_turn_reply(None, reply)
             settle_agent_turn()
@@ -4604,6 +4605,7 @@ class Orchestrator:
         hook_turn = _owner_hook_turn_started(text, channel, session_id)
         try:
             from .turn_compaction import TurnCompaction, compaction_scope
+            from .turn_usage import receipt_scope
 
             settings = getattr(self, "get_setting", None)
             settings = settings if callable(settings) else lambda _key, default: default
@@ -4633,7 +4635,7 @@ class Orchestrator:
                     owner=current_principal().admin is True,
                 )
             )
-            with compaction_scope(state), steer_scope, session_runtime.turn_scope(channel) as choices:
+            with compaction_scope(state), steer_scope, receipt_scope(), session_runtime.turn_scope(channel) as choices:
                 reply = await self._handle_input_stream(text, channel, on_token, agent_override, session_id)
                 choices.replied = not is_failed_turn_reply(None, reply)
             settle_agent_turn()

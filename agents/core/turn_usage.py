@@ -612,6 +612,19 @@ def current_turn_usage() -> TurnUsage | None:
 
 
 @contextmanager
+def receipt_scope():
+    """The collector of one turn: the caller's (the web chat reads it for its answer), or one of
+    its own when nobody opened one (a channel, a scheduled message), so the saved reply names
+    the models that were asked wherever the message came from."""
+    collector = _CURRENT.get()
+    if collector is not None and not collector._closed:
+        yield collector
+        return
+    with turn_usage_scope() as collector:
+        yield collector
+
+
+@contextmanager
 def separately_billed_run():
     """A run that writes its own cost rows before this scope ends (H374).
 

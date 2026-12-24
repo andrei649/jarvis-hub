@@ -419,6 +419,10 @@ async def test_a_telegram_turn_moves_to_a_cloud_model_with_the_prompt_the_first_
     assert hub.wires() == [("lm-studio", "first"), ("gemini", GEMINI), ("gemini", GEMINI)]
     # No per-send choice exists here, so the earlier turns go along, as the guide says.
     assert "PRIVATE_EARLIER_TURN" in json.dumps(hub.sent[1].body)
+    # The saved reply names the models that were asked, as one from the web chat does.
+    saved = (await hub.orch.memory.get_history(hub.sid))[-1]
+    assert saved["model_calls"] == [{"provider": "lm-studio", "model": "first"}, {"provider": "gemini", "model": GEMINI}]
+    assert (saved["reply_usage"]["api_calls"], saved["reply_usage"]["cost_basis"]) == (3, "unknown")
 
 
 async def test_a_larger_model_continues_a_conversation_that_filled_the_first_window(hub, monkeypatch):

@@ -7,12 +7,13 @@ Telegram chat. The model servers and Telegram are stand-ins on loopback, and eve
 the model that was used is also read off the request the stand-in received.
 """
 import json
+import re
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from tests.support.selection_world import Hub, Wire
+from tests.support.selection_world import SYNTHETIC, Hub, Wire
 
 pytestmark = pytest.mark.timeout(240)
 
@@ -138,3 +139,65 @@ def test_after_a_restart_the_chosen_model_is_active_and_each_earlier_reply_names
     replies = [turn for turn in turns if turn["role"] == "assistant"]
     assert [reply["model_calls"] for reply in replies] == [
         [{"provider": "ollama", "model": model}] for model in (DOWNLOADED, OTHER)]
+
+
+def used(hub, send):
+    """What one message resolved to: the server and model asked, the saved reply's receipt, the
+    route in the agent's run history and the address in the network ledger."""
+    def ledger():
+        return [row for row in hub.get("/api/admin/network/calls")["recent"] if row["plugin"].startswith("llm:")]
+
+    asked, runs, before = len(hub.wire.asked), hub.get("/api/agents/jarvis/history")["runs"], len(ledger())
+    session = send()
+    run = hub.until(lambda: next(iter(
+        row for row in hub.get("/api/agents/jarvis/history")["runs"][:1] if row not in runs), None),
+        "the message was not answered")
+    (host, path, model), = hub.wire.asked[asked:]
+    assert run["output_preview"] == f"{model} answers."
+    reply = hub.until(lambda: next(iter(
+        turn for turn in saved_turns(hub, session())[-1:] if turn["role"] == "assistant"), None),
+        "the reply was not saved")
+    call, = reply["model_calls"]
+    rows = ledger()
+    row, = rows[:len(rows) - before]
+    assert call["model"] == model
+    return {"provider": call["provider"], "model": model, "route": run["route"], "path": path,
+            "host": host, "ledger": (row["plugin"], row["host"], row.get("port"))}
+
+
+def in_terminal(hub):
+    def send():
+        session = json.loads(hub.cli("chat", "Good morning, hub.", "--json"))["session_id"]
+        return lambda: session
+    return used(hub, send)
+
+
+def in_telegram(hub):
+    def send():
+        hub.wire.message("Good morning, hub.")
+        return lambda: next(row["id"] for row in hub.get("/sessions")["sessions"]
+                            if re.match("ch_telegram_", row["id"]))
+    return used(hub, send)
+
+
+def test_the_terminal_and_a_telegram_chat_use_the_same_selected_provider_and_the_same_default(second):
+    def listed():
+        return json.loads(second.cli("provider", "custom", "list"))
+
+    here, port = f"127.0.0.1:{second.wire.port}", second.wire.port
+    default = {"provider": "ollama", "model": DOWNLOADED, "route": "local", "path": "/api/generate",
+               "host": here, "ledger": ("llm:ollama", "127.0.0.1", port)}
+    second.cli("provider", "custom", "create", "--key", "synth", "--name", "Synth", "--base-url",
+               f"{second.wire.url}/v1", "--model", SYNTHETIC, "--auth-type", "none", "--data-policy", "local")
+    row = listed()
+    second.cli("provider", "custom", "activate", "synth", "--revision", str(row["endpoints"][0]["revision"]),
+               "--choice-epoch", str(row["choice_epoch"]), "--acknowledge-unknown-price")
+    terminal, telegram = in_terminal(second), in_telegram(second)
+    assert terminal == telegram == {
+        "provider": "custom:synth", "model": SYNTHETIC, "route": "cloud-compatible",
+        "path": "/v1/chat/completions", "host": here, "ledger": ("llm:custom:synth", "127.0.0.1", port)}
+
+    second.cli("provider", "custom", "clear", "--choice-epoch", str(listed()["choice_epoch"]))
+    assert listed()["active"] is None
+    terminal, telegram = in_terminal(second), in_telegram(second)
+    assert terminal == telegram == default
