@@ -19506,6 +19506,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/admin/channels/{channel_id}/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Channel Test */
+        post: operations["channel_test_api_admin_channels__channel_id__test_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/channels/{channel_id}/activate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Channel Activate */
+        post: operations["channel_activate_api_admin_channels__channel_id__activate_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/gateways": {
         parameters: {
             query?: never;
@@ -27139,14 +27173,6 @@ export interface components {
              */
             as_of: string;
         };
-        /** TestBody */
-        TestBody: {
-            /**
-             * Model
-             * @default
-             */
-            model: string;
-        };
         /** TimelineEntryCreate */
         TimelineEntryCreate: {
             /**
@@ -28016,6 +28042,13 @@ export interface components {
              */
             switch: boolean;
         };
+        /** TestBody */
+        agents__core__routers__channel_config__TestBody: {
+            /** Token */
+            token?: string | null;
+            /** Proxy */
+            proxy?: string | null;
+        };
         /** BriefBody */
         agents__core__routers__creative__BriefBody: {
             /**
@@ -28075,6 +28108,14 @@ export interface components {
         agents__core__routers__gateways__LaunchBody: {
             /** Launch Mode */
             launch_mode: string;
+        };
+        /** TestBody */
+        agents__core__routers__integrations_setup__TestBody: {
+            /**
+             * Model
+             * @default
+             */
+            model: string;
         };
         /** BriefBody */
         agents__core__routers__market__BriefBody: {
@@ -44018,7 +44059,7 @@ export interface operations {
         };
         requestBody?: {
             content: {
-                "application/json": components["schemas"]["TestBody"] | null;
+                "application/json": components["schemas"]["agents__core__routers__integrations_setup__TestBody"] | null;
             };
         };
         responses: {
@@ -58210,6 +58251,72 @@ export interface operations {
             path: {
                 channel_id: string;
                 name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    channel_test_api_admin_channels__channel_id__test_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                channel_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["agents__core__routers__channel_config__TestBody"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    channel_activate_api_admin_channels__channel_id__activate_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                channel_id: string;
             };
             cookie?: never;
         };

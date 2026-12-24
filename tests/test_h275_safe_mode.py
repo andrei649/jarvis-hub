@@ -701,6 +701,9 @@ def test_every_reader_of_the_flag_only_leaves_something_out():
         "agents/core/mcp/client.py",
         # Only renders the manager's safe-mode refusal code.
         "agents/core/platform_commands.py",
+        # H017: name the refusal ChannelManager.activate gave; neither starts a channel in safe mode.
+        "agents/core/channels/setup_check.py",
+        "agents/core/routers/channel_config.py",
         # H507: an owner's off for the code-pattern warnings reads as on in safe mode.
         "agents/core/code_guidance.py",
         # H248: `--explain` names what a hub in safe mode uses instead of the value in effect.
