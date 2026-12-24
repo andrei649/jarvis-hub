@@ -825,7 +825,8 @@ async def test_the_recall_self_test_keeps_its_made_up_facts_out_of_the_owners_st
 
 async def test_facts_imported_on_the_command_line_are_queued_and_reach_no_store(graph_hub):  # noqa: F811
     """`nerva import apply` fills a queue file; the hub only offers it for review
-    (tests/test_sw02_imported_memory_review.py), whatever the switch says."""
+    (tests/test_sw02_imported_memory_review.py), whatever the switch says. The Move In page fills
+    the same file and hands it to the same review (tests/test_h642_migration_plan.py)."""
     from scripts import nerva_import
 
     fact = nerva_import.parse_memory_facts("- Name: Ana Test\n", "hermes", "MEMORY.md")[0]
@@ -833,7 +834,8 @@ async def test_facts_imported_on_the_command_line_are_queued_and_reach_no_store(
     assert waiting.enqueue(fact) and [row["status"] for row in waiting.list()] == [nerva_import.PENDING]
     readers = [file.relative_to(repo_root).as_posix() for file in (repo_root / "agents").rglob("*.py")
                if re.search(r"^[^#\n]*PendingMemoryStore\b", file.read_text(encoding="utf-8"), re.M)]
-    assert sorted(readers) == ["agents/cli/import_cmd.py", "agents/core/learning/imported_memory.py"]
+    assert sorted(readers) == ["agents/cli/import_cmd.py", "agents/core/learning/imported_memory.py",
+                               "agents/core/migration_plan.py"]
     (record,) = _pending(graph_hub)
     assert record["reason"] == "imported_memory" and record["status"] == "pending"
     assert graph_hub.graph.get_entity("Ana Test") is None and _rings(graph_hub) == ([], [])
