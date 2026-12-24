@@ -60,6 +60,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from agents.core import owner_clock
 from agents.core.autonomy.work_runs import TERMINAL_STATUSES
 
 logger = logging.getLogger("jarvis.schedule_runtime")
@@ -211,7 +212,7 @@ class ScheduleRuntime:
         self._barrier_active = barrier_active
         self.config = config or ScheduleConfig()
         self._clock = clock
-        self._local_hour = local_hour or (lambda: time.localtime().tm_hour)
+        self._local_hour = local_hour or (lambda: owner_clock.at().hour)
         # Last tick per run. In memory: after a restart every run is due again,
         # which is the safe direction — a missed tick costs a delay, an extra one
         # costs a step the ledger's budget already bounds.

@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { onOwnerSession } from '../../api/owner-session';
 import { historyOwnerKey } from '../../chat-history-search';
 import { createDraftCipher, openDraftCopy, type DraftCopy } from './draft-copy';
+import { showDateTime } from '../../clock';
 
 const prefix = 'nerva.chat.unsent.';
 const keys = () => Object.keys(localStorage).filter(k => k.startsWith(prefix)).sort().reverse();
@@ -168,7 +169,7 @@ function CopyDialog({ ro, title, revision, writer, pending, start, stop, close }
       <button type="button" disabled={busy} onClick={() => act('start')}>{ro ? 'Pornește salvarea' : 'Start saving'}</button>}
     {key ? <>
       <label>{ro ? 'Copie începută la' : 'Copy started'}<select disabled={busy} value={key} onChange={e => { select(e.target.value); show(null); ask(null); }}>
-        {list.map(k => <option key={k} value={k}>{new Date(Number(k.slice(prefix.length).split('.')[0])).toLocaleString()} · {k.slice(-6)}{writer?.key === k ? ' •' : ''}</option>)}
+        {list.map(k => <option key={k} value={k}>{showDateTime(Number(k.slice(prefix.length).split('.')[0]))} · {k.slice(-6)}{writer?.key === k ? ' •' : ''}</option>)}
       </select></label>
       <button type="button" disabled={busy} onClick={() => act('unlock')}>{ro ? 'Deblochează' : 'Unlock'}</button>
       <button type="button" disabled={busy} onClick={() => act('delete')}>{deletion?.key === key ? (ro ? 'Confirmă ștergerea' : 'Confirm deletion') : (ro ? 'Șterge copia' : 'Delete copy')}</button>

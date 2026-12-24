@@ -23,6 +23,7 @@ import { EditLearnedDialog, LEARNED_WHERE, RemoveLearnedDialog, removalVerb, typ
 import { LearnedList } from './memory-learned-list';
 import { BatchReferences } from './skill-batches';
 import { inpS } from '../panel-kit';
+import { showDateTime } from '../clock';
 
 const PAN_STEP = 40;
 const PLAY_STEPS = 40;
@@ -32,7 +33,7 @@ const DEBOUNCE_MS = 120;
 /* Total: a time the calendar cannot hold must never throw during render. */
 const fmt = (seconds: number) => {
   if (!Number.isFinite(seconds) || Math.abs(seconds) > MAX_TIME) return 'unknown time';
-  return new Date(seconds * 1000).toISOString().slice(0, 16).replace('T', ' ') + ' UTC';
+  return showDateTime(seconds * 1000);
 };
 const shorten = (text: string, max = 18) => (Array.from(text).length > max ? Array.from(text).slice(0, max - 1).join('') + '…' : text);
 

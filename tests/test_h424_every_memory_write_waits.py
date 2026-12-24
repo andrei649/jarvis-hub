@@ -76,9 +76,7 @@ async def test_a_clean_nights_findings_wait_while_the_switch_is_on_and_land_dire
 
 
 async def test_a_nights_findings_the_owner_rejected_are_not_asked_about_the_next_night(graph_hub, monkeypatch):  # noqa: F811
-    from datetime import date
-
-    from agents.core.autonomy import reflection
+    from agents.core import owner_clock
 
     hub = graph_hub  # noqa: F811
     await _end_turn(hub, "my sister Ana visits on Fridays", "Noted.")
@@ -87,18 +85,14 @@ async def test_a_nights_findings_the_owner_rejected_are_not_asked_about_the_next
     (record,) = _pending(hub)
     assert _decide(hub, record["id"], False).json()["status"] == "rejected"
 
-    class Tomorrow(date):
-        @classmethod
-        def today(cls):
-            return cls.fromordinal(date.today().toordinal() + 1)
-
-    monkeypatch.setattr(reflection, "date", Tomorrow)                      # the lesson's line carries its day
+    tomorrow = owner_clock.at(time.time() + 86_400)
+    monkeypatch.setattr(owner_clock, "at", lambda *_a: tomorrow)           # the lesson's line carries its day
     _restart(hub)
     await _nightly(hub, "web-1")
     assert _pending(hub) == []
     await _nightly(hub, "web-1", lessons=("Ana moved to the second floor",))
     (fresh,) = _pending(hub)
-    assert [op["text"] for op in fresh["operations"]] == [f"{Tomorrow.today()}: Ana moved to the second floor"]
+    assert [op["text"] for op in fresh["operations"]] == [f"{tomorrow.date()}: Ana moved to the second floor"]
     await _nightly(hub, "web-1", lessons=("Ana moved to the second floor",))
     assert [op["id"] for op in _pending(hub)] == [fresh["id"]]
 

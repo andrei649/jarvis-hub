@@ -18,9 +18,10 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import time
 from pathlib import Path
 from typing import Any
+
+from agents.core import owner_clock
 
 logger = logging.getLogger("jarvis.verify.command")
 
@@ -87,7 +88,7 @@ def _status_text(root: Path, facts, recipe, source: str) -> str:
     last = state.get("evidence") or {}
     summary = state["status"]
     if last:
-        when = time.strftime("%Y-%m-%d %H:%M", time.localtime(float(last["created_at"])))
+        when = owner_clock.shown(last["created_at"])
         summary += f" — last `{last['canonical']}` {last['status']} (exit {last['exit_code']}, {when})"
     lines.append(f"Evidence: {summary}")
     settings = config.load()
@@ -103,7 +104,7 @@ def _ledger_text(ctx: Any) -> str:
     check = evidence.verify_chain(audit)
     lines = [f"Evidence ledger: {check['n']} row(s); chain {'intact' if check['ok'] else 'BROKEN at row ' + str(check['bad_id']) + ' (' + check['reason'] + ')'}"]
     for row in rows:
-        when = time.strftime("%Y-%m-%d %H:%M", time.localtime(float(row["created_at"])))
+        when = owner_clock.shown(row["created_at"])
         anchored = "anchored" if row["audit_hash"] else "not anchored"
         lines.append(f"- #{row['id']} {when} {row['status']} {row['kind']}/{row['scope']} `{row['canonical']}` "
                      f"in {row['root']} ({anchored})")

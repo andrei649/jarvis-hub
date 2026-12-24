@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryGraphExplorer } from '../panels/memory-graph';
 import * as api from '../api/memory-graph';
+import { showDateTime } from '../clock';
 import { encodeMapCode } from '../api/memory-map-code';
 
 vi.mock('../api/memory-graph', async importOriginal => ({
@@ -183,7 +184,7 @@ describe('timeline scrubber', () => {
     expect(container.querySelectorAll('.kg-node')).toHaveLength(2);
     expect(node('andrei')).toBeTruthy();
     expect(screen.getByText('lives_in')).toBeTruthy();
-    expect(screen.getByText(/1970-01-01 00:04 UTC/)).toBeTruthy();
+    expect(screen.getByText((text) => text.includes(showDateTime(250_000)))).toBeTruthy();
   });
 
   it('switches to "what was true" and re-reads the same instant on the valid axis', async () => {

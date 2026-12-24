@@ -31,7 +31,7 @@ from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr, field_validator
 
-from agents.core import settings_db
+from agents.core import owner_clock, settings_db
 from agents.core.app_state import get_orch
 from agents.core.memory_tool import MAX_FACT_CHARS
 from agents.core.routers._deps import admin_guard, presented_capability, user_guard
@@ -152,6 +152,7 @@ async def dashboard():
         "weather": weather_data,
         "calendar": calendar_data,
         "notifications": notifications,
+        "timezone": (await asyncio.to_thread(owner_clock.zone)).key,      # H284: the page writes its dates in it
     })
 
 

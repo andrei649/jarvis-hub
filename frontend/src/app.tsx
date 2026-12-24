@@ -16,6 +16,7 @@ import React, { useState, useEffect, useLayoutEffect, useRef, useCallback, useMe
 import { V2, restoreDemoCorpora } from './data';
 import { localityFigure } from './locality';
 import { useClock, fmtTimeShort, Icon, ICONS } from './primitives';
+import { setClockLanguage } from './clock';
 import { CinemaMesh } from './shell';
 import { approvalIds, mergeToolEvent } from './turn-tools';
 import { bindings as shortcutBindings, firesInInputs, matchAction, useShortcutOverrides } from './shortcuts';
@@ -620,6 +621,7 @@ function App({ floating = false }: {
   const clock = useMinuteClock();
   const clockMinute = Math.floor(clock.getTime() / 60_000);
   const minuteClock = useMemo(() => new Date(clockMinute * 60_000), [clockMinute]);
+  setClockLanguage(lang);              // before the pages below write a date (H284)
   const t = V2.I18N[lang];
   // %-local is honest, in priority order: a real measured split from /api/analytics/
   // locality (the brand metric, from run-history routes) → strict-local proof (100%)

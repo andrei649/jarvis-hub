@@ -32,13 +32,14 @@ import { usePageHeader } from '../page-header';
 import { navigateHud } from '../hud-routing';
 import { useAppearanceContext } from '../theme/appearance-context';
 import { LABEL } from '../theme/type';
+import { onOwnerClock, two } from '../clock';
 
-/** H450 — a one-shot's time, in the viewer's clock: "once at 2026-10-01 09:00". */
+/** H450 — a one-shot's time, on the owner's clock: "once at 2026-10-01 09:00". */
 export function onceAt(job: any): string {
   const when = job?.run_at ? new Date(job.run_at) : null;
   if (!when || Number.isNaN(when.getTime())) return '';
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return `once at ${when.getFullYear()}-${pad(when.getMonth() + 1)}-${pad(when.getDate())} ${pad(when.getHours())}:${pad(when.getMinutes())}`;
+  const p = onOwnerClock(when);
+  return `once at ${p.year}-${two(p.month)}-${two(p.day)} ${two(p.hour)}:${two(p.minute)}`;
 }
 
 /** H687 — what happens next, as the hub reports it: a first run now, or the wait for the cadence. */

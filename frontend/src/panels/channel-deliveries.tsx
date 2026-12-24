@@ -3,6 +3,7 @@ import React, { useState } from 'react';
 import { apiPost } from '../api/client';
 import { mono, note, refusalReason, useApi } from '../panel-kit';
 import { LABEL_STRONG } from '../theme/type';
+import { showDateTime } from '../clock';
 
 export const CHANNEL_DELIVERIES_PATH = '/api/channels/deliveries?limit=50';
 
@@ -129,7 +130,7 @@ export function ChannelDeliveriesPanel() {
           <ul aria-label="dead delivery targets" style={{ listStyle: 'none', padding: 0, margin: '6px 0' }}>
             {view.dead_targets.map((dt) => (
               <li key={`${dt.channel}:${dt.target}`} style={{ display: 'flex', gap: 6, alignItems: 'center', fontSize: 'var(--n-fs-meta)', padding: '2px 0' }}>
-                <span style={mono}>{dt.channel} → {dt.target}</span> · {dt.reason} · {new Date(dt.marked * 1000).toLocaleString()}
+                <span style={mono}>{dt.channel} → {dt.target}</span> · {dt.reason} · {showDateTime(dt.marked * 1000)}
                 <button className="tool-btn" style={{ marginLeft: 'auto' }} onClick={() => liftDead(dt.channel, dt.target)}>lift gone flag</button>
               </li>
             ))}
@@ -140,7 +141,7 @@ export function ChannelDeliveriesPanel() {
           : <ol aria-label="recent delivery receipts" style={{ paddingLeft: 20, margin: '8px 0' }}>
               {view.deliveries.map((row) => <li key={row.id} style={{ fontSize: 'var(--n-fs-meta)', padding: '3px 0' }}>
                 <span style={mono}>{row.id}</span> · {row.channel} → {row.target} · {row.state}
-                {' · '}attempt {row.attempt} · {row.chars} characters · {new Date(row.updated * 1000).toLocaleString()}
+                {' · '}attempt {row.attempt} · {row.chars} characters · {showDateTime(row.updated * 1000)}
                 {row.error ? ` · ${row.error}` : ''}
               </li>)}
             </ol>}

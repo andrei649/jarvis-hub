@@ -19,6 +19,7 @@ import { apiGet, apiPost, apiDelete } from './api/client';
 import { Markdown } from './markdown';
 import { OfficeExportButton } from './office-export';
 import { WorkshopProjects, type WorkshopRef } from './workshop-projects';
+import { showDateTime } from './clock';
 
 /* Canvas bounds Markdown bodies to 4,000 chars (agents/core/canvas.py). Send no
    more than the backend keeps, and disclose visibly when the copy was cut. */
@@ -178,7 +179,7 @@ function ArtifactBody({ el, L }) {
 function fmtWhen(ts) {
   const n = Number(ts);
   if (!isFinite(n) || n <= 0) return '—';
-  try { return new Date(n * 1000).toLocaleString(); } catch { return '—'; }
+  return showDateTime(n * 1000) || '—';
 }
 
 function ArtifactCard({ el, L, onPin, onDelete, lang, exportAllowed }) {

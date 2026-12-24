@@ -5,6 +5,7 @@ import { ConfirmAction, RISK_TIER } from '../confirm';
 import { useRomanian } from './memory-removal';
 import { PackageScan, scanBlocks, type Scan } from './package-scan';
 import { SkillAsks, type Asks } from './skill-asks';
+import { showDateTime } from '../clock';
 
 type Revision = {
   revision: string; sha256: string; version: string; published_at: string;
@@ -106,7 +107,7 @@ export function MarketplacePanel() {
   };
   const published = (value: string) => {
     const date = new Date(value);
-    return Number.isNaN(date.getTime()) ? value : date.toLocaleString(ro ? 'ro-RO' : 'en');
+    return Number.isNaN(date.getTime()) ? value : showDateTime(date, ro ? 'ro' : 'en');
   };
   const facts = (revision: Revision) => <div style={{ ...noteS, margin: '4px 0 8px', overflowWrap: 'anywhere' }}>
     <div>{revision.description || t('No description', 'Fără descriere')}</div>

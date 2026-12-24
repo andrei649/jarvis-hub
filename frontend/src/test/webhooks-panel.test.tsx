@@ -7,6 +7,7 @@ import React from 'react';
 import { render, screen, waitFor, fireEvent, cleanup, act } from '@testing-library/react';
 import { DELIVER_ONLY_NEEDS_A_CHANNEL, DESTINATIONS, FILTER_NOT_JSON, REVIEW_NEEDS, WebhooksPanel, parseEvents, triggerUrl } from '../panels/webhooks';
 import { CONSOLE_PANELS } from '../console-routes';
+import { showDateTime } from '../clock';
 
 let hooks;
 let calls;
@@ -883,7 +884,7 @@ describe('WebhooksPanel H039', () => {
     expect(screen.getByText('2 rules')).toBeTruthy();
     fireEvent.click(screen.getByText('ci'));
     expect(screen.getByText(/4 filtered · last filtered: rule 2 \(deleted missing\)/)).toBeTruthy();
-    expect(screen.getByText(/last test 2026-09-21 \d\d:\d\d UTC · filtered: rule 1/)).toBeTruthy();
+    expect(screen.getByText((text) => text.includes(`last test ${showDateTime(1790000000_000)} · filtered: rule 1`))).toBeTruthy();
     expect(screen.getByLabelText('filter for ci').value).toBe(JSON.stringify(hooks[0].filter, null, 1));
   });
 

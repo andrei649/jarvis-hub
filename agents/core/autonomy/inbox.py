@@ -16,8 +16,10 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Optional, Tuple
+
+from agents.core import owner_clock
 
 # callback_data prefix; Telegram limits callback_data to 64 bytes.
 CALLBACK_PREFIX = "aut"
@@ -197,11 +199,11 @@ def is_decision_notification_leader(queue, task) -> bool:
     return group is None or group['leader_id'] == task_id
 
 
-def _deadline_utc(value: object) -> str | None:
+def _deadline(value: object) -> str | None:
     if not value:
         return None
     try:
-        return datetime.fromisoformat(str(value).replace("Z", "+00:00")).astimezone(UTC).strftime("%d.%m.%Y %H:%M")
+        return owner_clock.shown(datetime.fromisoformat(str(value).replace("Z", "+00:00")), "%d.%m.%Y %H:%M")
     except ValueError:
         return "necunoscut"
 
@@ -232,8 +234,8 @@ def build_decision_card(task, *, group: dict | None = None) -> dict:
     if payload.get("amount"):
         lines.append(f"_Sumă:_ {payload['amount']}")
     # H065: what silence does, on the card itself. No time limit never means it will run.
-    deadline = _deadline_utc(t.get("approval_deadline_at"))
-    lines.append(f"_Expiră:_ {deadline} UTC. Fără răspuns, nu rulează." if deadline
+    deadline = _deadline(t.get("approval_deadline_at"))
+    lines.append(f"_Expiră:_ {deadline}. Fără răspuns, nu rulează." if deadline
                  else "_Fără limită de timp:_ nu rulează până nu răspunzi.")
     # H065: the card carries a summary, so it approves nothing: the button and the command
     # show the request argument by argument, and approve exactly what they showed.

@@ -82,6 +82,7 @@
 import React, { useState } from 'react';
 import { useApi, arr, mono, note, asLive, Card, State, Row, Tag, act, inpS, taS, Json } from '../panel-kit';
 import { LABEL } from '../theme/type';
+import { showDateTime } from '../clock';
 
 const TRACES_PATH = '/api/workflows/traces';
 const HIER_PATH = '/api/workflows/hierarchical';
@@ -114,7 +115,7 @@ function rel(tsSec: any): string | null {
 function abs(tsSec: any): string | null {
   const n = Number(tsSec);
   if (!Number.isFinite(n) || n <= 0) return null;
-  try { return new Date(n * 1000).toLocaleString(); } catch { return null; }
+  return showDateTime(n * 1000) || null;
 }
 
 /* Messages, notes and hints are words: the interface face (contract §5). The few identifiers

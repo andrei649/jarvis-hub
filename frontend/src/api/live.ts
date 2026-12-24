@@ -13,6 +13,7 @@ import { useState, useEffect } from 'react';
 import { apiGet } from './client';
 import type { LocalModelRow } from './types';
 import { V2 } from '../data';
+import { showHour } from '../clock';
 
 const arr = (x: any, ...keys: string[]) => {
   if (Array.isArray(x)) return x;
@@ -325,7 +326,7 @@ function marketplaceSkills(raw: any[]) {
 
 function formatCommsTs(value: any): string {
   if (typeof value === 'number' && Number.isFinite(value)) {
-    return new Date(value * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    return showHour(value * 1000);
   }
   return text(value, 'live');
 }
@@ -356,7 +357,7 @@ function roomsToComms(rooms: any[], inboxThreads: any[] = []) {
     agent: text(room.default_agent, 'jarvis'),
     subj: text(room.name, 'Room'),
     preview: text(room.description, 'Live multi-agent room'),
-    ts: room.created_at ? new Date(room.created_at * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'live',
+    ts: room.created_at ? showHour(room.created_at * 1000) : 'live',
     unread: false,
     dir: 'in',
     local: true,

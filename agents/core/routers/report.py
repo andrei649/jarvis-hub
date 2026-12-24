@@ -108,22 +108,22 @@ def _exporter(orch, authorizer=None) -> DayReportExporter:
 
 
 @router.get("/api/report/today", dependencies=[Depends(user_guard)])
-async def report_today(format: str = Query("json", pattern="^(json|html)$")):
+async def report_today(format: str = Query("json", pattern="^(json|html)$"), lang: str = Query("en", pattern="^(en|ro)$")):
     """The redacted "what Nerva did today" report. ``format=html`` returns the
-    self-contained card (no script, no external asset) for sharing."""
+    self-contained card (no script, no external asset) for sharing, in *lang*."""
     orch = get_orch()
     if not orch:
         return nocache_json({"error": "not initialized"}, status_code=503)
     report = without_words(await asyncio.to_thread(_build, orch), "title")     # H435: what the owner asked for
     if format == "html":
-        return HTMLResponse(render_report_html(report), headers=_NO_STORE)
+        return HTMLResponse(render_report_html(report, lang), headers=_NO_STORE)
     return nocache_json(report)
 
 
 @router.post("/api/report/today/export", dependencies=[Depends(user_guard)])
 async def report_today_export(req: Request):
     """Write today's report under the local reports directory. Body:
-    ``{"format": "json"|"html"}``. Refusals name their reason: a contract
+    ``{"format": "json"|"html", "lang": "en"|"ro"}`` (the card's words). Refusals name their reason: a contract
     violation is 400, a kernel DENY / QUEUE is 403 (``kernel_denied:…`` /
     ``approval_required``), a failed write 500."""
     orch = get_orch()
@@ -138,7 +138,7 @@ async def report_today_export(req: Request):
         return nocache_json({"ok": False, "reason": "invalid_format"}, status_code=400)
     report = await asyncio.to_thread(_build, orch)
     exporter = _exporter(orch)
-    result = await asyncio.to_thread(exporter.export, report, fmt)
+    result = await asyncio.to_thread(exporter.export, report, fmt, str((body or {}).get("lang") or "en"))
     if result.get("ok"):
         return nocache_json({**result, "fingerprint": report["fingerprint"], "date": report["date"]})
     reason = str(result.get("reason") or "refused")

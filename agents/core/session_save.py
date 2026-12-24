@@ -15,6 +15,7 @@ import json
 import logging
 from pathlib import Path
 
+from . import owner_clock
 from .day_report import APPROVAL_REQUIRED, KIND, DayReportExporter
 from .session_commands import state_line
 
@@ -97,7 +98,6 @@ def _card(payload: dict) -> dict:
 
 async def _ask(ctx, sid: str) -> str:
     """Queue the save for a decision, or name the card that already waits for it."""
-    from datetime import datetime
 
     from .autonomy import irreversible
     from .session_continuation import current_instance
@@ -107,7 +107,7 @@ async def _ask(ctx, sid: str) -> str:
     orch = ctx.orch
     attached = _adapter(orch, ctx.principal.channel) is not None and bool(ctx.principal.chat)
     payload = {"session_id": sid, "instance": current_instance(orch.checkpoints, sid), "format": "json",
-               "date": datetime.now().astimezone().strftime("%Y-%m-%d"),
+               "date": owner_clock.shown(form="%Y-%m-%d"),
                "path": str(_exporter(orch).reports_dir.resolve()),
                "route": _route_of(ctx.principal) if attached else None}
 

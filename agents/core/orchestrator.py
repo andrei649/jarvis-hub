@@ -21,6 +21,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Callable, Optional
 
+from . import owner_clock
 from .agent import Agent
 from .router import IntentRouter
 from .reply_language import append_reply_language, requested_reply_language
@@ -831,7 +832,7 @@ def _core_block_key(orch) -> tuple:
         session = orch.session_id or "default"
     except AttributeError:
         session = "default"
-    cache_key = (session, time.strftime("%Y-%m-%d"))
+    cache_key = (session, owner_clock.shown(form="%Y-%m-%d"))
     return cache_key
 
 

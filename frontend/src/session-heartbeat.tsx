@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { apiFetchOnce, apiGet } from './api/client';
 import { isNetworkedOrigin, loadOwnerSession, ownerSession } from './api/owner-session';
 import { selectableChatAgents, type ChatAgent } from './chat-routing-policy';
+import { showDateTime } from './clock';
 
 type Heartbeat = { revision: string; prompt: string; agent: string; channel: string; status: 'active' | 'running' | 'paused' | 'done'; interval_seconds: number; limit: number; runs: number; next_at: number | null; last_started_at: number | null; last_finished_at: number | null; reason: string | null };
 type State = { heartbeat: Heartbeat | null; scheduler_running: boolean };
@@ -29,7 +30,7 @@ export function SessionHeartbeat({ lang, sessionId, instance, agent, agents, onA
   currentScope.current = scope;
   const choices = selectableChatAgents(agents, false).filter(choice => choice.id !== 'athena');
   const path = `/sessions/${encodeURIComponent(sessionId)}/heartbeat`;
-  const time = (value: number | null) => value == null ? k.never : new Date(value * 1000).toLocaleString(lang === 'ro' ? 'ro-RO' : 'en-US');
+  const time = (value: number | null) => value == null ? k.never : showDateTime(value * 1000, lang);
 
   async function load() {
     if (!sessionId || !instance) return;

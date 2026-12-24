@@ -19,6 +19,7 @@ import type { MarkKind } from '../frame/kit/marks';
 import { hubReading } from '../frame/types';
 import type { AuditVerify, EgressLedger } from './wire';
 import type { Basis, HubSnapshot, Reading, ReadingState, SignalId, SignalView } from './types';
+import { onOwnerClock, sameDay, show } from '../clock';
 
 export const TRUST_SIGNAL_STRINGS = defineStrings({
   en: {
@@ -253,13 +254,10 @@ const MODEL_SETUP_PATH = '/v2/console/model-setup';
 /** `at` as a clock time when it is today, else with its date: the ledger's tallies count from the
  *  first row ever stored, which can be weeks ago, and a bare "11:20" would read as today. */
 export function sinceStamp(at: number, now: number, lang: Lang | string = 'en'): string {
-  const a = new Date(at);
-  const n = new Date(now);
-  const sameDay = a.getFullYear() === n.getFullYear() && a.getMonth() === n.getMonth() && a.getDate() === n.getDate();
-  if (sameDay) return clockTime(at);
-  const date = a.toLocaleDateString(lang === 'ro' ? 'ro-RO' : 'en-GB', {
-    day: 'numeric', month: 'short', ...(a.getFullYear() === n.getFullYear() ? {} : { year: 'numeric' }),
-  });
+  if (sameDay(at, now)) return clockTime(at);
+  const date = show(at, {
+    day: 'numeric', month: 'short', ...(onOwnerClock(at).year === onOwnerClock(now).year ? {} : { year: 'numeric' }),
+  }, lang);
   return `${date} ${clockTime(at)}`;
 }
 

@@ -32,6 +32,7 @@ import { pageHref } from '../hud-routing';
 import { codeS, inpS, mono, note as noteS, refusalReason } from '../panel-kit';
 import { refusedWhy } from './retention';
 import { IDENT, LABEL } from '../theme/type';
+import { onOwnerClock, showDateTime, two } from '../clock';
 
 export const EXPORT_PATH = '/api/admin/settings/export';
 export const IMPORT_PATH = '/api/admin/settings/import';
@@ -190,7 +191,7 @@ export function UndoReset({ refresh = 0, onDone }: { refresh?: number; onDone?: 
   return <div style={{ ...noteS, fontSize: 'var(--n-fs-meta)', marginTop: 6, display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
     {open && <>
       <span style={{ color: 'var(--ink-2)' }}>last reset: {scope} · {plural(count, 'setting')}
-        {last.at ? ` · ${new Date(last.at * 1000).toLocaleString()}` : ''}</span>
+        {last.at ? ` · ${showDateTime(last.at * 1000)}` : ''}</span>
       <ConfirmAction tier={RISK_TIER.REVERSIBLE} label="undo…" armedLabel="undo the reset" onConfirm={run}
         style={{ padding: '0 5px', fontSize: 'var(--n-fs-meta)' }} />
     </>}
@@ -205,7 +206,8 @@ function download(doc: any) {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `nerva-settings-${new Date().toISOString().slice(0, 10)}.json`;
+    const { year, month, day } = onOwnerClock(Date.now());
+    a.download = `nerva-settings-${year}-${two(month)}-${two(day)}.json`;
     document.body.appendChild(a);
     try { a.click(); } finally {
       a.remove();

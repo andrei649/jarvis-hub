@@ -30,6 +30,7 @@ import os
 from collections.abc import Mapping
 from datetime import UTC, datetime
 
+from agents.core import owner_clock
 from agents.core.capability_manifests import ACTION_CAPABILITY_MANIFESTS
 from agents.core.capability_verification import (
     HARNESS_ID,
@@ -400,7 +401,7 @@ async def _probe_proactive_proposal_night_shift() -> dict:
     from agents.core.observability.north_star import compute_north_star
     from agents.core.security.capability import KillSwitch
 
-    hour = datetime.now().hour  # local, as the hub's loop reads it
+    hour = owner_clock.at().hour  # the owner's, as the hub's loop reads it
     window = (hour, (hour + 2) % 24)  # two hours: the case may cross into the next one
     elsewhere = ((hour + 11) % 24, (hour + 13) % 24)
     get_setting = {"autonomy.night_shift": True, "autonomy.night_start": window[0],
@@ -452,7 +453,7 @@ async def _probe_proactive_proposal_night_shift() -> dict:
             for task in proposals:
                 await worker.apply_decision(task.id, "accept", decided_by="owner")
             for _ in range(2):  # the second pass must find nothing left to run
-                await worker.tick(max_tier=night_tier_cap(get_setting, datetime.now().hour))
+                await worker.tick(max_tier=night_tier_cap(get_setting, owner_clock.at().hour))
             by_night = list(ran)
             held = queue.get(above[0].id).status == "approved"
             numbers = compute_north_star(queue, budget=worker.budget, night_window=window)

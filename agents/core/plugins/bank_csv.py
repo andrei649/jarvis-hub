@@ -32,6 +32,8 @@ from datetime import datetime, timedelta
 from functools import lru_cache
 from pathlib import Path
 
+from agents.core import owner_clock
+
 #: Tens of thousands of lines; a larger file is refused, never half read.
 MAX_BYTES = 5 * 1024 * 1024
 #: Lines a bank may print above the column names (account holder, period, ...).
@@ -312,7 +314,7 @@ def date_order(cells, *, day_first: bool = False, now: datetime | None = None) -
         raise ValueError("both orders")
     if days_first or months_first or all(a == b for a, b, _year in pairs):
         return months_first
-    limit = (now or datetime.now()) + timedelta(days=31)
+    limit = (now or owner_clock.at()) + timedelta(days=31)
     as_days = any((year, b, a) > (limit.year, limit.month, limit.day) for a, b, year in pairs)
     as_months = any((year, a, b) > (limit.year, limit.month, limit.day) for a, b, year in pairs)
     if day_first or all(m[2] == "." for m in found):

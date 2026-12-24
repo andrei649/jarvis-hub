@@ -43,6 +43,7 @@ from typing import Any
 
 import httpx
 
+from agents.core import owner_clock
 from agents.core.persistence.shared_file import one_writer, use_wal
 
 logger = logging.getLogger("jarvis.llm.quota")
@@ -373,7 +374,7 @@ def _notice_hold(until: float) -> None:
     from ..turn_notices import record_turn_notice
 
     try:
-        deadline = datetime.fromtimestamp(math.ceil(until), UTC).astimezone().isoformat(" ")
+        deadline = owner_clock.shown(math.ceil(until), "%Y-%m-%d %H:%M:%S")
     except (OSError, OverflowError, ValueError):
         return
     record_turn_notice("provider.rate_limit", f"A provider limited a request. Nerva will hold matching "

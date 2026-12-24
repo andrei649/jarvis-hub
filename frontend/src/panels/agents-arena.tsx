@@ -69,6 +69,7 @@ import React, { useState } from 'react';
 import { useApi, arr, mono, note, asLive, Card, State, Row, Tag, act, inpS, Json } from '../panel-kit';
 import { apiGet } from '../api/client';
 import { LABEL } from '../theme/type';
+import { showDateTime } from '../clock';
 
 const HISTORY_PATH = '/api/agents/history';
 const HEALTH_PATH = '/api/health/components';
@@ -96,7 +97,7 @@ function ago(ts: any): string {
 
 function stamp(ts: any): string {
   if (typeof ts !== 'number' || !isFinite(ts)) return '—';
-  try { return new Date(ts * 1000).toLocaleString(); } catch { return String(ts); }
+  return showDateTime(ts * 1000) || String(ts);
 }
 
 /* The load-bearing honesty branch. Same zero rows, four different sentences — the health

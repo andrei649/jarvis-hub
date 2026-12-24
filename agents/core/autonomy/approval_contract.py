@@ -35,6 +35,8 @@ import time
 from datetime import UTC, datetime
 from typing import Any
 
+from agents.core import owner_clock
+
 from .action_approvals import REVIEW_TOOLS
 from .decision_reasons import Responder, responder_scope
 
@@ -429,13 +431,13 @@ def expiry_text(card: dict, *, now: float | None = None) -> str:
     if not deadline:
         return "No time limit: it does not run until you answer."
     try:
-        at = datetime.fromisoformat(str(deadline).replace("Z", "+00:00")).astimezone(UTC)
+        at = owner_clock.at(datetime.fromisoformat(str(deadline).replace("Z", "+00:00")))
     except ValueError:
         return "Its time limit cannot be read, so it will not run."
     left = at.timestamp() - (time.time() if now is None else now)
     if left <= 0:
-        return f"Expired {at:%Y-%m-%d %H:%M} UTC without an answer: it did not run."
-    return f"Expires {at:%Y-%m-%d %H:%M} UTC ({span(left)} left). Unanswered, it does not run."
+        return f"Expired {at:%Y-%m-%d %H:%M} without an answer: it did not run."
+    return f"Expires {at:%Y-%m-%d %H:%M} ({span(left)} left). Unanswered, it does not run."
 
 
 def span(seconds: float) -> str:

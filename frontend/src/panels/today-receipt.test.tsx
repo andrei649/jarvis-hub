@@ -107,6 +107,23 @@ describe('TodayReceiptPanel — the day report is live', () => {
     await waitFor(() => expect(screen.getByText(/exported html · \/data\/reports/)).toBeTruthy());
   });
 
+  it('asks for the card in Romanian while the page is in Romanian (H284)', async () => {
+    const fn = mockFetch({
+      '/api/report/today/export': { ok: true, path: '/data/reports/2026-10-25-abcdef012345.ro.html' },
+      '/api/report/today': REPORT,
+    });
+    document.documentElement.lang = 'ro';
+    try {
+      render(<TodayReceiptPanel />);
+      await waitFor(() => expect(screen.getByText('renamed the invoices folder')).toBeTruthy());
+      fireEvent.click(screen.getByText('export card'));
+      await waitFor(() => {
+        const post = fn.mock.calls.find((c) => String(c[0]).includes('/api/report/today/export') && c[1]?.method === 'POST');
+        expect(JSON.parse(post![1].body)).toEqual({ format: 'html', lang: 'ro' });
+      });
+    } finally { document.documentElement.lang = 'en'; }
+  });
+
   it('renders a kernel refusal with its reason instead of silently succeeding', async () => {
     mockFetch({
       '/api/report/today/export': { __status: 403, body: { ok: false, reason: 'kernel_denied:kill-switch engaged' } },

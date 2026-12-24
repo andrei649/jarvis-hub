@@ -588,9 +588,13 @@ def _at_exit() -> None:
 
 def _clock(value) -> str:
     try:
-        return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(float(value)))
+        from agents.core import owner_clock
+
+        return owner_clock.shown(value, "%Y-%m-%d %H:%M:%S")
     except (TypeError, ValueError, OverflowError, OSError):
         return "?"
+    except Exception:  # noqa: BLE001 - read before the hub can open its settings: this computer's clock
+        return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(float(value)))
 
 
 def _plain(text: object, limit: int = 300) -> str:

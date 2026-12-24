@@ -17,11 +17,11 @@ import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { NeuralBurst, burstEnergy } from './burst';
 import { isExecutingAgent } from './mesh';
 import { runningTasks, effectiveTaskState } from './task-state';
-
-const two = (n: number) => String(n).padStart(2, '0');
+import { onOwnerClock, show, showHour, two } from './clock';
 
 export function wallClock(d: Date) {
-  return `${two(d.getHours())}:${two(d.getMinutes())}:${two(d.getSeconds())}`;
+  const p = onOwnerClock(d);
+  return `${two(p.hour)}:${two(p.minute)}:${two(p.second)}`;
 }
 
 /* The one-word state in the top-right corner. Voice wins when the loop is live,
@@ -392,7 +392,7 @@ export function BriefingWall({
         <div className={'wl-pill wl-pill-' + (demo ? 'demo' : serverUp ? 'live' : 'bad')}>
           <Dot tone={demo ? 'work' : serverUp ? 'live' : 'bad'} />
           <span>{demo ? 'DEMO' : serverUp ? 'BRIEFING · LIVE' : 'BACKEND OFFLINE'}</span>
-          <span className="wl-when">{now.toLocaleDateString(undefined, { day: '2-digit', month: '2-digit' })} {now.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}</span>
+          <span className="wl-when">{show(now, { day: '2-digit', month: '2-digit' })} {showHour(now)}</span>
         </div>
         <div className="wl-state">
           <div className={'wl-state-word wl-' + state.tone}>{state.word}</div>

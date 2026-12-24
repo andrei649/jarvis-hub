@@ -20,10 +20,11 @@ import sqlite3
 import threading
 import time
 from collections.abc import Iterable
-from datetime import date, datetime, timedelta
+from datetime import date, timedelta
 from itertools import takewhile
 from pathlib import Path
 
+from agents.core import owner_clock
 from agents.core.memory.private_db import ensure_private
 from agents.core.paths import data_path
 from agents.core.persistence.shared_file import one_writer, use_wal
@@ -92,7 +93,7 @@ class KernelEvidence:
         """The hub runs now and, with *what*, it decided this. Never raises: a decision does not wait for it."""
         both_on = kernel_enabled() and unified_action_api_enabled()
         now = self._clock()
-        at = datetime.fromtimestamp(now)  # the owner's day, not the UTC one
+        at = owner_clock.at(now)          # the owner's day, not the UTC one
         day = at.date().isoformat()
         try:
             with self._lock:
@@ -150,7 +151,7 @@ class KernelEvidence:
         if not seen:
             return None
         wrong = {row["day"] for row in denials if row["mark"] == "wrong"}
-        today = datetime.fromtimestamp(self._clock()).date()
+        today = owner_clock.at(self._clock()).date()
         day, days = date.fromisoformat(min(seen)), []
         while day <= max(today, date.fromisoformat(max(seen))):
             key, there = day.isoformat(), seen.get(day.isoformat())

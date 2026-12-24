@@ -18,6 +18,7 @@ import { Row, Tag, actA, arr, inpS, mono, note, refusalReason } from '../panel-k
 import { LABEL } from '../theme/type';
 import { ConfirmAction } from '../confirm';
 import { apiGet } from '../api/client';
+import { showDateTime } from '../clock';
 
 export const TOOL_CARDS_PATH = '/autonomy/approvals';
 export const WHOLE_CARDS_PATH = '/api/actions/pending';
@@ -50,7 +51,7 @@ export function wholeText(args: unknown): string {
 export function expiryLine(expiresAt: unknown): string {
   const at = typeof expiresAt === 'string' ? new Date(expiresAt) : null;
   if (!at || Number.isNaN(at.getTime())) return 'no time limit · it does not run until you answer';
-  return `expires ${at.toLocaleString()} · unanswered, it does not run`;
+  return `expires ${showDateTime(at)} · unanswered, it does not run`;
 }
 
 /** An answer in words. Silence is never worded as a refusal. */

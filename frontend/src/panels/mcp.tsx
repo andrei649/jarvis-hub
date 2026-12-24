@@ -34,6 +34,7 @@ import { Card, Tag, inpS, mono, note as noteS, refusalReason, useApi } from '../
 import { LABEL } from '../theme/type';
 import { ServerFacts } from './mcp-facts';
 import { FailureNote, Output, RevokeCard, ServerForm, ServerLog, endReview, said, useLook, type Failure, type Review } from './mcp-manage';
+import { showDateTime } from '../clock';
 
 export const MCP_PATH = '/api/admin/mcp';
 export const CATALOG_PATH = '/api/admin/mcp/catalog';
@@ -303,7 +304,7 @@ function SignIn({ name, oauth, onChanged, next = 'press connect' }: { name: stri
   return (
     <div style={{ fontSize: 'var(--n-fs-meta)', marginTop: 4 }}>
       {oauth?.signed_in
-        ? <>signed in at <span style={mono}>{oauth.as_host}</span>{oauth.expires_at ? ` · until ${new Date(oauth.expires_at * 1000).toLocaleString()}` : ''}
+        ? <>signed in at <span style={mono}>{oauth.as_host}</span>{oauth.expires_at ? ` · until ${showDateTime(oauth.expires_at * 1000)}` : ''}
             <button className="tool-btn" style={{ marginLeft: 6 }} onClick={() => void signOut()}>sign out</button></>
         : <button className="tool-btn" onClick={begin}>sign in</button>}
       {start && (
@@ -425,7 +426,7 @@ export function ClientTokens() {
           <li key={t.id} style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap', padding: '3px 0' }}>
             <bdi style={{ overflowWrap: 'anywhere' }}>{t.subject}</bdi>
             {t.scopes.map((scope) => <Tag key={scope}>{scope}</Tag>)}
-            <span>until {new Date(t.expires_at * 1000).toLocaleString()}</span>
+            <span>until {showDateTime(t.expires_at * 1000)}</span>
             <button className="tool-btn" style={{ marginLeft: 'auto' }} aria-label={`Revoke the token of ${t.subject}`}
               onClick={() => void revoke(`${TOKENS_PATH}/${encodeURIComponent(t.id)}`, `revoked the token of ${t.subject}`)}>revoke</button>
           </li>

@@ -47,6 +47,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from agents.core import owner_clock
 from agents.core.automation_contracts import ContractTemplate, predicate
 from agents.core.paths import data_path
 
@@ -58,6 +59,8 @@ KIND = "report.export"
 #: The kernel asks for a person's approval before the file is written.
 APPROVAL_REQUIRED = "approval_required"
 REPORT_SCHEMA = "nerva.day-report.v1"
+QUEUE_UNREAD = "autonomy queue not available — nothing can be counted"
+NOTHING_DECIDED = "no autonomy decisions recorded on this day"
 RECEIPT_SCHEMA = "nerva.receipt.v1"
 EXPORT_FORMATS = ("json", "html")
 DEFAULT_MAX_EXPORT_BYTES = 2_000_000
@@ -157,23 +160,22 @@ def _iso_to_epoch(value: object) -> float | None:
         return None
 
 
-def _local_dt(epoch: float) -> datetime:
-    return datetime.fromtimestamp(epoch).astimezone()
+def _iso(epoch: float, zone=None) -> str:
+    return owner_clock.at(epoch, zone).isoformat(timespec="seconds")
 
 
-def day_window(now: float, *, day: str | None = None) -> tuple[float, float, str]:
-    """``(start, end, date)`` of the local calendar day holding ``now`` (or
-    ``day`` as ``YYYY-MM-DD``). Local time: the same convention the autonomy
-    worker uses for its night window."""
-    if day is not None:
-        if not _DATE_RE.match(str(day)):
-            raise ValueError("bad_day")
-        anchor = datetime.strptime(str(day), "%Y-%m-%d").astimezone()
-        start_dt = anchor.replace(hour=0, minute=0, second=0, microsecond=0)
+def day_window(now: float, *, day: str | None = None, zone=None) -> tuple[float, float, str]:
+    """``(start, end, date)`` of the calendar day holding ``now`` (or ``day`` as ``YYYY-MM-DD``) on
+    the owner's clock (H284), midnight to midnight: 23 or 25 hours when that clock changes."""
+    zone = zone or owner_clock.zone()
+    if day is None:
+        first = owner_clock.at(now, zone).date()
+    elif not _DATE_RE.match(str(day)):
+        raise ValueError("bad_day")
     else:
-        start_dt = _local_dt(now).replace(hour=0, minute=0, second=0, microsecond=0)
-    end_dt = start_dt + timedelta(days=1)
-    return start_dt.timestamp(), end_dt.timestamp(), start_dt.strftime("%Y-%m-%d")
+        first = datetime.strptime(str(day), "%Y-%m-%d").date()
+    start_dt, end_dt = (datetime.combine(date, datetime.min.time(), zone) for date in (first, first + timedelta(days=1)))
+    return start_dt.timestamp(), end_dt.timestamp(), first.isoformat()
 
 
 def _clean_int(value: object, default: int | None = None) -> int | None:
@@ -197,7 +199,7 @@ def _clean_number(value: object) -> float | int | None:
 
 # ── the day report ───────────────────────────────────────────────────────────
 
-def _project_action(task: Any, redact: Callable[..., str], night_window: tuple[int, int]) -> dict:
+def _project_action(task: Any, redact: Callable[..., str], night_window: tuple[int, int], zone=None) -> dict:
     """One allow-listed, payload-free action row. Reads attributes by name so a
     ``Task`` dataclass, a SimpleNamespace fake or a dict all project the same."""
     get = (lambda k: task.get(k)) if isinstance(task, Mapping) else (lambda k: getattr(task, k, None))
@@ -205,7 +207,7 @@ def _project_action(task: Any, redact: Callable[..., str], night_window: tuple[i
     ep = _iso_to_epoch(at)
     night = False
     if ep is not None:
-        hour = _local_dt(ep).hour
+        hour = owner_clock.at(ep, zone).hour
         start, end = night_window
         night = (hour >= start or hour < end) if start > end else (start <= hour < end)
     row = {
@@ -254,15 +256,16 @@ def build_day_report(
     fetch_limit: int = 5000,
     redactor: Callable[..., str] | None = None,
 ) -> dict:
-    """Build the allow-listed, payload-free report for one local calendar day.
+    """Build the allow-listed, payload-free report for one calendar day of the owner's.
 
     ``north_star`` is a ``compute_north_star`` payload (or None); ``queue`` an
-    autonomy ``TaskQueue`` exposing ``list(limit=)`` (or None). Pure over its
-    inputs — ``now`` is injectable, nothing is read from the environment.
+    autonomy ``TaskQueue`` exposing ``list(limit=)`` (or None). Beside its inputs it
+    reads only the owner's time zone; ``now`` is injectable.
     """
     redact = redactor or default_redactor()
     now = time.time() if now is None else float(now)
-    start, end, date = day_window(now, day=day)
+    zone = owner_clock.zone()
+    start, end, date = day_window(now, day=day, zone=zone)
 
     counts = {"accepted": 0, "rejected": 0, "failed": 0, "pending": 0, "night_shift": 0, "interrupts": 0,
               "guardian_denied": 0}     # H485: the model reviewer's refusals are not the owner's
@@ -280,7 +283,7 @@ def build_day_report(
             ep = _iso_to_epoch(get("updated_at"))
             if ep is None or not (start <= ep < end):
                 continue
-            row = _project_action(task, redact, night_window)
+            row = _project_action(task, redact, night_window, zone)
             st = row["status"]
             if st in _ACCEPTED:
                 counts["accepted"] += 1
@@ -303,9 +306,9 @@ def build_day_report(
     decisions = counts["accepted"] + counts["rejected"] + counts["failed"] + counts["guardian_denied"]
     empty = decisions == 0 and not actions
     if not queue_available:
-        reason = "autonomy queue not available — nothing can be counted"
+        reason = QUEUE_UNREAD
     elif empty:
-        reason = "no autonomy decisions recorded on this day"
+        reason = NOTHING_DECIDED
     else:
         reason = None
 
@@ -319,11 +322,8 @@ def build_day_report(
     report = {
         "schema": REPORT_SCHEMA,
         "date": date,
-        "generated_at": datetime.fromtimestamp(now).astimezone().isoformat(timespec="seconds"),
-        "window": {
-            "start": datetime.fromtimestamp(start).astimezone().isoformat(timespec="seconds"),
-            "end": datetime.fromtimestamp(end).astimezone().isoformat(timespec="seconds"),
-        },
+        "generated_at": _iso(now, zone),
+        "window": {"start": _iso(start, zone), "end": _iso(end, zone)},
         "empty": empty,
         "reason": reason,
         "sources": {"queue": queue_available, "north_star": ns_block is not None},
@@ -356,40 +356,67 @@ def _esc(value: object) -> str:
     return html.escape(str(value if value is not None else "—"), quote=True)
 
 
-def render_report_html(report: Mapping[str, Any]) -> str:
-    """A self-contained (no script, no external asset) HTML card for the report.
-    Every value is escaped; the input is already allow-listed and redacted."""
+#: The card's own words, in the languages of the page (H284). A title stays as it was written.
+WORDS: dict[str, dict[str, Any]] = {
+    "en": {"today": "NERVA · TODAY", "accepted": "ACCEPTED", "rejected": "REJECTED", "guardian": "DENIED BY GUARDIAN",
+           "asleep": "WHILE YOU SLEPT", "night": "night", "local": "local", "model": "model", "fingerprint": "fingerprint",
+           "unmeasured": "not measured", "unreported": "not reported", "status": {}, "reason": {},
+           "days": ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"),
+           "months": ("January", "February", "March", "April", "May", "June", "July", "August", "September", "October",
+                      "November", "December")},
+    "ro": {"today": "NERVA · ASTĂZI", "accepted": "ACCEPTATE", "rejected": "REFUZATE", "guardian": "REFUZATE DE GARDIAN",
+           "asleep": "CÂT AI DORMIT", "night": "noaptea", "local": "local", "model": "model", "fingerprint": "amprentă",
+           "unmeasured": "nemăsurat", "unreported": "neraportat",
+           "status": {"done": "făcut", "rejected": "refuzat", "failed": "eșuat"},
+           "reason": {QUEUE_UNREAD: "coada de autonomie nu e disponibilă, așa că nu se poate număra nimic",
+                      NOTHING_DECIDED: "nicio decizie de autonomie înregistrată în această zi"},
+           "days": ("luni", "marți", "miercuri", "joi", "vineri", "sâmbătă", "duminică"),
+           "months": ("ianuarie", "februarie", "martie", "aprilie", "mai", "iunie", "iulie", "august", "septembrie", "octombrie",
+                      "noiembrie", "decembrie")},
+}
+
+
+def date_words(date: str, lang: str) -> str:
+    """"duminică, 25 octombrie 2026" for 2026-10-25."""
+    day, words = datetime.strptime(date, "%Y-%m-%d"), WORDS[lang]
+    return f"{words['days'][day.weekday()]}, {day.day} {words['months'][day.month - 1]} {day.year}"
+
+
+def render_report_html(report: Mapping[str, Any], lang: str = "en") -> str:
+    """A self-contained (no script, no external asset) HTML card for the report, in one of
+    :data:`WORDS`. Every value is escaped; the input is already allow-listed and redacted."""
+    words = WORDS[lang]
     counts = report.get("counts") or {}
     ns = report.get("north_star") or {}
     rows = "".join(
-        f"<li>{_esc(a.get('title'))} <span class='tag'>{_esc(a.get('status'))}"
-        f"{' · night' if a.get('night') else ''}</span></li>"
+        f"<li>{_esc(a.get('title'))} <span class='tag'>{_esc(words['status'].get(a.get('status'), a.get('status')))}"
+        f"{' · ' + words['night'] if a.get('night') else ''}</span></li>"
         for a in (report.get("actions") or [])
     )
     local = ns.get("local_pct")
     guardian = counts.get("guardian_denied")
-    refused = (f"<div><div class='n'>{_esc(guardian)}</div><div class='k'>DENIED BY GUARDIAN</div></div>"
+    refused = (f"<div><div class='n'>{_esc(guardian)}</div><div class='k'>{words['guardian']}</div></div>"
                if guardian else "")
     body = (
-        f"<p class='empty'>{_esc(report.get('reason'))}</p>" if report.get("empty")
+        f"<p class='empty'>{_esc(words['reason'].get(report.get('reason'), report.get('reason')))}</p>" if report.get("empty")
         else f"<ul>{rows}</ul>"
     )
     model = (report.get("model") or {}).get("name")
     return (
-        "<!doctype html><html lang='en'><head><meta charset='utf-8'>"
+        f"<!doctype html><html lang='{lang}'><head><meta charset='utf-8'>"
         f"<title>Nerva · {_esc(report.get('date'))}</title><style>{_CARD_CSS}</style></head><body>"
-        "<div class='card'><h1>NERVA · TODAY</h1>"
-        f"<div class='sub'>{_esc(report.get('date'))} · {_esc(report.get('schema'))}</div>"
+        f"<div class='card'><h1>{words['today']}</h1>"
+        f"<div class='sub'>{_esc(date_words(str(report.get('date')), lang))} · {_esc(report.get('date'))} · {_esc(report.get('schema'))}</div>"
         "<div class='grid'>"
-        f"<div><div class='n'>{_esc(counts.get('accepted', 0))}</div><div class='k'>ACCEPTED</div></div>"
-        f"<div><div class='n'>{_esc(counts.get('rejected', 0))}</div><div class='k'>REJECTED</div></div>"
+        f"<div><div class='n'>{_esc(counts.get('accepted', 0))}</div><div class='k'>{words['accepted']}</div></div>"
+        f"<div><div class='n'>{_esc(counts.get('rejected', 0))}</div><div class='k'>{words['rejected']}</div></div>"
         f"{refused}"
-        f"<div><div class='n'>{_esc(counts.get('night_shift', 0))}</div><div class='k'>WHILE YOU SLEPT</div></div>"
+        f"<div><div class='n'>{_esc(counts.get('night_shift', 0))}</div><div class='k'>{words['asleep']}</div></div>"
         "</div>"
         f"{body}"
-        f"<div class='foot'>local: {_esc('not measured' if local is None else f'{local}%')}"
-        f" · model: {_esc(model or 'not reported')}</div>"
-        f"<div class='foot'>fingerprint <code>{_esc(report.get('fingerprint'))}</code></div>"
+        f"<div class='foot'>{words['local']}: {_esc(words['unmeasured'] if local is None else f'{local}%')}"
+        f" · {words['model']}: {_esc(model or words['unreported'])}</div>"
+        f"<div class='foot'>{words['fingerprint']} <code>{_esc(report.get('fingerprint'))}</code></div>"
         "</div></body></html>"
     )
 
@@ -454,29 +481,30 @@ class DayReportExporter:
         self.agent = agent
         self.max_bytes = max(1, int(max_bytes))
 
-    def target_for(self, report: Mapping[str, Any], fmt: str) -> Path:
+    def target_for(self, report: Mapping[str, Any], fmt: str, lang: str = "en") -> Path:
         fp = str(report.get("fingerprint") or "")[:12] or "nofp"
-        return (self.reports_dir / f"{report.get('date')}-{fp}.{fmt}").resolve()
+        return (self.reports_dir / f"{report.get('date')}-{fp}{'' if lang == 'en' else '.' + lang}.{fmt}").resolve()
 
-    def export(self, report: Mapping[str, Any], fmt: str = "json") -> dict:
+    def export(self, report: Mapping[str, Any], fmt: str = "json", lang: str = "en") -> dict:
         """Synchronous (callers offload with ``asyncio.to_thread``). Returns
         ``{"ok": True, path, bytes, sha256, format}`` or ``{"ok": False, reason}``."""
         fmt = str(fmt or "").lower()
-        if fmt not in EXPORT_FORMATS:
+        if fmt not in EXPORT_FORMATS or lang not in WORDS:
             return {"ok": False, "reason": "invalid_format"}
         if not isinstance(report, Mapping) or report.get("schema") != REPORT_SCHEMA:
             return {"ok": False, "reason": "invalid_report"}
         if fingerprint_of(report) != report.get("fingerprint"):
             return {"ok": False, "reason": "fingerprint_mismatch"}
-        data = (render_report_html(report) if fmt == "html" else canonical_json(report)).encode("utf-8")
-        return self._write(data, self.target_for(report, fmt), fmt, report.get("date"), report.get("fingerprint"))
+        lang = lang if fmt == "html" else "en"           # the JSON has no words of its own to translate
+        data = (render_report_html(report, lang) if fmt == "html" else canonical_json(report)).encode("utf-8")
+        return self._write(data, self.target_for(report, fmt, lang), fmt, report.get("date"), report.get("fingerprint"))
 
     def export_transcript(self, data: bytes, *, approved: bool = False) -> dict:
         """H064 ``/save``: a redacted transcript, already encoded, written beside the day
         reports under the same contract and kernel check. Same answer as :meth:`export`.
         *approved*: a person accepted this very save (``session_save.apply_approved``), so
         the kernel's "ask" is answered; its refusals (the stop, plan mode) still hold."""
-        date, digest = _local_dt(time.time()).strftime("%Y-%m-%d"), hashlib.sha256(data).hexdigest()
+        date, digest = owner_clock.shown(form="%Y-%m-%d"), hashlib.sha256(data).hexdigest()
         target = (self.reports_dir / f"conversation-{date}-{digest[:12]}.json").resolve()
         return self._write(data, target, "json", date, digest, title=f"save conversation {date}", approved=approved)
 
@@ -606,8 +634,7 @@ def build_receipt(intent_log: Any, audit_id: object, *, redactor: Callable[..., 
     receipt = {
         "schema": RECEIPT_SCHEMA,
         "audit_id": seq,
-        "at": datetime.fromtimestamp(float(ts)).astimezone().isoformat(timespec="seconds")
-        if isinstance(ts, (int, float)) and not isinstance(ts, bool) else None,
+        "at": _iso(ts) if isinstance(ts, (int, float)) and not isinstance(ts, bool) else None,
         "actor": redact(entry.get("actor"), limit=64),
         "action": redact(entry.get("action"), limit=96),
         "why": redact(entry.get("why")),
@@ -620,8 +647,7 @@ def build_receipt(intent_log: Any, audit_id: object, *, redactor: Callable[..., 
             "ok": chain_ok,
             "entries": _clean_int(chain.get("n"), len(entries)),
             "bad_seq": _clean_int(bad_seq),
-            "verified_at": datetime.fromtimestamp(time.time() if now is None else float(now))
-            .astimezone().isoformat(timespec="seconds"),
+            "verified_at": _iso(time.time() if now is None else float(now)),
         },
         "verified": verified,
         "reason": reason,

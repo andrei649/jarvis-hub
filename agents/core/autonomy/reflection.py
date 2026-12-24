@@ -25,6 +25,7 @@ from datetime import date
 from pathlib import Path
 from typing import Any, Optional
 
+from agents.core import owner_clock
 from agents.core.persistence import JsonStore
 
 logger = logging.getLogger("jarvis.reflection")
@@ -176,7 +177,7 @@ class DailyReflector:
         """Full nightly reflection cycle.  Idempotent per calendar day."""
         if not enabled:
             return {"skipped": True, "reason": "disabled"}
-        today = date.today()
+        today = owner_clock.at().date()
         if not force and self._last_run == today:
             return {"skipped": True, "reason": "already_ran_today"}
         if not force:

@@ -37,12 +37,12 @@ import sqlite3
 import statistics
 import time
 from collections import defaultdict
-from datetime import date
 
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictStr, ValidationError
 
+from agents.core import owner_clock
 from agents.core import secret_refs
 from agents.core.app_state import get_orch
 from agents.core.env_provenance import SECRET_HINTS, masked
@@ -1984,8 +1984,9 @@ async def admin_stats():
                 })
 
     daily_map = defaultdict(lambda: {"total": 0, "successful": 0, "failed": 0, "latencies": []})
+    zone = owner_clock.zone()
     for r in interactions:
-        d = date.fromtimestamp(r.timestamp).isoformat()
+        d = owner_clock.at(r.timestamp, zone).date().isoformat()
         daily_map[d]["total"] += 1
         if r.success:
             daily_map[d]["successful"] += 1

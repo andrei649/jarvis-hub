@@ -9,9 +9,9 @@ import os
 import re
 from collections import Counter
 from contextlib import contextmanager
-from datetime import datetime
 from pathlib import Path
 
+from agents.core import owner_clock
 from agents.core.autonomy.queue import TaskQueue, TaskQueueError, TaskStatus
 from agents.core.commands import CommandContext
 from agents.core.install_identity import _pid_alive
@@ -462,7 +462,7 @@ class KanbanDispatcher:
             per_agent = min(total, _bounded_worker_cap(
                 self.orch.get_setting("llm.kanban_max_workers_per_agent", 1)))
             tier = max_tier
-            night = night_tier_cap(self.orch.get_setting, datetime.now().hour)
+            night = night_tier_cap(self.orch.get_setting, owner_clock.at().hour)
             if night is not None:
                 tier = night if tier is None else min(tier, night)
             return total, per_agent, tier

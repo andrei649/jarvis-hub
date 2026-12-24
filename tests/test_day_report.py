@@ -17,6 +17,7 @@ import sys
 from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -30,7 +31,7 @@ from agents.core.security.anchor import IntentLog  # noqa: E402
 
 SECRET = "sk-ant-api03-ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcdef"
 EMAIL = "victim@example.com"
-NOW = datetime(2026, 9, 6, 15, 30).astimezone()
+NOW = datetime(2026, 9, 6, 15, 30, tzinfo=ZoneInfo("Europe/Bucharest"))      # the owner's zone, as shipped (H284)
 NOW_TS = NOW.timestamp()
 
 
@@ -188,7 +189,7 @@ def test_missing_queue_and_meter_are_named_not_faked():
     assert rep["model"] == {"name": None, "backend": None}
 
 
-def test_window_is_the_local_calendar_day_and_explicit_day_is_honoured():
+def test_window_is_the_owners_calendar_day_and_explicit_day_is_honoured():
     start, end, date = dr.day_window(NOW_TS)
     assert date == "2026-09-06" and end - start == 86_400
     assert start <= NOW_TS < end

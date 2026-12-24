@@ -10,6 +10,7 @@
 import React, { useState } from 'react';
 import { apiPost, apiPut } from '../api/client';
 import { Card, Tag, mono, note, refusalReason } from '../panel-kit';
+import { showDateTime } from '../clock';
 
 export type Proof = { ok: boolean; verdict: string; message: string; at?: number; seconds?: number;
   input_tokens?: number | null; output_tokens?: number | null; cost_usd?: number | null };
@@ -29,7 +30,7 @@ function keyText(r: RouteInUse) {
 }
 
 export function ProofResult({ proof }: { proof: Proof }) {
-  const when = proof.at ? new Date(proof.at * 1000).toLocaleString() : '';
+  const when = proof.at ? showDateTime(proof.at * 1000) : '';
   const tokens = proof.input_tokens != null && proof.output_tokens != null
     ? `${proof.input_tokens} tokens in, ${proof.output_tokens} out` : '';
   const cost = typeof proof.cost_usd === 'number' ? `$${proof.cost_usd.toFixed(6)}` : '';

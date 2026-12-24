@@ -10,6 +10,7 @@ import logging
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
+from .. import owner_clock
 from ..connector_failures import ConnectorRefused, clear_failures, connector_io
 from ..http_client import PluginHTTPClient
 from ..secret_refs import Configured
@@ -173,14 +174,15 @@ class GoogleCalendarPlugin:
         end_dt: str,
         description: str = "",
         location: str = "",
-        timezone_str: str = "Europe/Bucharest",
+        timezone_str: str = "",
     ) -> dict:
         """The new event's id and link; raises :class:`ConnectorFailure` when it was not made."""
         try:
+            zone = timezone_str or owner_clock.zone().key
             body = {
                 "summary": summary,
-                "start": {"dateTime": start_dt, "timeZone": timezone_str},
-                "end": {"dateTime": end_dt, "timeZone": timezone_str},
+                "start": {"dateTime": start_dt, "timeZone": zone},
+                "end": {"dateTime": end_dt, "timeZone": zone},
             }
             if description:
                 body["description"] = description
@@ -211,13 +213,13 @@ class GoogleCalendarPlugin:
         end_dt: Optional[str] = None,
     ) -> bool:
         try:
-            body = {}
+            body, zone = {}, owner_clock.zone().key
             if summary:
                 body["summary"] = summary
             if start_dt:
-                body["start"] = {"dateTime": start_dt, "timeZone": "Europe/Bucharest"}
+                body["start"] = {"dateTime": start_dt, "timeZone": zone}
             if end_dt:
-                body["end"] = {"dateTime": end_dt, "timeZone": "Europe/Bucharest"}
+                body["end"] = {"dateTime": end_dt, "timeZone": zone}
 
             await self._request(
                 "PATCH", f"/calendars/{self.calendar_id}/events/{event_id}",
@@ -253,8 +255,8 @@ class GoogleCalendarPlugin:
         try:
             if "T" in ts_str:
                 dt = datetime.fromisoformat(ts_str)
-            else:
-                dt = datetime.fromisoformat(ts_str).replace(hour=0, minute=0, tzinfo=timezone.utc)
+            else:                                      # an all-day event begins at the owner's midnight
+                dt = datetime.fromisoformat(ts_str).replace(hour=0, minute=0, tzinfo=owner_clock.zone())
             return dt.timestamp()
         except (ValueError, TypeError):
             return None

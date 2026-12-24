@@ -20,8 +20,15 @@ from zoneinfo import ZoneInfo
 
 logger = logging.getLogger("jarvis.skills.calendar")
 
-# Andrei's home zone — interprets naive time expressions and frames slots.
-DEFAULT_TZ = os.environ.get("JARVIS_TZ", "Europe/Bucharest")
+
+def _zone() -> ZoneInfo:
+    """``JARVIS_TZ`` where it is set, else the owner's zone (Settings, general.timezone)."""
+    if named := os.environ.get("JARVIS_TZ"):
+        return ZoneInfo(named)
+    from agents.core import owner_clock
+
+    return owner_clock.zone()
+
 
 _plugin = None
 
@@ -97,7 +104,7 @@ async def today(args: str = "", context: dict = None) -> str:
     if len(events) == 1 and "error" in events[0]:
         return _why(events[0].get("failure"))
     # Pluginul răspunde cu următoarele 24 de ore: ce începe mâine nu e în agenda de azi.
-    now = datetime.now(ZoneInfo(DEFAULT_TZ))
+    now = datetime.now(_zone())
     timed = [(_starts(ev.get("ts", ""), now), ev.get("title") or "(fără titlu)") for ev in events]
     lines = [f"- {when} {title}".strip() for when, title in timed if when is not None]
     if not lines:
@@ -226,7 +233,7 @@ async def free(args: str = "", context: dict = None) -> str:
     if stopped:
         return stopped
 
-    tz = ZoneInfo(DEFAULT_TZ)
+    tz = _zone()
     now = datetime.now(tz)
     provider = google_calendar_provider(plugin)
 

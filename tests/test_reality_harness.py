@@ -9,11 +9,11 @@ owner-gated probes degrade honestly (never pass) without the owner's own opt-in.
 import asyncio
 import contextlib
 import json
-from datetime import datetime
 from types import SimpleNamespace
 
 import pytest
 
+from agents.core import owner_clock
 from agents.core.observability import capability_registry as cr
 from agents.core.observability import reality_harness as rh
 from agents.core.observability.media_reality import H29_MEDIA_REALITY_CASES
@@ -298,7 +298,7 @@ def _work_runs_twice(monkeypatch):
 def _night_is_not_counted(monkeypatch):
     from agents.core.observability import north_star
 
-    monkeypatch.setattr(north_star, "_local_hour", lambda _value: None)
+    monkeypatch.setattr(north_star, "_local_hour", lambda *_a: None)
 
 
 def _cards_do_not_reach_the_owner(monkeypatch):
@@ -340,7 +340,7 @@ async def test_the_hub_loop_holds_an_approved_task_above_the_night_limit_until_d
     queue = TaskQueue(str(tmp_path / "queue.db")).initialize()
     worker = AutonomyWorker(queue, policy=AutonomyPolicy(mode="ask"), executor=execute,
                             kill_switch=KillSwitch(path=str(tmp_path / "kill.json")))
-    hour = datetime.now().hour
+    hour = owner_clock.at().hour
     settings = {
         "autonomy.mode": "ask", "autonomy.night_shift": True,
         "autonomy.night_start": hour, "autonomy.night_end": (hour + 2) % 24,

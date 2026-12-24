@@ -956,7 +956,7 @@ def instructions_block() -> str:
 def _human_time(value: object) -> str:
     from datetime import datetime
 
-    from .conversation_clock import _local, _owner_zone
+    from . import owner_clock
 
     try:
         moment = value if isinstance(value, datetime) else datetime.fromisoformat(str(value))
@@ -964,7 +964,7 @@ def _human_time(value: object) -> str:
         return ""
     if moment.tzinfo is None:
         return ""
-    return f"{_local(moment, _owner_zone()):%a %d %b %Y %H:%M}"
+    return f"{moment.astimezone(owner_clock.zone()):%a %d %b %Y %H:%M}"
 
 
 def message_stamp(turn: dict) -> str:

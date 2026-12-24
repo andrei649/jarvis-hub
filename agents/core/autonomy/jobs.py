@@ -47,6 +47,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from agents.core import owner_clock
 from agents.core.paths import data_path
 
 from ..security.store_seal import SealedConnection, seal_earlier, unopened
@@ -827,7 +828,7 @@ def arm_confirmation(job, first_run: dict | None, *, why: str = "", scheduler_al
     else:
         idle = ""
     if is_one_shot(job.cron):
-        return f"{job.schedule_text}: runs once at {run_at(job.cron):%Y-%m-%d %H:%M} UTC{idle}"
+        return f"{job.schedule_text}: runs once at {owner_clock.shown(run_at(job.cron))}{idle}"
     cadence = f"{job.schedule_text} ({job.cron})"
     if first_run:
         # Without a scheduler nothing drains the queue: the run is queued, not "now".

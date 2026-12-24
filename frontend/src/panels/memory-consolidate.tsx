@@ -29,6 +29,7 @@ import React, { useState } from 'react';
 import { useApi, arr, mono, asLive, Card, State, Row, Tag, act, actA, inpS, taS } from '../panel-kit';
 import { apiPost } from '../api/client';
 import { ConfirmAction, RISK_TIER } from '../confirm';
+import { showDate } from '../clock';
 
 const OP_COLOUR = {
   ADD: 'var(--green)',
@@ -58,7 +59,7 @@ const refusalText = (err: any, verb: string) => {
 const heldNotice = (what: string, r: any) =>
   `${what} waiting for your approval in Long-Term Memory · ${String(r?.proposal_id || '')} · nothing written yet`;
 
-const day = (seconds: number) => new Date(seconds * 1000).toLocaleDateString();
+const day = (seconds: number) => showDate(seconds * 1000);
 
 export function MemoryConsolidatePanel() {
   const [draft, setDraft] = useState('');

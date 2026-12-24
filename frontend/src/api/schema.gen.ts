@@ -4194,6 +4194,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/security/guest-credentials": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Guest Credential Put */
+        put: operations["guest_credential_put_api_security_guest_credentials_put"];
+        post?: never;
+        /** Guest Credential Delete */
+        delete: operations["guest_credential_delete_api_security_guest_credentials_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/security/dependencies/audit": {
         parameters: {
             query?: never;
@@ -18272,7 +18290,7 @@ export interface paths {
         /**
          * Report Today
          * @description The redacted "what Nerva did today" report. ``format=html`` returns the
-         *     self-contained card (no script, no external asset) for sharing.
+         *     self-contained card (no script, no external asset) for sharing, in *lang*.
          */
         get: operations["report_today_api_report_today_get"];
         put?: never;
@@ -18295,7 +18313,7 @@ export interface paths {
         /**
          * Report Today Export
          * @description Write today's report under the local reports directory. Body:
-         *     ``{"format": "json"|"html"}``. Refusals name their reason: a contract
+         *     ``{"format": "json"|"html", "lang": "en"|"ro"}`` (the card's words). Refusals name their reason: a contract
          *     violation is 400, a kernel DENY / QUEUE is 403 (``kernel_denied:…`` /
          *     ``approval_required``), a failed write 500.
          */
@@ -23165,6 +23183,23 @@ export interface components {
         GoalProposalBody: {
             /** Text */
             text: string;
+        };
+        /** GuestCredentialBody */
+        GuestCredentialBody: {
+            /** Integration */
+            integration: string;
+            /** Guest */
+            guest: string;
+            /**
+             * Value
+             * Format: password
+             */
+            value: string;
+            /**
+             * Acknowledge Training
+             * @default false
+             */
+            acknowledge_training: boolean;
         };
         /** HTTPValidationError */
         HTTPValidationError: {
@@ -33975,6 +34010,71 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+        };
+    };
+    guest_credential_put_api_security_guest_credentials_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GuestCredentialBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    guest_credential_delete_api_security_guest_credentials_delete: {
+        parameters: {
+            query: {
+                integration: string;
+                guest: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
@@ -55420,6 +55520,7 @@ export interface operations {
         parameters: {
             query?: {
                 format?: string;
+                lang?: string;
             };
             header?: never;
             path?: never;

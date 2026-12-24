@@ -22,8 +22,8 @@ import math
 # Telegram destinations use the shared channels.outbound resolver.
 import time
 from collections.abc import Mapping
-from datetime import datetime
 
+from . import owner_clock
 from .autonomy import TaskExecutor
 from .autonomy.inbox import UNBOUND_APPROVALS, build_decision_card
 from .autonomy.queue import LEARNING_PROPOSAL_KINDS
@@ -673,7 +673,7 @@ class AutonomyCoordinator:
                 max_tier = None
                 await self._maybe_reclaim_worktrees()      # G18 (H474): at most hourly, off by default
                 # Reversible/read-only only during the night shift.
-                max_tier = night_tier_cap(self._orch.get_setting, datetime.now().hour)
+                max_tier = night_tier_cap(self._orch.get_setting, owner_clock.at().hour)
                 dispatch_settings_unavailable = False
                 try:
                     dispatch_enabled = amode not in ("off", "unknown") and all(
@@ -719,7 +719,7 @@ class AutonomyCoordinator:
                 if self._orch.reflector and self._orch.get_setting(
                     "system.reflection_enabled", True
                 ):
-                    if is_night_window(datetime.now().hour, start=22, end=7):
+                    if is_night_window(owner_clock.at().hour, start=22, end=7):
                         await self._orch.reflector.run(enabled=True)
                 # Nightly skill curator (H20.5) — same night window as reflection,
                 # additionally gated by the learning-loop master flag (default OFF).
@@ -729,7 +729,7 @@ class AutonomyCoordinator:
                     _cur is not None
                     and _cog is not None
                     and _cog.sub_enabled("review_enabled")
-                    and is_night_window(datetime.now().hour, start=22, end=7)
+                    and is_night_window(owner_clock.at().hour, start=22, end=7)
                 ):
                     # H027: lifecycle effects use the same journal and live kernel
                     # as owner operations. Pause affects scheduling; already

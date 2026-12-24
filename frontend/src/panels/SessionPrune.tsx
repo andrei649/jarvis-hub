@@ -11,6 +11,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { apiGet, apiPost } from '../api/client';
 import { refusalReason } from '../panel-kit';
+import { showDate } from '../clock';
 
 export type PruneSelection = { session_ids: string[] } | {
   older_than_days?: number; empty_only?: true; source?: string; archived?: 'active' | 'archived' };
@@ -61,7 +62,7 @@ export const restorePath = (setId: string) => `/sessions/deleted/${encodeURIComp
 
 function when(value: string | null): string {
   const at = value ? new Date(value) : null;
-  return at && Number.isFinite(at.getTime()) ? at.toLocaleDateString() : 'unknown';
+  return at && Number.isFinite(at.getTime()) ? showDate(at) : 'unknown';
 }
 
 type Props = {

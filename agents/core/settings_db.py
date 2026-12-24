@@ -250,7 +250,7 @@ DEFAULTS: list[dict[str, Any]] = [
          label="Visible chat status fields", kind="tags",
          opts=list(_STATUS_FIELDS)),
     # general
-    dict(category="general", key="timezone",         value="Europe/Bucharest",    label="Timezone",           kind="select",  opts=["Europe/Bucharest","UTC","US/Eastern"]),
+    dict(category="general", key="timezone",         value="Europe/Bucharest",    label="Time zone of the owner, an IANA name such as Europe/Bucharest: dates, reminders and the night follow it (scheduled jobs after a restart)", kind="text"),
     dict(category="general", key="wake_words",       value=["nerva","jarvis","hub"], label="Wake words",      kind="tags"),
     dict(category="general", key="dashboard_weather", value=False, label="Automatic dashboard weather from wttr.in (sees your public IP and can infer approximate location)", kind="toggle"),
     dict(category="commands", key="quick_commands", value={}, label="Owner quick commands — JSON aliases or fixed shell commands (execution always needs approval)", kind="json"),
@@ -1758,6 +1758,12 @@ def _validate_value(key: str, value: Any, kind: str, opts: list) -> str | None:
         from .voice.provider_store import valid_provider_id
         if value != "" and not valid_provider_id(value):
             return f"{key}: expected an approved provider name or empty for the legacy command"
+    if key == "timezone":
+        from .autonomy.schedule_timezone import zone_problem
+
+        problem = zone_problem(value)
+        if problem:
+            return f"{key}: {problem}"
     if key == "media_send_timeout_seconds" and (type(value) is not int or not 1 <= value <= 300):
         return f"{key}: expected an integer between 1 and 300 seconds"
     if key == "web_detached_seconds" and (type(value) is not int or not 0 <= value <= 3600):

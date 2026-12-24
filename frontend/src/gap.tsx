@@ -60,6 +60,7 @@ import { KanbanView } from './panels/kanban/KanbanView';
 import { MarketplaceAdminPanel } from './panels/marketplace-admin';
 import { ProfileBundlesPanel } from './panels/profile-bundles';
 import { MarketplacePanel } from './panels/marketplace-versions';
+import { knownZones, showDateTime, showHour } from './clock';
 export { MarketplacePanel } from './panels/marketplace-versions';
 import { SecuritySkillsMapPanel } from './panels/security-skills-map';
 import { PaymentsPanel } from './panels/payments';
@@ -1424,7 +1425,7 @@ export function AuditAnchorsPanel() {
   const when = (ts) => {
     const t = Number(ts);
     if (!Number.isFinite(t) || t <= 0) return '—';
-    try { return new Date(t * 1000).toISOString().replace('T', ' ').slice(0, 19); } catch { return '—'; }
+    return showDateTime(t * 1000) || '—';
   };
   return (
     <Card title="AUDIT ANCHORS" live={asLive(d, n > 0)} sub={d ? `${n} receipt(s)` : null} onReload={reload}>
@@ -2327,7 +2328,7 @@ export function SubAgentsPanel() {
                   <Tag c={statusColor(job.status)}>{job.status}</Tag>
                   {job.status === 'waiting' && <button className="tool-btn" title="do not let this sub-agent go on; its request stays in Decisions"
                     onClick={() => { stopSpawn(job.delegation_id); loadHistory(); }}>stop</button>}
-                  <span style={{ fontSize: 'var(--n-fs-meta)' }}>created {new Date(job.created_at * 1000).toLocaleString()}</span>
+                  <span style={{ fontSize: 'var(--n-fs-meta)' }}>created {showDateTime(job.created_at * 1000)}</span>
                   <button className="tool-btn" onClick={() => openTranscript(job.delegation_id)}>transcript</button>
                   <button className="tool-btn" onClick={() => openResult(job.delegation_id)}>result</button>
                 </span>
@@ -3895,7 +3896,8 @@ export function SettingsPanel() {
                   </span>
                 : <span style={{ marginLeft: 'auto' }}>{settingsField(it, valOf(cat, it), (v) => setVal(cat, it.key, v),
                     cat === 'voice' && it.key === 'tts_voice' ? voiceChoices
-                      : cat === 'llm' && it.key === 'howard_model' ? howardChoices : undefined)}
+                      : cat === 'llm' && it.key === 'howard_model' ? howardChoices
+                      : cat === 'general' && it.key === 'timezone' ? knownZones() : undefined)}
                     {/* H248: what the posture forces is in effect; the box holds what is saved for later. */}
                     {it.overlay && <span data-testid="posture-setting" style={{ display: 'block', fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}
                       title={it.overlay}>in effect: {shownSetting(it.in_effect)}, set by the selected posture</span>}</span>}
@@ -4843,7 +4845,7 @@ export function DecisionInboxPanel() {
             <div role="note" aria-label={`Approval deadline for ${t.title || t.kind || ('task ' + t.id)}`}
               style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--amber)', marginBottom: 4 }}>
               Expires without a response: <time dateTime={t.approval_deadline_at}>
-                {new Date(t.approval_deadline_at).toLocaleString()}
+                {showDateTime(t.approval_deadline_at)}
               </time>
             </div>}
           {groupLeaders.has(t.id) && <div style={{ ...noteS, fontSize: 'var(--n-fs-meta)', marginBottom: 4 }}>
@@ -5260,7 +5262,7 @@ export function TodayPanel() {
   const fmt = (ts) => {
     if (!ts) return '—';
     const t = new Date(String(ts).replace(' ', 'T'));
-    return isNaN(t.getTime()) ? String(ts) : t.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    return isNaN(t.getTime()) ? String(ts) : showHour(t);
   };
   const refused = (err) => { setRefs([]); setMsg(`refused · ${refusalReason(err)}`); return false; };
   const path = (it) => '/api/dashboard/today/entries/' + encodeURIComponent(it.entry_id);

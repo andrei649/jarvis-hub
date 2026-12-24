@@ -75,6 +75,8 @@ export interface DashboardResp {
   weather?: WeatherResp;
   calendar?: Record<string, unknown>[];
   notifications?: Record<string, unknown>[];
+  /** The owner's time zone, an IANA name (H284). */
+  timezone?: string;
 }
 
 export interface TickerItem {

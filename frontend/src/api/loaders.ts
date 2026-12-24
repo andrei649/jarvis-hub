@@ -11,6 +11,7 @@ import type {
   LlmLiveState, LocalModelRef, ModelState,
 } from './types';
 import { runningTasks } from '../task-state';
+import { setOwnerZone } from '../clock';
 import { STATUS_CHROME_UNKNOWN, readStatusChrome, type StatusChrome } from './status-chrome';
 // data.ts is the prototype's (untyped) mock — used ONLY as the opt-in demo corpus.
 import { V2 } from '../data';
@@ -222,6 +223,7 @@ export async function loadJarvisData(demo = false, isCurrent: () => boolean = ()
   // 4) ambient: weather / calendar / heartbeat — real only when actually populated
   try {
     const d = await read<DashboardResp>('/dashboard');
+    setOwnerZone(d.timezone);
     const w = (d as any).weather;
     if (w && w.temp != null && String(w.temp) !== '—' && String(w.temp) !== '') {
       out.weather = normWeather(w); out.sources.weather = true;

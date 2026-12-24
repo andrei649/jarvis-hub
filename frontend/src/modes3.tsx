@@ -8,6 +8,7 @@ import { HermesRuntimePanel } from './hermes-runtime-panel';
 import { LABEL } from './theme/type';
 import { PageSection } from './pages/PageSection';
 import { notDone } from './panel-kit';
+import { show } from './clock';
 
 /* HUD v2 · MODES III — Comms, Admin. (Chat · distraction-free, ChatMode, was deleted at the Phase B
    cleanup: /v2/chat is home/ChatPage.tsx, the conversation register at full width.) */
@@ -63,7 +64,7 @@ function ThreadMessages({ threadId, version, from, preview }: { threadId: string
       <div ref={box} role="region" aria-label={`conversation with ${from}`} tabIndex={0} style={{maxHeight:'50vh', overflowY:'auto', margin:'18px 0'}}>
         {messages.map((m)=>(
           <article key={m.id}>
-            <div className="cr-from">{m.direction==='out' ? 'Nerva' : m.sender || from} · {new Date(m.ts*1000).toLocaleString([], { dateStyle:'medium', timeStyle:'short' })}</div>
+            <div className="cr-from">{m.direction==='out' ? 'Nerva' : m.sender || from} · {show(m.ts*1000, { dateStyle:'medium', timeStyle:'short' })}</div>
             <div className="cr-body" style={{whiteSpace:'pre-wrap', overflowWrap:'anywhere', margin:'6px 0 18px'}}>{m.text}</div>
             {m.truncated && <div className="cr-from" style={{margin:'-12px 0 18px'}}>The end of this message was not kept: it is longer than the inbox stores.</div>}
             {m.unconfirmed && <div className="cr-from" style={{margin:'-12px 0 18px'}}>The channel did not confirm this answer: it may not have arrived, or not all of it.</div>}

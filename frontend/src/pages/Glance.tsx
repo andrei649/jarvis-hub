@@ -30,6 +30,7 @@ import { rosterAgents } from './agent-states';
 import { ageWords } from './WorkOverview';
 import { PageLink } from './common';
 import './pages.css';
+import { dayMinutes, show } from '../clock';
 
 export const GLANCE_STRINGS = defineStrings({
   en: {
@@ -174,7 +175,7 @@ export function Glance({ hub, lang, demo, clock, turns, onExit, navigate, scope 
     return () => window.clearInterval(timer);
   }, []);
 
-  const dateWords = (() => { try { return clock.toLocaleDateString(locale, { weekday: 'long', day: 'numeric', month: 'long' }); } catch { return clock.toDateString(); } })();
+  const dateWords = show(clock, { weekday: 'long', day: 'numeric', month: 'long' }, lang);
   const weather = hub.weather as { city?: string; temp?: string | number; desc?: string } | null;
   const weatherLine = weather ? [weather.city, weather.temp !== undefined && weather.temp !== '—' ? `${weather.temp}°` : null, weather.desc && weather.desc !== '—' ? weather.desc : null].filter(Boolean).join(' · ') : null;
 
@@ -187,7 +188,7 @@ export function Glance({ hub, lang, demo, clock, turns, onExit, navigate, scope 
   const loc = locReading.state === 'unknown' ? null : hub.locality;
   // 4. next on the calendar
   const calendar = (hub.calendar as Array<{ tm: string; ti: string; vw: string; state: string }>).filter((c) => c && c.ti);
-  const nowMin = clock.getHours() * 60 + clock.getMinutes();
+  const nowMin = dayMinutes(clock);
   const next = calendar.find((c) => c.state === 'next') ?? calendar.find((c) => (minutesOf(c.tm) ?? -1) > nowMin) ?? null;
   const nextMin = next ? minutesOf(next.tm) : null;
   const after = next && calendar[calendar.indexOf(next) + 1];

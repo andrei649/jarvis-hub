@@ -8,6 +8,7 @@ import {
 } from '../api/memory-facts';
 import { ConfirmAction, RISK_TIER } from '../confirm';
 import { inpS } from '../panel-kit';
+import { showDate } from '../clock';
 
 const SHOWN = 50;
 const words = (fact: KnownFact) => `${fact.subject} ${fact.predicate.replace(/_/g, ' ')} ${fact.object}`;
@@ -124,7 +125,7 @@ export function MemoryFacts() {
       {held.full.length > 0 && <p style={{ ...small, color: 'var(--amber)' }}>The list is full for {held.full.map(kind => FULL[kind] ?? kind).join(', ')}. New changes from there are dropped until you answer some.</p>}
       <ul aria-label="Held changes" style={{ ...small, listStyle: 'none', padding: 0, maxHeight: 260, overflowY: 'auto' }}>
         {held.items.map(item => <li key={item.id} style={{ margin: '8px 0', overflowWrap: 'anywhere' }}>
-          <strong>{words(item)}</strong> <span style={{ color: 'var(--ink-2)' }}>{REASONS[item.reason] ?? ''}{item.since !== null && ` Said to be true from ${new Date(item.since * 1000).toLocaleDateString()}.`}{item.contradicts.length > 0 && ` ${item.since === null ? 'Now' : 'Replaces from then'}: ${item.contradicts.map(words).join('; ')}.`}{item.several && ' It would stand beside other values.'}</span>{' '}
+          <strong>{words(item)}</strong> <span style={{ color: 'var(--ink-2)' }}>{REASONS[item.reason] ?? ''}{item.since !== null && ` Said to be true from ${showDate(item.since * 1000)}.`}{item.contradicts.length > 0 && ` ${item.since === null ? 'Now' : 'Replaces from then'}: ${item.contradicts.map(words).join('; ')}.`}{item.several && ' It would stand beside other values.'}</span>{' '}
           <button type="button" className="tool-btn" disabled={busy} aria-label={`Approve: ${words(item)}`}
             onClick={() => void act(async () => 'Approved.' + behind(await decideHeldFact(item.id, true)))}>Approve</button>{' '}
           <button type="button" className="tool-btn" disabled={busy} aria-label={`Decline: ${words(item)}`}

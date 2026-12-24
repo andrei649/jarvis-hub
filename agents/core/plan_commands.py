@@ -24,11 +24,12 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-import time
 from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+
+from agents.core import owner_clock
 
 logger = logging.getLogger("jarvis.plan_commands")
 
@@ -89,7 +90,7 @@ def _slug(task: str) -> str:
 
 
 def plan_path(task: str, now: float | None = None) -> Path:
-    stamp = time.strftime("%Y-%m-%d_%H%M%S", time.localtime(now if now is not None else time.time()))
+    stamp = owner_clock.shown(now, "%Y-%m-%d_%H%M%S")
     return plans_dir() / f"{stamp}-{_slug(task)}.md"
 
 
@@ -130,7 +131,7 @@ async def plan_command(ctx: Any):
                     "/plan off resets it.")
         if row is None:
             return "Plan mode is off here. " + PLAN_USAGE
-        since = time.strftime("%Y-%m-%d %H:%M", time.localtime(float(row.get("since") or 0)))
+        since = owner_clock.shown(float(row.get("since") or 0))
         lines = [f"Plan mode is ON here since {since}: only reads run until you send /plan off."]
         if row.get("task"):
             lines.append(f"Planning: {row['task']}")

@@ -18,6 +18,8 @@ from datetime import UTC, date, datetime
 from fractions import Fraction
 from pathlib import Path
 
+from agents.core import owner_clock
+
 PRODUCTS = ("nerva", "other")
 RESULTS = ("ok", "failed")
 #: What blocks a task whatever else went well.
@@ -86,20 +88,20 @@ def amount(value: str) -> int | float:
 
 
 def day(value: str) -> str:
-    """A day that has begun on this computer, as YYYY-MM-DD."""
+    """A day that has begun on the owner's clock, as YYYY-MM-DD."""
     try:
         found = date.fromisoformat(value) if _DAY.fullmatch(value) else None
     except ValueError:
         found = None
     if found is None:
         raise TrialError("a day is YYYY-MM-DD")
-    if found > date.today():
+    if found > owner_clock.at().date():
         raise TrialError("that day has not come yet")
     return value
 
 
 def today() -> str:
-    return date.today().isoformat()
+    return owner_clock.at().date().isoformat()
 
 
 # ── the log ───────────────────────────────────────────────────────────────────

@@ -8,8 +8,9 @@ import asyncio
 import contextlib
 import logging
 from collections import defaultdict
-from datetime import datetime, timedelta
+from datetime import timedelta
 
+from .. import owner_clock
 from ..http_client import PluginHTTPClient
 from ..secret_refs import Configured
 from . import bank_csv
@@ -533,7 +534,7 @@ class BalanceReaderPlugin:
         if not path or any(a["source"] != "csv" for a in accounts):
             return ""
         found = await asyncio.to_thread(bank_csv.signature, path)
-        return f", from the export file saved on {datetime.fromtimestamp(found[1] / 1e9):%Y-%m-%d}" if found else ""
+        return f", from the export file saved on {owner_clock.shown(found[1] / 1e9, '%Y-%m-%d')}" if found else ""
 
     async def _spending_facts(self) -> tuple[str, bool]:
         try:
@@ -547,7 +548,7 @@ class BalanceReaderPlugin:
         if not data["months"]:
             return ("There are no spending figures: no transaction with a readable date was returned. "
                     + " ".join(data["notes"])).strip(), False
-        now = datetime.now()
+        now = owner_clock.at()
         lines = [f"Spending and income from the bank transactions (today is {now:%Y-%m-%d}; "
                  f"the newest transaction is from {data['newest']:%Y-%m-%d}):"]
         this_month = f"{now:%Y-%m}"

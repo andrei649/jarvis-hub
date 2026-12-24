@@ -301,6 +301,15 @@ client. Each kept conversation also records who spoke in it, and that decides wh
   with an evidence ledger), `/sethome` and `/channels name <name>` (choose the Telegram chat
   Nerva's own messages go to, and name chats you can send to as `#name`). See
   [SESSION_COMMANDS.md](SESSION_COMMANDS.md).
+- **Your clock and language:** Settings → general → `timezone` is the zone you live in, any
+  [IANA name](https://en.wikipedia.org/wiki/List_of_tz_database_time_zones) (shipped as
+  `Europe/Bucharest`). Every date and hour follows it, also when the hub runs in a container or
+  abroad: the pages, what the model is told, reminders and jobs, new calendar events, the day
+  report and the night, when Nerva does only what can be undone. A scheduled job follows a new
+  zone after a restart. EN/RO at the top of the page sets the language, and the way dates are
+  written with it. Reminders understand both ("mâine la 9", "tomorrow at 9"). In the two nights
+  when the clock changes, see
+  [Choose a time when clocks change](automations-operations.md#choose-a-time-when-clocks-change).
 - **Voice** (optional): push-to-talk dictation + spoken replies.
 - **Autonomy:** Jarvis can work proactively (watchers → proposals → an **approval queue**
   for anything reversible/irreversible). Proactive pushes are capped (**≤4/day** interrupt

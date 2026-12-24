@@ -30,6 +30,8 @@ import math
 import time
 from datetime import datetime
 
+from agents.core import owner_clock
+
 # Mirrors agents/core/autonomy/worker.py INTERRUPT_BUDGET_PER_DAY; imported lazily
 # in the budget branch so this module has no autonomy import at load time.
 logger = logging.getLogger("jarvis.north_star")
@@ -57,14 +59,12 @@ def _in_window_iso(value: str, cutoff: float) -> bool:
     return True if ep is None else ep >= cutoff
 
 
-def _local_hour(value: str) -> int | None:
-    """Local wall-clock hour (0–23) of an ISO timestamp, or None if unparseable.
+def _local_hour(value: str, zone=None) -> int | None:
+    """The hour (0–23) of an ISO timestamp on the owner's clock, or None if unparseable.
 
-    The autonomy worker defines the night window in *local* time
-    (`autonomy_coordinator` calls `is_night_window(datetime.now().hour, …)`), so
-    the night-shift split converts the stored **UTC** stamp (`TaskQueue._now()`)
-    back to the server's local zone — which, on a single-user box, is the user's
-    own clock. A naive stamp (no tzinfo) is read as-is.
+    The autonomy worker decides the night by the owner's clock (`owner_clock`, H284), so the
+    night-shift split converts the stored **UTC** stamp (`TaskQueue._now()`) to it. A naive stamp
+    (no tzinfo) is read as-is.
     """
     if not value:
         return None
@@ -73,7 +73,7 @@ def _local_hour(value: str) -> int | None:
     except (ValueError, TypeError):
         return None
     if dt.tzinfo is not None:
-        dt = dt.astimezone()  # → server local zone
+        dt = dt.astimezone(zone or owner_clock.zone())
     return dt.hour
 
 
@@ -225,14 +225,15 @@ def compute_north_star(
     # ── autonomy decisions in window ────────────────────────────────────────
     done = rejected = pushed = night_done = guardian_approved = guardian_denied = 0
     if queue is not None:
+        zone = owner_clock.zone()
         for t in queue.list(status="done", limit=fetch_limit):
             if not _in_window_iso(t.updated_at, cutoff):
                 continue
             done += 1
             guardian_approved += _by_guardian(t)
-            # "works while you sleep" — bucket the accepted action by the local
+            # "works while you sleep" — bucket the accepted action by the owner's
             # hour it *completed* (`updated_at`, the terminal-state proxy).
-            h = _local_hour(t.updated_at)
+            h = _local_hour(t.updated_at, zone)
             if h is not None and is_night_window(h, *night_window):
                 night_done += 1
         for t in queue.list(status="rejected", limit=fetch_limit):

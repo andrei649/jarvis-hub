@@ -68,6 +68,7 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
+from agents.core import owner_clock
 from agents.core.autonomy.work_runs import (
     BARRIER_KINDS,
     BARRIER_SOURCES,
@@ -186,10 +187,8 @@ def _terminal_task_statuses() -> frozenset[str]:
 def _when(moment: float) -> str:
     """A wall-clock time the way a person reads it: the hour when it is within a
     day, the date as well when it is further out."""
-    local = time.localtime(float(moment))
-    if abs(float(moment) - time.time()) < 86_400:
-        return time.strftime("%H:%M", local)
-    return time.strftime("%Y-%m-%d %H:%M", local)
+    near = abs(float(moment) - time.time()) < 86_400
+    return owner_clock.shown(moment, "%H:%M" if near else "%Y-%m-%d %H:%M")
 
 
 def describe(barrier: Mapping[str, Any] | None) -> str:

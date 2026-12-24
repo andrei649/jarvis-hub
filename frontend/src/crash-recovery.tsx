@@ -11,6 +11,7 @@
 import React, { useState } from 'react';
 import { readCachedAppearance } from './appearance';
 import { defineStrings, fmt, pick, type Lang } from './frame/strings';
+import { showHour } from './clock';
 
 export type RecoveryEnd = 'reloading' | 'spent' | 'held' | 'offline';
 export interface PageRecovery {
@@ -205,7 +206,7 @@ export function ReloadedNote() {
   if (!note) return null;
   const lang = pageLang();
   const s = pick(CRASH_STRINGS, lang);
-  const time = new Date(note.at).toLocaleTimeString(lang === 'ro' ? 'ro-RO' : 'en-GB', { hour: '2-digit', minute: '2-digit' });
+  const time = showHour(note.at);
   return (
     <div className="gateway-bar" data-testid="reloaded-note">
       <span role="status">{fmt(s.note, { time })}</span>

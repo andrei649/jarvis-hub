@@ -33,6 +33,7 @@ import { SessionRestore } from './SessionRestore';
 import { SessionBranch, type BranchReceipt } from './session-branch';
 import { SessionCheckouts } from './session-checkouts';
 import { listWorkshopBoards } from '../workshop-studio/api';
+import { show } from '../clock';
 
 export const RESUME_PATH = '/sessions/resume';
 /** H218 — archive, bring back, or delete a conversation for good (backup first, admin). */
@@ -125,9 +126,9 @@ function sessionAgent(session: any): string | null {
 
 function sessionDateGroup(session: any): string {
   const timestamp = sessionStartedAt(session);
-  return timestamp === null ? 'Unknown date' : new Intl.DateTimeFormat('en-US', {
+  return timestamp === null ? 'Unknown date' : show(timestamp, {
     year: 'numeric', month: 'long', day: 'numeric',
-  }).format(new Date(timestamp));
+  });
 }
 
 const SESSION_PAGE_SIZE = 20;

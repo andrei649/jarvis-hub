@@ -16,6 +16,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { apiDelete, apiGet, apiPatch, apiPost } from '../api/client';
 import { Tag, inpS, mono, refusalReason } from '../panel-kit';
+import { showDateTime } from '../clock';
 
 const META = { fontSize: 'var(--n-fs-meta)' };
 /* A test and a connect wait for the server's own connect timeout. */
@@ -263,7 +264,7 @@ export function ServerLog({ name }: { name: string }) {
       <ul style={{ listStyle: 'none', margin: 0, padding: 0 }}>
         {events.map((e, i) => (
           <li key={`${e.at}-${i}`}>
-            <time dateTime={new Date(e.at * 1000).toISOString()}>{new Date(e.at * 1000).toLocaleString()}</time> {String(e.event).replace('_', ' ')}{e.count > 1 ? ` ×${e.count}` : ''}
+            <time dateTime={new Date(e.at * 1000).toISOString()}>{showDateTime(e.at * 1000)}</time> {String(e.event).replace('_', ' ')}{e.count > 1 ? ` ×${e.count}` : ''}
             <FailureNote failure={e.failure} />
           </li>
         ))}

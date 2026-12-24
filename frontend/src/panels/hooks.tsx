@@ -14,6 +14,7 @@ import { apiDelete, apiPost } from '../api/client';
 // The panel keeps its last answer in a `note` state, so the kit's note style is noteS here.
 import { Card, Tag, inpS, mono, note as noteS, refusalReason, useApi } from '../panel-kit';
 import { LABEL, MONO } from '../theme/type';
+import { showTime } from '../clock';
 
 export const HOOKS_PATH = '/api/hooks';
 
@@ -151,7 +152,7 @@ export function HooksPanel() {
           <div style={{ ...LABEL, fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>recent runs</div>
           {runs.slice(-10).reverse().map((r, i) => (
             <div key={i} style={{ ...mono, color: 'var(--ink-2)' }}>
-              {new Date(r.at * 1000).toLocaleTimeString()} · {r.hook} · {r.event} · {r.outcome}
+              {showTime(r.at * 1000)} · {r.hook} · {r.event} · {r.outcome}
               {r.blocked ? ' · blocked' : ''}{r.fail_open ? ' · failed open' : ''}{r.reason ? ` · ${r.reason}` : ''}{r.test ? ' · test' : ''}
             </div>
           ))}

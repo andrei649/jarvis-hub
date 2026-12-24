@@ -33,6 +33,8 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, datetime, tzinfo
 
+from agents.core import owner_clock
+
 _START_LABEL = "Conversation started:"
 _TODAY_LABEL = "Today's date (as of the last context rebuild):"
 _TRUST = "trust this over the start date"
@@ -247,28 +249,8 @@ def active_clock():
     return _active_clock.get()
 
 
-def _owner_zone() -> tzinfo | None:
-    """Resolve an actual IANA key; never infer one from a local abbreviation.
-
-    Explicit TZ wins. Invalid configuration or unavailable host discovery keeps
-    the existing offset-only fallback rather than naming an unrelated zone.
-    tzlocal is already the scheduler's cross-platform host discovery dependency.
-    """
-    from zoneinfo import ZoneInfo
-
-    from .env_config import env_str
-
-    try:
-        name = env_str("TZ")
-        if not name:
-            from tzlocal import get_localzone_name
-            name = get_localzone_name()
-        return ZoneInfo(name)
-    except Exception:
-        return None
-
-
 def render_snapshot(system: str, snapshot: ClockSnapshot | None) -> str:
     if snapshot is None:
         return system
-    return with_clock(system, snapshot.started_at.astimezone(), snapshot.rebuilt_at, zone=_owner_zone())
+    # The zone reminders and jobs use (H284), so that "tomorrow at 9" means one day for both.
+    return with_clock(system, snapshot.started_at.astimezone(), snapshot.rebuilt_at, zone=owner_clock.zone())

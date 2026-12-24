@@ -63,9 +63,9 @@ import re
 import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
 from typing import Any
 
+from agents.core import owner_clock
 from agents.core.autonomy import goal_contract
 from agents.core.autonomy.goal_contract import (
     MAX_SENTENCE,
@@ -361,7 +361,7 @@ def card_lines(draft: GoalDraft) -> list[str]:
     """What the owner is being asked to approve, line by line (chat and CLI)."""
     budget = draft.budget
     hours = budget.max_seconds / 3600.0
-    deadline = datetime.fromtimestamp(float(draft.deadline_at), UTC).strftime("%Y-%m-%d %H:%M UTC")
+    deadline = owner_clock.shown(float(draft.deadline_at))
     lines = [
         f"goal: {draft.title}",
         f"scope: {UNRESTRICTED if draft.unrestricted else ', '.join(draft.scope_kinds)}",

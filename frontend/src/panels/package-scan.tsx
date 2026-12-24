@@ -5,6 +5,7 @@
 import React from 'react';
 import { useApi, arr, mono, note as noteS, State, Row, Tag } from '../panel-kit';
 import { useRomanian } from './memory-removal';
+import { showDateTime } from '../clock';
 
 export type Finding = { rule: string; category: string; severity: string; path: string; line: number; message: string; excerpt?: string };
 export type Scan = { verdict?: string; decision?: string; findings?: Finding[]; more?: number };
@@ -56,7 +57,7 @@ export function PackageScanHistory() {
         <Tag c={COLOR[row.verdict] || 'var(--amber)'}>{row.verdict}</Tag>{' '}
         <Tag>{String(row.outcome).replace(/_/g, ' ')}</Tag>
         <div style={noteS}>
-          {new Date(row.at * 1000).toLocaleString(ro ? 'ro-RO' : 'en')} · {row.source} · {row.trust}
+          {showDateTime(row.at * 1000, ro ? 'ro' : 'en')} · {row.source} · {row.trust}
           {row.signature_check ? ` · ${row.signature_check}` : ''}{arr(row, 'rules').length > 0 ? ` · ${row.rules.join(', ')}` : ''}
         </div>
       </div>

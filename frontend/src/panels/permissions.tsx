@@ -23,6 +23,7 @@ import React, { useState } from 'react';
 import { useApi, arr, mono, note as noteS, asLive, Card, State, Row, Tag, act } from '../panel-kit';
 import { LABEL } from '../theme/type';
 import { CommandRules } from './command-rules';
+import { showDateTime } from '../clock';
 
 const LEDGER_PATH = '/api/permissions';
 
@@ -41,7 +42,7 @@ const STATUS_COLOR = {
   expired: 'var(--ink-2)',
 };
 
-const stamp = (v) => (typeof v === 'number' && isFinite(v) ? new Date(v * 1000).toLocaleString() : '—');
+const stamp = (v) => (typeof v === 'number' && isFinite(v) ? showDateTime(v * 1000) : '—');
 
 function refusalText(err) {
   const body = (err && err.body) || null;

@@ -6,6 +6,7 @@ import { apiDelete, apiGet, apiGetBlob } from './api/client';
 import { ConfirmAction, RISK_TIER } from './confirm';
 import { note } from './panel-kit';
 import { LABEL_STRONG } from './theme/type';
+import { showDateTime } from './clock';
 
 const FILE = /^run-[0-9]{1,18}-[0-9a-f]{8}\.webm$/;
 
@@ -88,7 +89,7 @@ export function BrowserRecordings({ recordings }: { recordings: ReturnType<typeo
       <ul style={{ margin: '5px 0', paddingLeft: 18 }}>
         {rows.map((row) => (
           <li key={row.file} style={{ overflowWrap: 'anywhere' }}>
-            {row.file} · {videoSize(row.bytes)} · <time dateTime={row.saved_at}>{new Date(row.saved_at).toLocaleString()}</time>{' '}
+            {row.file} · {videoSize(row.bytes)} · <time dateTime={row.saved_at}>{showDateTime(row.saved_at)}</time>{' '}
             {open?.file === row.file
               ? <button className="tool-btn" type="button" aria-label={`close ${row.file}`} onClick={() => show(null)}>close</button>
               : <button className="tool-btn" type="button" aria-label={`open ${row.file}`} onClick={() => { void play(row.file); }}>open</button>}{' '}

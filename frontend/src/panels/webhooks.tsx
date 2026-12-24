@@ -44,6 +44,7 @@ import { ConfirmAction, RISK_TIER } from '../confirm';
    style is imported as noteS. */
 import { Card, Row, State, Tag, arr, asLive, codeS, inpS, mono, note as noteS, refusalReason, taS, useApi } from '../panel-kit';
 import { LABEL } from '../theme/type';
+import { showDateTime } from '../clock';
 
 const HOOKS_PATH = '/api/webhooks';
 const RECEIVER_PATH = '/api/admin/settings/webhooks';
@@ -80,12 +81,7 @@ export function triggerUrl(id: string): string {
 
 function when(ts: any): string {
   const seconds = Number(ts);
-  if (!Number.isFinite(seconds) || seconds <= 0) return 'never';
-  try {
-    return `${new Date(seconds * 1000).toISOString().slice(0, 16).replace('T', ' ')} UTC`;
-  } catch {
-    return 'never';
-  }
+  return (Number.isFinite(seconds) && seconds > 0 && showDateTime(seconds * 1000)) || 'never';
 }
 
 const hookName = (hook: any): string => String(hook.name || hook.target || hook.id || 'webhook');

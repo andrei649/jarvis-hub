@@ -5,6 +5,7 @@
 import React from 'react';
 import { mono } from '../panel-kit';
 import { FailureNote, type Failure } from './mcp-manage';
+import { showDateTime } from '../clock';
 
 const usd = (n: number) => `$${n.toFixed(2)}`;
 const list = (v: any): any[] => (Array.isArray(v) ? v : []);
@@ -52,7 +53,7 @@ function priceOf(s: any): string {
 function Health({ s, note }: { s: any; note: string | null }) {
   const up = s.connected || s.health?.connected;
   const last: (Failure & { at: number }) | null | undefined = s.last_failure;
-  const when = last ? new Date(last.at * 1000).toLocaleString() : '';
+  const when = last ? showDateTime(last.at * 1000) : '';
   return (
     <>
       {up ? `connected${typeof s.health?.connect_ms === 'number' ? ` in ${Math.round(s.health.connect_ms)} ms` : ''}` : 'not connected'}
