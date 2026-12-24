@@ -216,8 +216,12 @@ def _close_current(record: dict, result: str, **extra: Any) -> dict:
     record["result"] = result
     record["ended_at"] = time.time()
     _phase(record, result)
-    _append_receipt(record)
     good = result == ("rolled_back" if record.get("kind") == "rollback" else "verified")
+    why = record.get("rollback_problem") or record.get("reason")
+    if why and not good:   # H160: a log ends with why the action did not go through
+        _logger_for(record)(f"{record.get('kind')} {result.replace('_', ' ')}: "
+                            f"{STOP_WORDS.get(why) or str(why).replace('_', ' ')}")
+    _append_receipt(record)
     hub_update.settle(record.get("action_id"), result, good)
     in_flight = current()
     if in_flight is None or in_flight.get("id") == record.get("id"):
@@ -1454,9 +1458,10 @@ async def apply_approved(task: Any, orch: Any) -> dict:
             return {"status": "refused", "reason": "action_running"}
         effect_check = _update_effect_check(task, orch, payload, bound_worker=bound_worker,
                                             bound_queue=bound_queue)
-        receipt = await asyncio.to_thread(_run_pipeline, payload, approved_by, task_id, record,
-                                          effect_check=effect_check,
-                                          kill_switch=getattr(orch, "kill_switch", None))
+        with hub_update.ends_on_error(record):
+            receipt = await asyncio.to_thread(_run_pipeline, payload, approved_by, task_id, record,
+                                              effect_check=effect_check,
+                                              kill_switch=getattr(orch, "kill_switch", None))
         result = receipt.get("result")
         if result is None:
             record["crossing"] = True   # the receipt carries it into the hub that starts next
@@ -1474,8 +1479,9 @@ async def apply_approved(task: Any, orch: Any) -> dict:
         record = hub_update._new_action("rollback")
         if record is None:
             return {"status": "refused", "reason": "action_running"}
-        receipt = await asyncio.to_thread(_rollback_command, payload, approved_by, task_id, record,
-                                          kill_switch=getattr(orch, "kill_switch", None))
+        with hub_update.ends_on_error(record):
+            receipt = await asyncio.to_thread(_rollback_command, payload, approved_by, task_id, record,
+                                              kill_switch=getattr(orch, "kill_switch", None))
         result = receipt.get("result")
         if result is None and receipt.get("restart") == "requested":
             record["crossing"] = True
@@ -1764,6 +1770,10 @@ def on_boot() -> dict | None:
         if receipt.get("kind") == "update" and receipt.get("phase") in ("restarting", "verifying"):
             threading.Thread(target=verify_after_restart, name="hub-update-verify", daemon=True).start()
             return receipt
+        if followed is not None:   # the last hub ended in the middle of it, and nothing goes on with it
+            hub_update._log(followed, f"the {followed['kind']} was cut off at: {str(receipt.get('phase')).replace('_', ' ')}. "
+                                      "Nothing is running now")
+            hub_update._finish(followed, "failed", {"result": "interrupted"})
     except Exception:  # noqa: BLE001 — the post-update check must never keep the hub from starting
         logger.exception("post-update boot step failed")
     return None

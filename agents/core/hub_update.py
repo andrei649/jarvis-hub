@@ -56,7 +56,7 @@ import time
 import uuid
 from collections import deque
 from collections.abc import Callable
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Any
 
@@ -359,6 +359,17 @@ def _finish(record: dict, status: str, result: dict | None = None) -> None:
         _touch()
     if crossing:   # it was not stopped after all: the next start has nothing to take up
         _drop_carried()
+
+
+@contextmanager
+def ends_on_error(record: dict):
+    """An error in the work of *record* ends the action too: its log never waits for good."""
+    try:
+        yield
+    except Exception as exc:
+        _log(record, f"{record['kind']} stopped by an error ({type(exc).__name__}); the server log has the details")
+        _finish(record, "failed", {"result": "error"})
+        raise
 
 
 def note_phase(action_id: Any, phase: str) -> None:
@@ -795,6 +806,8 @@ def restart(reason: str = "owner restart from the HUD", *,
         _log(record, "stopping: requests in progress finish first")
         carry_over(record)
         requested = hub_restart.request(reason)
+        if not requested:
+            _log(record, "not restarted: this hub cannot restart itself")
         _finish(record, "ok" if requested else "failed", {"requested": requested})
 
     timer = threading.Timer(RESTART_DELAY_S, _go)
@@ -814,6 +827,6 @@ def reset_for_tests() -> None:
 
 
 __all__ = ["RESTART_CONFIRM", "RESTART_HALT_SCOPE", "action", "adopt", "carry_over", "check", "clean_line",
-           "halt_on_disk", "left_to_owner", "live", "note_phase", "repo_root", "restart", "restart_halt", "restart_mode",
-           "resume_after_restart", "settle", "snapshot", "start_fetch", "stop_followers", "stopping", "version",
-           "view"]
+           "ends_on_error", "halt_on_disk", "left_to_owner", "live", "note_phase", "repo_root", "restart",
+           "restart_halt", "restart_mode", "resume_after_restart", "settle", "snapshot", "start_fetch",
+           "stop_followers", "stopping", "version", "view"]

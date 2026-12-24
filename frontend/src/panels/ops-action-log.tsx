@@ -110,15 +110,18 @@ export function OpsLogView({ log }: { log: OpsLog }) {
   </div>;
 }
 
+/** The action the owner put away last; it stays away when the page is left and opened again. */
+let putAway: string | null = null;
+
 /** The log as a card on a page that is not about the hub itself: only while there is an action
     to show, and the owner can put it away. The next action brings it back. */
 export function OpsActionLog({ retryMs }: { retryMs?: number }) {
   const log = useOpsAction(retryMs);
-  const [hidden, setHidden] = useState<string | null>(null);
+  const [hidden, setHidden] = useState<string | null>(putAway);
   if (!log.action || hidden === log.action.id) return null;
   const { id, kind } = log.action;
   return <Card title={actionName(kind).toUpperCase()} live={log.link === 'live' ? 'live' : undefined}>
     <OpsLogView log={log} />
-    <button className="tool-btn" type="button" style={{ marginTop: 6 }} onClick={() => setHidden(id)}>dismiss</button>
+    <button className="tool-btn" type="button" style={{ marginTop: 6 }} onClick={() => { putAway = id; setHidden(id); }}>dismiss</button>
   </Card>;
 }

@@ -66,10 +66,17 @@ describe('the live action log (H160)', () => {
   it('is put away until the next action', async () => {
     render(<OpsActionLog />);
     const hub = await stream(1);
-    hub.send({ ...RUN, status: 'ok' }, 0, ['done']);
+    const done = { ...RUN, id: 'dddddddddddddddd', status: 'ok' };
+    hub.send(done, 0, ['done']);
     fireEvent.click(await screen.findByRole('button', { name: 'dismiss' }));
     expect(screen.queryByRole('log')).toBeNull();
-    hub.send({ ...RUN, id: 'ffffffffffffffff', kind: 'restart' }, 0, ['restart requested']);
+    cleanup();                                      // to another page and back
+    render(<OpsActionLog />);
+    const back = await stream(2);
+    back.send(done, 0, ['done']);
+    await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
+    expect(screen.queryByRole('log')).toBeNull();
+    back.send({ ...RUN, id: 'ffffffffffffffff', kind: 'restart' }, 0, ['restart requested']);
     await waitFor(() => expect(shown()).toBe('restart requested'));
   });
 

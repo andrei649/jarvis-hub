@@ -290,6 +290,14 @@ def test_an_approval_mode_changed_after_the_answer_left_still_holds_the_restart(
     assert not hub_update._carried_file().exists()
 
 
+def test_a_hub_that_cannot_stop_itself_after_all_says_so(hub, monkeypatch):
+    monkeypatch.setattr(hub_restart, "request", lambda _reason: False)
+    accepted = hub.client.post(RESTART, headers=ADMIN, json=CONFIRM)
+    ended = _until(lambda: (a := _action(hub, accepted.json()["id"]))["status"] == "failed" and a, "it ended")
+    assert ended["lines"][-1] == "not restarted: this hub cannot restart itself"
+    assert not hub_update._carried_file().exists()
+
+
 # ── the log is live, and goes on until the action is over ─────────────────────
 
 def test_the_live_log_is_the_owners_only(hub):
@@ -501,6 +509,44 @@ def test_an_update_is_one_live_log_from_the_accepted_card_to_its_verdict(upd, mo
     assert end["status"] == ("ok" if healthy else "failed")
     assert _lines(frames)[-1] == ("update verified" if healthy else "update rolled back")
     assert any(line.startswith("checkout fast-forwarded") for line in _lines(frames))
+
+
+@pytest.mark.parametrize("phase", ["backed_up", "fast_forwarded", "dependencies_installed", "rolling_back"])
+def test_an_update_cut_off_in_the_middle_is_not_shown_as_still_running(hub, monkeypatch, phase):
+    """The hub died while it worked: nothing goes on with it, so the log says where it stopped."""
+    hub_update_apply._save_current({"id": "r1", "kind": "update", "phase": phase, "log": ["target trusted"],
+                                    "action_id": "0123456789abcdef", "from": "a" * 40, "to": "b" * 40})
+    hub_update_apply.on_boot()
+    shown = _action(hub, "0123456789abcdef")
+    assert shown["status"] == "failed" and shown["lines"][0] == "target trusted"
+    assert f"cut off at: {phase.replace('_', ' ')}" in shown["lines"][-1]
+    assert hub_update_apply.current()["phase"] == phase        # the receipt is left as it was
+
+
+def test_an_update_that_does_not_go_through_says_why_in_its_log(upd, monkeypatch):  # noqa: F811
+    """The page under a failed action reads: the last lines say why."""
+    from agents import web
+
+    monkeypatch.setattr(web, "ADMIN_TOKEN", ADMIN["X-Admin-Token"])
+    upd.client.headers.update(ADMIN)
+    _pin(_publish(upd))
+
+    def last_line():
+        task_id = upd.client.post("/api/admin/ops/update/apply", json={}).json()["task_id"]
+        with monkeypatch.context() as broken:
+            broken.setattr(*fault)
+            _accept(upd, task_id)
+        shown = hub_update.snapshot()
+        assert shown["status"] == "failed", shown
+        return shown["lines"][-1]
+
+    fault = (hub_update_apply, "_dirty", lambda: None)
+    assert last_line() == "update refused: git status failed"
+    assert hub_update_apply.receipts(1)[0]["log"][-1] == "update refused: git status failed"
+    fault = (hub_update, "restart_halt", lambda *_a: "estop_engaged")
+    assert "the emergency stop is engaged" in last_line()
+    fault = (hub_update_apply, "verify_target", lambda *_a: 1 / 0)      # no receipt closes this one
+    assert last_line() == "update stopped by an error (ZeroDivisionError); the server log has the details"
 
 
 # ── the real thing ────────────────────────────────────────────────────────────

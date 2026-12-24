@@ -306,6 +306,8 @@ async def after_completion(orch, task_id: int, intent_digest: str) -> dict:
         if token is not None and not stopping_or_unknown:
             runtime.reopen(token)
         if record is not None and not stopping_or_unknown:
+            hub_update._log(record, "not restarted: work in progress did not finish in time, or the restart "
+                                    "is no longer allowed")
             hub_update._finish(record, "failed", {"status": outcome})
         # A requested stop keeps both admission and the local sibling-action
         # reservation closed until this process exits. It is not complete yet.

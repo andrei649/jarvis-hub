@@ -120,7 +120,9 @@ is the owner's (admin, same origin, confirmed) and still crosses the control gat
 
 - approval mode *auto*: the restart is allowed, recorded in the intent log, and starts at once;
 - approval mode *ask* or *off*: nothing restarts yet. The restart is an approval card
-  ("Restart Nerva"); accept it and the hub restarts once. Asking again shows the same card;
+  ("Restart Nerva"); accept it and the hub restarts once, at the next pass over accepted tasks
+  (every minute by default; the night shift, when you turned it on, holds it until its window
+  ends). Asking again shows the same card;
 - a denial, or a gate that cannot decide, refuses the restart and says why. Restart Nerva the
   way it was started, or change what the reason names. With `JARVIS_ACTION_KERNEL` off, a hub
   whose approval policy did not load relies on your confirmation and the stops alone.
@@ -130,7 +132,9 @@ The log is live in the same panel and on the Projects page, above the sessions
 page keeps the lines, connects again, and the hub that starts goes on with the same log. The
 restart is finished when `/readyz` answers ready. If that takes longer than 3 minutes, or the
 start comes more than 10 minutes after the stop, the log ends with "did not succeed" and the
-reason. The last log is kept for 15 minutes, and only the last 200 lines of a long one.
+reason. If Nerva itself was stopped in the middle of an update, the log of the next start says
+at which step, and that nothing is running. The last log is kept for 15 minutes, and only the
+last 200 lines of a long one.
 
 ### Restart from the HUD while a stop is engaged (H084)
 
