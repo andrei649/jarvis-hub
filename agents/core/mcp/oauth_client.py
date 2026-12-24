@@ -61,9 +61,9 @@ REFRESH_MARGIN = 60
 MAX_METADATA_BYTES = 256 * 1024
 MAX_SCOPE_CHARS = 4096
 MAX_ID_TOKEN_CHARS = 64 * 1024
-#: RFC 6749 §5.2: what an authorization server answers when it will not renew this sign-in.
-_RENEWAL_REFUSED = frozenset({"invalid_request", "invalid_client", "unauthorized_client",
-                              "unsupported_grant_type", "invalid_scope"})
+#: Statuses and error codes with which an authorization server says "not now", not "no".
+_BUSY_STATUSES = frozenset({408, 425, 429})
+_BUSY_ERRORS = frozenset({"temporarily_unavailable", "server_error"})
 TOKEN_PREFIX = "mcp.oauth."  # nosec B105 - a secret-store name prefix, not a secret
 HUB_CALLBACK_PATH = "/api/oauth/mcp/callback"
 COOKIE_PREFIX = "nerva_mcp_oauth_"
@@ -831,7 +831,7 @@ async def access_token(server: str, server_url: str, *, rejected: str | None = N
                 store.delete(_name(server, "refresh"))
                 return None, "reauth_required"
             # D41: an authorization server that says no is not asked again; the owner signs in.
-            return None, "reauth_required" if body.get("error") in _RENEWAL_REFUSED else "refresh_failed"
+            return None, "reauth_required" if _renewal_refused(status, body) else "refresh_failed"
         store = _store()
         store.set(_name(server, "access"), new)
         if isinstance(body.get("refresh_token"), str) and body["refresh_token"]:
@@ -844,6 +844,15 @@ async def access_token(server: str, server_url: str, *, rejected: str | None = N
         store.set(_name(server, "meta"), json.dumps(meta))
         _REJECTED.discard(server)
         return new, None
+
+
+def _renewal_refused(status: int, body: dict) -> bool:
+    """Did the authorization server say no, whichever error code it has for that (RFC 6749 §5.2
+    names some, vendors add theirs)? A busy or broken one, and an answer that says nothing, did not."""
+    error = body.get("error")
+    if status in _BUSY_STATUSES or status >= 500 or (isinstance(error, str) and error in _BUSY_ERRORS):
+        return False
+    return bool(error) or status in (400, 401, 403)
 
 
 def _client_secret(server: str, pins: dict) -> str | None:

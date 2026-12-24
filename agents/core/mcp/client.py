@@ -1315,7 +1315,7 @@ class MCPServer:
                 self.failure_detail = exc.reason
                 from agents.core.mcp.oauth_client import mark_rejected, uses_sign_in
 
-                if uses_sign_in(self):
+                if uses_sign_in(self) and not self.health.acted:   # else the stored one is newer
                     mark_rejected(self.name)
             # Leave the allocated transport attached: _connect_guarded detects the
             # failed new connection and closes it, including any pooled HTTP client.
@@ -1930,7 +1930,8 @@ class MCPServer:
             refused = self._only_the_owner_can_end_it()
             self.health.detail = self.failure_detail
             if not refused:
-                self.health.lost("tool_discovery_failed")
+                # No detail: a renewal of the sign-in failed, and that is the reason.
+                self.health.lost("tool_discovery_failed" if self.failure_detail else self.last_error)
             elif self.health.state == STATE_CONNECTED:
                 self.health.refused(self.last_error or "refused")
             await self._teardown()
@@ -2437,7 +2438,8 @@ class MCPServer:
         was sent nothing refused a single request (some list their tools to anybody), and one
         whose renewal may still work keeps its connection."""
         if (self._http is not http or self.health.state != STATE_CONNECTED
-                or not (sent or self.secret_headers) or not _permanent_refusal(self._renewal or "unauthorized")):
+                or not (sent or self.secret_headers or self.headers)
+                or not _permanent_refusal(self._renewal or "unauthorized")):
             return
         self.last_error, self.failure_detail = self._renewal or "unauthorized", None
         self.health.detail = None

@@ -275,8 +275,8 @@ For a remote server that requires it (`auth: oauth`), press **sign in** (or `ner
   `token_origin_mismatch`), refreshed a minute before it expires, and refreshed once when the
   server answers 401 mid-session (other calls refused with the same token wait for that refresh
   and reuse it; the refused call is retried once, safe because a 401 means nothing ran). A
-  refresh the authorization server refuses (`invalid_grant`, `invalid_client` and the like) asks you
-  to sign in again. **Sign out** and **remove** revoke the
+  refresh the authorization server refuses (`invalid_grant`, `invalid_client` or an error code of
+  its own) asks you to sign in again; one it is too busy to answer is tried again. **Sign out** and **remove** revoke the
   tokens at the server (RFC 7009, best effort) and delete them.
 - **Audit.** Each sign-in writes `mcp.oauth.sign_in` to the intent log (server, issuer, scope,
   expiry, how it came back); sign-out writes `mcp.oauth.sign_out`. Never a token.

@@ -16,6 +16,7 @@ import pytest
 from agents import web
 from agents.core.mcp import catalog, manage, oauth_client
 from agents.core.mcp.model_bridge import MCPModelBridge
+from agents.core.routers.mcp import signed_in
 from agents.core.security import credential_scope as scope
 from agents.core.tool_rpc import ToolRPCServer
 from tests._credential_boundary_kit import NAME, REAL, boundary, service
@@ -1083,6 +1084,12 @@ def test_a_server_that_is_only_busy_is_still_tried_again(hub, other):
     ((200, {"access_token": "new-but-refused"}), "unauthorized", 2),
     ((400, {"error": "invalid_grant"}), "reauth_required", 1),
     ((401, {"error": "invalid_client"}), "reauth_required", 1),
+    ((401, {"error": "access_denied"}), "reauth_required", 1),
+    ((403, {}), "reauth_required", 1),
+    ((200, {"error": "bad_refresh_token"}), "reauth_required", 1),            # not every vendor keeps to the RFC
+    ((200, {}), "refresh_failed", 1),
+    ((400, {"error": "temporarily_unavailable"}), "refresh_failed", 1),
+    ((429, {"error": "rate_limited"}), "refresh_failed", 1),
     ((503, {}), "refresh_failed", 1)])
 def test_a_refused_sign_in_is_renewed_once_and_only_a_failed_renewal_is_tried_again(
         hub, other, monkeypatch, answer, ends, initializes):
@@ -1109,6 +1116,56 @@ def test_a_refused_sign_in_is_renewed_once_and_only_a_failed_renewal_is_tried_ag
     else:
         assert renewals == ["refresh_token"] and hub.row("remote")["health"]["state"] == "refused"
     assert other.methods().count("initialize") == initializes
+
+
+def _token_endpoint(monkeypatch, answer):
+    async def renew(client, url, data, *, auth=None):
+        return answer()
+
+    monkeypatch.setattr(oauth_client, "_post_form", renew)
+
+
+def test_a_sign_in_finished_while_the_old_one_was_being_refused_is_used(hub, other, monkeypatch):
+    url = hub.run(other.start, "--bearer", "new-1122-abc")
+    add_http(hub, url, auth="oauth")
+    sign_in(url, token_at="https://auth.example.test/token")
+
+    def answer():
+        # The owner's new sign-in lands here, while the hub still renews the old one.
+        oauth_client._store().set("mcp.oauth.remote.access", "new-1122-abc")
+        signed_in(hub.orch, {"server": "remote"}, via="hub")
+        return 400, {"error": "invalid_client"}
+
+    _token_endpoint(monkeypatch, answer)
+    assert hub.call("POST", "/remote/connect", {})["ok"] is False
+    assert _passes(hub, 1) == [{"remote": "reconnected"}]
+
+
+def test_a_refresh_refused_for_the_sign_in_is_not_reported_as_an_outage(hub, other, monkeypatch):
+    url = hub.run(other.start)
+    add_http(hub, url, auth="oauth")
+    sign_in(url, token_at="https://auth.example.test/token")
+    _token_endpoint(monkeypatch, lambda: (503, {}))
+    assert hub.call("POST", "/remote/connect", {})["ok"] is True
+    other.deny("401")
+    assert hub.call("POST", "/remote/refresh", {})["failure"]["class"] == "auth"
+    row = hub.row("remote")
+    assert row["failure"]["reason"] == row["last_failure"]["reason"] == "refresh_failed"
+    assert row["failure"]["class"] == "auth" and row["health"]["state"] == "backoff"
+
+
+def test_a_key_sent_in_a_header_of_an_older_saved_server_that_is_refused_ends_the_connection(hub, peer):
+    server = peer()
+    add_http(hub, server.url)
+    hub.saved.append([{**hub.saved[-1][0], "headers": {"X-Api-Key": KEY}}])
+    hub.restart()
+    assert hub.call("POST", "/remote/connect", {})["ok"] is True and server.headers[-1]["x-api-key"] == KEY
+    cards = Cards(hub).sync()
+    server.need = "another key"
+    assert cards.ask(tool="mcp__remote__look")["ok"] is False
+    asked = len(server.auths)
+    assert hub.row("remote")["health"]["state"] == "refused" and _passes(hub, 2) == [{}] * 2
+    assert cards.ask(tool="mcp__remote__look")["ok"] is False and len(server.auths) == asked
 
 
 def test_a_key_taken_back_during_use_ends_the_connection_and_one_refused_call_does_not(hub, other):

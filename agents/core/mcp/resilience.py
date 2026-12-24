@@ -89,6 +89,8 @@ class ServerHealth:
     next_retry_at: float | None = None
     breaker_open_until: float | None = None
     connect_ms: float | None = None
+    #: D41 — the owner signed in since the last connect began (:meth:`owner_acted`).
+    acted: bool = False
     reconnects: int = 0
     failures: list[float] = field(default_factory=list)
     counters: dict[str, int] = field(default_factory=dict)
@@ -112,6 +114,7 @@ class ServerHealth:
 
     def begin(self, now: float | None = None) -> None:
         self.state = STATE_CONNECTING
+        self.acted = False
         self.attempts += 1
         self.last_attempt_at = time.time() if now is None else now
 
@@ -182,7 +185,11 @@ class ServerHealth:
 
     def refused(self, reason: str) -> None:
         """A configuration refusal (unsafe command, transport off), or access the server denied:
-        retrying cannot help, so nothing is scheduled until the owner acts."""
+        retrying cannot help, so nothing is scheduled until the owner acts. One who signed in
+        meanwhile has acted: what was refused is the sign-in before, and the new one is tried."""
+        if self.acted:
+            self.failed(reason)
+            return
         self.last_error = str(reason or "refused")[:200]
         self.note("refused", self.last_error)
         self.state = STATE_REFUSED
@@ -192,6 +199,7 @@ class ServerHealth:
     def owner_acted(self) -> None:
         """D41 — the owner did what a refusal waited for (signed in): one that is wanted up may
         be tried again now. Whether it is wanted is the server's to say, not this record's."""
+        self.acted = True
         if self.state == STATE_REFUSED:
             self.state = STATE_BACKOFF
 
