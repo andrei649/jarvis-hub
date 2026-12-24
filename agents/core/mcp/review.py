@@ -334,7 +334,7 @@ class ReviewDesk:
             review.connect_ms = int((time.monotonic() - started) * 1000)
             review.protocol, review.raw_keys = srv.protocol_version, list(srv.raw_credentials)
             tools, review.unusable = srv.all_tools(), srv.tools_unusable
-            listing = listing_digest(srv.offered)
+            listing = listing_digest(srv.listed_definitions)
             review.tools = await asyncio.to_thread(
                 lambda: [_tool_row(srv, tool, review.suggest, installed=review.target is not None) for tool in tools])
             review.listing, review.state, review.reason = listing, STATE_READY, None
@@ -407,7 +407,7 @@ class ReviewDesk:
             failure = _failure(srv)
             raise ReviewError("install_failed", f"nothing was saved. {failure['message']} {failure['fix']}", 502,
                               detail=failure["reason"], failure=failure)
-        if listing_digest(srv.offered) != review.listing:
+        if listing_digest(srv.listed_definitions) != review.listing:
             await self._stop(srv)
             await self._look(review)
             raise ReviewError("tools_changed", "the server's tools changed since you saw them; nothing was "

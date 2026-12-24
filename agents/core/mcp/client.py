@@ -882,7 +882,7 @@ class MCPServer:
         self.tools_hidden = self.tools_unusable = 0
         #: H549 — everything the server offered in its last listing, whatever the filter shows:
         #: tool name → definition digest (:meth:`_list_tools`).
-        self.offered: dict[str, str] = {}
+        self.listed_definitions: dict[str, str] = {}
         #: H552 — list_resources / read_resource / list_prompts / get_prompt, offered only
         #: for the capabilities the server declared on ``initialize``.
         self.utility_tools: list[MCPTool] = []
@@ -1759,7 +1759,7 @@ class MCPServer:
             listed.append(tool)
         return listed, len(hidden), len(unusable)
 
-    def _offered(self, rows: list[dict]) -> dict[str, str]:
+    def _definitions(self, rows: list[dict]) -> dict[str, str]:
         """Every tool the server has, by name, with its definition: the ones left out here too (H548)."""
         offered: dict[str, str] = {}
         for t in rows:
@@ -1773,7 +1773,7 @@ class MCPServer:
         self.wanted = True
         self.listing = listing
         self.server_capabilities = dict(listing.capabilities)
-        self._replace_tools(listed, hidden=hidden, unusable=unusable, offered=self._offered(listing.rows))
+        self._replace_tools(listed, hidden=hidden, unusable=unusable, definitions=self._definitions(listing.rows))
         self._refresh_utilities()
         self.health.lazy()
 
@@ -1858,7 +1858,7 @@ class MCPServer:
         return result
 
     def _replace_tools(self, listed: list[MCPTool], *, hidden: int = 0, unusable: int = 0,
-                       offered: dict[str, str] | None = None) -> None:
+                       definitions: dict[str, str] | None = None) -> None:
         # A grant belongs to the reviewed definition. Removal must invalidate it
         # even if a later refresh restores the original name and schema.
         with self._consent_lock:
@@ -1868,7 +1868,7 @@ class MCPServer:
             self._session_grants = {k for k in self._session_grants if k[2] in keep}
             self.tools = listed
             self.tools_hidden, self.tools_unusable = hidden, unusable
-            self.offered = dict(offered or {})
+            self.listed_definitions = dict(definitions or {})
 
     async def refresh_tools(self) -> bool:
         """List the tools again on the live connection. Consent stays only for a tool whose
@@ -1922,7 +1922,7 @@ class MCPServer:
                                    ttl=min(ttls, default=DEFAULT_TTL), listed_at=time.time())
             # A listing replaces the previous one (H557): appending made every reconnect
             # (or a tools/list refresh) duplicate each tool.
-            self._replace_tools(listed, hidden=hidden, unusable=unusable, offered=self._offered(tools))
+            self._replace_tools(listed, hidden=hidden, unusable=unusable, definitions=self._definitions(tools))
             self._refresh_utilities()
             if hidden:
                 logger.info("MCP server %s: %d tool(s) hidden by the owner's filter", self.name, hidden)

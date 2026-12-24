@@ -83,7 +83,27 @@ def _install(hub, name):
     preview = hub.post("/api/admin/mcp/catalog/preview", json={"name": name})
     assert preview.status_code == 200, preview.text
     plan = preview.json()["plan"]
-    return hub.post("/api/admin/mcp/catalog/install", json={"name": name, "confirm": plan["digest"]}), plan
+    confirmed = {"name": name, "confirm": plan["digest"]}
+    checked = hub.post("/api/admin/mcp/catalog/reviews", json=confirmed)
+    if checked.status_code != 200:
+        return checked, plan
+    review = checked.json()["review"]
+    deadline = time.monotonic() + 30
+    while review["state"] == "checking":
+        assert time.monotonic() < deadline, review
+        time.sleep(0.05)
+        review = hub.get(f"/api/admin/mcp/reviews/{review['id']}").json()["review"]
+    clean = [row["name"] for row in review["tools"] if not row["findings"]]
+    done = hub.post("/api/admin/mcp/catalog/install", json={
+        **confirmed, "review": review["id"], "listing": review["listing"], "tools": clean})
+    assert done.status_code == 200 and done.json()["tools"] == sorted(clean) == ["search", "steady"], done.text
+    # The rest is about a server saved without that look, as all were before H549: nothing was chosen
+    # from its tools, so the refused one is in the owner's list and the scan alone holds it.
+    assert hub.delete(f"/api/admin/mcp/{name}").status_code == 200
+    by_hand = hub.post("/api/admin/mcp", json={"name": name, "transport": "stdio", "command": plan["command"],
+                                               "trust": plan["trust"], "unchecked": True})
+    assert by_hand.status_code == 200, by_hand.text
+    return done, plan
 
 
 def _servers(hub):

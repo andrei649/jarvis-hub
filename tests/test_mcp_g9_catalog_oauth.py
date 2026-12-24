@@ -270,7 +270,7 @@ def pretend(monkeypatch):
 
     async def connect(self):
         self._replace_tools([client_mod.MCPTool("look", "Looks.", {}, self.name, {"readOnlyHint": True})]
-                            if self.tool_visible("look") else [], offered={"look": "digest"})
+                            if self.tool_visible("look") else [], definitions={"look": "digest"})
         up.add(id(self))
         return True
 
