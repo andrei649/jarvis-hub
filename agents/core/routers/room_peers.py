@@ -52,15 +52,15 @@ def _disabled():
 class InviteBody(BaseModel):
     room_id: str = Field(..., max_length=64)
     member_id: str = Field(..., max_length=40)
-    tools: list[str] = Field(..., max_length=32)
-    permissions: list[str] = Field(default_factory=lambda: ["dispatch", "status"], max_length=4)
+    tools: list[str] = Field(default_factory=list, max_length=32)
+    permissions: list[str] = Field(default_factory=lambda: ["dispatch", "status"], max_length=8)
     max_calls_per_hour: int = Field(60, ge=1, le=10_000)
     target_url: str = Field(..., max_length=2048)
 
 
 class PolicyBody(BaseModel):
     tools: list[str] = Field(..., max_length=32)
-    permissions: list[str] = Field(default_factory=lambda: ["dispatch", "status"], max_length=4)
+    permissions: list[str] = Field(default_factory=lambda: ["dispatch", "status"], max_length=8)
     max_calls_per_hour: int = Field(60, ge=1, le=10_000)
 
 
@@ -74,6 +74,10 @@ class LinkCallBody(BaseModel):
     tool: str = Field("", max_length=80)
     args: dict = Field(default_factory=dict)
     task_id: int | None = None
+
+
+class FollowBody(BaseModel):
+    on: bool
 
 
 @router.get("/api/room-peers", dependencies=[Depends(admin_guard)])
@@ -189,6 +193,39 @@ async def room_peers_renew(request: Request, link_id: str):
         return _disabled()
     try:
         return nocache_json(await svc.renew(link_id))
+    except RoomPeerError as exc:
+        return _refusal(exc)
+
+
+def _follow():
+    orch = get_orch()
+    return getattr(orch, "room_follow", None) if orch else None
+
+
+@router.put("/api/room-peers/links/{link_id}/follow", dependencies=[Depends(admin_guard)])
+async def room_peers_follow(link_id: str, body: FollowBody):
+    """H245 — keep a copy of the link's room on this hub from now on, or stop keeping it."""
+    from agents.core.room_peers import RoomPeerError
+
+    follow = _follow()
+    if follow is None:
+        return _unavailable()
+    try:
+        return nocache_json({"ok": True, "link": await follow.follow(link_id, body.on)})
+    except RoomPeerError as exc:
+        return _refusal(exc)
+
+
+@router.post("/api/room-peers/links/{link_id}/sync", dependencies=[Depends(admin_guard)])
+async def room_peers_sync(link_id: str):
+    """H245 — bring the copy up to date now; ``link.copy.problem`` says why it could not be."""
+    from agents.core.room_peers import RoomPeerError
+
+    follow = _follow()
+    if follow is None:
+        return _unavailable()
+    try:
+        return nocache_json({"ok": True, "link": await follow.sync(link_id)})
     except RoomPeerError as exc:
         return _refusal(exc)
 

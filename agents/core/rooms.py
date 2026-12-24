@@ -12,6 +12,11 @@ log divergence), explicit-confirm replica promotion at ``epoch + 1`` with an
 ``authority_claimed`` lineage event, and cryptographic fencing demotion when a
 dead owner host comes back after a newer epoch has been claimed.
 
+H245 is how a copy is kept and handed on between two hubs (``room_follow``). A claim is kept with the
+room (:meth:`RoomStore.claim`), what a returning host had said and nobody had copied is set aside in
+a room of its own (:meth:`RoomStore.set_aside`), and a fenced room whose log holds the claim again is
+an ordinary copy (:meth:`RoomStore.rejoin`).
+
 D18 adds the tool calls a turn completed (:meth:`RoomStore.add_tool_result`): one bounded
 entry each, in the same log, so replicas carry them too. ``room_tool_log`` decides what an
 entry may say. They are never part of what the next agent is sent (:meth:`context_for`).
@@ -321,7 +326,7 @@ class RoomStore(JsonStore):
         out = {
             k: v
             for k, v in room.items()
-            if k not in {"history", "event_log", "base_seq", "base_digest"}
+            if k not in {"history", "event_log", "base_seq", "base_digest", "claim"}
         }
         out["last_seq"] = last_seq
         return out
@@ -347,6 +352,12 @@ class RoomStore(JsonStore):
                 status=409,
                 detail=f"room {room_id} has role={auth_role}; promote replica before writing",
             )
+
+    def require_authority(self, room_id: str) -> None:
+        """Raise when another hub holds the room, so nothing may be written in it here."""
+        with self._lock:
+            if (room := self._rooms.get(room_id)) is not None:
+                self._require_authority(room_id, room)
 
     def add_message(self, room_id: str, role: str, text: str, agent: str = "") -> Optional[dict]:
         with self._lock:
@@ -414,9 +425,9 @@ class RoomStore(JsonStore):
         after_seq: int = 0,
         limit: int = 100,
     ) -> Optional[dict[str, Any]]:
-        """Export a bounded verbatim page of hash-chained room log entries."""
+        """Export a bounded verbatim page of hash-chained room log entries; *limit* 0 is the whole log."""
         bounded_after = max(0, int(after_seq))
-        bounded_limit = max(1, min(int(limit), 500))
+        bounded_limit = max(1, min(int(limit), 500)) if limit else None
         with self._lock:
             room = self._rooms.get(room_id)
             if room is None:
@@ -550,7 +561,9 @@ class RoomStore(JsonStore):
 
             by_seq: dict[int, dict[str, Any]] = {int(e["seq"]): e for e in room["event_log"]}
             last_seq, last_digest = self._tail_cursor(room)
-            highest_seen_epoch = current_epoch
+            # Entries never go back behind the last one here. The room's own epoch may be ahead of its log: a
+            # copy that hears of a claim, or starts late, still takes what was said before that claim.
+            highest_seen_epoch = int(room["event_log"][-1]["epoch"]) if room["event_log"] else 0
             staged: list[dict[str, Any]] = []
             skipped = 0
 
@@ -657,7 +670,7 @@ class RoomStore(JsonStore):
                     )
             self._trim(room)
 
-            target_epoch = max(highest_seen_epoch, page_epoch or highest_seen_epoch)
+            target_epoch = max(current_epoch, highest_seen_epoch, page_epoch)
             if target_epoch > current_epoch and room["authority_role"] == "owner":
                 # A returning host ingesting a newer-epoch page transitions out of owner.
                 room["authority_role"] = "fenced"
@@ -669,6 +682,9 @@ class RoomStore(JsonStore):
                 }
             elif room["authority_role"] != "fenced":
                 room["authority_role"] = "replica"
+            for field in ("name", "description", "agents", "default_agent"):      # H245: a room can be renamed
+                if isinstance(meta.get(field), type(room[field])):
+                    room[field] = meta[field][:120] if field == "name" else meta[field]
             room["authority_epoch"] = target_epoch
             room["authority_host"] = page_host
             self._save()
@@ -692,8 +708,10 @@ class RoomStore(JsonStore):
         confirm: bool = False,
         new_host: Optional[str] = None,
         reason: str = "",
+        expected_epoch: Optional[int] = None,
     ) -> Optional[dict[str, Any]]:
-        """Promote this surviving host to room authority at ``epoch + 1`` (explicit confirm)."""
+        """Promote this surviving host to room authority at ``epoch + 1`` (explicit confirm). With
+        *expected_epoch* the claim is refused when the room has moved on since it was looked at."""
         if not confirm:
             raise RoomAuthorityError(
                 "confirm_required",
@@ -707,6 +725,12 @@ class RoomStore(JsonStore):
             self._ensure_authority_fields(room_id, room)
             prev_epoch = int(room["authority_epoch"])
             prev_host = str(room["authority_host"])
+            if expected_epoch is not None and expected_epoch != prev_epoch:
+                raise RoomAuthorityError(
+                    "stale_epoch",
+                    status=409,
+                    detail=f"the room is at epoch {prev_epoch} ({prev_host}) by now, not {expected_epoch}; look again",
+                )
             new_epoch = prev_epoch + 1
             claimed_by = (new_host or self.host_id).strip() or self.host_id
             now = time.time()
@@ -758,6 +782,7 @@ class RoomStore(JsonStore):
                     self._signing_secret, proof_payload
                 )
 
+            room["claim"] = fencing_proof
             self._save()
             return {
                 "ok": True,
@@ -770,8 +795,18 @@ class RoomStore(JsonStore):
                 "fencing_proof": fencing_proof,
             }
 
-    def demote(self, room_id: str, *, proof: dict[str, Any]) -> Optional[dict[str, Any]]:
-        """Fence and demote this host upon cryptographic/lineage proof of a newer epoch."""
+    def claim(self, room_id: str) -> Optional[dict[str, Any]]:
+        """The proof of this host's own claim on the room, for the host it took it over from."""
+        with self._lock:
+            room = self._rooms.get(room_id) or {}
+            proof = room.get("claim")
+            current = (isinstance(proof, dict) and room.get("authority_role") == "owner"
+                       and proof.get("epoch") == room.get("authority_epoch"))
+            return dict(proof) if current else None
+
+    def demote(self, room_id: str, *, proof: dict[str, Any], vouched: bool = False) -> Optional[dict[str, Any]]:
+        """Fence and demote this host upon cryptographic/lineage proof of a newer epoch. *vouched*: the proof
+        came over the signed channel of a hub that may claim this room, so it needs no shared secret."""
         if not isinstance(proof, dict):
             raise RoomAuthorityError("invalid_proof", status=400, detail="proof must be an object")
         if str(proof.get("room_id") or "") != room_id:
@@ -817,7 +852,7 @@ class RoomStore(JsonStore):
                 detail="lineage_event digest verification failed",
             )
 
-        if self._signing_secret:
+        if self._signing_secret and not vouched:
             sig = str(proof.get("signature") or "")
             proof_payload = {
                 "room_id": room_id,
@@ -857,6 +892,7 @@ class RoomStore(JsonStore):
                 "host": claimed_by,
                 "epoch": proof_epoch,
                 "seq": event_seq,
+                "prev_digest": str(lineage_event.get("prev_digest") or ""),
                 "proof_digest": provided_digest,
                 "at": now,
             }
@@ -881,6 +917,81 @@ class RoomStore(JsonStore):
                 "authority_host": claimed_by,
                 "fenced_by": dict(room["fenced_by"]),
             }
+
+    def set_aside(self, room_id: str, *, shared: Optional[tuple[int, str]] = None) -> Optional[dict[str, Any]]:
+        """What this fenced host wrote after the last entry the new holder had, moved into a room of its own.
+
+        The new holder went on from the entry its claim is chained to. Whatever stands after that here is
+        in no other hub, and in the way of the entries that follow the claim. ``None`` when there is nothing.
+        When both hosts had gone on, the claim is chained to an entry only the other has: *shared* then names
+        the last one both have, ``(seq, digest)``."""
+        with self._lock:
+            room = self._rooms.get(room_id)
+            if room is None or room.get("authority_role") != "fenced":
+                return None
+            fence = room.get("fenced_by") or {}
+            at, chained = int(fence.get("seq") or 0), str(fence.get("prev_digest") or "")
+            if shared is not None:
+                at, chained = shared[0] + 1, shared[1]
+            log = room["event_log"]
+            tail = [entry for entry in log if int(entry["seq"]) >= at]
+            if not at or not tail or str(tail[0]["digest"]) == str(fence.get("proof_digest") or ""):
+                return None
+            before = [entry for entry in log if int(entry["seq"]) < at]
+            last = str(before[-1]["digest"]) if before else str(room.get("base_digest", _GENESIS_DIGEST))
+            if not chained or not hmac.compare_digest(last, chained):
+                raise RoomAuthorityError("log_divergence", status=409,
+                                         detail=f"this hub's log is not the one the claim at seq {at} went on from")
+            words = {"message", _TOOL_KIND}
+            aside, placed = None, {}
+            if any(entry["kind"] in words for entry in tail):
+                now, host = time.time(), str(fence.get("host") or "another hub")
+                rid = uuid.uuid4().hex[:12]
+                aside = {
+                    "id": rid, "name": f"{room['name']} (only here)"[:120],
+                    "description": f"What this hub alone had of the room “{room['name']}” when {host} took it over",
+                    "agents": list(room["agents"]), "default_agent": room["default_agent"], "history": [],
+                    "created_at": now, "authority_epoch": 1, "authority_role": "owner", "authority_host": self.host_id,
+                    "fenced_by": None, "base_seq": 0, "base_digest": _GENESIS_DIGEST, "event_log": [],
+                    "lineage": [{"event": "set_aside", "epoch": 1, "host": self.host_id, "seq": 0, "ts": now, "from": room_id}],
+                }
+                self._rooms[rid] = aside
+                for entry in tail:
+                    if entry["kind"] in words:
+                        placed[int(entry["seq"])] = self._append_log_entry(
+                            aside, kind=entry["kind"], role=entry["role"], agent=entry["agent"],
+                            text=entry["text"], ts=entry["ts"])["seq"]
+                aside["history"] = [{**row, "epoch": 1, "seq": placed[int(row["seq"])]} for row in room["history"]
+                                    if int(row.get("seq") or 0) in placed]
+            room["event_log"] = before
+            room["history"] = [row for row in room["history"] if int(row.get("seq") or 0) < at]
+            self._save()
+            return {"room_id": aside["id"], "name": aside["name"], "entries": len(placed)} if aside else None
+
+    def rejoin(self, room_id: str) -> bool:
+        """A fenced room whose log holds the claim that fenced it is an ordinary copy again."""
+        with self._lock:
+            room = self._rooms.get(room_id)
+            fence = (room or {}).get("fenced_by") or {}
+            if room is None or room.get("authority_role") != "fenced" or not any(
+                    int(entry["seq"]) == int(fence.get("seq") or 0) and entry["digest"] == fence.get("proof_digest")
+                    for entry in room["event_log"]):
+                return False
+            room["authority_role"], room["fenced_by"] = "replica", None
+            self._save()
+            return True
+
+    def rename(self, room_id: str, *, name: str, description: Optional[str] = None) -> Optional[dict[str, Any]]:
+        with self._lock:
+            room = self._rooms.get(room_id)
+            if room is None:
+                return None
+            self._require_authority(room_id, room)
+            room["name"] = name
+            if description is not None:
+                room["description"] = description
+            self._save()
+            return self._public(room)
 
     # ── routing helpers ──────────────────────────────────────────────────────
 

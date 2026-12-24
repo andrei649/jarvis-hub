@@ -212,6 +212,43 @@ describe('RoomsPanel (H484) — the least a room asks', () => {
   });
 });
 
+describe('RoomsPanel (H245) — which hub holds the room', () => {
+  it('takes a copy over with the epoch on screen, and a copy that is behind only at a second step', async () => {
+    const sent: any[] = [];
+    global.fetch = vi.fn(async (url: any, init: any = {}) => {
+      const method = init.method || 'GET'; const path = String(url);
+      const body = init.body ? JSON.parse(init.body) : undefined;
+      if (method !== 'GET') sent.push([method, path.replace(/^.*\/api/, '/api'), body]);
+      const answer = (status: number, json: any) => ({ ok: status < 400, status, json: async () => json, text: async () => JSON.stringify(json) });
+      if (path.endsWith('/replica-state')) return answer(200, { authority_role: 'fenced', authority_epoch: 4, authority_host: 'laptop', last_seq: 9 });
+      if (path.endsWith('/history')) return answer(200, { history: [{ role: 'user', text: 'hello', seq: 1 }] });
+      if (path.endsWith('/promote')) return body.force ? answer(200, { ok: true, authority_epoch: 5 }) : answer(409, { ok: false, error: 'copy_behind', detail: 'another hub took this room over' });
+      if (path.endsWith('/stop')) return answer(200, { ok: true, stopped: 0 });
+      if (method === 'PATCH') return answer(409, { ok: false, error: 'room_fenced', detail: 'held by laptop' });
+      return answer(200, { rooms: [{ id: 'r1', name: 'Trip', agents: [], authority_role: 'fenced', authority_epoch: 4, approval_mode: 'auto' }] });
+    }) as any;
+    render(<RoomsPanel />);
+    fireEvent.click(await screen.findByText('Trip'));
+    fireEvent.click(await screen.findByText('failover'));
+    await screen.findByText(/fenced · epoch 4/);
+    fireEvent.click(screen.getByRole('checkbox'));
+    expect(screen.queryByText('take it with what is here')).toBeNull();
+    fireEvent.click(screen.getByText('promote replica'));
+    await screen.findByText('another hub took this room over');
+    fireEvent.click(screen.getByText('take it with what is here'));
+    await screen.findByText(/this hub holds the room now @ epoch 5/);
+    expect(sent).toEqual([['POST', '/api/rooms/r1/promote', { confirm: true, force: false, expected_epoch: 4 }],
+      ['POST', '/api/rooms/r1/promote', { confirm: true, force: true, expected_epoch: 4 }]]);
+
+    fireEvent.click(screen.getByText('stop'));
+    await screen.findByText('nothing is being answered here');
+    vi.spyOn(window, 'prompt').mockReturnValue('Trip to Lisbon');
+    fireEvent.click(screen.getByText('rename…'));
+    await screen.findByText('held by laptop');
+    expect(sent.at(-1)).toEqual(['PATCH', '/api/rooms/r1', { name: 'Trip to Lisbon' }]);
+  });
+});
+
 describe('RoomsPanel (D18) — the tool calls a turn completed', () => {
   it('names the agent, its child, the tool and the outcome, and keeps the question in sight', async () => {
     const call = (over: any) => ({ role: 'tool', agent: 'friday', child: '', tool: 'booking_lookup', outcome: 'ok', text: '{"seats": 14}', ...over });

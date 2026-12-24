@@ -798,6 +798,15 @@ def test_cli_invite_bundle_revoke_and_join():
     assert code == 0 and calls == [("POST", "/api/room-peers/invitations", {
         "room_id": "room1", "member_id": "ana", "tools": ["room_read", "room_write"],
         "target_url": TARGET_URL, "max_calls_per_hour": 60, "permissions": ["dispatch", "status"]})]
+    code, calls = _nerva(["rooms", "invite", "room1", "ana", "--allow", "stand-in", "--url", TARGET_URL])     # H245
+    assert (calls[0][2]["tools"], calls[0][2]["permissions"]) == ([], ["follow", "stand_in"])
+    assert _nerva(["rooms", "invite", "room1", "ana", "--url", TARGET_URL])[1] == []
+    assert _nerva(["rooms", "follow", "l1", "--off"])[1] == [("PUT", "/api/room-peers/links/l1/follow", {"on": False})]
+    assert _nerva(["rooms", "sync", "l1"])[1] == [("POST", "/api/room-peers/links/l1/sync", {})]
+    assert _nerva(["rooms", "promote", "room1", "--confirm", "--epoch", "2"])[1] == [("POST", "/api/rooms/room1/promote", {
+        "confirm": True, "new_host": "", "reason": "", "force": False, "expected_epoch": 2})]
+    assert _nerva(["rooms", "rename", "room1", "Kitchen"])[1] == [("PATCH", "/api/rooms/room1", {"name": "Kitchen"})]
+    assert _nerva(["rooms", "retry", "room1"])[1] == [("POST", "/api/rooms/room1/retry", {})]
     assert _nerva(["rooms", "bundle", "inv1"])[1] == [("POST", "/api/room-peers/invitations/inv1/bundle", {})]
     assert _nerva(["rooms", "revoke", "m1"])[1] == [("DELETE", "/api/room-peers/members/m1", None)]
     assert _nerva(["rooms", "status"])[1] == [("GET", "/api/room-peers", None)]

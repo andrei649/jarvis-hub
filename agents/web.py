@@ -976,6 +976,8 @@ async def lifespan(application: FastAPI):
     from agents.core.kernel import dogfood
     kernel_evidence = asyncio.create_task(dogfood.watch(), name="kernel-evidence")
     secret_watch = secret_hub.follow(lambda: orch)
+    room_copies = (asyncio.create_task(orch.room_follow.watch(), name="room-copies")          # H245
+                   if getattr(orch, "room_follow", None) is not None else None)
     from agents.core import hub_idle
     until_idle = asyncio.create_task(hub_idle.watch(orch), name="until-idle") if hub_idle.wanted() else None
     # H283: systemd's READY/STOPPING are not sent from here — uvicorn binds the port
@@ -989,9 +991,10 @@ async def lifespan(application: FastAPI):
             yield
             # Record clean shutdown before even the endpoint file cleanup can block.
             resource_pressure.monitor().stop()
-    if until_idle is not None:
-        until_idle.cancel()
-        await asyncio.wait({until_idle})
+    for ends in (until_idle, room_copies):
+        if ends is not None:
+            ends.cancel()
+            await asyncio.wait({ends})
     from agents.core import chat_reconnect
     await chat_reconnect.cancel()
     vault_stop.set()

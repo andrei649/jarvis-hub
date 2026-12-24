@@ -73,10 +73,12 @@ import collections
 import contextlib
 import hashlib
 import hmac
+import inspect
 import ipaddress
 import json
 import logging
 import math
+import os
 import re
 import secrets
 import threading
@@ -87,7 +89,7 @@ from types import SimpleNamespace
 from typing import Any
 from urllib.parse import urlsplit
 
-from agents.core.paths import data_path
+from agents.core.paths import data_path, profile_name
 
 from .persistence import JsonStore
 
@@ -115,7 +117,12 @@ H_TS = "x-nerva-room-timestamp"
 H_SIG = "x-nerva-room-signature"
 H_PROOF = "x-nerva-room-proof"
 
-PERMISSIONS = ("dispatch", "status")
+#: What an invitation may allow, and how its approval card says it. ``dispatch`` needs tools.
+PERMISSION_WORDS = {
+    "dispatch": "call those tools", "status": "read the state of what it asked for",
+    "follow": "keep a copy of this room", "stand_in": "take the room over when this hub is gone",
+}
+PERMISSIONS = tuple(PERMISSION_WORDS)
 KERNEL_KIND = "room.remote_call"
 CALL_KIND = "roompeer.call"
 INVITE_KIND = "roompeer.invite"
@@ -129,7 +136,8 @@ DISPATCH_TTL = 3_600.0          # a grant may dispatch for an hour …
 STATUS_TTL = 7 * 86_400.0       # … read its own task status and renew for a week
 INVITE_TTL = 86_400.0
 MAX_SKEW = 60.0
-MAX_BODY = 64_000
+MAX_BODY = 256_000              # a page of a room's log is the largest request (H245)
+MAX_ANSWER = 1_000_000
 MAX_TOOLS = 32
 MAX_REPLAY_SIGNERS = 4_096     # distinct signers (memberships, invitations) in the cache
 MAX_REPLAY_PER_SIGNER = 512    # one signer's live nonces; a full bucket refuses only it
@@ -393,7 +401,7 @@ class HttpRoomTransport:
         register_dynamic_domain(self.plugin, url)
         client = PluginHTTPClient.for_plugin(self.plugin)
         resp = await client.post(url, content=body, headers=headers)
-        raw = resp.content[:MAX_BODY * 4]
+        raw = resp.content[:MAX_ANSWER]
         return resp.status_code, {k.lower(): v for k, v in resp.headers.items()}, raw
 
 
@@ -466,10 +474,10 @@ _INVITE_FIELDS = ("id", "room_id", "member_id", "policy", "status", "target_url"
                   "expires_at", "task_id", "membership_id", "bundle_issued")
 _MEMBER_FIELDS = ("id", "room_id", "member_id", "member_hub", "claimed_hub", "principal", "policy",
                   "status", "joined_at", "confirmed_at", "revoked_at", "joined_epoch", "calls",
-                  "confirm_task_id", "refused_reason")
+                  "confirm_task_id", "refused_reason", "copy")
 _LINK_FIELDS = ("id", "room_id", "room_name", "member_id", "target_hub", "target_url",
                 "membership_id", "epoch", "policy_digest", "expires_at", "status_expires_at",
-                "status", "label", "joined_at", "last_reason")
+                "status", "label", "joined_at", "last_reason", "permissions", "follow", "copy")
 
 
 def _pick(rec: dict, fields) -> dict:
@@ -497,6 +505,8 @@ class RoomPeerService:
                  enabled: Callable[[], bool] | None = None,
                  dispatch_ttl: float = DISPATCH_TTL, status_ttl: float = STATUS_TTL,
                  invite_ttl: float = INVITE_TTL, max_skew: float = MAX_SKEW) -> None:
+        #: More that a member may ask for than its tools (``room_follow``): op → (permission, handler).
+        self._offers: dict[str, tuple[str, Callable]] = {}
         self._state = _StateStore(state_path)
         self._keys = _KeyStore(key_path)
         self._replay = _ReplayStore(_replay_path(state_path))
@@ -552,12 +562,19 @@ class RoomPeerService:
     def hub(self) -> str:
         hub = self._hub_id
         if hub is None:
-            from agents.core.install_identity import install_id
-
-            hub = install_id() or ""
+            hub = self._install()
+            name = profile_name(os.environ)
+            if hub and name:          # each profile of an installation is a hub of its own, with its own keys
+                hub = _sha(f"{hub}:{name}".encode())[:32]
         elif callable(hub):
             hub = hub() or ""
         return str(hub)
+
+    @staticmethod
+    def _install() -> str:
+        from agents.core.install_identity import install_id
+
+        return install_id() or ""
 
     def enabled(self) -> bool:
         try:
@@ -627,13 +644,13 @@ class RoomPeerService:
     @staticmethod
     def _norm_policy(tools, permissions, max_calls) -> dict:
         tool_list = sorted({str(t).strip() for t in (tools or []) if str(t).strip()})
-        if not tool_list:
-            raise RoomPeerError("tools_required")
         if len(tool_list) > MAX_TOOLS or not all(_TOOL.match(t) for t in tool_list):
             raise RoomPeerError("bad_tools")
         perms = sorted({str(p).strip() for p in (permissions or ["dispatch", "status"])})
-        if not perms or any(p not in PERMISSIONS for p in perms):
+        if not perms or any(p not in PERMISSIONS for p in perms) or ("stand_in" in perms and "follow" not in perms):
             raise RoomPeerError("bad_permissions")
+        if bool(tool_list) != ("dispatch" in perms):
+            raise RoomPeerError("tools_without_dispatch" if tool_list else "tools_required")
         try:
             calls = int(DEFAULT_CALLS_PER_HOUR if max_calls is None else max_calls)
         except (TypeError, ValueError):
@@ -703,7 +720,7 @@ class RoomPeerService:
     # ── capability token (H17.3 broker) ─────────────────────────────────────
 
     def _broker_token(self, member: dict) -> str:
-        if self._broker is None:
+        if self._broker is None or not member["policy"]["tools"]:
             return ""
         mid = member["id"]
         token = self._broker_tokens.get(mid)
@@ -754,8 +771,8 @@ class RoomPeerService:
             raise RoomPeerError("rejected", 401) from None
         if not isinstance(claims, dict) or claims.get("v") != 1:
             raise RoomPeerError("rejected", 401)
-        if claims.get("target") != self.hub():
-            raise RoomPeerError("rejected", 401)
+        if claims.get("target") != self.hub() and (self._hub_id is not None or claims.get("target") != self._install()):
+            raise RoomPeerError("rejected", 401)      # (a grant from before a profile had an id of its own is still good)
         return claims
 
     def _revoke_grant_id(self, gid: str, sexp: float) -> None:
@@ -868,7 +885,8 @@ class RoomPeerService:
                "created_at": now, "expires_at": now + self.invite_ttl,
                "bundle_issued": False}
         title = (f"Invite remote member '{member_id}' into room '{room.get('name', room_id)}' "
-                 f"— tools: {', '.join(policy['tools'])}; may {', '.join(policy['permissions'])}")
+                 f"— tools: {', '.join(policy['tools']) or 'none'}; may "
+                 + ", ".join(PERMISSION_WORDS[p] for p in policy["permissions"]))
         with refusals_named():
             task_id = self._enqueue("jarvis", INVITE_KIND, card_title(title),
                                     payload={"invite_id": inv["id"], "room_id": room_id,
@@ -1220,6 +1238,8 @@ class RoomPeerService:
                 raise RoomPeerError("permission_denied", 403)
             self._take_ops_budget(member)
             return 200, self._member_task_status(member, body.get("task_id"))
+        if isinstance(op, str) and op in self._offers:
+            return 200, await self._offered(op, member, claims, body)
         if op != "dispatch":
             raise RoomPeerError("bad_op")
         if "dispatch" not in perms:
@@ -1234,6 +1254,24 @@ class RoomPeerService:
             raise RoomPeerError("tool_not_granted", 403)
         self._take_call_budget(member)
         return await self._dispatch(member, tool, args)
+
+    def offer(self, op: str, permission: str, handler: Callable[[dict, dict], Any]) -> None:
+        """Let a member with *permission* ask for *op*: ``handler(member, body)`` answers with a JSON object."""
+        if permission not in PERMISSIONS or op in ("dispatch", "status"):
+            raise ValueError(f"{op}: no such permission, or an operation of this module's own")
+        self._offers[op] = (permission, handler)
+
+    async def _offered(self, op: str, member: dict, claims: dict, body: dict) -> dict:
+        permission, handler = self._offers[op]
+        if permission not in member["policy"]["permissions"]:
+            raise RoomPeerError("permission_denied", 403)
+        if float(claims.get("exp", 0)) < self._now():
+            raise RoomPeerError("grant_expired", 403)
+        if self._kill is not None and self._kill.is_halted(f"room:{member['room_id']}"):
+            raise RoomPeerError("kill_switch_engaged", 403)
+        self._take_ops_budget(member)
+        answer = handler(member, body)
+        return {"ok": True, **(await answer if inspect.isawaitable(answer) else answer)}
 
     def _take_call_budget(self, member: dict) -> None:
         now = self._now()
@@ -1517,7 +1555,8 @@ class RoomPeerService:
                      "policy_digest": answer.get("policy_digest"),
                      "expires_at": answer.get("expires_at"),
                      "status_expires_at": answer.get("status_expires_at"),
-                     "policy": answer.get("policy")})
+                     "policy": answer.get("policy"),
+                     "permissions": list((answer.get("policy") or {}).get("permissions") or [])})
         self._keys.data["link_grants"][link["id"]] = answer["grant"]
         self._keys.save()
 
@@ -1560,15 +1599,50 @@ class RoomPeerService:
 
     async def remote_call(self, link_id: str, tool: str, args: dict | None = None, *,
                           op: str = "dispatch", task_id: int | None = None) -> dict:
+        fields = {"tool": str(tool or ""), "args": dict(args or {})} if op == "dispatch" else {"task_id": task_id}
+        return await self.ask(link_id, op, fields, label=str(tool or op))
+
+    def link(self, link_id: str) -> dict:
+        """What this hub knows of a link, without its credentials."""
+        with self._lock:
+            link = self._state.data["links"].get(link_id)
+            if link is None:
+                raise RoomPeerError("unknown_link", 404)
+            return _pick(link, _LINK_FIELDS)
+
+    def links(self) -> list[dict]:
+        with self._lock:
+            return [_pick(link, _LINK_FIELDS) for link in self._state.data["links"].values()]
+
+    def record(self, action: str, why: str, **meta) -> None:
+        """A row in the audit log, from a module that works over these links."""
+        self._record(action, why, **meta)
+
+    def note_member(self, membership_id: str, *, copy: dict) -> None:
+        """How far that member's hub has copied the room, as its owner here sees it."""
+        with self._lock:
+            member = self._state.data["members"].get(membership_id)
+            if member is not None:
+                member["copy"] = copy
+                self._state.save()
+
+    def note_link(self, link_id: str, *, follow: bool | None = None, copy: dict | None = None) -> None:
+        """Keep with a link whether its room is copied here, and how the copy stands."""
+        fields = {key: value for key, value in (("follow", follow), ("copy", copy)) if value is not None}
+        with self._lock:
+            link = self._state.data["links"].get(link_id)
+            if link is not None and any(link.get(key) != value for key, value in fields.items()):
+                link.update(fields)
+                self._state.save()
+
+    async def ask(self, link_id: str, op: str, fields: dict, *, label: str = "", quiet: bool = False) -> dict:
+        """One signed request to the target hub: its answer, with a fresh grant when the old one ran out.
+        *quiet*: a request made every few seconds is not a line in the audit log each time."""
         if not self.enabled():
             raise RoomPeerError("room_peers_disabled", 404)
         if self._kill is not None and self._kill.is_halted("global"):
             return {"ok": False, "reason": "kill_switch_engaged"}
-        body = {"v": 1, "op": op}
-        if op == "dispatch":
-            body.update({"tool": str(tool or ""), "args": dict(args or {})})
-        else:
-            body["task_id"] = task_id
+        body = {**fields, "v": 1, "op": op}
         for attempt in (0, 1):
             link, grant = self._link(link_id)
             status, answer = await self._exchange(link["target_url"], PATH_CALL, link["target_key"],
@@ -1582,8 +1656,9 @@ class RoomPeerService:
             break
         if status in (401, 403, 410) and reason:
             self._mark_link(link_id, reason)
-        self._record("roompeer.remote_call", str(tool or op), link=link_id, status=status,
-                     reason=reason, task_id=answer.get("task_id"))
+        if not quiet:
+            self._record("roompeer.remote_call", label or op, link=link_id, status=status,
+                         reason=reason, task_id=answer.get("task_id"))
         answer = dict(answer)
         answer.setdefault("status_code", status)
         return answer

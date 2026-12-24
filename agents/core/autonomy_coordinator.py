@@ -2804,6 +2804,11 @@ class AutonomyCoordinator:
             ),
         )
         executor.register("roompeer.",self._orch.room_peers.execute)
+        # H245: a copy of a room on another hub, and which of the two holds the room.
+        from .room_follow import RoomFollow
+
+        bind_external_orchestrator_attribute(
+            self._orch, "room_follow", RoomFollow(lambda: _orch, self._orch.room_peers))
 
         # H20.1 — governed Tool-RPC surface for sandboxed zero-context pipelines.
         # Read-only tools run inline; gated tools enqueue an ask-tier task (and

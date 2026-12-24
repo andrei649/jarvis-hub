@@ -10,14 +10,14 @@ from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-from agents.core import room_tool_log
+from agents.core import room_follow, room_turns
 from agents.core.app_state import get_orch
 from agents.core.autonomy import mode as approval_mode
 from agents.core.rooms import RoomAuthorityError
 from agents.core.routers._component import require_component
 from agents.core.routers._deps import admin_guard, user_guard
 from agents.core.session_access import kept_apart
-from agents.core.web_helpers import logsafe, nocache_json, shown_json
+from agents.core.web_helpers import nocache_json, shown_json
 
 logger = logging.getLogger("jarvis.web")
 
@@ -39,6 +39,13 @@ class RoomPromoteBody(BaseModel):
     confirm: bool = False
     new_host: str = Field("", max_length=80)
     reason: str = Field("", max_length=300)
+    expected_epoch: int | None = None      # refused when the room has moved on since it was looked at
+    force: bool = False                    # take it although the copy is behind, or may only be a copy
+
+
+class RoomRenameBody(BaseModel):
+    name: str = Field(..., min_length=1, max_length=120, pattern=r"\S")
+    description: str | None = Field(None, max_length=8000)
 
 
 class RoomApprovalModeBody(BaseModel):
@@ -151,10 +158,9 @@ async def rooms_log_page(
     orch, store, err = require_component("rooms", "rooms not available")
     if err is not None:
         return err
-    page = store.export_log_page(room_id, after_seq=after_seq, limit=limit)
+    page = room_follow.page_of(orch, store, room_id, after_seq, limit=limit, most_bytes=None)
     if page is None:
         return JSONResponse({"error": "not found"}, status_code=404)
-    page["room_meta"]["approval_mode"] = approval_mode.room_mode(orch, room_id)   # H484: the standby holds it too
     # H495: the other hub checks each entry against its digest, so the owner gets it word for word.
     # Whoever is kept apart from the owner reads it like the room's history, masked.
     return shown_json(page) if kept_apart() else nocache_json(page)
@@ -169,17 +175,8 @@ async def rooms_replicate(room_id: str, body: RoomReplicateBody):
     if err is not None:
         return err
     page = body.page if isinstance(body.page, dict) else body.model_dump(exclude={"page"}, exclude_none=True)
-    meta = page.get("room_meta") if isinstance(page.get("room_meta"), dict) else {}
-    if meta.get("approval_mode") is not None:
-        floor = approval_mode.read_mode(meta["approval_mode"], where="a replicated room's approval_mode")
-        try:
-            await asyncio.to_thread(approval_mode.set_room_mode, orch, room_id, floor,
-                                    actor="admin", surface="replicate", only_stricter=True)
-        except (approval_mode.ModeNotSaved, ValueError) as exc:
-            return shown_json({"ok": False, "error": "approval_mode_not_kept", "detail": str(exc)},
-                                status_code=503)
     try:
-        result = store.replicate(room_id, page)
+        result = await room_follow.take_page(orch, store, room_id, page)
     except RoomAuthorityError as exc:
         return shown_json(
             {"ok": False, "error": exc.reason, "detail": exc.detail},
@@ -191,21 +188,35 @@ async def rooms_replicate(room_id: str, body: RoomReplicateBody):
 @router.post("/api/rooms/{room_id}/promote", dependencies=[Depends(admin_guard)])
 async def rooms_promote(room_id: str, body: RoomPromoteBody):
     """H657 — promote a surviving replica host to owner at ``epoch + 1`` (explicit confirm)."""
-    _, store, err = require_component("rooms", "rooms not available")
+    orch, store, err = require_component("rooms", "rooms not available")
     if err is not None:
         return err
+    follow = getattr(orch, "room_follow", None)
+    if body.confirm and not body.force:
+        why = None
+        if (store.replica_state(room_id) or {}).get("authority_role") == "fenced":
+            why = ("copy_behind", "another hub took this room over, and this hub does not have what was said there. "
+                                  "Follow that hub's room first, or send force to go on from what is here")
+        elif follow is not None and not follow.may_stand_in(room_id):
+            why = ("copy_only", "the hub that holds this room let this one keep a copy, not take the room over. "
+                                "Invite this hub again with that permission, or send force if that hub is gone for good")
+        if why:
+            return shown_json({"ok": False, "error": why[0], "detail": why[1]}, status_code=409)
     try:
         result = store.promote(
             room_id,
             confirm=body.confirm,
             new_host=body.new_host or None,
             reason=body.reason,
+            expected_epoch=body.expected_epoch,
         )
     except RoomAuthorityError as exc:
         return shown_json(
             {"ok": False, "error": exc.reason, "detail": exc.detail},
             status_code=exc.status,
         )
+    if result is not None and follow is not None:
+        follow.soon()                      # the hub that held it is told
     if result is None:
         return JSONResponse({"error": "not found"}, status_code=404)
     return shown_json(result)
@@ -229,14 +240,17 @@ async def rooms_demote(room_id: str, body: RoomDemoteBody):
     return shown_json(result)
 
 
+def _held_elsewhere(exc: RoomAuthorityError):
+    return shown_json({"ok": False, "error": exc.reason, "detail": exc.detail}, status_code=exc.status)
+
+
 @router.post("/api/rooms/{room_id}/message", dependencies=[Depends(user_guard)])
 async def rooms_message(room_id: str, req: Request):
     """Post a message to a room; @mention routes to a specific agent."""
     orch, store, err = require_component("rooms", "rooms not available")
     if err is not None:
         return err
-    room = store.get(room_id)
-    if room is None:
+    if store.get(room_id) is None:
         return JSONResponse({"error": "not found"}, status_code=404)
     try:
         body = await req.json()
@@ -245,50 +259,45 @@ async def rooms_message(room_id: str, req: Request):
     text = (body or {}).get("message", "")
     if not text:
         return JSONResponse({"error": "message required"}, status_code=400)
-    target = store.route(room_id, text)
-    if target != "jarvis" and target not in (getattr(orch, "agents", None) or {}):
-        # H202: a retired (or unknown) agent does not answer: the hub routes the message as
-        # it routes one for Jarvis, so the reply is never stored or shown as that agent's.
-        target = "jarvis"
     try:
-        store.add_message(room_id, "user", text)
+        return shown_json(await room_turns.say(orch, store, room_id, text))
     except RoomAuthorityError as exc:
-        return shown_json(
-            {"ok": False, "error": exc.reason, "detail": exc.detail},
-            status_code=exc.status,
-        )
-    prompt = store.context_for(room_id) + text
-    from agents.core import agent_overrides
-    from agents.core.turn_runtime import nothing_sent
+        return _held_elsewhere(exc)
 
-    off = agent_overrides.refusal_here(orch, target, "room")   # H260: the hub's words, not the agent's
+
+@router.post("/api/rooms/{room_id}/retry", dependencies=[Depends(user_guard)])
+async def rooms_retry(room_id: str):
+    """H245 — let an agent answer the last message in the room once more."""
+    orch, store, err = require_component("rooms", "rooms not available")
+    if err is not None:
+        return err
+    if store.get(room_id) is None:
+        return JSONResponse({"error": "not found"}, status_code=404)
+    text = room_turns.last_asked(store, room_id)
+    if not text:
+        return JSONResponse({"error": "nothing_to_retry"}, status_code=409)
     try:
-        with room_tool_log.recording(lambda **call: store.add_tool_result(room_id, **call)), \
-                approval_mode.room_scope(room_id):   # D18; H484: this room's approval floor holds
-            reply = off or await orch.handle_input(
-                prompt,
-                channel="room",
-                agent_override=target if target != "jarvis" else None,
-            )
-    except Exception as e:
-        # CWE-209: log the full detail server-side, never echo the raw exception
-        # text (it can carry internal paths / stack info) back to the client.
-        logger.warning(
-            "room handle_input failed (room=%s, agent=%s): %s",
-            logsafe(room_id),
-            logsafe(target),
-            logsafe(e),
-        )
-        reply = "[error: the agent could not process this message]"
-    if off or nothing_sent(reply):
-        target = "jarvis"
-    try:
-        store.add_message(room_id, "assistant", reply, agent=target)
+        return shown_json(await room_turns.say(orch, store, room_id, text, again=True))
     except RoomAuthorityError as exc:
-        return shown_json(
-            {"ok": False, "error": exc.reason, "detail": exc.detail},
-            status_code=exc.status,
-        )
-    return shown_json(
-        {"reply": reply, "agent": target, "mentioned": store.parse_mentions(text)}
-    )
+        return _held_elsewhere(exc)
+
+
+@router.post("/api/rooms/{room_id}/stop", dependencies=[Depends(user_guard)])
+async def rooms_stop(room_id: str):
+    """H245 — end the answers that are being written in the room now."""
+    return shown_json({"ok": True, "stopped": room_turns.stop(room_id)})
+
+
+@router.patch("/api/rooms/{room_id}", dependencies=[Depends(user_guard)])
+async def rooms_rename(room_id: str, body: RoomRenameBody):
+    """H245 — change the name or the description; a hub that keeps a copy takes them with its next round."""
+    _, store, err = require_component("rooms", "rooms not available")
+    if err is not None:
+        return err
+    try:
+        room = store.rename(room_id, name=body.name.strip(), description=body.description)
+    except RoomAuthorityError as exc:
+        return _held_elsewhere(exc)
+    if room is None:
+        return JSONResponse({"error": "not found"}, status_code=404)
+    return shown_json({"ok": True, "room": room})

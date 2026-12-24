@@ -246,6 +246,8 @@ h jobs create --blueprint b --param A=b
 h jobs create --name n --when daily --action '{"type": "remind"}' --no-first-run --deliver hud --continuity --context-from 1 --options {} --media-id m
 h jobs create --name n --when daily --action {} --options {} --toolsets none --reasoning-effort low --workdir w --no-continuity --confirm-expensive --acknowledge-training
 h jobs edit 1 --action '{"type": "remind"}' --media-id m
+h rooms invite r m --url http://hub.example --allow stand-in
+h rooms invite r m --url http://hub.example --tools a --status-only --calls-per-hour 5
 h jobs edit 1 --options {} --toolsets none --reasoning-effort low --workdir w --confirm-expensive --acknowledge-training
 - jobs wake --file x  # starts the hub of the folder this file names, and it names none
 - jobs wake --now  # starts the hub of this folder

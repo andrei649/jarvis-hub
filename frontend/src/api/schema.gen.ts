@@ -2960,7 +2960,11 @@ export interface paths {
         delete: operations["rooms_delete_api_rooms__room_id__delete"];
         options?: never;
         head?: never;
-        patch?: never;
+        /**
+         * Rooms Rename
+         * @description H245 — change the name or the description; a hub that keeps a copy takes them with its next round.
+         */
+        patch: operations["rooms_rename_api_rooms__room_id__patch"];
         trace?: never;
     };
     "/api/rooms/{room_id}/approval-mode": {
@@ -3119,6 +3123,46 @@ export interface paths {
          * @description Post a message to a room; @mention routes to a specific agent.
          */
         post: operations["rooms_message_api_rooms__room_id__message_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/rooms/{room_id}/retry": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Rooms Retry
+         * @description H245 — let an agent answer the last message in the room once more.
+         */
+        post: operations["rooms_retry_api_rooms__room_id__retry_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/rooms/{room_id}/stop": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Rooms Stop
+         * @description H245 — end the answers that are being written in the room now.
+         */
+        post: operations["rooms_stop_api_rooms__room_id__stop_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -19256,6 +19300,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/room-peers/links/{link_id}/follow": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Room Peers Follow
+         * @description H245 — keep a copy of the link's room on this hub from now on, or stop keeping it.
+         */
+        put: operations["room_peers_follow_api_room_peers_links__link_id__follow_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/room-peers/links/{link_id}/sync": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Room Peers Sync
+         * @description H245 — bring the copy up to date now; ``link.copy.problem`` says why it could not be.
+         */
+        post: operations["room_peers_sync_api_room_peers_links__link_id__sync_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/room-peers/links/{link_id}": {
         parameters: {
             query?: never;
@@ -23936,6 +24020,11 @@ export interface components {
              */
             offset: number;
         };
+        /** FollowBody */
+        FollowBody: {
+            /** On */
+            on: boolean;
+        };
         /** FunnelBody */
         FunnelBody: {
             /** Step */
@@ -24289,7 +24378,7 @@ export interface components {
             /** Member Id */
             member_id: string;
             /** Tools */
-            tools: string[];
+            tools?: string[];
             /** Permissions */
             permissions?: string[];
             /**
@@ -26160,6 +26249,20 @@ export interface components {
              * @default
              */
             reason: string;
+            /** Expected Epoch */
+            expected_epoch?: number | null;
+            /**
+             * Force
+             * @default false
+             */
+            force: boolean;
+        };
+        /** RoomRenameBody */
+        RoomRenameBody: {
+            /** Name */
+            name: string;
+            /** Description */
+            description?: string | null;
         };
         /** RoomReplicateBody */
         RoomReplicateBody: {
@@ -27291,6 +27394,32 @@ export interface components {
             /** Unanswered Tool Results */
             unanswered_tool_results: number;
         };
+        /** TurnFailure */
+        TurnFailure: {
+            /** Code */
+            code: string;
+            /**
+             * Source
+             * @enum {string}
+             */
+            source: "provider" | "local" | "gateway";
+            /** Title */
+            title: string;
+            /** Action */
+            action: string;
+            /** Provider */
+            provider: string | null;
+            /** Model */
+            model: string | null;
+            /** Status */
+            status: number | null;
+            /** Retryable */
+            retryable: boolean;
+            /** Retry After */
+            retry_after: number | null;
+            /** Billing Url */
+            billing_url: string | null;
+        };
         /** TurnFileMutation */
         TurnFileMutation: {
             /** Attempt */
@@ -27371,6 +27500,7 @@ export interface components {
              * @constant
              */
             file_mutation_attribution?: "unknown";
+            failure?: components["schemas"]["TurnFailure"];
             /** Recall */
             recall?: components["schemas"]["TurnRecall"][];
         };
@@ -32968,6 +33098,41 @@ export interface operations {
             };
         };
     };
+    rooms_rename_api_rooms__room_id__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                room_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RoomRenameBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     rooms_approval_mode_api_rooms__room_id__approval_mode_post: {
         parameters: {
             query?: never;
@@ -33207,6 +33372,68 @@ export interface operations {
         };
     };
     rooms_message_api_rooms__room_id__message_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                room_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    rooms_retry_api_rooms__room_id__retry_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                room_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    rooms_stop_api_rooms__room_id__stop_post: {
         parameters: {
             query?: never;
             header?: never;
@@ -57852,6 +58079,72 @@ export interface operations {
         };
     };
     room_peers_renew_api_room_peers_links__link_id__renew_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                link_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    room_peers_follow_api_room_peers_links__link_id__follow_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                link_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FollowBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    room_peers_sync_api_room_peers_links__link_id__sync_post: {
         parameters: {
             query?: never;
             header?: never;

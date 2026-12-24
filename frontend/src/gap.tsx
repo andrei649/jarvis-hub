@@ -4044,10 +4044,12 @@ export function RoomsPanel() {
   const [name, setName] = useState(''); const [sel, setSel] = useState(''); const [msg, setMsg] = useState('');
   const [showFailover, setShowFailover] = useState(false);
   const [confirmPromote, setConfirmPromote] = useState(false);
+  const [mayForce, setMayForce] = useState(false);
   const [failoverJson, setFailoverJson] = useState('');
   const [failoverNote, setFailoverNote] = useState('');
   const hist = useApi(sel ? '/api/rooms/' + encodeURIComponent(sel) + '/history' : '/api/rooms', Boolean(sel));
   const rep = useApi(sel ? `/api/rooms/${encodeURIComponent(sel)}/replica-state` : '/api/rooms', Boolean(sel));
+  const repData: any = rep.d || {};
   const turns = arr(hist.d, 'history');
   const inp = { background: 'var(--surface)', color: 'var(--ink)', border: '1px solid var(--panel-line)', borderRadius: 4, padding: 5, ...mono, fontSize: 'var(--n-fs-meta)', flex: 1 };
   const create = () => { if (!name.trim()) return; apiPost('/api/rooms', { name: name.trim() }).then(() => { setName(''); reload(); }).catch(() => {}); };
@@ -4077,16 +4079,32 @@ export function RoomsPanel() {
       })
       .catch((err: any) => setFailoverNote(String(err?.message || 'replicate refused')));
   };
-  const promoteRoom = () => {
+  const whyNot = (err: any, otherwise: string) => (typeof err?.body?.detail === 'string' ? err.body.detail : refusalReason(err, otherwise));
+  // The epoch on screen goes with the step: a room that moved on meanwhile is not taken over (H245).
+  const promoteRoom = (force = false) => {
     if (!sel) return;
-    apiPost(`/api/rooms/${encodeURIComponent(sel)}/promote`, { confirm: confirmPromote }, { admin: true })
+    apiPost(`/api/rooms/${encodeURIComponent(sel)}/promote`, { confirm: confirmPromote, force, expected_epoch: repData.authority_epoch }, { admin: true })
       .then((res: any) => {
         if (res?.fencing_proof) setFailoverJson(JSON.stringify(res.fencing_proof, null, 2));
-        setConfirmPromote(false);
-        setFailoverNote(`promoted to owner @ epoch ${res?.authority_epoch}`);
+        setConfirmPromote(false); setMayForce(false);
+        setFailoverNote(`this hub holds the room now @ epoch ${res?.authority_epoch}`);
         rep.reload(); reload();
       })
-      .catch((err: any) => setFailoverNote(String(err?.message || 'promote refused')));
+      .catch((err: any) => {
+        setFailoverNote(whyNot(err, 'promote refused'));
+        setMayForce(['copy_behind', 'copy_only'].includes(err?.body?.error));
+        rep.reload();
+      });
+  };
+  const roomStep = (step: Promise<unknown>, done: (r: any) => string) => { step
+    .then((r: any) => { setFailoverNote(done(r)); hist.reload(); })
+    .catch((err: any) => setFailoverNote(whyNot(err, 'refused'))); };
+  const renameRoom = () => {
+    const was = rooms.find((r) => r.id === sel)?.name || '';
+    const next = window.prompt('name of this room', was);
+    if (!next?.trim() || next.trim() === was) return;
+    apiPatch(`/api/rooms/${encodeURIComponent(sel)}`, { name: next.trim() }).then(() => { setFailoverNote(''); reload(); })
+      .catch((err: any) => setFailoverNote(whyNot(err, 'not renamed')));
   };
   const demoteRoom = () => {
     if (!sel || !failoverJson.trim()) return;
@@ -4099,7 +4117,6 @@ export function RoomsPanel() {
       })
       .catch((err: any) => setFailoverNote(String(err?.message || 'demote refused')));
   };
-  const repData: any = rep.d || {};
   // H484: the least this room asks. Raising it is one step, lowering it two, as for the approval mode.
   const selMode = agentModeKnown(rooms.find((r) => (r.id || r.name) === sel)?.approval_mode)
     ? rooms.find((r) => (r.id || r.name) === sel).approval_mode as AgentMode : null;
@@ -4124,7 +4141,10 @@ export function RoomsPanel() {
     {sel && <div style={{ display: 'flex', gap: 6, marginTop: 6 }}>
       <input value={msg} onChange={(ev) => setMsg(ev.target.value)} placeholder={'message ' + sel + ' (@agent)'} onKeyDown={(ev) => { if (ev.key === 'Enter') send(); }} style={{ ...inp, fontFamily: 'var(--n-font-ui)' }} />
       <button className="tool-btn" onClick={send}>send</button>
-      <button className="tool-btn" onClick={() => setShowFailover((v) => !v)} title="H657 room replica failover and fencing">{showFailover ? 'hide failover' : 'failover'}</button>
+      <button className="tool-btn" onClick={() => roomStep(apiPost(`/api/rooms/${encodeURIComponent(sel)}/retry`, {}), () => '')} title="let an agent answer the last message once more">retry</button>
+      <button className="tool-btn" onClick={() => roomStep(apiPost(`/api/rooms/${encodeURIComponent(sel)}/stop`, {}), (r) => (r?.stopped ? 'stopped' : 'nothing is being answered here'))} title="end the answer that is being written">stop</button>
+      <button className="tool-btn" onClick={renameRoom}>rename…</button>
+      <button className="tool-btn" onClick={() => setShowFailover((v) => !v)} title="which hub holds this room, and taking it over">{showFailover ? 'hide failover' : 'failover'}</button>
     </div>}
     {sel && selMode && <div style={{ display: 'flex', gap: 6, marginTop: 6, alignItems: 'center', flexWrap: 'wrap' }}>
       <label style={{ ...noteS, color: 'var(--ink-2)' }}>asks at least{' '}
@@ -4152,11 +4172,12 @@ export function RoomsPanel() {
           <input type="checkbox" checked={confirmPromote} onChange={(ev) => setConfirmPromote(ev.target.checked)} />
           confirm epoch+1 takeover
         </label>
-        <button className="tool-btn" disabled={!confirmPromote} onClick={promoteRoom}>promote replica</button>
+        <button className="tool-btn" disabled={!confirmPromote} onClick={() => promoteRoom()}>promote replica</button>
+        {mayForce && <button className="tool-btn" disabled={!confirmPromote} onClick={() => promoteRoom(true)}>take it with what is here</button>}
       </div>
       <textarea value={failoverJson} onChange={(ev) => setFailoverJson(ev.target.value)} rows={3} placeholder="paste room log page JSON (replicate) or fencing proof JSON (demote)" style={{ ...inp, width: '100%', resize: 'vertical' }} />
-      {failoverNote && <div style={{ ...noteS, fontSize: 'var(--n-fs-meta)', color: 'var(--accent-light)', marginTop: 4 }}>{failoverNote}</div>}
     </div>}
+    {sel && failoverNote && <div role="status" style={{ ...noteS, fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginTop: 4 }}>{failoverNote}</div>}
     {sel && <div style={{ marginTop: 8, padding: 8, background: 'var(--surface)', border: '1px solid var(--panel-line)', borderRadius: 4 }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 4 }}>
         <span style={{ ...LABEL, fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>HISTORY · <span style={IDENT}>{sel}</span></span>

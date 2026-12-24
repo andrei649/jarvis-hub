@@ -25,6 +25,7 @@ ExternalBindingName = Literal[
     "call_broker",
     "node_mesh",
     "room_peers",
+    "room_follow",
     "subagents",
     "task_executor",
     "last_memory_maintenance",
@@ -57,13 +58,14 @@ EXTERNAL_BINDING_WRITERS: Mapping[str, tuple[ExternalBindingCallsite, ...]] = Ma
         "call_broker": (("agents/core/autonomy_coordinator.py", 2735, 8),),
         "node_mesh": (("agents/core/autonomy_coordinator.py", 2755, 8),),
         "room_peers": (("agents/core/autonomy_coordinator.py", 2789, 8),),
-        "subagents": (("agents/core/autonomy_coordinator.py", 2995, 8),),
-        "task_executor": (("agents/core/autonomy_coordinator.py", 3037, 8),),
+        "room_follow": (("agents/core/autonomy_coordinator.py", 2810, 8),),
+        "subagents": (("agents/core/autonomy_coordinator.py", 3000, 8),),
+        "task_executor": (("agents/core/autonomy_coordinator.py", 3042, 8),),
         "last_memory_maintenance": (("agents/core/scheduler_service.py", 641, 8),),
         "channel_inbox": (("agents/web.py", 815, 4),),
         "oracle_bridge": (("agents/core/plugin_manager.py", 399, 8),),
-        "permission_ledger": (("agents/core/autonomy_coordinator.py", 2853, 12),),
-        "work_runs": (("agents/core/autonomy_coordinator.py", 2888, 12),),
+        "permission_ledger": (("agents/core/autonomy_coordinator.py", 2858, 12),),
+        "work_runs": (("agents/core/autonomy_coordinator.py", 2893, 12),),
         "company_runtime": (("agents/core/scheduler_service.py", 384, 12),),
         "custom_endpoint_service": (("agents/core/llm/custom_endpoint_service.py", 626, 4),),
         "code_environment": (("agents/core/autonomy_coordinator.py", 2028, 8),),
@@ -88,6 +90,7 @@ class ExternalOrchestratorBindings(Protocol):
     call_broker: Any | None
     node_mesh: Any | None
     room_peers: Any | None
+    room_follow: Any | None
     subagents: Any | None
     task_executor: Any | None
     last_memory_maintenance: Any | None

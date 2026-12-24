@@ -172,9 +172,9 @@ def test_the_command_tree_is_discoverable_and_complete():
     # H039: the Hermes `hermes webhook` verbs; `test` is dry (a signed sample, nothing runs).
     assert tree["webhook"] == ["list", "remove", "subscribe", "test"]
     # H658 + H657: remote room members + surviving-host room failover & fencing.
-    assert tree["rooms"] == ["bundle", "call", "demote", "invite", "join", "leave", "log-page",
-                             "policy", "promote", "renew", "replica-state", "replicate", "revoke",
-                             "status", "task"]
+    assert tree["rooms"] == ["bundle", "call", "demote", "follow", "invite", "join", "leave", "log-page", "policy",
+                           "promote", "rename", "renew", "replica-state", "replicate", "retry", "revoke", "status",
+                           "stop", "sync", "task"]
     # The owner-managed compatible endpoint is one explicit local CLI family.
     assert tree["provider"] == ["custom"]
     # G9 (H549, H550, H692): the MCP catalog, a confirmed install, and a loopback-relayed sign-in.

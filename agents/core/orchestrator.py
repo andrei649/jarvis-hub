@@ -984,6 +984,7 @@ class Orchestrator:
         self.call_broker = None
         self.node_mesh = None
         self.room_peers = None
+        self.room_follow = None
         self.subagents = None
         self.task_executor = None
         self.last_memory_maintenance = None
