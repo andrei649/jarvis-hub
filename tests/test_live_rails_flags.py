@@ -218,7 +218,9 @@ def test_broker_supports_connector_catalog_and_lists_it_separately():
     assert WriteBackBroker.supports("todoist", "create_task")
     assert WriteBackBroker.supports("Linear", "Create_Issue")
     assert not WriteBackBroker.supports("dropbox", "upload")
-    assert len(WriteBackBroker().targets()) == 5            # H10.30 surface unchanged
+    # The H10.30 surface and the review of a pull request (H648); the connectors are a list of their own.
+    assert len(WriteBackBroker().targets()) == 6
+    assert ("github", "review_pull") in {(t["target"], t["action"]) for t in WriteBackBroker().targets()}
     kinds = {t["kind"] for t in WriteBackBroker().connector_targets()}
     assert kinds == {f"writeback.{t}.{a}" for (t, a) in wbc.CATALOG}
     trello = next(t for t in WriteBackBroker().connector_targets() if t["target"] == "trello")
