@@ -51,6 +51,11 @@ def resolve_pipeline(orch, pipeline_id: str):
     return orch.workflow_registry.get(pipeline_id)
 
 
+#: What a step says beyond its id, its agent and its order: each of these can hold a prompt or a phrase.
+_STEP_TEXT = ("prompt_template", "terminate_when", "output_schema", "critic", "router", "transform", "guardrail",
+              "loop", "subflow")
+
+
 class GenerateStepBody(BaseModel):
     description: str = Field(..., max_length=2000)
 
@@ -81,7 +86,7 @@ async def list_workflows():
     # Build merged list: built-ins first, user-defined after (user overrides builtin by id).
     merged: dict[str, dict] = {w["id"]: w for w in builtin}
     for u in user_dicts:
-        merged[u["id"]] = without_words(u, "description", "prompt_template")     # H435: the owner's own text
+        merged[u["id"]] = without_words(u, "description", *_STEP_TEXT)     # H435: the owner's own text
     workflows = list(merged.values())
     return nocache_json({"workflows": workflows, "total": len(workflows)})
 

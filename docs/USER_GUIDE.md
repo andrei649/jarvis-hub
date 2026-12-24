@@ -205,9 +205,10 @@ client. Each kept conversation also records who spoke in it, and that decides wh
   for them. So is the text of what you asked for elsewhere: the task of a sub-agent, the
   arguments of a tool call that waits for approval, the title of a background task and why you
   decided it, also in the day report and the signed audit, the title, goal and steps of a mission or a
-  company run, the question of an arena match, the prompts of your own workflows and of a companion you
-  hatch, what passive capture took in, and the note on a watched stock. They see that something runs or
-  waits, not what it says. A task, mission or watched stock they added themselves is blank for them too,
+  company run, the question of an arena match, the prompts of your own workflows, what you
+  wrote in a skill bundle, the prompt of a companion you hatch, what passive capture took in, and the
+  note on a watched stock. They see that something runs or waits, not what it says. A task,
+  mission or watched stock they added themselves is blank for them too,
   as the hub does not keep who added it.
 - On the canvas and among the attachments they see only what guests put there. The images Nerva made
   are left out of their gallery.

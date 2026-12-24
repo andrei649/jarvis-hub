@@ -84,7 +84,7 @@ SILENT = {
         /api/packs /api/packs/{key}/verify /api/permissions /api/pets /api/pets/doctor /api/pets/gallery
         /api/pets/{pet_id}/cells /api/pets/{pet_id}/export /api/pets/{pet_id}/meta /api/pets/{pet_id}/thumb
         /api/plugins/extensions /api/preferences/appearance /api/presence/owner /api/profile-scope
-        /api/skills/bundles /api/skills/bundles/{name} /api/skills/taps /api/skills/taps/search /api/sync
+        /api/skills/taps /api/skills/taps/search /api/sync
         /api/sync/peer/mailbox /api/toolrpc/tools /api/vlm/composer/status /api/vlm/status /api/voice/capabilities
         /api/voice/listening /api/voice/listening/stream /api/voice/mic /api/voice/wyoming /plugins
         /sandbox/kernels /sandbox/status /skills /skills/hermes/catalog /skills/imported""",
@@ -331,15 +331,30 @@ async def seed(hub, orch):
         return json.loads(text)
 
     hub.home = (await owner("POST", "/chat", {"message": SECRET}))["session_id"]
-    await owner("POST", "/api/subagents/spawn", {"task": SECRET})
+    await owner("POST", "/api/subagents/spawn", {"task": SECRET, "output_schema": {"type": "object", "description": SECRET}})
     await owner("POST", "/api/actions/request", {"tool": "echo", "args": {"text": SECRET}, "summary": SECRET, "preview": SECRET})
+    asked = await owner("POST", "/api/actions/request", {"tool": "echo", "args": {}})
+    await owner("POST", f"/api/actions/{asked['action']['id']}/decide", {"approved": False, "reason": SECRET})
     await owner("POST", "/api/arena/run", {"query": SECRET, "candidates": {"one": SECRET, "two": "no"}})
     flow = {"id": "h435_sweep", "name": "Sweep", "description": SECRET, "steps": [
         {"id": "one", "agent_id": "jarvis", "prompt_template": SECRET + " {_input}"}]}
     await owner("POST", "/api/workflows", flow)
     await owner("POST", "/api/workflows/run", {"pipeline_id": "h435_sweep", "input": SECRET})
+    # A step can hold the owner's text in its settings too, not only in its prompt.
+    inner = [{"id": "in", "agent_id": "jarvis", "prompt_template": SECRET}]
+    await owner("POST", "/api/workflows", {"id": "h435_settings", "steps": [
+        {"id": f"s{at}", "agent_id": "jarvis", "prompt_template": "", **settings} for at, settings in enumerate((
+            {"kind": "router", "router": {"routes": {"a": "jarvis"}, "dispatch_template": SECRET + " {_input}"}},
+            {"kind": "transform", "transform": {"op": "json_extract", "field": "a", "default": SECRET}},
+            {"terminate_when": {"type": "contains", "value": SECRET}},
+            {"output_schema": {"type": "object", "description": SECRET}},
+            {"kind": "loop", "loop": {"steps": inner, "until": {"type": "contains", "value": SECRET}}},
+            {"kind": "subflow", "subflow": {"description": SECRET, "steps": inner}}))]})
+    await owner("POST", "/api/skills/bundles", {
+        "name": "Kitchen", "skills": [next(iter(orch.skills.skills.values())).name], "description": SECRET, "instruction": SECRET})
     trace = next(one for one in (await owner("GET", "/api/traces"))["traces"] if shows(one["text_preview"]))
     flagged = (await owner("POST", "/api/review/flag", {"trace": trace}))["item"]["id"]
+    await owner("POST", f"/api/review/{flagged}/vote", {"verdict": "down", "notes": SECRET, "rubric": {"accuracy": SECRET}})
     await owner("POST", f"/api/review/{flagged}/dataset", {"dataset": "kitchen"})
     await owner("POST", "/api/eval/datasets/run", {"name": "kitchen"})
     ran = await owner("POST", "/api/reflection/run", {})
@@ -605,6 +620,7 @@ def test_the_owner_filed_the_sentence_where_the_guest_looked(swept):
         "/api/capture/export", "/api/canvas", "/api/canvas/pointers", "/api/security/audit/intent", "/api/media/catalog",
         "/api/market/watchlist/saved", "/api/memory/search", "/api/pets/hatch/jobs/{job_id}",
         "/api/reflection/status", "/api/review/queue", "/api/subagents", "/api/subagents/{spawn_id}/result",
+        "/api/skills/bundles", "/api/skills/bundles/{name}",
         "/api/swarm/summary", "/api/traces", "/api/traces/{trace_id}", "/api/webhooks", "/api/workflows",
         "/api/workflows/traces")} <= set(swept.owner_sees)
 

@@ -25,6 +25,7 @@ from agents.core.autonomy.decision_reasons import Responder, responder_scope
 from agents.core.routers._deps import user_guard, admin_guard
 from agents.core.routers._component import component_unavailable, require_component
 
+from agents.core.session_access import without_words
 from agents.core.web_helpers import error_json, logger, nocache_json
 from agents.core import app_state
 from agents.core.app_state import get_orch
@@ -483,6 +484,10 @@ def _installed_skills(orch) -> list:
     return list(getattr(getattr(orch, "skills", None), "skills", {}).values())
 
 
+#: H435: what the owner wrote in a bundle, which a guest is not shown; its skills they are.
+_BUNDLE_TEXT = ("description", "instruction")
+
+
 @router.get("/api/skills/bundles", dependencies=[Depends(user_guard)])
 async def list_skill_bundles():
     """H026 — every bundle with its skills, which of them are installed, and the files
@@ -500,7 +505,7 @@ async def list_skill_bundles():
         return _bundles_unavailable()
     loaded = _installed_skills(orch)
     described = await asyncio.to_thread(lambda: [bundles.describe(row, loaded) for row in rows])
-    return {"bundles": described, "problems": skipped,
+    return {"bundles": without_words(described, *_BUNDLE_TEXT), "problems": skipped,
             "directory": str(bundles.bundles_dir()), "limits": {"bundles": bundles.MAX_BUNDLES,
                                                                  "skills": bundles.MAX_MEMBERS}}
 
@@ -521,7 +526,8 @@ async def show_skill_bundle(name: str = PathParam(..., min_length=1, max_length=
         return _bundles_unavailable()
     if bundle is None:
         return JSONResponse({"error": f"no bundle named {name!r}", "reason": "not_found"}, status_code=404)
-    return {"bundle": await asyncio.to_thread(bundles.describe, bundle, _installed_skills(orch))}
+    return {"bundle": without_words(await asyncio.to_thread(bundles.describe, bundle, _installed_skills(orch)),
+                                    *_BUNDLE_TEXT)}
 
 
 class SkillBundleBody(BaseModel):

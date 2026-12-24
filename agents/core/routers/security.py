@@ -396,7 +396,8 @@ async def audit_intent(limit: int = Query(100, ge=1, le=1000)):
     _, log, err = require_component("intent_log", "intent log not available")
     if err is not None:
         return err
-    return nocache_json({"verify": log.verify(), "entries": without_words(log.list(limit), *INTENT_WORDS)})
+    return nocache_json({"verify": log.verify(), "entries": without_words(
+        log.list(limit), *INTENT_WORDS, "metadata")})       # H435: metadata repeats the call's own fields
 
 
 @router.post("/api/security/audit/anchor", dependencies=[Depends(admin_guard)])

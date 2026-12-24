@@ -405,8 +405,10 @@ async def subagents_list():
     m = getattr(orch, "subagents", None) if orch else None
     if m is None:
         return nocache_json({"spawns": [], "stats": {}})
-    # H435: what a sub-agent was told to do is its asker's words, and so are a steer and a reason.
-    out = {"spawns": without_words(m.list(), "task", "steers", "failure", "stop_reason"), "stats": m.stats()}
+    # H435: what a sub-agent was told to do is its asker's words, and so are the shape of the
+    # answer they asked for, a steer and a reason.
+    out = {"spawns": without_words(m.list(), "task", "output_schema", "steers", "failure", "stop_reason"),
+           "stats": m.stats()}
     gate_state = getattr(m, "gate_state", None)
     if callable(gate_state):
         # H400 — whether a new sub-agent would start now: the emergency stop, the kill

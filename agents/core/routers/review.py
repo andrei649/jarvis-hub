@@ -16,7 +16,7 @@ router = APIRouter(tags=["review"])
 def _shown(row: dict) -> dict:
     """A flagged turn for whoever asks (H435): a guest sees that it waits, not what was said
     in it or what the reviewer wrote about it."""
-    return without_words(row, "reason", "notes", "input", "expected", "output")
+    return without_words(row, "reason", "notes", "rubric", "input", "expected", "output")
 
 
 @router.get("/api/review/queue", dependencies=[Depends(user_guard)])
