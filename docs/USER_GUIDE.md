@@ -156,7 +156,7 @@ guardrail** metrics (`/api/metrics/north-star`), APM, and the **kill-switch**.
 
 Everything lives under a gitignored data root on your disk. You can **export** (`POST
 /api/admin/export`), **forget/delete** (`POST /api/admin/forget`), set **retention** TTLs,
-and **back up** (`POST /api/admin/backup`, optionally encrypted). See [PRIVACY.md](PRIVACY.md)
+and **back up** (`POST /api/admin/backup`, encrypted; keep a copy of the key the answer names). See [PRIVACY.md](PRIVACY.md)
 for what (optionally) leaves the machine, and [SECURITY.md](../SECURITY.md) /
 [THREAT_MODEL.md](THREAT_MODEL.md) for the defenses.
 

@@ -27,11 +27,15 @@ from agents.core import data_purge as _purge
 from agents.core.app_state import get_orch
 from agents.core.routers._deps import admin_guard
 from agents.core.routers.integrations_setup import same_origin_write
+from agents.core.secrets import SecretStoreError
 from agents.core.web_helpers import nocache_json
 
 logger = logging.getLogger("jarvis.web")
 
 router = APIRouter(tags=["backup"])
+
+PLAIN_DOWNLOAD_REFUSED = ("this archive is not encrypted and holds your stored credentials; make a new "
+                          "backup (new ones are encrypted) and download that one")
 
 
 @router.get("/api/admin/backup", dependencies=[Depends(admin_guard)])
@@ -43,10 +47,12 @@ async def backup_list():
 
     H010 review r7: an accepted restore is staged by this hub's worker on its next tick, so
     the listing also says how it will be applied without waiting for that: ``restart``
-    (``self``/``manual``, as the restore request's 202), ``stage_within_seconds`` (the
+    (``self``/``manual``, as the restore request's 202), ``key_note`` (H253: the key a new
+    archive is made with, which the owner must keep), ``stage_within_seconds`` (the
     worker's tick) and ``refused_restore`` (the newest accept the apply refused, if no
     restore was staged since)."""
-    return nocache_json({"backups": _backup.list_backups(),
+    rows = _backup.list_backups()
+    return nocache_json({"backups": rows, "key_note": _backup.listing_key_note(rows),
                          "pending_restore": _backup.staged_restore_view(),
                          "last_restore": _backup.last_restore(),
                          "refused_restore": _backup.last_refused_restore(),
@@ -56,7 +62,10 @@ async def backup_list():
 
 @router.post("/api/admin/backup", dependencies=[Depends(admin_guard)])
 async def backup_create(req: Request):
-    """Create a consistent snapshot of the data root. Body: {label?}."""
+    """Create a consistent, encrypted snapshot of the data root. Body: {label?}.
+
+    ``key_note`` in the answer names the key the owner must keep to open the archive (H253).
+    500 ``backup_key_unwritable`` when no key is set and none can be kept."""
     try:
         body = await req.json()
     except Exception:
@@ -65,10 +74,22 @@ async def backup_create(req: Request):
         # tar+gzip (and optional encrypt) of the whole data root — blocking, so
         # offload it like the export sibling below or it freezes the event loop.
         result = await asyncio.to_thread(_backup.create_backup, label=(body or {}).get("label", ""))
+    except _backup.BackupKeyUnwritable as e:
+        # H253: never a plain copy instead; the message names the directory and the way out.
+        logger.warning("backup create refused: %s", e.strerror)
+        return JSONResponse({"error": "backup_key_unwritable", "detail": e.strerror}, status_code=500)
     except (OSError, ValueError) as e:
         logger.warning("backup create failed: %s", e)
         return JSONResponse({"error": "backup failed"}, status_code=500)
     return nocache_json({"ok": True, **result})
+
+
+def _undecryptable(error: SecretStoreError) -> JSONResponse:
+    """422: this box holds no key that opens the archive (never which key, never its value)."""
+    if isinstance(error, _backup.BackupKeyMissing):
+        return JSONResponse({"error": "key_missing", "detail": error.reason}, status_code=422)
+    return JSONResponse({"error": "wrong_key", "detail": "no backup key on this box opens the archive, "
+                         "or the archive is damaged"}, status_code=422)
 
 
 @router.post("/api/admin/backup/verify", dependencies=[Depends(admin_guard)])
@@ -91,6 +112,8 @@ async def backup_verify(req: Request):
     try:
         # Extracts the full archive + integrity-checks every DB — blocking.
         report = await asyncio.to_thread(_backup.verify_backup, str(path))
+    except SecretStoreError as e:
+        return _undecryptable(e)
     except (OSError, ValueError) as e:
         logger.warning("backup verify failed: %s", e)
         return JSONResponse({"error": "verify failed"}, status_code=500)
@@ -128,6 +151,8 @@ async def backup_restore(req: Request):
         request = await asyncio.to_thread(_backup.restore_request, name, replace)
     except FileNotFoundError:
         return JSONResponse({"error": "backup not found"}, status_code=404)
+    except SecretStoreError as e:
+        return _undecryptable(e)
     except (OSError, ValueError) as e:
         logger.warning("backup restore request failed: %s", e)
         return JSONResponse({"error": "the backup could not be drilled"}, status_code=422)
@@ -199,12 +224,18 @@ async def backup_download(name: str = Query(..., min_length=1, max_length=255)):
     The name is matched against the trusted listing and the entry's real location must be
     the backups directory (``resolve_backup_arg``: a listed entry that is a link to a file
     elsewhere names no backup), so no request value reaches a path; an encrypted archive
-    stays encrypted. 404 for an unknown name."""
+    stays encrypted. 404 for an unknown name.
+
+    H253: 409 ``backup_not_encrypted`` for a plain archive. Whoever holds one can read the
+    stored credentials, so it stays on this machine; it can still be restored from the list."""
     if "/" in name or "\\" in name or name.startswith("."):
         return JSONResponse({"error": "backup not found"}, status_code=404)
     path = await asyncio.to_thread(_backup.resolve_backup_arg, name)
     if path is None:
         return JSONResponse({"error": "backup not found"}, status_code=404)
+    if not _backup.is_encrypted_archive(path):
+        return JSONResponse({"error": "backup_not_encrypted", "detail": PLAIN_DOWNLOAD_REFUSED},
+                            status_code=409)
     logger.info("backup download: %s", path.name)
     safe = path.name.encode("ascii", "replace").decode("ascii").replace('"', "_")
     return FileResponse(path, media_type="application/octet-stream", headers={

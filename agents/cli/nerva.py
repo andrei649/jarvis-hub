@@ -544,8 +544,12 @@ def build_parser() -> argparse.ArgumentParser:
     backup_create = backup_verbs.add_parser("create", help="snapshot the data root (offline, same data root)")
     backup_create.add_argument("--quick", action="store_true",
                                help="only the state DBs: a small, fast rollback point")
-    backup_create.add_argument("--encrypt", action="store_true",
-                               help="encrypt at rest ($JARVIS_BACKUP_KEY, else a generated key in $JARVIS_KEY_DIR)")
+    backup_how = backup_create.add_mutually_exclusive_group()
+    backup_how.add_argument("--encrypt", action="store_true",
+                            help="encrypt at rest, the default ($JARVIS_BACKUP_KEY, else $JARVIS_SECRET_KEY, "
+                                 "else a generated key in $JARVIS_KEY_DIR)")
+    backup_how.add_argument("--plain", action="store_true",
+                            help="write a readable .tar.gz: whoever holds the file can read every stored credential")
     backup_create.add_argument("--label", default="")
     backup_create.add_argument("--json", action="store_true")
     backup_list = backup_verbs.add_parser("list", help="snapshots, a staged restore and the last one applied (offline)")
@@ -2250,6 +2254,19 @@ def _shown(row: Mapping[str, Any], *, reveal: bool) -> Any:
     return _settings().masked_leaves(row.get("value"))
 
 
+def _reads_masked(settings: Any, spec: Mapping[str, Any], category: str, key: str, path: list[Any],
+                  value: Any) -> bool:
+    """Whether a view shows what a write of *value* reaches (the setting, or the leaf at
+    *path* inside it) as the mask."""
+    if _is_secret({"category": category, "key": key, "kind": spec.get("kind", "")}):
+        return True
+    from agents.core import settings_path
+
+    # A placeholder in the leaf's place: is it masked because of where it is, not what it holds?
+    probe = settings_path.set_in(value, path, "placeholder") if path else value
+    return bool(path) and settings_path.get_in(settings.masked_leaves(probe), path) == settings.MASK
+
+
 def _resolve_name(settings: Any, name: str, *, stored: bool = False) -> tuple[str, str, list[Any]] | None:
     """H688 — ``(category, key, path below the key)`` for a setting name, or None when no
     declared setting matches. Keys whose name contains a dot are matched greedily; a
@@ -2439,6 +2456,11 @@ def cmd_config(ns: argparse.Namespace, ctx: Context) -> int:
         except ValueError as exc:  # settings_path.PathError is a ValueError
             ctx.err.write(f"{ns.name}: {exc}\n")
             return EXIT_FAILED
+        if ns.action == "set" and ns.value == settings.MASK and _reads_masked(settings, spec, category, key, path, value):
+            # H253: the mask `config get` shows, sent back, is not a new credential.
+            ctx.say(f"{ns.name} unchanged — {settings.MASK} is what a view shows instead of a credential; "
+                    "nothing was written")
+            return EXIT_OK
         errors = settings.validate_category(category, {key: value})
         if errors:
             ctx.err.write(f"{ns.name}: rejected — {'; '.join(errors)}\n")
@@ -4446,12 +4468,18 @@ def cmd_backup(ns: argparse.Namespace, ctx: Context) -> int:
     from agents.core import backup as bk
     from agents.core.paths import data_root
 
+    # The hub's keys may live only in its .env; a shell does not have them (H253).
+    for problem in bk.load_hub_keys():
+        ctx.err.write(f"{problem}\n")
     root = data_root(ctx.environ)
     out = bk.default_backup_dir(root)
     if ns.action == "create":
         try:
             made = bk.create_backup(source_root=str(root), out_dir=str(out), label=ns.label,
-                                    encrypt=True if ns.encrypt else None, quick=ns.quick)
+                                    encrypt=not ns.plain, quick=ns.quick)
+        except bk.BackupKeyUnwritable as exc:
+            ctx.err.write(f"{exc.strerror}\n")
+            return EXIT_FAILED
         except sqlite3.Error as exc:
             ctx.err.write(f"no backup was made: a database could not be copied ({exc})\n")
             return EXIT_FAILED
@@ -4461,11 +4489,13 @@ def cmd_backup(ns: argparse.Namespace, ctx: Context) -> int:
             ctx.say(f"{made['mode']} backup {Path(made['archive']).name}: {made['file_count']} file(s), "
                     f"{len(made['dbs'])} DB(s), {made['bytes']:,d} B"
                     + (" (encrypted)" if made["encrypted"] else ""))
+            ctx.say(made["key_note"] or bk.plain_note(root))
         return EXIT_OK
     if ns.action == "list":
         payload = {"backups": bk.list_backups(str(out)), "pending_restore": bk.staged_restore_view(root),
                    "last_restore": bk.last_restore(root),
                    "refused_restore": bk.last_refused_restore(root)}
+        payload["key_note"] = bk.listing_key_note(payload["backups"])
         if ns.json:
             ctx.dump(payload)
             return EXIT_OK
@@ -4473,6 +4503,8 @@ def cmd_backup(ns: argparse.Namespace, ctx: Context) -> int:
             ctx.say("no backup has ever been made — `nerva backup create`")
         for row in payload["backups"]:
             ctx.say(_backup_row(row))
+        if payload["key_note"]:
+            ctx.say(payload["key_note"])
         staged = payload["pending_restore"]
         if staged:
             if staged.get("state") == "deferred":
@@ -4510,6 +4542,9 @@ def cmd_backup(ns: argparse.Namespace, ctx: Context) -> int:
             return EXIT_FAILED
         try:
             report = bk.verify_backup(str(path))
+        except bk.SecretStoreError as exc:
+            ctx.err.write(bk.undecryptable_note(path.name, exc) + "; nothing was checked\n")
+            return EXIT_FAILED
         except (ValueError, OSError) as exc:   # ArchiveRejected is a ValueError
             ctx.err.write(f"archive rejected: {exc}\n")
             return EXIT_FAILED
@@ -4578,6 +4613,9 @@ def _backup_restore(ns: argparse.Namespace, ctx: Context, bk: Any, root: Path) -
         staged = bk.stage_restore(ns.name, source_root=str(root), requested_by="nerva-cli")
     except FileNotFoundError:
         ctx.err.write(f"no such backup: {ns.name}\n")
+        return EXIT_FAILED
+    except bk.SecretStoreError as exc:
+        ctx.err.write(bk.undecryptable_note(ns.name, exc) + "; nothing was restored\n")
         return EXIT_FAILED
     if not staged["ok"]:
         ctx.err.write(f"not restored: {staged['name']} failed its restore drill: {staged['problem']}\n")

@@ -33,7 +33,7 @@ import { InspectorPanel } from './panels/inspector';
 import { refusalText } from './soul-edit';
 import { ConfirmAction, RISK_TIER } from './confirm';
 import { LogsPanel } from './panels/logs';
-import { BackupRowActions, BackupUpload, CheckpointList, StagedRestore } from './panels/backup-transfer';
+import { backupMadeNote, backupNotMadeNote, BackupRowActions, BackupUpload, CheckpointList, StagedRestore } from './panels/backup-transfer';
 import { SessionsPanel } from './panels/sessions';
 import { ResetAll, ResetCategory, SettingsSearch, SettingsTransfer, UndoReset, settingMatches, shown as shownSetting } from './panels/settings-tools';
 import { useSelectionGuard, type GuardFlags } from './selection-guard';
@@ -4893,7 +4893,9 @@ export function BackupPanel() {
   const backups = arr(d, 'backups');
   const [msg, setMsg] = useState(null);
   const sz = (b) => typeof b === 'number' ? (b >= 1e6 ? (b / 1e6).toFixed(1) + 'MB' : Math.max(1, Math.round(b / 1024)) + 'KB') : '—';
-  const create = () => actA('/api/admin/backup', {}, (r) => { setMsg(r && r.bytes ? 'backup created · ' + sz(r.bytes) : 'backup created'); reload(); });
+  const create = () => apiPost('/api/admin/backup', {}, { admin: true })
+    .then((r: any) => { setMsg(backupMadeNote(r, sz(r?.bytes))); reload(); })
+    .catch((x) => setMsg(backupNotMadeNote(x)));
   const exportMe = () => actA('/api/admin/export', {}, (r) => setMsg(r && r.bytes ? 'export written · ' + sz(r.bytes) : 'export written'));
   // forget-me (C9, destructive) — the backend requires {"confirm":"FORGET"}; the UI mirrors
   // that hard-to-fat-finger acknowledgement with the tier-3 typed confirmation (H168).
@@ -4914,6 +4916,9 @@ export function BackupPanel() {
         <BackupUpload onDone={(s) => { setMsg(s); reload(); }} />
       </div>
       {msg && <div role="status" style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--accent-light)', marginTop: 6, overflowWrap: 'anywhere' }}>{msg}</div>}
+      {d && typeof d.key_note === 'string' && d.key_note !== '' && (
+        <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginTop: 6, overflowWrap: 'anywhere' }}>{d.key_note}</div>
+      )}
       {backups.map((b, i) => (
         <div className="n-row" key={JSON.stringify([b.name ?? i, b.modified_at, b.bytes])} style={{ flexWrap: 'wrap' }}>
           <span style={{ ...mono, color: 'var(--ink-2)', flex: '1 1 240px', minWidth: 0, overflowWrap: 'anywhere' }}>{b.name}</span>
@@ -4921,7 +4926,7 @@ export function BackupPanel() {
             <Tag>{b.quick ? 'quick' : 'full'}</Tag>
             <Tag c={b.encrypted ? 'var(--green)' : 'var(--amber)'}>{b.encrypted ? 'encrypted' : 'unencrypted'}</Tag>
             <Tag>{sz(b.bytes)}</Tag>
-            {b.name && <BackupRowActions name={b.name} uploaded={!!b.uploaded} onRestore={reload} />}
+            {b.name && <BackupRowActions name={b.name} uploaded={!!b.uploaded} plain={b.encrypted === false} onRestore={reload} />}
           </span>
         </div>
       ))}

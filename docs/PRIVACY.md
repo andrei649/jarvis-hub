@@ -66,7 +66,8 @@ Legacy repo-local `data/` is also gitignored. If it contains imports from an exi
 Howard keeps watching it rather than orphaning it, but it is outside the configured data-root
 authority: Nerva does not silently move or erase it and marks export/forget incomplete until the
 owner resolves it. A clean install uses the central data root. Credentials in `settings.db` are
-**Fernet-encrypted at rest**; backups can be written **encrypted** (`.tar.gz.enc`).
+**Fernet-encrypted at rest**; backups are written **encrypted** (`.tar.gz.enc`)
+and do not hold the generated key file that opens them.
 
 ## What can leave the machine — and only when you opt in
 
@@ -111,7 +112,7 @@ hop. Local-first is enforced, not just promised.
   their own `retention.ingestion_ttl_days` and default to `0` (keep forever). Retention is globally
   off by default.
 - **Kill-switch** — one engage halts new privileged actions (and, as the kernel syscall lands, quarantines credentials).
-- **Encryption** — secret columns + opt-in encrypted backups.
+- **Encryption** — secret columns and backups. A plain backup is made only with `--plain` (`-Plain` in the PowerShell script), and the hub does not serve one for download.
 
 ## Third parties
 

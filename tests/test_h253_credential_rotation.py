@@ -13,13 +13,15 @@ control:
 After the rotation the new value is in effect, now and after a restart, the old one is
 gone from its store, and neither is on disk in plain text. Then these exports and views are
 read back: the settings export, the support bundle with its log tail, the data export, the
-two settings views behind the HUD Settings panel, the environment view and its sources, the
-Integrations and Channels listings, ``nerva config list``, the audit rows the writes left
-and the hub log. No full value may be readable in any of them. Two show a fragment, and the
-test pins each fragment exactly, so a wider one fails: the Integrations listing's hint (the
-last four characters of a long key) and the environment view, ``GET /api/admin/env``, which
-shows a credential-named variable as its first four and last two characters
-(``web_helpers.mask_secret``), the rotated provider key and Telegram token included.
+downloaded backup archive, the two settings views behind the HUD Settings panel, the
+environment view and its sources, the Integrations and Channels listings, ``nerva config
+list``, the audit rows the writes left and the hub log. No full value may be readable in any
+of them. One shows a fragment, and the test pins it exactly, so a wider one fails: the
+Integrations listing's hint (the last four characters of a long key).
+
+The backup archive does hold the credentials, so a restore can bring them back. It is
+encrypted, on a box where nobody set a key too, and it does not carry its own key
+(``tests/test_h253_backup_exports.py`` has the rest of that contract).
 
 The values are opaque on purpose (no vendor format), so a shape-based scanner could not
 have masked them: each check proves the full value never reached that output. Nor does the
@@ -27,12 +29,10 @@ data export hold the encrypted setting: it leaves the settings store out entirel
 
 The settings views show a set credential setting as the mask, so a save that sends the mask
 back, through ``PUT /api/admin/settings/{category}`` or ``POST /api/admin/settings/import``,
-leaves the stored credential as it is.
+leaves the stored credential as it is. So does ``nerva config set`` given the mask.
 
-Not walked here: the full backup archive. It carries the encrypted secret store so a
-restore can bring the keys back, and it is encrypted only when a backup key is set
-(``backup.py``, AUD-1). Nor the credentials inside a JSON setting (``mcp.servers`` headers
-and env), the signed provider-package, custom-endpoint, Nous and external-source
+Not walked here: the credentials inside a JSON setting (``mcp.servers`` headers
+and env), nor the signed provider-package, custom-endpoint, Nous and external-source
 credentials, or a running Telegram channel, which keeps the old token until a restart.
 """
 
@@ -44,6 +44,8 @@ import json
 import logging
 import os
 import sys
+import tarfile
+import tempfile
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -234,9 +236,8 @@ def _environment_views(hub) -> str:
     sources = hub.client.get("/api/admin/env/sources", headers=ADMIN)
     assert env.status_code == 200 and sources.status_code == 200
     assert PROVIDER_ENV in env.json() and TELEGRAM_ENV in env.json()
-    # The documented fragment, nothing more: the first four and the last two characters.
-    assert env.json()[PROVIDER_ENV] == f"{PROVIDER_NEW[:4]}…{PROVIDER_NEW[-2:]}"
-    assert env.json()[TELEGRAM_ENV] == f"{TELEGRAM_NEW[:4]}…{TELEGRAM_NEW[-2:]}"
+    # that it is set, and nothing of the value: not its ends, not its length
+    assert env.json()[PROVIDER_ENV] == env.json()[TELEGRAM_ENV] == settings_db.MASK
     return env.text + sources.text
 
 
@@ -270,6 +271,35 @@ def _config_list(hub) -> str:
     return out.getvalue() + err.getvalue()
 
 
+def _backup_download(hub) -> str:
+    made = hub.client.post("/api/admin/backup", headers=ADMIN, json={"label": "h253"})
+    assert made.status_code == 200, made.text
+    listing = hub.client.get("/api/admin/backup", headers=ADMIN)
+    got = hub.client.get("/api/admin/backup/download", headers=ADMIN,
+                         params={"name": Path(made.json()["archive"]).name})
+    assert got.status_code == 200, got.text
+    return made.text + listing.text + _all_text_in(got.content)
+
+
+def _all_text_in(archive: bytes) -> str:
+    """Everything whoever holds the archive can read: its bytes and, when it opens as a tar,
+    its files and what the secret store among them gives up with the key beside it."""
+    from agents.core.secrets import SecretStore
+
+    text = archive.decode("latin-1")
+    with tempfile.TemporaryDirectory() as tmp:
+        try:
+            with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as tar:
+                tar.extractall(tmp, filter="data")
+        except tarfile.TarError:
+            return text
+        for path in Path(tmp).rglob("*"):
+            if path.is_file():
+                text += path.read_bytes().decode("latin-1")
+        store = SecretStore(path=Path(tmp) / "security" / "secrets.enc")
+        return text + "".join(str(store.get(name)) for name in store.names())
+
+
 def _audit_rows(hub) -> str:
     assert hub.orch.audit.rows, "no write was audited, so no row was checked"
     return json.dumps(hub.orch.audit.rows)
@@ -279,6 +309,7 @@ EXPORTS = {
     "settings export": _settings_export,
     "support bundle": _support_bundle,
     "data export": _data_export,
+    "backup download": _backup_download,
     "settings views": _settings_views,
     "environment views": _environment_views,
     "integrations listing": _integrations_listing,
@@ -292,6 +323,29 @@ EXPORTS = {
 def test_no_export_or_view_carries_a_rotated_credential(hub, where):
     _rotate(hub)
     _assert_unreadable(where, EXPORTS[where](hub))
+
+
+def test_a_default_backup_does_not_give_up_a_rotated_credential(hub, tmp_path, monkeypatch):
+    """The box as installed: nobody set JARVIS_SECRET_KEY or JARVIS_BACKUP_KEY, so the key of
+    the secret store is a file beside it, inside the data root the archive holds."""
+    from agents.core import integration_keys
+    from agents.core.backup import restore_backup
+    from agents.core.secrets import SecretStore
+
+    monkeypatch.setenv("JARVIS_SECRET_KEY", "")
+    monkeypatch.setenv("JARVIS_BACKUP_KEY", "")
+    monkeypatch.setenv("JARVIS_KEY_DIR", str(tmp_path.parent / f"{tmp_path.name}-keys"))
+    monkeypatch.setattr(settings_db, "_field_cipher", None)
+    _rotate(hub)
+    assert hub.store.with_name("secrets.enc.key").is_file()
+    _assert_unreadable("the downloaded backup", _backup_download(hub))
+    # with its key, which stayed on this box, it still brings the new credentials back
+    name = hub.client.get("/api/admin/backup", headers=ADMIN).json()["backups"][0]["name"]
+    restored = tmp_path.parent / f"{tmp_path.name}-restored"
+    assert restore_backup(str(hub.root / "backups" / name), str(restored))["ok"]
+    store = SecretStore(path=restored / "security" / "secrets.enc")
+    assert store.get(integration_keys.KEY_PREFIX + PROVIDER_ENV) == PROVIDER_NEW
+    assert store.get(integration_keys.KEY_PREFIX + TELEGRAM_ENV) == TELEGRAM_NEW
 
 
 def test_the_hub_log_never_carries_a_rotated_credential(hub, caplog):
@@ -344,6 +398,36 @@ def test_a_save_of_only_the_mask_writes_nothing(hub):
     assert saved.json() == {"updated": 0, "category": "plugins", "unchanged": ["twilio_auth_token"]}
     assert settings_db.get_value("plugins", "twilio_auth_token") == TWILIO_NEW
     assert len(hub.orch.audit.rows) == before                        # nothing changed, nothing audited
+
+
+def _config_set(name: str, value: str) -> tuple[int, str]:
+    from agents.cli.nerva import Context, main
+
+    out, err = io.StringIO(), io.StringIO()
+    ctx = Context(environ=dict(os.environ), out=out, err=err, inp=io.StringIO(""),
+                  client_factory=lambda env: None)
+    return main(["config", "set", name, value], context=ctx), out.getvalue() + err.getvalue()
+
+
+def test_the_command_line_given_the_mask_keeps_the_stored_credential(hub):
+    """``nerva config set NAME "••••••"``: what ``config get`` shows, sent back."""
+    assert _config_set("plugins.twilio_auth_token", TWILIO_NEW)[0] == 0
+    code, said = _config_set("plugins.twilio_auth_token", settings_db.MASK)
+    assert code == 0 and "unchanged" in said
+    assert settings_db.get_value("plugins", "twilio_auth_token") == TWILIO_NEW
+    # and for a credential inside a JSON setting, which a view masks leaf by leaf
+    servers = {"docs": {"url": "https://mcp.example/x", "headers": {"Authorization": "Bearer h253"}}}
+    before = settings_db.get_value("mcp", "servers")
+    settings_db.put_category("mcp", {"servers": servers})
+    leaf = "mcp.servers.docs.headers.Authorization"
+    code, said = _config_set(leaf, settings_db.MASK)
+    assert code == 0 and "unchanged" in said, said
+    assert settings_db.get_value("mcp", "servers") == servers
+    settings_db.put_category("mcp", {"servers": before})
+    # a new value is still a rotation, and the mask is an ordinary text elsewhere
+    assert _config_set("plugins.twilio_auth_token", TWILIO_OLD)[0] == 0
+    assert settings_db.get_value("plugins", "twilio_auth_token") == TWILIO_OLD
+    assert "unchanged" not in _config_set("plugins.twilio_account_sid", settings_db.MASK)[1]
 
 
 def _import(hub, settings: dict, **flags):

@@ -95,12 +95,9 @@ def logsafe(value: object) -> str:
 
 
 def mask_secret(value: str) -> str:
-    """Mask a secret-ish env value for display (e.g. in /api/admin/env)."""
-    if not value:
-        return ""
-    if len(value) <= 8:
-        return "****"
-    return f"{value[:4]}…{value[-2:]}"
+    """What /api/admin/env shows for a credential variable: the settings views' mask when it
+    is set, and nothing of the value (no characters, no length)."""
+    return "••••••" if value else ""
 
 
 # ── Bounded backend reads on the request path (NEW-4) ─────────────────────────

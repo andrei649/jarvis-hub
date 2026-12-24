@@ -256,7 +256,7 @@ def test_a_named_pipe_in_a_profile_does_not_hold_up_a_command(install):
 def test_an_archive_that_cannot_be_trusted_or_opened_leaves_nothing_behind(install, monkeypatch):
     install.make("demo")
     good = install.json("profile", "export", "demo", "--to", str(install.tmp))["archive"]
-    plain = install.json("-p", "demo", "backup", "create")["archive"]
+    plain = install.json("-p", "demo", "backup", "create", "--plain")["archive"]
     cut = install.tmp / "jarvis-backup-cut.tar.gz.enc"
     cut.write_bytes(Path(good).read_bytes()[:-40])
     before = sorted(p.name for p in install.profiles.iterdir())

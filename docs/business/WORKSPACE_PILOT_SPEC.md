@@ -124,8 +124,10 @@ Never write `"1", "true"`-style literal pairs or `== "1"` next to an env read (A
 at call time: `workspace.db`, `files/<document_id>.bin`, `setup-code.txt`, `secrets.enc` (+
 `secrets.enc.key` when no `JARVIS_SECRET_KEY`). The audit HMAC key lives outside the data root (§6).
 The hub's nightly backup (03:20, kept a week) archives the whole data root including the workspace
-(databases through the SQLite backup API); it is encrypted only when `JARVIS_BACKUP_KEY` is set, so the
-pilot guide requires `JARVIS_BACKUP_KEY` and `JARVIS_SECRET_KEY` on pilot installs. The hub's "forget
+(databases through the SQLite backup API); it is always encrypted, with `JARVIS_BACKUP_KEY`, else `JARVIS_SECRET_KEY`, else a key
+file generated in `JARVIS_KEY_DIR` and never archived (H253). The pilot guide still requires
+`JARVIS_BACKUP_KEY` and `JARVIS_SECRET_KEY` on pilot installs, so the keys are kept with the
+environment file. The hub's "forget
 me" purge never touches the workspace (`business` is in `data_purge.KEEP_DIRS`). **Why `business`
 (v3.1, `BACKLOG.md` NWS-14, closed):** `data_path("workspace")` is the hub's default root of the
 owner's file tools (`JARVIS_FILE_ROOTS`), of `JARVIS_TERMINAL_LOCAL_ROOTS` and of the tool-result
@@ -1749,14 +1751,18 @@ traceback.
   (restore) for a `SecretStoreError` (1), where `<source>` names the key actually tried, resolved
   as `SecretStore` resolves it (review REV-POLISH-04): `JARVIS_BACKUP_KEY in this environment`
   (a passphrase adds `(a passphrase, with the salt <key dir>/backup.cipher.salt)`), else
-  `JARVIS_SECRET_KEY in this environment (JARVIS_BACKUP_KEY is not set: run with the service's
-  environment: nerva-run, PILOT_GUIDE §2)`, else `the key file <key dir>/backup.cipher.key
-  (JARVIS_BACKUP_KEY is not set: …)`. A read never mints key material: when that key file, or a
+  `JARVIS_SECRET_KEY in this environment (JARVIS_BACKUP_KEY is not set: put the key the
+  archive was made with in the hub's .env, …, or run with the service's environment: nerva-run,
+  PILOT_GUIDE §2)`, else `the key file <key dir>/backup.cipher.key
+  (JARVIS_BACKUP_KEY is not set: …)`. A read tries every key the box holds in that order, so an
+  archive made before `JARVIS_BACKUP_KEY` was set still opens; `<source>` names the first. A read never mints key material: when that key file, or a
   passphrase's salt, does not exist, `verify` / `restore` create nothing and raise
   `backup.BackupKeyMissing` (a `SecretStoreError`) before the key directory is touched — `cannot
   decrypt <name>: JARVIS_BACKUP_KEY is not set (…) and there is no key file <path> — no key was
   made; nothing was checked`, or `… is a passphrase and its salt <path> does not exist (the key
-  directory is kept off-site, PILOT_GUIDE §14) — no key was made; …` (1); `target <dir> is not empty,
+  directory is kept off-site, PILOT_GUIDE §14) — no key was made; …` (1). A key file that is
+  empty or damaged is named as such, is never replaced, and `create` refuses rather than use it.
+  Both CLIs load the hub's `.env` files first (`backup.load_hub_keys`, H253); `target <dir> is not empty,
   nothing restored — restore into a new, empty directory (--force overwrites, but never restore
   over the data directory in use)` (1); `no such backup: <name> (it is no longer in <dir>)` for an
   archive that vanished after it was resolved (1); `verify failed: <OSError>` / `restore failed:

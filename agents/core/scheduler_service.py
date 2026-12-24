@@ -276,9 +276,9 @@ class SchedulerService:
         reason an automatic backup would have been a bad idea before there was a
         prune to pair it with.
 
-        Encryption follows whatever the owner configured (`$JARVIS_BACKUP_KEY`);
-        this never decides that for them, and `backup_health()` reports whether
-        the archives are encrypted rather than leaving it to be inferred.
+        The archive is encrypted (H253) with the key the owner configured, else a
+        generated key file; with no place to keep one the run fails and says so.
+        `backup_health()` reports whether the archives are encrypted.
         """
         from agents.core.env_config import env_flag
 

@@ -120,8 +120,8 @@ PURGE_PRIVATE_DIRS: tuple[str, ...] = PRIVATE_INGESTION_ROOTS
 # directory the sweep never walks, so the purge's own recovery path was never at risk.
 #
 # What the entry actually retained was ordinary owner-triggered snapshots.
-# `POST /api/admin/backup` calls create_backup() with no key, so unless
-# JARVIS_BACKUP_KEY happens to be set the archive is an UNENCRYPTED .tar.gz of the whole
+# `POST /api/admin/backup` called create_backup() with no key, so before H253, unless
+# JARVIS_BACKUP_KEY happened to be set, the archive was an UNENCRYPTED .tar.gz of the whole
 # data root — notes, canvas, session transcripts, run-history previews, tokens/,
 # settings.db — written to `<root>/backups`.
 #

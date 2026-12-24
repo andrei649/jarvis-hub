@@ -69,7 +69,7 @@ def _no_restart_hook():
 
 def test_quick_backup_holds_only_the_state_dbs(root):
     full = bk.create_backup(source_root=str(root))
-    quick = bk.create_backup(source_root=str(root), quick=True)
+    quick = bk.create_backup(source_root=str(root), quick=True, encrypt=False)
     with tarfile.open(quick["archive"], "r:gz") as tar:
         names = sorted(tar.getnames())
     assert names == ["backup_manifest.json", "nested/autonomy.db", "settings.db"]

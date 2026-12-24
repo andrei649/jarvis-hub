@@ -1532,14 +1532,20 @@ def verify_after_restart(probe=None, *, deadline: float | None = None, poll: flo
 
 def _stage_data_restore(receipt: dict, log, restart_planned: str) -> tuple[bool, dict | None]:
     from agents.core import backup
+    from agents.core.secrets import SecretStoreError
 
     name = receipt.get("backup")
     if not name:
         log("no pre-update backup recorded: data left as it is")
         return False, None
-    staged = backup.stage_restore(name, requested_by=str(receipt.get("approved_by") or "update"),
-                                  task_id=receipt.get("task_id") if isinstance(receipt.get("task_id"), int) else None,
-                                  restart=restart_planned)
+    try:
+        staged = backup.stage_restore(name, requested_by=str(receipt.get("approved_by") or "update"),
+                                      task_id=receipt.get("task_id") if isinstance(receipt.get("task_id"), int) else None,
+                                      restart=restart_planned)
+    except (SecretStoreError, OSError, ValueError) as exc:
+        # The checkout has moved already: finish the rollback and say what is left to do.
+        log(f"pre-update backup {name} NOT staged: it could not be read ({exc})")
+        return False, None
     log(f"pre-update backup {name} {'staged for restore at the next start' if staged.get('ok') else 'NOT staged: ' + str(staged.get('problem'))}")
     is_staged = staged.get("ok") is True
     identity = {key: staged.get(key) for key in ("name", "staged_at", "sha256")}
@@ -1839,8 +1845,11 @@ def rollback_offline(restore_data: bool | None = None) -> dict:
     A person at the machine runs this, so a stop does not hold it (H084): it is the way out
     of an update that never starts while its automatic rollback is held. It restarts nothing
     and leaves the stop engaged."""
-    from agents.core import install_identity
+    from agents.core import backup, install_identity
 
+    # The pre-update backup is encrypted, and the hub's key may live only in its .env (H253).
+    for problem in backup.load_hub_keys():
+        logger.warning("%s", problem)
     if install_identity.hub_lock_held_elsewhere():
         raise UpdateRefused("hub_running", "a hub is running: ask it (`nerva update rollback`)")
     stuck = current()

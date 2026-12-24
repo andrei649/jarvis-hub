@@ -64,7 +64,7 @@ Windows: double-click **`UPDATE.bat`**. Otherwise `git pull` + reinstall + resta
 migrations apply automatically. Full steps + version notes: [UPGRADE.md](UPGRADE.md).
 
 ### How do I back up, export, or delete my data?
-**Backup:** `POST /api/admin/backup` (optionally encrypted). **Export:** `POST
+**Backup:** `POST /api/admin/backup` (encrypted; keep a copy of the key it names). **Export:** `POST
 /api/admin/export` (portable bundle, secrets stripped). **Delete:** `POST /api/admin/forget`
 (erases memory, transcripts, vectors, and the graph at rest). Retention TTLs can prune
 automatically.

@@ -7,6 +7,8 @@
      staged restore can be withdrawn here until then.
    - By default a restore keeps the live credentials (security/) and hooks (hooks/); the
      owner can ask for them to be replaced too, and the card says so.
+   - A new backup is encrypted, and the hub's answer names the key to keep. A plain archive
+     holds readable credentials, so the hub refuses to serve one and it has no download here.
    - A download streams to disk (the browser's own download with the owner session, or
      a file picker or the HUD worker with a token); it is never held whole in the page.
    - An upload must be encrypted with this box's backup key; it is restore-drilled before
@@ -33,6 +35,16 @@ const why = (err: any) => {
   return refusalReason(err, String(err?.status || 'error'));
 };
 
+/** What the hub said about a new backup: its size and the key that opens it. */
+export function backupMadeNote(r: any, size: string): string {
+  const made = r?.bytes ? `backup created · ${size}` : 'backup created';
+  return typeof r?.key_note === 'string' && r.key_note ? `${made} · ${r.key_note}` : made;
+}
+
+export function backupNotMadeNote(error: any): string {
+  return `backup not made · ${why(error)}`;
+}
+
 export function restoreQueuedNote(r: any, name: string): string {
   const card = `card #${r?.pending}${r?.existing ? ' (already waiting)' : ''}`;
   const restart = r?.restart === 'self' ? 'the hub restarts itself after your accept'
@@ -41,7 +53,7 @@ export function restoreQueuedNote(r: any, name: string): string {
 }
 
 /** Keep each result next to the archive the owner chose. */
-export function BackupRowActions({ name, uploaded = false, onRestore }: { name: string; uploaded?: boolean; onRestore: () => void }) {
+export function BackupRowActions({ name, uploaded = false, plain = false, onRestore }: { name: string; uploaded?: boolean; plain?: boolean; onRestore: () => void }) {
   const [note, onNote] = useState('');
   const [verifying, setVerifying] = useState(false);
   const verify = async () => {
@@ -71,7 +83,8 @@ export function BackupRowActions({ name, uploaded = false, onRestore }: { name: 
     <span style={{ display: 'inline-flex', gap: 4, alignItems: 'center', flexWrap: 'wrap', maxWidth: '100%' }}>
       {uploaded && <Tag c="var(--amber)">uploaded</Tag>}
       <button className="tool-btn" aria-label={`verify ${name}`} disabled={verifying} onClick={verify}>verify</button>
-      <button className="tool-btn" aria-label={`download ${name}`} onClick={download}>download</button>
+      {plain ? <span style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>No download: this archive is not encrypted and holds your credentials. Back up now for an encrypted one.</span>
+        : <button className="tool-btn" aria-label={`download ${name}`} onClick={download}>download</button>}
       <label style={{ fontSize: 'var(--n-fs-meta)', display: 'inline-flex', gap: 3, alignItems: 'center', maxWidth: '100%' }}>
         <input type="checkbox" checked={replace} aria-label={`also replace credentials and hooks from ${name}`}
           onChange={(e) => setReplace(e.target.checked)} />

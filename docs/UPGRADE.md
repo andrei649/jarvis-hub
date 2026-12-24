@@ -100,8 +100,8 @@ is **no manual migration step**. Migrations are forward-only.
 
 ## Back up before upgrading (recommended)
 
-Take a snapshot first so you can roll back: `POST /api/admin/backup` (optionally encrypted
-to `.tar.gz.enc`). Because migrations are forward-only, a backup is your rollback path if a
+Take a snapshot first so you can roll back: `POST /api/admin/backup` (encrypted
+to `.tar.gz.enc`; keep a copy of the key its answer names). Because migrations are forward-only, a backup is your rollback path if a
 new minor doesn't suit you.
 
 ## Restart

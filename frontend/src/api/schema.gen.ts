@@ -15800,7 +15800,8 @@ export interface paths {
          *
          *     H010 review r7: an accepted restore is staged by this hub's worker on its next tick, so
          *     the listing also says how it will be applied without waiting for that: ``restart``
-         *     (``self``/``manual``, as the restore request's 202), ``stage_within_seconds`` (the
+         *     (``self``/``manual``, as the restore request's 202), ``key_note`` (H253: the key a new
+         *     archive is made with, which the owner must keep), ``stage_within_seconds`` (the
          *     worker's tick) and ``refused_restore`` (the newest accept the apply refused, if no
          *     restore was staged since).
          */
@@ -15808,7 +15809,10 @@ export interface paths {
         put?: never;
         /**
          * Backup Create
-         * @description Create a consistent snapshot of the data root. Body: {label?}.
+         * @description Create a consistent, encrypted snapshot of the data root. Body: {label?}.
+         *
+         *     ``key_note`` in the answer names the key the owner must keep to open the archive (H253).
+         *     500 ``backup_key_unwritable`` when no key is set and none can be kept.
          */
         post: operations["backup_create_api_admin_backup_post"];
         delete?: never;
@@ -15889,6 +15893,9 @@ export interface paths {
          *     the backups directory (``resolve_backup_arg``: a listed entry that is a link to a file
          *     elsewhere names no backup), so no request value reaches a path; an encrypted archive
          *     stays encrypted. 404 for an unknown name.
+         *
+         *     H253: 409 ``backup_not_encrypted`` for a plain archive. Whoever holds one can read the
+         *     stored credentials, so it stays on this machine; it can still be restored from the list.
          */
         get: operations["backup_download_api_admin_backup_download_get"];
         put?: never;

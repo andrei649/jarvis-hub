@@ -48,12 +48,16 @@ Everything else is reproducible from git + `pip install`.
 ## 4. Backup & restore (do this before ANY upgrade or experiment)
 
 ```bash
-scripts/backup-data.sh                # or backup-data.ps1 on Windows → ./backups/
-scripts/backup-data.sh restore <file> # restore (overwrites)
+python scripts/nerva.py backup create # the data folder in use, encrypted; the hub may be running
+scripts/backup-data.sh                # the data folders of this checkout, encrypted → ./backups/ (backup-data.ps1 on Windows)
+scripts/backup-data.sh restore <file> # restore (overwrites; stop the hub first)
 python -m agents.core.data_export     # portable data export CLI (H23.9; also POST /api/admin/export)
 ```
 
-Backups are encrypted once a key is set (AUD-1). The restore drill is part of
+The two backup commands encrypt, and name the key to keep: without it their archives cannot be
+opened. `backup-data.sh backup --plain` (`-Plain` on Windows) writes a readable copy that
+holds the stored credentials. An older release cannot open an encrypted `backup-data` copy, so
+restore it before you check that release out. The restore drill is part of
 [MANUAL_TESTING.md](MANUAL_TESTING.md). Forget/erase: `POST /api/admin/forget` or the CLI
 (AUD-2) — clears memory at rest *and* live.
 

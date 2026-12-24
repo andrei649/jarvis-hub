@@ -699,7 +699,8 @@ recuperează: un raport programat ratat rulează o dată, aprobările trecute de
 - **Secrete:** parola SMTP stă în `<JARVIS_HOME>/business/secrets.enc`. **`JARVIS_SECRET_KEY` și
   `JARVIS_BACKUP_KEY` sunt obligatorii pe un pilot:** fără `JARVIS_SECRET_KEY`, cheia secretelor este
   generată în `secrets.enc.key`, chiar lângă ele, în directorul de date; fără `JARVIS_BACKUP_KEY`,
-  copiile de siguranță nocturne nu sunt criptate — deci o copie conține și secretele, și cheia lor.
+  copiile de siguranță nocturne sunt criptate cu `JARVIS_SECRET_KEY` sau cu un fișier-cheie generat în
+  `JARVIS_KEY_DIR`, pe care trebuie să îl păstrați separat ca să le puteți deschide.
 - **Datele companiei au directorul lor: `<JARVIS_HOME>/business/`** (baza `workspace.db`,
   originalele `files/`, `secrets.enc`, codul de configurare). Nu îl folosește niciun alt modul al
   hub-ului — în special **nu** `<JARVIS_HOME>/workspace/`, care este rădăcina implicită a
@@ -764,8 +765,8 @@ recuperează: un raport programat ratat rulează o dată, aprobările trecute de
 **Ce se salvează.** Hub-ul face o copie în fiecare noapte la 03:20 și păstrează ultimele 7, în
 `<JARVIS_HOME>/backups/`. Copia cuprinde tot directorul de date — inclusiv `business/workspace.db`
 (prin API-ul de backup SQLite, consistent cu serverul pornit), originalele documentelor
-`business/files/<id>.bin` și `business/secrets.enc`. Cu `JARVIS_BACKUP_KEY` arhiva este criptată
-(`.tar.gz.enc`).
+`business/files/<id>.bin` și `business/secrets.enc`. Arhiva este criptată (`.tar.gz.enc`) cu
+`JARVIS_BACKUP_KEY` și nu conține cheia care o deschide.
 
 **Ce NU se salvează și trebuie păstrat separat, off-site:** `/etc/jarvis-hub/jarvis.env` (toate
 cheile) și `/var/lib/jarvis-keys/` (fișierul cheii de audit când `JARVIS_AUDIT_KEY` nu e setată și
@@ -798,7 +799,10 @@ nerva-run -m agents.core.backup list               # arhiva cea mai nouă trebui
 
 Numele arhivei apare mascat (`[REDACTED:high_entropy_secret]`): filtrul de secrete al jurnalului
 maschează orice șir lung care pare aleator (§17); `backup list` îl arată întreg. Un rând cu
-`.tar.gz` în loc de `.tar.gz.enc` înseamnă că `JARVIS_BACKUP_KEY` lipsește din mediul serviciului.
+`.tar.gz` în loc de `.tar.gz.enc` este o copie necriptată, făcută cu `--plain` sau de o versiune mai
+veche: conține secretele în clar și nu poate fi descărcată din interfață. Dacă rândul spune
+`the backup key cannot be kept in …`, directorul `JARVIS_KEY_DIR` nu poate fi scris și nu s-a făcut
+nicio copie.
 
 Comenzi manuale:
 
@@ -1082,8 +1086,8 @@ fără traceback.
 | Mesaj | Cauza și remediul |
 |---|---|
 | ``no such backup: <…> — verify and restore take a file name from `list`, or a path to an archive inside <…>/backups (copy one from elsewhere there first)`` (codul 2) | Argumentul nu numește o arhivă din `backups/`: un nume greșit, o copie aflată în alt director sau o cale care iese din `backups/`. Directorul din mesaj arată ce `JARVIS_HOME` are comanda: dacă nu este `/var/lib/jarvis-hub/backups`, nu rulează cu mediul serviciului — folosiți `nerva-run`. O arhivă adusă din afară se pune întâi în `<JARVIS_HOME>/backups/` (§14). |
-| `cannot decrypt <nume>: JARVIS_BACKUP_KEY in this environment is not the key the archive was made with, or the archive is damaged; nothing was checked` (la `restore`: `…; nothing was restored`) (codul 1). Linia numește cheia încercată de fapt: `JARVIS_BACKUP_KEY in this environment (a passphrase, with the salt …/backup.cipher.salt)` pentru o cheie-frază; fără `JARVIS_BACKUP_KEY`, `JARVIS_SECRET_KEY in this environment (JARVIS_BACKUP_KEY is not set: run with the service's environment: nerva-run, PILOT_GUIDE §2)` sau `the key file <JARVIS_KEY_DIR>/backup.cipher.key (JARVIS_BACKUP_KEY is not set: …)` | Cheia numită nu este cea cu care a fost făcută arhiva (sau arhiva e deteriorată). Nu s-a verificat sau restaurat nimic. Dacă linia spune `JARVIS_BACKUP_KEY is not set`, comanda a rulat fără mediul serviciului: rulați-o cu `nerva-run` (§2). Altfel folosiți cheia din copia off-site a `/etc/jarvis-hub/jarvis.env`; pentru o cheie-frază, și `/var/lib/jarvis-keys/` (§14). |
-| `cannot decrypt <nume>: JARVIS_BACKUP_KEY is not set (run with the service's environment: nerva-run, PILOT_GUIDE §2) and there is no key file …/backup.cipher.key — no key was made; nothing was checked` sau `cannot decrypt <nume>: JARVIS_BACKUP_KEY in this environment is a passphrase and its salt …/backup.cipher.salt does not exist (the key directory is kept off-site, PILOT_GUIDE §14) — no key was made; …` (codul 1) | Lipsește materialul cheii: comanda a rulat fără mediul serviciului (fără `nerva-run`), cu alt `JARVIS_KEY_DIR`, sau, pe un server nou, fără `/var/lib/jarvis-keys/` adus din copia off-site. `verify` și `restore` nu creează nicio cheie și nicio sare (una nouă n-ar deschide arhiva și ar rămâne pentru copiile următoare). Rulați cu `nerva-run` (§2) sau aduceți înapoi directorul cheilor (§14), apoi repetați comanda. |
+| `cannot decrypt <nume>: JARVIS_BACKUP_KEY in this environment is not the key the archive was made with, or the archive is damaged; nothing was checked` (la `restore`: `…; nothing was restored`) (codul 1). Linia numește cheia încercată de fapt: `JARVIS_BACKUP_KEY in this environment (a passphrase, with the salt …/backup.cipher.salt)` pentru o cheie-frază; fără `JARVIS_BACKUP_KEY`, `JARVIS_SECRET_KEY in this environment (JARVIS_BACKUP_KEY is not set: put the key … in the hub's .env, …, or run with the service's environment: nerva-run, PILOT_GUIDE §2)` sau `the key file <JARVIS_KEY_DIR>/backup.cipher.key (JARVIS_BACKUP_KEY is not set: …)` | Cheia numită nu este cea cu care a fost făcută arhiva (sau arhiva e deteriorată). Nu s-a verificat sau restaurat nimic. Dacă linia spune `JARVIS_BACKUP_KEY is not set`, cheia nu este nici în mediul comenzii, nici în `.env`-ul hub-ului: rulați comanda cu `nerva-run` (§2). Altfel folosiți cheia din copia off-site a `/etc/jarvis-hub/jarvis.env`; pentru o cheie-frază, și `/var/lib/jarvis-keys/` (§14). |
+| `cannot decrypt <nume>: JARVIS_BACKUP_KEY is not set (put the key … in the hub's .env, …, or run with the service's environment: nerva-run, PILOT_GUIDE §2) and there is no key file …/backup.cipher.key — no key was made; nothing was checked` sau `cannot decrypt <nume>: JARVIS_BACKUP_KEY in this environment is a passphrase and its salt …/backup.cipher.salt does not exist (the key directory is kept off-site, PILOT_GUIDE §14) — no key was made; …` (codul 1). `the key file … is empty or damaged` în loc de `there is no key file` înseamnă că fișierul există, dar nu conține o cheie: aduceți copia lui. | Lipsește materialul cheii: comanda a rulat fără mediul serviciului (fără `nerva-run`), cu alt `JARVIS_KEY_DIR`, sau, pe un server nou, fără `/var/lib/jarvis-keys/` adus din copia off-site. `verify` și `restore` nu creează nicio cheie și nicio sare (una nouă n-ar deschide arhiva și ar rămâne pentru copiile următoare). Rulați cu `nerva-run` (§2) sau aduceți înapoi directorul cheilor (§14), apoi repetați comanda. |
 | `target <director> is not empty, nothing restored — restore into a new, empty directory (--force overwrites, but never restore over the data directory in use)` (codul 1) | Directorul țintă al `restore` nu este gol — sau ținta este o legătură simbolică ce nu duce nicăieri (mesajul spune tot „is not empty”; nu se restaurează nimic și destinația legăturii nu se creează). Folosiți un director nou și gol, ca în §14. |
 | `no such backup: <nume> (it is no longer in <director>)` (codul 1) | Arhiva a dispărut între căutare și citire (de exemplu curățată de copia nocturnă, care păstrează doar ultimele 7). Rulați din nou `backup list`. |
 | `verify failed: …` / `restore failed: …` (codul 1) | O eroare de sistem, numită în rând: de exemplu o țintă care este un fișier (`Not a directory`) sau lipsa unui drept de scriere. |

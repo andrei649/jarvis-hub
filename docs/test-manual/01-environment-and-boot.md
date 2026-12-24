@@ -192,7 +192,7 @@ module-level env reads. So the rows marked **(import-time)** are ignored when se
 | `JARVIS_LLM_WARMUP` | orchestrator | pre-warm the local model at boot | **on** | warms up |
 | `JARVIS_SYSTEM_PROFILE` | `system_profiles.py` | `balanced`\|`gaming`\|`ai`\|`multimedia`\|`admin`\|`headless` posture preset | `balanced` | historical behaviour |
 | `JARVIS_LOG_FILE` / `JARVIS_LOG_MAX_MB` / `JARVIS_LOG_BACKUPS` | `core/log.py:46,59,60` | rotating file log (opt-in; env wins over `system.log_to_file`) | off / 10 MB / 5 | stderr only |
-| `JARVIS_BACKUP_KEY` / `JARVIS_KEY_DIR` | `core/backup.py:63,77,84` | encrypt archives at rest → `.tar.gz.enc` | unset | plaintext `.tar.gz` |
+| `JARVIS_BACKUP_KEY` / `JARVIS_KEY_DIR` | `core/backup.py:63,77,84` | the key archives are encrypted with (`.tar.gz.enc`) and where a generated one is kept | unset | `JARVIS_SECRET_KEY`, else a key file generated in `JARVIS_KEY_DIR` (default `~/.config/jarvis`) |
 | `JARVIS_TESTING` | orchestrator/stores | test posture | off | — |
 | `ANTHROPIC_API_KEY` | `hybrid_router.py:321-347`, `plugin_manager.py:82` | Claude tier for `vision`/`steve` | unset | logs `ANTHROPIC_API_KEY not set — Claude tiering disabled, heavy agents will fall back` |
 | `GEMINI_API_KEY` | `hybrid_router.py:320-331` | Gemini Flash/Pro tier + cloud escalation for `athena` | unset | `_cloud_available` false |
@@ -400,7 +400,7 @@ module-level env reads. So the rows marked **(import-time)** are ignored when se
 - **Why it matters:** `UPGRADE.md` names the backup as the *only* rollback path, because migrations are forward-only.
 - **Prereq:** admin token (or localhost, where the admin guard trusts a direct-localhost origin when no admin credential is configured — `agents/web.py:121-131`). Do this on a scratch `JARVIS_HOME` first, then once for real.
 - **Steps:** 1) `curl -s -X POST :8080/api/admin/backup -H "X-Admin-Token: $T" -H 'Content-Type: application/json' -d '{"label":"pre-qa run"}'`. 2) `curl -s :8080/api/admin/backup -H "X-Admin-Token: $T"`. 3) `curl -s -X POST :8080/api/admin/backup/verify -H "X-Admin-Token: $T" -d '{}'`. 4) Repeat 1–3 from the HUD card's **back up now** and **verify** buttons.
-- **Expected:** step 1 → `{"ok":true,"archive":"…/backups/…tar.gz","bytes":N,"created_at":…,"version":…,"label":"pre-qa run","encrypted":false,"dbs":[…],"file_count":N}`. Step 2 → newest-first rows `{name, bytes, encrypted, modified_at}`. Step 3 → `{"archive":…,"ok":true,"encrypted":false,"dbs":{"settings.db":"ok",…},"file_count":N,"manifest":{…}}` — the drill really extracts and runs `PRAGMA integrity_check` on every `.db`. HUD messages: `backup created · <size>` and `restore-drill OK · <n> files`.
+- **Expected:** step 1 → `{"ok":true,"archive":"…/backups/…tar.gz.enc","bytes":N,"created_at":…,"version":…,"label":"pre-qa run","encrypted":true,"key_note":"Encrypted with …","dbs":[…],"file_count":N}`. Step 2 → newest-first rows `{name, bytes, encrypted, modified_at}`. Step 3 → `{"archive":…,"ok":true,"encrypted":true,"dbs":{"settings.db":"ok",…},"file_count":N,"manifest":{…}}` — the drill really extracts and runs `PRAGMA integrity_check` on every `.db`. HUD messages: `backup created · <size> · <which key to keep>` and `restore-drill OK · <n> files`.
 - **Also acceptable:** `404 {"error":"no backups to verify"}` when the list is empty.
 - **FAIL if:** `ok: true` with an empty `dbs` map on a populated data root, or `verify` returning `ok` for a truncated archive (see ENV-135) → **BLOCKER**.
 - **Evidence:** all three bodies + the HUD card screenshot.
@@ -416,7 +416,7 @@ module-level env reads. So the rows marked **(import-time)** are ignored when se
 | ID | Check | Do | Expect | Fail | Auto |
 |----|-------|----|--------|------|------|
 | ENV-100 | Encrypted backups | `JARVIS_BACKUP_KEY=qa-key` then create + verify | Archive name ends `.tar.gz.enc`, listing shows `encrypted: true` (HUD renders an `enc` tag); verify decrypts and still reports `ok` | MAJOR | ✅`tests/test_backup.py` |
-| ENV-101 | Wrong key can't read an encrypted archive | Create with key A, verify with `JARVIS_BACKUP_KEY=B` | `500 {"error":"verify failed"}` — a static message, no key material, no stack trace | MAJOR | ⚠️ |
+| ENV-101 | Wrong key can't read an encrypted archive | Create with key A, verify with `JARVIS_BACKUP_KEY=B` | `422 {"error":"wrong_key"}` — a static message, no key material, no stack trace | MAJOR | ⚠️ |
 | ENV-102 | Backups exclude themselves | Create three in a row, inspect the third's `file_count`/members | The `backups/` dir is never inside an archive; `.db-wal`/`.db-shm`/journal sidecars excluded (folded into the DB snapshot) | MAJOR | ✅ same |
 | ENV-103 | The label never reaches a path | Create with `{"label":"../../etc/pwn"}` | Filename is `jarvis-backup-<UTC ts>_<hex>.tar.gz` only; the sanitized label appears in the manifest as data (`agents/core/backup.py:161-168`) | BLOCKER if the label lands in the path | ✅ same |
 | ENV-104 | Portable export | `POST /api/admin/export -H "X-Admin-Token: $T"`; HUD **export my data** | `{"ok":true,…,"bytes":N}`, HUD `export written · <size>`; the dump covers user-content DBs only — never `settings.db`/secrets (`data_export.EXPORT_DBS`) | MAJOR | ✅`tests/test_data_export.py`, `tests/test_export_route_h23_9.py` |
