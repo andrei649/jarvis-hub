@@ -23,16 +23,16 @@ Start with **SW-01**. The [roadmap](docs/WORKSHOP_ROADMAP.md) defines when to sw
   **2026-12-23:** The version panel, the named profile commands and the refusal of a second hub on the same data work. No committed test restarts a hub and checks which profile it reports, none makes a real version mismatch, and no command records the five daily tasks. An agent owes these. Owner step: [SW-01](docs/OWNER_TASKS.md#step-sw-01).
 - [ ] **SW-02 — Rehearse a reversible import.** After SW-01, extend the existing importer preview with per-type counts, conflicts, unsupported fields and an explicit destination. Cover persona, memory, skills, conversations, MCP definitions and schedules. Allow a clean start for skipped types. Leave secrets, grants and live jobs behind. Use copies of synthetic profiles, interrupt once, import twice and restore. Verify unchanged source hashes, no duplicate records and no outgoing requests. HM-25, 06, 10, 22.
   The [offline Hermes preview and transfer](docs/hermes-preview.md) inventory six input categories and move selected visible text conversations. Review binds a database copy and selection to one destination. Repeat and interrupted runs reuse identical imports. Recover committed IDs and undo hashes from the destination even if the source is unavailable. Undo refuses changed chats. Other categories, long conversations, broader restore and real installation trials remain open.
-  **2026-12-23:** Text conversations, skills and a preview of the persona can be imported. MCP definitions and schedules are only counted. No screen approves an imported fact, and `nerva import apply` copies tokens unless `--only` leaves them out. With `JARVIS_HOME` set, `nerva -p NAME import apply` writes to the everyday profile, and `nerva -p NAME backup restore` fails while that hub is stopped. An agent owes these fixes and one full rehearsal. Owner step: [SW-02](docs/OWNER_TASKS.md#step-sw-02).
+  **2026-12-23:** Text conversations, skills and a preview of the persona can be imported. MCP definitions and schedules are only counted. No screen approves an imported fact, and `nerva import apply` copies tokens unless `--only` leaves them out. Since `5b5157d1` `nerva -p NAME import apply` writes to the named profile, also with `JARVIS_HOME` set. `nerva -p NAME backup restore` still fails while that hub is stopped. An agent owes the missing parts and one full rehearsal. Owner step: [SW-02](docs/OWNER_TASKS.md#step-sw-02).
 - [ ] **SW-03 — Finish and resume one real piece of work.** After SW-01, test a local conversation with a file, edit in Workshop, export and reopen. Interrupt a busy turn with another message queued. Reconnect and verify that nothing resumes or sends twice without approval. Simulate an unavailable model. Show the recovery choice and keep private history local. Test a cloud route only with separate consent. HM-04, 07, 19, 22.
   The desktop [Stop control and recovery actions](docs/design/HUD_V2_REMAINING.md) target individual replies. H140, H678 and H697 now cover visible incomplete text and manual recovery of a plain message refused for a missing conversation. The tab preserves newer typing and never resends automatically. Reviewed private inputs keep their separate admission rules. See `app-session-recovery.test.tsx` and `hud.spec.ts`. Recovery of live work and attachments across restart and the complete file-to-export trial remain open.
-  **2026-12-23:** Stop, reconnect, saved fragments and local fallback have browser tests, but the 42 recovery trials run in no workflow and two of them fail between 22:00 and 07:00. No test goes from a chat with a file to an export with a hub kill in between. An agent owes both. Owner step: [SW-03](docs/OWNER_TASKS.md#step-sw-03).
+  **2026-12-23:** Stop, reconnect, saved fragments and local fallback have browser tests. Since `14d7c454` the 42 recovery trials are a step of the browser workflow (`.github/workflows/e2e.yml`) and no longer depend on the hour (`tests/test_routing_consent_fixture_quiet_hours.py`). No test goes from a chat with a file to an export with a hub kill in between. An agent owes that one. Owner step: [SW-03](docs/OWNER_TASKS.md#step-sw-03).
 - [ ] **SW-04 — Trust memory, tools and private notes.** After SW-02, correct and forget a synthetic fact, then inspect a fresh session. Open an explicitly connected local vault in Galaxy, edit a test link in the source and verify refresh. A private sentinel must stay out of chat, logs, exports and network payloads. Run a reviewed skill, deny an MCP write, revoke and restart. Confirm zero denied calls at the fixture server. HM-06, 09, 10, 16, 22.
-  **2026-12-23:** Each part has its own test. No test follows one private marker, one forgotten fact or one refused MCP write across a restart of a real hub. No screen adds your own MCP server with consent for each tool. An agent owes these. Owner step: [SW-04](docs/OWNER_TASKS.md#step-sw-04).
+  **2026-12-23:** Each part has its own test. No test follows one private marker, one forgotten fact or one refused MCP write across a restart of a real hub. Since `9c6e7b2e` a page adds your own MCP server, but it cannot switch on consent for each tool. An agent owes these. Owner step: [SW-04](docs/OWNER_TASKS.md#step-sw-04).
 - [ ] **SW-05 — Run unattended work exactly once or show uncertainty.** After SW-03 and SW-04, use a paused clone and local delivery sinks. Restart across a deadline and inject one failed destination and one ambiguous acknowledgement. Show execution and delivery separately. Retry only a known failure, reconcile ambiguity manually and leave paused work paused. Prove a single owner before any real cutover. HM-13, 14, 22.
-  **2026-12-23:** Delivery receipts and one hub per data folder are tested. When two processes open an older jobs database at the same moment, one of them can fail with `duplicate column name` (23 of about 1,300 tries). An agent owes that fix, a rehearsal that kills a real hub in the middle of a send, and a profile copy whose jobs arrive paused. Owner step: [SW-05](docs/OWNER_TASKS.md#step-sw-05).
+  **2026-12-24:** Delivery receipts and one hub per data folder are tested. Two processes can open an older jobs database at the same moment without an error since `8ac6186e` (`tests/test_store_opened_twice.py`). A profile that is copied with `nerva profile export NAME --share` and `nerva profile import` arrives with its jobs paused since `5b5157d1` (`tests/test_h641_profile_bundle.py`). An agent owes a rehearsal that kills a real hub in the middle of a send. Owner step: [SW-05](docs/OWNER_TASKS.md#step-sw-05).
 - [ ] **SW-06 — Decide whether to switch and rehearse the way back.** After SW-01 through SW-05 for the selected workflows, compare the same five tasks on both products over three working days. Record success, elapsed time, retries, interventions, lost context and wrong destinations. Use the same model and inputs where possible. Label mismatches. Rehearse restoring the prior profile and single scheduler. Apply the stop rule in the roadmap. Keep the results private and publish only synthetic reproductions.
-  **2026-12-23:** Only the written switch rule exists. An agent owes a report that applies it and a rehearsed way back with one scheduler. The owner first records whether an existing personal installation of Hermes may be used, because the September 1 decision withholds permission to run it. Owner step: [SW-06](docs/OWNER_TASKS.md#step-sw-06).
+  **2026-12-23:** Only the written switch rule exists. An agent owes a report that applies it and a rehearsed way back with one scheduler. The owner first records whether an existing personal installation of Hermes may be used, because the [September 1 decision](docs/decisions/2026-09-01-hermes-evaluation-scope-and-anthropic-skill-terms.md) withholds permission to run it. Owner step: [SW-06](docs/OWNER_TASKS.md#step-sw-06).
 
 ### Remaining implementation and verification
 
@@ -148,7 +148,7 @@ The [new roadmap](docs/WORKSHOP_ROADMAP.md) defines acceptance and dependencies 
   The [December 4 Hermes review](docs/research/2026-12-04-hermes-development.md) adds chat recovery, unattended work and shared installations. Keep runtime comparisons subject to the existing execution decision.
   **2026-12-05–2026-12-06 Nerva-side capability closures (`#1512` `e0818f27` through `#1521`):** integrated `once` vs `session` MCP consent duration (`POST/DELETE /api/admin/mcp/{name}/consent` + `McpPanel`), per-tool `tool_prices` and per-chat `max_chat_spend_usd`, scoped `connector:account_id` handles and `return_to` (`POST /api/integrations/writeback` + `WritebackDigestPanel`), portable chat `archive_origin` / destination `project_id` resolution / unbounded pre-open seed search (`#1520`), separable procedure `prior_hashes` / `source_files` / `runtime_dependencies`, single-claim `lost` sub-agent transcript continuation, inclusive LM Studio/Ollama `cache_hit` accounting, `/v2/workshop` keyboard `Skip to board` link, deterministic OOXML `ZipInfo` timestamps, named-profile `skills/` and `souls/` isolation under `data_root` (included in profile backups), installation-scoped update `channel` and `.git`-persisted `last_fetch` recovery across profiles, explicit `owner_joined` provenance on waiting Kanban tasks, scoped `archive_safe` Kanban board export/import + parent-reopen descendant invalidation + `dry_run` preview + `/config`/`/orchestration`/`/model-options` adapters (`#1521`), and expanded Romanian/English Workshop meeting-notes extraction.
   When access is available, run the [six Hermes cases](docs/research/2026-12-02-hermes-capability-refresh.md#suggested-parity-work-in-dependency-order) and the [outstanding app trials](docs/benchmarks/2026-12-02-workshop-comparison.md#access-for-the-six-remaining-hosted-or-account-backed-trials). Record which steps a person completed in each product.
-  **2026-12-23:** The register holds 44 direct trials, 24 in OpenCode and 20 in OpenClaw. The ChatGPT, Claude and Google Antigravity apps have none. The row does not say which trials are enough, so a [proposed closing list](docs/WORKSHOP_ROADMAP.md#wp-18-closing-list) now waits for the owner. The six Hermes cases are not permitted. An agent can add a kit that prepares and checks a trial. Owner step: [WP-18](docs/OWNER_TASKS.md#step-wp-18).
+  **2026-12-23:** The register holds 44 direct trials, 24 in OpenCode and 20 in OpenClaw. The ChatGPT, Claude and Google Antigravity apps have none. The row does not say which trials are enough, so a [proposed closing list](docs/WORKSHOP_ROADMAP.md#wp-18-closing-list) now waits for the owner. The [September 1 decision](docs/decisions/2026-09-01-hermes-evaluation-scope-and-anthropic-skill-terms.md) does not permit the six Hermes cases. An agent can add a kit that prepares and checks a trial. Owner step: [WP-18](docs/OWNER_TASKS.md#step-wp-18).
 
 ## Beyond-Chat Visual Workshop & Hermes / Backlog Closure Sprint (2026-12-01)
 
@@ -226,12 +226,13 @@ The [new roadmap](docs/WORKSHOP_ROADMAP.md) defines acceptance and dependencies 
   `jarvis-hub` package/service names (`JarvisHub` Windows service, `jarvis-hub.service`) and the
   GitHub repo name stay until the repo rename in `docs/OWNER_TASKS.md`; renaming service names
   needs a migration for installed boxes.
-  **2026-12-23:** The rename waits for one fix. The pull request feed in
-  `agents/core/plugins/oracle_bridge.py` does not follow redirects, so it would stop working when GitHub
-  redirects the old address. `JarvisConfig`, `JarvisError`, `jarvis-hub.service` and the `JarvisHub`
-  Windows service are still in use. After the feed fix an agent owes service commands that know both the
-  old and the new names. The class names wait for the owner's yes. Owner step:
-  [RB-3](docs/OWNER_TASKS.md#step-rb-3).
+  **2026-12-23:** The rename no longer waits for a fix. The pull request feed follows GitHub's redirect from
+  the old address since `dbe7f497` (`tests/test_oracle_pr_feed.py`). After the rename an agent puts the new
+  address in `agents/core/repository_address.py` and in the five other files listed in
+  `tests/test_repository_address.py`. `JarvisConfig`, `JarvisError`, `jarvis-hub.service` and the
+  `JarvisHub` Windows service are still in use. An agent owes service commands that know both the old and
+  the new names. They must also cover `jarvis-runtime.service`, which uses the same data folder. The class
+  names wait for the owner's yes. Owner step: [RB-3](docs/OWNER_TASKS.md#step-rb-3).
 
 
 ## Nerva Workspace — pilot B2B (2026-10-17)
@@ -495,10 +496,12 @@ The [new roadmap](docs/WORKSHOP_ROADMAP.md) defines acceptance and dependencies 
   A [Romanian field trial](docs/benchmarks/2026-12-02-workshop-comparison.md#romanian-invoice-fields-and-empty-cells) exposed lost decimal separators, an omitted product name and amounts separated from their rows. The [Linux follow-up](docs/benchmarks/2026-12-02-workshop-comparison.md#recovering-invoice-rows-with-a-final-total) restored all four numeric rows and two blank cells at both resolutions with English and Romanian data. Reindexing preserved the page citation, department boundary and original bytes. Verify figures against the source.
   The [Windows follow-up](docs/benchmarks/2026-12-02-workshop-comparison.md#windows-invoice-verification-at-different-render-sizes) recovered 4/4 numeric rows on both invoice scans. The five low-resolution orders improved from 16 to 27 correct rows out of 30. Six additional receipts kept the printed totals even on three deliberately inconsistent pages. All eight Windows reindex trials passed. Some codes and prices were still missing or wrong. The [wrapped order trial](docs/benchmarks/2026-12-02-workshop-comparison.md#orders-with-wrapped-descriptions) kept four descriptions with their quantities and prices in each run. Windows still misread codes and one low-resolution amount. The [discount and return trial](docs/benchmarks/2026-12-02-workshop-comparison.md#discounts-and-returns-on-two-pages) recovered 32/32 exact rows on Linux. Windows initially matched 19/32 and reached 20/32 on the later retest. All four PDFs retained page search, isolation and original downloads on both platforms. **2026-12-05 (`#1515`):** Romanian OCR normalization in `agents/core/workspace/extract.py` canonicalizes legacy ISO-8859-2 cedilla forms (`Ş/ş/Ţ/ţ`) emitted by Tesseract/WinRT to Unicode standard Romanian comma-below (`Ș/ș/Ț/ț`) whenever Romanian (`ron`/`ro`/`ro-RO`) is active and Turkish is not. **2026-12-06 (`#1519`):** `agents/core/workspace/extract.py` now handles Unicode minus/en-dash (`−`/`–`) return quantities and negative amounts across Tesseract and WinRT, abbreviated Romanian/English quantity headers (`Cant.`, `Cant`, `Buc.`, `Buc`, `Qty.`), balanced integer discounts (`0`, `4`) without masking misread decimal separators, multi-row missing leading product codes when ≥2 anchor rows remain plus WinRT auxiliary-scale column-0 SKU recovery, 3+ line wrapped item descriptions, and multi-row `Subtotal`/`TVA`/`Total` footers. Verify amounts against the original. Broader layouts and native macOS remain open.
   **2026-12-23:** OCR is built and off by default, but the pilot guide still says that there is none
-  (`docs/business/PILOT_GUIDE.md` lines 31, 1055 and 1094). The `ocr` row of `scripts/doctor.py` looks for
-  a program that Workspace does not use. Nothing marks text that came from a scan. The engine has not run
-  on macOS. On Windows a quantity that was not read is not marked as missing; the 20 of 32 score is from
-  December 4, before #1519 and #1527. An agent owes these. Owner step:
+  (`docs/business/PILOT_GUIDE.md` lines 31, 1055 and 1094). On Linux and macOS the `ocr` row of
+  `scripts/doctor.py` looks for a program that Workspace does not use, and not for the two Python packages
+  that it needs (`pypdfium2` and `pytesseract`). The extractor knows that a text came from a scan
+  (`agents/core/workspace/extract.py`), but no page shows it. The engine has not run on macOS. On Windows a
+  quantity that was not read shows as an empty cell, the same as a cell that is empty on the page. The 20 of
+  32 score is from December 4, before #1519 and #1527. An agent owes these. Owner step:
   [NWS-10](docs/OWNER_TASKS.md#step-nws-10).
 - [x] ✅ **NWS-11 — a killable extraction subprocess.** PR #1296 (`#1519` OOXML parity): opt-in
   `NERVA_WORKSPACE_KILLABLE_EXTRACTION=1` (default off) runs PDF/DOCX/XLSX/PPTX in at most two killable children;
@@ -519,9 +522,9 @@ The [new roadmap](docs/WORKSHOP_ROADMAP.md) defines acceptance and dependencies 
   (#1256) and cut the pilot tag" in `docs/OWNER_TASKS.md` (owner gates).
   Remaining (recounted 2026-10-26): the tag only — PR #1256 merged as `ed95528`; the owner cuts the tag and names it to the installer (`docs/OWNER_TASKS.md`).
   **2026-12-23:** Only the tag remains. The corrected steps tag a current green commit of `main`, because
-  later pilot fixes are not in the merge of #1256, and a name that does not start with `v`, because `v`
-  starts the public release workflow. An agent can first rehearse an installation and an upgrade from a
-  local tag. Owner step: [NWS-21](docs/OWNER_TASKS.md#nws-21-pilot-tag).
+  later pilot fixes are not in the merge of #1256. The tag's name must not start with `v`, because a tag
+  like `v1.1.0` starts the public release workflow. An agent can first rehearse an installation and an
+  upgrade from a local tag. Owner step: [NWS-21](docs/OWNER_TASKS.md#nws-21-pilot-tag).
 - [x] ✅ **NWS-23 — round-3 residual minors.** All five original residuals are fixed (2026-10-28; on
   `main` via #1321, 967bcaba, 2026-11-01), with the affected Hermes evidence re-read without adding equivalence credit:
   - Reports use compact spacing and accessible icon-only run controls at 768–1180 px; read-only
@@ -3539,10 +3542,11 @@ The [new roadmap](docs/WORKSHOP_ROADMAP.md) defines acceptance and dependencies 
   (main's pinned, kernel- and egress-governed remote lane), and the vendored catalog lane
   (`hermes-catalog`, `POST /api/skills/catalog/install`) stays beside it.
 
-  **2026-12-23:** Items 2 to 9 of the finish line have passed
-  ([status](docs/FINISH_LINE_STATUS.md)). Item 1 waits for the owner, who accepts the December evidence or
-  completes the turn that shares earlier messages. The 460 checks of December 8 stay in the SW and HM rows
-  and do not hold this row. Owner step: [the decision table](docs/OWNER_TASKS.md#step-decisions).
+  **2026-12-23:** Items 2 to 9 of the finish line have passed ([status](docs/FINISH_LINE_STATUS.md)). Item 1
+  waits for the owner, who accepts the December evidence or completes the turn that shares earlier messages.
+  The 460 open checks of the [December 8 audit](docs/research/2026-12-08-hermes-audit.md) are tracked in the
+  SW and HM rows and do not keep this row open. Owner step:
+  [the decision table](docs/OWNER_TASKS.md#step-decisions).
 
 ## Darwin feature absorption — 2026-09-09
 
@@ -4747,11 +4751,15 @@ planning/spec documents for this sprint are in `docs/superpowers/plans/`; no pro
   `JARVIS_UNIFIED_ACTION_API` to default-on (flags kept as kill-switches) once (a)–(c) above are
   evidenced; not before.
   Remaining (recounted 2026-10-26): criteria (a)–(c) above are still to be evidenced; no flip PR exists.
-  **2026-12-23:** Both switches are off by default and no flip PR exists. The counters start again at every
-  restart. `.github/workflows/soak.yml` starts the hub without the two switches, and the verdict does not
-  check them. Each decision rewrites the whole intent log, which took 31 ms at 1,000 entries and 746 ms at
-  50,000 on a busy test machine. An agent owes these fixes. Owner step:
-  [Kernel default](docs/OWNER_TASKS.md#step-kernel).
+  **2026-12-24:** Both switches are off by default and no flip PR exists. The earlier gaps are closed: the hub
+  keeps the evidence per day across restarts (`103d5ae9`, `nerva kernel evidence`), the Kernel Metrics page
+  shows the actions that went around the kernel, one command runs the 72 hour soak with both
+  switches on and fails when one is off (`f2c1c193`, `python scripts/soak_report.py --start`), and a decision no longer rewrites the whole intent log (`2d139d8b`). One defect is left. With
+  both switches on, a tool call that needs approval answers `enqueue_failed` and no card appears: a desktop
+  click, or a write by a connected MCP server. The log says `pending mediation decision does not match
+  finalized task` (`agents/core/kernel/binding.py`). An agent owes that fix before the four weeks start.
+  The soak can start now. Owner steps: [Kernel default](docs/OWNER_TASKS.md#step-kernel) and
+  [the 72-hour soak](docs/OWNER_TASKS.md#step-soak).
 
 ---
 
@@ -5386,8 +5394,8 @@ vision doc stops reading as a status report for capabilities that are still seed
   (Gate-2 🚧4), measured as **activation rate**; the H23.30 public demo is sequenced after, as reach.
   **2026-12-23:** The activation clock starts at the first accepted action instead of at installation. The
   partner export drops the activation field and calls onboarding complete after one of five steps. The
-  release check reads the wrong feedback file. An agent owes these fixes and one combined rate. Owner step:
-  [GAP-0](docs/OWNER_TASKS.md#step-gap-0).
+  release check reads feedback where the hub writes it since `6211b8fd`. An agent owes the first two fixes
+  and one combined rate. Owner step: [GAP-0](docs/OWNER_TASKS.md#step-gap-0).
 - [x] 🔴 **GAP-1 — A8 first, everything else after.** **Recounted 2026-08-28: both named sub-gaps
   closed.** Media: `agents/core/media_director.py` now defines the `MediaDriver` protocol,
   `NullMediaDriver`, `LocalFileMediaDriver`, and `build_drivers()`; `routers/media_director.py`
@@ -5440,11 +5448,14 @@ vision doc stops reading as a status report for capabilities that are still seed
   (browser · desktop · files · sign-in · one acquisition); publish the table including the losses. Aim at where
   Hermes documents *limits* — Windows admin-integrity windows (UIPI), Wayland without XWayland,
   password entry. ~1 day. Feeds S1/S2.
-  **2026-12-23:** Not run and not permitted. The September 1 decision withholds permission to run Hermes,
-  and the December 3 review ended in HOLD. T7 to T9 of [the protocol](docs/HERMES_HEAD_TO_HEAD.md) named
-  house routes that were removed on 2026-11-25 (#1390). They were replaced today, before any run, so this
-  row now says files and sign-in instead of house, and a test checks that every named route exists. The
-  owner can retire the row or keep it on hold: [the decision table](docs/OWNER_TASKS.md#step-decisions).
+  **2026-12-23:** Not run and not permitted. The
+  [September 1 decision](docs/decisions/2026-09-01-hermes-evaluation-scope-and-anthropic-skill-terms.md)
+  withholds permission to run Hermes, and the December 3 review ended in HOLD. T7 to T9 of
+  [the protocol](docs/HERMES_HEAD_TO_HEAD.md) named house routes that were removed on 2026-11-25 (#1390).
+  They were replaced today, before any run, so this row now says files and sign-in instead of house, and a
+  test checks that every named route exists. The owner can retire the row, keep it on hold or ask for a
+  review of the newer version that this repository names:
+  [the decision table](docs/OWNER_TASKS.md#step-decisions).
 - [x] ✅ **GAP-5 — SEC-B1 with its preconditions stated.** **FIXED**, and the preconditions were right
   to insist on: cloud configured AND (`cloud_fallback=always` OR local down OR a prompt over the local
   window) — not a default-install leak. The adversarial audit independently reached the same
@@ -5500,7 +5511,9 @@ Full write-up: `docs/research/2026-08-29-discovery-run-audit.md`.
 **62 rows** (the 53 adversarially-confirmed findings plus the 9 completeness-critic additions). **54 are
 now ticked; 8 remain open** (arithmetic recounted 2026-09-02 — the DRA-20 closure below had not been added to the tally, leaving 53 + 8 = 61 of 62)**:** `DRA-08`, `DRA-27`, `DRA-29`, `DRA-45`, `DRA-58`, `DRA-59`, `DRA-60`, `DRA-62`
 (DRA-20 closed 2026-09-01 by owner ratification — no payment rail).
-**Recounted 2026-12-23:** 58 of the 62 are ticked. `DRA-58`, `DRA-59`, `DRA-60` and `DRA-62` remain open.
+**Recounted 2026-12-23:** 58 of the 62 are ticked, `DRA-08`, `DRA-27`, `DRA-29` and `DRA-45` among them.
+`DRA-58`, `DRA-59`, `DRA-60` and `DRA-62` remain open. The sentences after this one are the September 1
+text; `DRA-08` was closed on 2026-11-25.
 DRA-15 and DRA-36 closed in the reachability sprint (punch list 61 → 11, every survivor annotated
 with why it is not work) and DRA-08 Phase 5 landed, though that row stays open for Phase 6.
 Every open row carries a **Partially shipped** or **Remaining** note stating what landed and what
@@ -6888,10 +6901,11 @@ exactly what landed and what did not.
   The December 3 static review recorded a technical HOLD at DRA-45. The current host now has
   Docker, but the adapter still needs the required review PASS and execution authority.
   **2026-12-23:** Still blocked by the September 1 decision. The review is on HOLD and the test setup has
-  not been proposed. DRA-59 is the only condition that an agent can move. The
-  [November 10 decision](docs/decisions/2026-11-10-hermes-integration-by-feature.md) counts another Hermes
-  runtime in this repository, off by default, as a delivery lane, so the owner can also retire this row:
-  [the decision table](docs/OWNER_TASKS.md#step-decisions).
+  not been proposed. DRA-59 is the only condition that an agent can move. This repository also holds another
+  Hermes runtime, off by default. The
+  [November 10 decision](docs/decisions/2026-11-10-hermes-integration-by-feature.md) counts it as a delivery
+  lane only for what the owner can reach from a normal Nerva screen and approve with ordinary approval
+  cards. So the owner can also retire this row: [the decision table](docs/OWNER_TASKS.md#step-decisions).
 - [ ] 🟡 **DRA-59 — Nerva B7 — task-persisted Ultron mediation evidence (issue #818).**
   The owner retained #918 under a default-off exception on September 1. Program acceptance of B7
   and operational acceptance remain open. See DRA-60 for the separate repository decision on #906.
@@ -6992,9 +7006,10 @@ exactly what landed and what did not.
   commissioned. #906 itself (enforcement in repository controls) stays owner-only and open.
   **2026-12-23:** Nothing in the product uses `services/integration_authority/state.py`, and until today
   `docs/OWNER_TASKS.md` did not mention #906. Enforcing a second approval would reverse the August 29
-  decision that removed the merge gates and the October 26 entry in `selfdev-policy.json`. The September 1
-  record also lets the owner re-scope #906 instead. An agent can add a read-only report of the rules that
-  GitHub enforces. Owner step: [the decision table](docs/OWNER_TASKS.md#step-decisions).
+  decision that removed the merge gates (`docs/OWNER_TASKS.md`, "De-gate merges") and the October 26 entry
+  in `selfdev-policy.json`. The September 1 note in the DRA-59 row above also lets the owner re-scope #906
+  instead. An agent can add a read-only report of the rules that GitHub enforces. Owner step:
+  [the decision table](docs/OWNER_TASKS.md#step-decisions).
 - [x] ✅ **DRA-61 — Auto-reconcile resolved third-party drift alerts (issue #836) — pending owner
   scheduling.** Issue #836 is state=open with body status 'PROPOSED · UNSCHEDULED · NO IMPLEMENTATION
   AUTHORITY'; its last comment 5200552701 (2026-08-06) reaffirms that PR #837 retained only the decision and
@@ -8130,10 +8145,13 @@ caught it.
       syntax-and-signature gate (parse errors, unresolved names, `page.goto(42)` → `TS2345`), not a
       strictness gate.
   Remaining: running the specs on a PR needs the `e2e.yml` `pull_request` trigger (owner call, `docs/restore/` group K); strict typing for the specs is not planned.
-  **2026-12-23:** The browser suite runs at night, on every push to `main` and by hand. Decision D1
+  **2026-12-24:** The browser suite runs at night, on every push to `main` and by hand. The last 40 nightly
+  runs on `main` were cancelled by the 45 minute limit. Each browser has its own job and limit since
+  `63775675`, and no nightly run has used that yet. Decision D1
   (`docs/decisions/2026-09-02-cto-ci-posture-and-1.0-freeze.md`) allows about three more minutes on a pull
-  request. One pass takes about eight minutes before installation is counted. An agent can build and time a
-  short set. Owner step: [the decision table](docs/OWNER_TASKS.md#step-decisions).
+  request. One pass takes about eight minutes before installation is counted, and the chat recovery trials in
+  the same job about nine more. An agent can build a short set and time the whole job, installation included,
+  because D1 limits the whole job. Owner step: [the decision table](docs/OWNER_TASKS.md#step-decisions).
 - [x] ✅ **Closed: `frontend/vite.config.ts` is compiled now** — the same defect class, one word
       away in the include array, deliberately left out of that slice because closing it was not
       free. It was measured then and reproduced on `main` at `39ce740b` now: adding the file to
@@ -8446,14 +8464,19 @@ modal changes. Every one was inside `FirstRunGate`.
 **Config-wins — flip to LIVE with no new code (owner action, see `docs/OWNER_TASKS.md`):**
 - [ ] Google OAuth → email + calendar
   Remaining: owner action — Google OAuth credentials and consent.
-  **2026-12-23:** One sign-in cannot serve both services yet. Both buttons save the same token, a failed
-  exchange leaves a used link until the hub restarts, and the calendar skill does not read the stored
-  token. An agent owes these fixes first. Owner step: [Google sign-in](docs/OWNER_TASKS.md#step-google).
+  **2026-12-24:** One sign-in serves both services since `8eaee857`: it asks for mail and calendar together,
+  each counts as connected only with its own permission, and a failed exchange can be tried again. The
+  optional calendar skill still does not read the stored token, lists today's events without their time and
+  reports an error from Google as an empty day. Nerva's own calendar and inbox checks send these skills a
+  command that they do not know. An agent owes these fixes. The owner can sign in now. Owner step:
+  [Google sign-in](docs/OWNER_TASKS.md#step-google).
 - [ ] Spotify OAuth → real playback control
   Remaining: owner action — Spotify OAuth credentials.
   **2026-12-23:** The Spotify skill reads its tokens only from `.env`, sends a track in the field meant for
-  albums and playlists (`context_uri`), and reads a field that the plugin does not return. An agent owes
-  these fixes first. Owner step: [Spotify sign-in](docs/OWNER_TASKS.md#step-spotify).
+  albums and playlists (`context_uri`), and reads a field that the plugin does not return. It answers only
+  to messages that start with one of its four command words (`play_focus`, `pause`, `skip`, `now_playing`),
+  so a plain request such as "play some music" never reaches it. An agent owes these fixes first. Owner
+  step: [Spotify sign-in](docs/OWNER_TASKS.md#step-spotify).
 - [ ] Install engines: `faster-whisper` (STT), `edge-tts`/`kokoro` (TTS), `playwright` (browser operator), `beautifulsoup4` (DDG search)
   Remaining: owner action — install the listed optional engines on the host (Discord and Slack channel adapters retired 2026-11-25).
   **2026-12-23:** Search and the governed browser are in place (18 native tests passed on the owner's
@@ -8517,7 +8540,8 @@ modal changes. Every one was inside `FirstRunGate`.
   `focus`, but every way to submit them answers `unsupported_action` (`_DESKTOP_ARG_RULES` in
   `agents/core/desktop_operator.py`). `launch` has no program list in the live route. On Windows a click is
   refused when more than 200 controls are on the screen, and typing works only in fields that report the
-  type Edit. An agent owes these fixes. Owner step:
+  type Edit. With the kernel switch on, which the driver needs, a click answers `enqueue_failed` and no card
+  appears. An agent owes these fixes. Owner step:
   [Desktop control](docs/OWNER_TASKS.md#step-desktop), which uses packet P9.
 - [ ] Media / desktop / node actuators, **media part**: an approved request reaches a device
   **2026-12-23:** A request from the Media director page answers "queued for approval", but no card is
@@ -8643,12 +8667,12 @@ modal changes. Every one was inside `FirstRunGate`.
 
 - [ ] **Pillow advisory GHSA-rr9w-vmjp-9cg9: remove the audit exception when a fixed release ships.**
   Added 2026-12-23. A crafted image can crash Pillow's `ImageMath` (CVE-2026-137940). Both lock files pin
-  `pillow==13.0.0`, the newest release, and no fixed release exists yet. Nerva never calls `ImageMath`. The
-  owner approved an exception for this one advisory on 2026-12-23 (commit `cbc3d4c`, comment in
-  `.github/workflows/security.yml`). Every other finding still fails the audit. An agent can add a test that
-  `ImageMath` stays unused. When a fixed Pillow ships, an agent raises it in `requirements.txt` and
-  `requirements-beta.txt`, runs `./scripts/lock_deps.sh` and removes the exception. The decision is in
-  [the decision table](docs/OWNER_TASKS.md#step-decisions).
+  `pillow==13.0.0`, the newest release, and no fixed release exists yet. Nerva never calls `ImageMath`, and
+  `tests/test_pillow_imagemath_unused.py` fails as soon as its code does. The owner approved an exception
+  for this one advisory on 2026-12-23 (commit `cbc3d4c`, comment in `.github/workflows/security.yml`). Every
+  other finding still fails the audit. When a fixed Pillow ships, an agent raises it in `requirements.txt`
+  and `requirements-beta.txt`, runs `./scripts/lock_deps.sh` and removes the exception together with that
+  test file. The decision is in [the decision table](docs/OWNER_TASKS.md#step-decisions).
 
 **Lane B — engineering tail (any AI session; one item = one PR, default-off):**
 
