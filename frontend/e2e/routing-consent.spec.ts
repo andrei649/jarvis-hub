@@ -2099,6 +2099,17 @@ test('a later reply stays unread across two windows until its own preview is mar
     await mark(read).click();
     expect((await done).status()).toBe(status);
   };
+  // Neither window may mark a reply by itself, or raise a system notification for one.
+  const marked: string[] = [];
+  context.on('request', r => { if (new URL(r.url()).pathname.endsWith('/read-state')) marked.push(r.method()); });
+  await context.addInitScript(() => {
+    const raised: string[] = JSON.parse(localStorage.getItem('test.raised') || '[]');
+    const record = (what: string) => { raised.push(what); localStorage.setItem('test.raised', JSON.stringify(raised)); };
+    class Spy { static permission = 'granted'; static requestPermission = async () => { record('asked'); return 'granted'; };
+      constructor(title: string) { record(title); } }
+    Object.defineProperty(window, 'Notification', {value: Spy});
+  });
+  const raised = (target: Page) => target.evaluate(() => localStorage.getItem('test.raised'));
   await page.setViewportSize({width: 390, height: 844});
   await page.goto('/v2/console/sessions');
   await page.getByLabel('Show read status').check();
@@ -2117,6 +2128,15 @@ test('a later reply stays unread across two windows until its own preview is mar
     expect(sent.end.session_id).toBe(sid);
     expect(sent.end.text.length).toBeGreaterThan(0);
     expect((await state()).read_state).toBe('unread');
+    // Settings, then back to Sessions, in the window that got the reply: still unread.
+    await other.getByRole('link', {name: 'Settings', exact: true}).click();
+    await expect(other).toHaveTitle('Settings · Nerva');
+    await other.goto('/v2/console/sessions');
+    await other.getByLabel('Filter loaded sessions by read status').selectOption('unread');
+    await expect(other.getByRole('button', {name: 'preview retained conversation ' + sid, exact: true})).toBeVisible();
+    expect((await state()).read_state).toBe('unread');
+    expect(marked).toEqual([]);
+    expect(await raised(other)).toBeNull();
     await save(true, 409);
     await expect(page.getByText(/Refresh preview before marking/).first()).toBeVisible();
     expect((await state()).read_state).toBe('unread');
