@@ -124,6 +124,12 @@ def test_every_nerva_command_parses_with_the_real_cli():
         except SystemExit:
             pytest.fail(f"the guide names a command the CLI refuses: {command}")
         if ns.verb == "config" and ns.action in ("get", "set"):
+            if "." not in ns.name:
+                from agents.core import code_env, env_alias
+
+                stored = env_alias.canonical(ns.name)
+                assert ns.action == "set" and env_alias.credential(stored) and code_env.persistent_write_refusal(stored) is None, command
+                continue
             category, _, key = ns.name.partition(".")
             assert key in settings.get(category, set()), f"{command}: no setting {ns.name}"
 

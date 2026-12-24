@@ -175,8 +175,10 @@ def test_role_env_mapping_is_honoured(monkeypatch):
 # ── 4. an unknown provider is rejected ────────────────────────────────────────────────
 
 def test_unknown_vision_provider_is_rejected(monkeypatch):
-    monkeypatch.setenv("JARVIS_ROLE_VISION_PROVIDER", "lmstudio")   # a typo for lm-studio
     monkeypatch.setenv("JARVIS_ROLE_VISION_MODEL", "m")
+    monkeypatch.setenv("JARVIS_ROLE_VISION_PROVIDER", "lmstudio")   # a second name of lm-studio
+    assert model_roles.resolve("vision").provider_id == "lm-studio"
+    monkeypatch.setenv("JARVIS_ROLE_VISION_PROVIDER", "lm-studoi")   # a typo
     with pytest.raises(RoleConfigError) as exc:
         model_roles.resolve("vision")
     assert exc.value.reason == "role_provider_unknown"
@@ -418,7 +420,7 @@ def test_doctor_model_roles_row_ok_by_default():
 def test_doctor_model_roles_row_warns_on_a_bad_provider():
     from scripts import doctor
 
-    check = doctor.check_model_roles({"JARVIS_ROLE_VISION_PROVIDER": "lmstudio"})
+    check = doctor.check_model_roles({"JARVIS_ROLE_VISION_PROVIDER": "lm-studoi"})
     assert check.status == doctor.WARN
     assert "role_provider_unknown" in check.reason + check.detail
 

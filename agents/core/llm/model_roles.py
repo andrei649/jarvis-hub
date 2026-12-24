@@ -215,7 +215,7 @@ def _reader(env: Mapping[str, str] | None):
 def _validate(spec: RoleSpec, raw: str) -> str:
     value = raw.strip().lower()
     try:
-        get_profile(value)
+        value = get_profile(value).id       # a second name of a provider (lmstudio) is that provider
     except KeyError:
         raise RoleConfigError("role_provider_unknown",
                               f"{spec.env_name('provider')}={value!r}; provider ids: {', '.join(BUILTIN_PROVIDER_IDS)}"
