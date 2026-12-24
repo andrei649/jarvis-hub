@@ -460,13 +460,16 @@ async def test_the_turn_wrapper_scopes_the_project_state(root, method):
 def test_both_turn_paths_begin_the_project_context():
     from agents.core import orchestrator
 
+    # AUD-13: both chat modes do these steps in one function each.
     for fn in (orchestrator.Orchestrator._handle_input, orchestrator.Orchestrator._handle_input_stream_prepared):
-        src = inspect.getsource(fn)
-        assert src.count("await _begin_project_context(self)") == 1
-        assert src.index("turn_tools.begin()") < src.index("_begin_project_context(self)")
+        assert "Orchestrator._preprocess_turn(self" in inspect.getsource(fn)
+    src = inspect.getsource(orchestrator.Orchestrator._preprocess_turn)
+    assert src.count("await _begin_project_context(self)") == 1
+    assert src.index("turn_tools.begin()") < src.index("_begin_project_context(self)")
     for fn in (orchestrator.Orchestrator.handle_input, orchestrator.Orchestrator.handle_input_stream):
-        src = inspect.getsource(fn)
-        assert "project_context.bind()" in src and "project_context.reset(" in src
+        assert "Orchestrator._run_turn(" in inspect.getsource(fn)
+    src = inspect.getsource(orchestrator.Orchestrator._run_turn)
+    assert "project_context.bind()" in src and "project_context.reset(" in src
 
 
 def test_the_setting_is_declared_and_safe_mode_names_the_layer():

@@ -234,9 +234,10 @@ def test_cancelling_a_review_does_not_swallow_the_callers_own_cancellation(monke
 
 def test_user_turns_settle_the_review_before_the_turn_is_recorded():
     for method in (Orchestrator._handle_input, Orchestrator._handle_input_stream_prepared):
-        source = inspect.getsource(method)
-        settle = source.index("_settle_background_review(")
-        assert source.index("self._resolve_session(") < settle < source.index('add_turn(self.session_id, "user"')
+        assert "Orchestrator._preprocess_turn(self" in inspect.getsource(method)
+    source = inspect.getsource(Orchestrator._preprocess_turn)
+    settle = source.index("_settle_background_review(")
+    assert source.index("self._resolve_session(") < settle < source.index('add_turn(self.session_id, "user"')
 
 
 # ── usage attribution to the parent session ───────────────────────────────────

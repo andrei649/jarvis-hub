@@ -44,7 +44,7 @@ from .llm.model_config import DEFAULT_AGENT_MODEL
 from .llm.moe_routing import is_reasoning_model
 from .conversation_clock import CONTEXT_REFUSED_REPLY, CompactionClockRefused, capture_clock, prompt_clock
 from .llm.tokenizer import estimate_tokens
-from .memory import local_hold, turn_tools
+from .memory import interrupted, local_hold, turn_tools
 from .memory.manager import MemoryManager
 from .checkpoint import CheckpointManager
 from .foreign_history import ForeignHistoryRefused
@@ -827,12 +827,67 @@ def _takes_a_place(turn):
             async with turn_runtime.place(self, text, surface=str(given.get("channel", "voice")),
                                              session_id=given.get("session_id")) as admitted:
                 if not admitted:
-                    return turn_runtime.TURN_CAPACITY_REPLY
+                    return await _ReplyOut(given.get("on_token")).finish(turn_runtime.TURN_CAPACITY_REPLY)
                 return await turn(self, text, *args, **kwargs)
         except turn_runtime.TurnStopped as exc:
             return str(exc)
 
     return placed
+
+
+def _chat_turn(turn):
+    """What is around every public chat turn, plain or streamed (:meth:`Orchestrator._run_turn`
+    holds the scopes inside it): a place in the hub, its measured time, the hold of private figures."""
+    return _takes_a_place(measure_turn_latency(local_turn.scoped(turn)))
+
+
+async def _say(on_token: Callable, text: str) -> None:
+    """Send a streamed turn's whole reply when no model wrote it."""
+    interrupted.not_an_answer()
+    emitted = on_token(text)
+    if inspect.isawaitable(emitted):
+        await emitted
+
+
+class _ReplyOut:
+    """Where a streamed turn's words go (nowhere, for a plain turn). It knows whether any were
+    sent, so a reply that ends the turn outside its streaming is sent once, never after others."""
+
+    def __init__(self, on_token: Optional[Callable] = None):
+        self.sent = False
+        self.on_token = self._watch(on_token) if on_token else None
+
+    def _watch(self, on_token: Callable) -> Callable:
+        # A model backend awaits a coroutine function and only calls anything else
+        # (llm/base._emit), so the watched one stays what the caller's was.
+        if inspect.iscoroutinefunction(on_token):
+            async def watched(token):
+                self.sent = self.sent or bool(token)
+                await on_token(token)
+        else:
+            def watched(token):
+                self.sent = self.sent or bool(token)
+                return on_token(token)
+        return watched
+
+    async def finish(self, reply: str) -> str:
+        """*reply*, sent too when the turn has said nothing yet. What was already shown stays:
+        the turn's returned reply is what replaces it."""
+        if self.on_token and not self.sent and reply:
+            await _say(self.on_token, reply)
+        return reply
+
+
+@dataclasses.dataclass(frozen=True)
+class _PreparedTurn:
+    """A turn that no command, skill or refusal has answered: what the model step needs."""
+    text: str
+    intent: object
+    plugin_data: dict
+    agent_override: Optional[str]
+    t_classify: int
+    t_route: int
+    t_plugin: int
 
 
 class Orchestrator:
@@ -3336,12 +3391,12 @@ class Orchestrator:
             return ("Switched to a saved conversation; the previous one is still saved. "
                     + await session_commands.state_line(self, sid))
 
-    async def _run_retry(self, retry, turn: Callable) -> str:
+    async def _run_retry(self, retry, turn: Callable, out: "_ReplyOut") -> str:
         """Run a ``/retry``'s message as its own turn, in the session it was moved to. What
         is said about it comes last, also when the turn was stopped: the move stands."""
         try:
             async with self.turn_lease(retry.session_id) as acquired:
-                return await turn() if acquired else turn_runtime.refusal_reply(TURN_BUSY_REPLY)
+                return await turn() if acquired else await out.finish(turn_runtime.refusal_reply(TURN_BUSY_REPLY))
         finally:
             await session_commands.note_retry(self, retry.session_id, retry.lead)
 
@@ -4174,19 +4229,28 @@ class Orchestrator:
         turns = getattr(conversation, "sessions", {}).get(sid) or []
         return any(getattr(turn, "media", None) for turn in turns)
 
-    @_takes_a_place
-    @measure_turn_latency
-    @local_turn.scoped
+    @_chat_turn
     async def handle_input(self, text: str, channel: str = "voice", agent_override: str = None,
                            session_id: str = None, preload_skills: tuple[str, ...] = ()) -> str:
+        return await Orchestrator._run_turn(
+            self, text, channel, session_id, preload_skills, _ReplyOut(),
+            lambda: self._handle_input(text, channel, agent_override, session_id),
+            lambda retry: self.handle_input(
+                retry.text, channel, agent_override, retry.session_id, preload_skills))
+
+    async def _run_turn(self, text: str, channel: str, session_id: Optional[str],
+                        preload_skills: tuple[str, ...], out: "_ReplyOut",
+                        turn: Callable, again: Callable) -> str:
+        """One chat turn, plain or streamed, inside every per-turn scope: *turn* runs it,
+        *again* runs a ``/retry`` as its own turn, *out* takes a streamed turn's words. A new
+        guard goes here, so no chat mode can miss it. The order of the scopes matters."""
         retry = (await Orchestrator._change_direct_session(self, text, channel, session_id)
                  if session_commands.is_retry(text) else None)
         if isinstance(retry, session_commands.RetryTurn):
-            return await self._run_retry(retry, lambda: self.handle_input(
-                retry.text, channel, agent_override, retry.session_id, preload_skills))
+            return await self._run_retry(retry, lambda: again(retry), out)
         if retry is not None:
             record_turn_completion("command")
-            return retry
+            return await out.finish(retry)
         from .session_continuation import CONTINUATION_REFUSED_REPLY, ContinuationRefused
         from .approval_outcomes import bind_approval_turn, close_approval_turn
 
@@ -4245,7 +4309,7 @@ class Orchestrator:
                 )
             )
             with compaction_scope(state), steer_scope, receipt_scope(), session_runtime.turn_scope(channel) as choices:
-                reply = await self._handle_input(text, channel, agent_override, session_id)
+                reply = await turn()
                 choices.replied = not is_failed_turn_reply(None, reply)
             settle_agent_turn()
             if _TURN_CHAT_OUTCOMES.get() is not None:
@@ -4256,22 +4320,22 @@ class Orchestrator:
             record_runtime_stop("generation_refused")
             record_turn_completion("refused")
             hook_turn["status"] = "refused"
-            return exc.reply()
+            return await out.finish(exc.reply())
         except CompactionClockRefused:
             record_runtime_stop("context_refused")
             record_turn_completion("refused")
             hook_turn["status"] = "refused"
-            return CONTEXT_REFUSED_REPLY
+            return await out.finish(CONTEXT_REFUSED_REPLY)
         except ContinuationRefused:
             record_runtime_stop("continuation_refused")
             record_turn_completion("refused")
             hook_turn["status"] = "refused"
-            return CONTINUATION_REFUSED_REPLY
+            return await out.finish(CONTINUATION_REFUSED_REPLY)
         except ForeignHistoryRefused:
             record_runtime_stop("continuation_refused")
             record_turn_completion("refused")
             hook_turn["status"] = "refused"
-            return CONTINUATION_REFUSED_REPLY
+            return await out.finish(CONTINUATION_REFUSED_REPLY)
         finally:
             _owner_hook_turn_ended(hook_turn)
             # H443: read before the origin is reset, saved after every reset below.
@@ -4307,8 +4371,12 @@ class Orchestrator:
             finally:
                 turn_tools.end()
 
-    async def _handle_input(self, text: str, channel: str = "voice", agent_override: str = None,
-                            session_id: str = None) -> str:
+    async def _preprocess_turn(self, text: str, channel: str, agent_override: Optional[str],
+                               session_id: Optional[str]) -> "str | _PreparedTurn":
+        """Everything a turn does before a model is asked, for plain and streamed chat alike:
+        the session guards, the commands, skills, control phrases and refusals that answer
+        without one, then the routing and the plugin data. A finished reply (already kept in
+        the conversation where it belongs there), or the turn to hand to the model."""
         reply_language = requested_reply_language(own_words(text))
         # BUG-5: pin this turn to its own session for the whole call. Resolving
         # the session into the async-context-local `_active_session` here means
@@ -4434,6 +4502,20 @@ class Orchestrator:
         plugin_data = await self._gather_plugin_data(text, intent)
         t_plugin = int((time.perf_counter() - t_p0) * 1000)
 
+        if channel == "web" and agent_override and agent_override not in self.agents:
+            return _retired_chat_agent_reply()
+        return _PreparedTurn(text=text, intent=intent, plugin_data=plugin_data, agent_override=agent_override,
+                             t_classify=t_classify, t_route=t_route, t_plugin=t_plugin)
+
+    async def _handle_input(self, text: str, channel: str = "voice", agent_override: str = None,
+                            session_id: str = None) -> str:
+        prepared = await Orchestrator._preprocess_turn(self, text, channel, agent_override, session_id)
+        if not isinstance(prepared, _PreparedTurn):
+            return prepared
+        text, intent, plugin_data = prepared.text, prepared.intent, prepared.plugin_data
+        agent_override = prepared.agent_override
+        t_classify, t_route, t_plugin = prepared.t_classify, prepared.t_route, prepared.t_plugin
+
         if agent_override and agent_override in self.agents:
             try:
                 _, _, route_name = self.llm_router.select_backend(agent_override, text)
@@ -4466,9 +4548,6 @@ class Orchestrator:
                 t_synthesize=t_synthesize,
             )
             return synthesized
-
-        if channel == "web" and agent_override:
-            return _retired_chat_agent_reply()
 
         # Determine route for the primary target agent
         primary_agent = (intent.target_agents or ["jarvis"])[0]
@@ -4567,136 +4646,16 @@ class Orchestrator:
         )
         return synthesized
 
-    @_takes_a_place
-    @measure_turn_latency
-    @local_turn.scoped
+    @_chat_turn
     async def handle_input_stream(self, text: str, channel: str = "voice", on_token: Callable = None,
                                   agent_override: str = None, session_id: str = None,
                                   preload_skills: tuple[str, ...] = ()) -> str:
-        retry = (await Orchestrator._change_direct_session(self, text, channel, session_id)
-                 if session_commands.is_retry(text) else None)
-        if isinstance(retry, session_commands.RetryTurn):
-            return await self._run_retry(retry, lambda: self.handle_input_stream(
-                retry.text, channel, on_token, agent_override, retry.session_id, preload_skills))
-        if retry is not None:
-            record_turn_completion("command")
-            if on_token:
-                emitted = on_token(retry)
-                if inspect.isawaitable(emitted):
-                    await emitted
-            return retry
-        from .session_continuation import CONTINUATION_REFUSED_REPLY, ContinuationRefused
-        from .approval_outcomes import bind_approval_turn, close_approval_turn
-
-        outcome_token = bind_approval_turn(None)
-        snapshot_token = _TURN_CHAT_OUTCOMES.set(None)
-        origin_token = bind_turn_action_origin(channel)
-        channel_token = skill_switches.bind_turn_channel(channel)   # see handle_input
-        carry_token = bind_carry_turn()          # H326: see handle_input
-        bundle_token = skill_bundles.bind_turn(preload_skills)   # H026: see handle_input
-        approvals_token = bind_turn_approvals()  # see handle_input
-        meter_token = _TURN_METER_MAPS.set({})
-        unproven_token = open_unproven_reads()     # H443: read an unproven conversation
-        title_token = _TURN_TITLE.set([])
-        _taint_attached_context()   # H579: attached file content taints the turn
-        project_token = project_context.bind()   # H594: begun once the session is known
-        project_skills_token = project_skills.bind_turn()   # H343: with it
-        awake = power.hold_for_turn(self)        # H182: see handle_input
-        hook_turn = _owner_hook_turn_started(text, channel, session_id)
-        try:
-            from .turn_compaction import TurnCompaction, compaction_scope
-            from .turn_usage import receipt_scope
-
-            settings = getattr(self, "get_setting", None)
-            settings = settings if callable(settings) else lambda _key, default: default
-            attempts = settings("memory.compression_max_attempts", 3)
-            attempts = attempts if type(attempts) is int and 1 <= attempts <= 10 else 3
-            from collections import OrderedDict
-
-            sid = str(session_id or getattr(self, "session_id", ""))
-            cache = getattr(self, "_h391_pressure", None)
-            if not isinstance(cache, OrderedDict):
-                cache = self._h391_pressure = OrderedDict()
-            state = TurnCompaction(sid,
-                                   settings("memory.context_compression", False) is True,
-                                   attempts, previous=cache.get(sid))
-            cache[sid] = state
-            cache.move_to_end(sid)
-            if len(cache) > 128:
-                cache.popitem(last=False)
-            from . import turn_steer
-            from .commands import preappend_command_name
-
-            steer_scope = (
-                nullcontext()
-                if preappend_command_name(text) is not None
-                else turn_steer.track_turn_steer(
-                    session_id=sid or "default",
-                    owner=current_principal().admin is True,
-                )
-            )
-            with compaction_scope(state), steer_scope, receipt_scope(), session_runtime.turn_scope(channel) as choices:
-                reply = await self._handle_input_stream(text, channel, on_token, agent_override, session_id)
-                choices.replied = not is_failed_turn_reply(None, reply)
-            settle_agent_turn()
-            if _TURN_CHAT_OUTCOMES.get() is not None:
-                self._ack_chat_outcomes(reply)
-            hook_turn["status"] = "ok"
-            return reply
-        except (DataHandlingRefused, skill_bundles.SkillUnavailable) as exc:
-            record_runtime_stop("generation_refused")
-            record_turn_completion("refused")
-            hook_turn["status"] = "refused"
-            return exc.reply()
-        except CompactionClockRefused:
-            record_runtime_stop("context_refused")
-            record_turn_completion("refused")
-            hook_turn["status"] = "refused"
-            return CONTEXT_REFUSED_REPLY
-        except ContinuationRefused:
-            record_runtime_stop("continuation_refused")
-            record_turn_completion("refused")
-            hook_turn["status"] = "refused"
-            return CONTINUATION_REFUSED_REPLY
-        except ForeignHistoryRefused:
-            record_runtime_stop("continuation_refused")
-            record_turn_completion("refused")
-            hook_turn["status"] = "refused"
-            return CONTINUATION_REFUSED_REPLY
-        finally:
-            _owner_hook_turn_ended(hook_turn)
-            # H443: read before the origin is reset, saved after every reset below.
-            read_untrusted = _turn_is_untrusted()
-            # The reason is read now: the turn's origin and principal are reset below.
-            taint_reason = _turn_taint_reason() if read_untrusted else None
-            read_unproven = turn_read_unproven()
-            close_unproven_reads(unproven_token)
-            state = _TURN_CHAT_OUTCOMES.get()
-            close_approval_turn(state["context"] if state else None, outcome_token)
-            _TURN_CHAT_OUTCOMES.reset(snapshot_token)
-            power.release_for_turn(awake)
-            mem_trim.after_turn(self)            # H448: at most every cooldown, off the loop
-            reset_turn_approvals(approvals_token)
-            skill_switches.reset_turn_channel(channel_token)
-            _commit_bundle_load()                    # H026: before the carry turn closes
-            skill_bundles.reset_turn(bundle_token)
-            reset_carry_turn(carry_token)
-            reset_action_origin(origin_token)
-            Orchestrator._settle_bill(self, text)   # H374: paid calls of a turn that ended early
-            _TURN_METER_MAPS.reset(meter_token)
-            project_context.reset(project_token)
-            project_skills.reset_turn(project_skills_token)
-            titles = _TURN_TITLE.get()
-            _TURN_TITLE.reset(title_token)
-            if titles:
-                self._start_title_upgrades(titles)
-            try:
-                if read_untrusted:
-                    await Orchestrator._note_turn_taint(self, session_id, taint_reason)
-                elif read_unproven:
-                    await Orchestrator._note_turn_taint(self, session_id, RECALLED_UNPROVEN)
-            finally:
-                turn_tools.end()
+        out = _ReplyOut(on_token)
+        return await Orchestrator._run_turn(
+            self, text, channel, session_id, preload_skills, out,
+            lambda: self._handle_input_stream(text, channel, out.on_token, agent_override, session_id),
+            lambda retry: self.handle_input_stream(
+                retry.text, channel, out.on_token, agent_override, retry.session_id, preload_skills))
 
     async def _handle_input_stream(self, text: str, channel: str = "voice", on_token: Callable = None,
                                    agent_override: str = None, session_id: str = None) -> str:
@@ -4706,161 +4665,17 @@ class Orchestrator:
 
     async def _handle_input_stream_prepared(self, text: str, channel: str = "voice", on_token: Callable = None,
                                    agent_override: str = None, session_id: str = None) -> str:
-        reply_language = requested_reply_language(own_words(text))
-        # BUG-5: see handle_input — pin this turn to its own session so it can
-        # never read or write another concurrent request's conversation.
-        self._resolve_session(session_id)
-        await self._settle_background_review(self.session_id)   # H403: see _handle_input
-        await self._guard_foreign_turn(self.session_id)
-        await self._guard_media_history(self.session_id)
-        from .turn_usage import current_turn_usage
-
-        collector = current_turn_usage()
-        if collector is not None:
-            collector.claim_session(self.session_id)
-        session_reply = await self._direct_session_command(text, channel, session_id)
-        if session_reply is not None:
-            record_turn_completion("command")
+        prepared = await Orchestrator._preprocess_turn(self, text, channel, agent_override, session_id)
+        if not isinstance(prepared, _PreparedTurn):
             if on_token:
-                emitted = on_token(session_reply)
-                if inspect.isawaitable(emitted):
-                    await emitted
-            return session_reply
-
-        outcome = await self._dispatch_preappend_command(text)
-        if outcome is not None:
-            record_turn_completion("command")
-            if on_token:
-                emitted = on_token(outcome.reply)
-                if inspect.isawaitable(emitted):
-                    await emitted
-            self.last_cognition = self._command_cognition(outcome)
-            return outcome.reply
-        from . import turn_steer
-
-        turn_steer.update_session_id(self.session_id)
-        from .session_continuation import prepare_continuation_turn
-        from .security.rag_guard import strip_ingress_memory_fences
-
-        if isinstance(text, str) and not text.lstrip().startswith("/"):
-            text = strip_ingress_memory_fences(text)
-
-        await prepare_continuation_turn(self, self.session_id)
-        self._last_channel = channel  # captured for H9.2 tracer
-        await Orchestrator._note_turn_message(self, text, channel)   # H379
-        await self.memory.add_turn(self.session_id, "user", local_turn.storable(text), channel=channel,
-                                   **Orchestrator._exchange_mark(self, local_hold.ask))
-        if not local_turn.held():               # /retry sends a message again, to any model
-            self._note_own_message(text)
-        self._begin_chat_outcomes()
-        self._title_session(local_turn.storable(text), channel)   # H413: a first message names the session
-        turn_tools.begin()          # H441: the reply records the tools this turn calls
-        await _begin_project_context(self)   # H594: the project's convention files
-
-        outcome, bundle_loaded = await self._begin_bundle_load(text, agent_override)
-        if outcome is None and not bundle_loaded:
-            outcome, bundle_loaded = await self._begin_skill_load(text, agent_override)
-        if outcome is None and not bundle_loaded:
-            outcome = await self._dispatch_command(text, agent_override)
-        if outcome is not None and getattr(outcome, "status", None) == "continue":
-            # H668: a command that hands the model a prompt as an ordinary turn (/plan).
-            text, outcome, bundle_loaded = self._continue_command_turn(outcome), None, True
-        if outcome is not None:
-            record_turn_completion("command")
-            await Orchestrator._store_command_reply(self, outcome.reply, "commands",
-                                                    getattr(outcome, "taint", "command_reply"))
-            if on_token:
-                emitted = on_token(outcome.reply)
-                if inspect.isawaitable(emitted):
-                    await emitted
-            self.last_cognition = self._command_cognition(outcome)
-            return outcome.reply
-
-        skills = project_skills.turn_view(self.skills)      # H343: with the project's own
-        skill_cmd = None if bundle_loaded else skills.parse_command(text)
-        if skill_cmd:
-            skill_name, command, args = skill_cmd
-            skill = skills.get_skill(skill_name)
-            if skill:
-                result = await skill.execute(command, args, {"channel": channel})
-                if result:
-                    record_turn_completion("command")
-                    await Orchestrator._store_command_reply(self, result, skill_name)
-                    if on_token:
-                        emitted = on_token(result)
-                        if inspect.isawaitable(emitted):
-                            await emitted
-                    self.last_cognition = {
-                        "scoring": [],
-                        "decision": {
-                            "source": "skill",
-                            "confidence": 1.0,
-                            "agents_selected": [skill_name],
-                            "alternatives": [],
-                            "timing": {"classify": 0, "route": 0, "total": 0}
-                        },
-                        "trace": [{"step": "skill_execution", "duration_ms": 10, "result": skill_name}]
-                    }
-                    return result
-
-        # Natural-language LLM-backend control (start / load / unload / status).
-        if not bundle_loaded and self._chat_control_enabled():
-            llm_ctl = detect_llm_control(text)
-            if llm_ctl:
-                reply = await self._run_llm_control(*llm_ctl, channel=channel)
-                if reply:
-                    record_turn_completion("command")
-                    await self.memory.add_turn(self.session_id, "assistant", reply, agent_id="jarvis")
-                    if on_token:
-                        emitted = on_token(reply)
-                        if inspect.isawaitable(emitted):
-                            await emitted
-                    self.last_cognition = self._control_cognition(llm_ctl[0])
-                    return reply
-
-        project_reply = await self._second_brain_project_reply(text, channel, agent_override)
-        if project_reply is not None:
-            if on_token:
-                emitted = on_token(project_reply)
-                if inspect.isawaitable(emitted):
-                    await emitted
-            return project_reply
-
-        refused = await self._begin_runtime_choices(channel, agent_override)   # H076
-        if refused is not None:
-            if on_token:
-                emitted = on_token(refused)
-                if inspect.isawaitable(emitted):
-                    await emitted
-            return refused
-
-        t_c0 = time.perf_counter()
-        classify = self.router.classify_deterministic if skill_bundles.preload_skills() else self.router.classify
-        intent = await classify(text, self.agents)
-        if agent_override not in self.agents:   # H260: see _handle_input
-            intent, off = agent_overrides.narrow(self, intent, channel)
-            if off:
-                refused = await self._refuse_turn(off)
-                if on_token:
-                    emitted = on_token(refused)
-                    if inspect.isawaitable(emitted):
-                        await emitted
-                return refused
-        t_classify = int((time.perf_counter() - t_c0) * 1000)
-        t_route = 5
-        if reply_language:
-            intent.context = {**(intent.context or {}), "_reply_language": reply_language}
-
-        agent_override = self._skill_turn_agent(channel, agent_override, intent)
-        await refresh_for(self.llm_router, [agent_override] if agent_override else intent.target_agents or [])
-        t_p0 = time.perf_counter()
-        plugin_data = await self._gather_plugin_data(text, intent)
-        t_plugin = int((time.perf_counter() - t_p0) * 1000)
+                await _say(on_token, prepared)
+            return prepared
+        text, intent, plugin_data = prepared.text, prepared.intent, prepared.plugin_data
+        agent_override = prepared.agent_override
+        t_classify, t_route, t_plugin = prepared.t_classify, prepared.t_route, prepared.t_plugin
 
         if agent_override and agent_override in self.agents:
             target = [agent_override]
-        elif channel == "web" and agent_override:
-            return _retired_chat_agent_reply()
         else:
             target = self._route_candidates(intent) if intent.target_agents else ["jarvis"]
         Orchestrator._note_turn_agents(self, target)                # H379

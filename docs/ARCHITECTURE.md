@@ -55,6 +55,12 @@
 
 ### `Orchestrator.handle_input_stream`
 
+Both entries are one path until a model is asked. `_run_turn` opens and closes every
+per-turn scope, so a new guard goes there. `_preprocess_turn` runs the session guards, then
+the commands, skills, control phrases and refusals that answer without a model, then the
+routing; it returns a finished reply or a `_PreparedTurn`. The streamed entry sends a
+finished reply through `on_token` once. Then:
+
 Same flow but step 7 calls `backend.generate_stream(..., on_token=on_token)`.
 - Gemini route: context cache checked/created async via `_async_create_cache`.
 - `ThinkingStreamFilter` strips `<think>...</think>` blocks live during streaming.

@@ -170,6 +170,14 @@ class Capture:
                                    "The local copy of this reply may be missing or incomplete.")
 
 
+def not_an_answer():
+    """What this turn says next is the hub's own finished reply: there is no answer to keep a
+    copy of, and none to call interrupted when the conversation is opened again."""
+    capture = _active.get()
+    if capture is not None:
+        capture.closed = True
+
+
 async def for_display(cp, sid, instance, rows, *, queue=None):
     """Owner HTTP projection only. Leave the original rows intact for recap and recall."""
     if not instance or not rows:
