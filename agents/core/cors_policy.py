@@ -20,7 +20,7 @@ from __future__ import annotations
 
 from urllib.parse import urlsplit
 
-__all__ = ["normalize_cors_origins"]
+__all__ = ["CORS_HEADERS", "CORS_METHODS", "normalize_cors_origins"]
 
 
 def normalize_cors_origins(
@@ -78,3 +78,17 @@ def normalize_cors_origins(
             usable.append(value)
 
     return usable, rejected
+
+
+#: What a page of an origin the owner listed may send. ``*`` would also let through whatever a later
+#: route starts to trust.
+CORS_METHODS = ("GET", "POST", "PUT", "PATCH", "DELETE")
+CORS_HEADERS = (
+    "Accept", "Content-Type", "Authorization", "Idempotency-Key", "Last-Event-ID",
+    # who asks
+    "X-Admin-Token", "X-User-Token", "X-Capability-Token", "X-Api-Key", "X-Goog-Api-Key", "Anthropic-Version",
+    "Mcp-Protocol-Version", "Mcp-Session-Id",
+    # the console's own (frontend/src/api)
+    "X-CSRF-Token", "X-Nerva-Gateway", "X-Nerva-Page-Origin", "X-Nerva-Profile", "X-Nerva-Reconnect", "X-Nerva-Save-Partial",
+    "X-Nerva-Save-Tool-Outcomes", "X-Nerva-Turn-Id",
+)

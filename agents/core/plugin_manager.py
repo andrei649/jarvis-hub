@@ -18,6 +18,8 @@ import asyncio
 import importlib
 import inspect
 import logging
+from collections.abc import Callable
+from typing import Any
 
 from agents.core.env_provenance import load_hub_env
 
@@ -217,6 +219,8 @@ class PluginManager:
 
     def __init__(self):
         self.plugins: dict = {}
+        #: Registry key -> why that plugin could not be built at the last start.
+        self.failed: dict[str, str] = {}
         self._llm_orch = None
 
     def get(self, name: str):
@@ -245,10 +249,18 @@ class PluginManager:
         """Hand the facade to every built plugin that asks for it (``attach_llm``). A
         plugin never imports the rail: the manager gives it the facade, and the gate
         decides at each call whether the facade answers."""
-        for key, plugin in self.plugins.items():
+        for key, plugin in list(self.plugins.items()):
             attach = getattr(plugin, "attach_llm", None)
             if callable(attach):
-                attach(self.llm_for(key))
+                try:
+                    attach(self.llm_for(key))
+                except Exception as exc:
+                    self._leave_out(key, exc)
+
+    def _leave_out(self, key: str, exc: Exception) -> None:
+        self.plugins.pop(key, None)
+        self.failed[key] = f"it stopped with {type(exc).__name__} while it started; the hub's log has the details"
+        logger.error("Plugin %s was left out: it could not start", key, exc_info=exc)
 
     def build(self, orch) -> None:
         """Construct admitted concrete plugins in their historical registry order."""
@@ -268,119 +280,116 @@ class PluginManager:
         from . import load_set
 
         lists = load_set.declared("plugins")
+        self.failed = {}
 
-        def permitted(key: str) -> bool:
-            return load_set.permits("plugins", _GATE_IDS.get(key, key), lists=lists)
+        def put(key: str, make: Callable[[], Any]) -> None:
+            """Build one plugin, unless the load set leaves it out. One that cannot be built is not in the
+            registry, so nothing of it is offered, and the reason is kept for the pages; the rest go on."""
+            if not load_set.permits("plugins", _GATE_IDS.get(key, key), lists=lists):
+                return
+            try:
+                self.plugins[key] = make()
+            except Exception as exc:
+                self._leave_out(key, exc)
 
-        if permitted("weather"):
-            self.plugins["weather"] = _plugin_class("WeatherPlugin")()
-        if permitted("news"):
-            self.plugins["news"] = _plugin_class("NewsPlugin")()
-        if permitted("stock-quotes"):
-            self.plugins["stock-quotes"] = _plugin_class("StockQuotesPlugin")()
-        if permitted("cloud-llm"):
-            self.plugins["cloud-llm"] = _plugin_class("CloudLLMPlugin")(
-                anthropic_key=env_str("ANTHROPIC_API_KEY"),
-                openai_key=env_str("OPENAI_API_KEY"),
-                gemini_key=env_str("GEMINI_API_KEY"),
-            )
-        if permitted("telegram"):
-            self.plugins["telegram"] = _plugin_class("TelegramBotPlugin")(
-                token=env_str("TELEGRAM_BOT_TOKEN"),
-            )
+        put("weather", lambda: _plugin_class("WeatherPlugin")())
+        put("news", lambda: _plugin_class("NewsPlugin")())
+        put("stock-quotes", lambda: _plugin_class("StockQuotesPlugin")())
+        put("cloud-llm", lambda: _plugin_class("CloudLLMPlugin")(
+            anthropic_key=env_str("ANTHROPIC_API_KEY"),
+            openai_key=env_str("OPENAI_API_KEY"),
+            gemini_key=env_str("GEMINI_API_KEY"),
+        ))
+        put("telegram", lambda: _plugin_class("TelegramBotPlugin")(
+            token=env_str("TELEGRAM_BOT_TOKEN"),
+        ))
         _oauth_init()
-        if permitted("gmail"):
+
+        def gmail():
             google = _load_token("google") or {}
-            gmail_token = env_str("GMAIL_ACCESS_TOKEN") or (
-                google.get("access_token", "") if _google_grants(google, "gmail") else "")
-            self.plugins["gmail"] = _plugin_class("GmailPlugin")(
-                access_token=gmail_token,
+            return _plugin_class("GmailPlugin")(
+                access_token=env_str("GMAIL_ACCESS_TOKEN") or (
+                    google.get("access_token", "") if _google_grants(google, "gmail") else ""),
             )
-        if permitted("spotify"):
-            spotify_token = env_str("SPOTIFY_ACCESS_TOKEN") or (_load_token("spotify") or {}).get("access_token", "")
-            spotify_refresh = env_str("SPOTIFY_REFRESH_TOKEN") or (_load_token("spotify") or {}).get("refresh_token", "")
-            self.plugins["spotify"] = _plugin_class("SpotifyPlugin")(
+
+        put("gmail", gmail)
+
+        def spotify():
+            saved = _load_token("spotify") or {}
+            return _plugin_class("SpotifyPlugin")(
                 client_id=env_str("SPOTIFY_CLIENT_ID"),
                 client_secret=env_str("SPOTIFY_CLIENT_SECRET"),
-                access_token=spotify_token,
-                refresh_token=spotify_refresh,
+                access_token=env_str("SPOTIFY_ACCESS_TOKEN") or saved.get("access_token", ""),
+                refresh_token=env_str("SPOTIFY_REFRESH_TOKEN") or saved.get("refresh_token", ""),
             )
-        if permitted("google-calendar"):
+
+        put("spotify", spotify)
+
+        def google_calendar():
             google = _load_token("google") or {}
-            cal_token = env_str("GOOGLE_CALENDAR_TOKEN") or (
-                google.get("access_token", "") if _google_grants(google, "calendar") else "")
-            self.plugins["google-calendar"] = _plugin_class("GoogleCalendarPlugin")(
-                access_token=cal_token,
-            )
-        if permitted("apple-health"):
-            self.plugins["apple-health"] = _plugin_class("AppleHealthPlugin")(
-                bridge_url=env_str("APPLE_HEALTH_BRIDGE_URL", "http://192.168.1.100:8081"),
-                configured=bool(env_str("APPLE_HEALTH_BRIDGE_URL")),
-            )
-        if permitted("homebridge"):
-            self.plugins["homebridge"] = _plugin_class("HomebridgePlugin")(
-                bridge_url=env_str("HOMEBRIDGE_URL", "http://192.168.1.100:8581"),
-                api_token=env_str("HOMEBRIDGE_TOKEN"),
-            )
-        if permitted("websearch"):
-            self.plugins["websearch"] = _plugin_class("WebSearchPlugin")(
-                tavily_api_key=env_str("TAVILY_API_KEY"),
-                searxng_url=env_str("SEARXNG_URL"),
+            return _plugin_class("GoogleCalendarPlugin")(
+                access_token=env_str("GOOGLE_CALENDAR_TOKEN") or (
+                    google.get("access_token", "") if _google_grants(google, "calendar") else ""),
             )
 
-        if permitted("balance"):
-            self.plugins["balance"] = _plugin_class("BalanceReaderPlugin")(
-                ing_client_id=orch.get_setting("plugins.gecko_ing_client_id", ""),
-                ing_client_secret=orch.get_setting("plugins.gecko_ing_client_secret", ""),
-                libra_token=orch.get_setting("plugins.gecko_libra_token", ""),
-                csv_path=orch.get_setting("plugins.gecko_csv_path", ""),
-                tx_csv_path=orch.get_setting("plugins.gecko_tx_csv_path", ""),
-            )
-        if permitted("analytics"):
-            self.plugins["analytics"] = _plugin_class("AnalyticsPlugin")(
-                ga4_service_account=orch.get_setting("plugins.stark_ga4_service_account", ""),
-                ga4_property_id=orch.get_setting("plugins.stark_ga4_property_id", ""),
-                # H22: local-first analytics is the default; the GA4 remote mirror is
-                # opt-in and OFF unless explicitly enabled.
-                ga4_enabled=bool(orch.get_setting("plugins.stark_ga4_enabled", False)),
-            )
+        put("google-calendar", google_calendar)
+        put("apple-health", lambda: _plugin_class("AppleHealthPlugin")(
+            bridge_url=env_str("APPLE_HEALTH_BRIDGE_URL", "http://192.168.1.100:8081"),
+            configured=bool(env_str("APPLE_HEALTH_BRIDGE_URL")),
+        ))
+        put("homebridge", lambda: _plugin_class("HomebridgePlugin")(
+            bridge_url=env_str("HOMEBRIDGE_URL", "http://192.168.1.100:8581"),
+            api_token=env_str("HOMEBRIDGE_TOKEN"),
+        ))
+        put("websearch", lambda: _plugin_class("WebSearchPlugin")(
+            tavily_api_key=env_str("TAVILY_API_KEY"),
+            searxng_url=env_str("SEARXNG_URL"),
+        ))
 
-        if permitted("oracle-bridge"):
-            self.plugins["oracle-bridge"] = _plugin_class("OracleBridgePlugin")(
-                github_token=env_str("GITHUB_TOKEN"),
-            )
-        if permitted("n8n"):
-            self.plugins["n8n"] = _plugin_class("N8NPlugin")(
-                base_url=env_str("N8N_BASE_URL"),
-                api_key=env_str("N8N_API_KEY"),
-            )
-        if permitted("crm-sync"):
-            self.plugins["crm-sync"] = _plugin_class("CRMSyncPlugin")(
-                integration_token=orch.get_setting("plugins.notion_integration_token", ""),
-                database_id=orch.get_setting("plugins.notion_database_id", ""),
-            )
-        if permitted("iot-control"):
-            self.plugins["iot-control"] = _plugin_class("IoTControlPlugin")(
-                client_id=orch.get_setting("plugins.tuya_client_id", ""),
-                secret=orch.get_setting("plugins.tuya_secret", ""),
-                device_id=orch.get_setting("plugins.tuya_device_id", ""),
-            )
+        put("balance", lambda: _plugin_class("BalanceReaderPlugin")(
+            ing_client_id=orch.get_setting("plugins.gecko_ing_client_id", ""),
+            ing_client_secret=orch.get_setting("plugins.gecko_ing_client_secret", ""),
+            libra_token=orch.get_setting("plugins.gecko_libra_token", ""),
+            csv_path=orch.get_setting("plugins.gecko_csv_path", ""),
+            tx_csv_path=orch.get_setting("plugins.gecko_tx_csv_path", ""),
+        ))
+        put("analytics", lambda: _plugin_class("AnalyticsPlugin")(
+            ga4_service_account=orch.get_setting("plugins.stark_ga4_service_account", ""),
+            ga4_property_id=orch.get_setting("plugins.stark_ga4_property_id", ""),
+            # H22: local-first analytics is the default; the GA4 remote mirror is
+            # opt-in and OFF unless explicitly enabled.
+            ga4_enabled=bool(orch.get_setting("plugins.stark_ga4_enabled", False)),
+        ))
+
+        put("oracle-bridge", lambda: _plugin_class("OracleBridgePlugin")(
+            github_token=env_str("GITHUB_TOKEN"),
+        ))
+        put("n8n", lambda: _plugin_class("N8NPlugin")(
+            base_url=env_str("N8N_BASE_URL"),
+            api_key=env_str("N8N_API_KEY"),
+        ))
+        put("crm-sync", lambda: _plugin_class("CRMSyncPlugin")(
+            integration_token=orch.get_setting("plugins.notion_integration_token", ""),
+            database_id=orch.get_setting("plugins.notion_database_id", ""),
+        ))
+        put("iot-control", lambda: _plugin_class("IoTControlPlugin")(
+            client_id=orch.get_setting("plugins.tuya_client_id", ""),
+            secret=orch.get_setting("plugins.tuya_secret", ""),
+            device_id=orch.get_setting("plugins.tuya_device_id", ""),
+        ))
         # Guide-gap wave: business/marketing connectors (read-only / draft-first).
-        if permitted("revenuecat"):
-            self.plugins["revenuecat"] = _plugin_class("RevenueCatPlugin")(
-                api_key=env_str("REVENUECAT_API_KEY"),
-                project_id=env_str("REVENUECAT_PROJECT_ID"),
-            )
-        if permitted("meta-ads"):
-            self.plugins["meta-ads"] = _plugin_class("MetaAdsPlugin")(
-                access_token=env_str("META_ADS_ACCESS_TOKEN"),
-                account_id=env_str("META_ADS_ACCOUNT_ID"),
-            )
-        if permitted("postiz"):
-            self.plugins["postiz"] = _plugin_class("PostizPlugin")(
-                base_url=env_str("POSTIZ_URL"),
-                api_key=env_str("POSTIZ_API_KEY"),
-            )
+        put("revenuecat", lambda: _plugin_class("RevenueCatPlugin")(
+            api_key=env_str("REVENUECAT_API_KEY"),
+            project_id=env_str("REVENUECAT_PROJECT_ID"),
+        ))
+        put("meta-ads", lambda: _plugin_class("MetaAdsPlugin")(
+            access_token=env_str("META_ADS_ACCESS_TOKEN"),
+            account_id=env_str("META_ADS_ACCOUNT_ID"),
+        ))
+        put("postiz", lambda: _plugin_class("PostizPlugin")(
+            base_url=env_str("POSTIZ_URL"),
+            api_key=env_str("POSTIZ_API_KEY"),
+        ))
         self._drop_switched_off()
         # H414: the plugin LLM facade, for the plugins that ask for one.
         self.bind_llm(orch)

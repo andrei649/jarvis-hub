@@ -188,6 +188,9 @@ def _reduce_plugin_honesty(orch, ctx) -> dict:
     )
 
     counts = {"live": 0, "needs_config": 0, "unknown": 0}
+    failed = getattr(getattr(orch, "plugin_manager", None), "failed", None)
+    if isinstance(failed, dict) and failed:
+        counts["failed"] = len(failed)          # not in the registry, so not in the loop below
     mock_active = 0
     for pid, plugin in plugins.items():
         configured, source = _safe(lambda p=plugin: runtime_configuration(p), (False, ""))
@@ -206,8 +209,8 @@ def _reduce_plugin_honesty(orch, ctx) -> dict:
     violations = ctx.get("egress_violations", [])
     if violations:
         status = "attention"  # a LOCAL_ONLY plugin made an external call
-    elif mock_active:
-        status = "degraded"  # something is actively serving mock data
+    elif mock_active or counts.get("failed"):
+        status = "degraded"  # something is actively serving mock data, or could not start
     else:
         status = "ok"
     stats = dict(counts, mock_active=mock_active, egress_violations=len(violations))

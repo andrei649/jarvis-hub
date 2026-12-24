@@ -18,7 +18,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from agents.core.app_state import get_orch
-from agents.core.plugins.honesty import check_bridges, honesty_for
+from agents.core.plugins.honesty import check_bridges, failure_of, honesty_for
 from agents.core.plugins.honesty import degradation_info as _plugin_degradation
 from agents.core.plugins.honesty import live_plugin_for as _live_plugin_for
 from agents.core.plugins.honesty import runtime_configuration as _plugin_runtime_configuration
@@ -67,7 +67,8 @@ async def list_plugins():
             "honesty": honesty_for(manifest.id, configured, configuration_source,
                                    degraded=degradation is not None,
                                    degraded_reason=(degradation or {}).get("reason", ""),
-                                   degraded_needs=(degradation or {}).get("needs")),
+                                   degraded_needs=(degradation or {}).get("needs"),
+                                   failed=failure_of(orch, manifest.id)),
             # Honesty layer (Live-vs-Plumbing): True when this plugin's calls
             # would currently return mock data instead of touching the real
             # service — so the HUD can badge it rather than read as live.

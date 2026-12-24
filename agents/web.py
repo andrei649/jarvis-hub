@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Annotated, Literal, NotRequired, Optional, TypedDict
 
 from agents.core.env_config import env_flag, env_int, env_list
-from agents.core.cors_policy import normalize_cors_origins
+from agents.core.cors_policy import CORS_HEADERS, CORS_METHODS, normalize_cors_origins
 from agents.core.host_policy import connection_host_accepted
 from agents.core.proxy_trust import (
     announce_trusted_proxies,
@@ -967,8 +967,8 @@ if _cors_origins:
         WorkspaceExemptCORSMiddleware,
         allow_origins=_cors_origins,
         allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
+        allow_methods=list(CORS_METHODS),
+        allow_headers=list(CORS_HEADERS),
     )
 
 

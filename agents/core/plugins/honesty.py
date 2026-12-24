@@ -77,6 +77,17 @@ def live_plugin_for(orch, plugin_id: str):
     return live_plugins.get(plugin_id) or live_plugins.get(aliases.get(plugin_id, ""))
 
 
+def failure_of(orch, plugin_id: str) -> str:
+    """Why *plugin_id* could not start with this hub; "" when it did, or was never tried."""
+    from agents.core.plugin_manager import _GATE_IDS
+
+    failed = getattr(getattr(orch, "plugin_manager", None), "failed", None)
+    failed = failed if isinstance(failed, dict) else {}
+    # The page reader lives on the search plugin, as in live_plugin_for.
+    wanted = {plugin_id, "websearch"} if plugin_id == "webread" else {plugin_id}
+    return next((why for key, why in failed.items() if key in wanted or _GATE_IDS.get(key) == plugin_id), "")
+
+
 def runtime_configuration(plugin) -> tuple[bool, str]:
     """Return whether a live plugin instance is actually owner-configured.
 
@@ -132,9 +143,10 @@ async def check_bridges(orch) -> None:
 
 def honesty_for(plugin_id: str, configured: bool,
                 configuration_source: str = "", degraded: bool = False,
-                degraded_reason: str = "", degraded_needs: list | None = None) -> dict:
+                degraded_reason: str = "", degraded_needs: list | None = None, failed: str = "") -> dict:
     """Runtime honesty verdict for one plugin.
 
+    * ``failed`` — it could not start with this hub, so nothing of it is offered (:func:`failure_of`).
     * ``live`` — configured (or keyless-by-design): returns real data / real actions.
     * ``needs_config`` — running in a mock/degraded fallback until the owner
       supplies the config listed in ``needs``.
@@ -158,6 +170,8 @@ def honesty_for(plugin_id: str, configured: bool,
        chip whose tooltip lists nothing tells the owner to configure something and cannot
        say what — which is how the one keyless-but-real plugin was reported.
     """
+    if failed:
+        return {"status": "failed", "reason": failed, "needs": []}
     if degraded:
         # The plugin's own contract beats an inferred `configured`: it is telling us it
         # will return mock data on the next call.

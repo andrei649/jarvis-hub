@@ -189,6 +189,8 @@ type Honesty = { status?: string; reason?: string; needs?: string[] } | null;
 const HONESTY_CHIP: Record<string, { label: string; colour: string }> = {
   live:         { label: 'LIVE',        colour: 'var(--green)' },
   needs_config: { label: 'NEEDS SETUP', colour: 'var(--amber)' },
+  // It could not start with this hub: nothing of it is offered, and the reason is in the tooltip.
+  failed:       { label: 'FAILED',      colour: 'var(--red)' },
   // A plugin that exposes no configuration contract and declares no required config.
   // Deliberately NOT green: "I don't know" and "this returns real data" are different
   // claims, and the adversarial audit found the second being made on behalf of the first.
