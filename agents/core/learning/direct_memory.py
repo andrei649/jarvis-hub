@@ -209,34 +209,41 @@ def archive_hold(orch):
     """``(watcher, files, removed) -> wait?`` for the message-archive importer, which looks
     for new exports every minute. With ``memory.write_approval`` on, an import waits for the
     owner. A set of files is asked about once: while it waits, runs or was rejected nothing
-    is read or imported, whatever the switch says by then. Blocking (the watcher's thread)."""
+    is read or imported, whatever the switch says by then. Other names for the owner make it
+    another question, which is asked and not taken as a yes. Blocking (the watcher's thread)."""
 
     def hold_import(watcher, files: dict, removed: int) -> bool:
-        snapshot = files_key(files)
+        snapshot = files_key(files, watcher.pipeline.owner_names())
         if _same_request(orch, "archive_import", {"snapshot": snapshot}, ("snapshot",)):
             return True
-        if not proposals.write_approval_required():
+        same_files = files_key(files)
+        asked = any(_same_request(orch, "archive_import", {key: same_files}, (key,)) for key in ("files_key", "snapshot"))
+        if not asked and not proposals.write_approval_required():
             return False
         store, queue = getattr(orch, "memory_proposals", None), getattr(orch, "action_approvals", None)
         if store is None or queue is None:
             logger.warning("new message exports need the owner's approval and cannot be held; not imported")
             return True
-        store.withdraw("archive_import", queue)      # it asked about files that changed since
+        store.withdraw("archive_import", queue)      # it asked about files or names that changed since
         if store.is_full():                          # looked at again at the next check, not read each time
             return True
         found = watcher.pipeline.survey()
         gone = f", {removed} earlier file(s) no longer there" if removed else ""
         proposals.stage_direct(orch, origin="archive_import", operations=[{
-            "target": "archive", "action": "import", "snapshot": snapshot, "digest": found["digest"],
+            "target": "archive", "action": "import", "snapshot": snapshot, "files_key": same_files,
+            "digest": found["digest"],
             "messages": found["messages"], "file_count": len(files), "files": sorted(files)[:LISTED_FILES],
-            "text": f"rebuild the message archive from {len(files)} file(s), {found['messages']} message(s){gone}"}])
+            "text": f"rebuild the message archive from {len(files)} file(s), {found['messages']} message(s), "
+                    f"{found['mine']} of them yours{gone}"}])
         return True
 
     return hold_import
 
 
-def files_key(files: dict) -> str:
-    return hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest()
+def files_key(files: dict, owner_names: tuple[str, ...] = ()) -> str:
+    """One import request: the files, and the names that say which messages are the owner's."""
+    asked = [files, list(owner_names)] if owner_names else files
+    return hashlib.sha256(json.dumps(asked, sort_keys=True).encode()).hexdigest()
 
 
 def _mcp_still_allowed(orch, arguments):

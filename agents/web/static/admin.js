@@ -390,7 +390,37 @@ function renderRow(s, i, onUpdate, onAction) {
   }
 }
 
+/* What Howard's last import read and whose it was. Read-only: the names are the setting under it. */
+function ImportStatusRow({ label }) {
+  const [st, setSt] = useState(null);   // null = loading, false = unavailable, {} = answer
+  useEffect(() => {
+    afetch('/api/ingestion/provenance')
+      .then(r => (r.ok ? r.json() : Promise.reject()))
+      .then(d => setSt({ last: (d && d.last_import) || null }))
+      .catch(() => setSt(false));
+  }, []);
+  const dim = { color: 'var(--text-dim)' };
+  const last = st && st.last;
+  const warnings = (last && last.warnings) || [];
+  const senders = (last && last.senders) || [];
+  let body;
+  if (st === null) body = h('span', { style: dim }, 'Se citește ultimul import…');
+  else if (st === false) body = h('span', { style: dim }, 'Starea importului nu e disponibilă');
+  else if (!last) body = h('span', { style: dim }, 'Niciun import încă');
+  else body = h('div', null,
+    h('div', null, `${last.total_messages || 0} mesaje citite, ${last.my_messages || 0} ale tale`),
+    warnings.map((w, i) => h('div', { key: i, role: 'status', style: { color: 'var(--warn, #f5b942)', fontSize: 11 } }, w)),
+    warnings.length > 0 && senders.length > 0 && h('div', { style: { ...dim, fontSize: 11 } },
+      `Expeditori găsiți: ${senders.map(s => `${s.name} (${s.messages})`).join(' · ')}`),
+  );
+  return h('div', { className: 'admin-row' },
+    h('div', { className: 'admin-row-label' }, label),
+    h('div', { className: 'admin-row-control' }, body),
+  );
+}
+
 const FRIENDLY_NAMES = {
+  export_owner_names: "Numele tale în exporturile WhatsApp / Facebook",
   timezone: "Fus orar local",
   wake_words: "Cuvinte de trezire vocală",
   backend_type: "Tip motor inteligență artificială (LLM)",
@@ -461,6 +491,7 @@ const FRIENDLY_NAMES = {
 };
 
 const FRIENDLY_DESCS = {
+  export_owner_names: "Exact cum apar în export, separate prin virgulă (sau prin punct și virgulă, dacă un nume conține o virgulă). Mesajele acestor expeditori sunt marcate ca ale tale, iar Howard își amintește doar din ele. După salvare, exporturile sunt recitite la următoarea trecere.",
   dashboard_weather: "Când este activată, deschiderea dashboardului cere automat vremea de la wttr.in. Serviciul vede adresa IP publică și poate deduce locația aproximativă. Întrebările explicite despre vreme rămân disponibile separat.",
   timezone: "Zona orară utilizată pentru planificarea alertelor și a sarcinilor în fundal.",
   wake_words: "Cuvintele la care asistentul vocal local va răspunde automat la rostire.",
@@ -511,6 +542,11 @@ function GlobalConfigPage({ settings, dirty, onUpdate, onSave }) {
       title: "🧠 Memorie & Context Conversațional",
       desc: "Administrarea istoricului de dialog stocat pe disc și a ferestrei de context a agenților.",
       keys: ["memory.max_turns", "memory.context_window", "memory.persist"]
+    },
+    {
+      title: "🗂️ Howard: exporturi de mesaje",
+      desc: "Ce expeditori din exporturile WhatsApp și Facebook ești tu.",
+      keys: ["memory.export_owner_names"]
     },
     {
       title: "🎯 Cortex Autonom & Buget Inteligent",
@@ -585,6 +621,8 @@ function GlobalConfigPage({ settings, dirty, onUpdate, onSave }) {
         section.desc && h('p', { style: { padding: '0 12px 10px 12px', fontSize: 11, color: 'var(--text-dim)', fontStyle: 'italic' } }, section.desc),
         showLmStatus && h('div', { className: 'flat-setting-wrapper', style: { borderBottom: '1px solid var(--border-glass)', paddingBottom: 8, marginBottom: 8 } },
           h(LMStudioStatusRow, { label: 'Stare LM Studio (live)' })),
+        !search && section.keys.includes('memory.export_owner_names') && h('div', { className: 'flat-setting-wrapper', style: { borderBottom: '1px solid var(--border-glass)', paddingBottom: 8, marginBottom: 8 } },
+          h(ImportStatusRow, { label: 'Ultimul import' })),
         sectionSettings.map((s, i) => {
           return h('div', { key: i, className: 'flat-setting-wrapper', style: { borderBottom: '1px solid var(--border-glass)', paddingBottom: 8, marginBottom: 8 } },
             renderRow(

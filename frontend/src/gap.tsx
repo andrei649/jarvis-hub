@@ -5668,16 +5668,26 @@ export function AcquisitionPanel() {
 /* 0.37 — the ingestion-provenance read surface (GET /api/ingestion/provenance, admin).
    Renders recent provenance records + by-source stats. Honesty contract: when
    JARVIS_PROVENANCE is off the endpoint reports enabled:false and the panel says so
-   (records carry conversation ids, so nothing is recorded by default). */
+   (records carry conversation ids, so nothing is recorded by default). What the last import
+   read, how much of it is the owner's and any warning show with the ledger on or off. */
 export function ProvenancePanel() {
   const { d, e, loading, reload } = useApi('/api/ingestion/provenance', true, true);
   const enabled = !!(d && d.enabled);
   const records = arr(d && d.records);
   const bySource = (d && d.stats && d.stats.by_source) || {};
+  const last = d && d.last_import;
+  const warnings = arr(last && last.warnings);
   return (
     <Card title="PROVENANCE" live={d ? (enabled ? 'live' : 'seed') : undefined} sub={d ? (enabled ? `${(d.stats && d.stats.total) || 0} recs · ${(d.stats && d.stats.runs) || 0} runs` : 'disabled') : null} onReload={reload}>
       <State e={e} loading={loading} n={records.length} />
       {d && !enabled && <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginTop: 6 }}>empty until JARVIS_PROVENANCE is on</div>}
+      {last && <Row>
+        <span style={{ ...LABEL, fontSize: 'var(--n-fs-meta)' }}>last import</span>
+        <span style={{ marginLeft: 'auto', fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>{last.total_messages || 0} messages · {last.my_messages || 0} yours</span>
+      </Row>}
+      {warnings.map((w) => <div key={w} role="status" style={{ ...noteS, color: 'var(--amber)', marginTop: 6 }}>{w}</div>)}
+      {warnings.length > 0 && arr(last.senders).length > 0 && <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginTop: 4 }}>
+        senders read: {arr(last.senders).map((s) => `${s.name} (${s.messages})`).join(' · ')}</div>}
       {enabled && Object.keys(bySource).length > 0 && (
         <Row>
           <span style={{ ...LABEL, fontSize: 'var(--n-fs-meta)' }}>sources</span>

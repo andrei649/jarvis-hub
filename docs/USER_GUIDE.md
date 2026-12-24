@@ -63,6 +63,27 @@ Jarvis is an **orchestrator (Jarvis)** routing a cabinet of specialist agents �
 twin), and more — each with its own role, model tier, and capability/network scope. You
 talk to Jarvis; it delegates.
 
+### Give Howard your message history
+
+Howard recalls what you wrote in chats you import. Everything stays on this computer.
+
+1. **WhatsApp:** in a chat choose *Export chat* without media, and put the `.txt` file into
+   `ingestion/whatsapp/` in the data folder (`memory_logs/` unless you moved it). An iPhone sends a
+   zip: unpack each one into a folder of its own there (the folder name becomes the chat's name).
+   Exports from Android and iPhone are read, with `/`, `.` or `-` in the date, day, month or year
+   first, 12 or 24 hours. When slashes can be read both ways the file itself decides: a day above 12,
+   then the order of the messages, then day first.
+2. **Facebook Messenger:** download your messages as **JSON** and put the `inbox` folder into
+   `ingestion/facebook/messages/`.
+3. In **Admin → Configurări Globale → Howard: exporturi de mesaje** set the names these exports use
+   for you, exactly as they show them, separated by commas (`memory.export_owner_names`). Howard
+   recalls only messages from those senders; everyone else's text stays marked as outside text.
+
+The files are read at the next background pass, and again when you change a file or the names. If memory
+writes wait for your approval, so does each of these imports. The same page, and **Console → Provenance**,
+shows how many messages the last import read and how many are yours; if none is, it says so and lists the
+senders it found. It also names a WhatsApp file that gave no message.
+
 ## 5. Configure a model
 
 Point Jarvis at your local server (LM Studio's OpenAI-compatible endpoint or Ollama) in

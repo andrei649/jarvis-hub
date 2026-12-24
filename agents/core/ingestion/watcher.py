@@ -3,7 +3,8 @@ watcher.py — Continuous Ingestion Watcher for Howard's Digital Twin.
 
 Monitors the runtime data root's ``ingestion/`` Facebook and WhatsApp export
 directories recursively (or an explicitly injected source root).
-If any new or modified conversation files are found, it triggers the IngestionPipeline
+If any new or modified conversation files are found, or the owner's names in exports
+(memory.export_owner_names) changed since the last run, it triggers the IngestionPipeline
 to automatically ingest the new chat history, update stylometry/knowledge,
 and rebuild cached embeddings.
 """
@@ -18,7 +19,7 @@ from typing import Optional
 from agents.core.persistence import atomic_write_json
 
 from .lifecycle import default_archive_root, default_import_root
-from .pipeline import ArchiveChanged, IngestionPipeline
+from .pipeline import ArchiveChanged, IngestionPipeline, read_last_summary
 from .provenance import default_ledger_if_enabled
 
 logger = logging.getLogger("jarvis.ingestion.watcher")
@@ -71,6 +72,17 @@ class IngestionWatcher:
                         logger.warning(f"Failed to stat {path}: {e}")
         return current
 
+    def _owner_names_changed(self) -> bool:
+        """Whether the owner's names differ from those the archive was built with."""
+        try:
+            names = self.pipeline.owner_names()
+        except Exception as e:
+            logger.warning(f"Ingestion Watcher: the owner's names cannot be read: {e}")
+            return False
+        used = (read_last_summary(self.pipeline.output_root) or {}).get("owner_names")
+        # An archive from before the names were a setting is read again once there is one.
+        return bool(names) if used is None else list(names) != used
+
     def _load_state(self) -> dict[str, float]:
         """Load the last seen file states from disk."""
         if not self.state_path.exists():
@@ -103,13 +115,13 @@ class IngestionWatcher:
 
     def import_reviewed(self, snapshot: str, digest: str) -> bool:
         """Import what the owner approved, if the exports are still what was reviewed
-        (*snapshot* of the files, *digest* of their messages). Whether it was imported; a
+        (*snapshot* of the files and the owner's names, *digest* of their messages). Whether it was imported; a
         run that fails part-way raises. Blocking."""
         from agents.core.learning.direct_memory import files_key
 
         with self._running:
             current = self._get_current_files()
-            if files_key(current) != snapshot:
+            if files_key(current, self.pipeline.owner_names()) != snapshot:
                 return False
             try:
                 self.pipeline.run(expected=digest)
@@ -141,6 +153,10 @@ class IngestionWatcher:
         for file in previous:
             if file not in current:
                 changes.append(f"deleted: {file}")
+
+        # The same files read under other names mark other messages as the owner's.
+        if current and self._owner_names_changed():
+            changes.append("the owner's names in exports")
 
         if not changes:
             logger.debug("Ingestion Watcher: no changes detected.")

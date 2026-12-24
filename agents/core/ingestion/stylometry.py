@@ -2,7 +2,7 @@
 stylometry.py — Voice profile extraction for Howard.
 
 Analyzes normalized messages to build a stylometric fingerprint
-of how Andrei writes and speaks: word choice, sentence rhythm,
+of how the owner writes and speaks: word choice, sentence rhythm,
 code-switching, emoji usage, formality curve.
 """
 
@@ -75,7 +75,7 @@ def _detect_language(word: str) -> str:
 
 @dataclass
 class VoiceProfile:
-    name: str = "Andrei Tarcomnicu"
+    name: str = ""
     total_messages: int = 0
     total_words: int = 0
 

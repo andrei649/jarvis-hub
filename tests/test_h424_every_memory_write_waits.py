@@ -601,6 +601,53 @@ def test_exports_that_changed_are_asked_about_again_and_never_imported_under_the
     assert check() is False and _pending(exports) == [] and not exports.archive.exists()
 
 
+def _name_the_owner(names):
+    from agents.core.settings_db import put_category
+    put_category("memory", {"export_owner_names": names})
+
+
+def test_the_owner_s_names_make_a_new_question_that_says_how_many_messages_are_theirs(exports):
+    check = exports.orch.ingestion_watcher.check_and_run
+    _gate(exports, True)
+    check()
+    (first,) = _pending(exports)
+    assert "1 message(s), 0 of them yours" in first["operations"][0]["text"]
+    _name_the_owner("Ana Test")
+    check()                                                                # the open question follows the names
+    (second,) = _pending(exports)
+    assert second["id"] != first["id"] and "1 of them yours" in second["operations"][0]["text"]
+    assert _decide(exports, second["id"]).json()["proposal"]["operations"][0]["outcome"] == "added"
+    assert [m.is_me for m in exports.orch.ingestion_watcher.pipeline.messages] == [True]
+    _name_the_owner("Ana")                                                 # the same files, already imported
+    assert check() is False and check() is False
+    assert "0 of them yours" in _pending(exports)[0]["operations"][0]["text"]
+
+
+def test_an_approval_given_under_other_names_imports_nothing(exports):
+    _gate(exports, True)
+    exports.orch.ingestion_watcher.check_and_run()
+    (record,) = _pending(exports)
+    _name_the_owner("Ana Test")
+    assert _decide(exports, record["id"]).json()["proposal"]["operations"][0]["outcome"] == "stale"
+    assert not exports.archive.exists()
+
+
+@pytest.mark.parametrize("reject", [False, True])
+def test_a_new_name_does_not_import_files_the_owner_refused_or_has_not_decided_on(exports, reject):
+    check = exports.orch.ingestion_watcher.check_and_run
+    _gate(exports, True)
+    check()
+    (record,) = _pending(exports)
+    if reject:
+        _decide(exports, record["id"], False)
+    _gate(exports, False)
+    _name_the_owner("Ana Test")
+    assert check() is False and not exports.archive.exists()
+    (again,) = _pending(exports)
+    assert again["id"] != record["id"]
+    assert _decide(exports, again["id"]).json()["applied"] is True and exports.archive.exists()
+
+
 def test_exports_are_not_imported_when_they_cannot_be_held(exports):
     _gate(exports, True)
     exports.orch.memory_proposals = None

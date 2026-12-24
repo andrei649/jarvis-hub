@@ -463,6 +463,8 @@ DEFAULTS: list[dict[str, Any]] = [
     # H674 — a compaction summary never holds a turn past this; the summarizer is cut after this long quiet.
     dict(category="memory",  key="compression_max_turn_hold_seconds", value=10,   label="Wait at most this many seconds for a conversation summary before answering (0 = never wait)", kind="number"),
     dict(category="memory",  key="compression_summary_idle_seconds", value=60,    label="Stop a conversation summary that sends nothing for this many seconds", kind="number"),
+    # Howard's import: which senders of a chat export are the owner (ingestion/owner_names.py).
+    dict(category="memory",  key="export_owner_names", value="", label="Your names in chat exports, exactly as WhatsApp and Facebook show them (separated by commas, or by semicolons if a name has a comma)", kind="text"),
     dict(category="memory",  key="persist",          value=True,                  label="Persist to disk",    kind="toggle"),
     dict(category="memory", key="vector_backend", value="environment",
          label="Vector recall backend (environment uses VECTOR_BACKEND; SQLite stores indexed text locally; no automatic migration when switching; restart to apply)",
@@ -1665,6 +1667,7 @@ LITERAL: dict[tuple[str, str], str] = {
                          "a reference in its command would put a variable the list withholds on the child's argv"),
     ("autonomy", "owner_chat_id"): _OWNER_BINDING,
     ("autonomy", "owner_user_ids"): _OWNER_BINDING,
+    ("memory", "export_owner_names"): _OWNER_BINDING,
     ("channels", "directory"): "where Nerva's own messages go: it moves only by a settings write",
     ("llm", "default_model"): _MODEL_CHOICE,
     ("llm", "auxiliary_models"): _MODEL_CHOICE,
