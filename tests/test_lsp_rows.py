@@ -1039,6 +1039,7 @@ def test_an_interpreter_spelled_through_a_symlinked_directory_still_runs(tmp_pat
     real = tmp_path / "real-venv"
     (real / "bin").mkdir(parents=True)
     (real / "bin" / "python").symlink_to(os.path.realpath(sys.executable))
+    (real / "pyvenv.cfg").write_text("", encoding="utf-8")      # a venv, also when tmp_path lies under the home
     (tmp_path / "tree").mkdir()
     (tmp_path / "tree" / ".venv").symlink_to(real, target_is_directory=True)
     binary = tmp_path / "srv" / "langserver"
