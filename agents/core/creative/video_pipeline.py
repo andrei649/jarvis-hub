@@ -205,18 +205,17 @@ def plan_localization(base_lang: str, target_langs, cues) -> dict:
 def _scene_cues(scenes, timeline: list[dict]) -> list[dict]:
     """One cue per scene that has a ``caption``, timed by where the scene lies in *timeline*.
 
-    A transition starts the next scene before this one ends, so a cue stops where the next
-    scene starts: two captions are never on screen together. A scene of zero length has no
-    moment to show a caption in; it keeps its cue, so the text is not lost without a trace.
+    A transition starts the next scene before this one ends, so a cue stops where the first later
+    scene starts: two captions are never on screen together. A scene that a later one covers from
+    its start has no moment to show a caption in; it keeps a cue of zero length, so the text is
+    not lost without a trace.
     """
     cues: list[dict] = []
     for i, (scene, slot) in enumerate(zip(_take(scenes, _MAX_SCENES), timeline, strict=True)):
         text = _s(scene.get("caption"), 500) if isinstance(scene, dict) else ""
         if not text:
             continue
-        end = slot["end"]
-        if i + 1 < len(timeline):
-            end = max(slot["start"], min(end, timeline[i + 1]["start"]))
+        end = max(slot["start"], min([slot["end"], *(later["start"] for later in timeline[i + 1:])]))
         cues.append({"start": slot["start"], "end": end, "text": text})
     return cues
 

@@ -3190,7 +3190,8 @@ export interface paths {
         put?: never;
         /**
          * Creative Plan
-         * @description Plan the creative pipeline from a brief — stages + export-pack specs, with provenance.
+         * @description Plan the creative pipeline from a brief — stages, export-pack specs, and the storyboard
+         *     of the scenes it lists, with provenance.
          */
         post: operations["creative_plan_api_creative_plan_post"];
         delete?: never;
@@ -8887,6 +8888,36 @@ export interface paths {
         put?: never;
         post?: never;
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/models/local/measure": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Models Local Measure State
+         * @description H634: the measurement that runs now or ran last on this hub; null before the first.
+         */
+        get: operations["models_local_measure_state_api_models_local_measure_get"];
+        put?: never;
+        /**
+         * Models Local Measure
+         * @description H634: measure one installed local model on this computer: the context that really works,
+         *     the memory it takes and its speed. It sends made-up text to that model only, loads the model
+         *     (which can unload another) and keeps the computer busy for minutes. One at a time.
+         */
+        post: operations["models_local_measure_api_models_local_measure_post"];
+        /**
+         * Models Local Measure Stop
+         * @description H634: stop the running measurement. Nothing is saved from it.
+         */
+        delete: operations["models_local_measure_stop_api_models_local_measure_delete"];
         options?: never;
         head?: never;
         patch?: never;
@@ -23445,6 +23476,16 @@ export interface components {
             /** Key */
             key: string;
         };
+        /** LocalModelMeasure */
+        LocalModelMeasure: {
+            /** Model */
+            model: string;
+            /**
+             * Provider
+             * @enum {string}
+             */
+            provider: "lm-studio" | "ollama";
+        };
         /** LocalModelSwitch */
         LocalModelSwitch: {
             /** Model */
@@ -25206,6 +25247,29 @@ export interface components {
             entries: components["schemas"]["SavedChatFact"][];
         };
         /**
+         * SceneBody
+         * @description One scene of the storyboard. An unknown `transition` becomes a cut and is named in the plan.
+         */
+        SceneBody: {
+            /**
+             * Id
+             * @default
+             */
+            id: string;
+            /** Seconds */
+            seconds: number;
+            /**
+             * Caption
+             * @default
+             */
+            caption: string;
+            /**
+             * Transition
+             * @default
+             */
+            transition: string;
+        };
+        /**
          * ScreenReflexBody
          * @description Bytes-only contract: base64 image data, never a filesystem path.
          */
@@ -26853,6 +26917,15 @@ export interface components {
             platforms?: string[];
             /** Inputs */
             inputs?: string[];
+            /** Scenes */
+            scenes?: components["schemas"]["SceneBody"][];
+            /**
+             * Base Lang
+             * @default en
+             */
+            base_lang: string;
+            /** Target Langs */
+            target_langs?: string[];
         };
         /** ClearBody */
         agents__core__routers__custom_endpoints__ClearBody: {
@@ -41211,6 +41284,79 @@ export interface operations {
         };
     };
     models_local_list_api_models_local_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    models_local_measure_state_api_models_local_measure_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    models_local_measure_api_models_local_measure_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LocalModelMeasure"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    models_local_measure_stop_api_models_local_measure_delete: {
         parameters: {
             query?: never;
             header?: never;

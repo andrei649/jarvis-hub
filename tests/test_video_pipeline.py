@@ -148,6 +148,13 @@ def test_a_scene_caption_stays_until_the_next_scene_starts_and_no_longer():
         {"start": 4.0, "end": 4.0, "text": "two"},
         {"start": 3.25, "end": 5.25, "text": "three"},
     ]
+    # A caption also gives way to a later scene that fades in from before the short one between them.
+    cues = vp.build_video_plan({"scenes": [
+        {"seconds": 5, "caption": "one"},
+        {"seconds": 0.25, "caption": "two"},
+        {"seconds": 3, "caption": "three", "transition": "fade"},
+    ]})["localization"]["tracks"][0]["cues"]
+    assert [(c["start"], c["end"]) for c in cues] == [(0.0, 4.25), (5.0, 5.0), (4.25, 7.25)]
     # Cues the brief gives itself are the ones used, an empty list included.
     assert vp.build_video_plan({"scenes": [{"seconds": 1, "caption": "x"}], "cues": []})["localization"]["tracks"][0]["cues"] == []
 
