@@ -123,6 +123,7 @@
   "GET /api/admin/logs",
   "GET /api/admin/mcp",
   "GET /api/admin/mcp/catalog",
+  "GET /api/admin/mcp/inbound",
   "GET /api/admin/mcp/{name}/log",
   "GET /api/admin/mcp/{name}/oauth",
   "GET /api/admin/migration/runs",

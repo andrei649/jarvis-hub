@@ -123,6 +123,7 @@
   "GET /api/admin/logs": "admin_logs_api_admin_logs_get",
   "GET /api/admin/mcp": "admin_mcp_list_api_admin_mcp_get",
   "GET /api/admin/mcp/catalog": "admin_mcp_catalog_api_admin_mcp_catalog_get",
+  "GET /api/admin/mcp/inbound": "admin_mcp_inbound_api_admin_mcp_inbound_get",
   "GET /api/admin/mcp/{name}/log": "admin_mcp_log_api_admin_mcp__name__log_get",
   "GET /api/admin/mcp/{name}/oauth": "admin_mcp_oauth_status_api_admin_mcp__name__oauth_get",
   "GET /api/admin/migration/runs": "migration_runs_api_admin_migration_runs_get",

@@ -2800,7 +2800,7 @@
    "namespace": "hub",
    "type": "paths",
    "default": null,
-   "default_rule": "none: only the hub's own outputs, media/generated and reports folders",
+   "default_rule": "none: only the hub's own outputs, workspace/outputs, media/generated and reports folders",
    "default_varies": false,
    "applies": {
     "feature": "Chat channels",

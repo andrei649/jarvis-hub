@@ -1204,5 +1204,6 @@
   "POST /sessions/deleted/{set_id}/purge": "admin",
   "POST /sessions/find": "admin",
   "POST /sessions/stats": "admin",
-  "PUT /api/admin/stored-secrets/key-place": "admin"
+  "PUT /api/admin/stored-secrets/key-place": "admin",
+  "GET /api/admin/mcp/inbound": "admin"
 }
