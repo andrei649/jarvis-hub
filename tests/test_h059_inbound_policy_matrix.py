@@ -499,6 +499,45 @@ async def test_strangers_cannot_use_up_the_replies_of_the_people_the_owner_admit
     assert len(door.handled) == door.gateway._max_rate
 
 
+async def test_a_crowd_of_strangers_cannot_push_an_earlier_request_out(tmp_path, monkeypatch):
+    door = _FrontDoor(tmp_path, monkeypatch, "pairing", "mention")
+    budget = pairing_mod._MAX_NEW_REQUESTS
+    crowd = range(1000, 1000 + pairing_mod._MAX_PENDING + 50)
+    try:
+        await door.deliver(_update(STRANGER, "dm"))
+        await door.deliver(*(_update(sender, "dm") for sender in crowd[:budget]))
+        full = door.stored()
+        await door.deliver(*(_update(sender, "dm") for sender in crowd[budget:]))
+        assert door.stored() == full, "a sender past the budget still rewrote the store"
+    finally:
+        await door.close()
+    pending = {row["sender_id"] for row in door.store.list_senders("pending")}
+    assert len(pending) == budget and {str(STRANGER), str(WAITING)} <= pending
+    assert len(door.sent) == budget - 1          # one notice for each request filed in here
+    assert door.handled == []
+
+
+async def test_the_budget_for_new_requests_covers_every_door_and_spares_a_right_code(tmp_path, monkeypatch):
+    store = SenderPairing(tmp_path / "p.json")
+    store.set_code("right-code-123")
+    budget, now = pairing_mod._MAX_NEW_REQUESTS, pairing_mod.time.time()
+    # Naming another channel each time does not help: the budget is the store's.
+    asked = [store.request(f"channel-{i}", "someone")["status"] for i in range(budget + 5)]
+    assert asked == ["pending"] * budget + ["rate_limited"] * 5
+    held = store.gate_inbound("telegram", "77")
+    assert (held["allowed"], held["tell"]) == (False, False)
+    assert store.request("channel-0", "someone")["status"] == "pending"     # a waiting one still waits
+    assert store.request("telegram", "88", code="wrong-code-123") == {"status": "rate_limited", "allowed": False}
+    assert store.request("telegram", "99", code="right-code-123")["allowed"] is True
+    # A restart does not reset it; a decision frees one place, and the window ends.
+    assert SenderPairing(tmp_path / "p.json").request("telegram", "77")["status"] == "rate_limited"
+    store.decide("channel-0", "someone", "reject")
+    assert store.request("telegram", "77")["status"] == "pending"
+    assert store.request("telegram", "78")["status"] == "rate_limited"
+    monkeypatch.setattr(pairing_mod.time, "time", lambda: now + pairing_mod._ATTEMPT_WINDOW + 60)
+    assert store.request("telegram", "78")["status"] == "pending"
+
+
 @pytest.mark.parametrize("value", ["ignore", "IGNORE", "typo", None])
 async def test_an_owner_who_ignores_unknown_senders_hears_and_says_nothing(
         tmp_path, monkeypatch, value):

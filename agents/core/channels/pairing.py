@@ -116,6 +116,10 @@ UNKNOWN = "unknown"
 _MAX_PENDING = 200          # bound the pending inbox (anti-flood)
 _ATTEMPT_WINDOW = 600.0     # rate-limit window for pairing attempts (10 min)
 _MAX_ATTEMPTS = 5           # attempts allowed per (channel, sender) per window
+# New requests filed store-wide per window. The pending inbox drops its oldest request when
+# it is full, and the per-sender bucket does not bind someone who writes from many ids (or
+# names many channels), so without this a short burst pushes real requests out. (H059)
+_MAX_NEW_REQUESTS = 50
 # Wrong pairing-code guesses tolerated store-wide per window, whatever the sender id
 # says. The per-sender bucket is keyed on an id the caller chooses, so on its own it
 # never binds; this one does. A code is meant for one or two devices in the next few
@@ -771,6 +775,11 @@ class SenderPairing(JsonStore):
         if current == ALLOWED:
             return {"status": ALLOWED, "allowed": True}
 
+        # Past the store-wide budget a new sender leaves no trace: no request, no attempt, no
+        # file write. One who presents a code goes on, so a right code still pairs.
+        if current != PENDING and not code and self._new_request_budget_spent():
+            return {"status": "rate_limited", "allowed": False}
+
         # Rate-limit pairing attempts (anti-abuse) — applies to unknown/pending. A sender
         # already over the limit costs nothing more: no longer list, no file write. (H059)
         if self._recent_attempts(key) > _MAX_ATTEMPTS:
@@ -800,12 +809,20 @@ class SenderPairing(JsonStore):
             return {"status": ALLOWED, "allowed": True, "paired_by": "code"}
 
         # Otherwise hold for owner approval (idempotent; bounded inbox).
-        if current != PENDING:
+        filed = current == PENDING or not self._new_request_budget_spent()
+        if filed and current != PENDING:
             self._evict_if_full()
             self._set(channel, sender_id, PENDING, name)
         with self._lock:
             self._save()
-        return {"status": PENDING, "allowed": False}
+        return {"status": PENDING if filed else "rate_limited", "allowed": False}
+
+    def _new_request_budget_spent(self) -> bool:
+        """Whether this window's new requests are all filed. Counted from the requests that
+        wait, so it survives a restart, and one the owner decides frees its place."""
+        now = time.time()
+        return sum(r.get("status") == PENDING and now - r.get("created_at", 0) < _ATTEMPT_WINDOW
+                   for r in self._senders.values()) >= _MAX_NEW_REQUESTS
 
     def _code_guess_budget_spent(self) -> bool:
         """Record one code guess; True when the store-wide window is already full.

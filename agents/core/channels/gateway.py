@@ -181,7 +181,8 @@ class Gateway:
                 return HeldReply(answer) if answer and decision.get("tell") is True else answer
 
         # H059: after the pairing decision, so a stranger cannot use up the replies of the
-        # senders the owner admitted. The store bounds what a held sender costs.
+        # senders the owner admitted. The pairing store bounds what held senders cost, each one
+        # and all of them together.
         if not observe_only and not self._check_rate_limit(channel):
             logger.warning("Gateway: rate limit exceeded for channel '%s'", log_safe(channel))
             return "Rate limit exceeded. Please wait before sending another message."
