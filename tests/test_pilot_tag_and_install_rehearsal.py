@@ -114,7 +114,10 @@ HTTPServer(("127.0.0.1", int(os.environ["JARVIS_PORT"])), Hub).serve_forever()
 
 SMALL = {
     PAGE: '<html><head><script src="./assets/app.js"></script></head></html>',
-    "agents/web/workspace/assets/app.js": "app",
+    "agents/web/workspace/assets/app.js": 'import("./admin.js")',   # loaded when the screen is opened
+    "agents/web/workspace/assets/admin.js": 'import "./app.js"; import "./look.css"',
+    "agents/web/workspace/assets/look.css": "@font-face { src: url(./letters.woff2) }",
+    "agents/web/workspace/assets/letters.woff2": "letters",
     "agents/__init__.py": "",
     "agents/core/__init__.py": "",
     "agents/core/workspace/__init__.py": "",
@@ -200,7 +203,9 @@ def test_a_bundle_without_the_workspace_page_is_refused_by_name(owner, rehearse)
     assert "ready to tag" not in out + err
 
 
-@pytest.mark.parametrize("name", ["agents/web/workspace/assets/app.js", "requirements-beta.lock"])
+@pytest.mark.parametrize("name", [
+    "agents/web/workspace/assets/app.js", "agents/web/workspace/assets/admin.js",
+    "agents/web/workspace/assets/letters.woff2", "requirements-beta.lock"])
 def test_a_bundle_without_a_file_the_installation_needs_is_refused_by_name(owner, rehearse, name):
     owner.commit(files={name: None})
     status, _, err = rehearse()
@@ -234,12 +239,17 @@ def test_an_upgrade_that_loses_the_data_is_refused(owner, rehearse):
     assert "NOT ready: sign_in_failed: POST /login answered 401" in err   # the account is gone
 
 
-def test_an_upgrade_that_loses_only_a_document_is_refused(owner, rehearse):
+@pytest.mark.parametrize(("at_start", "reason"), [
+    ("state.pop('document', None)", "the stored document is not listed"),
+    ("state.update({'document': 'other'} if 'document' in state else {})", "the stored document answered 200 with 5"),
+    ("state.update(org='other')", "the organisation is not the one that was set up"),
+    ("state.update(rows=0)", "the audit trail has 1 row(s) that verify, fewer than the 3 before the upgrade"),
+])
+def test_an_upgrade_that_loses_a_part_of_the_data_is_refused(owner, rehearse, at_start, reason):
     older = owner.commit()
-    owner.commit(files={"serve.py": SMALL["serve.py"].replace(
-        "\nclass Hub", "\nstate.pop('document', None)\n\nclass Hub")})
+    owner.commit(files={"serve.py": SMALL["serve.py"].replace("\nclass Hub", f"\n{at_start}\n\nclass Hub")})
     status, _, err = rehearse("--from", older)
-    assert status == 1 and "NOT ready: data_lost: the stored document is not listed" in err
+    assert status == 1 and f"NOT ready: data_lost: {reason}" in err
 
 
 def test_a_hub_that_does_not_start_is_refused_with_its_own_words(owner, rehearse):

@@ -69,6 +69,8 @@ REQUIRED = (
     "deploy/workspace/Caddyfile.example",
 )
 _ASSET = re.compile(r"""\b(?:src|href)=["']\./(assets/[^"'<>\s]+)["']""")
+#: What a built script or style loads from beside it: a screen that opens later, a font.
+_BESIDE = re.compile(r"""["'`(]\./([\w.-]+\.(?:js|css|woff2?|svg|png))["'`)]""")
 _SERVED_ASSET = re.compile(r"""\b(?:src|href)=["'](/workspace/assets/[^"'<>\s]+)["']""")
 
 INSTALL_SECONDS = 3600.0
@@ -185,7 +187,7 @@ class Round:
         self.log = folder / "hub.log"
         self._hub: subprocess.Popen | None = None
         self._cookie = self._csrf = ""
-        self._document = 0
+        self._document = self._audit_rows = 0
         self.first, self.second = self._tag(first, second)
 
     # ── environments ──
@@ -238,11 +240,10 @@ class Round:
             raise NotReady("wrong_version", f"expected {tag} at {commit}, got {named} at {head}")
         missing = [name for name in REQUIRED if not _filled(self.checkout / name)]
         if PAGE not in missing:
-            page = (self.checkout / PAGE).read_text(encoding="utf-8", errors="replace")
-            beside = [f"{PAGE.rpartition('/')[0]}/{name}" for name in _ASSET.findall(page)]
-            if not beside:
+            loaded = _page_files(self.checkout)
+            if not loaded:
                 raise NotReady("page_not_built", f"{PAGE} of {commit[:12]} loads no script")
-            missing += [name for name in dict.fromkeys(beside) if not _filled(self.checkout / name)]
+            missing += [name for name in loaded if not _filled(self.checkout / name)]
         if missing:
             raise NotReady("missing_in_bundle", f"{', '.join(missing)} (commit {commit[:12]})")
 
@@ -399,6 +400,7 @@ class Round:
         if status != 201 or made.get("status") != "ready":
             raise NotReady("document_failed", f"the upload answered {status}: {made}")
         self._document = int(made["id"])
+        self._audit_rows = int(self._call("GET", "/admin/audit/verify", reason="audit_failed").get("checked") or 0)
         _say("document", "stored and indexed")
 
     def _still_there(self) -> None:
@@ -417,6 +419,9 @@ class Round:
         trail = self._call("GET", "/admin/audit/verify", reason=lost)
         if trail.get("ok") is not True or not trail.get("checked"):
             raise NotReady(lost, f"the audit trail does not verify: {trail}")
+        if trail["checked"] < self._audit_rows:
+            raise NotReady(lost, f"the audit trail has {trail['checked']} row(s) that verify, "
+                                 f"fewer than the {self._audit_rows} before the upgrade")
         _say("data", f"organisation, account, document and {trail['checked']} audit rows are still there")
 
     # ── the two halves of the guide ──
@@ -456,6 +461,21 @@ class Round:
 
 def _filled(path: Path) -> bool:
     return path.is_file() and path.stat().st_size > 0
+
+
+def _page_files(checkout: Path) -> list[str]:
+    """Every file the Workspace page loads: those it names, and those these scripts and styles name."""
+    def text(name: str) -> str:
+        path = checkout / name
+        return path.read_text(encoding="utf-8", errors="replace") if path.is_file() else ""
+
+    folder = PAGE.rpartition("/")[0]
+    files = list(dict.fromkeys(f"{folder}/{name}" for name in _ASSET.findall(text(PAGE))))
+    for name in files:   # grows while it is read
+        if name.endswith((".js", ".css")):
+            beside = (f"{name.rpartition('/')[0]}/{other}" for other in _BESIDE.findall(text(name)))
+            files += [other for other in dict.fromkeys(beside) if other not in files]
+    return files
 
 
 @contextmanager

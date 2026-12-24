@@ -2,6 +2,7 @@
 
 import importlib.util
 import json
+import os
 import sqlite3
 import subprocess
 from pathlib import Path
@@ -371,11 +372,16 @@ def tagged_repo(tmp_path, monkeypatch):
     (tmp_path / "agents").mkdir()
     (tmp_path / "agents" / "__init__.py").write_text('__version__ = "1.0.0"\n', encoding="utf-8")
 
+    days = iter(range(1, 28))
+
     def git(*args):
+        # Each step a day later: of two tags on one commit, git prefers the newer one.
+        when = f"2026-01-{next(days):02d}T12:00:00Z"
         subprocess.run(
             ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "tag.gpgSign=false",
              "-c", "commit.gpgSign=false", "-c", "core.hooksPath=", *args],
             cwd=tmp_path, check=True, capture_output=True,
+            env={**os.environ, "GIT_AUTHOR_DATE": when, "GIT_COMMITTER_DATE": when},
         )
 
     def commit(*tags):
