@@ -215,6 +215,8 @@ async def apply_model_settings(written=()) -> str | None:
     if not callable(moved):
         return None
     try:
+        if not written and not moved():     # the settings watcher: it never waits for a model load for nothing
+            return None
         return "now" if await _redetect_router(lambda llm: llm.settings_moved(written)) else None
     except Exception:  # noqa: BLE001 — the settings are stored; the settings watcher tries again
         logger.warning("the model settings are saved but the router did not reload", exc_info=False)

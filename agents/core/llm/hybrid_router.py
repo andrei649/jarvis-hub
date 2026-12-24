@@ -581,8 +581,8 @@ class HybridRouter(LLMRouter):
     def settings_moved(self, written=()) -> bool:
         """Whether an ``llm`` setting that only ``detect()`` puts in use has another value now
         than the one this router holds. *written*: the settings the owner has just saved; the
-        default local model among them counts when the server lists it and another one is
-        running (a model loaded since), so saving it again puts it back in use."""
+        default local model among them counts whenever another one is running (a model loaded
+        since, or the server did not have it yet), so saving it again puts it in use."""
         held = getattr(self, "_settings_held", None)
         if held is None:
             return False                     # not detected yet: the start reads them all
@@ -591,7 +591,7 @@ class HybridRouter(LLMRouter):
             if key == "default_model":       # a switch on the live router is saved afterwards
                 if now == self._local_model:
                     held[key] = (default, now)
-                elif now != value or (key in written and now in self._served_models):
+                elif now != value or key in written:
                     return True
             elif now != value:
                 return True

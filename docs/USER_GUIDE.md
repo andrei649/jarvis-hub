@@ -95,9 +95,11 @@ Hermes skills catalog. The buttons at the top jump to each part.
 - **Another model in the settings.** A model, provider or address saved in the Admin settings, an
   import, a reset or its undo is in use as soon as it is saved. One written another way (the
   terminal, a restored backup) is in use within half a minute; until then the line says what the
-  settings choose and what still runs, and a test message is not called "proven". The local line
-  also says when your server does not list the model you chose, or when another one was loaded
-  since; "use … now" goes back to yours.
+  settings choose and what still runs, and a test message is not called "proven". Nerva connects
+  to its model servers anew at that moment, so a reply being written just then can stop with an
+  error; send that message again. The local line also says when your server
+  does not list the model you chose (load it there, then save it again), or when another one was
+  loaded since; "use … now" goes back to yours.
 - **Accounts.** "connect" opens the provider's own page; "disconnect" removes the sign-in from
   Nerva at once. Gmail and Google Calendar share one Google sign-in: Google asks for both
   permissions, connecting one connects the other, and ending one ends both; Google is asked to

@@ -266,6 +266,8 @@ def _compare(router: Any, found: list[Route]) -> None:
             shipped = [row["value"] for row in DEFAULTS if (row["category"], row["key"]) == ("llm", "default_model")]
             local.chosen = wanted in (DEFAULT_LOCAL_MODEL, *shipped)
             local.behind = f"The settings name {wanted}, which {local.name} did not list, so {local.model} answers."
+            if not local.chosen:
+                local.behind += " Load it there, then save it again in the settings."
     differs(by_id.get("anthropic"), str(setting("claude_model", DEFAULT_CLAUDE_MODEL)))
     gemini = next((route for route in found if route.provider == "gemini"), None)
     differs(gemini, str(setting("gemini_model", DEFAULT_GEMINI_FLASH_MODEL)))

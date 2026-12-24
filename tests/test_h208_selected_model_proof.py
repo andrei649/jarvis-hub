@@ -9,6 +9,7 @@ import json
 import logging
 import os
 import re
+from contextlib import suppress
 
 import httpx
 import pytest
@@ -319,8 +320,10 @@ OTHER = "other-local"
 
 
 class _TwoModels(_Handler):
+    offered = (MODEL, OTHER)
+
     def do_GET(self):
-        self._send({"data": [{"id": MODEL}, {"id": OTHER}]})
+        self._send({"data": [{"id": name} for name in self.offered]})
 
 
 async def settings(hub, path, body, method="POST"):
@@ -369,7 +372,7 @@ async def test_a_provider_removed_with_reset_gets_no_chat_any_more(hub, cloud): 
     assert (await listed(hub))["provider"] == "openrouter" and (await prove(hub))["verdict"] == "proven"
 
 
-async def test_the_local_model_chosen_in_the_settings_is_the_one_asked(hub, studio):  # noqa: F811
+async def test_the_local_model_chosen_in_the_settings_is_the_one_asked(hub, studio, monkeypatch):  # noqa: F811
     studio.RequestHandlerClass = _TwoModels
 
     async def pick(model):
@@ -396,6 +399,11 @@ async def test_the_local_model_chosen_in_the_settings_is_the_one_asked(hub, stud
     assert (await pick("not-there"))["applied"] == "now"
     proof = await prove(hub, "local")
     assert (proof["ok"], proof["verdict"]) == (False, "other_selected") and "not-there" in proof["message"]
+    # The way out it names works: once the server has the model, saving the choice again uses it.
+    assert "Load it there, then save it again" in proof["message"]
+    monkeypatch.setattr(_TwoModels, "offered", (MODEL, OTHER, "not-there"))
+    assert (await pick("not-there"))["applied"] == "now"
+    assert (await listed(hub, "local"))["model"] == "not-there" and (await prove(hub, "local"))["verdict"] == "proven"
 
 
 async def test_a_model_loaded_after_a_switch_is_not_taken_back_by_the_settings_watcher(  # noqa: F811
@@ -446,7 +454,16 @@ async def test_a_choice_stored_outside_the_page_is_said_at_once_and_used_at_the_
     assert ((await listed(hub, "anthropic"))["model"], (await listed(hub, "anthropic"))["behind"]) == ("claude-haiku-4-5", "")
     assert (await prove(hub, "anthropic"))["verdict"] == (await prove(hub))["verdict"] == "proven"
     held = hub.orch.llm_router._compatible_backend
-    await rounds(3)
+    # Loading a large local model holds the switch lock for minutes; a round where nothing moved
+    # does not wait for it, so the hub's other settings go on being read.
+    from agents.core.routers.models_llm import _model_switch_lock
+
+    read, load = [], hub.orch.load_runtime_settings
+    monkeypatch.setattr(hub.orch, "load_runtime_settings", lambda: (read.append(1), load()))
+    async with _model_switch_lock:
+        with suppress(TimeoutError):
+            await asyncio.wait_for(rounds(3), 5)
+    assert len(read) == 3
     assert hub.orch.llm_router._compatible_backend is held
     settings_db.put_category("llm", {"compatible_provider": ""})
     row = await listed(hub)
