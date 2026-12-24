@@ -1234,8 +1234,9 @@ async def _pinned_update_done(orch, source: str, skill_name: str, plan, verdict:
     if plan.moved_from:
         change.update(folder=plan.folder, previous_folder=plan.moved_from)
     audited = _record_intent(
-        orch, "skill.update", f"the owner updated {plan.target.name} from {plan.repo} "
-                              f"@{plan.previous_commit[:8]} to @{plan.commit[:8]}",
+        orch, "skill.repair" if plan.current else "skill.update",
+        f"the owner put back the files of {plan.target.name} from {plan.repo} @{plan.commit[:8]}" if plan.current
+        else f"the owner updated {plan.target.name} from {plan.repo} @{plan.previous_commit[:8]} to @{plan.commit[:8]}",
         {"skill": plan.target.name, "source_repository": plan.repo, **change})
     return {"ok": True, "source": source, "skill": skill_name, "kernel": verdict, "changed": True,
             "quarantined": True, "status": "updated_review_required", "backup": str(plan.backup),
@@ -1487,7 +1488,7 @@ async def catalog_install(body: CatalogInstallBody):
     bytes, an edited file refuses the repair (409 ``local_edits``) unless ``force``, which
     keeps a copy first; with ``update`` a file the owner deleted or added refuses it as well.
     A write is recorded in the intent log as ``skill.install`` or
-    ``skill.repair``."""
+    ``skill.repair``; a skill with code that moves to a newer version, as ``skill.update``."""
     orch = get_orch()
     if not orch or getattr(orch, "skill_importer", None) is None:
         return JSONResponse({"error": "not initialized"}, status_code=503)

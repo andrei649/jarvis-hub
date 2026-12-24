@@ -5400,9 +5400,10 @@ export interface paths {
          * @description H336 — the owner installs or repairs one skill of the vendored Hermes catalog
          *     (Hermes: ``hermes skills install official/<category>/<skill>``, ``repair-official``).
          *
-         *     An admin route, for this catalog only: its skills are pinned to one upstream commit,
-         *     byte-verified against MANIFEST.json before every write, and carry instructions and
-         *     plain data only. ``POST /skills/import`` (admin too) takes the same catalog as source
+         *     An admin route, for this catalog only: its skills are pinned to one upstream commit and
+         *     byte-verified before every write. Those of instructions and plain data ship with the hub;
+         *     the files of one that carries code are fetched, scanned and quarantined for the owner's
+         *     review (:func:`_catalog_package`). ``POST /skills/import`` (admin too) takes the same catalog as source
          *     ``hermes-catalog`` without repair; its remote sources cross the action kernel and
          *     governed egress for each request. ``skill`` is a slug, ``<category>/<skill>``,
          *     the upstream path or ``official/<category>/<skill>``. A skill a catalog install already
@@ -5410,7 +5411,7 @@ export interface paths {
          *     bytes, an edited file refuses the repair (409 ``local_edits``) unless ``force``, which
          *     keeps a copy first; with ``update`` a file the owner deleted or added refuses it as well.
          *     A write is recorded in the intent log as ``skill.install`` or
-         *     ``skill.repair``.
+         *     ``skill.repair``; a skill with code that moves to a newer version, as ``skill.update``.
          */
         post: operations["catalog_install_api_skills_catalog_install_post"];
         delete?: never;

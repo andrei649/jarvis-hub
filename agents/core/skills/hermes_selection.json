@@ -32,10 +32,10 @@
    "nemo-curator", "peft", "pytorch-lightning", "saelens", "segment-anything-model", "serving-llms-vllm", "simpo", "slime", "tensorrt-llm", "torchtitan"],
   "A special interest, not a personal assistant's work.": ["bioinformatics", "minecraft-modpack-server", "neuroskill-bci", "pokemon-player"],
   "It carries programs. At least one of its Python scripts needs nothing but Python.": [
-   "ai-presenter-video", "cloudflare-temporary-deploy", "fastmcp", "fitness-nutrition", "github", "grounded-citations", "har-derived-api-client",
+   "ai-presenter-video", "cloudflare-temporary-deploy", "comfyui", "fastmcp", "fitness-nutrition", "github", "grounded-citations", "har-derived-api-client",
    "memento-flashcards", "oss-forensics"],
   "It carries programs. Its Python scripts need the network, a package or another program, which Nerva's closed container does not have.": [
-   "arxiv", "ast-grep", "canvas", "comfyui", "dcf-model", "drug-discovery", "evm", "excalidraw", "excel-author", "hyperliquid", "maps",
+   "arxiv", "ast-grep", "canvas", "dcf-model", "drug-discovery", "evm", "excalidraw", "excel-author", "hyperliquid", "maps",
    "meme-generation", "pixel-art", "polymarket", "reddit-reading", "rss-feeds", "solana", "stocks", "watchers", "youtube-content"],
   "It carries programs, none of them a Python script, so Nerva runs none of them.": [
    "auteur", "gitnexus-explorer", "here-now", "hyperframes", "manim-video", "p5js", "setup-wizard-generator", "system-atlas", "tldraw-offline"],

@@ -152,7 +152,7 @@ Installing fetches the files again from GitHub, at the catalog's commit, and ref
 What is installed waits in **PENDING SKILLS**, with the text of every file. Until you approve it no model is
 offered the skill and none of it runs. After that its Python scripts run only in the
 [closed container](#skill-sources-taps-and-setup-values), which has no network and only Python's own library. The
-reason beside each skill says whether one of its scripts is content with that. Shell and JavaScript files are never run by Nerva.
+reason beside each skill says whether one of its scripts is content with that. What a script writes is gone when it ends. Shell and JavaScript files are never run by Nerva.
 Change a file and its scripts stop until you approve the files again. An update or a repair replaces the
 whole folder, keeps a copy of the old one, and needs your approval again; a file you added counts as an edit.
 
@@ -181,6 +181,10 @@ did not install (your own, another source's import, the older network import of 
 never repaired (409 `not_from_catalog`); one that is not installed answers 404
 `not_installed`. Installing a skill that is already installed is a repair without `--force`,
 so it never overwrites your edits. Each repair that writes is recorded as `skill.repair`.
+
+A skill that carries code is repaired as a whole ([above](#a-skill-that-carries-code)): its files are fetched
+again, so it needs GitHub, a file you added counts as an edit, the copy of the old folder is in
+`<data root>/skill-update-backups/<skill>/`, and a repair that moves it to a newer version is recorded as `skill.update`.
 
 ## See what you changed, move a skill set, add a source
 

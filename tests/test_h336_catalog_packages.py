@@ -242,11 +242,22 @@ def test_an_update_asks_for_review_again_and_undoing_it_brings_back_the_approved
     assert json.loads((owner.target / "manifest.json").read_bytes())["source_commit"] == NOW
 
 
+def test_a_repair_that_moves_a_package_to_the_newer_version_says_so(owner):
+    assert owner.install().status_code == 200
+    owner.ship(LATER, {FOLDER: {**COUNTER, "scripts/count.py": b"print('new')\n"}})
+    code, said = owner.cli("catalog", "repair", "counter")
+    assert code == EXIT_OK and f"updated counter from the Hermes catalog @{LATER[:8]}" in said, said
+    logged = owner.orch.intent_log.records[-1]
+    assert logged["action"] == "skill.update" and f"@{NOW[:8]} to @{LATER[:8]}" in logged["why"]
+
+
 def test_a_repair_puts_back_a_deleted_file_and_replaces_an_edit_only_when_told(owner):
     assert owner.install().status_code == 200 and owner.approve().status_code == 200
     (owner.target / "setup.sh").unlink()
     fixed = owner.install(repair=True).json()
     assert fixed["restored"] == ["setup.sh"] and fixed["replaced"] == [] and _files(owner.target) == _served(owner)
+    logged = owner.orch.intent_log.records[-1]
+    assert logged["action"] == "skill.repair" and "put back the files of counter" in logged["why"]
 
     (owner.target / "scripts/count.py").write_bytes(b"print('mine')\n")
     (owner.target / "scripts/extra.py").write_bytes(b"print('added')\n")
@@ -303,3 +314,5 @@ def test_every_shipped_skill_with_code_is_either_offered_as_a_reviewable_package
         scripts = [f["path"] for f in row["files"] if runnable(f["path"])]
         assert ("none of them a Python script" in why) is (not scripts), row["slug"]
     assert (len(rows), len(offered)) == (55, 39)
+    # Its scripts/extract_schema.py reads a workflow file, and says of itself that it is stdlib-only.
+    assert "needs nothing but Python" in hermes_catalog.decision("comfyui")[1]

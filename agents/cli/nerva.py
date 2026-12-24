@@ -6319,7 +6319,8 @@ def _skill_catalog(ns: argparse.Namespace, ctx: Context) -> int:
             if not reply.get("quarantined"):
                 ctx.say("  it is an imported skill: its text is read as data until you vouch for it")
         else:
-            ctx.say(f"{'updated' if status == 'updated' else 'repaired'} {name} from the Hermes catalog @{commit}")
+            moved = status == "updated" or reply.get("previous_commit", reply.get("commit")) != reply.get("commit")
+            ctx.say(f"{'updated' if moved else 'repaired'} {name} from the Hermes catalog @{commit}")
             for key, word in (("restored", "restored"), ("replaced", "replaced your edit of"),
                               ("backed_up", "kept a copy of")):
                 for rel in reply.get(key) or []:
