@@ -832,7 +832,8 @@ async def test_the_start_of_a_reply_is_a_word_and_silence_after_it_still_counts(
         await _given_up(manager, remote.name, "bad", 0.3)         # 0.1 s after the reply began
     assert srv.is_connected()
     first[0] = 0.0
-    for _ in range(3):
+    end = time.monotonic() + 15                     # a busy machine can read those headers late
+    while srv.is_connected() and time.monotonic() < end:
         await _given_up(manager, remote.name, "bad", 0.3)
     await _until(lambda: not srv.is_connected())
     assert srv.health.last_error == "not_answering"

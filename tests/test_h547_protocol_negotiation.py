@@ -90,7 +90,7 @@ async def test_an_older_server_is_agreed_with_by_its_handshake_alone(rig, kind, 
     assert connected["connected"], connected
     listed = await rig.row()
     assert listed["connected"] is True
-    assert listed["protocol"] == {"mode": "auto", "era": "handshake", "version": version,
+    assert listed["protocol"] == {"mode": "auto", "era": "handshake", "version": version, "ping": True,
                                   "server": {"name": "era-fixture", "version": "7.1"}}
     assert _text(await rig.manager.call_tool("read", {"marker": "m"})) == '{"marker": "m"}'
     assert rig.peer.methods() == ["initialize", "notifications/initialized", "tools/list", "tools/call"]
@@ -103,7 +103,7 @@ async def test_a_server_without_a_handshake_is_agreed_with_through_discovery(rig
     connected = await rig.add(kind, "--era", "stateless", "--init-error", str(code))
     assert connected["connected"], connected
     assert (await rig.row())["protocol"] == {
-        "mode": "auto", "era": "stateless", "version": "2026-07-28",
+        "mode": "auto", "era": "stateless", "version": "2026-07-28", "ping": True,
         "server": {"name": "era-fixture", "version": "7.1"}}
     assert _text(await rig.manager.call_tool("read", {"marker": "m"})) == '{"marker": "m"}'
     # One handshake and one discovery; no operation is sent to find out what the server speaks.
@@ -159,7 +159,7 @@ async def test_handshake_only_never_sends_discovery(rig, kind):
     assert refused["connected"] is False and refused["reason"] == "unsupported_protocol_version"
     assert rig.peer.methods() == ["initialize"]
     listed = await rig.row()
-    assert listed["protocol"] == {"mode": "legacy", "era": None, "version": None, "server": None}
+    assert listed["protocol"] == {"mode": "legacy", "era": None, "version": None, "ping": None, "server": None}
     assert listed["tools"] == []
 
 

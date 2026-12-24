@@ -527,7 +527,7 @@ def test_the_memory_verbs_are_in_the_tree_and_the_completion():
     from agents.cli import nerva
 
     assert nerva.command_tree(nerva.build_parser())["memory"] == [
-        "approval", "approve", "off", "on", "pending", "provider", "reject", "reset", "status"]
+        "approval", "approve", "move", "off", "on", "pending", "provider", "reject", "reset", "status"]
     assert "memory) COMPREPLY" in nerva.completion_script("bash")
     assert tuple(memory_tool.RESET_TARGETS) == nerva._MEMORY_RESET_TARGETS
     assert memory_tool.RESET_TARGETS == nerva._MEMORY_STORES

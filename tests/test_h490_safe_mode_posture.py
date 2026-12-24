@@ -436,7 +436,7 @@ def test_no_plugin_is_built_in_safe_mode(monkeypatch):
 
     loads = []
     monkeypatch.setattr(env_provenance, "load_hub_env", lambda: loads.append(1))
-    fake = SimpleNamespace(plugin_manager=MagicMock())
+    fake = SimpleNamespace(plugin_manager=MagicMock(), _runtime_settings={"llm.tool_loop_enabled": True})
     Orchestrator._build_plugins(fake)
     fake.plugin_manager.build.assert_called_once_with(fake)
     assert loads == [] and safe_mode.status()["skipped"] == []

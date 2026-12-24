@@ -2556,7 +2556,7 @@ async def test_build_executor_uses_specific_trusted_desktop_toolrpc_handler():
     result = await executor.execute(task)
 
     assert executor.resolve("toolrpc.desktop_run") is coordinator._approved_desktop_tool_rpc_execute
-    assert executor.resolve("toolrpc.other").__self__ is orch.tool_rpc
+    assert executor.resolve("toolrpc.other") is coordinator._tool_call_execute
     assert result == {
         "status": "failed",
         "reason": "trusted_execution_required",
