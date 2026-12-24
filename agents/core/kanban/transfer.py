@@ -1,12 +1,27 @@
-"""Scoped Nerva board archive export/import shared by Kanban HTTP and CLI."""
+"""Scoped Nerva board archive export/import shared by Kanban HTTP and CLI.
+
+A board moves whole: its cards with their ids, what waits for what, comments, history and
+attachments. What it does not take along is the computer it was on (H685): the claims, processes
+and heartbeats of its workers, the folders its cards worked in, the chats that asked to be told
+about them. That is taken out of the copy before it is archived, and out of a received one again,
+since an archive can come from anywhere.
+
+A received board is always a new one. Its rows are read out of the archive into a database this
+hub makes, so nothing else in the file is kept, and nothing on it starts by itself: a card that
+would have started waits, blocked, until the owner lets it go on.
+"""
 
 from __future__ import annotations
 
 import json
+import ntpath
+import os
+import re
 import shutil
 import sqlite3
 import tempfile
 import time
+from collections import Counter, defaultdict
 from contextlib import closing, suppress
 from pathlib import Path
 
@@ -16,6 +31,94 @@ from .cli_upstream.board_selection import select_board
 from .context import require_context, require_mutation
 from .upstream import kanban_db as kb
 from .upstream.compat import require_scoped_path
+
+#: What names a computer, a process on it or a chat of its owner, by table and column.
+_MACHINE_COLUMNS = {
+    "tasks": ("claim_lock", "claim_expires", "worker_pid", "worker_started_at", "last_heartbeat_at",
+              "current_run_id", "session_id", "workspace_path"),
+    "task_runs": ("claim_lock", "claim_expires", "worker_pid", "worker_started_at", "last_heartbeat_at"),
+}
+#: The same inside the history and the notes of a run, which are JSON, and in the error a dead worker left.
+_MACHINE_JSON = (("task_events", "payload"), ("task_runs", "metadata"))
+_MACHINE_KEYS = frozenset({
+    "pid", "prev_pid", "worker_pid", "worker_started_at", "claimer", "lock", "prev_lock", "stale_lock", "claim_lock",
+    "claim_expires_now", "claim_expires_was", "last_heartbeat_at", "host", "hostname", "session_id", "workspace_path",
+    "cwd", "chat_id", "thread_id", "user_id"})
+_MACHINE_TEXT = (("tasks", "last_failure_error"), ("task_runs", "error"))
+_PID_SAID = re.compile(r"\bpid \d+\b")
+_LOCK_SAID = re.compile(r"\b(stale_lock|lock)=\S+")
+#: A value that is the whole path of a file of that computer. Under a key that names files a path may
+#: hold spaces; anywhere else it must look like nothing but a path, since people write there too.
+_PATH_KEYS = frozenset({"artifacts", "path", "paths", "file", "files", "stored_path"})
+_ABSOLUTE = re.compile(r"(?:/|\\\\|[A-Za-z]:[\\/])[^\r\n]+")
+_ONLY_A_PATH = re.compile(r"(?:/[^/\s]+/|\\\\|[A-Za-z]:[\\/])\S+")
+#: What a board is made of. Nothing else in its database travels: not who asked to be told and where
+#: (``kanban_notify_subs``), not this hub's queue records and approvals (``nerva_*``).
+_TABLES = ("tasks", "task_links", "task_comments", "task_events", "task_runs", "task_attachments")
+_TASK_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}\Z")
+_HELD = "This card came with a board from another place. Read it, then unblock it to let it start."
+
+
+def _without_machine(value, key: str = ""):
+    """*value* (JSON) without the keys that name a computer, and with only the name of a file
+    where it holds a whole path."""
+    if isinstance(value, dict):
+        drop = _MACHINE_KEYS | {"started_at"} if "pid" in value else _MACHINE_KEYS    # when the process started
+        return {name: _without_machine(item, name) for name, item in value.items() if name not in drop}
+    if isinstance(value, list):
+        return [_without_machine(item, key) for item in value]
+    if isinstance(value, str):
+        if key == "error":
+            return _said_without_machine(value)
+        if (_ABSOLUTE if key in _PATH_KEYS else _ONLY_A_PATH).fullmatch(value):
+            return ntpath.basename(value.rstrip("/\\"))    # it splits on both kinds of separator
+    return value
+
+
+def _said_without_machine(text: str) -> str:
+    """What the dispatcher said about a worker, without its process and host."""
+    return _LOCK_SAID.sub(r"\1", _PID_SAID.sub("the worker", text))
+
+
+def _columns(conn: sqlite3.Connection, table: str) -> list[str]:
+    return [row[1] for row in conn.execute(f"PRAGMA table_info({table})")]
+
+
+def _strip_machine_state(conn: sqlite3.Connection) -> None:
+    """Take out of a copy of a board everything that belongs to the computer it was on."""
+    for table, names in _MACHINE_COLUMNS.items():
+        have = [name for name in names if name in _columns(conn, table)]
+        if have:
+            conn.execute(f"UPDATE {table} SET " + ", ".join(f"{name} = NULL" for name in have))  # nosec B608 - fixed names
+    for table, column in _MACHINE_JSON:
+        if column not in _columns(conn, table):
+            continue
+        for ident, text in conn.execute(
+                f"SELECT id, {column} FROM {table} WHERE {column} IS NOT NULL").fetchall():  # nosec B608 - fixed names
+            try:
+                clean = json.dumps(_without_machine(json.loads(text)), ensure_ascii=False)
+            except (TypeError, ValueError, RecursionError):
+                clean = None                                     # not what the board writes there
+            conn.execute(f"UPDATE {table} SET {column} = ? WHERE id = ?", (clean, ident))  # nosec B608 - fixed names
+    for table, column in _MACHINE_TEXT:
+        if column in _columns(conn, table):
+            for ident, text in conn.execute(
+                    f"SELECT id, {column} FROM {table} WHERE {column} IS NOT NULL").fetchall():  # nosec B608 - fixed names
+                conn.execute(f"UPDATE {table} SET {column} = ? WHERE id = ?",  # nosec B608 - fixed names
+                             (_said_without_machine(str(text)), ident))
+
+
+def _only_the_board(conn: sqlite3.Connection) -> None:
+    """Leave a board's own tables and nothing else: who asked to be told, the queue of this hub and
+    the approvals given on it stay here, and so does what a deleted card left behind."""
+    for kind, name in conn.execute("SELECT type, name FROM sqlite_master WHERE type IN ('table', 'view', 'trigger') "
+                                   "AND name NOT LIKE 'sqlite~_%' ESCAPE '~'").fetchall():
+        if name not in _TABLES:
+            quoted = name.replace('"', '""')
+            conn.execute(f'DROP {kind} IF EXISTS "{quoted}"')
+    for table in _TABLES[1:]:
+        for name in {"task_id", "parent_id", "child_id"} & set(_columns(conn, table)):
+            conn.execute(f"DELETE FROM {table} WHERE {name} NOT IN (SELECT id FROM tasks)")  # nosec B608 - fixed names
 
 
 class BoardNotFoundError(FileNotFoundError):
@@ -93,13 +196,19 @@ def export_board_archive(
         raise BoardNotFoundError(f"board {norm_slug!r} does not exist")
     _expected_db_path(norm_slug)
 
-    default_out = context.home.expanduser().resolve() / "kanban" / "exports" / f"{norm_slug}.tar.gz"
+    exports, stamp = context.home.expanduser().resolve() / "kanban" / "exports", time.strftime("%Y%m%d-%H%M%S")
+    names = (f"{norm_slug}-{stamp}{again}.tar.gz" for again in ("", *(f"-{number}" for number in range(2, 1000))))
+    default_out = next(exports / name for name in names if not os.path.lexists(exports / name))
     out_path = resolve_transfer_path(output, default=default_out)
+    if not out_path.name.lower().endswith((".tar.gz", ".tgz")):
+        raise ValueError("name the archive .tar.gz")
+    if os.path.lexists(out_path):
+        raise ValueError(f"{out_path.name} is there already; choose another name, or move it away")
     out_path.parent.mkdir(parents=True, exist_ok=True)
 
-    meta = kb.read_board_metadata(norm_slug)
-    meta.pop("db_path", None)
-    meta["slug"] = norm_slug
+    # The board's own words only: its default folder and project are this computer's.
+    known = kb.read_board_metadata(norm_slug)
+    meta = {"slug": norm_slug, **{key: known.get(key) for key in ("name", "description", "icon", "color", "created_at")}}
     meta_bytes = (json.dumps(meta, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
 
     tasks_count = 0
@@ -114,34 +223,37 @@ def export_board_archive(
             closing(sqlite3.connect(snap_db)) as dst_conn,
         ):
             src_conn.backup(dst_conn)
-            with suppress(sqlite3.OperationalError):
-                row = dst_conn.execute("SELECT COUNT(*) FROM tasks").fetchone()
-                tasks_count = int(row[0]) if row else 0
-            with suppress(sqlite3.OperationalError):
-                row = dst_conn.execute("SELECT COUNT(*) FROM task_comments").fetchone()
-                comments_count = int(row[0]) if row else 0
-            with suppress(sqlite3.OperationalError):
-                dst_conn.execute("DELETE FROM task_notify_subscriptions")
-                dst_conn.execute(
-                    "UPDATE tasks SET workspace_path = NULL WHERE workspace_kind = 'scratch'"
-                )
-                if not include_attachments:
-                    dst_conn.execute("DELETE FROM task_attachments")
-                dst_conn.commit()
+            dst_conn.text_factory = kb._lossy_text
+            tasks_count = int(dst_conn.execute("SELECT COUNT(*) FROM tasks").fetchone()[0])
+            comments_count = int(dst_conn.execute("SELECT COUNT(*) FROM task_comments").fetchone()[0])
+            cards = {row[0] for row in dst_conn.execute("SELECT id FROM tasks")}
+            _only_the_board(dst_conn)
+            _strip_machine_state(dst_conn)
+            if not include_attachments:
+                dst_conn.execute("DELETE FROM task_attachments")
+            for ident, task_id, stored in dst_conn.execute("SELECT id, task_id, stored_path FROM task_attachments").fetchall():
+                dst_conn.execute("UPDATE task_attachments SET stored_path = ? WHERE id = ?",
+                                 (f"{task_id}/{ntpath.basename(stored)}", ident))
+            dst_conn.commit()
+            # What was taken out is still in the file's free pages until it is written anew.
+            dst_conn.execute("PRAGMA journal_mode=DELETE")
+            dst_conn.execute("VACUUM")
 
         archive_files: list[tuple[Path, str]] = [(snap_db, "kanban.db")]
         if include_attachments:
             att_root = require_scoped_path(kb.attachments_root(norm_slug))
             if att_root.is_dir():
-                files, _ = archive_safe.collect_regular_files(att_root)
+                files = [fp for fp in archive_safe.collect_regular_files(att_root)[0]
+                         if _belongs_to(fp.relative_to(att_root), cards)]
                 attachment_files_count = len(files)
                 for fp in files:
                     archive_files.append((fp, f"attachments/{fp.relative_to(att_root).as_posix()}"))
         if include_logs:
             log_root = require_scoped_path(kb.worker_logs_dir(norm_slug))
             if log_root.is_dir():
-                files, _ = archive_safe.collect_regular_files(log_root)
-                for fp in files:
+                for fp in archive_safe.collect_regular_files(log_root)[0]:
+                    if not _belongs_to(fp.relative_to(log_root), cards):
+                        continue
                     archive_files.append((fp, f"logs/{fp.relative_to(log_root).as_posix()}"))
         size_bytes = archive_safe.write_tar_gz(
             out_path,
@@ -165,12 +277,147 @@ def export_board_archive(
     }
 
 
-def _next_available_slug(base_slug: str) -> str:
-    for idx in range(2, 1000):
-        candidate = _managed_slug(f"{base_slug[:56].rstrip('-')}-{idx}")
-        if not kb.board_exists(candidate):
-            return candidate
-    raise BoardAlreadyExistsError(f"board {base_slug!r} already exists and no suffix was free")
+def _belongs_to(rel: Path, cards: set[str]) -> bool:
+    """*rel* is ``<card>/<file>`` (an attachment) or ``<card>.log`` of a card on the board. What a
+    deleted card left on the disk belongs to none."""
+    return rel.parts[0] in cards or rel.parts[0].partition(".")[0] in cards
+
+
+def _new_board_folder(requested: str, *, allow_rename: bool) -> str:
+    """Take a folder for a board that is not there yet and return its name. Making the folder is
+    the claim, so two imports at once never share one and none lands on a board you have."""
+    for number in range(1, 1000):
+        slug = requested if number == 1 else _managed_slug(f"{requested[:56].rstrip('-')}-{number}")
+        if not kb.board_exists(slug):
+            folder = require_scoped_path(kb.board_dir(slug))
+            folder.parent.mkdir(parents=True, exist_ok=True)
+            with suppress(FileExistsError):
+                folder.mkdir()
+                return slug
+        if not allow_rename:
+            raise BoardAlreadyExistsError(f"board {slug!r} already exists")
+    raise BoardAlreadyExistsError(f"board {requested!r} already exists and no suffix was free")
+
+
+def _projects_here() -> set[str]:
+    """The projects this profile knows, by id."""
+    from .upstream import projects_db
+
+    if not projects_db.projects_db_path().is_file():
+        return set()
+    with closing(projects_db.connect()) as conn:
+        return {project.id for project in projects_db.list_projects(conn, include_archived=True)}
+
+
+def _received(staged_db: Path, conn: sqlite3.Connection) -> dict[str, int]:
+    """Copy the rows of a received board into *conn*, a database this hub just made. Only the
+    tables and columns a board has are read, so nothing else in the file (a trigger, an approval,
+    a table of its own) comes along, and only rows that belong to a card."""
+    rows, columns = {}, {}
+    try:
+        with closing(sqlite3.connect(staged_db.resolve().as_uri() + "?mode=ro", uri=True)) as theirs:
+            theirs.text_factory = kb._lossy_text
+            theirs.execute("PRAGMA trusted_schema = OFF")
+            kinds = dict(theirs.execute("SELECT name, type FROM sqlite_master"))
+            if kinds.get("tasks") != "table" or theirs.execute("PRAGMA quick_check(1)").fetchone()[0] != "ok":
+                raise ValueError("the archive does not hold a sound board database")
+            for table in _TABLES:
+                if kinds.get(table) != "table":
+                    continue
+                have = set(_columns(theirs, table)) - set(_MACHINE_COLUMNS.get(table, ()))
+                kept = [row for row in conn.execute(f"PRAGMA table_info({table})").fetchall() if row["name"] in have]
+                columns[table] = [row["name"] for row in kept]
+                number = [row["type"].upper().startswith("INT") for row in kept]
+                rows[table] = theirs.execute(
+                    f"SELECT {', '.join(columns[table])} FROM {table}").fetchall()  # nosec B608 - names from our own schema
+                if not all(value is None or type(value) is (int if whole else str)
+                           for row in rows[table] for value, whole in zip(row, number, strict=True)):
+                    raise ValueError(f"the archive's {table} hold a value a board never writes there")
+    except sqlite3.DatabaseError as exc:
+        raise ValueError("the archive's board database cannot be read") from exc
+    if "id" not in columns["tasks"]:
+        raise ValueError("the archive does not hold a sound board database")
+    at = columns["tasks"].index("id")
+    cards = {row[at] for row in rows["tasks"]}
+    if not all(ident and _TASK_ID.match(ident) for ident in cards):
+        raise ValueError("a card in the archive has an id a board does not use")
+    try:
+        for table, found in rows.items():
+            ends = [columns[table].index(name) for name in ("task_id", "parent_id", "child_id") if name in columns[table]]
+            conn.executemany(
+                f"INSERT INTO {table} ({', '.join(columns[table])}) "  # nosec B608 - names from our own schema
+                f"VALUES ({', '.join('?' for _ in columns[table])})",
+                [row for row in found if all(row[at] in cards for at in ends)])
+    except sqlite3.IntegrityError as exc:
+        raise ValueError("the archive's board does not hold together") from exc
+    if _circular(conn):
+        raise ValueError("cards in the archive wait for each other in a circle")
+    marks = ", ".join("?" for _ in kb.VALID_STATUSES)
+    conn.execute(f"UPDATE tasks SET status = 'triage' WHERE status NOT IN ({marks})",  # nosec B608 - placeholders only
+                 sorted(kb.VALID_STATUSES))
+    return {table: conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] for table in _TABLES}  # nosec B608
+
+
+def _circular(conn: sqlite3.Connection) -> bool:
+    """Whether a card waits, through others, for itself. A board never lets that be linked."""
+    waits, blocks = Counter(), defaultdict(list)
+    for parent, child in conn.execute("SELECT parent_id, child_id FROM task_links"):
+        waits[child] += 1
+        blocks[parent].append(child)
+    free = [card for card in blocks if not waits[card]]
+    while free:
+        for child in blocks.pop(free.pop(), ()):
+            waits[child] -= 1
+            if not waits[child]:
+                free.append(child)
+    return any(waits.values())
+
+
+def _settle_references(conn: sqlite3.Connection, slug: str, files: set[str]) -> tuple[int, int]:
+    """Point each attachment at its file here and drop one whose file did not come; let go of a
+    project this profile does not have. Returns ``(attachments dropped, cards without their project)``."""
+    dropped = 0
+    for ident, task_id, stored, filename in conn.execute(
+            "SELECT id, task_id, stored_path, filename FROM task_attachments").fetchall():
+        name = next((part for part in map(ntpath.basename, (str(stored or ""), str(filename or "")))
+                     if part and f"{task_id}/{part}" in files), None)
+        if name is None:
+            conn.execute("DELETE FROM task_attachments WHERE id = ?", (ident,))
+            dropped += 1
+        else:
+            conn.execute("UPDATE task_attachments SET stored_path = ? WHERE id = ?",
+                         (str(kb.task_attachments_dir(task_id, board=slug) / name), ident))
+    here = _projects_here()
+    foreign = [row[0] for row in conn.execute("SELECT id, project_id FROM tasks WHERE project_id IS NOT NULL")
+               if row[1] not in here]
+    conn.executemany("UPDATE tasks SET project_id = NULL WHERE id = ?", [(ident,) for ident in foreign])
+    return dropped, len(foreign)
+
+
+def _was_in_review(conn: sqlite3.Connection, ident: str) -> bool:
+    """The run a card was in the middle of was a reviewer's."""
+    run = conn.execute("SELECT id FROM task_runs WHERE task_id = ? AND ended_at IS NULL ORDER BY id DESC LIMIT 1",
+                       (ident,)).fetchone()
+    return run is not None and kb._retry_status_for_run(conn, ident, run["id"]) == "review"
+
+
+def _hold(conn: sqlite3.Connection) -> dict[str, int]:
+    """Block every card a dispatcher would start: a board from elsewhere acts only once its owner
+    here let it. A card that waits for another one keeps waiting for it, so nothing else changes."""
+    held = {}
+    for status in ("running", "ready", "review"):
+        rows = [row["id"] for row in conn.execute("SELECT id FROM tasks WHERE status = ?", (status,))]
+        for ident in rows:
+            back = "review" if status == "review" or _was_in_review(conn, ident) else "ready"
+            conn.execute("UPDATE tasks SET status = 'blocked', block_kind = 'needs_input', block_recurrences = 1 "
+                         "WHERE id = ?", (ident,))
+            kb._append_event(conn, ident, "blocked", {"kind": "needs_input", "reason": _HELD, "source_status": back})
+        held[status] = len(rows)
+    return held
+
+
+def _count(number: int, one: str, many: str) -> str:
+    return f"{number} {one if number == 1 else many}"
 
 
 def import_board_archive(
@@ -203,93 +450,84 @@ def import_board_archive(
 
         raw_slug = (slug or "").strip() or str(meta.get("slug") or "imported")
         requested_slug = _managed_slug(raw_slug)
-        renamed = False
-        target_slug = requested_slug
-        if kb.board_exists(target_slug):
-            if not allow_rename:
-                raise BoardAlreadyExistsError(f"board {target_slug!r} already exists")
-            target_slug = _next_available_slug(requested_slug)
-            renamed = True
-
-        final_meta = kb.write_board_metadata(
-            target_slug,
-            name=meta.get("name") if isinstance(meta.get("name"), str) else None,
-            description=meta.get("description") if isinstance(meta.get("description"), str) else None,
-            icon=meta.get("icon") if isinstance(meta.get("icon"), str) else None,
-            color=meta.get("color") if isinstance(meta.get("color"), str) else None,
-        )
-        dest_db = require_scoped_path(_expected_db_path(target_slug))
-        dest_db.parent.mkdir(parents=True, exist_ok=True)
-        with closing(sqlite3.connect(staged_db)) as src_conn, closing(sqlite3.connect(dest_db)) as dst_conn:
-            src_conn.backup(dst_conn)
-
-        for folder, dest_root in (
-            ("attachments", require_scoped_path(kb.attachments_root(target_slug))),
-            ("logs", require_scoped_path(kb.worker_logs_dir(target_slug))),
-        ):
-            src_sub = stage / folder
-            if src_sub.is_dir():
-                files, _ = archive_safe.collect_regular_files(src_sub)
-                for fp in files:
-                    rel = fp.relative_to(src_sub)
-                    dst_fp = require_scoped_path(dest_root / rel)
-                    dst_fp.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copyfile(fp, dst_fp)
-
-    now = int(time.time())
-    tasks_count = 0
-    parked = 0
-    with kb.scoped_current_board(target_slug), closing(kb.connect(board=target_slug)) as conn:
-        t_row = conn.execute("SELECT COUNT(*) AS n FROM tasks").fetchone()
-        tasks_count = int(t_row["n"]) if t_row else 0
-        running_rows = conn.execute("SELECT id FROM tasks WHERE status = 'running'").fetchall()
-        for r in running_rows:
-            if kb.block_task(
-                conn,
-                r["id"],
-                kind="needs_input",
-                reason="imported while running; review before resuming",
-            ):
-                parked += 1
-        with kb.write_txn(conn):
-            conn.execute(
-                "UPDATE tasks SET claim_lock = NULL, worker_pid = NULL, current_run_id = NULL "
-                "WHERE claim_lock IS NOT NULL OR worker_pid IS NOT NULL OR current_run_id IS NOT NULL"
-            )
-            conn.execute(
-                "UPDATE task_runs SET status = 'blocked', outcome = 'interrupted', ended_at = ? "
-                "WHERE ended_at IS NULL",
-                (now,),
-            )
-            with suppress(sqlite3.OperationalError):
-                rows = conn.execute("SELECT id, task_id, filename FROM task_attachments").fetchall()
-                for row in rows:
-                    fname = Path(str(row["filename"])).name
-                    repointed = str(kb.task_attachments_dir(row["task_id"], board=target_slug) / fname)
-                    conn.execute(
-                        "UPDATE task_attachments SET stored_path = ? WHERE id = ?",
-                        (repointed, row["id"]),
-                    )
-        kb.recompute_ready(conn)
+        target_slug = _new_board_folder(requested_slug, allow_rename=allow_rename)
+        words = {key: meta[key] for key in ("name", "description", "icon", "color") if isinstance(meta.get(key), str)}
+        folder = require_scoped_path(kb.board_dir(target_slug))
+        try:
+            _expected_db_path(target_slug)
+            final_meta = kb.create_board(target_slug, **words)
+            with kb.scoped_current_board(target_slug), closing(kb.connect(board=target_slug)) as conn:
+                with kb.write_txn(conn):
+                    counts = _received(staged_db, conn)
+                    cards = {row["id"] for row in conn.execute("SELECT id FROM tasks")}
+                    files = _received_files(stage, target_slug, cards)
+                    dropped, foreign = _settle_references(conn, target_slug, files)
+                kb.recompute_ready(conn)
+                with kb.write_txn(conn):
+                    held = _hold(conn)
+                    conn.execute("UPDATE task_runs SET status = 'blocked', outcome = 'interrupted', ended_at = ? "
+                                 "WHERE ended_at IS NULL", (int(time.time()),))
+                    _strip_machine_state(conn)
+                    homeless = conn.execute(
+                        "SELECT COUNT(*) FROM tasks WHERE workspace_kind != 'scratch' "
+                        "AND status NOT IN ('done', 'archived')").fetchone()[0]
+        except BaseException:
+            shutil.rmtree(folder, ignore_errors=True)    # a whole board, or none
+            raise
 
     if activate:
         select_board(target_slug)
     current = target_slug if activate else _managed_slug(kb.get_current_board())
+    waiting = sum(held.values())
     warnings: list[str] = []
-    if parked:
-        warnings.append(f"Parked {parked} running task(s) in blocked (needs_input) for review.")
+    if waiting:
+        warnings.append(f"{_count(waiting, 'card waits', 'cards wait')} for you, blocked, instead of starting by "
+                        "itself. Read and unblock what should go on here."
+                        + (f" Of these, {_count(held['running'], 'was', 'were')} running on the other computer."
+                           if held["running"] else ""))
+    if homeless:
+        warnings.append(f"{_count(homeless, 'open card', 'open cards')} worked in a folder of the other computer. "
+                        "Give this board its folder here before you let them go on (`nerva kanban boards "
+                        f"set-default-workdir {target_slug} <folder>`, or the board's settings).")
+    if foreign:
+        warnings.append(f"{_count(foreign, 'card', 'cards')} belonged to a project this profile does not have.")
+    if dropped:
+        warnings.append(f"{_count(dropped, 'attachment', 'attachments')} did not come with the archive.")
 
     return {
         "ok": True,
         "board": target_slug,
         "slug": target_slug,
         "name": str(final_meta.get("name") or target_slug),
-        "path": str(dest_db.parent),
-        "renamed": renamed,
+        "path": str(folder),
+        "renamed": target_slug != requested_slug,
         "requested_board": requested_slug,
         "activated": bool(activate),
         "current": current,
-        "parked_running": parked,
-        "counts": {"tasks": tasks_count},
+        "parked_running": held["running"],
+        "held": waiting,
+        "counts": {"tasks": counts["tasks"], "links": counts["task_links"], "comments": counts["task_comments"],
+                   "attachments": counts["task_attachments"] - dropped},
         "warnings": warnings,
     }
+
+
+def _received_files(stage: Path, slug: str, cards: set[str]) -> set[str]:
+    """Copy the attachments (and worker logs) that belong to a received card; the attachments
+    copied, as ``<card>/<name>``."""
+    copied = set()
+    for folder, dest_root in (("attachments", require_scoped_path(kb.attachments_root(slug))),
+                              ("logs", require_scoped_path(kb.worker_logs_dir(slug)))):
+        source = stage / folder
+        if not source.is_dir():
+            continue
+        for path in archive_safe.collect_regular_files(source)[0]:
+            rel = path.relative_to(source)
+            if not _belongs_to(rel, cards):
+                continue
+            target = require_scoped_path(dest_root / rel)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(path, target)
+            if folder == "attachments":
+                copied.add(rel.as_posix())
+    return copied

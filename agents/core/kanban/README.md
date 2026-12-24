@@ -34,6 +34,12 @@ workspace, cannot be listed, searched or changed there, and are read as
 untrusted text. Another card's files, a symbolic link and a secret-looking name
 stay refused.
 
+A board moves between computers as one archive (`transfer.py`, `boards export|import`). Before it is
+written, and again when one arrives, everything of the computer is taken out: claims, processes,
+heartbeats, sessions, workspace paths, chat subscriptions, the `nerva_*` queue and approval tables.
+An arriving board is always a new one, its rows are read into a database made here, and every card a
+dispatcher would start is held (`needs_input`) until the owner unblocks it.
+
 The preserved state API includes boards, durable task/review lifecycle,
 dependencies, atomic claims, stale-run refusal, comments/events, inline
 attachments and notification records. Metadata tools execute off the event

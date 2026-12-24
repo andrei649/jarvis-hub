@@ -338,6 +338,22 @@ and **back up** (`POST /api/admin/backup`, encrypted; keep a copy of the key the
 for what (optionally) leaves the machine, and [SECURITY.md](../SECURITY.md) /
 [THREAT_MODEL.md](THREAT_MODEL.md) for the defenses.
 
+### Move a board to another computer
+
+1. On the old computer: `nerva kanban boards export` (or **Export board** in the board's menu). It can
+   be in use meanwhile. The answer names the archive; it never writes over a file that is there.
+2. Copy the archive into the `kanban` folder of Nerva's data on the new computer.
+3. There: `nerva kanban boards import <archive>` (or **Import board**). You always get a new board; when
+   the name is taken it gets a number.
+
+The cards keep their numbers, their text, what waits for what, their history and attachments. What
+belongs to the old computer stays there: running workers, folders, the chats that asked to be told,
+approvals. Nothing on the new board starts by itself, since the old computer may still be working on
+the same cards: a card that could run is **blocked** until you unblock it, one by one
+(`nerva kanban unblock <card> …`) or by selecting several in the HUD. The answer also says how many
+cards worked in a folder (give the board its folder here), had a project this profile does not know,
+or came without an attachment.
+
 ## 9. Upgrading
 
 See [UPGRADE.md](UPGRADE.md) (Windows `UPDATE.bat`, or `git pull` + `./install.sh

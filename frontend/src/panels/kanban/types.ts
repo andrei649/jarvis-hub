@@ -177,7 +177,9 @@ export interface BoardImportResult {
   renamed: boolean
   requested_board: string
   counts: Record<string, number>
-  /** Human-readable notes (parked tasks, dropped attachments). */
+  /** Cards that could start and wait, blocked, for the owner instead. */
+  held: number
+  /** Human-readable notes (cards that wait, a missing folder or project, dropped attachments). */
   warnings: string[]
 }
 

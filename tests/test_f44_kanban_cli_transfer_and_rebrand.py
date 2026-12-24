@@ -89,7 +89,7 @@ async def test_cli_boards_export_and_import_roundtrip_park_running_and_rename_co
         listed = await execute_command(orch, ["list", "--json"], OWNER)
         assert listed["ok"], listed
         by_id = {row["id"]: row for row in json.loads(listed["output"])}
-        assert by_id[t1]["status"] == "ready"
+        assert by_id[t1]["status"] == "blocked"          # H685: a board from elsewhere starts nothing by itself
         assert by_id[t2]["status"] == "blocked"
         with kb.connect_closing() as conn:
             parked_task = kb.get_task(conn, t2)

@@ -126,7 +126,7 @@ _BOARD_SPECS = [
     ], help="Set the default workspace path for tasks on a board"),
     _cmd("export", [
         _arg("slug", nargs="?", help="Board to export (default: the current board)"),
-        _arg("-o", "--output", help="Archive path (default: ./<slug>.tar.gz)"),
+        _arg("-o", "--output", help="A new .tar.gz inside Nerva's kanban folder (default: kanban/exports/<slug>-<time>.tar.gz)"),
         _arg("--no-attachments", action="store_true", help="Skip attachment files, keeping the archive small"),
         _arg("--include-logs", action="store_true", help="Include per-task worker logs"),
         _json_flag(),
@@ -137,14 +137,15 @@ _BOARD_SPECS = [
         "rebuilt on demand."
     )),
     _cmd("import", [
-        _arg("archive", help="Path to the .tar.gz archive"),
+        _arg("archive", help="Path to the .tar.gz archive, inside Nerva's kanban folder"),
         _arg("--as", dest="as_slug", help="Slug for the imported board (default: from the archive)"),
         _arg("--switch", action="store_true", help="Switch to the imported board afterwards"),
         _json_flag(),
     ], help="Import a board archive as a new board", description=(
         "Import a .tar.gz produced by `nerva kanban boards export`. The board always lands as a "
         "NEW board — the slug gains a numeric suffix if it is already taken — so an import can "
-        "never overwrite or merge into a board you already have."
+        "never overwrite or merge into a board you already have. Nothing on it starts by itself: a "
+        "card that could run waits, blocked, until you unblock it."
     )),
 ]
 

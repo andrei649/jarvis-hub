@@ -165,9 +165,11 @@ def plan_workspace(task, *, board: str | None = None, project_root: str | Path |
         if path.is_symlink() or path.resolve(strict=False) != path:
             raise PermissionError("scratch path redirects outside its managed location")
     elif kind == "dir":
-        if requested is None:
-            raise ValueError("dir workspace needs an absolute path")
-        path = _scope_path(scope, requested)
+        # A card made here got the board's folder when it was made; one that came with a board
+        # from another computer has no folder until this board is given one (H685).
+        if requested is None and board_default is None:
+            raise ValueError("dir workspace needs an absolute path, or a default folder of its board")
+        path = _scope_path(scope, requested or board_default)
     elif kind == "worktree":
         branch = (task.branch_name or "").strip() or f"wt/{task_id}"
         _check_branch(branch)

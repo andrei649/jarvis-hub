@@ -1348,13 +1348,7 @@ def export_board(slug: str, payload: ExportBoardBody):
         raise _error(403, str(exc)) from exc
     except ValueError as exc:
         raise _error(400, str(exc)) from exc
-    return {
-        "ok": True,
-        "slug": res["slug"],
-        "output": res["output"],
-        "size_bytes": res["size_bytes"],
-        "counts": res["counts"],
-    }
+    return res
 
 
 @router.post("/boards/import")
@@ -1367,7 +1361,7 @@ def import_board(payload: ImportBoardBody):
             payload.archive,
             payload.slug,
             activate=payload.switch,
-            allow_rename=False,
+            allow_rename=not (payload.slug or "").strip(),       # a name you chose is that name or none
         )
     except kanban_transfer.BoardNotFoundError as exc:
         raise _error(404, str(exc)) from exc
@@ -1377,12 +1371,7 @@ def import_board(payload: ImportBoardBody):
         raise _error(403, str(exc)) from exc
     except (ValueError, archive_safe.ArchiveRejected) as exc:
         raise _error(400, str(exc)) from exc
-    return {
-        "ok": True,
-        "slug": res["slug"],
-        "current": res["current"],
-        "parked_running": res["parked_running"],
-    }
+    return res
 
 
 @router.post("/boards/{slug}/switch")
