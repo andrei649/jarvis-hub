@@ -160,9 +160,9 @@ def _require_contract(channel: ChannelAdapter) -> None:
     """H090: raises TypeError for an adapter that does not keep the channel contract, so none is
     ever reachable with a send that skips the common gate, resend rule and typed answer, or with
     an outbound path nobody declared a governed kind for."""
-    if not isinstance(channel, ChannelAdapter):
-        return       # not of the hub: a stand-in, whose answers ``_ledgered`` types
     name = type(channel).__name__
+    if not isinstance(channel, ChannelAdapter):
+        raise TypeError(f"{name} is not a ChannelAdapter")
     if not getattr(type(channel).send, "__outbound_safe__", False):
         raise TypeError(f"{name}.send must be a coroutine function: the channel contract wraps it")
     if not isinstance(channel.descriptor, ChannelDescriptor):

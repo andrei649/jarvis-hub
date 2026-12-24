@@ -82,6 +82,44 @@ _CURRENT: contextvars.ContextVar[RuntimeHumanWaitScope | None] = contextvars.Con
 )
 
 
+class PersonWaits:
+    """How many answers of a person the watched turn waits for right now (H090: its typing sign
+    rests meanwhile). It accounts no time and gives no right."""
+
+    __slots__ = ("open",)
+
+    def __init__(self) -> None:
+        self.open = 0
+
+
+_WAITS: contextvars.ContextVar[PersonWaits | None] = contextvars.ContextVar("turn_person_waits", default=None)
+
+
+@contextmanager
+def watch_person_waits() -> Iterator[PersonWaits]:
+    """Count what this block, and the tasks it starts, wait for a person."""
+    waits = PersonWaits()
+    token = _WAITS.set(waits)
+    try:
+        yield waits
+    finally:
+        _WAITS.reset(token)
+
+
+@contextmanager
+def waiting_for_person() -> Iterator[None]:
+    """The turn waits for a person while this block runs."""
+    waits = _WAITS.get()
+    if waits is None:
+        yield
+        return
+    waits.open += 1
+    try:
+        yield
+    finally:
+        waits.open -= 1
+
+
 def _now() -> float | None:
     value = time.monotonic()
     return value if math.isfinite(value) else None
@@ -139,7 +177,8 @@ def native_human_wait_window(*, deadline: float, current: Callable[[], bool]) ->
             and not task.done() and not task.cancelling() and _is_current(current)):
         window = scope._open(task, current, expiry)
     try:
-        yield
+        with waiting_for_person():
+            yield
     finally:
         if scope is not None and window is not None:
             scope._close_window(window)

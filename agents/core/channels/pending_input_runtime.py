@@ -182,9 +182,6 @@ class ChannelPendingRuntime:
         if not confirmed(sent) or not binding.active or not self._allowed(binding.source):
             return False
         self._delivered[prompt.id] = binding
-        quiet = getattr((getattr(self.orch, "channels", None) or {}).get("telegram"), "quiet_typing", None)
-        if callable(quiet):
-            quiet(binding.delivery.get("chat_id"))       # the turn waits for the person now
         return True
 
     def _retire(self, prompt):

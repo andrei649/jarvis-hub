@@ -1723,7 +1723,6 @@ class TelegramChannel(ChannelAdapter):
             if not self._running or generation is not self._pending_callback_generation:
                 delivery_ledger.note_send_failure()
                 return None
-        self.quiet_typing(chat_id)       # the turn waits for the person now
         return message_id
 
     async def _handle_pending_callback(self, callback, generation, hook):
@@ -1771,26 +1770,26 @@ class TelegramChannel(ChannelAdapter):
         markup = card.get("reply_markup")
         if parts is None or (markup is not None and type(markup) is not dict):
             return None
-        for number, part in enumerate(parts):
+        message_id = 0
+
+        async def post(body: dict) -> bool:
+            nonlocal message_id
             if not self._owner_once_live(generation):
-                return None
+                return False
+            response = await self._post(f"{self.api_base}/sendMessage", json=body)
+            response.raise_for_status()
+            message_id = _message_id_of(response)
+            return self._acknowledged(response)
+
+        for number, part in enumerate(parts):
             body = {"chat_id": chat_id, "text": part}
             if number == len(parts) - 1 and markup is not None:
                 body["reply_markup"] = markup
-            try:
-                response = await self._post(f"{self.api_base}/sendMessage", json=body)
-                response.raise_for_status()
-                reply = response.json()
-                result = reply.get("result") if type(reply) is dict and reply.get("ok") is True else None
-                message_id = result.get("message_id") if type(result) is dict else None
-                if type(message_id) is not int or message_id <= 0:
-                    return None
-            except Exception:
+            if not await self.with_retry(functools.partial(post, body)):
                 logger.warning("Owner-once card delivery failed")
                 return None
             if not self._owner_once_live(generation):
                 return None
-        self.quiet_typing(chat_id)       # the turn waits for the owner now
         return message_id
 
     async def send_consent_card(self, chat_id: int, card: dict) -> int | None:
@@ -2168,22 +2167,11 @@ class TelegramChannel(ChannelAdapter):
         except Exception:
             logger.debug("Telegram dead-target heal skipped", exc_info=True)
 
-    def _person_acted(self, up) -> None:
-        """A message or a tap from a chat: a turn there that waited for the person goes on."""
-        tap = up.get("callback_query")
-        msg = tap.get("message") if isinstance(tap, dict) else _update_message(up)
-        chat = msg.get("chat") if isinstance(msg, dict) else None
-        if isinstance(chat, dict):
-            chat_id = chat.get("id")
-            if type(chat_id) is int:
-                self.quiet_typing(chat_id, False)
-
     async def _handle_update(self, up: dict, page: Optional[_Page] = None) -> None:
         """One update: a button tap, an ignored message, a rejection's reason (H487), or a
         turn piece to batch (H117). *page* is when the update's getUpdates page came back
         (see ``_reason_arrival``); None for an update handled outside the poll loop."""
         self._heal_dead_target(up)
-        self._person_acted(up)
         # Decision-inbox button taps arrive as callback_query updates.
         cb = up.get("callback_query")
         if cb:

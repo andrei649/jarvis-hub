@@ -2,14 +2,23 @@ import pytest
 
 from agents.core.automation_contracts import ContractDecision, ContractTemplate, predicate
 from agents.core.channels import manager as manager_mod
+from agents.core.channels.base import ChannelAdapter
+from agents.core.channels.catalog import SHIPPED
 from agents.core.channels.manager import ChannelManager
 
 
-class _FakeTelegram:
-    channel_id = "telegram"
+class _FakeTelegram(ChannelAdapter):
+    descriptor = SHIPPED["telegram"]
 
     def __init__(self):
+        super().__init__("telegram")
         self.sent = []
+
+    async def start(self):
+        self._running = True
+
+    async def stop(self):
+        self._running = False
 
     async def send(self, message, **kwargs):
         self.sent.append((message, kwargs))

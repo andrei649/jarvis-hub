@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import json
 import sys
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -19,6 +20,7 @@ repo_root = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(repo_root))
 sys.path.insert(0, str(repo_root / "agents"))
 
+from agents.core.autonomy.action_approvals import ActionApprovalQueue
 from agents.core.channels import base, delivery_ledger, outbound, outbound_safety
 from agents.core.channels.base import ChannelAdapter
 from agents.core.channels.catalog import SHIPPED
@@ -32,6 +34,7 @@ from agents.core.channels.send_result import KINDS, SendResult
 from agents.core.channels.telegram import TelegramChannel
 from agents.core.channels.voice import VoiceChannel
 from agents.core.channels.web import WebChannel
+from agents.core.native_human_wait import native_human_wait_window
 from tests.reply_hub import OWNER, Hub, until
 
 GROUP, STRANGER = -100500, 666
@@ -454,6 +457,13 @@ def test_an_adapter_that_does_not_keep_the_contract_cannot_be_registered(body, w
     assert manager.channels == {}
 
 
+def test_something_that_is_no_channel_adapter_cannot_be_registered_as_one():
+    manager = ChannelManager()
+    with pytest.raises(TypeError, match="ChannelAdapter"):
+        manager.register(SimpleNamespace(channel_id="web", send=_send, descriptor=SHIPPED["web"]))
+    assert manager.channels == {}
+
+
 def test_a_channel_cannot_declare_a_kind_that_nothing_governs():
     with pytest.raises(ValueError):
         ChannelDescriptor(send_kinds=("channel.anything",))
@@ -528,7 +538,8 @@ async def test_a_slow_telegram_turn_shows_that_it_is_working_until_its_answer_is
         await until(lambda: hub.telegram.lane_usage()["running"] == 0)
         shown = len(wire.of("sendChatAction"))
         await asyncio.sleep(0.12)
-        assert len(wire.of("sendChatAction")) == shown and not hub.telegram._typing_signs
+        assert len(wire.of("sendChatAction")) == shown
+        assert not [task for task in asyncio.all_tasks() if task.get_name() == "telegram-typing"]
 
 
 async def test_the_sign_is_not_shown_to_someone_nerva_does_not_answer_or_for_a_quick_answer(
@@ -563,29 +574,59 @@ async def test_the_sign_is_not_shown_to_someone_nerva_does_not_answer_or_for_a_q
     assert quick.of("sendChatAction") == []
 
 
-async def test_the_sign_rests_while_the_turn_waits_for_the_person(ledger, tmp_path, quick_sign):
-    wire, answer = Wire(), asyncio.Event()
-    hub = _hub(tmp_path, wire)
+@pytest.mark.parametrize("asked_in", ["the chat", "the hub"])
+async def test_the_sign_rests_exactly_as_long_as_the_turn_waits_for_the_person(ledger, tmp_path, quick_sign, asked_in):
+    """A question put in the chat, and a request that only waits in the hub's approvals."""
+    wire, answered, finish = Wire(), asyncio.Event(), asyncio.Event()
+    hub, requests, waiting = _hub(tmp_path, wire), ActionApprovalQueue(), []
 
     async def asks(text, channel="telegram", **kwargs):
-        if text != "the question":
-            return None
-        receipt = await hub.manager.send_pending_card(
-            "telegram", "Which one?", {"inline_keyboard": []}, chat_id=OWNER)
-        assert receipt
-        await answer.wait()
+        if text != "work":
+            waiting.append(text)
+            return
+        if asked_in == "the chat":
+            assert await hub.manager.send_pending_card(
+                "telegram", "Which one?", {"inline_keyboard": []}, chat_id=OWNER)
+            with native_human_wait_window(deadline=time.monotonic() + 30, current=lambda: True):
+                waiting.append(text)
+                await answered.wait()
+        else:
+            waiting.append(requests.request({"tool": "browser.click", "args": {}, "agent": "jarvis",
+                                             "summary": "click", "risk_tier": 2})["id"])
+            await requests.await_decision(waiting[0], timeout=30)
+        await finish.wait()
+
+    def shown() -> int:
+        return len(wire.of("sendChatAction"))
 
     hub.telegram.handler = asks
     async with hub:
-        wire.says("the question")
-        await until(lambda: "Which one?" in wire.texts())
-        shown = len(wire.of("sendChatAction"))
+        wire.says("work")
+        await until(lambda: waiting)
+        await asyncio.sleep(0.05)                                      # one may have been on its way
+        resting = shown()
+        wire.says("/btw is it late?")                                  # another word, not the answer
+        await until(lambda: len(waiting) == 2)
         await asyncio.sleep(0.12)
-        assert len(wire.of("sendChatAction")) <= shown + 1             # one may have been on its way
-        shown = len(wire.of("sendChatAction"))
-        wire.says("the second one")                                    # the person answered
-        await until(lambda: len(wire.of("sendChatAction")) > shown + 1)
-        answer.set()
+        assert shown() == resting
+        # Answered, wherever that was: the turn works on, and says so without a word in the chat.
+        answered.set()
+        if asked_in == "the hub":
+            requests.decide(waiting[0], True, by="owner")
+        await until(lambda: shown() >= resting + 2)
+        finish.set()
+
+
+async def test_a_card_that_asks_the_owner_goes_again_only_when_it_surely_did_not_arrive(ledger, waits, tmp_path):
+    wire = Wire()
+    hub = _hub(tmp_path, wire)
+    async with hub:
+        wire.answers["sendMessage"] = [httpx.ConnectError]
+        assert await hub.telegram.send_consent_card(OWNER, {"text": "May I?"}) == 101
+        assert waits == [0.5] and wire.texts() == ["May I?"] * 2
+        wire.answers["sendMessage"] = [httpx.ReadTimeout]
+        assert await hub.telegram.send_owner_once_card(OWNER, {"text": "Just once?"}) is None
+        assert waits == [0.5] and wire.texts().count("Just once?") == 1
 
 
 async def test_the_turns_of_one_conversation_keep_their_order_on_every_channel(ledger, tmp_path):

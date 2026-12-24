@@ -44,6 +44,7 @@ from types import SimpleNamespace
 from typing import Optional
 
 from ..first_action import note_decision
+from ..native_human_wait import waiting_for_person
 from ..persistence import JsonStore
 from .advisory_judgements import (
     JUDGE_MAX_CONCURRENT as JUDGE_MAX_CONCURRENT,
@@ -346,7 +347,8 @@ class ActionApprovalQueue(AdvisoryJudgements, JsonStore):
             if event is None:
                 event = self._events[action_id] = asyncio.Event()
         try:
-            await asyncio.wait_for(event.wait(), timeout=timeout)
+            with waiting_for_person():
+                await asyncio.wait_for(event.wait(), timeout=timeout)
         except asyncio.TimeoutError:
             # The same lock as decide(): only the winner may close a pending card.
             with self._lock:

@@ -19,6 +19,8 @@ from agents.core.autonomy.queue import TaskQueue, TaskStatus
 from agents.core.autonomy.worker import AutonomyWorker
 from agents.core.channel_inbox import ChannelInboxStore
 from agents.core.channel_reply import ChannelReplyBroker
+from agents.core.channels.base import ChannelAdapter
+from agents.core.channels.catalog import SHIPPED
 from agents.core.channels.gateway import Gateway
 from agents.core.channels.manager import ChannelManager
 from agents.core.kernel import Decision, Verdict
@@ -124,11 +126,18 @@ async def test_approved_channel_reply_sends_and_records_outbound(tmp_path):
     inbox = ChannelInboxStore(tmp_path / "inbox.json")
     inbound = inbox.record_inbound("telegram", "ping", sender="42", metadata={"chat_id": 99})
 
-    class FakeTelegram:
-        channel_id = "telegram"
+    class FakeTelegram(ChannelAdapter):
+        descriptor = SHIPPED["telegram"]
 
-        def __init__(self):
+        def __init__(self, name="telegram"):
+            super().__init__(name)
             self.sent = []
+
+        async def start(self):
+            self._running = True
+
+        async def stop(self):
+            self._running = False
 
         async def send(self, message, **kwargs):
             self.sent.append((message, kwargs))
@@ -157,10 +166,7 @@ async def test_approved_channel_reply_sends_and_records_outbound(tmp_path):
     # A removed platform fails closed at every seam, even with an adapter registered
     # under its name: the inbox does not store it, the generic send and the governed
     # reply transport refuse it, and an approved task written for it is blocked.
-    class FakeRemoved(FakeTelegram):
-        channel_id = "email"
-
-    removed = FakeRemoved()
+    removed = FakeTelegram("email")
     manager.register(removed)
     assert inbox.record_inbound("email", "hello", sender="ana@example.com",
                                 metadata={"to": "ana@example.com"}) is None

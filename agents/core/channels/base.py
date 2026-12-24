@@ -24,6 +24,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Hashable
 from typing import Any, Callable, ClassVar, Optional
 
+from ..native_human_wait import PersonWaits, watch_person_waits
 from .chat_lanes import ChatLanes
 from .descriptor import ChannelDescriptor
 from .reconnect import ChannelHealth
@@ -89,15 +90,6 @@ def _outbound_safe(send):
 
     safe_send.__outbound_safe__ = True
     return safe_send
-
-
-class _TypingSign:
-    """One turn's typing sign in one chat; quiet while the turn waits for the person."""
-
-    __slots__ = ("quiet",)
-
-    def __init__(self) -> None:
-        self.quiet = False
 
 
 class ChannelAdapter(ABC):
@@ -236,28 +228,24 @@ class ChannelAdapter(ABC):
 
     @contextlib.asynccontextmanager
     async def typing(self, target: Optional[Hashable]):
-        """Show *target* that an answer is being worked on, until the block ends. The sign is
-        cosmetic: a platform that does not take it changes nothing."""
+        """Show *target* that an answer is being worked on, until the block ends. It rests while the
+        turn waits for a person's answer. The sign is cosmetic: a platform that does not take it
+        changes nothing."""
         if target is None or not self.descriptor.supports_typing:
             yield
             return
-        sign = _TypingSign()
-        signs = self.__dict__.setdefault("_typing_signs", {})
-        signs.setdefault(target, []).append(sign)
-        ended = asyncio.Event()
-        beat = asyncio.create_task(self._keep_typing(target, sign, ended), name=f"{self.channel_id}-typing")
-        try:
-            yield
-        finally:
-            ended.set()
-            beat.cancel()
-            signs[target].remove(sign)
-            if not signs[target]:
-                del signs[target]
-            # Not later than the turn: a sign shown after the answer would announce another one.
-            await asyncio.wait({beat}, timeout=1.0)
+        with watch_person_waits() as waits:
+            ended = asyncio.Event()
+            beat = asyncio.create_task(self._keep_typing(target, waits, ended), name=f"{self.channel_id}-typing")
+            try:
+                yield
+            finally:
+                ended.set()
+                beat.cancel()
+                # Not later than the turn: a sign shown after the answer would announce another one.
+                await asyncio.wait({beat}, timeout=1.0)
 
-    async def _keep_typing(self, target: Hashable, sign: _TypingSign, ended: asyncio.Event) -> None:
+    async def _keep_typing(self, target: Hashable, waits: PersonWaits, ended: asyncio.Event) -> None:
         pause = TYPING_AFTER_S
         while True:
             with contextlib.suppress(asyncio.TimeoutError):
@@ -265,17 +253,12 @@ class ChannelAdapter(ABC):
             if ended.is_set():
                 return
             pause = TYPING_EVERY_S
-            if sign.quiet:
+            if waits.open:
                 continue
             try:
                 await self._show_typing(target)
             except Exception as exc:
                 logger.debug("Channel %s: no typing sign (%s)", self.channel_id, type(exc).__name__)
-
-    def quiet_typing(self, target: Hashable, quiet: bool = True) -> None:
-        """The turns of *target* wait for the person now (*quiet*), or go on."""
-        for sign in self.__dict__.get("_typing_signs", {}).get(target, ()):
-            sign.quiet = quiet
 
     # ── one conversation at a time ───────────────────────────────────────────────
 

@@ -33,6 +33,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from agents.core.channels.base import ChannelAdapter
+from agents.core.channels.catalog import SHIPPED
 from agents.core.channels.manager import ChannelManager
 from agents.core.webhooks import WebhookStore
 from tests.test_h10_8_webhooks import _ADMIN, _hook, hub  # noqa: F401  (hub is a fixture)
@@ -54,11 +56,12 @@ def _at(hour: int) -> float:
     return datetime(2026, 9, 24, hour, tzinfo=app_schedule_timezone()).timestamp()
 
 
-class _Recorder:
+class _Recorder(ChannelAdapter):
     """A channel adapter that keeps what it was handed and answers *answer*."""
 
     def __init__(self, channel_id: str, answer: bool = True) -> None:
-        self.channel_id = channel_id
+        super().__init__(channel_id)
+        self.descriptor = SHIPPED[channel_id]
         self.answer = answer
         self.sent: list[dict] = []
 
