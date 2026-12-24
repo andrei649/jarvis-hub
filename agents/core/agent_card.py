@@ -117,17 +117,28 @@ def picture(agent: str) -> dict[str, str] | None:
     return {"digest": _digest(data), "data_url": "data:image/png;base64," + base64.b64encode(data).decode("ascii")}
 
 
-def card(orch: Any, agent: str) -> dict[str, Any]:
+def _saved_role(orch: Any, agent: str) -> str:
+    from .agent_overrides import table_of
+
+    saved = (table_of(orch) or {}).get(agent) or {}
+    return saved.get("role") or ""
+
+
+def card(orch: Any, agent: str, role: str = "") -> dict[str, Any]:
     """``path`` (the folder of the persona in use), ``description``, ``skill_count`` and ``picture``
-    (its digest, so a page asks for the picture only when it changed; None without one)."""
+    (its digest, so a page asks for the picture only when it changed; None without one).
+
+    A persona without a description of its own is described by its role: *role* when the caller
+    lists the agent with one, else the role the owner saved, else the persona's archetype."""
     from .agent import soul_path_for
-    from .soul_edit import description_in
+    from .soul_edit import archetype_in, description_in
 
     persona = soul_path_for(agent)
     try:
-        description = description_in(persona.read_text(encoding="utf-8")) or ""
+        text = persona.read_text(encoding="utf-8")
     except (OSError, UnicodeError):
-        description = ""
+        text = ""
+    description = description_in(text) or role or _saved_role(orch, agent) or archetype_in(text)
     skills = getattr(orch, "skills", None)
     mine = getattr(skills, "get_skills_for_agent", None)
     data = _read(agent)

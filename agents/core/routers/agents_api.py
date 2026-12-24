@@ -104,11 +104,11 @@ async def api_agents():
     # Off the event loop: the route preview reads the settings store.
     states = await asyncio.to_thread(
         lambda: [readiness(orch, row["id"], enabled=row.get("enabled") is not False) for row in agents])
-    cards = await asyncio.to_thread(lambda: [agent_card.card(orch, row["id"]) for row in agents])      # H244
+    cards = await asyncio.to_thread(lambda: [agent_card.card(orch, row["id"], row.get("role") or "") for row in agents])  # H244
     if kept_apart():        # a guest learns the state, not the owner's servers, settings, folders or admin pages
         states = [{**state, "detail": "", "fix": None} for state in states]
         cards = [{**row, "path": ""} for row in cards]
-    agents = [{**row, "readiness": state, **card, "description": card["description"] or row.get("role") or ""}
+    agents = [{**row, "readiness": state, **card}
               for row, state, card in zip(agents, states, cards, strict=True)]
     return shown_json({"agents": agents})
 

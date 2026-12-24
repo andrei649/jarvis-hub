@@ -69,7 +69,8 @@ Open an agent (its row in the Console's **Agents** list) to see its folder, its 
 many skills it can use, and to **give it a picture**: a PNG, JPEG or WebP up to 4 MB. Nerva keeps a
 small copy of the pixels only, without the place or the camera the file may name, in your data
 folder. A rename and a retirement keep the picture; **Remove picture** brings the glyph back.
-`nerva agents list` shows the folder, the description and the skills in the terminal.
+`nerva agents list` shows the folder, the description and the skills in the terminal. An agent whose
+persona has no description of its own is described by its role.
 
 ### Give Howard your message history
 

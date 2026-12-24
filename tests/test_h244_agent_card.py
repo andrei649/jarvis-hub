@@ -8,12 +8,13 @@ from __future__ import annotations
 
 import base64
 import io
+import tarfile
 
 import pytest
 from PIL import Image
 
 from agents.core import agent_card
-from tests.test_agent_roster_routes import HDR, boot, env, http, hub  # noqa: F401
+from tests.test_agent_roster_routes import HDR, _nerva, boot, env, http, hub  # noqa: F401
 
 PLACE = b"44.4268 N, 26.1025 E"
 
@@ -140,3 +141,49 @@ def test_the_terminal_lists_what_each_agent_is_for(http, monkeypatch):  # noqa: 
     line = nerva._agent_line({**row, "description": "Looks after the family", "skill_count": 1})
     assert line.splitlines()[0].startswith("frigga  Frigga")
     assert line.splitlines()[1].strip() == f"Looks after the family · 1 skill · {row['path']}"
+
+
+def test_the_roster_and_the_terminal_say_what_a_shipped_agent_is_for(http):  # noqa: F811
+    """No shipped persona has a description line: its role stands for one, as in GET /api/agents."""
+    saved = http.put("/api/admin/agents/frigga", json={"updates": {"role": "Keeps the family calendar"}}, headers=HDR)
+    assert saved.status_code == 200, saved.text
+    retired = http.post("/api/admin/agents/gecko/retire", json={"confirm": "gecko"}, headers=HDR)
+    assert retired.status_code == 200, retired.text
+
+    rows = {row["id"]: row for row in http.get("/api/admin/agents/roster", headers=HDR).json()["agents"]}
+    assert [ident for ident, row in rows.items() if not row["description"]] == []
+    assert rows["frigga"]["description"] == "Keeps the family calendar" == _row(http)["description"]
+    assert rows["gecko"]["status"] == "retired" and rows["gecko"]["description"] == "Markets Plus Capital"
+
+    code, out, err = _nerva(["agents", "list"], http)
+    assert code == 0, err
+    lines = out.splitlines()
+    for ident, row in rows.items():
+        at = next(i for i, line in enumerate(lines) if line.startswith(f"{ident}  "))
+        count = row["skill_count"]
+        assert lines[at + 1].strip() == (
+            f"{row['description']} · {count} skill{'' if count == 1 else 's'} · {row['path']}")
+
+
+def test_a_personas_own_description_comes_before_its_role_and_a_rename_and_a_backup_keep_the_picture(  # noqa: F811
+        http, tmp_path):
+    from agents.core import backup
+    from agents.core.agent import soul_path_for
+
+    soul = soul_path_for("frigga").read_text(encoding="utf-8")
+    edited = soul.replace("---\n", "---\ndescription: Looks after the family\n", 1)
+    assert http.put("/api/admin/agents/frigga/soul", json={"content": edited}, headers=HDR).status_code == 200
+    digest = _put(http, _url(_file())).json()["picture"]
+    renamed = http.post("/api/admin/agents/frigga/rename", json={"name": "Freya"}, headers=HDR)
+    assert renamed.status_code == 200, renamed.text
+    for route in ("/api/agents", "/api/admin/agents/roster"):
+        row = _row(http, route=route)
+        assert (row["name"], row["description"], row["picture"]) == ("Freya", "Looks after the family", digest)
+        assert row["path"] == str(soul_path_for("frigga").parent)
+
+    made = backup.create_backup(out_dir=str(tmp_path / "copies"), encrypt=False)
+    with tarfile.open(made["archive"]) as archive:
+        kept = [name for name in archive.getnames() if name.endswith("agent_pictures/frigga.png")]
+        assert len(kept) == 1
+        data = archive.extractfile(kept[0]).read()
+    assert base64.b64encode(data).decode() == _kept(http)["data_url"].split(",", 1)[1]

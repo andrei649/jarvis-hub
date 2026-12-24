@@ -86,15 +86,26 @@ def description_of(agent: Any) -> str:
     return _description((getattr(agent, "soul", None) or {}).get("meta"))
 
 
-def description_in(content: str) -> str:
-    """The ``description`` in a SOUL file's front-matter, as :func:`description_of`."""
+def _front_matter(content: str) -> Any:
     try:
         from .cognition.frontmatter import parse_frontmatter
 
         meta, _body = parse_frontmatter(content)
     except Exception:
-        return ""
-    return _description(meta)
+        return None
+    return meta
+
+
+def description_in(content: str) -> str:
+    """The ``description`` in a SOUL file's front-matter, as :func:`description_of`."""
+    return _description(_front_matter(content))
+
+
+def archetype_in(content: str) -> str:
+    """The ``archetype`` in a SOUL file's front-matter: the role a persona gives itself."""
+    meta = _front_matter(content)
+    text = meta.get("archetype") if isinstance(meta, dict) else None
+    return " ".join(text.split())[:DESCRIPTION_CHARS] if isinstance(text, str) else ""
 
 
 def agent_folder(agent_id: str) -> str | None:
