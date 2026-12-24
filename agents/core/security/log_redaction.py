@@ -115,9 +115,18 @@ matches canonical UUIDs and 40-char git SHAs, so log lines carrying a
 ``session_id``/``run_id``/commit will show ``[REDACTED:high_entropy_secret]``
 in place of that id. Now that uvicorn's access logger is covered too, that also
 applies to request paths: ``/api/run/<uuid>`` logs as
-``[REDACTED:high_entropy_secret]`` (the class includes ``/``, so the mask can
-swallow surrounding path segments as well). That is a real debuggability cost
-and it is the price of catching an unknown-vendor key. The pattern set is **not** narrowed here — a
+``/api/run/[REDACTED:high_entropy_secret]`` (the class includes ``/``, so the mask can
+swallow the path segments around it; only the folders in front of the part in doubt are
+kept, and only in a path from the root). That is a real debuggability cost
+and it is the price of catching an unknown-vendor key. A path or a dated file name in
+plain words stays readable: the validator tells it by its words
+(``scanner._where_a_key_starts``). That has a price too, measured in
+``scanner.looks_like_high_entropy_secret``: in a long path one random part of 16 letters of
+one case is logged as written in about 0.01 % of cases, one of 12 in 0.1 %, one of 8 in 2 %,
+and always when it has no more than five letters, four letters and digits or six digits.
+A passphrase of plain words joined by ``-`` or ``_`` mostly reads as a name; it is masked
+where the text around it says what it is (``password: …``, ``--pass …``, ``-p …``, the login
+of an address), not in every way that can be said. The pattern set is **not** narrowed here — a
 deployment that cannot pay it turns the filter off wholesale with
 ``JARVIS_LOG_REDACTION=0`` and accepts the consequence explicitly.
 """

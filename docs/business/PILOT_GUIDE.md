@@ -795,15 +795,13 @@ acolo după politica de retenție a companiei.
 
 ```bash
 journalctl -u jarvis-hub --since "8 days ago" | grep 'nightly backup'
-#   … INFO  jarvis.orchestrator  nightly backup: [REDACTED:high_entropy_secret].tar.gz.enc (61440 bytes), pruned 1
+#   … INFO  jarvis.orchestrator  nightly backup: jarvis-backup-20261224T021011_123456Z_a1b2c3.tar.gz.enc (61440 bytes), pruned 1
 #   … WARNING  jarvis.orchestrator  nightly backup failed     ← motivul urmează în traceback
 nerva-run -m agents.core.backup list               # arhiva cea mai nouă trebuie să fie de azi-noapte
 ```
 
-Numele arhivei apare mascat (`[REDACTED:high_entropy_secret]`): filtrul de secrete al jurnalului
-maschează orice șir lung care pare aleator (§17); `backup list` îl arată întreg. Un rând cu
-`.tar.gz` în loc de `.tar.gz.enc` este o copie necriptată, făcută cu `--plain` sau de o versiune mai
-veche: conține secretele în clar și nu poate fi descărcată din interfață. Dacă rândul spune
+Un rând cu `.tar.gz` în loc de `.tar.gz.enc` este o copie necriptată, făcută cu `--plain` sau de o
+versiune mai veche: conține secretele în clar și nu poate fi descărcată din interfață. Dacă rândul spune
 `the backup key cannot be kept in …`, directorul `JARVIS_KEY_DIR` nu poate fi scris și nu s-a făcut
 nicio copie.
 
@@ -992,14 +990,40 @@ bucată, nu în flux — interfața spune asta.
 | Rând | Ce înseamnă |
 |---|---|
 | `INFO httpx HTTP Request: POST http://127.0.0.1:8000/v1/chat/completions "HTTP/1.1 500 Internal Server Error"` | Adresa exactă apelată și codul HTTP primit de la serverul de model (rândul vine chiar înaintea celui de mai jos). |
-| `ERROR jarvis.llm.base LM Studio request failed — serving a degraded reply: [REDACTED:high_entropy_secret] \| server said: {…}` | Serverul a răspuns cu o eroare (`model_error`). După `server said:` este textul serverului de model. Partea mascată este mesajul bibliotecii HTTP (cod, adresă și un link spre documentația codului HTTP): linkul seamănă cu un secret, iar filtrul jurnalului maschează tot mesajul — adresa și codul sunt în rândul `httpx` de deasupra. |
+| `ERROR jarvis.llm.base LM Studio request failed — serving a degraded reply: Server error '500 Internal Server Error' for url 'http://127.0.0.1:8000/v1/chat/completions' … \| server said: {…}` | Serverul a răspuns cu o eroare (`model_error`). Mesajul bibliotecii HTTP dă codul și adresa, apoi un link spre documentația codului HTTP. După `server said:` este textul serverului de model. |
 | `WARNING jarvis.llm.base LM Studio unreachable — serving a degraded reply: All connection attempts failed` | Serverul nu poate fi contactat (`model_unreachable`). |
 | `INFO nerva.workspace.llm workspace posture: the lm-studio model server does not answer` | Verificarea cipului nu a primit niciun răspuns de la server. |
 
-`[REDACTED:high_entropy_secret]` apare și în alte rânduri: filtrul de secrete al jurnalului maschează
-orice șir lung de litere, cifre, `/`, `-` și `_` care pare aleator (chei, identificatori, căi cu cifre
-precum numele arhivelor de backup sau `business/files/12.bin`). Este intenționat; nu îl opriți pe un
-pilot (`JARVIS_LOG_REDACTION=0` ar lăsa secretele în jurnal).
+`[REDACTED:high_entropy_secret]` apare în unele rânduri: filtrul de secrete al jurnalului maschează
+orice șir lung de litere, cifre, `/`, `-` și `_` care pare aleator (chei, identificatori ca
+`3f2504e0-4f89-11d3-9a0c-0305e82c3301`). Dintr-o cale completă rămân vizibile dosarele dinaintea părții
+suspecte (`/api/run/[REDACTED:high_entropy_secret]`). Este intenționat; nu îl opriți pe un pilot
+(`JARVIS_LOG_REDACTION=0` ar lăsa secretele în jurnal). Cele mai multe căi și nume de fișiere din cuvinte
+obișnuite, ca numele arhivelor de backup sau `business/files/12.bin`, rămân lizibile. Un nume neobișnuit
+este mascat uneori: din 210 căi personale și de server inventate pentru măsurare, 8 % (`Dostoyevsky`,
+`traefik`); dintre căile de sistem ale unui Linux, 28 %. O cerere de aprobare cu un astfel de nume se
+aprobă din Decision Inbox, în interfața web, nu de pe telefon.
+
+Filtrul nu este o garanție. Un text aleator pus într-o cale lungă trece uneori drept cuvânt și apare în
+jurnal. Măsurat pe mii de chei generate, trec:
+
+| Ce stă în cale sau în nume | Cât trece |
+|---|---|
+| cel mult 5 litere, 4 litere și cifre sau 6 cifre; un hash de 6–7 caractere hexazecimale | (aproape) mereu |
+| 8 / 12 / 16 litere aleatoare | 2 % / 0,1 % / 0,01 % |
+| 8 litere și cifre aleatoare | sub 0,4 % |
+| o parolă de început ca `Kak66932` sau `Jili4066` | cel mult 1 % |
+| 8 litere făcute să poată fi pronunțate; două silabe și două cifre | 20–57 %; 12 % |
+| trei sau mai multe grupuri de cel puțin 4 caractere | cel mult 0,2 % |
+| trei grupuri, unele de 3 litere | 1–2 % |
+| două grupuri de 4 sau 5 caractere (numai hexazecimale: 0,15 %) | 0,5–6 % |
+| două grupuri de 3 litere | 12 % |
+
+După un cuvânt ca `password` sau `recovery-codes` în aceeași cale procentele scad mult (8 litere: 0,3 %).
+O parolă din cuvinte legate cu `-` sau `_` arată ca un nume de fișier și trece de cele mai multe ori. Este
+mascată când textul din jur spune ce este: `password: …`, `--pass …`, `-p …`, `parola este …`,
+`https://nume:…@server`; nu există o listă completă a felurilor în care se poate spune asta. Nu puneți
+parole sau coduri în nume de fișiere.
 
 **Email (`502 smtp_failed`, cu `reason`).**
 

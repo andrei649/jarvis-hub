@@ -96,13 +96,17 @@ def untrusted_lines(text: Any, *, width: int = 300, max_lines: int = 12) -> list
 
 
 def looks_like_secret(text: str) -> bool:
-    """Whether a typed answer looks like a key or token (never sent as an answer)."""
+    """Whether a typed text looks like a key or token (never sent as an answer).
+
+    A long value after a word such as key, code or password counts also when it reads as a name:
+    a passphrase in plain words does.
+    """
     if _KEY_SHAPES.search(text):
         return True
     try:
-        from agents.core.security.scanner import SecretScanner, looks_like_high_entropy_secret
+        from agents.core.security.scanner import SecretScanner, states_a_secret
 
-        if any(looks_like_high_entropy_secret(token) for token in text.split()):
+        if states_a_secret(text):
             return True
         return bool(SecretScanner().scan(text).findings)
     except Exception:

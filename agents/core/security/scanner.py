@@ -18,14 +18,16 @@ import logging
 import math
 import os
 import re
+from functools import lru_cache
 from typing import Callable
 
+from .plain_words import KNOWN_WORDS, LIKELIER, PICTURE_PREFIXES
 from .types import ScanFinding, ScanResult, ThreatLevel
 
 logger = logging.getLogger("jarvis.scanner")
 
 _EXTRA_PATTERNS_ENV = "JARVIS_SCANNER_EXTRA_PATTERNS"
-SCANNER_RULESET_VERSION = "2026-07-15.1"
+SCANNER_RULESET_VERSION = "2026-12-24.2"
 
 
 def _extra_patterns_from_env(env=None) -> dict:
@@ -55,16 +57,216 @@ _HIGH_ENTROPY_RUN = re.compile(r"[A-Za-z0-9+/_-]{32,}")
 # base64 tends toward ~5–6 bits/char; English words sit well below ~3.5.
 _MIN_ENTROPY_BITS = 3.6
 
+# A path, a branch or a dated file name is a long run of the same characters, and masked it left
+# the owner a request to approve that did not say which file. See _where_a_key_starts.
+#
+# The evidence that a part of a run is a word is counted in fifths of a bit (see plain_words.py for the
+# table), against what it takes: more for a longer text, which would be a better key.
+_BIT = 5
+_TAKES_A_LETTER = 4
+_TAKES_MORE = 2        # besides, for each letter after the eighth
+_KNOWN = 12            # a listed word, whatever its letters
+_ALTERNATES = 3        # for each letter of panorama: passwords made to be pronounced look like that
+_CAPITALISED = 20      # Skoda: a random key hardly ever has its only capital in front
+_SLACK = 25            # how much may be missing in one place, over any number of neighbours
+_SLACK_AFTER = 4       # the same after a part such as "password" or "recovery-codes"
+_LONGEST_WORD = 24
+# What a text that is no word takes, for each of its characters: with the slack above, one such part
+# passes when it has five letters, six digits, or four characters of both cases, and no more.
+_DIGIT, _LETTER, _MIXED_LETTER = 4, 5, 6
+_GLUED = 10            # an unknown word with a number or another word at its end
+_SHORT_HASH = 20
+_PICTURE = 12          # the number of DSC01234
+_MOST_DIGITS = 10      # outside dates, in a whole run
+_ALTERNATING = re.compile(r"[^aeiouy]?(?:[aeiouy][^aeiouy]){3,}[aeiouy]?")
+# iCloud, MainActivity, PDFViewer
+_JOINED = re.compile(r"(?:[A-Z]{2,8}|[a-z]{1,19})?(?:[A-Z][a-z]{1,19}){1,5}[A-Z]{0,3}")
+_JOINED_WORDS = re.compile(r"[A-Z]?[a-z]+|[A-Z]+")
+_NUMBERED = re.compile(r"([A-Za-z]+)(\d{1,6})")
+_MEASURE = re.compile(r"(\d{1,4})([A-Za-z]+)")
+_PLAIN_NUMBER = re.compile(r"\d{3,4}x\d{3,4}|[Ss]\d\d?[Ee]\d\d?")  # 1920x1080, S02E05
+_HASH = re.compile(r"(?!\d+$)[0-9a-f]{6,7}")
+_YEAR = re.compile(r"19[5-9]\d|20[0-4]\d")
+# 2026-12-24, 20261224_101112, 20261224T101112_123456Z
+_DATE = re.compile(
+    r"(?<![A-Za-z0-9])(?:19|20)\d\d([_-]?)(?:0[1-9]|1[0-2])\1(?:0[1-9]|[12]\d|3[01])"
+    r"(?:[T_-]?(?:[01]\d|2[0-3])([_-]?)[0-5]\d(?:\2[0-5]\d(?:[_-]?\d{3}(?:\d{3})?)?)?Z?)?(?![A-Za-z0-9])")
+_LONGEST_NAME = 4096  # a path is no longer on Linux, and the time to judge one stays small
+
+_SECRET_WORDS = (
+    r"(?:key|token|passw(?:or)?d|pwd|passphrase|passcode|passkey|secret|credential|licen[cs]e|recovery|mnemonic"
+    r"|parol[a\u0103]|psk)s?")
+_NAMES_A_SECRET = re.compile(_SECRET_WORDS + r"$|codes$", re.IGNORECASE)
+# Between such a word and its value: quotes, escaped or not, brackets, Markdown marks, arrows. Not "/",
+# "." or "~", which begin a path.
+_MARKS = " \t\r\n\"'`\\*_:=<>[](){}|,;%-\u2013\u2014\u2192"
+_MOST_MARKS = 16
+# --key VALUE, "password": "VALUE", {\"token\": \"VALUE\"}, KEY == VALUE, **Password** -> VALUE, password (old): VALUE
+_ENDS_IN_SECRET = re.compile(
+    r"(?:" + _SECRET_WORDS + r"|(?<=[_-])(?:pass|pw|auth)|requirepass|masterauth)(?:\s*\([^()\n]{0,40})?$", re.IGNORECASE)
+# the password for the old laptop is VALUE, parola mea este VALUE, key_id=VALUE, dbPass: VALUE
+_SAYS_WHAT_FOLLOWS = re.compile(r"\b(?:is|was|are|este|e|era)$", re.IGNORECASE)
+_NAMES_WHAT_FOLLOWS = re.compile(
+    r"(?:" + _SECRET_WORDS + r"|pass|(?<![A-Za-z])pw|auth|chei[ae]?|seed)(?![a-z])", re.IGNORECASE)
+_OPTION_FOR_A_SECRET = re.compile(
+    # -p VALUE, as sshpass, docker login and unzip take it (mkdir -p takes a folder); -k and -a of two others
+    r"""(?P<p>(?<!mkdir)\s-[pP]\s*["']?)$|\b(?:redis-cli|openssl)\b[^\n]{0,80}\s-[akK]\s*["']?$"""
+    # curl -u name:VALUE, smbclient -U name%VALUE
+    r"""|\s(?:-[uU]|--(?:proxy-)?user)[\s=]*["']?[^\s:"'%]+[:%]$""")
+# The same words, and code, with up to 40 characters of the same line in between
+_VALUE_LATER = re.compile(
+    r"(?:" + _SECRET_WORDS + r"""|pass|(?<![A-Za-z])(?:cod(?:e|es|ul)?|chei[ae]?))\b[^\n]{0,39}[\s"'`=:(]$""", re.IGNORECASE)
+_LOOK_BACK = 120
+# https://name:VALUE@host, https://VALUE@host
+_IN_A_LOGIN = re.compile(r"://[^\s/@]*$"), re.compile(r"[^\s/@]{0,80}@")
+# mysqldump -pVALUE
+_GLUED_TO_ITS_OPTION = re.compile(r"-[pP][^/]+")
+# echo VALUE | docker login --password-stdin
+_READ_AS_A_PASSWORD = re.compile(
+    r"""["']?\s*\|[^\n|]{0,120}?(?:password-stdin|passphrase-fd|passwd|sudo\s[^\n|]{0,40}?-S\b)""")
+
 
 def shannon_entropy(value: str) -> float:
     """Shannon entropy of `value` in bits per character (0 for empty)."""
     if not value:
         return 0.0
-    counts: dict[str, int] = {}
-    for ch in value:
-        counts[ch] = counts.get(ch, 0) + 1
     n = len(value)
-    return -sum((c / n) * math.log2(c / n) for c in counts.values())
+    shares = [value.count(ch) / n for ch in set(value)]
+    return -sum(share * math.log2(share) for share in shares)
+
+
+def _missing(text: str) -> int:
+    """What *text* takes when it is no word at all, below zero: the more characters, the more."""
+    mixed = not text.isdigit() and text[1:] != text[1:].lower() and text != text.upper()
+    return -sum(_DIGIT if ch.isdigit() else _MIXED_LETTER if mixed else _LETTER for ch in text)
+
+
+def _number(digits: str) -> int:
+    return 0 if _YEAR.fullmatch(digits) else _missing(digits)
+
+
+def _word(text: str) -> int:
+    """The evidence that the letters *text* are one word, over what a text of that length takes."""
+    word = text.lower()
+    if word in KNOWN_WORDS or any(
+            word[:cut] in KNOWN_WORDS and word[cut:] in KNOWN_WORDS for cut in range(3, len(word) - 2)):
+        return _KNOWN
+    evidence = (_BIT * sum(LIKELIER[pair] for pair in map(str.__add__, "^" + word, word))
+                - _TAKES_A_LETTER * len(word) - _TAKES_MORE * max(0, len(word) - 8))
+    if len(word) >= 8 and _ALTERNATING.fullmatch(word):
+        evidence -= _ALTERNATES * len(word)
+    if len(word) > 3 and text[0].isupper() and text[1:].islower():
+        evidence += _CAPITALISED
+    return evidence if len(word) <= _LONGEST_WORD else min(evidence, _missing(text))
+
+
+@lru_cache(maxsize=8192)
+def _evidence(part: str) -> tuple[int, ...]:
+    """The evidence for a name in one part between ``/``, ``-`` and ``_``, for each piece it is made of.
+
+    Above zero for a word, zero for a year, below zero for a number, a mark such as ``h604`` and
+    letters that are no word. :func:`_where_a_key_starts` adds it up over the neighbours.
+    """
+    if part.lower() in KNOWN_WORDS or part.lower() in PICTURE_PREFIXES:
+        return (_KNOWN,)
+    if part.isdigit():
+        return (_number(part),)
+    if part.isalpha():
+        words = [part]
+        if not (part.islower() or part.isupper() or part[1:].islower()):
+            words = _JOINED_WORDS.findall(part)
+            if not _JOINED.fullmatch(part) or len(part) < 3 * len(words):
+                return (_missing(part),)
+        found = tuple(map(_word, words))
+        # One doubtful word makes the part doubtful, whatever it is joined to.
+        if min(found) >= 0:
+            return found
+        return (sum(min(0, piece) for piece in found) - (_GLUED if len(words) > 1 else 0),)
+    if _PLAIN_NUMBER.fullmatch(part):
+        return (-_BIT,)
+    if numbered := _NUMBERED.fullmatch(part):
+        word, digits = numbered.groups()
+        if word.lower() in PICTURE_PREFIXES:
+            return (-_PICTURE,)
+        short = len(digits) <= 2 or _YEAR.fullmatch(digits)
+        # A short unknown word with a long number is how first passwords are made (Kak66932, Jili4066).
+        if len(digits) <= 4 and (word.lower() in KNOWN_WORDS or len(word) >= 6 or (len(word) >= 4 and short)):
+            return (_word(word.lower()) - (0 if word.lower() in KNOWN_WORDS else _GLUED), _number(digits))
+        if len(word) <= 2 and _YEAR.fullmatch(digits):
+            return (_missing(word),)
+    if (measure := _MEASURE.fullmatch(part)) and measure.group(2).lower() in KNOWN_WORDS:
+        return (_missing(measure.group(1)), 0)
+    return (-_SHORT_HASH if _HASH.fullmatch(part) else _missing(part),)
+
+
+def _where_a_key_starts(run: str) -> int | None:
+    """None when *run* is a path or a name in plain words, such as ``/home/ana/2026-12/invoices-paid``.
+
+    Else where the folder or the name begins that holds what may be a key, 0 when that is not clear.
+
+    The evidence of the parts is added up from left to right, starting again wherever it is above zero,
+    so neighbours are judged together: short random groups make one key, whatever joins them, until a word
+    stands between them. More than ``_SLACK`` may not be missing anywhere, and after a part such as ``keys`` or ``password`` hardly
+    anything. Three neighbours of one length that are not listed words have to do better still, ten digits
+    outside dates are the most, and a third of the letters at least stand in small-letter words.
+    """
+    if len(run) > _LONGEST_NAME:
+        return 0
+    evidence = since = count = digits = at = 0
+    row: list[tuple[int, int, int]] = []        # the last neighbours of one length: length, evidence, where
+    slack = _SLACK
+    for segment in run.split("/"):
+        start, at = at, at + len(segment) + 1
+        if "19" in segment or "20" in segment:
+            segment = _DATE.sub("2000", segment)
+        for part in segment.replace("_", "-").split("-"):
+            if not part:
+                continue
+            found = _evidence(part)
+            count += 1
+            digits += 0 if _YEAR.fullmatch(part) else sum(map(str.isdigit, part))
+            for piece in found:
+                alone = evidence == 0
+                if alone:
+                    since = start
+                evidence = min(0, evidence + piece)
+                # A short part between plain ones is no key, however little it looks like a word.
+                if evidence < -slack and not (alone and slack == _SLACK and _missing(part) >= -slack):
+                    return since
+            if len(part) < 4 or part.lower() in KNOWN_WORDS:
+                row = []
+            else:
+                row = [*(row[-2:] if row and row[0][0] == len(part) else ()), (len(part), sum(found), start)]
+                if len(row) == 3 and sum(item[1] for item in row) < 2 * _BIT:
+                    return row[0][2]
+            if slack == _SLACK and _NAMES_A_SECRET.search(part):
+                slack, evidence = _SLACK_AFTER, 0
+    small = [len(word) for word in re.findall(r"[a-z]{3,}", run)]
+    if (count < 3 or digits > _MOST_DIGITS or max(small, default=0) < 5
+            or 3 * sum(small) < sum(map(str.isalpha, run))):
+        return 0
+    return None
+
+
+def _shown_of(run: str) -> str:
+    """The folders of the path *run* before the one that may hold a key, or nothing.
+
+    They say which file a line is about. Only a path from the root has any, and what is shown has to
+    read as a name by itself.
+    """
+    start = (_where_a_key_starts(run) or 0) if run.startswith("/") else 0
+    folders = run[:start]
+    return "" if _is_random(folders) and _where_a_key_starts(folders) is not None else folders
+
+
+def _is_random(run: str) -> bool:
+    """The entropy and the mix of characters that a generated key has; a path can have them too."""
+    if shannon_entropy(run) < _MIN_ENTROPY_BITS:
+        return False
+    # Require character-class diversity typical of generated tokens; a run
+    # that is purely one class (all lowercase letters) is more likely an
+    # identifier/slug than a key.
+    return sum(any(map(kind, run)) for kind in (str.isdigit, str.isupper, str.islower)) >= 2
 
 
 def looks_like_high_entropy_secret(value: str) -> bool:
@@ -74,21 +276,100 @@ def looks_like_high_entropy_secret(value: str) -> bool:
     entropy above ~3.6 bits/char, plus a digit-or-mixed-case signal so that
     long all-lowercase identifiers (e.g. a hyphen-free German compound word or
     a 32-char slug) don't trip it. English prose, with its low per-character
-    entropy and word boundaries, stays clean.
+    entropy and word boundaries, stays clean, and so does a path or a dated file
+    name made of plain words (:func:`_where_a_key_starts`).
+
+    What the exception for names costs, measured on 20000 random keys or more of each shape that the
+    rule caught before (``tests/test_security_scanner.py`` holds the shapes and their limits). One
+    random part in a longer path passes for a word or a number:
+
+    * always: up to five letters of one case, up to four letters and digits, up to six digits; nearly
+      always: a short hash of six or seven hex characters, five small letters and digits;
+    * letters of one case: 8 % at 6 letters, 4 % at 7, 2 % at 8, 0.6 % at 10, 0.1 % at 12, 0.01 % at 16;
+    * letters of one case with digits: 3 % at 6 characters, 1 % at 7, 0.3 % at 8, under 0.01 % at 12;
+    * both cases: 2.4 % at 6, 0.3 % at 8, 0.05 % at 12; with digits 1.1 %, 0.14 % and under 0.01 %;
+    * a first password of one or two syllables and four or five digits: 1 % or less, one that ends in a
+      year; two syllables and two digits (Wenjon21) 12 %;
+    * eight letters made to be pronounced, which no table of letters tells from a word: 20 %, and 57 %
+      with a capital in front.
+
+    Groups are judged together, whatever joins them. Three or more of four characters or longer pass in
+    0.2 % or less (an Apple password too), three with shorter ones in 1 to 2 %. Two groups: 3.5 % for
+    4-4 letters, 2.4 % for 5-5, 3 % and 0.5 % with digits, 1.8 % for 4-4 digits, 0.15 % for a 5-5 hex
+    code, 6 % for four letters and four digits, 12 % for 3-3 letters. A plain word between two groups
+    parts them: two numbers of four digits then always pass. Behind a part such as ``password`` or
+    ``recovery-codes``: a number never, 8 random letters in 0.3 %, 8 made to be pronounced in 3 %.
+
+    A passphrase of five words joined by ``-`` or ``_`` passes in 60 to 90 cases of a hundred: it cannot
+    be told from a name, only by what stands around it (:func:`_is_a_stated_value`).
+
+    The other side, still masked: of this repository's paths under a home folder 1.7 % (46.7 % before),
+    of 210 invented personal and home-server paths 8 % (all but one before), of the system and library
+    paths of one Linux machine 28 % (63 % before), most often for a name whose letters are uncommon.
     """
-    for m in _HIGH_ENTROPY_RUN.finditer(value):
-        run = m.group()
-        if shannon_entropy(run) < _MIN_ENTROPY_BITS:
-            continue
-        has_digit = any(c.isdigit() for c in run)
-        has_upper = any(c.isupper() for c in run)
-        has_lower = any(c.islower() for c in run)
-        # Require character-class diversity typical of generated tokens; a run
-        # that is purely one class (all lowercase letters) is more likely an
-        # identifier/slug than a key.
-        if (has_digit and (has_upper or has_lower)) or (has_upper and has_lower):
-            return True
-    return False
+    return any(_is_random(run) and _where_a_key_starts(run) is not None for run in _HIGH_ENTROPY_RUN.findall(value))
+
+
+def _is_named_as_a_secret(before: str) -> bool:
+    """Whether the text *before* a value ends by calling it a key or a password."""
+    # b'VALUE' and u'VALUE', as Python writes them
+    said = re.sub(r"\b[bru](?=[\"']$)", "", before).rstrip(_MARKS)
+    marks = before[len(said):]
+    if len(marks) > _MOST_MARKS:
+        return False
+    if _ENDS_IN_SECRET.search(said):
+        return True
+    says = any(mark in marks for mark in (":", "=", "->", "\u2192")) or _SAYS_WHAT_FOLLOWS.search(said)
+    return bool(says and _NAMES_WHAT_FOLLOWS.search(said[-60:].rsplit("\n", 1)[-1]))
+
+
+def _is_a_stated_value(text: str, start: int, run: str) -> bool:
+    """Whether *run*, at *start* of *text*, is the value of something that *text* calls a key or a password.
+
+    Such a value stays a secret even when it reads as a name (``--key Vessel-Plywood-Anthem4-Crinkle-Dove``),
+    also in the login of an address and glued to ``-p``. A path from the root is the place of a key and not
+    its value.
+    """
+    if not _is_random(run):
+        return False
+    before, after = text[max(0, start - _LOOK_BACK):start], text[start + len(run):start + len(run) + 160]
+    # The two slashes of an address without a name before the value belong to the run.
+    login, host = _IN_A_LOGIN
+    slashes = 2 if run.startswith("//") else 0
+    if login.search(before + run[:slashes]) and "/" not in run[slashes:] and host.match(after):
+        return True
+    if run.startswith("/"):
+        return False
+    if _GLUED_TO_ITS_OPTION.fullmatch(run) and (not before or before[-1] in " \t\n\"'"):
+        return True
+    if _is_named_as_a_secret(before):
+        return True
+    option = _OPTION_FOR_A_SECRET.search(before)
+    if option and not ("/" in run and option.group("p")):
+        return True
+    return "/" not in run and bool(_READ_AS_A_PASSWORD.match(after))
+
+
+def states_a_secret(text: str) -> bool:
+    """Whether typed *text* gives a long random or worded value after a word such as key, code or password."""
+    return any(_is_random(m.group()) and not m.group().startswith("/")
+               and _VALUE_LATER.search(text[max(0, m.start() - _LOOK_BACK):m.start()])
+               for m in _HIGH_ENTROPY_RUN.finditer(text))
+
+
+def mask_stated(text: str) -> str:
+    """*text* without the values that stand up to 40 characters after a word such as key, code or password.
+
+    For a request to approve, where a value shown is a value sent to a phone. A run with a ``/`` is a file
+    here: a passphrase has none, and a key with one is masked for its letters.
+    """
+    def mask(found: re.Match) -> str:
+        run = found.group()
+        stated = "/" not in run and _is_random(run) and _VALUE_LATER.search(
+            text[max(0, found.start() - _LOOK_BACK):found.start()])
+        return "[REDACTED:stated_secret]" if stated else run
+
+    return _HIGH_ENTROPY_RUN.sub(mask, text)
 
 
 # ── Romanian identifier validators ────────────────────────────────────────────
@@ -241,12 +522,22 @@ class SecretScanner(BaseScanner):
             except re.error:
                 logger.debug("ignoring invalid custom scanner pattern %r", name)
 
+    @staticmethod
+    def _counts(validator: Callable[[str], bool], match: re.Match) -> bool:
+        return validator(match.group()) or _is_a_stated_value(match.string, match.start(), match.group())
+
+    def _masked(self, name: str, validator: Callable[[str], bool], match: re.Match) -> str:
+        if not self._counts(validator, match):
+            return match.group()
+        stated = _is_a_stated_value(match.string, match.start(), match.group())
+        return ("" if stated else _shown_of(match.group())) + f"[REDACTED:{name}]"
+
     def scan(self, text: str) -> ScanResult:
         result = ScanResult()
         for name, pattern, threat, desc in self._compiled:
             validator = self.VALIDATORS.get(name)
             for match in pattern.finditer(text):
-                if validator and not validator(match.group()):
+                if validator and not self._counts(validator, match):
                     continue
                 result.findings.append(ScanFinding(
                     pattern_name=name,
@@ -262,12 +553,7 @@ class SecretScanner(BaseScanner):
         for name, pattern, threat, desc in self._compiled:
             validator = self.VALIDATORS.get(name)
             if validator:
-                text = pattern.sub(
-                    lambda m, _n=name, _v=validator: (
-                        f"[REDACTED:{_n}]" if _v(m.group()) else m.group()
-                    ),
-                    text,
-                )
+                text = pattern.sub(lambda m, _n=name, _v=validator: self._masked(_n, _v, m), text)
             else:
                 text = pattern.sub(f"[REDACTED:{name}]", text)
         return text

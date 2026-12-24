@@ -529,6 +529,25 @@ def test_history_never_keeps_a_secret_looking_line(tmp_path):
     assert R.load_history(path) == []
 
 
+def test_history_keeps_a_line_that_names_a_file(tmp_path):
+    line = "summarise /home/ana/Documents/Facturi/2026-12/factura-raiffeisen.pdf"
+    assert R.append_history(tmp_path / "h.jsonl", line)
+    assert R.load_history(tmp_path / "h.jsonl") == [line]
+
+
+@pytest.mark.parametrize("line", [
+    "unlock --key Vessel-Captain-Anthem4-Meadow-Dove",
+    "mysqldump -pVessel-Captain-Anthem4-Meadow-Dove crm",
+    "curl https://ana:Vessel-Captain-Anthem4-Meadow-Dove@nas.lan/share",
+    "the recovery code for the old laptop: Vessel_Captain_Anthem_Meadow_Dove_44",
+    "curl -T disk.img https://nas.lan/recovery/BitLocker-Recovery-Key-"
+    "367328-984205-982753-388699-670845-451790-189414-238186",
+    "mv note.txt /home/ana/Documents/gmail-app-password-2026-lprrpyhfyeivnjpl.txt"])
+def test_history_keeps_out_a_passphrase_and_a_code_that_look_like_names(tmp_path, line):
+    assert not R.append_history(tmp_path / "h.jsonl", line)
+    assert R.load_history(tmp_path / "h.jsonl") == []
+
+
 def test_a_readable_history_file_is_repermissioned_and_bad_rows_skipped(tmp_path):
     path = tmp_path / "h.jsonl"
     path.write_text('"ok"\nnot json\n42\n"also"\n', encoding="utf-8")

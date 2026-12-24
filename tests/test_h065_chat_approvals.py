@@ -37,6 +37,9 @@ from tests.approval_contract_fixture import (
 )
 
 SECRET = "sk-" + "A1b2C3d4" * 6
+RECOVERY_KEY = "BitLocker-Recovery-Key-367328-984205-982753-388699-670845-451790-189414-238186"
+APP_PASSWORD = "gmail-app-password-2026-lprrpyhfyeivnjpl"
+PASSPHRASE = "Vessel-Captain-Anthem4-Meadow-Dove"
 
 
 @pytest.fixture
@@ -125,16 +128,73 @@ async def test_there_is_no_way_to_approve_everything_at_once(hub):
 
 
 @pytest.mark.parametrize("command, why", [("echo " + "x" * 5000, "too long"),
-                                          (f"curl -H {SECRET}", "looks secret")])
+                                          (f"curl -H {SECRET}", "looks secret"),
+                                          (f"cat /home/ana/Documents/keys/{SECRET[3:35]}", "looks secret"),
+                                          (f"curl -T disk.img https://nas.lan/recovery/{RECOVERY_KEY}", "looks secret"),
+                                          (f"mv x.txt /home/ana/Documents/{APP_PASSWORD}.txt", "looks secret"),
+                                          (f"unlock --key {PASSPHRASE}", "looks secret"),
+                                          (f"curl https://ana:{PASSPHRASE}@nas.lan/share", "looks secret")])
 async def test_a_request_that_cannot_be_shown_whole_cannot_be_approved_in_chat(hub, command, why):
     task = hub.ask(command)
     shown = await hub.say(f"/approve {task}")
-    assert why in shown and SECRET not in shown
+    assert why in shown and not any(key in shown for key in (SECRET, SECRET[3:35], RECOVERY_KEY, APP_PASSWORD, PASSPHRASE))
     assert "cannot be approved here" in shown and not re.search(rf"/approve {task} [0-9a-f]{{6}}", shown)
     # Not even with the right code, computed elsewhere.
     assert "Not approved" in await hub.say(f"/approve {task} {contract.scope_code(hub.orch, task)}")
     assert hub.queue.get(task).status == "blocked"
     assert "will not run" in await hub.say(f"/deny {task}")
+
+
+FILE_REQUEST = "mv /home/ana/Downloads/IMG_20261224_101112.jpg /home/ana/Documents/Facturi/2026-12/factura-raiffeisen.jpg"
+
+
+async def test_a_request_for_ordinary_files_is_shown_whole_and_approved_from_the_phone(hub):
+    """The long path of a file has the letters and the length of a key; the owner has to read which file it is."""
+    channel = await hub.telegram()
+    task = hub.ask(FILE_REQUEST)
+    try:
+        await channel._handle_update(message(f"/approve {task}"))
+        await until(lambda: hub.sent)
+        assert f"  command: {FILE_REQUEST}\n" in hub.sent[0]["text"] and "looks secret" not in hub.sent[0]["text"]
+        code = re.search(rf"/approve {task} ([0-9a-f]{{6}})", hub.sent[0]["text"]).group(1)
+        await channel._handle_update(message(f"/approve {task} {code}", message_id=82))
+        await until(lambda: hub.queue.get(task).status == "approved")
+    finally:
+        await channel.stop()
+
+
+def _on_the_card(command):
+    return contract.scope_lines({"tool": "terminal_run", "agent": "ana", "args": {"command": command}})
+
+
+@pytest.mark.parametrize("command", [
+    r'curl -d "{\"passphrase\": \"PHRASE\"}" https://vault.lan/unlock', "restic --pass PHRASE snapshots",
+    "MASTER_PASS=PHRASE ./open.sh", "curl https://ana:PHRASE@nas.lan/share", "sshpass -p PHRASE ssh nas",
+    "mysqldump -pPHRASE crm", "openssl enc -pass pass:PHRASE -in a", "curl -u ana:PHRASE https://nas.lan",
+    "echo PHRASE | sudo -S reboot", "wpa_passphrase Home PHRASE", "htpasswd -b users ana PHRASE",
+    "notify 'the code is PHRASE'", "invite https://portal.lan/invite/new-colleague/office/Kak66932",
+    "invite https://portal.lan/invite/new-colleague/office/Jili4066"])
+def test_a_password_in_a_command_is_refused_on_the_card_however_it_is_given(command):
+    lines, why = _on_the_card(command.replace("PHRASE", PASSPHRASE))
+    assert why == "it holds something that looks secret"
+    assert not any(value in "".join(lines) for value in (PASSPHRASE, "Kak66932", "Jili4066"))
+
+
+@pytest.mark.parametrize("command", [
+    "mv '/home/ana/Documents/Auto/2026/Revizie-Skoda-Octavia.pdf' /tmp/",
+    "rm /mnt/nas/media/Music/Pink-Floyd/1973-Dark-Side-Moon.flac",
+    "cp x /home/ana/projects/homelab/stacks/jellyfin/docker-compose-2026.yml",
+    "cat /home/ana/Documents/Notes/2026/meeting-notes-Thursday.md",
+    "cp key.txt /home/ana/Documents/2026/boarding-pass-WizzAir-Bucharest-London.pdf",
+    "mkdir -p Invoices-Raiffeisen-2026-December",
+    'git commit -m "token budget" frontend/src/components/Token-Meter.tsx'])
+def test_a_command_about_an_ordinary_file_is_whole_on_the_card(command):
+    assert _on_the_card(command) == ([f"command: {command}"], None)
+
+
+def test_a_card_the_scanner_is_unsure_about_still_says_in_which_folder_the_file_is():
+    lines, why = _on_the_card("rm /home/ana/Books/2026/Dostoyevsky/Crime-and-Punishment.epub")
+    assert why == "it holds something that looks secret" and "/home/ana/Books/2026/[REDACTED" in lines[0]
 
 
 async def test_hidden_characters_in_a_request_are_shown_as_escapes(hub):

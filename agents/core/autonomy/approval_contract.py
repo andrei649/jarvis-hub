@@ -272,11 +272,12 @@ def scope_code(orch: Any, ref: object) -> str | None:
 
 def _masked(text: str) -> str:
     """*text* without what looks secret, by the scanner and by the gate every message to a
-    chat passes (which also knows the hub's own stored values)."""
+    chat passes (which also knows the hub's own stored values). A long value soon after a
+    word such as key or password is one too: in plain words it reads as a file's name."""
     from agents.core.channels.outbound_safety import redact_secrets
-    from agents.core.security.scanner import SecretScanner
+    from agents.core.security.scanner import SecretScanner, mask_stated
 
-    return redact_secrets(SecretScanner().redact(text))
+    return redact_secrets(mask_stated(SecretScanner().redact(text)))
 
 
 def one_line(value: object, limit: int = 300) -> str:

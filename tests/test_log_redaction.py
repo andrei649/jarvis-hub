@@ -585,6 +585,27 @@ def test_arg_reading_formatters_keep_their_args():
     assert "[REDACTED:anthropic_key]" in record.getMessage()
 
 
+def test_the_lines_the_pilot_guide_tells_an_operator_to_read_are_readable():
+    """A backup's name, the address of a failed model call and a file's path hold no key; an id is masked."""
+    import httpx
+
+    guide = (Path(__file__).resolve().parents[1] / "docs/business/PILOT_GUIDE.md").read_text(encoding="utf-8")
+    archive = re.search(r"nightly backup: (jarvis-backup-\S+)", guide).group(1)
+    failed = httpx.Response(500, request=httpx.Request("POST", "http://127.0.0.1:8000/v1/chat/completions"))
+    with pytest.raises(httpx.HTTPStatusError) as error:
+        failed.raise_for_status()
+    said = []
+    for arg in (archive, f"/var/lib/nerva/memory_logs/backups/{archive}", error.value,
+                "/var/lib/nerva/business/files/12.bin", "/api/run/3f2504e0-4f89-11d3-9a0c-0305e82c3301"):
+        record = logging.LogRecord("jarvis.test", logging.INFO, __file__, 1, "read %s", (arg,), None)
+        assert SecretRedactionFilter().filter(record) is True
+        said.append(record.getMessage())
+    assert said[0] == f"read {archive}" and said[1].endswith(f"/backups/{archive}")
+    assert "500 Internal Server Error" in said[2] and "http://127.0.0.1:8000/v1/chat/completions" in said[2]
+    assert said[2].split("\n")[0] in f"read {error.value}" and said[3].endswith("/business/files/12.bin")
+    assert said[4] == "read /api/run/[REDACTED:high_entropy_secret]"
+
+
 def test_secret_straddling_msg_and_arg_is_masked_whole_not_flattened():
     """Masking the pieces separately cannot catch a secret that spans the
     boundary — but flattening the record is what DROPS the line on an
