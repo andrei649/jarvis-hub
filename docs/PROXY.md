@@ -81,7 +81,8 @@ them. Until they are back:
 
 - without `NERVA_PROXY`, `pip` and `git fetch` get the proxy your computer declares for every program, with the sign-in that
   is in it, as when you run them in a terminal;
-- with `NERVA_PROXY` they get nothing and do not go out directly. The repair stops and names the command to run yourself.
+- with `NERVA_PROXY`, or with a proxy that only a `.env` file of Nerva names, they get nothing and do not go out directly. The
+  repair stops and names the command to run yourself.
 
 The code is `agents/core/outbound.py` (the declaration, the clients) and `agents/core/security/program_door.py` (programs, the
 browser); `tests/test_h281_one_way_out.py` runs each row against a real proxy.

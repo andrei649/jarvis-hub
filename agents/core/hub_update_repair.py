@@ -140,8 +140,6 @@ def _alone(say: Say):
 def repair(say: Say, *, files: bool = False) -> dict:
     """Put right what :func:`diagnose` names, and return a new diagnosis with ``receipt`` when an
     update was cut off. Raises :class:`UpdateRefused` while a hub runs."""
-    from agents.core import backup
-
     before = {part["part"]: part for part in diagnose()["parts"]}
     receipt = None
     with _alone(say):
@@ -156,8 +154,7 @@ def repair(say: Say, *, files: bool = False) -> dict:
         if hub_update_apply.cut_off(record):
             if not before["update"]["ok"] and "is working on it" in before["update"]["problem"]:
                 raise UpdateRefused("update_in_progress", before["update"]["problem"])
-            for problem in backup.load_hub_keys():       # a data restore may need the hub's key
-                logger.warning("%s", problem)
+            hub_update_apply.load_keys()                 # a data restore may need the hub's key
             receipt = hub_update_apply.settle_offline(hub_update_apply.recover_cut_off(record))
         if hub_update._install_kind() == "git":
             short, missing = update_repair.damaged_code(hub_update.repo_root(), hub_update_apply._raw_git)
@@ -228,8 +225,6 @@ def smoke(root: Path) -> str | None:
 def apply_offline(say: Say, *, stash: bool = False, check: Callable[[Path], str | None] | None = None) -> dict:
     """Update to the newest commit of the followed branch: ``{"status": "updated"|"up_to_date"|
     "failed", "plan", "receipt"}``. Raises :class:`UpdateRefused` before anything changed."""
-    from agents.core import backup
-
     if hub_update._install_kind() != "git":
         raise UpdateRefused("not_a_git_checkout", "this install is updated the way it was installed")
     with _alone(say):
@@ -240,8 +235,7 @@ def apply_offline(say: Say, *, stash: bool = False, check: Callable[[Path], str 
         if hub_update_apply.current():
             raise UpdateRefused("update_in_progress", "the last update waits for a start of Nerva that checks it: "
                                                       "start Nerva once")
-        for problem in backup.load_hub_keys():
-            logger.warning("%s", problem)
+        hub_update_apply.load_keys()
         if hub_update_apply.trust_unreadable():
             raise UpdateRefused("trust_unreadable", "the pinned signing keys cannot be read: pin them again "
                                                     "(`nerva update trust`, with Nerva running)")

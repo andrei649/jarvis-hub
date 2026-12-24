@@ -279,6 +279,8 @@ def load_hub_keys() -> list[str]:
     except (OSError, ValueError) as exc:        # ValueError: not UTF-8
         reason = exc.strerror if isinstance(exc, OSError) else "it is not UTF-8 text"
         return [f"the hub's .env could not be read ({reason}), so a key set there is not used"]
+    except ImportError as exc:                  # H695: an install that has lost packages
+        return [f"the hub's .env could not be read ({exc.name or 'a package'} is missing), so a key set there is not used"]
     return [str(row["message"]) for row in env_provenance.problems()]
 
 

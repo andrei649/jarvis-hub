@@ -2005,6 +2005,19 @@ def verify_after_restart(probe=None, *, deadline: float | None = None, poll: flo
     return _auto_rollback(receipt, reason, restart=restart)
 
 
+#: The hub's key could not be read when a repair began (H695).
+_KEYS = {"unread": False}
+
+
+def load_keys() -> None:
+    """The hub's own key, for a data restore with no hub running: it may live only in its .env (H253)."""
+    from agents.core import backup, env_provenance
+
+    for problem in backup.load_hub_keys():
+        logger.warning("%s", problem)
+    _KEYS["unread"] = env_provenance._HUB_LOADED is None
+
+
 def _stage_data_restore(receipt: dict, log, restart_planned: str) -> tuple[bool, dict | None]:
     from agents.core import backup
     from agents.core.secrets import SecretStoreError
@@ -2013,6 +2026,8 @@ def _stage_data_restore(receipt: dict, log, restart_planned: str) -> tuple[bool,
     if not name:
         log("no pre-update backup recorded: data left as it is")
         return False, None
+    if _KEYS["unread"]:                  # the packages are back, and with them what reads the .env files
+        load_keys()
     try:
         staged = backup.stage_restore(name, requested_by=str(receipt.get("approved_by") or "update"),
                                       task_id=receipt.get("task_id") if isinstance(receipt.get("task_id"), int) else None,
@@ -2376,11 +2391,9 @@ def rollback_offline(restore_data: bool | None = None) -> dict:
     A person at the machine runs this, so a stop does not hold it (H084): it is the way out
     of an update that never starts while its automatic rollback is held. It restarts nothing
     and leaves the stop engaged."""
-    from agents.core import backup, install_identity
+    from agents.core import install_identity
 
-    # The pre-update backup is encrypted, and the hub's key may live only in its .env (H253).
-    for problem in backup.load_hub_keys():
-        logger.warning("%s", problem)
+    load_keys()
     if install_identity.hub_lock_held_elsewhere():
         raise UpdateRefused("hub_running", "a hub is running: ask it (`nerva update rollback`)")
     stuck = current()

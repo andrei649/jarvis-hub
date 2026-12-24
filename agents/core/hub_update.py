@@ -199,8 +199,11 @@ def _git_argv(*args: str) -> list[str]:
 #: git reaches no other computer with these: it works on the files that are here.
 _STAY_HERE = {"GIT_ALLOW_PROTOCOL": "none", "GIT_NO_LAZY_FETCH": "1"}
 #: What says how Nerva gets out (docs/PROXY.md); a ``.env`` file can be the only place that does.
-_WAY_OUT = ("JARVIS_PROXY", "JARVIS_NO_PROXY", "JARVIS_PROXY_RESOLVES", "JARVIS_CA_BUNDLE")
-_ENV_LINE = re.compile(r"(?m)^[ \t]*(?:export[ \t]+)?(?:NERVA|JARVIS)_([A-Z_]+)[ \t]*=[ \t]*(.*?)[ \t\r]*$")
+_WAY_OUT = ("JARVIS_PROXY", "JARVIS_NO_PROXY", "JARVIS_PROXY_RESOLVES", "JARVIS_CA_BUNDLE", "SSL_CERT_FILE",
+            "no_proxy", "NO_PROXY")
+#: The proxy of every program, in the order it counts for pip and ``git fetch``. A file of Nerva can name it too.
+_EVERY_PROGRAM = ("https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY")
+_ENV_LINE = re.compile(r"(?m)^[ \t]*(?:export[ \t]+)?'?([A-Za-z_]+)'?[ \t]*=[ \t]*(.*?)[ \t\r]*$")
 
 
 class NoWayOut(RuntimeError):
@@ -230,12 +233,17 @@ def _git_env() -> dict[str, str]:
 def _way_in_the_files() -> dict[str, str]:
     """What the hub's ``.env`` files, or an administrator's pin, say of :data:`_WAY_OUT`, for a
     process that has not loaded them. The package that reads the files may be the missing one:
-    plain ``NAME=value`` lines count then."""
-    from agents.core import env_provenance
+    plain ``NAME=value`` lines count then. A proxy of :data:`_EVERY_PROGRAM` that only a file names is
+    one that only Nerva was told."""
+    from agents.core import env_alias, env_provenance
 
-    found = {name: value for name in _WAY_OUT if (value := env_provenance.hub_value(name))}
+    asked = (*_WAY_OUT, *_EVERY_PROGRAM)
+    found = {name: value for name in asked if (value := env_provenance.hub_value(name))}
     for _layer, label, path in [] if env_provenance.dotenv_disabled() else env_provenance.hub_env_files(os.environ):
-        if not os.path.lexists(path) or _reads_env_files() and env_provenance._file_bindings(path) is not None:
+        if not os.path.lexists(path):
+            continue
+        if _reads_env_files() and (parsed := env_provenance._file_bindings(path)) is not None:
+            _one_answer(env_provenance._layer_fold(parsed[1] or (), {}).refused, label, path)
             continue
         try:
             if not path.is_file():
@@ -247,9 +255,20 @@ def _way_in_the_files() -> dict[str, str]:
             raise NoWayOut(f"{label} ({path}) cannot be read here, so it is not known whether it names a proxy. Set "
                            "NERVA_PROXY in the terminal (NERVA_PROXY=direct for none), then run `nerva update repair`") \
                 from None
-        lines = {f"JARVIS_{name}": value.split(" #", 1)[0].strip(" \t\"'") for name, value in _ENV_LINE.findall(text)}
-        found = {**{name: value for name, value in lines.items() if value and name in _WAY_OUT}, **found}
-    return found
+        folded = env_alias.fold({name: value.split(" #", 1)[0].strip(" \t\"'") for name, value in _ENV_LINE.findall(text)})
+        _one_answer(folded.refused, label, path)
+        found = {**{name: value for name, value in folded.values.items() if value and name in asked}, **found}
+    named = next((name for name in _EVERY_PROGRAM if name in found), None)
+    if "JARVIS_PROXY" not in found and named is not None and not env_str(named):
+        found["JARVIS_PROXY"] = found[named]
+    return {name: value for name, value in found.items() if name in _WAY_OUT}
+
+
+def _one_answer(refused: tuple[str, ...], label: str, path: Path) -> None:
+    """Both spellings of a variable with different values name no value (RB-2), and that is not "none declared"."""
+    if name := next((name for name in _WAY_OUT if name in refused), None):
+        raise NoWayOut(f"{label} ({path}) sets {name.replace('JARVIS_', 'NERVA_', 1)} and {name} to different values: "
+                       "keep one of them, then run `nerva update repair`")
 
 
 def _reads_env_files() -> bool:
@@ -299,7 +318,8 @@ def way_out_env(instead: str) -> dict[str, str]:
     if own.lower() == "direct":
         env = {**{k: v for k, v in env.items() if not k.lower().endswith("_proxy")}, "NO_PROXY": "*", "no_proxy": "*"}
     elif own:
-        raise NoWayOut(f"NERVA_PROXY names a proxy, and the part of Nerva that lets programs use it does not load. {instead}")
+        raise NoWayOut("NERVA_PROXY names a proxy, or a proxy is named only in Nerva's .env file, and the part of Nerva that "
+                       f"lets programs use it does not load. {instead}")
     else:
         # the system's own settings on macOS and Windows too, where an address can lack its scheme
         env.update({f"{kind}_proxy": value if "://" in value or kind == "no" else f"http://{value}"

@@ -102,6 +102,7 @@ def install(built):
     shutil.copytree(b.tmp / "site as installed", b.site)
     shutil.rmtree(data, ignore_errors=True)
     data.mkdir()
+    (b.work / ".env").unlink(missing_ok=True)
     for name, text in KEPT.items():
         (data / name).write_text(text, encoding="utf-8")
     (b.work / "README.md").write_text("Nerva\nmy own line\n", encoding="utf-8")
@@ -230,6 +231,8 @@ def test_an_updater_that_is_itself_half_written_is_put_right(install, way):
         code, said = i.run("scripts/update_repair.py", "--check")
         assert code == 1 and "update: cut off while writing the new files" in said, said
         assert (i.work / ".git/index.lock").exists() and _record(i)["phase"] == "backed_up"
+        # the owner's settings; what reads this file is one of the packages this install has lost
+        (i.work / ".env").write_text("OLLAMA_HOST=http://127.0.0.1:11434\n", encoding="utf-8")
         installer = i.work / "scripts/bootstrap.py"
         installer.write_bytes(installer.read_bytes()[:3000])
         shutil.rmtree(next(i.site.glob("nerva_base-*.dist-info")))
@@ -329,6 +332,28 @@ def test_pinned_keys_that_cannot_be_read_never_count_as_none_pinned(tmp_path, mo
     assert hub_update_apply._trusted_here({"to": "a" * 40})["trusted"] is False
 
 
+def test_the_key_of_the_backup_is_read_once_the_package_that_reads_it_is_back(monkeypatch):
+    """The new version had run on the data, so going back restores it, and the key is only in the ``.env`` file."""
+    from agents.core import backup, env_provenance, hub_update_apply
+
+    here: list[str] = []
+
+    def load(*, refuse=True):
+        if not here:
+            raise ModuleNotFoundError("No module named 'dotenv'", name="dotenv")
+        monkeypatch.setattr(env_provenance, "_HUB_LOADED", {})
+        here.append("key read")
+
+    monkeypatch.setattr(env_provenance, "_HUB_LOADED", None)
+    monkeypatch.setattr(env_provenance, "load_hub_env", load)
+    monkeypatch.setitem(hub_update_apply._KEYS, "unread", False)
+    monkeypatch.setattr(backup, "stage_restore", lambda name, **_kw: here.append(f"{name} staged") or {"ok": True})
+    hub_update_apply.load_keys()
+    here.append("packages back")
+    hub_update_apply._stage_data_restore({"backup": "before"}, here.append, "manual")
+    assert here[:3] == ["packages back", "key read", "before staged"]
+
+
 OWN, MACHINE = "http://me:pass-word@proxy.example:3128", "http://machine.example:8080"
 
 
@@ -343,6 +368,7 @@ def ways(monkeypatch, tmp_path):
         monkeypatch.delenv(name.lower(), raising=False)
     for name in hub_update._WAY_OUT:
         monkeypatch.delenv(name, raising=False)
+        monkeypatch.delenv(name.replace("JARVIS_", "NERVA_"), raising=False)
     monkeypatch.setattr(env_provenance, "_HUB_LOADED", None)
     monkeypatch.setattr(env_provenance, "REPO_ENV_FILE", tmp_path / ".env")
     monkeypatch.setattr(hub_update, "repo_root", lambda: tmp_path)
@@ -365,7 +391,8 @@ def ways(monkeypatch, tmp_path):
         said: list[str] = []
         went = hub_update_apply.install_dependencies(said.append)
         fetched = hub_update._git("fetch", "origin")
-        assert not any(name in os.environ for name in hub_update._WAY_OUT)     # the start after reads them itself
+        names = {*hub_update._WAY_OUT, *hub_update._EVERY_PROGRAM} - {*given}
+        assert not names & {*os.environ}                                       # the start after reads them itself
         shown = [json.loads(line[4:]) for line in (*said, fetched[1]) if line.startswith("ENV ")]
         return went, shown, "\n".join((*said, fetched[2])), json.loads(hub_update._git("status")[1][4:])
 
@@ -376,8 +403,9 @@ DOOR, READER = "agents.core.security.program_door", "dotenv.parser"
 
 
 @pytest.mark.parametrize("gone", [(), (READER,)], ids=["whole", "what reads .env is gone"])
-def test_a_repair_goes_out_through_the_proxy_that_only_the_env_file_names(ways, gone):
-    went, shown, said, _status = ways(f'export NERVA_PROXY="{OWN}"\n', gone)
+@pytest.mark.parametrize("name", ["NERVA_PROXY", "HTTPS_PROXY", "all_proxy"])
+def test_a_repair_goes_out_through_the_proxy_that_only_the_env_file_names(ways, gone, name):
+    went, shown, said, _status = ways(f'export {name}="{OWN}"\n', gone)
     assert went and len(shown) == 2, said
     for env in shown:
         assert env["HTTPS_PROXY"].startswith("http://nerva:") and "@127.0.0.1:" in env["HTTPS_PROXY"]
@@ -391,6 +419,19 @@ def test_a_repair_that_cannot_use_the_proxy_says_what_to_do_and_goes_round_nothi
     assert not went and shown == [] and "pass-word" not in said
     assert "NERVA_PROXY names a proxy" in said and "set HTTPS_PROXY to that address" in said and "--ignore-installed" in said
     assert "HTTPS_PROXY" not in status and status["GIT_ALLOW_PROTOCOL"] == "none"      # git still puts files right
+
+
+@pytest.mark.parametrize("gone", [(DOOR,), (DOOR, READER)], ids=["the way out is gone", "what reads .env too"])
+def test_a_proxy_for_every_program_that_only_the_env_file_names_is_not_gone_round(ways, gone):
+    went, shown, said, _status = ways(f"HTTPS_PROXY={OWN}\n", gone)
+    assert not went and shown == [] and "pass-word" not in said and ".env" in said
+
+
+@pytest.mark.parametrize("gone", [(), (READER,), (DOOR, READER)], ids=["whole", "what reads .env is gone", "both gone"])
+def test_an_env_file_that_names_two_proxies_does_not_count_as_none(ways, gone):
+    went, shown, said, _status = ways(f"NERVA_PROXY={OWN}\nJARVIS_PROXY={MACHINE}\n", gone)
+    assert not went and shown == [] and "pass-word" not in said
+    assert "sets NERVA_PROXY and JARVIS_PROXY to different values" in said
 
 
 @pytest.mark.parametrize("file, given, expected", [
