@@ -18,10 +18,16 @@ places a stored value: ``integration_keys`` (the Integrations panel's keys and c
 Channels panel's secrets) and ``channel_config`` (the Channels panel's plain settings). Like
 Hermes' ``.env`` writer, the rule applies to a write only: a value the operator sets outside
 the hub keeps working.
+
+H270: the same list decides which names a setting or a skill may have handed to a child
+(:func:`grantable`): the passthrough setting, a skill's declared variables and the question
+that asks the owner to type one. One of those names an older build stored is no longer
+handed over, and the log names it once.
 """
 
 from __future__ import annotations
 
+import logging
 import math
 import re
 import time
@@ -31,6 +37,8 @@ from itertools import islice
 from threading import RLock
 
 from agents.core.llm.hermes_provider_table import ADOPTED_MODEL_PROVIDER_KEYS
+
+logger = logging.getLogger("jarvis.code_env")
 
 _NAME = re.compile(r"[A-Z_][A-Z0-9_]{0,127}\Z")
 _MAX_ID_LENGTH = 256
@@ -161,28 +169,91 @@ def _refused_nerva_name(upper: str) -> bool:
 # come from, and the hub's own configuration. A provider key (``_MANAGED_NAMES``) is not on
 # it: storing those is what the Integrations panel is for, and its own list says which.
 
-#: Programs another tool launches or loads, beyond the control names above.
+#: Programs another tool launches or loads, beyond the control names above, and the files that
+#: say so (an interpreter's, a build tool's, a client's own configuration). A list cannot name
+#: every tool's variables: the prefixes and endings below catch the common shapes, and every
+#: surface that stores a name still shows it to the owner first.
 _LAUNCH_NAMES = frozenset({
     "EDITOR", "VISUAL", "PAGER", "MANPAGER", "BROWSER", "LESSOPEN", "LESSCLOSE", "SSH_ASKPASS",
     "SUDO_ASKPASS", "NODE_PATH", "NODE_EXTRA_CA_CERTS", "RUBYLIB", "PERL5LIB", "PERL5DB",
     "GCONV_PATH", "CLASSPATH", "_JAVA_OPTIONS", "JDK_JAVA_OPTIONS", "LUA_PATH", "LUA_CPATH",
     "TCLLIBPATH", "PSMODULEPATH", "ZDOTDIR", "SHELLOPTS", "BASHOPTS", "PS4", "IFS", "MALLOC_CONF",
+    # shells, pagers, editors and small tools
+    "CDPATH", "FPATH", "FCEDIT", "HISTFILE", "INPUTRC", "EXINIT", "VIMINIT", "VIMRUNTIME", "SCREENRC",
+    "LESS", "LESSKEY", "LESSKEYIN", "MANOPT", "MANROFFOPT", "TERMCAP", "TERMINFO", "TERMINFO_DIRS",
+    "GH_BROWSER", "HGEDITOR", "HGMERGE", "HGRCPATH", "SVN_SSH", "CVS_RSH", "RSYNC_RSH", "RSYNC_CONNECT_PROG",
+    "SSH_AUTH_SOCK", "SSH_SK_PROVIDER", "GNUPGHOME", "DBUS_SESSION_BUS_ADDRESS",
+    "DBUS_SYSTEM_BUS_ADDRESS", "XZ_OPT", "XZ_DEFAULTS", "ZIPOPT", "GZIP", "BZIP2",
+    # the C library and the desktop libraries
+    "GLIBC_TUNABLES", "LOCPATH", "NLSPATH", "LIBPATH", "SHLIB_PATH", "HOSTALIASES", "RESOLV_HOST_CONF",
+    "GI_TYPELIB_PATH", "GIO_EXTRA_MODULES", "GIO_MODULE_DIR", "VK_ICD_FILENAMES", "VK_DRIVER_FILES",
+    "VK_ADD_DRIVER_FILES", "VK_LAYER_PATH", "VK_INSTANCE_LAYERS", "OCL_ICD_VENDORS", "OCL_ICD_FILENAMES",
+    "DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "FONTCONFIG_FILE", "WINEPREFIX",
+    # compilers and build tools
+    "CC", "CXX", "CPP", "LD", "AR", "AS", "FC", "CFLAGS", "CPPFLAGS", "CXXFLAGS", "LDFLAGS", "CPATH",
+    "C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH", "LIBRARY_PATH", "COMPILER_PATH", "MAKEFLAGS", "GNUMAKEFLAGS", "MFLAGS",
+    "MAKEFILES", "ACLOCAL_PATH", "CCACHE_PREFIX", "CCACHE_COMPILER",
+    # language runtimes
+    "JAVA_HOME", "JRE_HOME", "JDK_HOME", "M2_HOME", "RUBYPATH", "RUBYSHELL", "GEMRC", "PHPRC",
+    "PHP_INI_SCAN_DIR", "NODE_TLS_REJECT_UNAUTHORIZED", "NODE_REPL_EXTERNAL_MODULE", "NVM_DIR",
+    "COMPOSER_HOME", "STACK_ROOT", "STACK_YAML", "GHCRTS", "GHC_PACKAGE_PATH", "OCAMLLIB", "OCAMLPATH",
+    "CAML_LD_LIBRARY_PATH", "EMACSLOADPATH", "GUILE_LOAD_PATH", "GUILE_LOAD_COMPILED_PATH", "TCL_LIBRARY",
+    "TK_LIBRARY", "MATLABPATH", "OCTAVE_PATH", "IPYTHONDIR", "JUPYTER_CONFIG_DIR", "JUPYTER_CONFIG_PATH",
+    "JUPYTER_PATH", "MPLBACKEND", "MPLCONFIGDIR", "DJANGO_SETTINGS_MODULE", "FLASK_APP",
+    "COVERAGE_PROCESS_START", "GOFLAGS", "GOROOT", "GOPATH", "GOBIN", "GOENV", "GOTOOLDIR", "GOMODCACHE",
+    # clients that load plugins, run a credential helper or read a program from their configuration
+    "KUBECONFIG", "HELM_PLUGINS", "HELM_CONFIG_HOME", "DOCKER_CONFIG", "CONTAINERS_CONF",
+    "AWS_CONFIG_FILE", "AWS_SHARED_CREDENTIALS_FILE", "BOTO_CONFIG", "CLOUDSDK_CONFIG", "CLOUDSDK_PYTHON",
+    "AZURE_CONFIG_DIR", "AZURE_EXTENSION_DIR", "TF_DATA_DIR", "TF_REATTACH_PROVIDERS", "PGSYSCONFDIR",
+    "PGSERVICEFILE", "PSQLRC", "ODBCINI", "ODBCSYSINI", "ODBCINSTINI", "LIBMYSQL_PLUGINS",
+    "LIBMYSQL_PLUGIN_DIR", "KRB5_CONFIG", "SASL_PATH", "CURL_HOME", "WGETRC", "NETRC", "APT_CONFIG",
+    "RIPGREP_CONFIG_PATH", "LLVM_CONFIG", "TERMINAL", "PROGRAMDATA", "PSEXECUTIONPOLICYPREFERENCE", "__PYVENV_LAUNCHER__",
+    "CHROME_PATH", "PLAYWRIGHT_BROWSERS_PATH", "CONDARC", "NMAPDIR", "GS_LIB", "TEXINPUTS",
 })
 #: Where the hub's traffic goes and where its tools fetch packages from.
 _ROUTE_NAMES = frozenset({
     "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "FTP_PROXY", "WS_PROXY", "WSS_PROXY",
     "PIP_INDEX_URL", "PIP_EXTRA_INDEX_URL", "UV_INDEX_URL", "UV_EXTRA_INDEX_URL",
     "BUN_INSTALL", "DENO_DIR",
+    "DENO_CERT", "DENO_INSTALL_ROOT", "DENO_TLS_CA_STORE", "GOPROXY", "GOSUMDB", "GONOSUMDB",
+    "GONOSUMCHECK", "GOINSECURE", "GOPRIVATE", "GONOPROXY", "GOTOOLCHAIN",
+    "DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CERT_PATH", "DOCKER_TLS_VERIFY", "CONTAINER_HOST",
+    "PLAYWRIGHT_DOWNLOAD_HOST", "PUPPETEER_DOWNLOAD_BASE_URL",
+    # a file every TLS session's keys are written to
+    "SSLKEYLOGFILE",
 })
 #: git reads every ``GIT_*`` name (several launch a program), npm every ``npm_config_*``, and
 #: bash imports a function from a ``BASH_FUNC_*`` name.
 _LAUNCH_PREFIXES = ("GIT_", "NPM_CONFIG_", "BASH_FUNC_")
+#: Prefixes that belong as a whole to one runtime, package manager or build tool, whose
+#: variables change what it loads or fetches. Its access keys do not (``CARGO_REGISTRY_TOKEN``).
+_TOOL_PREFIXES = (
+    "PIP_", "PIPX_", "PIPENV_", "POETRY_", "UV_", "PYENV_", "PDM_", "HATCH_", "TOX_", "NOX_", "PYTEST_",
+    "VIRTUALENV", "VAGRANT_", "YARN_", "PNPM_", "COREPACK_", "BUN_CONFIG_",
+    "BUNDLE_", "GEM_", "RBENV_", "PERL5", "PERL_", "PERLLIB", "PERLDB", "LUA_PATH", "LUA_CPATH", "LUA_INIT",
+    "R_HOME", "R_LIBS", "R_PROFILE", "R_ENVIRON", "TEXMF", "TS_NODE_", "MAGICK_", "MAMBA_", "JULIA_", "ERL_",
+    "CARGO_", "RUSTC", "RUSTDOC", "RUSTUP_", "RUSTFLAGS", "MAVEN_", "GRADLE_",
+    "DOTNET_", "COR_", "CORECLR_", "COMPLUS_", "ELECTRON_", "OPENSSL_", "NIX_", "HOMEBREW_", "GCC_", "CMAKE_",
+    "PKG_CONFIG", "ANSIBLE_", "TF_CLI_", "TF_PLUGIN_", "QT_", "GTK_", "GST_PLUGIN", "MALLOC_", "AWS_ENDPOINT_URL",
+)
+_ACCESS_KEY_SUFFIXES = ("_TOKEN", "_API_KEY", "_PASSWORD")
+#: Endings that mean the same for any tool: extra options for a program it starts, the program
+#: itself, a library or plugin folder, a proxy, a package index or the certificates it trusts.
+_LAUNCH_SUFFIXES = (
+    "_COMMAND", "_BIN", "_BINARY", "_PYTHON", "_OPTS", "_OPTIONS", "_CMD_ARGS", "_EDITOR", "_PAGER", "_ASKPASS", "_SHELL", "_WRAPPER",
+    "_LAUNCHER", "_PRELOAD", "_EXECUTABLE", "_EXECUTABLE_PATH", "_LIBRARY_PATH", "_PLUGIN_PATH", "_LOAD_PATH",
+    "_MODULE_PATH", "_MODULE_FILE", "_DRIVERS_PATH", "_PROXY", "_INDEX_URL", "_CA_BUNDLE", "_CA_CERT", "_CA_CERTS", "_CA_FILE",
+)
 #: The hub's own configuration (its security policy, credentials and locations) under either
 #: spelling, and the Hermes names the adopted code reads. Refused as a whole (fail closed): a
 #: new hub variable is never writable from a settings surface by accident.
 _HUB_PREFIXES = ("JARVIS_", "NERVA_", "HERMES_", "AUXILIARY_")
-#: A hub policy switch without a hub prefix.
-_HUB_POLICY_NAMES = frozenset({"DEV_MODE"})
+#: Hub policy names without a hub prefix: the developer switch, and who the Telegram bot hears
+#: and records in a room (H274). The owner's own id list is the Channels panel's to write.
+_HUB_POLICY_NAMES = frozenset({
+    "DEV_MODE", "TELEGRAM_GROUP_REQUIRE_MENTION", "TELEGRAM_GROUP_OBSERVE",
+    "TELEGRAM_ALLOWED_CHAT_IDS", "TELEGRAM_GROUP_ALLOWED_USER_IDS",
+})
 #: The only hub variables a settings surface may persist, under the spelling it writes: the
 #: Integrations panel's two non-secret choices (``integrations_catalog.WEB_BACKEND`` /
 #: ``VIDEO_CHOICE``; a start applies each only with a value the panel offers,
@@ -212,13 +283,38 @@ def persistent_write_refusal(name: object) -> str | None:
     if not _valid_name(name):
         return "invalid_name"
     if (name in _CONTROL_NAMES or name in _LAUNCH_NAMES or name in _ROUTE_NAMES
-            or name.startswith(_CONTROL_PREFIXES) or name.startswith(_LAUNCH_PREFIXES)):
+            or name.startswith(_CONTROL_PREFIXES) or name.startswith(_LAUNCH_PREFIXES)
+            or (name.startswith(_TOOL_PREFIXES) and not name.endswith(_ACCESS_KEY_SUFFIXES))
+            or (name.endswith(_LAUNCH_SUFFIXES) and not name.startswith(_HUB_PREFIXES))):
         return "process_control"
     if name in WRITABLE_HUB_NAMES:
         return None
     if name in _HUB_POLICY_NAMES or name.startswith(_HUB_PREFIXES):
         return "hub_configuration"
     return None
+
+
+def grantable(name: object) -> bool:
+    """H270 — whether a setting or a skill may name *name* for the hub to hand to a child:
+    a name the child boundary passes (:func:`_passable_name`) that does not decide what
+    programs load, launch or trust. The hub's own non-secret ``NERVA_*`` names stay."""
+    return _passable_name(name) and persistent_write_refusal(name) != "process_control"
+
+
+#: Stored passthrough names already reported as withheld, so a script's every run is not a line.
+_REPORTED: set[str] = set()
+
+
+def _configured_grants(names: Iterable[object]) -> set[str]:
+    """The passthrough setting's names a child may have. One stored by an older build that
+    the rule now refuses is left out and named in the log once."""
+    granted = {name for name in names if grantable(name)}
+    for name in names:
+        if _passable_name(name) and name not in granted and name not in _REPORTED and len(_REPORTED) < 256:
+            _REPORTED.add(name)
+            logger.warning("%s is listed in llm.execute_code_env_passthrough but is not handed to scripts: "
+                           "%s. Remove it from the setting", name, _WRITE_REFUSALS["process_control"])
+    return granted
 
 
 class EnvWriteRefused(ValueError):
@@ -355,7 +451,7 @@ class CodeEnvRegistry:
             not _valid_name(name) for name in proposed
         ):
             raise ValueError("invalid environment names")
-        accepted = frozenset(name for name in proposed if _passable_name(name))
+        accepted = frozenset(name for name in proposed if grantable(name))
         with self._lock:
             now = self._now()
             self._sweep(now)
@@ -434,7 +530,7 @@ class CodeEnvRegistry:
             config_names = tuple(islice(configured, self._max_variables + 1))
             if len(config_names) > self._max_variables:
                 return frozenset(result)
-            configured_names = {name for name in config_names if _passable_name(name)}
+            configured_names = _configured_grants(config_names)
             if len(result | configured_names) <= self._max_variables:
                 result.update(configured_names)
         except Exception:
@@ -461,7 +557,7 @@ def prepare_code_env(
         names = set(proposed) if len(proposed) <= 256 else set()
     except (TypeError, ValueError):
         names = set()
-    names = _OPERATIONAL_NAMES | frozenset(name for name in names if _passable_name(name))
+    names = _OPERATIONAL_NAMES | frozenset(name for name in names if grantable(name))
     result: dict[str, str] = {}
     for name in sorted(names):
         try:
@@ -474,4 +570,4 @@ def prepare_code_env(
 
 
 __all__ = ["DECLARATION_TTL_SECONDS", "WRITABLE_HUB_NAMES", "CodeEnvRegistry", "EnvWriteRefused",
-           "check_persistent_write", "persistent_write_refusal", "prepare_code_env"]
+           "check_persistent_write", "grantable", "persistent_write_refusal", "prepare_code_env"]

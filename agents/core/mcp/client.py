@@ -1363,8 +1363,10 @@ class MCPServer:
         # the launch list refuses is already reported as ``loader_injection_env``.
         from agents.core.mcp.catalog import _write_refused
         from agents.core.mcp.guard import _env_refused as launch_refused
+        from agents.core.mcp.guard import assigned_env_names
 
-        stored = [str(name) for name in (*self.secret_env, *(self.env if self.origin else ()))]
+        stored = [str(name) for name in (*self.secret_env, *(self.env if self.origin else ()),
+                                         *(assigned_env_names(argv) if self.origin and argv else ()))]
         if any(_write_refused(name) and not launch_refused(name) for name in stored):
             found.append("env_write_refused")
         return found

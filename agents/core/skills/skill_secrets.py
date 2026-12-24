@@ -124,9 +124,9 @@ def _store_exists() -> bool:
 
 def passable(name: str) -> bool:
     """True when a skill may be handed *name* at all (``code_env``'s rule)."""
-    from agents.core.code_env import _passable_name
+    from agents.core.code_env import grantable
 
-    return _passable_name(name)
+    return grantable(name)
 
 
 def identity(skill: Any) -> str:

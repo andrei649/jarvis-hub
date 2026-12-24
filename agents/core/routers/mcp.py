@@ -293,6 +293,9 @@ class MCPServerConfig(BaseModel):
     #: gets each in its environment, a remote one with ``api_key`` takes ``API_KEY``. In an
     #: edit, null removes one.
     secrets: Optional[dict[str, Optional[str]]] = None
+    #: H270 — not a way in: a variable for the server is one of ``secrets``, whose names are
+    #: checked. Sent anyway it is refused, not dropped in silence (``env_not_accepted``).
+    env: Optional[Any] = None
     #: G9 / H550 — a pre-registered OAuth client for a server without dynamic registration:
     #: ``client_id``, ``scope`` and ``client_secret`` only. The secret goes to the encrypted
     #: store (``mcp.secret.<name>.OAUTH_CLIENT_SECRET``); the config keeps a reference.
@@ -463,6 +466,9 @@ def _checked_server(req, held=None):
     from agents.core.mcp import manage
     from agents.core.mcp.catalog import NAME_RE
 
+    if getattr(req, "env", None):
+        raise _ConfigRefused("env_not_accepted", "a variable for the server goes under secrets, by name; "
+                                                 "the names there are checked")
     # Accepting an "sse" config used to register + persist a server that could never
     # connect, so the admin list showed a permanently dead row. Reject it here,
     # before anything is written (DRA-25).

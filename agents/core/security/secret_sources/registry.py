@@ -75,6 +75,17 @@ class BulkUnavailable(RuntimeError):
         self.kind = kind
 
 
+MAPPING_REFUSED = ("{name} may not be mapped: it decides what programs load, launch or trust, where their traffic "
+                   "goes, or it is the hub's own. Set it outside the hub if it is needed")
+
+
+def mapping_refused(name: str) -> bool:
+    """Whether the hub's environment-write policy refuses *name*, in either case (H270)."""
+    from agents.core.code_env import persistent_write_refusal
+
+    return persistent_write_refusal(name.upper()) is not None
+
+
 class ExternalSecretSources:
     """Resolve only at an approved broker action. Configuration and tokens use SecretStore."""
 
@@ -169,6 +180,13 @@ class ExternalSecretSources:
                 # A reference another adapter's owner removed stays stored and refused.
                 if ref["adapter"] in command.ADAPTERS:
                     command.fill(command.ADAPTERS[ref["adapter"]], ref["params"])
+        if provider in MAPPED:
+            # H270: a name the shared environment-write policy refuses is not mapped. One an
+            # older build stored does not stop the owner from changing or removing the rest.
+            held = self.configuration(provider).get("env") or {}
+            for name in config.get("env", {}):
+                if name not in held and mapping_refused(name):
+                    raise ValueError(MAPPING_REFUSED.format(name=name))
         if provider == "bitwarden" and config.get("server_url"):
             from urllib.parse import urlsplit
             parsed = urlsplit(str(config["server_url"]))

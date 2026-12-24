@@ -556,10 +556,11 @@ class ChannelPendingRuntime:
 
     def _declared_secret_name(self, name):
         """A key an owner-vouched loaded skill declares as required, passable to code
-        under the code-environment rules (no provider, control or hub credential name)."""
-        from ..code_env import _passable_name
+        under the code-environment rules (no provider, control or hub credential name, and
+        none that decides what a program loads or launches: H270)."""
+        from ..code_env import grantable
 
-        if not _SECRET_NAME.match(name) or not _passable_name(name):
+        if not _SECRET_NAME.match(name) or not grantable(name):
             return False
         loader = getattr(self.orch, "skills", None)
         try:

@@ -153,6 +153,7 @@ def cmd_secrets(ns: argparse.Namespace, ctx, *, store: SecretStore | None = None
     from agents.core.secrets import SecretStoreError
     from agents.core.security.secret_sources import onepassword
     from agents.core.security.secret_sources.base import executable, valid_env_name
+    from agents.core.security.secret_sources.registry import MAPPING_REFUSED, mapping_refused
 
     source_type = globals().get("ExternalSecretSources")
     if source_type is None:
@@ -244,6 +245,9 @@ def cmd_secrets(ns: argparse.Namespace, ctx, *, store: SecretStore | None = None
         if action == "set" and provider == "onepassword":
             if not valid_env_name(ns.env_var) or not onepassword.valid_reference(ns.reference):
                 err.write("expected ENV_VAR and op://vault/item/field reference\n")
+                return 2
+            if ns.env_var not in (cfg.get("env") or {}) and mapping_refused(ns.env_var):
+                err.write(f"not changed: {MAPPING_REFUSED.format(name=ns.env_var)}\n")
                 return 2
             try:
                 ends = _expiry(ns.expires)

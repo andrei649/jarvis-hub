@@ -1795,7 +1795,9 @@ project staged as a bounded read-only snapshot; actual writes use approved file 
 `llm.execute_code_env_passthrough` optionally lists exact third-party environment
 names. Successful owner-vouched main skill views can declare the same names for
 their exact actor/principal/session. Managed provider credentials and loader/control
-variables remain blocked. Context changes discard the old interpreter, with current
+variables remain blocked. Neither list takes a name that decides what programs load, launch or
+trust (`EDITOR`, `HTTPS_PROXY`, `CC`, `KUBECONFIG`; H270): writing one to the setting is refused,
+naming it, and one an older version stored is no longer handed over and is named in the log. Context changes discard the old interpreter, with current
 policy rechecked before startup values are sent and after waiting for a cell lock.
 One-shot Docker execution and safe resident-startup fallback preserve the same
 context, with a private read-only project mount and startup stdin. Contextual WASM

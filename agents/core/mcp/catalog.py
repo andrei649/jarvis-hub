@@ -83,6 +83,36 @@ def _write_refused(name: str) -> bool:
 
     return _env_refused(name) or persistent_write_refusal(name.upper()) is not None
 
+
+def _command_assignments(command: Any, args: Any = ()) -> list[str]:
+    """The variables ``env NAME=VALUE …`` in a command line sets for the server it starts."""
+    from agents.core.mcp.guard import assigned_env_names
+
+    try:
+        return assigned_env_names([*shlex.split(str(command or "")), *[str(arg) for arg in args]])
+    except ValueError:                       # unbalanced quotes: the launch check refuses the line
+        return []
+
+
+def refused_env_names(server: dict) -> list[str]:
+    """H270 — the names in a saved server's row that the write policy refuses: its stored
+    settings and secrets, and, for one installed from the catalog or a link, the assignments in
+    its command line (the owner's own command line is the launch check's)."""
+    env, secret = server.get("env"), server.get("secret_env")
+    names = [*(env if isinstance(env, dict) else ()), *(secret if isinstance(secret, list) else ())]
+    if isinstance(server.get("origin"), dict):
+        names += _command_assignments(server.get("command"))
+    # A malformed name is never echoed: it may be a value typed in the wrong place.
+    return sorted({name if ok else "an unreadable name" for name in names
+                   if not (ok := isinstance(name, str) and ENV_NAME_RE.match(name) is not None) or _write_refused(name)})
+
+
+def _refuse_command_assignments(entry: Entry, reason: str) -> None:
+    for name in _command_assignments(entry.command, entry.args):
+        if _write_refused(name):
+            raise CatalogError(reason, f"the command may not set {name!r}")
+
+
 STATUS_OK = "ok"
 STATUS_FUTURE = "future_manifest"
 STATUS_INVALID = "invalid"
@@ -352,6 +382,7 @@ def parse_manifest(data: bytes, rel: str = "manifest.yaml") -> Entry:
                     or not isinstance(value, str):
                 raise CatalogError(STATUS_INVALID, f"transport.env {key!r} is not allowed")
         entry.env = dict(env)
+        _refuse_command_assignments(entry, STATUS_INVALID)
     else:
         raise CatalogError(STATUS_INVALID, "transport.type must be 'stdio' or 'http'")
     auth = _mapping(raw.get("auth") or {"type": "none"}, "auth")
@@ -434,6 +465,7 @@ def parse_link_config(name: str, config_b64: str) -> Entry:
                 or not all(isinstance(a, (str, int, float)) for a in args):
             raise CatalogError("invalid_link", "command must be a string and args a list")
         entry.transport, entry.command, entry.args = "stdio", command.strip(), [str(a) for a in args]
+        _refuse_command_assignments(entry, "invalid_link")
     else:
         raise CatalogError("invalid_link", "the link names neither a command nor a url")
     env = cfg.get("env") or {}

@@ -313,6 +313,14 @@ def _unwrap(argv: list[str], env: dict) -> tuple[list[list[str]], bool]:
     return layers, True
 
 
+def assigned_env_names(argv: list[str]) -> list[str]:
+    """The names ``env NAME=VALUE`` wrappers in *argv* set, outermost first (H270)."""
+    env: dict[str, str] = {}
+    if argv:
+        _unwrap(argv, env)
+    return list(env)
+
+
 def _inline_code(kind: str, args: list[str]) -> str | None:
     """The inline code an interpreter call carries, or None."""
     if kind == "powershell":

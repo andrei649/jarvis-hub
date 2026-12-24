@@ -1902,10 +1902,46 @@ def validate_category(cat: str, data: dict[str, Any], *, references: bool = True
             if odd:
                 err = f"mic_surfaces: {odd} are not surfaces that arm a microphone ({spec.get('opts', [])})"
         if err is None and references:
-            err = _reference_problem(cat, key, value)   # H255 review: which variables it may name
+            err = (_reference_problem(cat, key, value)   # H255 review: which variables it may name
+                   or _env_names_problem(cat, key, value))
         if err:
             errors.append(err)
     return errors
+
+
+def _env_names_problem(cat: str, key: str, value: Any) -> str | None:
+    """H270 — why the environment variables a setting being written names are refused. Only a
+    write is judged here: a value stored earlier, or pinned by the administrator outside the
+    hub, keeps its place, and its reader leaves the refused names out."""
+    from .code_env import grantable
+
+    if (cat, key) == ("llm", "execute_code_env_passthrough"):
+        bad = sorted(name for name in value if not grantable(name))
+        where = f"{key}: "
+    elif (cat, key) == ("channels", "config"):
+        from .channel_config import plain_names
+
+        if not isinstance(value, dict):
+            return f"{key}: expected the Channels panel's settings by name"
+        unknown = sorted(name if re.fullmatch(r"[A-Z_][A-Z0-9_]{0,63}", name) else "an unreadable name"
+                         for name in set(value) - set(plain_names()))
+        return (f"{key}: {', '.join(unknown[:8])}: not a setting of the Channels panel; remove it"
+                if unknown else None)
+    elif (cat, key) == ("mcp", "servers"):
+        from .mcp.catalog import refused_env_names
+
+        bad, where = [], f"{key}: "
+        for server in value:
+            bad = refused_env_names(server)
+            if bad:
+                where = f"{key}: server {server['name'][:64]!r}: "
+                break
+    else:
+        return None
+    if not bad:
+        return None
+    return (f"{where}{', '.join(bad[:8])} may not be set from the hub: a name that decides what programs load, "
+            "launch or trust, where their traffic goes, or that is the hub's own")
 
 
 def _voice_command_shape_problem(key: str, value: Any) -> str | None:

@@ -220,11 +220,15 @@ manifest's settings and inputs, a link's names) meets the same list as the Integ
 Channels panels (`persistent_write_refusal` in `agents/core/code_env.py`): a program the server
 would launch or the shell it uses (`EDITOR`, `PAGER`, `BROWSER`, `SHELL`, `SSH_ASKPASS`),
 anything git reads (`GIT_*`, such as `GIT_ASKPASS` or `GIT_CONFIG_COUNT`, which can set
-`core.sshCommand`), where its traffic goes (`HTTPS_PROXY` …) and the hub's own configuration
+`core.sshCommand`), where its traffic goes (`HTTPS_PROXY` …), what a compiler, a package manager
+or a cloud client loads (`CC`, `PIP_*`, `KUBECONFIG`) and the hub's own configuration
 (`JARVIS_*`, `NERVA_*`, `HERMES_*`, `DEV_MODE`). The preview refuses such a link (`invalid_link`,
-naming the variable) and installs nothing; a manifest that asks for one is listed `invalid`. A
+naming the variable) and installs nothing, also when the name is assigned inside the command line
+(`env EDITOR=… server`); a manifest that asks for one is listed `invalid`. A
 saved server that holds such a name anyway (an older build, a hand edit) is not started: connect
-reports `config_refused:env_write_refused`. A server your editor hands over for one session, and
+reports `config_refused:env_write_refused`. Writing the `mcp.servers` setting directly meets the
+same list, and an API call that adds or edits a server with an `env` object is refused
+(`env_not_accepted`): its variables go under `secrets`. A server your editor hands over for one session, and
 a command line you type yourself, keep the narrower launch list.
 
 ## Signing in (OAuth)
