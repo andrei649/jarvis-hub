@@ -36,9 +36,12 @@ turns needs more memory on top, and more for longer turns; that part has not bee
 
 | Base model | Parameters | Weights, gradients and optimizer | On a 24 GB card |
 |---|---|---|---|
-| `Qwen/Qwen3-0.6B` | 0.75 billion | 6.0 GB | fits by this count; start here |
-| `Qwen/Qwen3-1.7B` | 2.03 billion | 16.3 GB | leaves about 7 GB for the turns |
+| `Qwen/Qwen3-0.6B` | 0.60 billion | 4.8 GB | fits by this count; start here |
+| `Qwen/Qwen3-1.7B` | 1.72 billion | 13.8 GB | leaves about 10 GB for the turns |
 | `Qwen/Qwen3-4B` | 4.02 billion | 32.2 GB | does not fit |
+
+These models reuse the word table as their output layer. The model page of the two small ones shows 0.75 and
+2.03 billion because their file holds that table twice; training counts it once.
 
 `training/sft_grpo.py` picks `Qwen/Qwen3-4B` when you name no model, so always name one. Before
 training, stop the local models that are loaded: `ollama stop <model>`, `lms unload --all`. `nvidia-smi`
@@ -353,16 +356,24 @@ $env:NERVA_DEEP_MODEL = "qwen3-14b"                  # the id the server lists; 
 ### Verify (the key acceptance check)
 
 Start the server **with** the draft model and run this block twice; the first run also warms the server
-up. Then start the server **without** the draft model (for llama.cpp, leave out `-hfd`, the `--spec-` options and
-`-ngld`), change `$run` to `"without-draft"` and run it twice again.
+up. Then start the server **without** the draft model, change `$run` to `"without-draft"` and run it twice again.
+
+- **Option A, llama.cpp:** the block fits as it is. Without the draft: leave out `-hfd`, the `--spec-` options
+  and `-ngld`.
+- **Option B, vLLM:** set `$model = "Qwen/Qwen3-14B-AWQ"`. Without the draft: take `speculative-config:` and the
+  three lines under it out of `nerva-vllm.yaml`.
+- **Option C, LM Studio:** set `$model = "nerva-spec"` and `$server = "http://localhost:1234"`. Without the draft:
+  `lms unload --all`, then the same `load` command with `--no-speculative-draft-mtp` in place of the
+  `--speculative-draft-` options.
 
 ```powershell
 $run = "with-draft"
 $model = "qwen3-14b"
+$server = "http://localhost:8001"
 $ask = @{ model = $model; temperature = 0; seed = 42; max_tokens = 400
   messages = @(@{ role = "user"; content = "List the planets in order, one line each." }) } | ConvertTo-Json -Depth 5
 $start = Get-Date
-$reply = Invoke-RestMethod -Uri http://localhost:8001/v1/chat/completions -Method Post -ContentType "application/json" -Body $ask
+$reply = Invoke-RestMethod -Uri "$server/v1/chat/completions" -Method Post -ContentType "application/json" -Body $ask
 $seconds = ((Get-Date) - $start).TotalSeconds
 $reply.choices[0].message | ConvertTo-Json -Depth 5 | Set-Content -Encoding utf8 "$env:TEMP\$run.json"
 "{0}: {1:n1} tokens per second" -f $run, ($reply.usage.completion_tokens / $seconds)

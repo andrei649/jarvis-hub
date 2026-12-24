@@ -346,6 +346,12 @@ def test_the_training_memory_table_adds_up_and_says_what_does_not_fit():
     for _model, parameters, memory, verdict in rows:
         assert _number(memory) == pytest.approx(_number(parameters) * 8, abs=0.1)
         assert ("does not fit" in verdict) == (_number(memory) > CARD_GB)
+    # From each model's config.json: hidden size, layers, MLP size, attention heads. A shared word table counts once.
+    shapes = [(1024, 28, 3072, 16), (2048, 28, 6144, 16), (2560, 36, 9728, 32)]
+    for (_model, parameters, *_rest), (hidden, layers, mlp, heads) in zip(rows, shapes, strict=True):
+        attention = 2 * hidden * 128 * (heads + 8) + 2 * 128
+        counted = 151_936 * hidden + layers * (attention + 3 * hidden * mlp + 2 * hidden) + hidden
+        assert _number(parameters) == pytest.approx(counted / 1e9, abs=0.005)
     # The page starts with a model that fits, not with the program's own default.
     assert '$base = "Qwen/Qwen3-0.6B"' in _section("H12.14")
 
@@ -356,6 +362,21 @@ def test_the_draft_model_memory_table_adds_up_and_says_what_does_not_fit():
     for _target, weights, draft, context, total, verdict in rows:
         assert _number(total) == pytest.approx(_number(weights) + _number(draft) + _number(context), abs=0.11)
         assert ("does not fit" in verdict) == (_number(total) > CARD_GB)
+
+
+def test_the_speed_check_names_the_model_and_the_address_of_each_server():
+    """The block is written for llama.cpp; the list above it changes what another server needs."""
+    served, verify = _section("H13.3").split("### Verify", 1)
+    llama, vllm, lm_studio = (served.split(f"### Option {letter} ", 1)[1].split("\n### ", 1)[0] for letter in "ABC")
+    alias, port = re.search(r"--alias (\S+) --port (\d+)", llama).groups()
+    assert f'\n$model = "{alias}"\n$server = "http://localhost:{port}"\n' in verify
+    assert '-Uri "$server/v1/chat/completions"' in verify
+    model, same_port = re.search(r"^model: (\S+)\nport: (\d+)$", vllm, re.M).groups()
+    assert f'`$model = "{model}"`' in verify and same_port == port
+    assert re.search(r"^speculative-config:\n(?:  .+\n){3}(?! )", vllm, re.M), "the three lines to take out"
+    name = re.search(r"--identifier (\S+)", lm_studio)[1]
+    address = re.search(r"http://127\.0\.0\.1:(\d+)/v1", lm_studio)[1]
+    assert f'`$model = "{name}"` and `$server = "http://localhost:{address}"`' in verify
 
 
 def test_the_concurrency_section_says_what_a_second_request_costs():

@@ -574,9 +574,17 @@ async def test_a_key_whose_image_plugin_is_switched_off_names_the_plugin(tmp_pat
     gate.enable("cloud-image-fal")
     assert (await _look(o))["setup"] == {}
     # What the HUD's switch keeps does not turn it on at the next start, as the line says.
-    assert "again after each restart" in note
+    assert "(cloud-image-fal; again after each restart)" in note
     load_set.persist_plugin("cloud-image-fal", True)
     assert PermissionGate().plugins["cloud-image-fal"].enabled is False
+    # OpenAI's ships switched on: once the owner has it on again, it stays on, and the line says no more.
+    monkeypatch.setenv("OPENAI_API_KEY", "k")
+    load_set.persist_plugin("cloud-image", False)
+    gate = o.cloud_images.gate = PermissionGate()
+    note = (await _look(o))["setup"]["image_generate"]
+    assert "(cloud-image) or " in note and "(cloud-image-fal; again after each restart)" in note
+    load_set.persist_plugin("cloud-image", True)
+    assert PermissionGate().plugins["cloud-image"].enabled is True
     monkeypatch.setenv("JARVIS_SAFE_MODE", "1")
     gate.apply_load_set()                    # what a start in safe mode does to every plugin
     note = (await _look(o))["setup"]["image_generate"]
@@ -632,3 +640,10 @@ async def test_a_note_says_when_the_queue_would_refuse_the_request(tmp_path, mon
         assert refused is (mode != "off")
     if mode == "hold":
         assert all("JARVIS_TASK_MEDIATION=hold" in note for note in setup.values())
+    # Before any image backend exists, the step for a local one already says the same.
+    monkeypatch.delenv("JARVIS_LOCAL_IMAGE_GENERATION")
+    note = (await _look(o))["setup"]["image_generate"]
+    local = note.split(", or add a cloud image", 1)[0]
+    assert "JARVIS_LOCAL_IMAGE_GENERATION=1" in local
+    assert ("JARVIS_TASK_MEDIATION=hold" in local) is (mode == "hold")
+    assert ("no key to sign them with" in local) is (mode == "enforce")

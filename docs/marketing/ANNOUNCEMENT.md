@@ -13,7 +13,7 @@
 specialist agents share the work — they keep an eye on your world, collect what they learn in a local
 knowledge graph, and send a prioritized brief each morning once you connect Telegram and say which chat
 is yours. Every autonomous action is checked against a risk policy: what cannot be undone waits in an approval
-queue, except a payment inside your spending caps, and a hash-chained audit log records it all. No
+queue, a payment over your spending caps is refused, and a hash-chained audit log records it all. No
 cloud model is used until you connect one, and the family agent never uses one. No subscription,
 $0/month on local models. The AI that works while you sleep — owned by the person it serves, not the
 vendor.
@@ -63,9 +63,8 @@ until you connect one. One agent, Athena, is cloud-only and stays unavailable un
 **Three things make it different from a chatbot:**
 
 1. **It's proactive.** A self-tasking queue runs around the clock. It finds its own work, does the
-   reversible things silently, and brings you a payment over your spending caps and anything else that
-   cannot be undone. On Telegram that is two taps, one to read the whole request and one to approve it,
-   once you connect it and say which chat is yours.
+   reversible things silently, and brings you what cannot be undone. On Telegram that is two taps, one
+   to read the whole request and one to approve it, once you connect it and say which chat is yours.
 
 2. **It compounds.** As you talk, it picks out people, projects, and facts into a knowledge graph on
    your machine. With living memory switched on, a nightly pass consolidates what the day left

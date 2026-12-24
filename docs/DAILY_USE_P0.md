@@ -398,7 +398,7 @@ Each row links to its check. Most of these checks fail without the change. H364 
 | Requirement | What now holds | Still open |
 | --- | --- | --- |
 | [H053](../tests/test_h053_worktree_prune.py) | `/worktree prune` previews the untracked files it would archive and never deletes them. | Cleaning up merged branches and squash merges. |
-| [H084](../tests/test_h084_restart_stop_gate.py) | The desktop restart is refused while the emergency stop or a kill switch is on. | The automatic rollback after a failed update does not check the stop. |
+| [H084](../tests/test_h084_rollback_stop_gate.py) | While the emergency stop or a kill switch for every agent or for your own actions is on, the hub does not update, roll back, restart itself, or reload skills or MCP servers. The refusal names the stop. The automatic rollback after a failed update waits until the stop is lifted. | Nothing in the repository. The restart from Telegram has not been tried on a real service install. |
 
 For a first switch, try text chat and a copy of one project. Keep the original history and scheduled work available in the existing assistant until recovery and duplicate prevention pass with your own workflows.
 

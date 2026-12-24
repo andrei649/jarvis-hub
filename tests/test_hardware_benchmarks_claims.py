@@ -6,8 +6,9 @@ must name both halves as the table has them today: neither a promise for every t
 that nothing is measured. When the owner fills a row, these tests ask for the sentence to follow.
 
 Apple Silicon (FB1): a tester with a Mac reads one support statement in every current page. A page
-is found by what it says (it names Apple Silicon, or has an install section for Linux / macOS), so
-a new guide cannot leave the statement out; records and planning files are exempted by name.
+is found by what it says: it names Apple Silicon or a MacBook, or a heading names macOS or a Mac.
+A new guide found that way needs the statement; one that names a Mac only in its running text is not
+found. Records and planning files are exempted by name.
 """
 
 import re
@@ -57,15 +58,15 @@ PAGE_GLOBS = ("*.md", "docs/*.md", "docs/business/*.md", "docs/features/**/*.md"
               "marketing/**/*.html")
 NAMES_APPLE_SILICON = re.compile(
     r"apple silicon|\bm-series\b|\bseria m\b|\bchip m\b|\bapple m\d|\bm\d (?:mac|pro|max|ultra)\b"
-    r"|\bmac\w* (?:\w+ )?m\d\b", re.I)
-MAC_INSTALL_SECTION = re.compile(r"(?m)^(?:#{2,} |\*\*)(?:Linux ?/ ?macOS|macOS ?/ ?Linux)")
+    r"|\bmac\w* (?:\w+ )?m\d\b|\bmacbook\w*", re.I)
+MAC_SECTION = re.compile(r"(?m)^(?:#{2,} |\*\*)(?:[^\n]{0,40}\b)?(?:macOS|Macs?)\b")
 NAMES_A_MAC = re.compile(NAMES_APPLE_SILICON.pattern + r"|\bmac(?:os|book\w*|s|-ul\w*|-uri\w*)?\b",
                          re.I)
 NAMES_ANOTHER_SYSTEM = re.compile(r"\b(?:windows|win|linux|ubuntu|debian)\b", re.I)
 DENIAL = re.compile(
     r"\boutside (?:of )?(?:\w+ ){0,3}(?:support\w*|matrix)\b"
     r"|\bnot (?:yet |officially |currently |part of |on |in |listed )*(?:the |our )?(?:\w+ )?(?:supported|support|matrix)\b|\bunsupported\b|\bno (?:official )?support\b"
-    r"|\b(?:isn't|doesn't|not) (?:work|run)\b|\bbest[- ]effort\b|\buntested\b"
+    r"|\bnot (?:work|run)\b|\bbest[- ]effort\b|\buntested\b|\bexperimental\b|\bplanned\b"
     r"|\b(?:nu|neaca) (?:\w+ ){0,3}(?:matrice\w*|suport\w*|merge)\b|\bnu e inca\b"
     r"|\bin afara\b|\bnesuportat\w*|\bnetestat\w*", re.I)
 
@@ -104,7 +105,7 @@ def _current_pages() -> list[str]:
 def _pages_for_a_mac_tester() -> list[str]:
     speaks = {rel for rel in _current_pages()
               if NAMES_APPLE_SILICON.search(text := (REPO / rel).read_text(encoding="utf-8"))
-              or MAC_INSTALL_SECTION.search(text)}
+              or MAC_SECTION.search(text)}
     return sorted(speaks | APPLE_PAGES)
 
 
@@ -113,7 +114,8 @@ def _denials(blocks: list[str]) -> list[str]:
     found = []
     for block in blocks:
         before = ""
-        for sentence in re.split(r"(?<=[.;!?|])\s+", _plain(block)):
+        said = re.sub(r"n['\u2019]t\b", " not", _plain(block))     # "isn't supported" reads as "is not supported"
+        for sentence in re.split(r"(?<=[.;!?|])\s+", said):
             about_a_mac = NAMES_A_MAC.search(sentence) or (
                 NAMES_A_MAC.search(before) and not NAMES_ANOTHER_SYSTEM.search(sentence))
             if about_a_mac and DENIAL.search(sentence):
@@ -208,8 +210,14 @@ def test_the_support_matrix_lists_apple_silicon_and_no_page_for_testers_denies_i
     "Un Mac cu chip M e o gazdă foarte bună. Nu e încă în matricea oficială de suport alpha.",
     "macOS nu e suportat.",
     "Apple Silicon e în afara matricei.",
+    "Apple Silicon isn't supported.",
+    "macOS isn\u2019t in the support matrix.",
+    "Macs aren't supported.",
+    "Nerva doesn't run on a Mac.",
+    "macOS support is experimental.",
+    "Apple Silicon support is planned.",
 ])
-def test_a_denial_is_recognised_however_it_is_worded(said: str) -> None:
+def test_a_denial_is_recognised_in_the_usual_wordings(said: str) -> None:
     assert _denials([said])
 
 

@@ -301,6 +301,18 @@ def test_the_copy_conditions_match_the_defaults_that_ship():
     assert f"{without_cloud} of them need no cloud model" in _read(TEASER)
 
 
+def test_a_payment_waits_for_the_owner_and_one_over_the_caps_is_refused(tmp_path):
+    from agents.core.payments import PENDING, PaymentBroker
+
+    broker = PaymentBroker(path=str(tmp_path / "payments.json"))
+    mandate = broker.create_mandate(["Shop"], per_payment_cap=50, total_cap=100)["id"]
+    assert broker.request_payment(mandate, "Shop", 10)["payment"]["status"] == PENDING
+    assert broker.request_payment(mandate, "Shop", 80) == {"ok": False, "reason": "over_per_payment_cap"}
+    for text in (re.sub(r"\s+", " ", _read(p)) for p in (LANDING, ANNOUNCEMENT)):
+        assert re.search(r"over your spending caps is refused", text)
+        assert not re.search(r"except (?:for )?(?:a )?payments?\b", text)
+
+
 def test_voice_is_offered_with_what_the_installer_does_not_add():
     for name in ("requirements.txt", "requirements-beta.txt"):
         assert not re.search(r"^(?:faster-whisper|edge-tts|kokoro|piper)", _read(ROOT / name), re.M | re.I)

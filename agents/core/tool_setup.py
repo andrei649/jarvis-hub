@@ -143,6 +143,8 @@ def _image_note(orch: Any, _agent_id: str) -> str | None:
                                  "for a local ComfyUI"),
         "checkpoint_required": "set JARVIS_COMFYUI_CHECKPOINT for the local ComfyUI",
     }.get(reason, f"correct the local image settings ({reason}; see docs/LOCAL_IMAGE_SETUP.md)")
+    if refused:                         # or the owner sets it up, restarts and is refused again
+        local += f" (and {refused})"
     # Local images the owner switched on and left half done are still theirs to finish.
     also_local = "" if reason == "local_image_disabled" else f"; for local images, {local}"
     missing = _approval_path(orch)
@@ -155,13 +157,14 @@ def _image_note(orch: Any, _agent_id: str) -> str | None:
         return f"{note}; paid images also need you to {' and '.join(missing)}" if missing else note
     enabled = [name for name in keyed if rows[name]["enabled"]]
     if not enabled:
-        # Every cloud image plugin but OpenAI's ships switched off, and the gate starts from
-        # what ships: last in the list, because the steps before it need a restart.
-        plugins = " or ".join(f'"{BUILTIN_PLUGINS[plugin].name}" ({plugin})' for plugin in keyed.values())
+        # Last in the list, because the steps before it need a restart, and the gate then starts
+        # from what ships: every cloud image plugin but OpenAI's is switched off again.
+        plugins = " or ".join(
+            f'"{BUILTIN_PLUGINS[plugin].name}" ({plugin}'
+            f'{"" if BUILTIN_PLUGINS[plugin].enabled else "; again after each restart"})' for plugin in keyed.values())
         missing.append("restart the hub without safe mode, which switches every plugin off"
                        if safe_mode.enabled() else
-                       f"switch the plugin {plugins} on (HUD → Admin → Plugin registry; again after "
-                       "each restart)")
+                       f"switch the plugin {plugins} on (HUD → Admin → Plugin registry)")
     if missing:
         return f"a cloud image key is set, but paid images need you to {' and '.join(missing)}{also_local}"
     if any(rows[name]["configured"] for name in enabled):
