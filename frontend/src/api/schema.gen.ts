@@ -17612,6 +17612,8 @@ export interface paths {
         /**
          * Chat Edits State
          * @description The timed file-edit permissions running now, the ones waiting, and this chat's offer.
+         *     A guest reads that one runs and until when, not in which chat and folder of the owner's
+         *     (H435).
          */
         get: operations["chat_edits_state_api_permissions_chat_edits_get"];
         put?: never;

@@ -13,11 +13,14 @@ same kind of "I want to add X" map (acp-mcp-dev.plugin-interface-map).
 | text-to-speech or speech-to-text through a local command | a config-driven command provider (`agents/core/voice/provider_registry.py`) — no Python | **yes** | owner-approved voice command settings (`settings.voice_command` card) |
 | a tool server speaking MCP | an MCP server entry (`docs/MCP_CATALOG.md`; `agents/core/mcp/`) | **yes** | per-server configuration, timeouts and the tool surface's approvals |
 | a skill (instructions, optionally signed code) | the skills pipeline (`docs/SKILLS_CATALOG.md`; `agents/core/skills/`) | **yes** | signing, quarantine, `skill.install` / `skill.generation` gates, skill sources (`skills.tap_add` card) |
-| an image, video, web, browser or terminal backend | `ProviderBase` + `ProviderRegistry` (`agents/core/media_providers.py`) | no — in-tree only, no implicit discovery | a pull request |
+| a password manager or another source of keys | a described adapter, a JSON file that fixes one program and its arguments (`docs/SECRET_SOURCES.md`; `agents/core/security/secret_sources/command.py`) — no code | **yes** | the owner's approval of the exact description and program (`nerva secrets command approve-extension`) |
+| a web search backend | `SearchProvider` (`agents/core/plugins/web_providers.py`) | no — in-tree only: it sees every query and the configured keys | a pull request; at run time the egress manifest it dials under |
+| an image or video backend | `ProviderBase` + `ProviderRegistry` (`agents/core/media_providers.py`) | no — in-tree only, no implicit discovery | a pull request |
+| a browser | the driver behind an approved browser plan (`agents/core/browser_playwright.py`) | no — in-tree only, and Chromium only: no other browser can be held to checked addresses (`agents/core/browser_transport.py`) | a pull request |
+| a place to run commands | a terminal target (`agents/core/environments/targets.py`), one of the kinds built in | the target **yes**, a new kind no | `JARVIS_TERMINAL_SSH_HOSTS` for a machine over SSH, and the approval every command there needs |
 | a chat platform | `ChannelAdapter` (`agents/core/channels/base.py`) | no — in-tree only | a pull request |
 | a memory store | `VectorStore` (`agents/core/memory/store.py`) | no — in-tree only | a pull request |
 | a model backend class (not a request-shaping package) | `LLMBackend` (`agents/core/llm/base.py`) | no — in-tree only | a pull request |
-| a secret source (keychain, password manager) | none yet: `${source:…}` references other than the built-in ones stay literal (`agents/core/settings_interpolation.py`) | no | — |
 
 ## The growth contract: new methods come with defaults
 
@@ -32,6 +35,7 @@ implementation; the set of abstract methods each seam requires is frozen and pin
 | `LLMBackend` | `generate` |
 | `ChannelAdapter` | `start`, `stop`, `send` |
 | `VectorStore` | `add`, `get`, `remove`, `remove_where`, `search`, `search_by_sender`, `search_by_text_subset`, `clear`, `__len__` |
+| `SearchProvider` | `configured`, `search` |
 | provider package hooks | required: `prepare_messages`, `build_extra_body`, `build_api_kwargs_extras`; optional (with defaults): `get_max_tokens`, `supported_reasoning_efforts` |
 
 Adding an abstract method, or a required provider-package hook, fails that test. The
@@ -41,5 +45,24 @@ builds a minimal implementation of each seam with only the required methods, so 
 method that loses its default is caught the same way.
 
 What is not yet open: third-party packages cannot register a memory store, a chat
-platform, a media backend, a web search backend or a secret source; those seams are
-in-tree classes selected by configuration.
+platform, a media backend or a web search backend; those seams are in-tree classes
+selected by configuration.
+
+## What each replaceable part promises
+
+What an implementation is handed, what it answers with and how it fails is a contract of
+its own for each capability. The routing around it (who may use it, what it may reach, what
+is asked first) stays where it is when the implementation changes.
+
+| capability | it is handed | it answers with | how it refuses | added, chosen, removed | when it cannot answer |
+|---|---|---|---|---|---|
+| models: `LLMBackend`, or a provider package's hooks | the messages, the model's name, the limits of the call; a package's hooks get data only, no network | the reply's text; a hook answers with the changed request | an exception; a package that breaks its declared shape is not used | a package is quarantined, admitted by the owner, removed or rolled back in Console → Admin → Provider packages; the model is chosen per task | the routes the owner put in the fallback chain, in order |
+| memory: `VectorStore` | vectors with their text and metadata, and filters | rows with a score; how many a removal took away | an exception: the write is reported as not kept | the setting `memory.vector_backend`, or `VECTOR_BACKEND`, read at start | nothing takes over: a store that cannot be reached is named, and nothing is written elsewhere |
+| web search: `SearchProvider` | an HTTP client bound to one egress identity (`plugin_id`), the search settings, the query, how many rows | rows of `title`, `url`, `snippet`; the caller marks them as text from outside | `ProviderFailure` with a reason, or `PolicyBlock` when a rule refused the request | `register_search_provider` and `unregister_search_provider`; `JARVIS_WEB_BACKEND` names one, `auto` takes the first the owner configured | with `auto`, one other backend the owner configured, named in the answer (`rescued_from`); never after a `PolicyBlock`, and never for a backend the owner named, unless `JARVIS_WEB_RESCUE=1` |
+| browser: the driver in `agents/core/browser_playwright.py` | one approved plan and the addresses it may reach, already resolved | what the plan asked for, cut to a limit | a named reason; the plan stops there | in-tree; `JARVIS_BROWSER_*` says where the program is and what it may reach | nothing takes over |
+| speech: a command (`agents/core/voice/local_providers.py`) | an argument list with whole-word placeholders: `{output}` (one time), `{text_file}` and `{lang}` to speak; `{audio}` (one time) and `{lang}` to write down; without `{text_file}` the text comes on stdin | a WAV file, or the text on stdout | an exit code other than 0, a time limit, a file that is no sound | a `settings.voice_command` card binds the argument list and the program's content; removed in the voice settings | to speak, the next engine of the chain; to write down, the answer says so (`[STT error: …]`) |
+| secrets: an adapter (`agents/core/security/secret_sources/command.py`) | an argument list with one named value in each `{parameter}`, the unlock value in the one variable it names | the key on stdout | an exit code listed in `missing_exits` for "no such entry", any other for a refusal | `approve-extension` and `remove-extension` (`docs/SECRET_SOURCES.md`) | nothing takes over: a name bound to a source never falls back to an older copy |
+
+`tests/test_h569_adapter_lifecycle.py` takes one search backend that nothing else knows through
+all of it: unknown, added, chosen, failing with another one taking over, blocked by a rule with
+nobody taking over, and removed, after which neither its name nor its remembered answers are used.
