@@ -217,7 +217,7 @@ class LMStudioController:
             found = await self.capacity.after_load("lm-studio", load)
         if found["resident"] is False:
             return self._done("failed", "load_model", model=target, reason="LM Studio said it loaded the model, but does "
-                              "not list it as loaded", capacity=found["capacity"])
+                              "not list it as loaded", capacity=found["capacity"], unloaded=list(load.unloaded))
         return {**result, **found}
 
     async def _load(self, target: str, resolved_note: dict) -> dict:

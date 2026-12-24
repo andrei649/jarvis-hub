@@ -140,7 +140,11 @@ class LocalServerAdapter:
         if not (server := self.server):
             return None
         told = getattr(self._controllers[server], f"{action}_model")
-        result = await told(model_id, agent=self._agent)
+        # An answer is waiting for this: it keeps the route and the model it was given.
+        in_use = getattr(self._router, "active_model", None)
+        result = await told(model_id, agent=self._agent, **({"refresh": False} if server == "ollama" else {}))
+        if in_use and self._router.active_model != in_use:
+            self._router.set_active_model(in_use)
         if server == "lm-studio":
             return LMStudioControllerAdapter._ack(result, action, model_id)
         ok = (isinstance(result, dict) and result.get("status") == "ok" and result.get("provider") == "ollama"

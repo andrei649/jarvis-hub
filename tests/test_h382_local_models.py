@@ -38,6 +38,11 @@ class Computer:
 
     def __init__(self, card=24 * GIB, ram=32 * GIB):
         self.card, self.ram, self.idle_ram, self.held = card, ram, 4 * GIB, {}
+        self.lag, self.leaving = 0, []      # a model that is gone holds its memory for *lag* more readings
+
+    def drop(self, name):
+        if (size := self.held.pop(name, None)) is not None:
+            self.leaving.append([self.lag, size])
 
     def load(self, name, size):
         on_card = min(size, self.card - sum(card for card, _ in self.held.values()))
@@ -47,11 +52,12 @@ class Computer:
         assert argv[0] == "nvidia-smi"
         if not self.card:
             return 9, ""
-        used = sum(card for card, _ in self.held.values())
+        self.leaving = [[left - 1, size] for left, size in self.leaving if left > 0]
+        used = sum(card for card, _ in (*self.held.values(), *(size for _, size in self.leaving)))
         return 0, f"Test Card, {used // 2**20}, {self.card // 2**20}, 3\n"
 
     def memory(self):
-        used = self.idle_ram + sum(ram for _, ram in self.held.values())
+        used = self.idle_ram + sum(ram for _, ram in (*self.held.values(), *(size for _, size in self.leaving)))
         return SimpleNamespace(total=self.ram, available=self.ram - used)
 
 
@@ -60,6 +66,7 @@ class Server:
 
     def __init__(self, shape, computer):
         self.shape, self.computer, self.key, self.models, self.seen, self.sticky = shape, computer, "", {}, [], False
+        self.silent = False                 # does not say which models are loaded
         outer = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -125,16 +132,20 @@ class Server:
         if self.shape == "ollama":
             if path == "/api/tags":
                 return 200, {"models": [{"name": name, "digest": "d1", "size": size, "details": {}} for name, size in rows]}
+            if path == "/api/ps" and self.silent:
+                return 500, {}
             if path == "/api/ps":
                 return 200, {"models": [{"name": name, "digest": "d1", "size": sum(held[name]), "size_vram": held[name][0]}
                                         for name in self.loaded()]}
             if path == "/api/show":
                 return 200, {"parameters": "", "model_info": {"fake.context_length": 65536}}
             if path == "/api/generate":
+                if body["prompt"]:
+                    return 200, {"model": body["model"], "response": "ready", "done": True, "done_reason": "stop"}
                 name = body["model"] if ":" in body["model"] else f"{body['model']}:latest"
                 if body["keep_alive"] == 0:
                     if not self.sticky:
-                        held.pop(name, None)
+                        self.computer.drop(name)
                     return 200, {"model": body["model"], "response": "", "done": True, "done_reason": "unload"}
                 if name not in held:                 # loaded, a model takes more than its file
                     self.computer.load(name, self.models[name] + GIB)
@@ -185,7 +196,7 @@ async def box(tmp_path, monkeypatch):
             computer.load(argv[2], lm.models[argv[2]] + GIB // 2)
         elif argv[1] == "unload":
             for name in lm.loaded() if argv[2] == "--all" else [argv[2]]:
-                computer.held.pop(name)
+                computer.drop(name)
         return ExecResult(exit_code=0, stdout="ok")
 
     wire_local_models(orch)
@@ -446,6 +457,38 @@ async def test_only_as_many_models_go_as_it_takes_and_the_one_in_use_goes_last(b
     assert done["unloaded"] == ["nine"] and set(box.lm.loaded()) == {"in-use", "two", "next"}
 
 
+async def test_a_card_that_gives_the_memory_back_a_moment_later_costs_no_further_model(box):
+    box.lm.models = {"in-use": 6 * GIB, "b": 6 * GIB, "c": 6 * GIB, "next": 8 * GIB}
+    box.computer.ram, box.computer.lag = 8 * GIB, 4
+    await _save(box, lm_studio_url=box.lm.url)
+    box.router.set_active_model("in-use")
+    for name in ("in-use", "b", "c"):
+        assert (await _load(box, name)).status_code == 200
+    done = await _load(box, "next", make_room=True)
+    assert done.status_code == 200, done.json()["reason"]
+    assert len(done.json()["unloaded"]) == 1 and len(box.lm.loaded()) == 3 and "in-use" in box.lm.loaded()
+    gone = (await box.app.post("/api/llm/unload", json={"model": "next"})).json()
+    assert gone["capacity"]["changed_bytes"] == -8.5 * GIB
+
+
+async def test_a_load_that_fails_after_it_made_room_leaves_the_chats_their_model(box):
+    box.lm.models = {"another": 3 * GIB, "chosen": 6 * GIB, "x": 13 * GIB, "bad": 14 * GIB}
+    box.computer.ram = 5 * GIB
+    await _save(box, lm_studio_url=box.lm.url)
+    for name in ("chosen", "x"):
+        assert (await _load(box, name)).status_code == 200
+    box.router.set_active_model("chosen")
+    works = box.orch.lmstudio._exec_fn
+
+    async def no_load(argv, timeout, detach):
+        return ExecResult(exit_code=1, stdout="no") if argv[1] == "load" else await works(argv, timeout, detach)
+
+    box.orch.lmstudio._exec_fn = no_load
+    failed = await _load(box, "bad", make_room=True)
+    assert failed.status_code == 502 and failed.json()["unloaded"] == ["x"]
+    assert box.router.active_model == "chosen"
+
+
 @pytest.mark.parametrize(("shortage", "gone"), [(1, ["b"]), (3, ["c"]), (8, ["d"]), (10, ["d", "c"]), (15, ["d", "c", "b"]),
                                                  (17, ["d", "in-use"])])
 def test_the_fewest_models_go(shortage, gone):
@@ -534,6 +577,16 @@ async def test_what_cannot_be_measured_is_said_and_does_not_stop_a_load(box, mon
     assert "could not be measured" in done.json()["detail"]
 
 
+async def test_a_server_that_does_not_say_what_is_loaded_is_not_judged_by_it(box):
+    box.ollama.models, box.computer.ram = {"a:latest": 14 * GIB, "b:latest": 15 * GIB}, 8 * GIB
+    await _save(box, ollama_url=box.ollama.url)
+    assert (await box.orch.ollama.load_model("a"))["status"] == "ok"
+    box.ollama.silent = True
+    done = await box.orch.ollama.load_model("b")            # as before: Ollama itself makes the room
+    assert done["status"] == "ok" and done["capacity"]["known"] is False
+    assert "does not say which models are loaded" in done["detail"]
+
+
 async def test_a_card_nerva_cannot_read_is_the_owners_to_state(box, monkeypatch):
     box.computer.card, box.lm.models = 0, {"a": 40 * GIB}
     await _save(box, lm_studio_url=box.lm.url)
@@ -574,3 +627,23 @@ async def test_the_model_manager_evicts_by_measured_sizes_and_never_the_model_in
         await box.router.ensure_resident("gpt-4o", "cloud")
     assert box.computer.memory().available == 12 * GIB                  # nothing spilled off the card
     assert not manager.used_mb() > 24 * 1024
+
+
+@pytest.mark.parametrize("server", ["lm-studio", "ollama"])
+async def test_the_model_manager_leaves_the_route_of_the_answer_it_loads_for(box, server):
+    fake = box.lm if server == "lm-studio" else box.ollama
+    names = [f"m{n}:latest" for n in range(4)]
+    fake.models = dict.fromkeys(names, 5 * GIB)
+    box.computer.lag = 4
+    settings_db.put_category("llm", {"backend_type": server})
+    await box.router.detect()
+    box.router.set_active_model(names[3])
+    box.router.model_manager._enabled = True
+    for name in names[:3]:
+        box.computer.load(name, 6 * GIB)
+    backend = box.router.local_backend                      # an answer has its route before its model is loaded
+    async with box.router.model_manager.using(names[3]):
+        await box.router.ensure_resident(names[3], "local")
+        assert len(fake.loaded()) == 3 and names[3] in fake.loaded()         # one went, not more
+        assert box.router.local_backend is backend and box.router.active_model == names[3]
+        assert await backend.generate(names[3], "hello") == "ready"

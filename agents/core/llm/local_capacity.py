@@ -30,6 +30,8 @@ FILE_MARGIN = 1.2
 _MB = 2**20
 _WAIT_SECONDS = 0.25
 _TRIES = 20
+#: The part of an unloaded model's memory that has to be free again before the next decision.
+_GIVEN_BACK = 0.8
 Unload = Callable[[str], Awaitable[bool]]
 
 
@@ -133,8 +135,10 @@ class Look:
 
     def lists(self, model: str) -> bool:
         """Whether exactly *model* is still loaded; another copy of it is another model here."""
-        return any(held.model == model or self.server == "ollama" and _same("ollama", held.model, model)
-                   for held in self.loaded or ())
+        return any(self.exactly(held, model) for held in self.loaded or ())
+
+    def exactly(self, held: Held, model: str) -> bool:
+        return held.model == model or self.server == "ollama" and _same("ollama", held.model, model)
 
     def size_loaded(self, model: str) -> int | None:
         return next((held.size for held in self.loaded or () if _same(self.server, held.model, model)), None)
@@ -175,8 +179,9 @@ async def look(server: str) -> Look:
     if memory.card_total and memory.card_free is None and memory.card != "apple":
         # The card's own tool gives no figure: what the servers say they hold is the best there is.
         memory = replace(memory, card_free=max(0, memory.card_total - sum(row.size or 0 for row in (*(here or ()), *there))))
-    return Look(server, memory, here, there, frozenset((raw.get(server) or {}).get("catalog_ids") or ()),
-                "" if memory.room is not None else "the free memory of this computer could not be measured")
+    why_not = ("the free memory of this computer could not be measured" if memory.room is None else
+               f"{local_keys.LABELS[server]} does not say which models are loaded" if here is None else "")
+    return Look(server, memory, here, there, frozenset((raw.get(server) or {}).get("catalog_ids") or ()), why_not)
 
 
 async def size_of(server: str, model: str) -> tuple[int | None, str]:
@@ -312,11 +317,11 @@ class LocalCapacity:
         try:
             load = Load(await self.plan(server, model, in_use=in_use))
             while unload is not None and load.plan.verdict == "no_room":
-                victim = load.plan.unload[0].model
+                victim, before = load.plan.unload[0].model, load.plan.seen
                 if not await unload(victim):
                     break
                 load.unloaded.append(victim)
-                await self._gone(server, (victim,))
+                await self._gone(server, (victim,), before)
                 again = await self.plan(server, model, in_use=in_use)
                 if again.verdict == "no_room" and any(row.model == victim for row in again.unload):
                     load.plan = replace(again, reason=f"{local_keys.LABELS[server]} still holds {victim} after it was "
@@ -363,7 +368,7 @@ class LocalCapacity:
         if before is None:
             return {"resident": None, "detail": "Unloaded.", "capacity": None}
         try:
-            after = await self._gone(server, models)
+            after = await self._gone(server, models, before)
         except Exception:  # noqa: BLE001 — unloaded, and not measured
             logger.warning("the memory could not be measured after an unload", exc_info=True)
             return {"resident": None, "detail": "Unloaded.", "capacity": None}
@@ -375,12 +380,23 @@ class LocalCapacity:
                 "detail": f"Unloaded. {back}" + (f"{after.why_not}." if after.why_not
                                                  else f"Free now: {after.memory.words()}.")}
 
-    async def _gone(self, server: str, models: tuple[str, ...]) -> Look:
-        return await self._until(server, lambda seen: seen.loaded is None or not (
-            any(seen.lists(model) for model in models) if models else seen.loaded))
+    async def _gone(self, server: str, models: tuple[str, ...], before: Look) -> Look:
+        """Look until *models* (none: all) are off the list and most of their memory is free: a
+        server takes a model off its list a moment before the card has the memory back, and a
+        reading in between would cost the owner another model."""
+        held = sum(row.size or 0 for row in before.loaded or ()
+                   if not models or any(before.exactly(row, model) for model in models))
+
+        def done(seen: Look) -> bool:
+            if any(seen.lists(model) for model in models) if models else seen.loaded:
+                return False
+            changed = _changed(before, seen)
+            return not held or changed is None or -changed >= held * _GIVEN_BACK
+
+        return await self._until(server, done)
 
     async def _until(self, server: str, done: Callable[[Look], bool]) -> Look:
-        """Look until the server's list says *done*: it answers a little before the list does."""
+        """Look until *done*, for some seconds at most: a server answers a little before its list does."""
         seen = await look(server)
         for _ in range(_TRIES):
             if done(seen):

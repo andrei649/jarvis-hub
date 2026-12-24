@@ -132,9 +132,12 @@ class OllamaController:
             output=((result.stdout or result.stderr) or "")[:500],
         )
 
-    async def load_model(self, model: str, agent: str = "jarvis", *, make_room: bool = False) -> dict:
+    async def load_model(self, model: str, agent: str = "jarvis", *, make_room: bool = False,
+                         refresh: bool = True) -> dict:
         """Load *model* when it fits the memory that is free now (H382). *make_room*: the owner
-        asked that loaded models are unloaded for it, as few as it takes."""
+        asked that loaded models are unloaded for it, as few as it takes. Without *refresh* the
+        router is left alone: looking for its servers again closes the client of every answer
+        that is under way."""
         if not self.enabled:
             return self._done("disabled", "load_model", model=model,
                               reason="Ollama control is disabled")
@@ -157,7 +160,7 @@ class OllamaController:
                 reason="Ollama server is not running; authorize and start it first",
             )
         if self.capacity is None:
-            return await self._load(model)
+            return await self._load(model, refresh)
         async with self.capacity.lock:
             async def unload(victim: str) -> bool:
                 return (await self._unload(victim, agent)).get("status") == "ok"
@@ -166,16 +169,16 @@ class OllamaController:
                                                    in_use=getattr(self.router, "active_model", None) or "")
             if load.refused:
                 return self._done("no_room", "load_model", model=model, **load.refusal())
-            result = await self._load(model)        # one that is loaded already is kept loaded from now on
+            result = await self._load(model, refresh)  # one that is loaded already is kept loaded from now on
             if result["status"] != "ok":
                 return {**result, "unloaded": list(load.unloaded)} if load.unloaded else result
             found = await self.capacity.after_load("ollama", load)
         if found["resident"] is False:
-            return self._done("failed", "load_model", model=model, capacity=found["capacity"],
+            return self._done("failed", "load_model", model=model, capacity=found["capacity"], unloaded=list(load.unloaded),
                               reason="Ollama said it loaded the model, but does not list it as loaded")
         return {**result, **found}
 
-    async def _load(self, model: str) -> dict:
+    async def _load(self, model: str, refresh: bool = True) -> dict:
         from .local_fitness import _saved_num_ctx
 
         # With the window the chats ask for: another one would load the model again at the first message.
@@ -191,17 +194,18 @@ class OllamaController:
             response.raise_for_status()
         except Exception as exc:
             return self._done("failed", "load_model", model=model, reason=str(exc))
-        await self._refresh_router()
+        if refresh:
+            await self._refresh_router()
         return self._done("ok", "load_model", model=model)
 
     async def unload_model(
-        self, model: str | None = None, agent: str = "jarvis"
+        self, model: str | None = None, agent: str = "jarvis", *, refresh: bool = True
     ) -> dict:
         if self.capacity is None:
-            return await self._unload(model, agent)
+            return await self._unload(model, agent, refresh)
         async with self.capacity.lock:
             before = await self.capacity.before_unload("ollama")
-            result = await self._unload(model, agent)
+            result = await self._unload(model, agent, refresh)
             if result["status"] != "ok":
                 return result
             found = await self.capacity.after_unload("ollama", before, (model,) if model else ())
@@ -210,7 +214,7 @@ class OllamaController:
                               reason="Ollama said it unloaded the model, but still lists it as loaded")
         return {**result, **found}
 
-    async def _unload(self, model: str | None, agent: str) -> dict:
+    async def _unload(self, model: str | None, agent: str, refresh: bool = True) -> dict:
         if not self.enabled:
             return self._done("disabled", "unload_model", model=model,
                               reason="Ollama control is disabled")
@@ -251,7 +255,8 @@ class OllamaController:
                 response.raise_for_status()
             except Exception as exc:
                 return self._done("failed", "unload_model", model=target, reason=str(exc))
-        await self._refresh_router()
+        if refresh:
+            await self._refresh_router()
         return self._done("ok", "unload_model", model=model, unloaded=targets)
 
     async def aclose(self) -> None:

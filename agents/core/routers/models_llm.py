@@ -668,13 +668,14 @@ async def llm_load(body: LMLoad):
         previous_provider = _local_provider_name(live_router)
         previous_model = getattr(live_router, "active_model", None)
         result = await ctrl.load_model(body.model, agent="jarvis", **({"make_room": True} if body.make_room else {}))
+        # After a refusal too: models may have been unloaded for a load that then failed (H382).
+        coherent = _restore_lifecycle_router_pair(
+            live_router,
+            provider=previous_provider,
+            runtime_model=previous_model,
+        )
+        invalidate_local_model_inventory_cache()
         if result.get("status") == "ok":
-            coherent = _restore_lifecycle_router_pair(
-                live_router,
-                provider=previous_provider,
-                runtime_model=previous_model,
-            )
-            invalidate_local_model_inventory_cache()
             if not coherent:
                 logger.error("local model load left router state incoherent")
                 return nocache_json(
