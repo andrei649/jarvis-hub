@@ -363,7 +363,7 @@ def _search_index(root: Path, terms: list[str], role: str | None,
             " JOIN sessions s ON s.stem = t.stem"
             " WHERE turn_fts MATCH ? AND t.role IN ('user','assistant')"
             " AND (? IS NULL OR t.stem = ?) AND (? IS NULL OR t.role = ?)"
-            + (f" AND {session_index.OPEN_TURN}" if open_only else "") +
+            + (f" AND {session_index.OPEN_TURN}" if open_only else "") +  # nosec B608 - a constant; values bound
             " ORDER BY s.mtime_ns DESC, t.turn_idx DESC, t.session_id DESC LIMIT ?",
             (match, session_id, session_id, role, role, MAX_INDEX_CANDIDATES + 1),
         ).fetchall()
