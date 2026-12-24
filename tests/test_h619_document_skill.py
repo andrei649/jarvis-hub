@@ -18,8 +18,8 @@ import pytest
 
 from agents.cli.nerva import Context, main
 from agents.core import settings_db
+from agents.core.skills import document_skill, mutation_ledger, transfer
 from agents.core.skills import loader as skill_loader
-from agents.core.skills import mutation_ledger, transfer
 from agents.core.skills.tools import (
     CARRY_HEADER,
     LEDGER,
@@ -205,6 +205,25 @@ def test_a_document_that_cannot_be_a_skill_is_refused_with_its_reason(desks, tex
     reply = send(desk, text, **{"title": "Try", **more})
     assert reply.status_code == 422 and reply.json()["reason"] == reason and reply.json()["error"], reply.text
     assert desk.ok("GET", "/api/skill-documents")["waiting"] == [] and list(desk.skills.iterdir()) == []
+
+
+@pytest.mark.parametrize("text,steps", [
+    ("1. Stop\n2. Dump:\n\n   ```sh\n   tar cf x\n   ```\n\n3. Start\n", []),
+    ("1. Stop\n2. Dump:\n```sh\ntar cf x\n```\n3. Start\n", []),
+    ("1. Stop\n2. Run:\n   ```\n   tar cf x\n   ```\n", []),
+    ("1. Stop\n2. Run:\n    ```\n    tar cf x\n    ```\n3. Start\n", []),
+    ("1. Stop\n2. Run:\n\n       rm a\n       rm b\n\n3. Start\n", []),
+    ("1. Stop\n2. Copy\n    - disk\n        - log\n3. Start\n", ["Stop", "Copy - disk - log", "Start"]),
+    ("1. Stop\n2. Copy\n\nIt takes an hour.\n\n3. Start\n", []),
+    ("1. Stop\n2. Copy\n4. Start\n", []),
+    ("1. Stop\n\nAlways first.\n\n2. Copy\n\n# Other\n\n1. Call\n2. Wait\n", []),
+    ("1. Prepare\n   1. disk\n   2. log\n2. Copy\n", ["Prepare 1. disk 2. log", "Copy"]),
+    ("1. Stop\n2. Copy\n   1. disk\n   2. log\n   3. mail\n3. Start\n", ["Stop", "Copy 1. disk 2. log 3. mail", "Start"]),
+    ("1. Only one\n\nText.\n\n1. Stop\n2. Start\n\n1. Other\n2. List\n3. Here\n", ["Stop", "Start"]),
+])
+async def test_the_steps_are_the_whole_numbered_list_or_none(text, steps):
+    document = await document_skill.read_document(text.encode(), "runbook.md")
+    assert document_skill.draft(document)["steps"] == steps
 
 
 def test_only_the_owner_makes_approves_and_withdraws(desks, monkeypatch):
@@ -425,6 +444,71 @@ async def test_the_other_hub_gets_the_same_skill_and_loses_it_when_it_is_withdra
     stop(desk)
     desk.push()
     assert laptop.pull()["skills_withdrawn"] == [{"skill": "backup-runbook", "ok": True}]
+
+
+def on_both(desk, laptop):
+    made(desk)
+    desk.ok("PUT", "/api/sync/skills/backup-runbook", {"enabled": True})
+    desk.push()
+    laptop.pull()
+    (got,) = laptop.offers()
+    assert laptop.decide(got).json()["active"] is True
+
+
+def approve_again(hub):
+    waiting = hub.ok("GET", "/api/skills/pending/backup-runbook")
+    hub.ok("POST", "/api/skills/backup-runbook/approve", {"expected_fingerprint": waiting["fingerprint"]})
+
+
+async def test_a_second_withdrawal_counts_though_nothing_was_sent_since_the_first(desks):
+    desk, laptop = desks
+    on_both(desk, laptop)
+    stop(desk)
+    desk.push()
+    laptop.pull()
+    approve_again(laptop)
+    approve_again(desk)
+    stop(desk)
+    restart(desk)
+    desk.push()
+    assert laptop.pull()["skills_withdrawn"] == [{"skill": "backup-runbook", "ok": True}]
+    assert (await view(laptop))["ok"] is False
+
+
+async def test_a_new_version_does_not_hide_the_withdrawal_of_the_one_the_other_hub_uses(desks):
+    desk, laptop = desks
+    on_both(desk, laptop)
+    stop(desk)
+    made(desk, RUNBOOK.replace("Start the writer service again.", "Start the writer and wait a minute."))
+    desk.push()
+    assert laptop.pull()["skills_withdrawn"] == [{"skill": "backup-runbook", "ok": True}]
+    assert (await view(laptop))["ok"] is False
+    # The new version is still offered there, and once approved the next pulls leave it in use.
+    (got,) = laptop.offers()
+    done = laptop.decide(got, replace=laptop.review(got["id"])["local"])
+    assert done.json()["active"] is True, done.text
+    desk.push()
+    assert laptop.pull()["skills_withdrawn"] == [] and "wait a minute" in (await view(laptop))["body"]
+
+
+async def test_a_skill_that_was_sent_only_because_it_was_used_is_withdrawn_there_too(desks, monkeypatch):
+    desk, laptop = desks
+    made(desk)
+    used = {"use_count": 1, "view_count": 0, "origin": "", "state": "active", "last_used_at": 1.0}
+    with monkeypatch.context() as patched:
+        patched.setattr("agents.core.skills.usage.usage_summary", lambda *_: used)
+        desk.enter()
+        desk.orch.e2e_sync.set_share_used(True)
+        assert desk.push()["skills_sent"][0]["skill"] == "backup-runbook"
+        desk.orch.e2e_sync.set_share_used(False)
+    laptop.pull()
+    (got,) = laptop.offers()
+    laptop.decide(got)
+    restart(desk)
+    assert stop(desk)["other_hubs"] is True
+    desk.push()
+    laptop.pull()
+    assert (await view(laptop))["ok"] is False
 
 
 async def test_a_withdrawal_reaches_an_offer_nobody_decided_and_an_edited_copy_but_no_other_skill(desks):

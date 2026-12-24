@@ -366,8 +366,10 @@ class E2ESync:
         #: H349: the hub's skill counts, read when a push decides about a skill nobody named.
         self._usage = usage
         self._share_used = False
-        #: H619: skills whose approval was taken back here, and when: the next pushes say so.
-        self._withdrawn: dict[str, float] = {}
+        #: H619: skills whose approval was taken back here, when, and the address each had: the next
+        #: pushes say so. And every skill a push sent, because the policy can change after it.
+        self._withdrawn: dict[str, dict[str, Any]] = {}
+        self._sent_skills: set[str] = set()
         self.device_id = device_id or env_str("JARVIS_DEVICE_ID") or _DEFAULT_DEVICE_ID
         self._installed_dir = Path(installed_dir) if installed_dir is not None else None
         self._secret_store = secret_store
@@ -441,8 +443,12 @@ class E2ESync:
             }
         self._share_used = doc.get("share_used") is True
         if isinstance(doc.get("withdrawn_skills"), dict):
-            self._withdrawn = {slug: float(at) for slug, at in doc["withdrawn_skills"].items()
-                               if transfer.FOLDER.match(str(slug)) and isinstance(at, (int, float))}
+            self._withdrawn = {slug: {"at": float(row["at"]), "address": str(row.get("address") or "")}
+                               for slug, row in doc["withdrawn_skills"].items()
+                               if transfer.FOLDER.match(str(slug)) and isinstance(row, dict)
+                               and isinstance(row.get("at"), (int, float))}
+        if isinstance(doc.get("sent_skills"), list):
+            self._sent_skills = {slug for slug in doc["sent_skills"] if transfer.FOLDER.match(str(slug))}
         if isinstance(doc.get("peers"), dict):
             self._peers = {
                 str(k): dict(v)
@@ -471,6 +477,7 @@ class E2ESync:
             "skill_policies": dict(self._skill_policies),
             "share_used": self._share_used,
             "withdrawn_skills": dict(self._withdrawn),
+            "sent_skills": sorted(self._sent_skills),
             "peers": dict(self._peers),
             "last_push_at": self._last_push_at,
             "last_pull_at": self._last_pull_at,
@@ -600,24 +607,31 @@ class E2ESync:
         return {"ok": True, "share_used": self._share_used,
                 "sends": [row["skill"] for row in self.skill_decisions() if row["send"]]}
 
-    def note_withdrawn(self, folder: str) -> bool:
+    def note_withdrawn(self, folder: str, *, again: bool = True) -> bool:
         """The owner took a skill's approval back (H619): the next push tells the owner's other hubs.
+        ``again``: it was in use until now, so this is a new withdrawal and not the noted one once more.
         Returns whether there is something to tell: a skill that was never to be shared stays unnamed."""
         slug = (folder or "").strip().lower()
         with self._lock:
-            if not transfer.FOLDER.match(slug) or not (slug in self._skill_policies or self._share_used):
+            if not transfer.FOLDER.match(slug) or not (
+                    slug in self._skill_policies or self._share_used or slug in self._sent_skills):
                 return False
-            self._withdrawn.setdefault(slug, time.time())
-            self._save_state()
+            if again or slug not in self._withdrawn:
+                held = self._installed_folder(slug)
+                address = transfer.installed_address(held.parent, held.name) if held is not None else None
+                self._withdrawn[slug] = {"at": time.time(), "address": address or ""}
+                self._save_state()
         return True
 
     def _still_withdrawn(self) -> dict[str, float]:
-        """The withdrawals to pass on. One whose skill is approved again here is over."""
-        for slug in list(self._withdrawn):
+        """The withdrawals to pass on. One whose skill is approved again here is over; another version
+        in its place is not that skill, and the hubs that hold the withdrawn one still have to hear."""
+        for slug, row in list(self._withdrawn.items()):
             folder = self._installed_folder(slug)
-            if folder is not None and not (folder / "PENDING_REVIEW").exists():
+            if (folder is not None and not (folder / "PENDING_REVIEW").exists()
+                    and transfer.installed_address(folder.parent, folder.name) == row["address"]):
                 self._withdrawn.pop(slug, None)
-        return dict(self._withdrawn)
+        return {slug: row["at"] for slug, row in self._withdrawn.items()}
 
     def _take_withdrawals(self, records: list[dict], sent_again: set) -> list[dict]:
         out = []
@@ -1414,6 +1428,8 @@ class E2ESync:
             manifest["entries"].extend(entries)
             manifest["count"] = len(manifest["entries"])
             manifest["digest"] = hashlib.sha256("".join(e["ct"] for e in manifest["entries"]).encode("ascii")).hexdigest()
+        with self._lock:
+            self._sent_skills.update(row["skill"] for row in sent)
         deliveries = [t.send_manifest(manifest) for t in self._active_transports()]
         with self._lock:
             self._last_push_at = time.time()

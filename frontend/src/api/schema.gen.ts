@@ -6738,6 +6738,75 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/skill-documents": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Document Skills
+         * @description The skills made from documents, the ones that wait for approval, and which files can be read.
+         */
+        get: operations["list_document_skills_api_skill_documents_get"];
+        put?: never;
+        /**
+         * Propose Document Skill
+         * @description Make a skill from one document and show it whole. It waits for approval; nothing is in use yet.
+         */
+        post: operations["propose_document_skill_api_skill_documents_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/skill-documents/{offer_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Review Document Skill
+         * @description One waiting skill as an approval would install it, with a diff against the one in use.
+         */
+        get: operations["review_document_skill_api_skill_documents__offer_id__get"];
+        put?: never;
+        /**
+         * Decide Document Skill
+         * @description Install exactly the reviewed skill and switch it on (``skill.install``, ``skill.generation``), or drop it.
+         */
+        post: operations["decide_document_skill_api_skill_documents__offer_id__post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/skill-documents/skills/{folder}/withdraw": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Withdraw Document Skill
+         * @description Take a skill made from a document out of use, for every agent and conversation at once. Its
+         *     files stay and it waits for review. The next push tells the owner's hubs that got it from here.
+         */
+        post: operations["withdraw_document_skill_api_skill_documents_skills__folder__withdraw_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/health/components": {
         parameters: {
             query?: never;
@@ -24312,6 +24381,33 @@ export interface components {
                 [key: string]: unknown;
             };
         };
+        /** DocumentBody */
+        DocumentBody: {
+            /** Filename */
+            filename: string;
+            /** Data */
+            data: string;
+            /** Agents */
+            agents: string[];
+            /** Title */
+            title?: string | null;
+            /** Description */
+            description?: string | null;
+            /** Steps */
+            steps?: string[] | null;
+        };
+        /** DocumentDecisionBody */
+        DocumentDecisionBody: {
+            /** Decision */
+            decision: string;
+            /** Address */
+            address: string;
+            /**
+             * Replace
+             * @default
+             */
+            replace: string;
+        };
         /** DownloadTicketBody */
         DownloadTicketBody: {
             /**
@@ -39482,6 +39578,156 @@ export interface operations {
                 "application/json": components["schemas"]["ProjectSkillBody"];
             };
         };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_document_skills_api_skill_documents_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    propose_document_skill_api_skill_documents_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DocumentBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    review_document_skill_api_skill_documents__offer_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                offer_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    decide_document_skill_api_skill_documents__offer_id__post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                offer_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DocumentDecisionBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    withdraw_document_skill_api_skill_documents_skills__folder__withdraw_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                folder: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
         responses: {
             /** @description Successful Response */
             200: {

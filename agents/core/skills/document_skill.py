@@ -14,6 +14,7 @@ version stays in use until the new one is approved.
 
 from __future__ import annotations
 
+import asyncio
 import difflib
 import hashlib
 import re
@@ -43,6 +44,7 @@ READ_SECONDS = 60.0
 _HEADING = re.compile(r"(#{1,6})[ \t]+(\S.*)")
 _FENCE = re.compile(r" {0,3}(`{3,}|~{3,})")
 _NUMBERED = re.compile(r"( {0,3})(\d{1,3})[.)][ \t]+(\S.*)")
+_LIST_ENTRY = re.compile(r"(?:[-*+]|\d{1,3}[.)])[ \t]")
 _VERSION = re.compile(r"(\d{1,6})\.(\d{1,6})\.\d{1,6}\Z")
 _AGENT = re.compile(r"[a-z][a-z0-9_-]{0,63}\Z")
 
@@ -97,7 +99,7 @@ async def read_document(data: bytes, filename: str) -> Document:
         raise TransferRefused("invalid_file", f"{name} cannot be used: {_CANNOT_READ['invalid_file']}", status=422)
     notes: list[str] = []
     if kind in ("md", "txt"):
-        text = extract.decode_text(data)            # as it is written: its spacing can carry meaning
+        text = await asyncio.to_thread(extract.decode_text, data)      # as it is written: its spacing can carry meaning
         if "\ufffd" in text:
             notes.append("some characters of the file could not be read; they show as \ufffd")
     else:
@@ -114,7 +116,7 @@ async def read_document(data: bytes, filename: str) -> Document:
             notes.append("some pages are scans; their text was recognised and can hold mistakes")
         if kind != "csv":
             notes.append("pictures and layout are not in the skill, only text")
-    text = _plain(text)
+    text = await asyncio.to_thread(_plain, text)
     if not re.search(r"[^\W_]", text):
         raise TransferRefused("no_text", f"{name} cannot be used: {_CANNOT_READ['no_text']}", status=422)
     if len(text) > MAX_TEXT_CHARS or len(text.encode("utf-8")) > MAX_TEXT_BYTES:
@@ -210,27 +212,40 @@ def _slug(text: str, fallback: str, limit: int) -> str:
 # -- the draft -------------------------------------------------------------------------------
 
 def _numbered_steps(text: str) -> list[str]:
-    """The document's first numbered list with two entries or more, when all of it fits as steps."""
+    """The document's first numbered list with two entries or more, when all of it fits as steps.
+
+    A list that holds code, or that goes on after something else came between, is not offered at
+    all: some of its entries would read as the whole procedure."""
     fence = ""
     found: list[str] = []
-    indent = 0
-    for line in [*text.splitlines(), "end"]:
+    indent, inside, ended = 0, 0, False                  # where an entry begins, and its words
+    for line in text.splitlines():
         mark = _FENCE.match(line)
+        code = bool(fence or mark)
         if mark:
             fence = "" if fence and mark[1].startswith(fence) else fence or mark[1]
-        entry = None if fence or mark else _NUMBERED.match(line)
-        if entry and int(entry[2]) == len(found) + 1:
-            indent = len(entry[1])
-            found.append(entry[3].strip())
-        elif entry and int(entry[2]) == 1 and len(found) < 2:
-            found, indent = [entry[3].strip()], len(entry[1])
-        elif found and line.strip():
-            if len(line) - len(line.lstrip()) > indent and not mark and not fence:
-                found[-1] += " " + line.strip()          # an entry that goes on, on its next line
-            elif len(found) >= 2:
+        if not line.strip():
+            continue
+        entry = None if code else _NUMBERED.match(line)
+        if found and not ended:
+            words = line.lstrip()
+            deep = len(line.expandtabs(4)) - len(line.expandtabs(4).lstrip())
+            if deep > indent:
+                if code or words[:3] in ("```", "~~~") or (deep >= inside + 4 and not _LIST_ENTRY.match(words)):
+                    return []
+                found[-1] += " " + words.rstrip()        # an entry that goes on, or a list inside it
+                continue
+            if entry and int(entry[2]) == len(found) + 1:
+                found.append(entry[3].strip())
+                indent, inside = len(entry[1]), entry.start(3)
+                continue
+            ended = True
+        if entry and int(entry[2]) == 1:
+            if len(found) >= 2:
                 break
-            else:
-                found = []
+            found, indent, inside, ended = [entry[3].strip()], len(entry[1]), entry.start(3), False
+        elif entry and found and int(entry[2]) > len(found):
+            return []
     fits = 2 <= len(found) <= MAX_STEPS and all(len(step) <= MAX_STEP_CHARS for step in found)
     return found if fits else []
 
@@ -424,7 +439,7 @@ def overview(loader) -> dict[str, Any]:
                                              "steps": MAX_STEPS}}
 
 
-def withdraw(folder: str, *, loader, tell: Callable[[str], bool] | None = None) -> dict[str, Any]:
+def withdraw(folder: str, *, loader, tell: Callable[..., bool] | None = None) -> dict[str, Any]:
     """Take a document skill out of use for every agent and conversation, and tell the other hubs."""
     if not transfer.FOLDER.match(folder):
         raise TransferRefused("not_installed", "no skill has that folder name", status=404)
@@ -432,7 +447,7 @@ def withdraw(folder: str, *, loader, tell: Callable[[str], bool] | None = None) 
     if fingerprint is None or not source_of(files.get("SKILL.md")):
         raise TransferRefused("not_installed", f"no skill made from a document is in the folder {folder}", status=404)
     out = transfer.withdraw(target, loader=loader)
-    return {**out, "other_hubs": bool(tell and tell(folder))}
+    return {**out, "other_hubs": bool(tell and tell(folder, again=not out["already"]))}
 
 
 def _any_state(folder: str) -> tuple[Path, str | None, dict[str, bytes]]:

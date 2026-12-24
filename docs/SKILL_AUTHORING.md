@@ -90,7 +90,7 @@ nerva skills document withdraw backup-runbook
 ```
 
 1. Choose a file (`.md`, `.txt`, `.pdf`, `.docx`, `.pptx`, `.xlsx` or `.csv`) and the agents the skill is for. Other agents are not shown it.
-2. Read the preview. The document's first numbered list becomes the steps, when it has at most 40 entries of at most 500 characters. The whole text goes into files under `references/`, cut at its headings, and `SKILL.md` says which file holds what, so the model opens the part it needs and not the document. No model writes any of it. Change the title, the description or the steps if you like, and preview it again.
+2. Read the preview. The document's first numbered list becomes the steps, when it has at most 40 entries of at most 500 characters, holds no code block and is not interrupted by other text. Otherwise the skill has no steps of its own and tells the agent to look in the document; write the steps yourself if you want them. The whole text goes into files under `references/`, cut at its headings, and `SKILL.md` says which file holds what, so the model opens the part it needs and not the document. No model writes any of it. Change the title, the description or the steps if you like, and preview it again.
 3. Approve it. Your approval counts for exactly the files you were shown, and the skill is in use from then on.
 
 When the document changes, do the same with the new file under the same title. The preview then also shows what changes, line by line, and the version you use stays in use until you approve the new one. A copy of the old one is kept.
