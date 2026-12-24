@@ -17,8 +17,11 @@ def _profile(value: str) -> str:
 
 
 def configure_parser(verbs) -> None:
-    auth = verbs.add_parser('auth', help='connect provider accounts on the hub')
+    from .auth_pools import configure_parser as configure_pools
+
+    auth = verbs.add_parser('auth', help='provider key pools and account sign-ins on the hub')
     providers = auth.add_subparsers(dest='auth_provider', required=True)
+    configure_pools(providers)
     nous = providers.add_parser('nous', help='Nous account login, local status and logout')
     actions = nous.add_subparsers(dest='auth_action', required=True)
     for name, help_text in (('status', 'whether this Nous profile is signed in on the hub'),

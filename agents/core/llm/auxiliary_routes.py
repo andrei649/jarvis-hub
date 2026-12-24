@@ -261,9 +261,20 @@ def _router_backend(router, provider: str):
     return None
 
 
-def _provider_key(provider: str) -> tuple[str, str]:
-    profile = get_profile(provider)
-    return profile.auth_key(), str(profile.resolve_base_url() or "")
+def _provider_key(router, provider: str) -> tuple[object, str]:
+    """What the provider's adapter is built from: its key pool (H372; the router replaces it
+    when the owner changes a key), or its one key when it has none, and its address."""
+    from .key_pools import router_pool
+
+    profile, pool = get_profile(provider), router_pool(router, provider)
+    keys = profile.auth_key() if pool is None else pool if pool.size else None
+    return keys, str(profile.resolve_base_url() or "")
+
+
+def _has_key(provider: str) -> bool:
+    from .key_pools import configured
+
+    return configured().get(provider, bool(get_profile(provider).auth_key()))
 
 
 def route_backend(router, provider: str, model: str):
@@ -274,7 +285,7 @@ def route_backend(router, provider: str, model: str):
     owned = _router_backend(router, provider)
     if owned is not None:
         return owned
-    identity = _provider_key(provider)
+    identity = _provider_key(router, provider)
     cache = getattr(router, "_auxiliary_backends", None)
     if cache is None:
         cache = router._auxiliary_backends = {}
@@ -284,41 +295,89 @@ def route_backend(router, provider: str, model: str):
     settings = getattr(router, "_admin_setting", None)
     backend = None
     if identity[0]:
+        pool = None if isinstance(identity[0], str) else identity[0]
         try:
-            backend = (build_backend(provider, settings=settings) if is_adopted_profile(get_profile(provider))
-                       else construct_backend(provider, model=model, settings=settings))
+            backend = (build_backend(provider, settings=settings, auth_pool=pool)
+                       if is_adopted_profile(get_profile(provider))
+                       else construct_backend(provider, model=model, settings=settings, auth_pool=pool))
         except Exception as exc:  # noqa: BLE001 - a refused adapter is an unavailable provider
             logger.warning("background provider %s refused: %s", provider, type(exc).__name__)
     if backend is None:
         raise RouteHeld("provider_unavailable")
     cache[provider] = (identity, backend)
     if entry is not None:
-        _retire(entry[1])
+        retire(router, entry[1])
     return backend
 
 
-def _retire(backend) -> None:
-    """Close a replaced adapter when a loop is running; its pool is dropped otherwise."""
-    close = getattr(getattr(backend, "client", None), "aclose", None)
-    if not callable(close):
-        return
+#: A replaced adapter is closed when its connections have been idle for this long: a request
+#: under way keeps its connection, and a task that holds the adapter may still send another.
+_RETIRE_IDLE = 600.0
+_RETIRE_CHECK = 30.0
+
+
+def _busy(client) -> bool:
+    """Whether a request of *client* is under way (an answer still being read counts)."""
+    transports = [getattr(client, "_transport", None), *getattr(client, "_mounts", {}).values()]
+    connections = [one for transport in transports
+                   for one in getattr(getattr(transport, "_pool", None), "connections", ())]
+    return any(not (one.is_idle() or one.is_closed()) for one in connections)
+
+
+def retire(router, backend) -> bool:
+    """Take a replaced adapter out of use without cutting off what still runs on it (H372): it
+    is closed once it has been idle for a while, or with the router. False when that cannot be
+    arranged (no loop, no client), so that the caller closes it."""
+    client = getattr(backend, "client", None)
     try:
-        task = asyncio.get_running_loop().create_task(close())
+        loop = asyncio.get_running_loop()
     except RuntimeError:
-        return
-    _RETIRING.add(task)
-    task.add_done_callback(_RETIRING.discard)
+        return False
+    if not callable(getattr(client, "aclose", None)):
+        return False
+    waiting = router.__dict__.setdefault("_retired_clients", {})
+    waiting[id(client)] = client
+
+    def look(idle_since: float) -> None:
+        if waiting.get(id(client)) is not client:
+            return                                # the router closed it
+        now = loop.time()
+        if _busy(client):
+            idle_since = now
+        if now - idle_since < _RETIRE_IDLE:
+            loop.call_later(_RETIRE_CHECK, look, idle_since)
+            return
+        waiting.pop(id(client))
+        task = loop.create_task(client.aclose())
+        _RETIRING.add(task)
+        task.add_done_callback(_RETIRING.discard)
+
+    loop.call_later(_RETIRE_CHECK, look, loop.time())
+    return True
 
 
 _RETIRING: set = set()
 
 
+async def replace_backends(router) -> None:
+    """Take every adapter built here out of use: re-detection builds them again from the
+    current keys on next use, and a request under way ends on the one it began with."""
+    cache = getattr(router, "_auxiliary_backends", None) or {}
+    router._auxiliary_backends = {}
+    for _identity, backend in cache.values():
+        if not retire(router, backend):
+            await router._close_backend(backend)
+
+
 async def close_backends(router) -> None:
-    """Close every adapter built here (router shutdown and re-detection)."""
+    """Close every adapter built here, and the ones already replaced (router shutdown)."""
     cache = getattr(router, "_auxiliary_backends", None) or {}
     router._auxiliary_backends = {}
     for _identity, backend in cache.values():
         await router._close_backend(backend)
+    retired = getattr(router, "_retired_clients", None) or {}
+    while retired:
+        await router._close_backend(retired.popitem()[1])
 
 
 def configured_backends(router):
@@ -356,7 +415,7 @@ def standing_hold(router, task: str, provider: str, model: str, *, off: tuple[st
     if held := hub_hold():
         return held
     if task == VISION:
-        return None if get_profile(provider).auth_key() else "provider_unavailable"
+        return None if _has_key(provider) else "provider_unavailable"
     if off:
         return "task_off"
     try:
@@ -996,13 +1055,15 @@ def public_origin(url: object) -> str:
 
 def provider_choices() -> list[dict]:
     """Every provider a background task can be given, with its cheap and vision defaults."""
-    rows = []
+    from .key_pools import configured
+
+    rows, keyed = [], configured()
     for profile in list_profiles():
         text, vision = text_provider(profile), profile.id in VISION_PROVIDERS
         if not text and not vision:
             continue
         policy, note = profile.data_policy_for(profile.default_aux_model)
-        rows.append({"id": profile.id, "name": profile.display_name, "configured": bool(profile.auth_key()),
+        rows.append({"id": profile.id, "name": profile.display_name, "configured": keyed.get(profile.id, bool(profile.auth_key())),
                      "text": text, "vision": vision,
                      "default_model": profile.resolve_aux_model(),
                      "default_vision_model": profile.resolve_aux_model(vision=True),

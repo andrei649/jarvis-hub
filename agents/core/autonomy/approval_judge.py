@@ -539,8 +539,10 @@ def _judge_key(status: JudgeStatus, *, env=None) -> str:
 
     ``JARVIS_ROLE_APPROVAL_JUDGE_KEY`` when set (the only key a judge address ever gets);
     otherwise none for ``lm-studio`` / ``ollama``, and for ``openai-compatible`` the
-    profile's ``OPENAI_API_KEY`` only when the judge's scheme, host and port are those of
-    ``OPENAI_BASE_URL`` (or the profile default) — the address that key belongs to."""
+    profile's own key only when the judge's scheme, host and port are those of
+    ``OPENAI_BASE_URL`` (or the profile default) — the address that key belongs to. That key
+    is the usable one of the provider's pool (H372); a judgement is never sent twice. The
+    owner's data consent covers the accounts of the pool, so another one asks for it again."""
     from ..llm.providers import get_profile
 
     dedicated = (str(env.get(ENV_KEY, "")) if env is not None else env_str(ENV_KEY, "")).strip()
@@ -553,7 +555,11 @@ def _judge_key(status: JudgeStatus, *, env=None) -> str:
         or profile.default_base_url or ""
     if not (profile.auth_env and model_roles.same_origin(status.base_url, own)):
         return ""
-    return str(env.get(profile.auth_env, "")) if env is not None else env_str(profile.auth_env, "")
+    if env is not None:
+        return str(env.get(profile.auth_env, ""))
+    from ..llm.key_pools import ready_key
+
+    return ready_key(profile.id)
 
 
 def _backend_for(status: JudgeStatus, *, env=None):
@@ -787,6 +793,7 @@ class ApprovalJudge:
             physical_request_scope,
         )
         from ..llm.direct_transport import require_direct_async_transport
+        from ..llm.key_pools import keep_key
 
         target = describe_data_target(self._router, env=self._env)
         validity = _request_validity.get()
@@ -801,7 +808,8 @@ class ApprovalJudge:
         elif model_roles.resolve(ROLE, self._env).model == ACTIVE and self._router is not None:
             backend, owned = self._router.local_backend, False   # the router owns it
         else:
-            backend = _backend_for(status, env=self._env)
+            with keep_key(target.binding[5].removeprefix("Bearer ")):
+                backend = _backend_for(status, env=self._env)
         path = {"openai-compatible": "/chat/completions", "lm-studio": "/v1/chat/completions",
                 "ollama": "/api/generate"}[target.provider]
         import httpx
@@ -824,7 +832,9 @@ class ApprovalJudge:
             if current_selection() is not None:
                 raise SelectionError("job model pins exclude the approval judge")
             current = self.status()
-            configured = describe_data_target(self._router, env=self._env)
+            # H372: another key of the pool being ready by now is no other judge.
+            with keep_key(target.binding[5].removeprefix("Bearer ")):
+                configured = describe_data_target(self._router, env=self._env)
             if (not current.configured or current.model != model or configured != target
                     or not self.wants(snapshot, current) or (validity is not None and not validity())):
                 raise DataHandlingRefused("approval judge configuration or request changed")

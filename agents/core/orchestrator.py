@@ -5013,7 +5013,7 @@ class Orchestrator:
                         from .chat_cloud_history import web_turn_active
                         # One immutable lease owns both this generation and any
                         # cache lookup/create decision made for it.
-                        lease = backend.acquire_lease()
+                        lease = backend.acquire_lease(self.session_id)
                         request_binding = GeminiRequestBinding(
                             lease=lease,
                             session_id=self.session_id,

@@ -256,13 +256,9 @@ async def _record(orch: Any, names: set[str]) -> None:
 
 async def _plugins(orch: Any, names: set[str]) -> bool:
     plugins = getattr(orch, "plugins", {}) or {}
-    for key, attribute, name in (("cloud-llm", "anthropic_key", "ANTHROPIC_API_KEY"),
-                                 ("cloud-llm", "openai_key", "OPENAI_API_KEY"),
-                                 ("cloud-llm", "gemini_key", "GEMINI_API_KEY"),
-                                 ("websearch", "tavily_api_key", "TAVILY_API_KEY")):
-        plugin = plugins.get(key)
-        if name in names and plugin is not None and hasattr(plugin, attribute):
-            setattr(plugin, attribute, env_str(name))
+    # The cloud-LLM plugin is not here: it takes its key from the key pools at each request (H372).
+    if "TAVILY_API_KEY" in names and hasattr(plugins.get("websearch"), "tavily_api_key"):
+        plugins["websearch"].tavily_api_key = env_str("TAVILY_API_KEY")
     if TELEGRAM in names and (bot := plugins.get("telegram")) is not None and hasattr(bot, "adopt_token"):
         bot.adopt_token(env_str(TELEGRAM))
     return True

@@ -500,6 +500,13 @@ def provider_catalog(environ: Mapping[str, str] | None = None) -> list[dict]:
         except chatgpt_connection.ConnectionError:
             connected = False
         plan["configured"] = plan["auth"]["configured"] = connected
+        # H372: a key the owner added in the hub counts, one the owner removed does not.
+        from ..key_pools import configured
+
+        pooled = configured()
+        for row in rows:
+            if row["id"] in pooled:
+                row["configured"] = row["auth"]["configured"] = pooled[row["id"]]
     return rows
 
 

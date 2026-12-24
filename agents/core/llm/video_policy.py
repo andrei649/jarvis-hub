@@ -191,10 +191,12 @@ def authorization_check(identity: VideoIdentity, *, allow_remote: bool,
 
     from .host_protocol import protocol_refusal
     from .hybrid_router import LOCAL_ONLY_AGENTS
+    from .key_pools import keep_key
 
     if safe_mode.enabled():
         raise VideoPolicyRefused("video analysis is unavailable in safe mode")
-    current = describe_video_data_target(identity.target_id)
+    with keep_key(identity.authorization.removeprefix("Bearer ")):
+        current = describe_video_data_target(identity.target_id)
     if current is None or current != identity:
         raise VideoPolicyRefused("video role configuration changed")
     if not current.local:
@@ -217,10 +219,17 @@ def authorization_check(identity: VideoIdentity, *, allow_remote: bool,
         raise VideoPolicyRefused("remote video role acknowledgment required")
 
 
+def _approved(identity: VideoIdentity) -> tuple:
+    """What an approval is bound to: the destination with every account of its key pool (H372)."""
+    from .key_pools import every_account
+
+    return every_account(identity.provider, identity.binding)
+
+
 def class_binding(identity: VideoIdentity, args: dict, roots: tuple[str, ...]) -> str:
     """Secret-keyed, bounded ToolRPC class (the only label execute compares)."""
     import hashlib
-    material = json.dumps([identity.binding, args, roots], sort_keys=True,
+    material = json.dumps([_approved(identity), args, roots], sort_keys=True,
                           separators=(",", ":")).encode()
     digest = hmac.new(_scope_key(), b"H277:video-approval:v1\0" + material,
                       hashlib.sha256).hexdigest()
@@ -232,7 +241,7 @@ def chain_class_binding(identities: tuple[VideoIdentity, ...], args: dict,
     """Bind every ordered destination; retain the original class for one lane."""
     if len(identities) == 1:
         return class_binding(identities[0], args, roots)
-    material = json.dumps([[(identity.target_id, identity.binding) for identity in identities],
+    material = json.dumps([[(identity.target_id, _approved(identity)) for identity in identities],
                            args, roots], sort_keys=True, separators=(",", ":")).encode()
     digest = hmac.new(_scope_key(), b"H277:video-approval:chain:v1\0" + material,
                       hashlib.sha256).hexdigest()

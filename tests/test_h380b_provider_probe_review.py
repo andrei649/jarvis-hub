@@ -180,12 +180,14 @@ def test_the_key_is_read_the_way_the_router_reads_it(monkeypatch):
     monkeypatch.setenv("ANTHROPIC_API_KEYS", "key-one key-two")                 # a whitespace pool
     assert provider_probe.configured_key(get_profile("anthropic")) == "key-one"
     assert provider_probe.configured_key(get_profile("gemini"), environ={"GEMINI_API_KEYS": "g1\tg2"}) == "g1"
-    # Only Anthropic and Gemini have a rotation pool: OPENROUTER_API_KEYS is never read.
+    # H372: every provider asked with an API key has a pool, read before the single name.
     monkeypatch.setenv("OPENROUTER_API_KEY", "single")
-    monkeypatch.setenv("OPENROUTER_API_KEYS", "leftover")
     assert provider_probe.configured_key(get_profile("openrouter")) == "single"
-    monkeypatch.setenv("XAI_API_KEYS", "leftover")
-    assert provider_probe.configured_key(get_profile("xai")) == ""
+    monkeypatch.setenv("OPENROUTER_API_KEYS", "pool-one,pool-two")
+    assert provider_probe.configured_key(get_profile("openrouter")) == "pool-one"
+    monkeypatch.delenv("XAI_API_KEY", raising=False)
+    monkeypatch.setenv("XAI_API_KEYS", "pool-one")
+    assert provider_probe.configured_key(get_profile("xai")) == "pool-one"
 
 
 def test_the_command_center_asks_with_the_compatible_backends_own_key(monkeypatch):

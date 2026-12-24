@@ -101,7 +101,7 @@ class OpenRouterBackend(LLMBackend):
     # OpenRouter speaks the runtime's dialect natively (Hermes absorption, wave 0.1).
     supports_tools = True
 
-    def __init__(self, api_key: str = "", base_url: str = OPENROUTER_BASE, client=None, *, profile=None, reasoning_effort="", effort_declarations=None, provider_routing=None, model=None) -> None:
+    def __init__(self, api_key: str = "", base_url: str = OPENROUTER_BASE, client=None, *, profile=None, reasoning_effort="", effort_declarations=None, provider_routing=None, model=None, auth_pool=None) -> None:
         from .provider_request import profile_with_declarations, require_profile_kind
         from .providers import DEFAULT_REGISTRY
         from .providers.admitted_profiles import AdmittedProviderProfile
@@ -124,6 +124,8 @@ class OpenRouterBackend(LLMBackend):
         self._current_block()  # raises ProviderRoutingInvalid on a bad knob
         self.api_key = api_key
         self.base_url = base_url
+        # H372 — the provider's key pool: a key it refuses is followed by the next one.
+        self.auth_pool = auth_pool
         admitted = isinstance(self.profile, AdmittedProviderProfile)
         custom = self.profile.id.startswith('custom:')
         if custom:
@@ -133,6 +135,8 @@ class OpenRouterBackend(LLMBackend):
             if (type(runtime) is not CustomEndpointRuntime or runtime.profile is not self.profile
                     or api_key or client is None):
                 raise ProviderHookRuntimeError('custom_egress_unavailable')
+        if auth_pool is not None and (custom or admitted):
+            raise ValueError("a key pool is for a built-in provider only")
         if admitted and client is not None:
             raise ProviderHookRuntimeError('native_egress_unavailable')
         if admitted:
@@ -287,6 +291,15 @@ class OpenRouterBackend(LLMBackend):
             h["Authorization"] = f"Bearer {self.api_key}"
         return profile_headers(self.profile, h)
 
+    def _pooled(self) -> dict:
+        """The ``auth`` keyword that sends this request with the pool's keys, if there is one."""
+        if self.auth_pool is None:
+            return {}
+        from .key_pools import PoolAuth
+        from .request_context import current_session
+
+        return {"auth": PoolAuth(self.auth_pool, self.profile.id, affinity=current_session())}
+
     async def generate(self, model: str, prompt: str, system: str = "",
                        max_tokens: int = 1024, temperature: float = 0.7) -> str:
         payload = {
@@ -307,7 +320,8 @@ class OpenRouterBackend(LLMBackend):
                 resp = await native_post(self.profile, prepared, self._send_client(),
                                          '/chat/completions', headers=self._headers(), json=payload)
             else:
-                resp = await self._send_client().post("/chat/completions", json=payload, headers=self._headers())
+                resp = await self._send_client().post(
+                    "/chat/completions", json=payload, headers=self._headers(), **self._pooled())
             self._explain_routing_refusal(resp, block)
             resp.raise_for_status()
             data = resp.json()
@@ -462,7 +476,8 @@ class OpenRouterBackend(LLMBackend):
                 resp = await native_post(self.profile, prepared, self._send_client(),
                                          '/chat/completions', headers=self._headers(), json=payload)
             else:
-                resp = await self._send_client().post("/chat/completions", json=payload, headers=self._headers())
+                resp = await self._send_client().post(
+                    "/chat/completions", json=payload, headers=self._headers(), **self._pooled())
             self._explain_routing_refusal(resp, block)
             resp.raise_for_status()
             data = resp.json()

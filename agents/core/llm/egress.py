@@ -134,12 +134,13 @@ def _recorder(backend: str, protocol_backend: str | None = None, client_ref=None
     return _hook
 
 
-def llm_async_client(backend: str, **kwargs) -> httpx.AsyncClient:
+def llm_async_client(backend: str, *, own_pool: bool = False, **kwargs) -> httpx.AsyncClient:
     """An ``httpx.AsyncClient`` whose requests land in the egress ledger.
 
     All other kwargs (``base_url``, ``timeout``, …) pass straight through, so callers
     keep the timeouts they already tuned. The ledger hook is appended last, so it sees
-    the request exactly as it is about to be dispatched.
+    the request exactly as it is about to be dispatched. *own_pool* is for an adapter that
+    reports each key's outcome to its key pool itself.
     """
     from .quota import request_hook, response_hook
 
@@ -148,7 +149,7 @@ def llm_async_client(backend: str, **kwargs) -> httpx.AsyncClient:
     # H373: the shared 429 guard refuses first (a refused request never left, so it is not
     # an egress row); every cloud response's quota headers are then recorded.
     event_hooks["request"] = [*event_hooks.get("request", []), request_hook(backend), _recorder(backend, client_ref=client_ref)]
-    event_hooks["response"] = [*event_hooks.get("response", []), response_hook(backend)]
+    event_hooks["response"] = [*event_hooks.get("response", []), response_hook(backend, own_pool=own_pool)]
     # H504: every model client verifies against the one trust anchor (JARVIS_CA_BUNDLE
     # included). An explicit SSLContext also means httpx never reads SSL_CERT_FILE on its
     # own, so a client that keeps trust_env for the owner's proxy cannot fail on an

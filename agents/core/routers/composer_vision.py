@@ -95,6 +95,14 @@ def validate_raster(raw, mime):
         raise ValueError("invalid, animated or excessive raster image") from error
 
 
+def _reviewed(identity):
+    """What a review is bound to: the destination with every account of its key pool (H372). The
+    owner reads the destination; whose turn it is may change before the picture is sent."""
+    from agents.core.llm.key_pools import every_account
+
+    return every_account(identity.provider, identity.binding)
+
+
 def destination_revision(config, *, identity=None):
     """Public nonce independent of credential entropy, stable across workers.
 
@@ -105,7 +113,7 @@ def destination_revision(config, *, identity=None):
     from agents.core.llm.vision_policy import describe
 
     fingerprint = hashlib.sha256(
-        json.dumps((identity if identity is not None else describe(config)).binding).encode()
+        json.dumps(_reviewed(identity if identity is not None else describe(config))).encode()
     ).hexdigest()
     settings_db.ensure_initialized()
     conn = settings_db.get_conn()
@@ -372,12 +380,13 @@ def _review_route(config, turn=None):
 
 
 def _review_binding(identity, *, turn=None, image_digests=None, active_signature=None):
+    binding = _reviewed(identity)
     if turn is None:
-        return identity.binding
+        return binding
     if active_signature is not None:
-        return identity.binding + ("reviewed-image-history:v1", tuple(image_digests or ()),
+        return binding + ("reviewed-image-history:v1", tuple(image_digests or ()),
                                    active_signature)
-    return identity.binding + ("reviewed-image-digests:v1", tuple(image_digests))
+    return binding + ("reviewed-image-digests:v1", tuple(image_digests))
 
 
 def _active_history(orch, session_id, agent_id, handles):

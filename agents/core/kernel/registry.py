@@ -82,6 +82,10 @@ ACTION_REGISTRY: dict[str, Mediation] = {
     # who answers, so each crosses the kernel (in addition to admin_guard) through the same
     # admin helper: a halt or a refused token denies it before the roster is touched.
     "admin.agent_roster": Mediation.KERNEL,
+    # H372 — the owner's provider key pools: adding or removing an inference key changes which
+    # account the hub acts as, so each change crosses the kernel through the same admin helper
+    # before the encrypted store is written. The payload never holds the key.
+    "admin.provider_key_pool": Mediation.KERNEL,
     # Wave 3/4b — externally-driven KG writes (the /api/kg/* mutating HTTP handlers) are
     # mediated with a MANDATORY capability token (kernel.TOKEN_MANDATORY_KINDS); the
     # high-frequency *internal* ingestion path (incremental.ingest from

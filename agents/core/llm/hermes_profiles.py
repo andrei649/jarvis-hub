@@ -453,10 +453,12 @@ def require_adopted_client(client: Any, profile: ProviderProfile):
     return client
 
 
-def build_backend(provider_id: str, *, settings=None, transport=None):
+def build_backend(provider_id: str, *, settings=None, transport=None, auth_pool=None):
     """The compatible-slot backend for an adopted provider, or None while it has no key.
 
     *settings* reads ``llm`` settings (``(name, default) -> value``), as the router passes.
+    *auth_pool* is the provider's key pool (H372); every key in it is checked, so one that
+    belongs to another endpoint refuses the route instead of being sent on a failover.
     """
     from dataclasses import replace
 
@@ -469,16 +471,17 @@ def build_backend(provider_id: str, *, settings=None, transport=None):
     profile = DEFAULT_REGISTRY.get(provider_id)
     if not is_adopted_profile(profile):
         raise ValueError("not an adopted provider")
-    key = profile.auth_key()
+    key = profile.auth_key() if auth_pool is None else auth_pool.current_key()
     if not key:
         return None
-    check_adopted_key(profile, key)
+    for one in [key] if auth_pool is None else [p.api_key for p in auth_pool._profiles]:
+        check_adopted_key(profile, one)
     caps = set(profile.capabilities)
     if setting("compatible_reasoning_enabled", False):
         caps.add("reasoning-effort")
     profile = replace(profile, capabilities=frozenset(caps))
     return OpenRouterBackend(
-        api_key=key, base_url=profile.default_base_url, profile=profile,
+        api_key=key, base_url=profile.default_base_url, profile=profile, auth_pool=auth_pool,
         client=adopted_client(profile, transport=transport),
         reasoning_effort=setting("reasoning_effort", ""),
         effort_declarations=setting("compatible_effort_declarations", ""),

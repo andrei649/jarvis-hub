@@ -49,6 +49,7 @@ logger = logging.getLogger("jarvis.llm.quota")
 
 DEFAULT_BLOCK_SECONDS = 30.0
 MAX_BLOCK_SECONDS = 900.0
+MAX_AFFINITY_ROWS = 4096         #: conversations whose key is remembered across a restart
 KEY_HEADERS = ("x-api-key", "authorization", "x-goog-api-key", "api-key")
 KINDS = ("requests", "tokens", "input-tokens", "output-tokens")
 
@@ -194,6 +195,12 @@ class QuotaStore:
             conn.execute("CREATE TABLE IF NOT EXISTS blocks (backend TEXT NOT NULL, key_fp TEXT NOT NULL,"
                          " model TEXT NOT NULL, until REAL NOT NULL, status INTEGER NOT NULL, at REAL NOT NULL,"
                          " PRIMARY KEY (backend, key_fp, model))")
+            conn.execute("CREATE TABLE IF NOT EXISTS key_rests (provider TEXT NOT NULL, key_id TEXT NOT NULL,"
+                         " until REAL NOT NULL, failures INTEGER NOT NULL, reason TEXT NOT NULL, status INTEGER,"
+                         " PRIMARY KEY (provider, key_id))")
+            conn.execute("CREATE TABLE IF NOT EXISTS key_affinity (provider TEXT NOT NULL, conversation TEXT NOT NULL,"
+                         " key_id TEXT NOT NULL, at REAL NOT NULL, PRIMARY KEY (provider, conversation))")
+            conn.execute("CREATE INDEX IF NOT EXISTS key_affinity_at ON key_affinity (at)")
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self.path, timeout=2.0, isolation_level=None)
@@ -225,6 +232,52 @@ class QuotaStore:
             row = conn.execute("SELECT MAX(until) FROM blocks WHERE backend=? AND key_fp=? AND model IN (?, '')",
                                (backend, key_fp, model)).fetchone()
         return row[0] if row and row[0] is not None and row[0] > now else None
+
+    def held(self, backend: str, key_fps, now: float | None = None) -> float:
+        """How many more seconds the longest hold on one of these keys lasts, on any model."""
+        now = time.time() if now is None else now
+        with self._lock, self._connect() as conn:
+            ends = [conn.execute("SELECT MAX(until) FROM blocks WHERE backend=? AND key_fp=?",
+                                 (backend, key_fp)).fetchone()[0] for key_fp in key_fps]
+        return max(0.0, max((end for end in ends if end is not None), default=now) - now)
+
+    def release(self, backend: str, key_fps) -> None:
+        """End every hold on these keys at ``backend`` (the owner cleared the rest, H372)."""
+        with self._lock, self._connect() as conn:
+            conn.executemany("DELETE FROM blocks WHERE backend=? AND key_fp=?",
+                             [(backend, key_fp) for key_fp in key_fps])
+
+    # H372 — the rests of a key pool (``auth_rotation``), so that a restart or a re-detect does
+    # not ask an exhausted account again at once. A key is named by its one-way ``key_id``.
+    def save_rest(self, provider: str, key_id: str, *, until: float, failures: int, reason: str,
+                  status: int | None) -> None:
+        with self._lock, self._connect() as conn:
+            conn.execute("INSERT OR REPLACE INTO key_rests (provider, key_id, until, failures, reason, status)"
+                         " VALUES (?, ?, ?, ?, ?, ?)", (provider, key_id, until, failures, reason, status))
+
+    def load_rest(self, provider: str, key_id: str) -> tuple | None:
+        with self._lock, self._connect() as conn:
+            return conn.execute("SELECT until, failures, reason, status FROM key_rests"
+                                " WHERE provider=? AND key_id=?", (provider, key_id)).fetchone()
+
+    def clear_rest(self, provider: str, key_id: str) -> None:
+        with self._lock, self._connect() as conn:
+            conn.execute("DELETE FROM key_rests WHERE provider=? AND key_id=?", (provider, key_id))
+
+    # H033 — the key each conversation is on, so that a restart does not move it to another
+    # account and lose its prompt cache. The conversation is named by a one-way hash.
+    def save_affinity(self, provider: str, conversation: str, key_id: str, now: float | None = None) -> None:
+        with self._lock, self._connect() as conn:
+            conn.execute("INSERT OR REPLACE INTO key_affinity (provider, conversation, key_id, at)"
+                         " VALUES (?, ?, ?, ?)", (provider, conversation, key_id, time.time() if now is None else now))
+            conn.execute("DELETE FROM key_affinity WHERE at < (SELECT at FROM key_affinity"
+                         " ORDER BY at DESC LIMIT 1 OFFSET ?)", (MAX_AFFINITY_ROWS - 1,))
+
+    def load_affinity(self, provider: str, conversation: str) -> str | None:
+        with self._lock, self._connect() as conn:
+            row = conn.execute("SELECT key_id FROM key_affinity WHERE provider=? AND conversation=?",
+                               (provider, conversation)).fetchone()
+        return row[0] if row else None
 
     def snapshot(self, now: float | None = None) -> list[dict]:
         now = time.time() if now is None else now
@@ -331,6 +384,9 @@ def request_hook(backend: str):
     """Refuse a request to a backend and key a provider rate-limited, before it is sent."""
 
     async def _hook(request: httpx.Request) -> None:
+        from .key_pools import refuse_removed_key
+
+        refuse_removed_key(backend, request)     # H372: a key the owner removed never leaves
         try:
             if not _cloud(request):
                 return
@@ -349,10 +405,21 @@ def request_hook(backend: str):
     return _hook
 
 
-def response_hook(backend: str):
-    """Record the quota a cloud response reports, and share a 429 with every process."""
+def response_hook(backend: str, *, own_pool: bool = False):
+    """Record the quota a cloud response reports, and share a 429 with every process.
+    *own_pool*: the adapter tells its key pool what became of each key itself; for every
+    other client the hook does (H372)."""
 
     async def _hook(response: httpx.Response) -> None:
+        try:
+            from .key_pools import note_outcome, read_refusal
+
+            await read_refusal(response)
+            if not own_pool:
+                note_outcome(backend, response)
+        except Exception as exc:
+            logger.warning("%s: the provider's answer could not be noted in its pool (type=%s)", backend,
+                           type(exc).__name__)
         try:
             request = response.request
             if not _cloud(request):

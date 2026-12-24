@@ -158,7 +158,7 @@ async def test_incomplete_or_error_stream_does_not_publish_cache_usage(complete,
 
 
 @pytest.mark.asyncio
-async def test_stream_http_error_keeps_existing_no_retry_and_rotation_behavior():
+async def test_a_refused_stream_asks_each_account_once_with_the_cached_prefix_and_shows_no_text():
     from agents.core.llm.auth_rotation import AuthProfilePool
 
     requests, callbacks, usage = [], [], []
@@ -171,9 +171,11 @@ async def test_stream_http_error_keeps_existing_no_retry_and_rotation_behavior()
         with text_usage_scope(usage.append):
             result = await backend.generate_stream(model='model-x', prompt='question', system='stable',
                                                    on_token=callbacks.append)
-        assert 'stream error' in result and len(requests) == 1
-        assert json.loads(requests[0].content)['system'][0]['cache_control'] == {'type': 'ephemeral'}
-        assert pool.current_key() == 'fixture-two'
+        # H372: a refused key hands the stream to the next one before any text has arrived.
+        assert 'stream error' in result
+        assert [r.headers['x-api-key'] for r in requests] == ['fixture-one', 'fixture-two']
+        assert all(json.loads(r.content)['system'][0]['cache_control'] == {'type': 'ephemeral'} for r in requests)
+        assert pool.healthy_count() == 0
         assert callbacks == [] and usage == []
     finally:
         await backend.aclose()

@@ -59,7 +59,6 @@ from ..cloud_image_runtime import (
     _StateUnavailable,
     _write,
 )
-from ..env_config import env_str
 from ..http_client import PluginEgressError, PluginHTTPClient, PluginTimeouts
 from ..image_generation_runtime import _task_binding
 from ..kernel import Action, Verdict, kernel_enabled
@@ -228,11 +227,10 @@ class CloudVideoRuntime:
 
     def _configuration(self, provider):
         """A random generation bound to (version, key digest): a key change voids approvals."""
-        row = vp.PROVIDERS[provider]
-        key = str(env_str(row.key, "") or "").strip()
+        key = vp.key_of(provider)
         if not key:
             raise _Declined("credential_not_configured", "video provider key not set")
-        digest = hashlib.sha256((VERSION + "\0" + provider + "\0" + key).encode()).hexdigest()
+        digest = hashlib.sha256((VERSION + "\0" + provider + "\0" + vp.accounts_of(provider)).encode()).hexdigest()
         path = self.records / f"{provider}-configuration.json"
         with _file_lock(self.records / f"{provider}-configuration.lock"):
             old = _json(path) if path.exists() else {}
@@ -617,12 +615,14 @@ class CloudVideoRuntime:
                 raise _ProviderFailed("video_busy", "video workers busy") from None
             resources.callback(sem.release)
             from agents.vendor.hermes_compat import httpx as compat_httpx
-            from agents.vendor.hermes_compat import video_media
+            from agents.vendor.hermes_compat import video_media, video_shared
             from agents.vendor.hermes_compat.web_search_provider import provider_scope
 
             try:
+                # The job belongs to the account it is submitted with: its polls and its file are
+                # read with that key even when the provider refuses the key meanwhile.
                 with compat_httpx.bound_egress(client, loop, deadline=deadline) as call, \
-                        provider_scope(row.name), video_media.bound_sink(
+                        provider_scope(row.name), video_shared.key_scope(row.key, vp.key_of(row.name)), video_media.bound_sink(
                             staging, self.max_bytes, hosts=self._hosts(row.plugin)):
                     ctx = contextvars.copy_context()
                     work = loop.run_in_executor(_EXECUTOR, ctx.run, self._run_vendored,

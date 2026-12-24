@@ -33,6 +33,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from agents.core.env_config import env_str
+from agents.core.llm import key_pools
 
 logger = logging.getLogger("jarvis.creative.video_providers")
 
@@ -129,7 +130,24 @@ def chosen() -> str:
 
 def key_set(name: str) -> bool:
     row = PROVIDERS.get(name)
-    return bool(row and str(env_str(row.key, "") or "").strip())
+    return bool(row and key_of(name))
+
+
+#: The adopted video providers that are also model providers: their key is their pool's (H372).
+POOLED = frozenset({"xai", "deepinfra"})
+
+
+def key_of(name: str) -> str:
+    """The key a video request of this provider takes now, or ``""``: for a model provider the
+    first of its pool that does not rest (added keys count, removed ones do not)."""
+    if name in POOLED:
+        return key_pools.ready_key(name)
+    return str(env_str(PROVIDERS[name].key, "") or "").strip()
+
+
+def accounts_of(name: str) -> str:
+    """What an approval is bound to: the provider's key, or every key of its pool."""
+    return key_pools.PoolKey(name).accounts() if name in POOLED else key_of(name)
 
 
 class VideoRequestError(ValueError):

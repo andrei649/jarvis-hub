@@ -75,7 +75,8 @@ class DeepInfraBackend(AdmittedClientMixin, LLMBackend):
     supports_tools = True
 
     def __init__(self, api_key: str, base_url: str = DEEPINFRA_VISION_BASE,
-                 client=None, *, profile=None, model=None, reasoning_effort="", effort_declarations=None) -> None:
+                 client=None, *, profile=None, model=None, reasoning_effort="", effort_declarations=None,
+                 auth_pool=None) -> None:
         from .providers.selected_runtime import current_construction
         selected = current_construction()
         base = str(base_url).rstrip('/') if selected is not None else validated_main_base(base_url)
@@ -92,7 +93,10 @@ class DeepInfraBackend(AdmittedClientMixin, LLMBackend):
                 raise ValueError("profile destination differs from DeepInfra adapter")
             if client is not None:
                 raise ValueError("admitted DeepInfra client injection is unavailable")
+        if auth_pool is not None and isinstance(self.profile, AdmittedProviderProfile):
+            raise ValueError("a key pool is for a built-in provider only")
         self.api_key = api_key
+        self.auth_pool = auth_pool          # H372: a key DeepInfra refuses is followed by the next
         self.base_url = base
         self.reasoning_effort = reasoning_effort
         self.client = (native_admitted_client(self.profile, api_key,
@@ -137,6 +141,15 @@ class DeepInfraBackend(AdmittedClientMixin, LLMBackend):
             raise DataHandlingRefused("DeepInfra physical request changed")
 
 
+    def _pooled(self, expected: dict):
+        """The pool's keys for one request; the physical check expects each send's own key."""
+        if self.auth_pool is None:
+            return None
+        from .key_pools import PoolAuth
+
+        return PoolAuth(self.auth_pool, "deepinfra", affinity=current_session(),
+                        on_key=lambda header: expected.update(authorization=header))
+
     def _shape(self, payload: dict, *, profile=None) -> dict:
         profile = profile or self.profile
         payload["messages"] = prepare_profile_messages(profile, payload["messages"])
@@ -179,7 +192,7 @@ class DeepInfraBackend(AdmittedClientMixin, LLMBackend):
         token = _expected_request.set(expected)
         try:
             response = await native_post(self.profile, profile, self.client,
-                "/chat/completions", json=shaped,
+                "/chat/completions", json=shaped, auth=self._pooled(expected),
 
                 headers=profile_headers(profile, {"Content-Type": "application/json",
                                                       "Authorization": expected["authorization"]}),
@@ -255,7 +268,7 @@ class DeepInfraBackend(AdmittedClientMixin, LLMBackend):
             try:
                 async with asyncio.timeout(120):
                     async with native_stream(self.profile, profile, self.client,
-                        "POST", "/chat/completions", json=shaped,
+                        "POST", "/chat/completions", json=shaped, auth=self._pooled(expected),
 
                         headers=profile_headers(profile, {"Content-Type": "application/json",
                                                               "Authorization": expected["authorization"]}),

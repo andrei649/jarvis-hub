@@ -1425,7 +1425,7 @@ the still‑open depth items above. Snapshot: backend ≈299 routes; HUD v2 acti
 - `GET /api/cognition/stream` (SSE, NTH‑1 ✅ backend) — consumed by the HUD v2 cockpit trace until
   Phase B retired that trace (2026-11-24); still served, now uncalled.
 - Sender pairing gate (H12.19, 4 routes) — not in Comms.
-- Cloud auth‑profile rotation (H12.20, `GET /api/llm/auth-profiles`) — not in Admin.
+- Cloud auth‑profile pools (H12.20, H033, H372; `/api/llm/auth-profiles…`) — health, strategy, add, remove, reset and log out are in the **CLOUD AUTH PROFILES** panel (Console → Admin).
 - Transcript → governed tasks (H12.25, `POST /api/transcripts/ingest`) — no surface.
 - A2A approval inbox (H16.2 `/api/a2a/inbox*`), payments lifecycle actions (H16.3
   approve/reject/settle), marketplace review (H12.12) — read‑only or absent in Trust/Build.

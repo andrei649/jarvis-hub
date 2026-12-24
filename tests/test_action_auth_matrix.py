@@ -278,6 +278,29 @@ def _exercise(kind, spy, tmp_path, monkeypatch=None):
         monkeypatch.setattr("agents.core.kernel.binding.make_action_kernel", lambda orch: spy)
         reply = asyncio.run(agents_api.agent_restore("vega", _Req()))
         assert reply.status_code == 503
+    elif kind == "admin.provider_key_pool":
+        # H372: a key pool change crosses the kernel before the audit row and the store; the
+        # stub orch has no audit log, so the change itself is refused afterwards (503).
+        import asyncio
+
+        import agents.web as web
+        from agents.core.autonomy.policy import AutonomyPolicy
+        from agents.core.routers import key_pools
+        from agents.core.security.capability import CapabilityBroker, KillSwitch
+
+        class _Orch:
+            kill_switch = KillSwitch(tmp_path / "kill.json")
+            capabilities = CapabilityBroker()
+            autonomy_policy = AutonomyPolicy()
+            intent_log = None
+
+        class _Req:
+            headers: dict = {}
+
+        monkeypatch.setattr(web, "orch", _Orch())
+        monkeypatch.setattr("agents.core.kernel.binding.make_action_kernel", lambda orch: spy)
+        reply = asyncio.run(key_pools.llm_pool_logout(_Req(), "openrouter"))
+        assert reply.status_code == 503
     elif kind == "kg.write":
         # Externally-driven KG write (HTTP route): drive the REAL kg_upsert_entity handler.
         # The stub orch must carry memory.graph so _kg() resolves (else 503 before the gate).

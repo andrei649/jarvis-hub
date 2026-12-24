@@ -278,6 +278,8 @@ class HybridRouter(LLMRouter):
         self._claude_backend: Optional[LLMBackend] = None
         self._gemini_pool = None  # H12.20 — built in detect()
         self._anthropic_pool = None
+        self._key_pools: dict = {}  # H372 — the pools this router's adapters use, by provider
+        self._replaced_pools: dict = {}  # …and the ones the last detect() replaced
         self._local_available = False
         self._cloud_available = False
         self._claude_available = False
@@ -386,6 +388,31 @@ class HybridRouter(LLMRouter):
             or DEFAULT_DEEP_MODEL
         )
 
+    def key_pool(self, provider_id: str, *, rebuild: bool = False):
+        """H372 — a provider's key pool, kept where the owner's view and changes find the one
+        in use, and read again when its sources changed (or with *rebuild*). It stays the same
+        object while its keys and strategy are the same (any secret the hub stores touches the
+        same file), and with it the adapters built on it. A new pool goes on from the one it
+        replaces, so a conversation stays on its key (H033). None for a provider that takes no
+        API key."""
+        from .key_pools import pool_for, pooled_profiles, sources_stamp
+
+        pools = self.__dict__.setdefault("_key_pools", {})      # __new__ test fixtures have none
+        known = pools.get(provider_id)
+        if all(p.id != provider_id for p in pooled_profiles()):
+            return None
+        stamp = sources_stamp(provider_id)          # before the read: a change during it shows
+        if known is not None and not rebuild and getattr(known, "made_from", None) == stamp:
+            return known
+        replaced = getattr(self, "_replaced_pools", {}).get(provider_id)
+        pool = pool_for(provider_id)
+        if known is not None and known.same_keys(pool):
+            pool = known
+        else:
+            pools[provider_id] = pool.continue_from(known or replaced)
+        pool.made_from = stamp
+        return pool
+
     async def detect(self):
         # What this pass reads of the ``llm`` settings, kept so that a later change of one of
         # them can be told from a value already in use (``settings_moved``, H208).
@@ -417,13 +444,16 @@ class HybridRouter(LLMRouter):
         # Re-detection (admin "reconnect") rebuilds the cloud/Ollama backends;
         # close the prior instances first so their pooled httpx.AsyncClient
         # sockets are not leaked until process exit (mirrors aclose()).
+        # An adapter on a key pool closes when it has been idle for a while (H372): the owner
+        # adds a key while a reply is being written, and that reply must not be lost.
+        from .auxiliary_routes import replace_backends, retire
         for _attr in ("_gemini_backend", "_claude_backend", "_ollama_backend", "_compatible_backend"):
             _prev = getattr(self, _attr, None)
             if _prev is not None:
-                await self._close_backend(_prev)
+                if getattr(_prev, "auth_pool", None) is None or not retire(self, _prev):
+                    await self._close_backend(_prev)
                 setattr(self, _attr, None)
-        from .auxiliary_routes import close_backends
-        await close_backends(self)          # H379: rebuilt from the current keys on next use
+        await replace_backends(self)        # H379: rebuilt from the current keys on next use
         # Resolve the connectivity knobs (/admin) before probing so the base
         # detect() honors them: backend pin + URLs.  Explicit process-level URL
         # overrides take precedence so operators and hermetic test runners can
@@ -449,13 +479,16 @@ class HybridRouter(LLMRouter):
         self._local_model = self._detected_model or configured
         # H12.20 — build auth-profile pools (multi-key + failover). A *_API_KEYS
         # env var (comma/space separated) supplies extra accounts; falls back to
-        # the single *_API_KEY, so single-key deployments are unchanged.
-        from .auth_rotation import AuthProfilePool
+        # the single *_API_KEY, so single-key deployments are unchanged. H372 — plus
+        # the keys the owner added in the hub, less the ones the owner removed: a
+        # removed key does not come back through the router's own copy of it either.
+        from .key_pools import allowed_key
 
-        self._gemini_pool = AuthProfilePool.from_env("GEMINI_API_KEY", "GEMINI_API_KEYS", "gemini")
-        self._anthropic_pool = AuthProfilePool.from_env(
-            "ANTHROPIC_API_KEY", "ANTHROPIC_API_KEYS", "anthropic"
-        )
+        self._replaced_pools, self._key_pools = self._key_pools, {}
+        self._gemini_pool = self.key_pool("gemini")
+        self._anthropic_pool = self.key_pool("anthropic")
+        self.gemini_api_key = allowed_key("gemini", self.gemini_api_key)
+        self.anthropic_api_key = allowed_key("anthropic", self.anthropic_api_key)
 
         self._cloud_available = bool(self.gemini_api_key) or self._gemini_pool.size > 0
         if self._cloud_available:
@@ -483,32 +516,35 @@ class HybridRouter(LLMRouter):
                 self._cloud_available = True
         if provider_id == "xai" and self._compatible_model:
             from .xai import XAIBackend
-            key = env_str("XAI_API_KEY", "")
+            pool = self.key_pool(provider_id)
+            key = pool.current_key()
             if key:
                 self._compatible_backend = XAIBackend(
-                    key, reasoning_effort=setting("reasoning_effort", ""),
+                    key, auth_pool=pool, reasoning_effort=setting("reasoning_effort", ""),
                     effort_declarations=setting("compatible_effort_declarations", ""),
                 )
                 self._cloud_available = True
         if provider_id == "openai-responses" and self._compatible_model:
             from .responses import ResponsesBackend
-            key = env_str("OPENAI_API_KEY", "")
+            pool = self.key_pool(provider_id)
+            key = pool.current_key()
             if key:
                 self._compatible_backend = ResponsesBackend(
-                    key, retention=setting("responses_cache_retention", "in_memory"),
+                    key, auth_pool=pool, retention=setting("responses_cache_retention", "in_memory"),
                 )
                 self._cloud_available = True
         if provider_id == "deepinfra" and self._compatible_model:
             from .deepinfra import DeepInfraBackend, validated_main_base
             from .vision_deepinfra import DEEPINFRA_VISION_BASE
 
-            key = env_str("DEEPINFRA_API_KEY", "")
+            pool = self.key_pool(provider_id)
+            key = pool.current_key()
             base_url = env_str("DEEPINFRA_BASE_URL", "") or DEEPINFRA_VISION_BASE
             try:
                 base_url = validated_main_base(base_url)
                 if key:
                     self._compatible_backend = DeepInfraBackend(
-                        api_key=key, base_url=base_url,
+                        api_key=key, base_url=base_url, auth_pool=pool,
                         reasoning_effort=setting("reasoning_effort", ""),
                         effort_declarations=setting("compatible_effort_declarations", ""),
                     )
@@ -521,7 +557,8 @@ class HybridRouter(LLMRouter):
             # (hermes_profiles). Off until one of its own keys is set; pinned to its host.
             from .hermes_profiles import build_backend
             try:
-                backend = build_backend(provider_id, settings=setting)
+                backend = build_backend(provider_id, settings=setting,
+                                        auth_pool=self.key_pool(provider_id))
             except Exception as exc:  # noqa: BLE001 — a refused route stays off, never another
                 from .hermes_profiles import AdoptedKeyRefused
                 logger.error("Adopted provider %s refused: %s", provider_id,
@@ -536,7 +573,8 @@ class HybridRouter(LLMRouter):
             from .openrouter import OpenRouterBackend
             from .providers import DEFAULT_REGISTRY
             profile = DEFAULT_REGISTRY.get(provider_id)
-            key = env_str(profile.auth_env, "")
+            pool = self.key_pool(provider_id)
+            key = pool.current_key()
             base_url = env_str(profile.base_url_env) or profile.default_base_url
             # H368 — a base URL on a host that accepts another protocol only (an
             # OPENAI_BASE_URL on api.anthropic.com, say) is refused here, where the
@@ -555,7 +593,7 @@ class HybridRouter(LLMRouter):
                 from .provider_routing import ProviderRoutingInvalid, provider_routing_from_settings
                 try:
                     self._compatible_backend = OpenRouterBackend(
-                        api_key=key, base_url=base_url,
+                        api_key=key, base_url=base_url, auth_pool=pool,
                         profile=profile, reasoning_effort=setting("reasoning_effort", ""),
                         effort_declarations=setting("compatible_effort_declarations", ""),
                         # H583 — a reader of the owner's llm.openrouter_* rows, re-read

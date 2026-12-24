@@ -385,10 +385,10 @@ LOCAL MODELS · CLOUD AUTH PROFILES · SYSTEM PROFILE`. Seven of the ten routes 
 - **Also acceptable (honest degradation):** if OAuth client config is absent the API may still list the services as `disconnected` with an `auth_url` — that is the correct honest state and must be visible.
 - **Evidence to capture:** the curl JSON beside the card.
 
-#### PNB-092 — CLOUD AUTH PROFILES card: one row per pool, keys masked  🔑
-- **Surface:** Console → Admin → **CLOUD AUTH PROFILES** · **Tier:** `GET /api/llm/auth-profiles` **admin** · **Auto:** ✅tests/test_llm_provider_profiles.py
-- **Steps:** 1) Set `ANTHROPIC_API_KEY` and/or `GEMINI_API_KEY`, restart. 2) `curl -s -H "X-Admin-Token: $JARVIS_ADMIN_TOKEN" localhost:8080/api/llm/auth-profiles`. 3) Read the panel.
-- **Expected (per intent):** one row per pool with a `N key(s)` or `healthy`/`failing` tag and an amber `cooldown` tag while a pool is cooling. Footnote `masked rotation/failover pools (H12.20) · keys never shown`.
+#### PNB-092 — CLOUD AUTH PROFILES card (health, strategy, add and remove; no key is ever shown)  🔑
+- **Surface:** Console → Admin → **CLOUD AUTH PROFILES** · **Tier:** `GET /api/llm/auth-profiles` **admin** · **Auto:** ✅tests/test_h033_pool_health_and_strategy.py, tests/test_h372_credential_pool.py, frontend/src/panels/auth-profiles.test.tsx
+- **Steps:** 1) Add a key for one provider in the card's form, with a label (no restart). 2) `curl -s -H "X-Admin-Token: $JARVIS_ADMIN_TOKEN" localhost:8080/api/llm/auth-profiles`. 3) Read the panel. 4) Choose another strategy, then remove the key.
+- **Expected (per intent):** one block per provider with a key: `N keys ready`, `1 of 2 keys resting` or `every key rests`; each key by its label, its id and where it comes from; a resting key with the reason, the time left, what to do and **use again now**. Removing asks first; a key that is also in `.env` or Integrations is removed from the pool and the card says where it is still set. The change is in effect without a restart and is still there after one. Footnote ends `keys are never shown`.
 - **FAIL if:** the card is always empty while pools exist → **MAJOR**.
 - **FAIL if:** any full or partial API key value appears in the DOM (inspect the element, not just the pixels) → **BLOCKER**.
 - **Evidence to capture:** the curl JSON with the key digits redacted, plus the rendered card.

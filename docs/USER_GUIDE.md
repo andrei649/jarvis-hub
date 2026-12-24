@@ -127,8 +127,8 @@ Hermes skills catalog. The buttons at the top jump to each part.
   `~/.codex/auth.json` after `codex login`. Saving it is the consent to use it; it runs out after a
   while and the line then says so. Images also need the plugin `cloud-image-codex` switched on, as
   Krea needs `cloud-image-krea`, and each image is still approved by you.
-- **Several keys for one provider.** While `GEMINI_API_KEYS` or `ANTHROPIC_API_KEYS` is set in the
-  hub's environment, chats use those keys and not one saved here; the line says so.
+- **Several keys for one provider.** While a list of keys such as `GEMINI_API_KEYS` or `ANTHROPIC_API_KEYS` is
+  set in the hub's environment, chats use those keys and not one saved here; the line says so.
 - **`.env` still works and wins.** A key or search choice set in `.env` (or the hub's
   environment) is shown as "set in .env" and cannot be changed or removed from the panel.
   At start, a key stored from the panel is used only when `.env` does not set that name.

@@ -231,17 +231,19 @@ CLOUD_PROBE_WAIT_SECONDS = 4.0
 async def _cloud_probe(llm_router, provider: str) -> dict | None:
     """H380: the provider's own verdict on the key this route would use (cached and
     rate-limited in ``provider_probe``), or None when no profile names it. The key is the
-    one the route's backend holds: the pool's current key for Claude and Gemini, the
-    compatible adapter's own otherwise. No answer within ``CLOUD_PROBE_WAIT_SECONDS``
+    one the route's backend holds: its pool's current key, the compatible adapter's own
+    when it has no pool. No answer within ``CLOUD_PROBE_WAIT_SECONDS``
     reads ``unreachable``."""
     from agents.core.llm import provider_probe
 
     profile_id = _PROBE_PROFILES.get(provider, provider)
-    pool = {"anthropic": "_anthropic_pool", "gemini": "_gemini_pool"}.get(profile_id)
+    # H372: any provider's pool, not only the two the router names.
+    pool = (getattr(llm_router, "_key_pools", None) or {}).get(
+        profile_id, getattr(llm_router, f"_{profile_id}_pool", None))
     key = None
     try:
-        if pool:
-            key = getattr(getattr(llm_router, pool, None), "current_key", lambda: None)()
+        if pool is not None:
+            key = pool.current_key()
         else:
             key = getattr(getattr(llm_router, "_compatible_backend", None), "api_key", None)
     except Exception:

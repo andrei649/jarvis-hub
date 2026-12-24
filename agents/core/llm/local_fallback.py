@@ -286,12 +286,17 @@ def _cloud_adapter(router, provider, model):
         return slot, "cloud-compatible", False
     settings = getattr(router, "_admin_setting", None)
     from .hermes_provider_table import ADOPTED_MODEL_PROVIDER_IDS
+    from .key_pools import router_pool
     try:
+        # H372 — with the provider's whole key pool: added keys count, removed ones do not,
+        # and a refused one is followed by the next.
+        pool = router_pool(router, provider)
         if provider in ADOPTED_MODEL_PROVIDER_IDS:
             from .hermes_profiles import build_backend
-            return build_backend(provider, settings=settings), "cloud-compatible", True
+            return build_backend(provider, settings=settings, auth_pool=pool), "cloud-compatible", True
         from .backend_factory import construct_backend
-        return construct_backend(provider, model=model, settings=settings), "cloud-compatible", True
+        return (construct_backend(provider, model=model, settings=settings, auth_pool=pool),
+                "cloud-compatible", True)
     except Exception as exc:  # noqa: BLE001 - an adapter that cannot be built is not used
         logger.info("fallback provider %s is not available (%s)", provider, type(exc).__name__)
         return None, "", False

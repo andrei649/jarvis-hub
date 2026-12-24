@@ -351,6 +351,20 @@ ACTION_CAPABILITY_MANIFESTS: dict[str, CapabilityManifest] = {
         ),
         implementation="agents.core.routers.agents_api:_roster_change",
     ),
+    # H372 — a provider's key pool. A removed key's value is gone from the hub, so only the
+    # owner, who holds the key, can put it back.
+    "admin.provider_key_pool": _action(
+        "admin.provider_key_pool",
+        "Add, remove, reset or reorder the API keys the hub uses for a model provider.",
+        required=("op", "target"),
+        supports=("add", "remove", "logout", "reset", "strategy"),
+        rollback=RollbackContract(
+            mode="compensate",
+            description="Remove an added key, add a removed key again, or choose the previous strategy.",
+            limitations="The hub keeps no copy of a removed key: the owner has to supply it again.",
+        ),
+        implementation="agents.core.routers.key_pools:_change",
+    ),
     "memory.forget": _action(
         "memory.forget",
         "Remove an owner-reviewed set of tracking and matching living memory records.",

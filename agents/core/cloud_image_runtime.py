@@ -22,6 +22,7 @@ from .env_config import env_flag, env_str
 from .http_client import PluginHTTPClient, PluginTimeouts
 from .image_generation_runtime import _task_binding
 from .kernel import Action, Verdict, kernel_enabled
+from .llm.key_pools import PoolKey
 from .media_backends import (
     codex_image,
     deepinfra_image,
@@ -320,13 +321,13 @@ class CloudImageRuntime:
         # switch those); without one, the module table is asked.
         self.gate = gate
         self.root = Path(root) if root is not None else data_root()
-        self.key = key or (lambda: env_str("OPENAI_API_KEY"))
+        self.key = key or PoolKey("openai-responses")
         self.fal_key = fal_key or (lambda: env_str("FAL_KEY"))
         self.codex_source = codex_source or codex_image.configured_source
-        self.openrouter_key = openrouter_key or (lambda: env_str("OPENROUTER_API_KEY"))
+        self.openrouter_key = openrouter_key or PoolKey("openrouter")
         self.krea_key = krea_key or (lambda: env_str("KREA_API_KEY"))
-        self.xai_key = xai_key or (lambda: env_str("XAI_API_KEY"))
-        self.deepinfra_key = deepinfra_key or (lambda: env_str("DEEPINFRA_API_KEY"))
+        self.xai_key = xai_key or PoolKey("xai")
+        self.deepinfra_key = deepinfra_key or PoolKey("deepinfra")
         self.poll_sleep = poll_sleep
         self.resolver, self.transport_factory = resolver, transport_factory
         self._claim = contextvars.ContextVar("cloud_image_claim", default=None)
@@ -336,10 +337,10 @@ class CloudImageRuntime:
         return _safe(self.root / "media" / "cloud-image")
 
     def _configuration(self, plugin=PLUGIN):
-        key = (codex_image.resolve_credential(self.codex_source) if plugin == CODEX_PLUGIN
-               else {FAL_PLUGIN: self.fal_key, OPENROUTER_PLUGIN: self.openrouter_key,
-                     KREA_PLUGIN: self.krea_key, XAI_PLUGIN: self.xai_key,
-                     DEEPINFRA_PLUGIN: self.deepinfra_key}.get(plugin, self.key)())
+        source = {FAL_PLUGIN: self.fal_key, OPENROUTER_PLUGIN: self.openrouter_key,
+                  KREA_PLUGIN: self.krea_key, XAI_PLUGIN: self.xai_key,
+                  DEEPINFRA_PLUGIN: self.deepinfra_key}.get(plugin, self.key)
+        key = codex_image.resolve_credential(self.codex_source) if plugin == CODEX_PLUGIN else source()
         if plugin != CODEX_PLUGIN and (not isinstance(key, str) or not key.strip()):
             raise _Declined("credential_not_configured", "cloud image credential unavailable")
         # Bind the sidecar publisher implementation before recording this configuration.
@@ -349,7 +350,7 @@ class CloudImageRuntime:
         version = _VERSIONS[plugin]
         code_digest = _CODE_DIGESTS[plugin]
         material = (key.access_token + "\0" + key.base_url + "\0" + key.account_id
-                    if plugin == CODEX_PLUGIN else key)
+                    if plugin == CODEX_PLUGIN else source.accounts() if isinstance(source, PoolKey) else key)
         digest = hashlib.sha256((version + code_digest + "\0" + material).encode()).hexdigest()
         name = {FAL_PLUGIN: "fal-configuration", CODEX_PLUGIN: "codex-configuration",
                 OPENROUTER_PLUGIN: "openrouter-configuration", KREA_PLUGIN: "krea-configuration",

@@ -314,6 +314,24 @@ class PluginHTTPClient:
             )
         return self._client
 
+    async def _refuse_removed_key(self, request: httpx.Request) -> None:
+        """H372: a model provider's key that the owner removed leaves with no plugin either
+        (cloud images and video, the cloud-LLM fallback), whatever still names it."""
+        from agents.core.llm.key_pools import refuse_removed_key
+
+        refuse_removed_key(self.plugin_name, request)
+
+    async def _note_key_outcome(self, response: httpx.Response) -> None:
+        """H372: a provider that refuses a model key refused it for every feature, so the key
+        rests in its pool and the next request takes another one."""
+        from agents.core.llm.key_pools import note_outcome, read_refusal
+
+        try:
+            await read_refusal(response)
+            note_outcome(self.plugin_name, response)
+        except Exception as exc:  # noqa: BLE001 — the plugin still gets its answer
+            logger.warning("a provider's answer could not be noted in its pool (type=%s)", type(exc).__name__)
+
     # ── Egress policy (F-07) ───────────────────────────────────────
     def _manifest_mode(self, url: str) -> str:
         """Enforce the plugin manifest's network policy on an outbound URL.
@@ -505,7 +523,9 @@ class PluginHTTPClient:
                 # Request hooks run after httpx auth/cookie processors and immediately
                 # before the pinned transport. A caller or pooled jar cannot reattach
                 # credentials after a cross-origin redirect is sanitized here.
-                event_hooks={"request": [self._sanitize_cross_origin_request, self._refuse_ended_key]},
+                event_hooks={"request": [self._sanitize_cross_origin_request, self._refuse_ended_key,
+                                         self._refuse_removed_key],
+                             "response": [self._note_key_outcome]},
                 # An injected transport decides its own TLS (that is what makes the
                 # SSRF tests hermetic); only a real dial consults the trust store.
                 **({} if transport is not None else {

@@ -268,8 +268,12 @@ def role_target_scope(descriptor):
             or descriptor.mode not in {"active", "dedicated"} or descriptor.policy not in DATA_POLICIES
             or not isinstance(descriptor.model, str) or not 0 < len(descriptor.model) <= 256):
         raise ValueError("invalid role data target")
+    # As for a chat provider (resolve, below), the consent covers every account of the pool:
+    # which of them is ready does not change what the owner agreed to; another account does.
+    from .key_pools import every_account
+
     material = [descriptor.target_id, descriptor.provider, descriptor.model, descriptor.mode,
-                descriptor.policy, descriptor.binding]
+                descriptor.policy, every_account(descriptor.provider, descriptor.binding)]
     try:
         wire = json.dumps(material, sort_keys=True, separators=(",", ":")).encode()
         return hmac.new(_scope_key(), b"H513:role-target:v1\0" + wire, hashlib.sha256).hexdigest()

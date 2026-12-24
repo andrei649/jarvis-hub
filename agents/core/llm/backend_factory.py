@@ -31,7 +31,7 @@ def _compatible(profile, key, base, model, settings, pool):
     if not isinstance(profile, AdmittedProviderProfile):
         profile = replace(profile, capabilities=frozenset(caps))
     return OpenRouterBackend(
-        key, base_url=base, profile=profile,
+        key, base_url=base, profile=profile, auth_pool=pool,
         reasoning_effort=_setting(settings, "reasoning_effort", ""),
         effort_declarations=_setting(settings, "compatible_effort_declarations", ""),
         provider_routing=lambda: provider_routing_from_settings(
@@ -45,6 +45,7 @@ def _deepinfra(profile, key, base, model, settings, pool):
     from .providers.admitted_profiles import AdmittedProviderProfile
     from .providers.selected_runtime import current_construction
     return DeepInfraBackend(key, base_url=base if current_construction() is not None else validated_main_base(base),
+                           auth_pool=pool,
                            reasoning_effort=_setting(settings, "reasoning_effort", ""),
                            effort_declarations=_setting(settings, "compatible_effort_declarations", ""),
                            **({'profile': profile, 'model': model}
@@ -57,7 +58,7 @@ def _responses(profile, key, base, model, settings, pool):
     from .responses import ResponsesBackend
     if current_construction() is None and base.rstrip("/") != "https://api.openai.com/v1":
         raise BackendUnavailable("Responses requires its fixed OpenAI authority")
-    return ResponsesBackend(key,
+    return ResponsesBackend(key, auth_pool=pool,
                             retention=_setting(settings, "responses_cache_retention", "in_memory"),
                             **({'profile': profile, 'model': model}
                                if isinstance(profile, AdmittedProviderProfile) else {}))
@@ -69,7 +70,7 @@ def _xai(profile, key, base, model, settings, pool):
     from .xai import XAIBackend
     if current_construction() is None and base.rstrip("/") != "https://api.x.ai/v1":
         raise BackendUnavailable("xAI requires its fixed authority")
-    return XAIBackend(key, reasoning_effort=_setting(settings, "reasoning_effort", ""),
+    return XAIBackend(key, auth_pool=pool, reasoning_effort=_setting(settings, "reasoning_effort", ""),
                       effort_declarations=_setting(settings, "compatible_effort_declarations", ""),
                       **({'profile': profile, 'model': model}
                          if isinstance(profile, AdmittedProviderProfile) else {}))
@@ -202,7 +203,11 @@ def construct_backend(provider_id, *, model="", api_key=None, base_url=None, set
         else:
             raise BackendUnavailable("admitted provider requires an explicit host credential")
     else:
-        key = profile.auth_key() if api_key is None else api_key
+        # H372 — a pool decides which keys there are: one the owner removed is not read again.
+        key = (api_key if api_key is not None else
+               auth_pool.current_key() if auth_pool is not None else profile.auth_key())
+        if not getattr(auth_pool, "size", 0):
+            auth_pool = None          # nothing to rotate: a caller's own key is sent as it is
     if profile.auth_type not in {"none", "subscription"} and not key and not getattr(auth_pool, "size", 0):
         raise BackendUnavailable("provider credential is not configured")
     try:

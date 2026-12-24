@@ -34,7 +34,7 @@ import httpx
 
 from agents.core import integration_keys, integrations_catalog
 
-from . import provider_probe
+from . import key_pools, provider_probe
 from .hermes_profiles import is_adopted_profile
 from .key_checks import SERVICE_CHECKS, KeyCheck, sendable, verdict_of
 from .providers import ProviderProfile, get_profile, list_profiles
@@ -59,6 +59,8 @@ UNLISTED_KEYS: tuple[tuple[str, str, str, str], ...] = tuple(
 _KEY_PAGES = integrations_catalog.KEY_PAGES
 _MALFORMED = ("the saved key contains a character that no key has (a pasted ellipsis, a curly quote or a line break), "
               "so it was not sent")
+#: What names a key that no variable names: the owner added it to the provider's key pool.
+ADDED = "added in Nerva"
 _FIRST_USE = "its first real use is the test"
 #: ``listing_denied``: (what happened, what to do), at any address.
 _MAY_NOT_LIST = ("the provider knows the key, but the key may not list models{code}, so it was not proven",
@@ -87,7 +89,12 @@ def _row(table: str, provider: str, name: str, verdict: str, message: str, *, ac
 # ── what the owner can do ────────────────────────────────────────────────────────
 
 def _change_key(key_name: str, where: str = "") -> str:
-    """How to replace the key in effect under *key_name*, by where it is set."""
+    """How to replace the key in effect under *key_name*, by where it is set (``""``: the owner
+    added it to the provider's key pool)."""
+    if not key_name:
+        page = f" (get one at {where})" if where else ""
+        return ("add a new key and remove this one in the HUD, Console > Admin > Auth Profiles, or with "
+                f"`nerva auth add` and `nerva auth remove`{page}")
     source = integration_keys.status(key_name)["source"]
     page = f" (get one at {where})" if where else ""
     if source == "managed":
@@ -179,7 +186,7 @@ def _asked_elsewhere(profiles: list[ProviderProfile], selected: str) -> dict[str
     for profile in profiles:
         name, keys = provider_probe.configured_keys(profile)
         if keys and provider_probe.is_cloud(profile) and not provider_probe._key_for_elsewhere(profile, None, selected):
-            names[profile.id] = name
+            names[profile.id] = name or ADDED
             groups.setdefault((provider_probe.request_for(profile, keys[0])[0], *keys), []).append(profile)
     out = {}
     for same in groups.values():
@@ -193,7 +200,7 @@ async def _model_rows(profile: ProviderProfile, selected: str, force: bool,
     if elsewhere:
         return [_row("model", profile.id, profile.display_name, "same_key",
                      f"The same key ({elsewhere[0]}) goes to the same address as {elsewhere[1]}, whose row says "
-                     "whether it works", key_name=elsewhere[0])]
+                     "whether it works", key_name="" if elsewhere[0] == ADDED else elsewhere[0])]
     if profile.id == "chatgpt-plan":
         return [await _plan_row(profile)]
     if profile.id == "nous":
@@ -211,23 +218,28 @@ async def _model_rows(profile: ProviderProfile, selected: str, force: bool,
                      "it is the provider you chose, and no key is set", state="failed",
                      action=f"save a key in the HUD, Console > Start > Integrations, or set {names} in the .env file "
                             f"(`{command}` names it) and restart the hub")]
-    reason = _withheld(profile, key_name, selected)
+    added = key_pools.added_keys(profile.id) if profile.id in provider_probe.POOLED else frozenset()
+    reason = _withheld(profile, key_name, selected) if set(keys) - added else None
+    skipped = []
     if reason:
-        return [_row("model", profile.id, profile.display_name, "not_checkable", reason[0], action=reason[1],
-                     key_name=key_name)]
+        # Only the keys whose variable something else reads: one the owner added is this provider's.
+        skipped = [_row("model", profile.id, profile.display_name, "not_checkable", reason[0], action=reason[1],
+                        key_name=key_name)]
+        keys = [key for key in keys if key in added]
 
     async def one(index: int, key: str) -> dict:
+        named = "" if key in added else key_name
         async def ask() -> dict:
             return await provider_probe.probe(profile.id, key=key, force=force)
 
         result = await _bounded(ask(), profile.id)
         verdict, status = str(result.get("verdict") or "error"), result.get("status_code")
-        message, action = _explain(profile, verdict, status, key_name)
-        return _row("model", profile.id, profile.display_name, verdict, message, action=action, key_name=key_name,
+        message, action = _explain(profile, verdict, status, named)
+        return _row("model", profile.id, profile.display_name, verdict, message, action=action, key_name=named,
                     index=index, count=len(keys), status_code=status, models=result.get("models"),
                     cached=bool(result.get("cached")), throttled=bool(result.get("throttled")))
 
-    return list(await asyncio.gather(*(one(i, key) for i, key in enumerate(keys, 1))))
+    return [*skipped, *await asyncio.gather(*(one(i, key) for i, key in enumerate(keys, 1)))]
 
 
 async def _bounded(work, name: str) -> dict:

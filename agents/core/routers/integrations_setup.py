@@ -245,18 +245,45 @@ async def _apply_live(entry) -> str:
             if plugin is not None:
                 plugin.tavily_api_key = env_str("TAVILY_API_KEY")
         return "now"           # the adopted providers read their key on every call
-    # By key name, not by row: the chosen provider may read a key that was saved in another
-    # row (one vendor's two endpoints, a video provider), and must not keep the old one.
+    # By key name, not by row: every provider that reads one of the entry's names (OpenAI's two
+    # share one), and the chosen one, which may read a key that was saved in another row (one
+    # vendor's two endpoints, a video provider) and must not keep the old one.
+    from agents.core.llm.key_pools import pooled_profiles
     from agents.core.llm.selection_proof import key_names
 
-    held = {"GEMINI_API_KEY", "ANTHROPIC_API_KEY", *key_names(integrations_catalog._selected_compatible())}
-    if held.intersection(entry.keys):
-        try:
-            await _redetect_router()
-        except Exception:      # noqa: BLE001 — the key is stored; the router keeps its last state
-            logger.warning("router re-detect after a key change failed", exc_info=False)
-            return "next use"
+    names, selected = set(entry.keys), integrations_catalog._selected_compatible()
+    affected = [p.id for p in pooled_profiles() if names & {p.auth_env, *p.env_vars}]
+    if names.intersection(key_names(selected)):
+        affected.append(selected)
+    if affected and await bring_key_pools_live(affected) == "restart":
+        return "next use"
     return "now"
+
+
+async def bring_key_pools_live(providers) -> str:
+    """Bring the running router to the keys now in effect for *providers* (H372). ``now``: one
+    of them answers through the router, which was rebuilt; ``when used``: none does, and
+    whatever uses one of them next reads its keys then; ``restart``: the router could not be
+    rebuilt (or is not running), so it takes the change when it starts."""
+    from agents.core import integrations_catalog
+
+    llm = getattr(get_orch(), "llm_router", None)
+    in_use = {"gemini", "anthropic", integrations_catalog._selected_compatible(),
+              getattr(llm, "_compatible_provider_id", "")}
+    if not in_use & set(providers):
+        # A pool the router keeps for a fallback model: rebuilt, nothing re-detected.
+        kept = [p for p in dict.fromkeys(providers) if p in (getattr(llm, "_key_pools", None) or {})]
+        for provider in kept:
+            llm.key_pool(provider, rebuild=True)
+        return "now" if kept else "when used"
+    try:
+        rebuilt = await _redetect_router()
+    except Exception:      # noqa: BLE001 — the key is stored; the router keeps its last state
+        logger.warning("router re-detect after a key change failed", exc_info=False)
+        rebuilt = False
+    if not rebuilt:
+        return "restart"
+    return "now" if set(providers) & set(getattr(llm, "_key_pools", None) or {}) else "when used"
 
 
 def _row(entry_id: str) -> dict | None:
@@ -565,6 +592,10 @@ async def integration_key_put(body: KeyBody, entry_id: str = Path(pattern=ENTRY_
         return nocache_json({"error": "invalid_key", "detail": str(exc)}, status_code=422)
     except ValueError:
         return nocache_json({"error": "invalid_key"}, status_code=422)
+    from agents.core.llm import key_pools
+
+    # H372: typing a key here again takes it back into the key pools it was removed from.
+    await asyncio.to_thread(key_pools.readmit, [name], body.value.get_secret_value())
     for e in [entry, *shared]:
         integrations_catalog.LAST_TEST.pop(e.id, None)
     applied = await _apply_live(entry)

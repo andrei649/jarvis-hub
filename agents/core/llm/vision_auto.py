@@ -161,6 +161,7 @@ def resolve_config(env: Mapping[str, str] | None = None, *, main_config=None):
 async def prepare_config(env: Mapping[str, str] | None = None, *,
                          force_refresh: bool = False, main_config=None):
     """Prepare provider metadata in order, refusing changed authority on resume."""
+    from .key_pools import keep_key
     from .vlm import VLMNotConfigured
 
     _check_auto(env)
@@ -194,7 +195,8 @@ async def prepare_config(env: Mapping[str, str] | None = None, *,
             raise VLMNotConfigured("vlm_selection_changed")
         prepared = replace(config, route_source=f"auto:{provider}")
         try:
-            current = resolve_config(env, main_config=main_config)
+            with keep_key(prepared.api_key):
+                current = resolve_config(env, main_config=main_config)
         except VLMNotConfigured:
             raise VLMNotConfigured("vlm_selection_changed") from None
         if current != prepared:

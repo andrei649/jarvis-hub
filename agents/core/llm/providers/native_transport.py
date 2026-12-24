@@ -89,16 +89,28 @@ def _consume_attempt(request, profile, model, transport):
     ticket.used = True
 
 
-async def native_post(profile, prepared, client, url, *, headers, json):
+def _pool_auth(profile, auth) -> dict:
+    """The ``auth`` keyword of a built-in provider's key pool (H372); a signed profile sends
+    its one sealed credential, so a pool is refused there."""
+    if auth is None:
+        return {}
+    if type(profile) is AdmittedProviderProfile:
+        raise ProviderHookRuntimeError('native_egress_unavailable')
+    return {'auth': auth}
+
+
+async def native_post(profile, prepared, client, url, *, headers, json, auth=None):
+    pooled = _pool_auth(profile, auth)
     with _attempt_scope(profile, prepared, client, 'POST', url, headers=headers, json_body=json):
-        return await client.post(url, headers=headers, json=json)
+        return await client.post(url, headers=headers, json=json, **pooled)
 
 
 @asynccontextmanager
-async def native_stream(profile, prepared, client, method, url, *, headers, json=None, content=None):
+async def native_stream(profile, prepared, client, method, url, *, headers, json=None, content=None, auth=None):
+    pooled = _pool_auth(profile, auth)
     with _attempt_scope(profile, prepared, client, method, url, headers=headers,
                         json_body=json, content=content):
-        async with client.stream(method, url, headers=headers, json=json, content=content) as response:
+        async with client.stream(method, url, headers=headers, json=json, content=content, **pooled) as response:
             yield response
 
 

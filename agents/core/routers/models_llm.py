@@ -3,8 +3,8 @@
 Covers two address spaces that together form the LLM-control surface:
 
 * `/api/llm/*` — GBNF grammar generation (H13.2), the OpenRouter `/model`
-  hot-swap parser (H20.2), the MoE thinking-routing preview (H13.4), masked
-  cloud auth-profile pools (H12.20), and the LM Studio lifecycle controls
+  hot-swap parser (H20.2), the MoE thinking-routing preview (H13.4), the
+  cloud key pools (``routers/key_pools``, H12.20/H033/H372), and the LM Studio lifecycle controls
   (start server / load / unload).
 * `/api/models/*` — local-model browse + switch (H12.9): list models from the
   live local backends (LM Studio + Ollama) and activate one on the router.
@@ -32,12 +32,14 @@ from pydantic import BaseModel, Field
 from core.settings_db import defer_model_epoch_invalidation, get_value, put_category
 
 from agents.core.app_state import get_orch
-from agents.core.env_config import env_flag, env_str
+from agents.core.env_config import env_flag
 from agents.core.llm.local_model_inventory import invalidate_local_model_inventory_cache
+from agents.core.routers import key_pools
 from agents.core.routers._deps import admin_guard, user_guard
 from agents.core.web_helpers import logger, nocache_json
 
 router = APIRouter(tags=["models"])
+router.include_router(key_pools.router)     # the key pools and their management (H12.20, H033, H372)
 _model_switch_lock = asyncio.Lock()
 
 
@@ -82,12 +84,13 @@ class ModelSwapBody(BaseModel):
 @router.post("/api/llm/openrouter", dependencies=[Depends(admin_guard)])
 async def llm_openrouter_swap(body: ModelSwapBody):
     """H20.2 — parse a `/model` hot-swap command; report OpenRouter availability."""
+    from agents.core.llm.key_pools import pool_for
     from agents.core.llm.openrouter import parse_model_command, OPENROUTER_BASE
     parsed = parse_model_command(body.command)
     if parsed is None:
         return nocache_json({"ok": False, "reason": "not_a_model_command"}, status_code=422)
     return nocache_json({"ok": True, "parsed": parsed, "base": OPENROUTER_BASE,
-                         "configured": bool(env_str("OPENROUTER_API_KEY"))})
+                         "configured": pool_for("openrouter").size > 0})
 
 
 class MoERouteBody(BaseModel):
@@ -502,19 +505,6 @@ async def llm_quota():
         return nocache_json({"ok": True, "providers": rows})   # built here: a row JSON cannot carry is a 503 too
     except Exception:
         return nocache_json({"ok": False, "reason": "quota_unavailable", "providers": []}, status_code=503)
-
-
-@router.get("/api/llm/auth-profiles", dependencies=[Depends(admin_guard)])
-async def llm_auth_profiles():
-    """H12.20 — masked status of the cloud auth-profile pools (rotation/failover)."""
-    orch = get_orch()
-    router_ = getattr(orch, "llm_router", None) if orch else None
-    pools = {}
-    for name in ("_anthropic_pool", "_gemini_pool"):
-        pool = getattr(router_, name, None) if router_ else None
-        if pool is not None:
-            pools[pool.provider or name] = pool.status()
-    return nocache_json({"pools": pools})
 
 
 @router.get("/api/llm/status", dependencies=[Depends(admin_guard)])

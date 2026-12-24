@@ -159,29 +159,38 @@ def key_names(provider: str) -> tuple[str, ...]:
     return tuple(profile.env_vars) or ((profile.auth_env,) if profile.auth_env else ())
 
 
-#: Several keys for one provider, set in the hub's environment; they go before the single one.
-_POOLS = {"gemini": "GEMINI_API_KEYS", "anthropic": "ANTHROPIC_API_KEYS"}
+#: Shown in the place of a key's name when every key of the pool was added in Nerva itself.
+ADDED_KEYS = "a key added in Nerva"
 
 
 def key_pool(provider: str) -> dict | None:
     """``{"name", "count"}`` of the pool that chats with *provider* use instead of a saved key."""
-    name, keys = _saved_key(provider) if provider in _POOLS else ("", ())
-    return {"name": name, "count": len(keys)} if keys and name == _POOLS[provider] else None
+    from agents.core.env_config import env_str
+
+    profile = _profile(provider)
+    several = f"{profile.auth_env}S" if profile is not None and profile.auth_env else ""
+    if not several or not env_str(several).strip():      # asked for every row of the page
+        return None
+    name, keys = _saved_key(provider)
+    return {"name": name, "count": len(keys)} if keys and name == several else None
 
 
 def _saved_key(provider: str) -> tuple[str, tuple[str, ...]]:
-    """``(name, keys)`` in effect now. Gemini and Anthropic may have several, under
-    ``*_API_KEYS``, and then the router uses those and not the single key. A name bound to an
-    external secret source (H254) is the only place its key comes from, as for the router."""
+    """``(name, keys)`` in effect now: of a provider with a key pool (H372) every key of it, as
+    the router uses them (several from ``*_API_KEYS``, the ones added in Nerva, without the
+    removed ones). A name bound to an external secret source (H254) is the only place its key
+    comes from, as for the router."""
     from agents.core.env_config import env_str
     from agents.core.security.secret_sources.leases import LEASES
 
-    from .auth_rotation import _split_keys
+    from . import key_pools
 
-    names = key_names(provider)
-    if provider in _POOLS and not LEASES.bound(names[0]) and (several := _split_keys(env_str(_POOLS[provider]))):
-        return _POOLS[provider], tuple(several)
-    names = LEASES.homes(names)
+    names = LEASES.homes(key_names(provider))
+    if any(p.id == provider for p in key_pools.pooled_profiles()):
+        name, keys = key_pools.names_and_keys(provider)
+        if keys:
+            return name or ADDED_KEYS, tuple(keys)
+        return (names[0] if names else ""), ()
     for name in names:
         value = env_str(name, "").strip()
         if value:

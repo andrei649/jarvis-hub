@@ -183,4 +183,7 @@ def parse_smart_verdict(text) -> str:
 
 
 def judge_revision(status, target) -> str:
-    return _digest({'schema': 1, 'status': asdict(status), 'target_binding': target.binding})
+    from ..llm.key_pools import every_account
+
+    return _digest({'schema': 1, 'status': asdict(status),
+                    'target_binding': every_account(target.provider, target.binding)})

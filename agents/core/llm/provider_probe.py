@@ -74,8 +74,8 @@ VERDICTS = ("ok", "no_listing", "not_proven", "listing_denied", "malformed_key",
 WORKING = frozenset({"ok"})
 TRANSIENT = frozenset({"rate_limited", "error", "unreachable"})
 #: The profiles whose router reads a rotation pool, ``<VAR>S`` before ``<VAR>``
-#: (``HybridRouter.detect``); every other backend reads ``<VAR>`` only.
-POOLED = frozenset({"anthropic", "gemini"})
+#: (``HybridRouter.detect``): since H372 every provider that is asked with an API key.
+POOLED = frozenset(p.id for p in list_profiles() if p.auth_env and p.auth_type in ("api-key", "bearer"))
 #: The profiles whose backend never takes the environment's proxy or CA (``trust_env``).
 NO_ENV_TRUST = frozenset({"xai", "openai-responses"})
 ANTHROPIC_VERSION = "2023-06-01"
@@ -97,8 +97,8 @@ def cloud_profiles() -> list[ProviderProfile]:
 
 def configured_keys(profile: ProviderProfile, environ: Mapping[str, str] | None = None) -> tuple[str, list[str]]:
     """``(variable name, keys)`` the hub would use for ``profile``: for a pooled provider every
-    key of ``<VAR>S``, split as the pool splits it; else the one in ``<VAR>``; ``("", [])``
-    when none is set."""
+    key of its pool (:mod:`key_pools`; of a caller's *environ*, ``<VAR>S`` split as the pool
+    splits it); else the one in ``<VAR>``; ``("", [])`` when none is set."""
     from agents.core.env_config import env_str
     from agents.core.security.secret_sources.leases import LEASES
 
@@ -106,6 +106,11 @@ def configured_keys(profile: ProviderProfile, environ: Mapping[str, str] | None 
 
     if not profile.auth_env:
         return "", []
+    if environ is None and profile.id in POOLED:
+        # H372: with the keys the owner added, without the ones the owner removed.
+        from . import key_pools
+
+        return key_pools.names_and_keys(profile.id)
     names = profile.env_vars or (profile.auth_env,)
     if environ is None:                  # H254: an externally bound key has no stand-in
         names = LEASES.homes(names)
@@ -121,7 +126,11 @@ def configured_keys(profile: ProviderProfile, environ: Mapping[str, str] | None 
 
 
 def configured_key(profile: ProviderProfile, environ: Mapping[str, str] | None = None) -> str:
-    """The first of :func:`configured_keys` (the one a turn starts with), or ``""``."""
+    """The key a turn starts with (of a pool: the first that does not rest), or ``""``."""
+    if environ is None and profile.id in POOLED:
+        from . import key_pools
+
+        return key_pools.pool_for(profile.id).current_key() or ""
     return next(iter(configured_keys(profile, environ)[1]), "")
 
 

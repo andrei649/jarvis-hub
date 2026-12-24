@@ -61,8 +61,9 @@ opens the bot at the next restart.)
    command. For a provider or bot key **it is then the only place read**: with no value there, the
    key is unset, even when `.env`, the HUD or another source has a copy. (For any other name, and for
    the one key a library reads by itself, see "Other names" below.) Some providers read a key under two
-   names, or several keys from one variable (`GEMINI_API_KEYS`, `ANTHROPIC_API_KEYS`). Mapping one name of
-   such a provider puts its other copies out of use too, and the list says so.
+   names, or several keys from one variable (`GEMINI_API_KEYS`, `OPENROUTER_API_KEYS` and so on). Mapping one
+   name of such a provider puts its other copies out of use too, and the list says so. The keys you added to that
+   provider with `nerva auth add` are not used either, and none can be added, until you take the name off the source.
 3. `.env`, or the environment of the hub.
 4. A key typed in the HUD.
 5. The Bitwarden Secrets Manager project, for names nothing above supplies, and only after

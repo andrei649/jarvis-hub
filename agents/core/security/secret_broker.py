@@ -24,10 +24,12 @@ _HANDLE = re.compile(r"\{\{\s*secret:([A-Za-z0-9_.\-]+)\s*\}\}")
 # they reach their provider through the process environment, never through a handle.
 # ``integration.skill.``: a skill's declared variables (H342, skills/skill_secrets); they reach
 # only that skill's code, never the process environment or a handle.
+# ``integration.pool.``: the provider keys the owner added to a key pool (H372, llm/key_pools)
+# and what that pool remembers; they reach their provider only.
 # ``mcp.secret.`` / ``mcp.oauth.``: an MCP server's own secrets and OAuth tokens (G9); they
 # reach that server only (spawn env, connect header), never through a handle.
 _INTERNAL_PREFIX = ("h034.", "integration.", "mcp.secret.", "mcp.oauth.")
-_REDACT_INTERNAL = ("h034.token.", "integration.key.", "integration.skill.", "mcp.secret.", "mcp.oauth.")
+_REDACT_INTERNAL = ("h034.token.", "integration.key.", "integration.pool.key.", "integration.skill.", "mcp.secret.", "mcp.oauth.")
 
 
 class _DictStore:

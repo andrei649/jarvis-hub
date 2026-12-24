@@ -41,6 +41,8 @@ from pathlib import Path
 
 import httpx
 
+from agents.core.env_config import env_str
+
 from . import outgoing
 from .base import UNREACHABLE, ErrorKind, Resolution
 from .registry import MAPPED, BulkUnavailable, ExternalSecretSources
@@ -63,9 +65,6 @@ ON_USE = "on_use"
 #: time they are used. The other credentials Nerva's plugins read once, at the start, are not leased: :func:`describe` says
 #: that a copy of one in the environment is still what those plugins read.
 READ_AT_USE = frozenset({"ELEVENLABS_API_KEY", "FISH_AUDIO_API_KEY", "KREA_API_KEY"})
-#: The names whose provider also reads several keys from one variable (``AuthProfilePool``).
-#: Those are copies too: none of them is read once the name is bound.
-POOLS = {"ANTHROPIC_API_KEY": "ANTHROPIC_API_KEYS", "GEMINI_API_KEY": "GEMINI_API_KEYS"}
 #: Names a library that Nerva uses takes from the environment itself, whatever the name is
 #: bound to, and what for: the owner's list says that such a copy is still read.
 READ_BY_LIBRARIES = {"HF_TOKEN": "the speech model download"}  # nosec B105 - what reads the variable, not a value
@@ -123,13 +122,24 @@ def _readers() -> list[tuple[str, ...]]:
     return [tuple(entry.keys) for entry in integrations_catalog.entries()]
 
 
+def _several(name: str) -> str:
+    """The variable that holds several keys of *name*'s provider (``<NAME>S``, read by every
+    provider with a key pool), when it is set, else "". Those are copies too: none of them is
+    read once the name is bound."""
+    if not env_str(f"{name}S").strip():              # no such name is ever leased itself
+        return ""
+    from agents.core.llm.key_pools import pooled_profiles
+
+    return f"{name}S" if any(profile.auth_env == name for profile in pooled_profiles()) else ""
+
+
 def _copies(name: str) -> set[str]:
     """Every key the hub's environment holds for *name*'s provider under that name."""
     found = {(os.environ.get(name) or "").strip()}
-    if several := os.environ.get(POOLS.get(name, "")):
+    if several := _several(name):
         from agents.core.llm.auth_rotation import _split_keys
 
-        found.update(_split_keys(several))
+        found.update(_split_keys(env_str(several)))
     return found - {""}
 
 
@@ -490,7 +500,7 @@ class CredentialLeases:
                 [UNREADABLE] if row is not None and row.provider == UNREADABLE else [])
             managed = ["managed"] if integration_keys.admin_managed(name) else []
             env = ["env"] if not managed and (integration_keys.env_owned(name)
-                                              or (name in POOLS and integration_keys.env_owned(POOLS[name]))) else []
+                                              or bool(_several(name))) else []
             hub = ["hub"] if integration_keys.KEY_PREFIX + name in stored else []
             broker = ["broker"] if name in stored else []
             bulk = ["bitwarden"] if name in self._bulk_shadowed or (row and row.provider == "bitwarden") else []

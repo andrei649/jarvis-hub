@@ -1,5 +1,6 @@
 """Fixed xAI Responses policy with bounded, invocation-owned encrypted replay."""
 import json
+import weakref
 from dataclasses import replace
 
 import httpx
@@ -56,8 +57,12 @@ class XAIBackend(ResponsesBackend):
     endpoint = 'https://api.x.ai/v1/responses'
 
     def __init__(self, api_key, *, reasoning_effort='', effort_declarations=None,
+                 auth_pool=None,
                  transport=None, profile=None, model=None):
         self.api_key = api_key
+        self.auth_pool = auth_pool
+        # H372 — which account answered each running tool loop (weak: ends with the loop).
+        self._accounts = weakref.WeakKeyDictionary()
         self.reasoning_effort = reasoning_effort
         self.profile = (profile if isinstance(profile, AdmittedProviderProfile) else
                         profile_with_declarations(
@@ -214,6 +219,27 @@ class XAIBackend(ResponsesBackend):
         if turn.provider_replay is not None:
             remember(turn.provider_replay)
         return turn
+
+    def _pooled(self, payload):
+        """As for every provider, except inside a tool loop: the encrypted reasoning it sends
+        back can be read only by the account that wrote it, so those rounds keep that key and
+        a refusal ends the turn. The next message starts on the next key."""
+        if self.auth_pool is None:
+            return None
+        from .key_pools import PoolAuth
+
+        life = active_replay()
+        sealed = any(row.get('type') == 'reasoning' for row in payload['input'])
+        accounts = self._accounts
+
+        class _Remembered(PoolAuth):
+            def auth_flow(self, request):
+                yield from super().auth_flow(request)
+                if life is not None:
+                    accounts[life] = self.lease
+
+        return _Remembered(self.auth_pool, 'xai', affinity=current_session(), pinned=sealed,
+                           lease=accounts.get(life) if sealed and life is not None else None)
 
     async def _request(self, payload, *, profile=None):
         active_replay()

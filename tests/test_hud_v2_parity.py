@@ -937,6 +937,12 @@ COMPUTED_URL_CALLERS: dict[str, str] = {
     # Kanban transport composes the shared root and scoped task paths in api.ts.
     # The test above verifies each expression and its mounted UI consumer.
     **dict.fromkeys(KANBAN_HTTP_CONSUMERS, "frontend/src/panels/kanban/api.ts"),
+    # H033/H372: the Auth Profiles panel builds `${AUTH_PROFILES_PATH}/${id}` and adds the suffix.
+    "/api/llm/auth-profiles/{provider}": "frontend/src/panels/auth-profiles.tsx",
+    "/api/llm/auth-profiles/{provider}/keys": "frontend/src/panels/auth-profiles.tsx",
+    "/api/llm/auth-profiles/{provider}/keys/{key_id}": "frontend/src/panels/auth-profiles.tsx",
+    "/api/llm/auth-profiles/{provider}/reset": "frontend/src/panels/auth-profiles.tsx",
+    "/api/llm/auth-profiles/{provider}/strategy": "frontend/src/panels/auth-profiles.tsx",
     # H348: the applied consolidations post to `${SKILL_CONSOLIDATIONS_PATH}/${id}/${what}`.
     "/api/skills/consolidation/{batch_id}/retire": "frontend/src/panels/skill-batches.tsx",
     "/api/skills/consolidation/{batch_id}/undo": "frontend/src/panels/skill-batches.tsx",

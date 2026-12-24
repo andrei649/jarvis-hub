@@ -9935,7 +9935,10 @@ def cmd_profile(ns: argparse.Namespace, ctx: Context) -> int:
 
 
 def cmd_auth(ns: argparse.Namespace, ctx: Context) -> int:
-    from .nous_auth import run
+    if ns.auth_provider == "nous":
+        from .nous_auth import run
+    else:
+        from .auth_pools import run
     return run(ns, ctx)
 
 

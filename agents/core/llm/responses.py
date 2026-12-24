@@ -57,10 +57,12 @@ class ResponsesBackend(AdmittedClientMixin, LLMBackend):
     def _parse_response(self, value, model):
         return parse_response(value)
 
-    def __init__(self, api_key, *, retention="in_memory", transport=None, profile=None, model=None):
+    def __init__(self, api_key, *, retention="in_memory", transport=None, profile=None, model=None,
+                 auth_pool=None):
         if not isinstance(retention, str) or retention not in {"in_memory", "24h"}:
             raise ResponsesRefused()
         self.api_key = api_key
+        self.auth_pool = auth_pool          # H372: a key OpenAI refuses is followed by the next
         self.retention = retention
         self.profile = profile or DEFAULT_REGISTRY.get("openai-responses")
         require_profile_kind(self.profile, "openai-responses", "responses")
@@ -146,6 +148,14 @@ class ResponsesBackend(AdmittedClientMixin, LLMBackend):
             "Accept-Encoding": "identity",
         })
 
+    def _pooled(self, payload):
+        """The pool's keys for one request (``httpx`` auth), or None without a pool."""
+        if self.auth_pool is None:
+            return None
+        from .key_pools import PoolAuth
+
+        return PoolAuth(self.auth_pool, self.profile.id, affinity=current_session())
+
     async def _request(self, payload, *, profile=None):
         if isinstance(self.profile, AdmittedProviderProfile) and not isinstance(
                 profile, _PreparedProfile):
@@ -153,7 +163,8 @@ class ResponsesBackend(AdmittedClientMixin, LLMBackend):
         async with asyncio.timeout(TIMEOUT):
             ensure_reasoning_active()
             async with native_stream(self.profile, profile, self.client,
-                "POST", self.endpoint, headers=self._headers(profile), content=encoded(payload)
+                "POST", self.endpoint, headers=self._headers(profile), content=encoded(payload),
+                auth=self._pooled(payload),
             ) as response:
                 if response.is_error:
                     await read_error_head(response)
@@ -211,7 +222,8 @@ class ResponsesBackend(AdmittedClientMixin, LLMBackend):
             async with asyncio.timeout(TIMEOUT):
                 ensure_reasoning_active()
                 async with native_stream(self.profile, profile, self.client,
-                    "POST", self.endpoint, headers=self._headers(profile), content=encoded(payload)
+                    "POST", self.endpoint, headers=self._headers(profile), content=encoded(payload),
+                    auth=self._pooled(payload),
                 ) as response:
                     response.raise_for_status()
                     if response.headers.get("content-encoding", "identity") != "identity":

@@ -295,11 +295,12 @@ class PluginManager:
         put("weather", lambda: _plugin_class("WeatherPlugin")())
         put("news", lambda: _plugin_class("NewsPlugin")())
         put("stock-quotes", lambda: _plugin_class("StockQuotesPlugin")())
-        put("cloud-llm", lambda: _plugin_class("CloudLLMPlugin")(
-            anthropic_key=env_str("ANTHROPIC_API_KEY"),
-            openai_key=env_str("OPENAI_API_KEY"),
-            gemini_key=env_str("GEMINI_API_KEY"),
-        ))
+        def cloud_llm() -> Any:
+            from .llm.key_pools import ready_key
+
+            return _plugin_class("CloudLLMPlugin")(key_for=ready_key)     # H372: the key pools, read at each request
+
+        put("cloud-llm", cloud_llm)
         put("telegram", lambda: _plugin_class("TelegramBotPlugin")(
             token=env_str("TELEGRAM_BOT_TOKEN"),
         ))

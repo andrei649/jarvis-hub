@@ -19,6 +19,7 @@ import { OperatorPanel } from './operator-panel';
 import { CoachPanel } from './panels/coach';
 import { DocsPanel, docHref, sectionIndex } from './panels/docs';
 import { AppearancePanel } from './panels/appearance';
+import { AuthProfilesPanel } from './panels/auth-profiles';
 import { WebhooksPanel } from './panels/webhooks';
 import { McpPanel } from './panels/mcp';
 import { SavedFacts } from './panels/saved-facts';
@@ -3539,24 +3540,7 @@ export function VlmDescribePanel() {
     </div>
   </Card>;
 }
-export function AuthProfilesPanel() {
-  const { d, e, loading, reload } = useApi('/api/llm/auth-profiles', true, true);
-  /* arr() is always truthy, so the old `|| Object.entries(...)` fallback was dead
-     and this panel rendered permanently empty: the API shape is {pools: {provider: status}}. */
-  const fromArr = arr(d, 'profiles', 'pools');
-  const list = fromArr.length ? fromArr : Object.entries((d as any)?.pools || {}).map(([k, v]) => ({ provider: k, ...(typeof v === 'object' ? v : {}) }));
-  return <Card title="CLOUD AUTH PROFILES" live={asLive(d)} sub={list.length} onReload={reload}>
-    <State e={e} loading={loading} n={list.length} />
-    {list.slice(0, 8).map((p, i) => <Row key={i}>
-      <span style={mono}>{p.provider || p.name || '?'}</span>
-      <span style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>{p.active || p.current || ''}</span>
-      <span style={{ marginLeft: 'auto', display: 'flex', gap: 5 }}>
-        <Tag c={(p.healthy ?? p.ok ?? true) ? 'var(--green)' : 'var(--red)'}>{p.keys != null ? p.keys + ' key(s)' : (p.healthy ?? p.ok ?? true) ? 'healthy' : 'failing'}</Tag>
-        {p.cooldown ? <Tag c="var(--amber)">cooldown</Tag> : null}
-      </span></Row>)}
-    <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginTop: 6 }}>masked rotation/failover pools (H12.20) · keys never shown</div>
-  </Card>;
-}
+export { AuthProfilesPanel };
 export function OAuthPanel() {
   const { d, e, loading, reload } = useApi('/api/oauth/status');
   /* same dead-fallback bug: /api/oauth/status returns a bare {service: {...}} map */

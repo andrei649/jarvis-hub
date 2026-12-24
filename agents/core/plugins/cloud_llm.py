@@ -8,7 +8,10 @@ Only enabled for approved agents: jarvis, athena, stark, vision, veronica.
 
 import logging
 
+import httpx
+
 from ..http_client import PluginHTTPClient, PluginTimeouts
+from ..llm.key_pools import refused
 from ..llm.model_config import (
     DEFAULT_CLAUDE_MODEL,
     DEFAULT_GEMINI_FLASH_MODEL,
@@ -23,16 +26,47 @@ APPROVED_AGENTS = ["jarvis", "athena", "stark", "vision", "veronica"]
 
 
 class CloudLLMPlugin:
-    def __init__(self, anthropic_key: str = "", openai_key: str = "", gemini_key: str = ""):
-        self.anthropic_key = anthropic_key
-        self.openai_key = openai_key
-        self.gemini_key = gemini_key
+    def __init__(self, anthropic_key: str = "", openai_key: str = "", gemini_key: str = "", *,
+                 key_for=None):
+        """With *key_for* (``key_pools.ready_key``, H372) each request takes the provider's key of
+        that moment; the fixed keys are for a caller that brings its own."""
+        self._fixed = {"anthropic": anthropic_key, "gemini": gemini_key, "openai": openai_key}
+        self._key_for = key_for
         # Cloud LLM calls can be slow — use extended read timeout
         self.client = PluginHTTPClient.for_plugin(
             "cloud-llm",
             timeouts=PluginTimeouts(connect=5.0, read=120.0, total=120.0),
         )
-        self._prefer = "anthropic" if anthropic_key else "gemini" if gemini_key else "openai" if openai_key else None
+
+    def _key(self, provider: str, tried=()) -> str:
+        """The provider's key for a request sent with none but the *tried* ones, or ``""``."""
+        if self._key_for is None:
+            return "" if tried else self._fixed[provider]
+        return self._key_for({"openai": "openai-responses"}.get(provider, provider), exclude=tried)
+
+    @property
+    def _prefer(self) -> str | None:
+        """The first provider that has a key now."""
+        return next((name for name in self._fixed if self._key(name)), None)
+
+    async def _post(self, provider: str, url: str, header, payload: dict):
+        """Send one request, and again with the pool's next usable key when the provider refuses
+        this one (401, 402, 403, 429; the client rests it), until none is left. A message
+        refused for what it says is not sent again."""
+        key, tried = self._key(provider), []
+        while True:
+            tried.append(key)
+            resp = await self.client.post(url, headers={**header(key), "content-type": "application/json"},
+                                          json=payload)
+            following = self._key(provider, tried) if refused(resp) in ("key", "model") else ""
+            if not following:
+                return resp
+            key = following
+
+    def _final_refusal(self, resp) -> bool:
+        """Whether the provider refused every key there was to ask: then the answer leaves the
+        call as it is, because an exception would send the request again to the same keys."""
+        return self._key_for is not None and bool(refused(resp))
 
     async def generate(self, prompt: str, system: str = "",
                        model: str = "", agent_id: str = "",
@@ -41,19 +75,24 @@ class CloudLLMPlugin:
             logger.warning(f"Agent {agent_id} not approved for cloud LLM")
             return "[Cloud LLM denied: agent not approved]"
 
+        prefer = None
         try:
-            if self._prefer == "anthropic":
-                return await self._call_anthropic(
+            prefer = self._prefer
+            if prefer == "anthropic":
+                answer = await self._call_anthropic(
                     prompt, system, model or DEFAULT_CLAUDE_MODEL, max_tokens
                 )
-            elif self._prefer == "openai":
-                return await self._call_openai(prompt, system, model or DEFAULT_OPENAI_MODEL, max_tokens)
-            elif self._prefer == "gemini":
-                return await self._call_gemini(prompt, system, model or DEFAULT_GEMINI_FLASH_MODEL, max_tokens)
+            elif prefer == "openai":
+                answer = await self._call_openai(prompt, system, model or DEFAULT_OPENAI_MODEL, max_tokens)
+            elif prefer == "gemini":
+                answer = await self._call_gemini(prompt, system, model or DEFAULT_GEMINI_FLASH_MODEL, max_tokens)
             else:
                 return "[Cloud LLM unavailable: no API key configured]"
+            if isinstance(answer, httpx.Response):
+                answer.raise_for_status()
+            return answer
         except Exception as exc:
-            provider = self._prefer or "cloud"
+            provider = prefer or "cloud"
             log_provider_failure(
                 logger,
                 provider=provider.capitalize(),
@@ -78,21 +117,19 @@ class CloudLLMPlugin:
         metrics_backend="anthropic",
     )
     async def _call_anthropic(self, prompt: str, system: str,
-                              model: str, max_tokens: int) -> str:
-        resp = await self.client.post(
-            "https://api.anthropic.com/v1/messages",
-            headers={
-                "x-api-key": self.anthropic_key,
-                "anthropic-version": "2023-06-01",
-                "content-type": "application/json",
-            },
-            json={
+                              model: str, max_tokens: int) -> str | httpx.Response:
+        resp = await self._post(
+            "anthropic", "https://api.anthropic.com/v1/messages",
+            lambda key: {"x-api-key": key, "anthropic-version": "2023-06-01"},
+            {
                 "model": model,
                 "max_tokens": max_tokens,
                 "system": system,
                 "messages": [{"role": "user", "content": prompt}],
             },
         )
+        if self._final_refusal(resp):
+            return resp
         resp.raise_for_status()
         data = resp.json()
         return data["content"][0]["text"]
@@ -110,7 +147,7 @@ class CloudLLMPlugin:
         metrics_backend="gemini",
     )
     async def _call_gemini(self, prompt: str, system: str,
-                            model: str, max_tokens: int) -> str:
+                            model: str, max_tokens: int) -> str | httpx.Response:
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
         payload = {
             "contents": [{"role": "user", "parts": [{"text": prompt}]}],
@@ -119,11 +156,9 @@ class CloudLLMPlugin:
         }
         if not payload["systemInstruction"]:
             del payload["systemInstruction"]
-        resp = await self.client.post(
-            url,
-            headers={"x-goog-api-key": self.gemini_key},
-            json=payload,
-        )
+        resp = await self._post("gemini", url, lambda key: {"x-goog-api-key": key}, payload)
+        if self._final_refusal(resp):
+            return resp
         resp.raise_for_status()
         data = resp.json()
         candidates = data.get("candidates", [])
@@ -145,14 +180,11 @@ class CloudLLMPlugin:
         metrics_backend="openai",
     )
     async def _call_openai(self, prompt: str, system: str,
-                           model: str, max_tokens: int) -> str:
-        resp = await self.client.post(
-            "https://api.openai.com/v1/chat/completions",
-            headers={
-                "Authorization": f"Bearer {self.openai_key}",
-                "content-type": "application/json",
-            },
-            json={
+                           model: str, max_tokens: int) -> str | httpx.Response:
+        resp = await self._post(
+            "openai", "https://api.openai.com/v1/chat/completions",
+            lambda key: {"Authorization": f"Bearer {key}"},
+            {
                 "model": model,
                 "messages": [
                     {"role": "system", "content": system},
@@ -161,13 +193,15 @@ class CloudLLMPlugin:
                 "max_tokens": max_tokens,
             },
         )
+        if self._final_refusal(resp):
+            return resp
         resp.raise_for_status()
         data = resp.json()
         return data["choices"][0]["message"]["content"]
 
     @property
     def available(self) -> bool:
-        return bool(self.anthropic_key or self.openai_key or self.gemini_key)
+        return self._prefer is not None
 
     async def close(self):
         await self.client.close()

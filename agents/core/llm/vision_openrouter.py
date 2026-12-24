@@ -38,6 +38,16 @@ def _read(env: Mapping[str, str] | None, name: str) -> str:
     return vision_env(name, env_str)
 
 
+def pool_key(env: Mapping[str, str] | None, provider: str, name: str) -> str:
+    """The provider's own key: a usable one of its pool (H372), so that a key the owner added
+    works for images and a removed one does not. A caller's own mapping is read as it is."""
+    if getattr(env, "env", env) is not None:
+        return _read(env, name).strip()
+    from .key_pools import ready_key
+
+    return ready_key(provider)
+
+
 def _loopback(host: str) -> bool:
     if host.lower() == "localhost":
         return True
@@ -98,7 +108,7 @@ def resolve_config(env: Mapping[str, str] | None = None):
         raise VLMNotConfigured("vlm_url_invalid") from None
     dedicated = _read(env, "JARVIS_ROLE_VISION_KEY").strip()
     canonical_origin = ("https", "openrouter.ai", 443)
-    key = dedicated or (_read(env, "OPENROUTER_API_KEY").strip()
+    key = dedicated or (pool_key(env, "openrouter", "OPENROUTER_API_KEY")
                         if origin == canonical_origin else "")
     if not key:
         raise VLMNotConfigured("vlm_key_unset")

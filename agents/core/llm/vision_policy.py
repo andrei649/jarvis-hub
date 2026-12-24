@@ -259,10 +259,14 @@ def _native_request_scope(config, backend, *, resolve_config, frozen, authorize=
     request_marker = object()
 
     def check():
+        from .key_pools import keep_key
+
         if request_validity is not None:
             request_validity()
         try:
-            current = describe(resolve_config())
+            # H372: another key of the pool being ready by now is no other destination.
+            with keep_key(config.api_key):
+                current = describe(resolve_config())
             if current.binding != frozen.binding:
                 raise VisionDestinationChanged('vision configuration changed')
             if current.selection_findings != cleared_findings:
