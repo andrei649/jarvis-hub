@@ -229,6 +229,65 @@ async def test_a_proposed_edit_and_pause_show_before_and_after_and_are_applied_o
     assert len(jobs(hub)) == 1
 
 
+async def test_a_resume_a_run_and_a_removal_say_what_they_do_and_are_done_once(hub):  # noqa: F811
+    runner = hub.orch.jobs
+    await say(hub, '/blueprint reminder message="Lunch" time=12:00')
+    job, = jobs(hub)
+    runner.pause(job.id, "three failures")
+
+    async def ask(operation):
+        ref = (await agent_proposes(hub, operation=operation, job=job.id))[:15]
+        lines = (await say(hub, "/suggestions")).splitlines()
+        assert f"{ref}: {operation} job {job.id} (Reminder), proposed by friday" in lines
+        for line in ("Schedule: every day at 12:00 (Europe/Bucharest)", "Sends you this message: Lunch", "Result: telegram"):
+            assert line in lines, line
+        assert "Now: Sends you this message: Lunch" not in lines and runner.store.get(job.id) is not None
+        return ref, lines
+
+    ref, lines = await ask("resume")
+    assert "Paused: three failures" in lines and any("automatic starts resume" in line for line in lines)
+    assert runner.store.get(job.id).paused_reason
+    assert f"Resumed {job.id}" in await say(hub, f"/suggestions accept {ref}")
+    assert runner.store.get(job.id).paused_reason is None
+    assert "Already resumed" in await say(hub, f"/suggestions accept {ref}")
+
+    ref, lines = await ask("run")
+    assert "It runs once now. The schedule does not change." in lines
+    assert len(runner.store.dispatch.outstanding()) == 0
+    assert f"Run requested for {job.id}" in await say(hub, f"/suggestions accept {ref}")
+    assert f"Already asked to run: {job.id}" in await say(hub, f"/suggestions accept {ref}")
+    assert len(runner.store.dispatch.outstanding()) == 1
+
+    ref, lines = await ask("remove")
+    assert any("cannot be undone" in line for line in lines)
+    assert "unchanged" in await say(hub, f"/suggestions dismiss {ref}") and jobs(hub)
+    ref, _ = await ask("remove")
+    assert await say(hub, f"/suggestions accept {ref}") == f"Removed {job.id} (Reminder)."
+    assert jobs(hub) == [] and "Already removed" in await say(hub, f"/suggestions accept {ref}")
+
+
+async def test_settings_a_run_would_use_are_shown_and_safe_mode_is_named(hub, monkeypatch):  # noqa: F811
+    from agents.core import safe_mode
+
+    runner = hub.orch.jobs
+    job, *_ = runner.arm(name="Check", schedule_text="every day at 9", first_run=False,
+                         action={"type": "ask", "agent": "friday", "prompt": "Look"}, options={"deliver": [], "repeat": 3})
+    ref = (await agent_proposes(hub, operation="run", job=job.id))[:15]
+    listed = await say(hub, "/suggestions")
+    assert '"repeat": 3' in listed and "Asks friday: Look" in listed and "Result: stays in Scheduled jobs" in listed
+    monkeypatch.setattr(safe_mode, "enabled", lambda: True)
+    assert await say(hub, f"/suggestions accept {ref}") == "Jobs do not run in safe mode. Restart the hub without it first."
+    assert len(waiting(hub)) == 1 and not runner.store.dispatch.outstanding()
+
+
+async def test_a_proposal_accepted_in_a_chat_remembers_that_chat(hub):  # noqa: F811
+    await say(hub, '/blueprint reminder message="One line" time=12:00')
+    ref = (await agent_proposes(hub, blueprint="reminder", params={"message": "Two", "schedule_text": "every day at 9"}))[:8]
+    await say(hub, f"/suggestions accept {ref}")
+    first, second = jobs(hub)
+    assert first.origin and second.origin == first.origin
+
+
 async def test_a_job_changed_after_the_proposal_is_not_overwritten(hub):  # noqa: F811
     await say(hub, '/blueprint reminder message="Lunch" time=12:00')
     job, = jobs(hub)

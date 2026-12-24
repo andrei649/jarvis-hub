@@ -140,7 +140,7 @@ in Chat alone does not schedule anything.
 
 1. Open **Options → Scheduled jobs → Refresh proposals** (Romanian **Opțiuni → Sarcini programate → Actualizează propunerile**). Check the active profile. If the list is empty, check tool availability or create the task manually.
 2. Check who proposed it, the full message or prompt, the executing agent, time and zone. For a one-time reminder check the exact UTC instant. A relative delay starts when proposed. Dismiss an incorrect or expired suggestion and request a replacement.
-   In a chat, `/suggestions` shows the same, whole and unformatted, with the lines that accept and dismiss it by its id. An edit shows each value before and after. Your direct Telegram conversation can decide this way too; a group cannot.
+   In a chat, `/suggestions` shows the same, whole and unformatted, with the lines that accept and dismiss it by its id. An edit shows each value before and after. A request to resume, run or remove a job shows what the job does now, its schedule, settings and where its result goes. Your direct Telegram conversation can decide this way too; a group cannot.
 3. **Dismiss** removes the suggestion. **Accept** asks for confirmation, then schedules the reviewed action. There is no immediate test run. Check the scheduler and next run in the job list.
 
 Results start with external delivery off. An agent task can still use its
@@ -172,7 +172,8 @@ cannot list your jobs: the names and IDs stay on that screen until you type one.
 Open **Options → Scheduled jobs** and refresh the proposals. Compare the
 current and proposed instructions, time, time zone and result destination.
 Choose **Apply changes**, **Pause**, **Resume**, **Run now** or **Remove** and
-confirm. **Dismiss** leaves the job as it was. A model reply alone cannot approve a suggestion. The change tool
+confirm. In a chat, `/suggestions` lists the same requests, each with the line that accepts it.
+**Dismiss** leaves the job as it was. A model reply alone cannot approve a suggestion. The change tool
 returns a reference to the model. The saved configuration stays in owner review.
 
 - An edit can change the name, schedule, reminder text or agent prompt. It keeps

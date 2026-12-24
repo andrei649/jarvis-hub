@@ -7,7 +7,7 @@ ordinary message must not end up in a schedule, and one sent twice must not fill
 field. ``/blueprint done`` proposes the result; only ``/suggestions accept`` schedules it.
 
 ``/suggestions`` shows what waits for the owner: the starters, what they filled in, and what
-an agent proposed (a new job, an edit, a pause), each whole. A proposal is decided by its id,
+an agent proposed (a new job, or a change, run or removal of one), each whole. A proposal is decided by its id,
 which names exactly the content that was shown.
 
 Every value goes through the catalog's own validation, so a line is accepted or refused for
@@ -246,8 +246,33 @@ def _results(runner: Any, proposal: dict) -> str:
 
 
 def _exact_action(action: dict) -> str:
+    if action.get("type") not in ("remind", "ask", "brief"):
+        return f"Runs {_exact(json.dumps(action, ensure_ascii=False, sort_keys=True))}"
     return _does({key: _exact(value) if isinstance(value, str) and key != "kind" else value
                   for key, value in action.items()})
+
+
+#: What accepting a request does, and what the answer to it says, for one that changes no field.
+_EFFECT = {
+    "pause": "Its automatic starts stop. Work already queued or running goes on.",
+    "resume": "Its automatic starts resume on this schedule. The failure count starts again from zero.",
+    "remove": "The job, its saved results and its notes are removed. This cannot be undone.",
+    "run": "It runs once now. The schedule does not change.",
+}
+_DID = {"edit": "Changed", "pause": "Paused", "resume": "Resumed", "remove": "Removed", "run": "Run requested for"}
+
+
+def _job_as_it_is(before: dict, zone: str) -> list[str]:
+    """All that the owner decides by when a request names a job and changes no field of it."""
+    action, delivery = before["action"], before["delivery"]
+    shown = {"type", "message", "prompt", "agent", "kind"} if action.get("type") in ("remind", "ask", "brief") else action
+    settings = {**{key: value for key, value in action.items() if key not in shown}, **before["options"]}
+    result = ("goes where the job's own settings send it" if delivery is None
+              else ", ".join(map(_exact, delivery)) or "stays in Scheduled jobs in the app")
+    return [f"Schedule: {_exact(before['schedule_text'])} ({zone})", _exact_action(action),
+            *([f"Settings: {_exact(json.dumps(settings, ensure_ascii=False, sort_keys=True))}"] if settings else []),
+            *([f"Paused: {_exact(before['paused_reason'])}"] if before["paused_reason"] else []),
+            f"Result: {result}"]
 
 
 def _proposal(runner: Any, proposal: dict) -> str:
@@ -260,8 +285,9 @@ def _proposal(runner: Any, proposal: dict) -> str:
     else:
         before = proposal["before"]
         lines = [f"{ref}: {proposal['operation']} job {proposal['job_id']} ({_exact(before['name'])}), proposed by {by}"]
-        if proposal["operation"] == "pause":
-            lines.append("Its automatic starts stop. Work already queued or running goes on.")
+        if proposal["operation"] in _EFFECT:
+            lines += [*(_job_as_it_is(before, zone) if proposal["operation"] != "pause" else []),
+                      _EFFECT[proposal["operation"]]]
         else:
             lines += [f"{label}: {_exact(before[key])} -> {_exact(proposal[key])}"
                       for label, key in (("Name", "name"), ("Schedule", "schedule_text"), ("Fires at", "cron"))
@@ -349,6 +375,7 @@ def _decide(ctx: Any, runner: Any, decision: str, reference: str) -> str:
     """Accept or dismiss the one proposal *reference* names. A repeated accept answers with
     the job it made; it never makes a second one."""
     from .autonomy.jobs import JobCreateReplay
+    from .autonomy.jobs_proposals import ProposalConflict
 
     if not _may_fill(ctx):
         return "Decide on a proposed automation in your direct conversation with Nerva. Nothing changed."
@@ -369,24 +396,35 @@ def _decide(ctx: Any, runner: Any, decision: str, reference: str) -> str:
         return "Part of it looks secret, so it was not shown here whole. Review it in the app, under Scheduled jobs. Nothing changed."
     try:
         if "operation" in proposal:
-            return _changed(*runner.apply_change(proposal["id"], proposal["operation"]))
-        job, _first_run, confirmation = runner.accept_proposal(proposal["id"])
+            return _changed(*runner.apply_change(proposal["id"], proposal["operation"]), was=proposal)
+        job, _first_run, confirmation = runner.accept_proposal(proposal["id"], origin=origin_of(ctx.principal))
     except JobCreateReplay as exc:
         return _already(runner, exc.receipt)
     except KeyError:
         return _decided(runner, decision, reference)
+    except ProposalConflict as exc:     # says itself what was and was not done
+        return str(exc)
     except ValueError as exc:
         return f"Nothing changed: {exc}"
     return f"Scheduled {job.id}: {_exact(job.name)}, {confirmation}. {_exact_action(job.action)}\n/jobs lists it."
 
 
-def _changed(job: Any, operation: str, replayed: bool) -> str:
-    did = "Paused" if operation == "pause" else "Changed"
+def _changed(job: Any, operation: str, replayed: bool, *, was: dict | None = None) -> str:
+    """The answer to an accepted request. A removed job is named from the request, if it is still known."""
+    did = _DID[operation]
+    if job is not None:
+        which = f"{job.id} ({_exact(job.name)})"
+    else:
+        which = f"{was['job_id']} ({_exact(was['before']['name'])})" if was else "the job"
     if replayed:
-        return f"Already {did.lower()}: {job.id} ({_exact(job.name)}). Nothing new was done."
-    return (f"{did} {job.id} ({_exact(job.name)})."
-            + (f" Resume it in the app, or with `nerva jobs resume {job.id}`." if operation == "pause"
-               else f" It runs {_exact(job.schedule_text)}." + (" It is still paused." if job.paused_reason else "")))
+        already = "Already asked to run" if operation == "run" else f"Already {did.lower()}"
+        return f"{already}: {which}. Nothing new was done."
+    after = {"pause": lambda: f" Resume it in the app, or with `nerva jobs resume {job.id}`.",
+             "resume": lambda: f" It runs {_exact(job.schedule_text)}.",
+             "run": lambda: " /jobs shows how it went.",
+             "remove": lambda: ""}.get(
+        operation, lambda: f" It runs {_exact(job.schedule_text)}." + (" It is still paused." if job.paused_reason else ""))
+    return f"{did} {which}.{after()}"
 
 
 def _already(runner: Any, receipt: dict) -> str:
@@ -401,6 +439,7 @@ def _already(runner: Any, receipt: dict) -> str:
 def _decided(runner: Any, decision: str, reference: str) -> str:
     """The answer when no such proposal waits: what became of it, as far as it is known."""
     from .autonomy.jobs import JobCreateReplay
+    from .autonomy.jobs_proposals import ProposalConflict
 
     settled = runner.store.proposals.settled(reference)
     if len(settled) != 1:
@@ -408,7 +447,7 @@ def _decided(runner: Any, decision: str, reference: str) -> str:
     proposal_id, operation = settled[0]
     if decision == "dismiss":
         return ("You accepted this before. Pause or delete its job instead. Nothing changed." if operation is None
-                else "This change was already made. Nothing changed now.")
+                else "You accepted this before. Nothing changed now.")
     try:
         if operation is not None:
             return _changed(*runner.apply_change(proposal_id, operation))
@@ -417,6 +456,8 @@ def _decided(runner: Any, decision: str, reference: str) -> str:
         return _already(runner, exc.receipt)
     except KeyError:
         pass
+    except ProposalConflict as exc:
+        return str(exc)
     except ValueError as exc:
         return f"Nothing changed: {exc}"
     return f"No proposal {reference} is waiting. /suggestions lists them. Nothing changed."

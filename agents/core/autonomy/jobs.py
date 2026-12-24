@@ -2238,7 +2238,8 @@ class JobRunner:
             return
         self._scheduled_agent(action)
 
-    def accept_proposal(self, proposal_id: str):
+    def accept_proposal(self, proposal_id: str, *, origin: dict | None = None):
+        """Schedule what was reviewed, once; *origin* is the chat it was accepted in, if any."""
         if not re.fullmatch(r"[a-f0-9]{32}", proposal_id):
             raise KeyError(proposal_id)
         # A space cannot appear in a caller-supplied HTTP Idempotency-Key.
@@ -2258,7 +2259,7 @@ class JobRunner:
         return self.arm(name=proposal["name"], schedule_text=at.isoformat() if at else proposal["schedule_text"],
                         action=proposal["action"], blueprint=proposal["blueprint"],
                         options={} if proposal.get("deliver") == "owner" else {"deliver": []},
-                        first_run=False, create_key=key, payload_hash=proposal_id, proposal=proposal)
+                        first_run=False, create_key=key, payload_hash=proposal_id, proposal=proposal, origin=origin)
 
     def suggestions(self) -> list[dict]:
         """The suggested automations waiting for the owner, each with where its result goes."""
