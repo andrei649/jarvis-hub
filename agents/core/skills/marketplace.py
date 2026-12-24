@@ -940,18 +940,24 @@ class SkillMarketplace:
     @staticmethod
     def _find_manifest(written: "list[tuple[str, ...]]") -> "tuple[str, ...]":
         """The package's own ``SKILL.md``: the one at its top, which is the one Nerva loads, and
-        without it the first in a folder (archive order).
+        without it the one in the folder that holds everything else.
 
-        H647: were a copy in a folder taken before the one at the top, its name, its needs and
-        its signature would speak for files it does not cover. ``skill.md`` at the top is that
-        file too on Windows and macOS, so it is refused instead of passed over."""
-        top = [parts for parts in written if len(parts) == 1 and parts[0].casefold() == "skill.md"]
+        H647: its name, its needs and its signature speak for its own folder only, so a copy
+        further down is never taken for it and no file may lie beside its folder. ``skill.md``,
+        ``SKILL.md.`` or ``SKILL.md::$DATA`` at the top is that file too on Windows (the first
+        also on macOS), so such a name is refused instead of passed over."""
+        top = [parts for parts in written
+               if len(parts) == 1 and parts[0].split(":")[0].rstrip(". ").casefold() == "skill.md"]
         if any(parts != ("SKILL.md",) for parts in top):
             raise ValueError("The file at the top of the package must be named SKILL.md.")
-        for parts in top or written:
-            if parts[-1] == "SKILL.md":
-                return parts
-        raise ValueError("SKILL.md manifest file missing in ZIP package.")
+        found = [parts for parts in written if parts[-1] == "SKILL.md"]
+        if not found:
+            raise ValueError("SKILL.md manifest file missing in ZIP package.")
+        manifest = min(found, key=len)
+        folder = manifest[:-1]
+        if any(parts[:len(folder)] != folder for parts in written):
+            raise ValueError("The package has files outside the folder of its SKILL.md.")
+        return manifest
 
     def _sweep_abandoned_staging(self, *, now: Optional[float] = None) -> None:
         """Remove staging dirs a killed install left in skills_dir; never a live one.

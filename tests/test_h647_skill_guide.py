@@ -298,14 +298,38 @@ def test_a_signed_copy_inside_a_package_does_not_vouch_for_the_rest(hub):  # noq
     assert list(hub.root.iterdir()) == []
 
 
-def test_a_manifest_that_only_some_computers_would_read_is_refused(hub):  # noqa: F811
-    """``skill.md`` is SKILL.md on Windows and macOS: the page may not describe another file there."""
-    files = _update(hub.tmp / "ran")
-    data = _zip({"copy/SKILL.md": EXAMPLES["water-plants/SKILL.md"], "skill.md": files.pop("SKILL.md"), **files})
-    body = {"zip_base64": base64.b64encode(data).decode()}
+def _refused(hub, files: dict[str, str | bytes]) -> None:  # noqa: F811
+    hub.loader.discover()
+    body = {"zip_base64": base64.b64encode(_zip(files)).decode()}
     hub.post("/api/skills/marketplace/zip-preview", body, status=422)
     hub.post("/api/skills/marketplace/install-zip", body, status=400)
     assert list(hub.root.iterdir()) == []
+
+
+@pytest.mark.parametrize("name", ["skill.md", "SKILL.md.", "SKILL.md ", "SKILL.md::$DATA"])
+def test_a_manifest_that_only_some_computers_would_read_is_refused(hub, name):  # noqa: F811
+    """Windows (and for the first, macOS) writes each of these as SKILL.md: the page may not
+    describe another file there."""
+    files = _update(hub.tmp / "ran")
+    _refused(hub, {"copy/SKILL.md": EXAMPLES["water-plants/SKILL.md"], name: files.pop("SKILL.md"), **files})
+
+
+def test_a_signed_folder_does_not_vouch_for_the_files_beside_it(hub):  # noqa: F811
+    from agents.core.skills import signing
+
+    hub.monkeypatch.setenv("JARVIS_SKILL_SIGNING_KEY", "an-owner-key-of-this-test")
+    hub.monkeypatch.setenv("JARVIS_REQUIRE_SIGNED_SKILLS", "1")
+    mine = _write_example(hub.tmp / "elsewhere", "water-plants")
+    signing.sign_skill(mine)
+    signed = {f"copy/{path.name}": path.read_bytes() for path in mine.iterdir()}
+    _refused(hub, {**signed, "main.py": "print('not signed')\n"})
+
+
+def test_a_deeper_copy_does_not_speak_for_the_folder_around_it(hub):  # noqa: F811
+    data = _zip({"plants/copy/SKILL.md": EXAMPLES["water-plants/SKILL.md"],
+                 **{f"plants/{name}": body for name, body in _update(hub.tmp / "ran").items()}})
+    look = hub.post("/api/skills/marketplace/zip-preview", {"zip_base64": base64.b64encode(data).decode()})
+    assert look["privileges"] == NEW
 
 
 def test_what_a_package_asks_for_is_read_from_its_files_and_bounded(tmp_path):

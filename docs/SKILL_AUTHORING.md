@@ -206,7 +206,7 @@ Nothing in a header gives a skill a right. What a skill may do comes from its fi
 3. Read what the page says before you type `INSTALL`: the files that change, what the package check found, and **what it may do or needs**. The last one names its code, the programs in it, the values and files it asks for, the packages and tools it expects, who is offered it and which words it answers. The code and the programs are read from the files, so a package cannot leave them out. The rest is what the package says of itself.
 4. A skill with code then waits in **Pending Skills**. Approve it there.
 
-To give the skill to somebody else, see [Share a skill](skill-sharing.md). A ZIP that somebody gives you goes through **Marketplace Admin → Install package**. The page reads it first and shows the same things before anything is installed. `SKILL.md` has to be at the top of the ZIP, so compress what is in the folder and not the folder itself: with a folder around it the package is installed, but the skill does not appear.
+To give the skill to somebody else, see [Share a skill](skill-sharing.md). A ZIP that somebody gives you goes through **Marketplace Admin → Install package**. The page reads it first and shows the same things before anything is installed. `SKILL.md` has to be at the top of the ZIP, so compress what is in the folder and not the folder itself: with a folder around it a new skill is placed but does not appear, and a ZIP with files beside that folder is refused.
 
 ## An update you did not write
 
