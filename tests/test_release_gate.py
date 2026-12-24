@@ -404,6 +404,28 @@ def test_partner_feedback_counts_real_rows(tmp_path):
     assert "1 feedback record" in row["detail"]
 
 
+def test_partner_feedback_is_read_where_the_hub_writes_it(tmp_path, monkeypatch):
+    from agents.core import feedback_store
+
+    def seen():
+        results = gate.check_owner_and_market(backlog_text=BACKLOG_OPEN, soak_reports=[])
+        return {result["name"]: result for result in results}["partner-feedback"]
+
+    monkeypatch.setenv("JARVIS_HOME", str(tmp_path / "data"))
+    assert (seen()["status"], seen()["detail"]) == ("FAIL", "no feedback recorded")
+    assert not (tmp_path / "data").exists()          # reading creates nothing
+
+    (tmp_path / "data").mkdir()
+    feedback_store.close()
+    feedback_store.initialize(str(tmp_path / "data" / "feedback.db"))
+    try:
+        feedback_store.record("nps", score=9)
+        assert (seen()["status"], seen()["detail"][:19]) == ("PASS", "1 feedback record(s"), "with the hub running"
+    finally:
+        feedback_store.close()
+    assert (seen()["status"], seen()["detail"][:19]) == ("PASS", "1 feedback record(s"), "with the hub stopped"
+
+
 def test_render_orders_tiers_and_exit_verdict():
     results = [
         {"tier": "code", "name": "release-tooling", "status": "PASS", "detail": "present"},

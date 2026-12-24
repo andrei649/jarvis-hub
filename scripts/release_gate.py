@@ -61,6 +61,13 @@ def _result(tier: str, name: str, status: str, detail: str) -> dict:
     return {"tier": tier, "name": name, "status": status, "detail": detail}
 
 
+def _hub_feedback_db() -> Path:
+    """Where the hub keeps feedback: its data folder, wherever JARVIS_HOME or the profile puts it."""
+    from agents.core.paths import data_path
+
+    return data_path("feedback.db")
+
+
 def check_code_complete() -> dict:
     missing = [name for name in RELEASE_TOOLING if not (REPO / name).exists()]
     if missing:
@@ -307,7 +314,7 @@ def check_owner_and_market(
         _owner_row(rows, "A7", "design-partners", "no design partner recorded", tier="market")
     )
 
-    db = feedback_db or (REPO / "agents" / "data" / "feedback.db")
+    db = feedback_db or _hub_feedback_db()
     if not db.exists():
         results.append(_result("market", "partner-feedback", FAIL, "no feedback recorded"))
     else:
