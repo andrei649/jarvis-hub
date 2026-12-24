@@ -15,6 +15,7 @@ from agents.core.paths import data_root
 from agents.core.turn_usage import validated_model_calls, validated_reply_usage
 from agents.core.validation import is_valid_session_id
 
+from ..security.store_scrub import scrub_stored_text
 from ..turn_notices import record_history_save_failure, record_saved_reply
 from . import earlier_turns
 from .local_hold import validated_contributors, validated_exchange
@@ -533,7 +534,10 @@ class ConversationMemory:
             if role == "user" and channel == "web" and session_id not in self.foreign_origins:
                 from ..context_refs import pending_history_source
                 source_scope = pending_history_source(session_id, content)
-            turn = Turn(role, content, agent_id, token_count=len(content) // 4,
+            # H495: from here on, in memory as on disk, the conversation holds the message without
+            # its credentials. The turn being answered was handed the text itself.
+            kept = scrub_stored_text(content)
+            turn = Turn(role, kept, agent_id, token_count=len(kept) // 4,
                         history_source=source_scope.history_source if source_scope else None,
                         board_sources=source_scope.board_sources if source_scope else None,
                         workshop_source=source_scope.workshop_source if source_scope else None,

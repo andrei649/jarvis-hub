@@ -22,6 +22,7 @@ from agents.core.kanban.projects_cli import execute_command as execute_project_c
 from agents.core.paths import data_path
 from agents.core.security.auth_audit import AUDIT_SURFACE_KEY
 
+from ..web_helpers import MaskedRoute
 from ._deps import admin_guard, owner_web_principal, refuse_upgrade
 
 router = APIRouter(tags=["kanban"])
@@ -49,7 +50,8 @@ def reviewed_chat_sources(references):
         return dashboard_api.verify_chat_sources(references)
 
 
-http_router = APIRouter(prefix="/api/kanban", dependencies=[Depends(admin_guard), Depends(owner_scope)])
+http_router = APIRouter(prefix="/api/kanban", dependencies=[Depends(admin_guard), Depends(owner_scope)],
+                        route_class=MaskedRoute)      # H495
 http_router.include_router(dashboard_api.router)
 
 

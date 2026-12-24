@@ -75,6 +75,8 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
+from agents.core.security.store_seal import open_text, seal_text
+
 logger = logging.getLogger("jarvis.worktrees")
 
 GIT_TIMEOUT = 15.0
@@ -922,7 +924,7 @@ def _read_sessions(*, strict: bool = False) -> dict[str, dict]:
     a removal must not take that for "no conversation holds a tree"."""
     path = sessions_path()
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(open_text(path.read_text(encoding="utf-8")))
         if strict and not isinstance(data, dict):
             raise ValueError("the bindings file does not hold an object")
     except FileNotFoundError:
@@ -939,7 +941,7 @@ def _write_sessions(data: dict[str, dict]) -> None:
     path = sessions_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
-    tmp.write_text(json.dumps(data, sort_keys=True, indent=1), encoding="utf-8")
+    tmp.write_text(seal_text(json.dumps(data, sort_keys=True, indent=1)), encoding="utf-8")      # H495
     os.replace(tmp, path)
 
 

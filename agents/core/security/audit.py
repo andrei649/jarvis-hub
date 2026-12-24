@@ -17,7 +17,7 @@ from typing import Optional
 from agents.core.paths import data_path
 from agents.core.persistence.migrations import apply_migrations
 
-from .log_redaction import scrub_credentials
+from .store_scrub import scrub_stored_text
 from .types import ScanFinding, SecurityEvent, SecurityEventType, ThreatLevel
 
 logger = logging.getLogger(__name__)
@@ -155,7 +155,7 @@ class AuditLogger:
         # H495: the action is free text too (a route path, an outcome, an agent's name),
         # and it is hashed below. Credentials only: its labels and ids stay as written.
         # A text the scrub could not check is stored as "[redaction-unavailable]".
-        action_taken = scrub_credentials(event.action_taken)
+        action_taken = scrub_stored_text(event.action_taken)
 
         algo = "hmac-sha256" if self._key else "sha256"
         with self._lock:
@@ -193,7 +193,7 @@ class AuditLogger:
             # has no shape the scanners know, so only an exact match finds it — then the
             # scanners' shapes, the high-entropy rule and the PII.
             return self._preview_pii_scanner.redact(
-                self._preview_secret_scanner.redact(scrub_credentials(preview))
+                self._preview_secret_scanner.redact(scrub_stored_text(preview))
             )
         except Exception:
             # Fail closed for a durable write: an unscannable preview is

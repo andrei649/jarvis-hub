@@ -40,6 +40,7 @@ from .checkpoint_windows_write import (
     win_state,
     win_unlink_at,
 )
+from .security.store_seal import open_file, sealed_size
 
 logger = logging.getLogger("jarvis.file_checkpoints")
 
@@ -507,9 +508,11 @@ class FileCheckpointHistory:
                 parent = open_dir_child(directory, "blobs", create=False)
                 if parent is None:
                     return None
-                exists, actual_sha, actual_size, _, data = _state(
-                    parent, sha, max_bytes=size, single_link=True)
-                return data if exists and actual_sha == sha and actual_size == size else None
+                # H495: the copy of a file that holds a credential is encrypted, so it is longer.
+                exists, _stored_sha, _stored_size, _, data = _state(
+                    parent, sha, max_bytes=min(max(size, sealed_size(size)), MAX_CAPTURE_BYTES), single_link=True)
+                data = open_file(data)
+                return data if exists and _sha(data) == sha and len(data) == size else None
             except (OSError, CheckpointRefusal):
                 return None
             finally:
@@ -521,9 +524,11 @@ class FileCheckpointHistory:
                                 | getattr(os, "O_NOFOLLOW", 0))
             parent = os.open("blobs", os.O_RDONLY | os.O_DIRECTORY
                              | getattr(os, "O_NOFOLLOW", 0), dir_fd=directory)
-            exists, actual_sha, actual_size, _, data = _state(
-                parent, sha, max_bytes=size, single_link=True)
-            return data if exists and actual_sha == sha and actual_size == size else None
+            # H495: the copy of a file that holds a credential is encrypted, so it is longer.
+            exists, _stored_sha, _stored_size, _, data = _state(
+                parent, sha, max_bytes=min(max(size, sealed_size(size)), MAX_CAPTURE_BYTES), single_link=True)
+            data = open_file(data)
+            return data if exists and _sha(data) == sha and len(data) == size else None
         except (OSError, CheckpointRefusal):
             return None
         finally:

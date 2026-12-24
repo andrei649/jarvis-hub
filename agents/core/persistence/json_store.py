@@ -30,6 +30,7 @@ def atomic_write_json(
     *,
     indent: int = 2,
     ensure_ascii: bool = False,
+    sealed: bool = False,
 ) -> None:
     """Write ``data`` as JSON to ``path`` atomically (serialize → scratch → replace).
 
@@ -53,11 +54,20 @@ def atomic_write_json(
     """
     path = Path(path)
     payload = json.dumps(data, ensure_ascii=ensure_ascii, indent=indent)
+    if sealed:
+        from ..security.store_seal import seal_text
+
+        payload = seal_text(payload)
     path.parent.mkdir(parents=True, exist_ok=True)
     atomic_private_write(path, lambda tmp: tmp.write_text(payload, encoding="utf-8"))
 
 
 class JsonStore:
+    #: H495: the store keeps text exactly as it was given, so a credential in it is encrypted
+    #: in the file (``security/store_seal.py``). A store that turns this off has masked its text
+    #: before (one that is saved on every turn), or must be saved whatever happens; it says which.
+    sealed = True
+
     def __init__(self, path: "str | Path | None") -> None:
         # path=None → in-memory only (load/save become no-ops); useful for stores
         # whose persistence is opt-in (e.g. tests, ephemeral runtime state).
@@ -81,7 +91,9 @@ class JsonStore:
         raw: Any = {}
         if self.path is not None and self.path.exists():
             try:
-                raw = json.loads(self.path.read_text(encoding="utf-8"))
+                from ..security.store_seal import open_text
+
+                raw = json.loads(open_text(self.path.read_text(encoding="utf-8")))
             except Exception:
                 raw = {}
         self._deserialize(raw)
@@ -89,4 +101,4 @@ class JsonStore:
     def _save(self) -> None:
         if self.path is None:
             return  # in-memory mode
-        atomic_write_json(self.path, self._serialize())
+        atomic_write_json(self.path, self._serialize(), sealed=self.sealed)

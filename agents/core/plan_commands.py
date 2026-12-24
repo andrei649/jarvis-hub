@@ -80,7 +80,11 @@ def plans_dir() -> Path:
 
 
 def _slug(task: str) -> str:
-    words = re.sub(r"[^a-z0-9]+", "-", (task or "").lower()).strip("-")
+    from .security.store_scrub import scrub_stored_text
+    from .security.store_seal import MASK
+
+    kept = MASK.sub(" ", scrub_stored_text(task or ""))      # H495: a file's name is read in every listing
+    words = re.sub(r"[^a-z0-9]+", "-", kept.lower()).strip("-")
     return (words[:48].rstrip("-") or "plan")
 
 

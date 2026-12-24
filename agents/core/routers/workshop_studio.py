@@ -19,7 +19,7 @@ from agents.core.app_state import get_orch
 from agents.core.llm.auxiliary_text import MAX_ONESHOT_CHARS, run_oneshot
 from agents.core.routers._deps import user_guard
 from agents.core.turn_usage import model_calls_from_snapshot, turn_usage_scope
-from agents.core.web_helpers import nocache_json
+from agents.core.web_helpers import nocache_json, shown_json
 from agents.core.workshop_studio import (
     STYLE_PRESETS,
     WorkshopStudioError,
@@ -256,7 +256,7 @@ async def workshop_list_boards():
         boards = await asyncio.to_thread(store.list_boards)
     except WorkshopStudioError as exc:
         return _err(exc)
-    return nocache_json({
+    return shown_json({      # H495; a board on its own is its editor, which saves the text back
         "ok": True,
         "boards": boards,
         "style_presets": list(STYLE_PRESETS.values()),

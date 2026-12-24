@@ -20,7 +20,8 @@ from agents.core.routers._deps import user_guard, admin_guard
 from agents.core.routers._component import component_unavailable, require_component
 
 from agents.core.session_access import without_words
-from agents.core.web_helpers import nocache_json
+from agents.core.security.store_seal import MaskedEdit, restore_edit
+from agents.core.web_helpers import nocache_json, shown_json
 from agents.core.app_state import get_orch
 
 
@@ -34,7 +35,7 @@ async def sync_status():
     s = getattr(orch, "e2e_sync", None) if orch else None
     if s is None:
         return nocache_json({"enabled": False, "available": False, "backend": "unavailable"})
-    return nocache_json(await asyncio.to_thread(s.status))
+    return shown_json(await asyncio.to_thread(s.status))
 
 
 class SyncPushBody(BaseModel):
@@ -97,7 +98,9 @@ async def sync_set_device_label(body: SyncDeviceLabelBody):
     if err is not None:
         return err
     try:
-        return nocache_json(s.set_device_label(body.label))
+        return shown_json(s.set_device_label(restore_edit(s.status().get("device_label"), body.label)))
+    except MaskedEdit as exc:
+        return nocache_json({"ok": False, "error": str(exc)}, status_code=422)
     except E2ESyncError as exc:
         return nocache_json({"ok": False, "error": str(exc)}, status_code=400)
 
@@ -151,7 +154,7 @@ async def sync_add_peer(body: SyncPeerBody):
     if err is not None:
         return err
     try:
-        return nocache_json(await asyncio.to_thread(s.add_peer, body.peer_id, body.url, body.label, body.token))
+        return shown_json(await asyncio.to_thread(s.add_peer, body.peer_id, body.url, body.label, body.token))
     except E2ESyncError as exc:
         return nocache_json({"ok": False, "error": str(exc)}, status_code=400)
 
@@ -349,7 +352,7 @@ async def satellites_list():
     h = getattr(orch, "satellite_hub", None) if orch else None
     if h is None:
         return nocache_json({"satellites": [], "stats": {}})
-    return nocache_json({"satellites": h.list(), "stats": h.stats()})
+    return shown_json({"satellites": h.list(), "stats": h.stats()})
 
 
 @router.post("/api/satellites/register", dependencies=[Depends(user_guard)])
@@ -358,7 +361,7 @@ async def satellites_register(body: SatelliteRegisterBody):
     _, h, err = require_component("satellite_hub", "satellite hub unavailable")
     if err is not None:
         return err
-    return nocache_json({"ok": True, "satellite": h.register(body.satellite_id, body.meta)})
+    return shown_json({"ok": True, "satellite": h.register(body.satellite_id, body.meta)})
 
 
 @router.delete("/api/satellites/{satellite_id}", dependencies=[Depends(user_guard)])
@@ -396,7 +399,7 @@ async def nodes_list():
     """H12.17 — registered governed execution nodes (capabilities only, no tokens)."""
     orch = get_orch()
     h = getattr(orch, "node_mesh", None) if orch else None
-    return nocache_json({"nodes": h.nodes() if h is not None else []})
+    return shown_json({"nodes": h.nodes() if h is not None else []})
 
 
 @router.post("/api/nodes/register", dependencies=[Depends(admin_guard)])
@@ -411,7 +414,7 @@ async def nodes_register(body: NodeRegisterBody):
         node = h.register_node(body.node_id, body.capabilities, body.meta)
     except InstallIdentityUnavailable:
         return nocache_json({"ok": False, "reason": UNAVAILABLE_REASON}, status_code=503)
-    return nocache_json({"ok": True, "node": node})
+    return shown_json({"ok": True, "node": node})
 
 
 @router.delete("/api/nodes/{node_id}", dependencies=[Depends(admin_guard)])
@@ -569,7 +572,7 @@ async def subagents_list():
     orch = get_orch()
     m = getattr(orch, "subagents", None) if orch else None
     if m is None:
-        return nocache_json({"spawns": [], "stats": {}})
+        return shown_json({"spawns": [], "stats": {}})
     # H435: what a sub-agent was told to do is its asker's words, and so are the shape of the
     # answer they asked for, a steer and a reason.
     out = {"spawns": without_words(m.list(), "task", "output_schema", "steers", "failure", "stop_reason",
@@ -580,7 +583,7 @@ async def subagents_list():
         # H400 — whether a new sub-agent would start now: the emergency stop, the kill
         # switch and the owner's pause, read off the loop.
         out["gate"] = await gate_state()
-    return nocache_json(out)
+    return shown_json(out)
 
 
 @router.post("/api/subagents/spawn", dependencies=[Depends(user_guard)])
@@ -591,7 +594,7 @@ async def subagents_spawn(body: SubAgentSpawnBody):
         return err
     invalid = _invalid_selection(m, [body])
     if invalid is not None:
-        return nocache_json(invalid, status_code=422)
+        return shown_json(invalid, status_code=422)
     guarded = await _guard_subagent_models([body], body)
     if guarded is not None:
         return guarded
@@ -600,7 +603,7 @@ async def subagents_spawn(body: SubAgentSpawnBody):
     if result.get("status") == "waiting":      # H491: it goes on once the owner has decided
         return nocache_json(result, status_code=202)
     status = 200 if result.get("ok") else _spawn_refusal_status(result.get("reason"))
-    return nocache_json(result, status_code=status)
+    return shown_json(result, status_code=status)
 
 
 @router.post("/api/subagents/batch", dependencies=[Depends(user_guard)])
@@ -615,13 +618,13 @@ async def subagents_batch(body: SubAgentBatchBody):
         return err
     invalid = _invalid_selection(m, body.tasks)
     if invalid is not None:
-        return nocache_json(invalid, status_code=422)
+        return shown_json(invalid, status_code=422)
     guarded = await _guard_subagent_models(body.tasks, body)
     if guarded is not None:
         return guarded
     result = await m.spawn_batch([t.model_dump(exclude_none=True) for t in body.tasks])
     status = 200 if "children" in result else _spawn_refusal_status(result.get("reason"))
-    return nocache_json(result, status_code=status)
+    return shown_json(result, status_code=status)
 
 
 class SubAgentPauseBody(BaseModel):
@@ -637,9 +640,9 @@ async def _set_spawn_pause(paused: bool, reason: str):
     except OSError as exc:
         # Nothing is claimed: the state is read again and answered as it is.
         state = await m.gate_state()
-        return nocache_json({"error": "pause_state_not_saved", "detail": type(exc).__name__, **state},
+        return shown_json({"error": "pause_state_not_saved", "detail": type(exc).__name__, **state},
                             status_code=503)
-    return nocache_json(state)
+    return shown_json(state)
 
 
 @router.post("/api/subagents/pause", dependencies=[Depends(admin_guard)])
@@ -682,8 +685,8 @@ async def subagents_transcript(spawn_id: str, after: int = 0, limit: int = 200):
         return err
     found = await asyncio.to_thread(m.transcript, spawn_id, after=max(0, after), limit=limit)
     if found is None:
-        return nocache_json({"ok": False, "reason": "unknown_spawn", "id": spawn_id}, status_code=404)
-    return nocache_json(found)
+        return shown_json({"ok": False, "reason": "unknown_spawn", "id": spawn_id}, status_code=404)
+    return shown_json(found)
 
 
 @router.get("/api/subagents/history", dependencies=[Depends(admin_guard)])
@@ -694,7 +697,7 @@ async def subagents_history():
         err = component_unavailable("delegation record unavailable")
     if err is not None:
         return err
-    return nocache_json({"items": await asyncio.to_thread(queue.delegation_history)})
+    return shown_json({"items": await asyncio.to_thread(queue.delegation_history)})
 
 
 @router.get("/api/subagents/{spawn_id}/result", dependencies=[Depends(admin_guard)])
@@ -712,8 +715,8 @@ async def subagents_result(spawn_id: str):
     if row is None:
         row = await asyncio.to_thread(queue.delegation_by_spawn, spawn_id)
     if row is None:
-        return nocache_json({"ok": False, "reason": "unknown_spawn", "id": spawn_id}, status_code=404)
-    return nocache_json(row)
+        return shown_json({"ok": False, "reason": "unknown_spawn", "id": spawn_id}, status_code=404)
+    return shown_json(row)
 
 
 @router.post("/api/subagents/completions/claim", dependencies=[Depends(admin_guard)])
@@ -725,7 +728,7 @@ async def subagents_claim():
     if err is not None:
         return err
     rows = await m.claim_completions("http:claim")
-    return nocache_json({"ok": True, "claimed": len(rows), "results": rows})
+    return shown_json({"ok": True, "claimed": len(rows), "results": rows})
 
 
 @router.post("/api/subagents/{spawn_id}/steer", dependencies=[Depends(user_guard)])
@@ -737,7 +740,7 @@ async def subagents_steer(spawn_id: str, body: SubAgentSteerBody):
     if err is not None:
         return err
     result = m.steer(spawn_id, body.message, origin="user")
-    return nocache_json(result, status_code=_steer_status(result))
+    return shown_json(result, status_code=_steer_status(result))
 
 
 @router.post("/api/subagents/{spawn_id}/stop", dependencies=[Depends(user_guard)])
@@ -752,4 +755,4 @@ async def subagents_stop(spawn_id: str):
         await asyncio.sleep(0)
         rec = m.get(spawn_id) or {}
         result["status"] = rec.get("status", result.get("status"))
-    return nocache_json(result, status_code=_steer_status(result))
+    return shown_json(result, status_code=_steer_status(result))

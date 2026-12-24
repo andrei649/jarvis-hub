@@ -61,6 +61,8 @@ from agents.core.autonomy.mediation import (
 from agents.core.env_config import env_str
 from agents.core.paths import data_path
 
+from ..security.log_redaction import scrub_record
+from ..security.store_seal import SealedConnection, SealUnavailable, seal_earlier, unopened
 from . import restart_records as _restart
 from .consent_ledger import ConsentCategory, ConsentLedger, _valid_context
 from .consent_types import (
@@ -290,6 +292,10 @@ class TaskNotSignable(TaskQueueError):
     """A mediated request does not fit on a signed card; asking again unchanged cannot help."""
 
 
+class EditHoldsMask(TaskQueueError):
+    """The edit has [REDACTED:...] where there was no credential. Write the credential itself there, or leave that field as it was."""
+
+
 class HubUpdateActive(TaskQueueError):
     """A still-executable hub.update task already occupies this shared queue."""
 
@@ -352,6 +358,15 @@ class Task:
             if d.get(name) is None:
                 d.pop(name, None)
         return d
+
+    def to_view(self) -> dict:
+        """What a screen, a list or a reply shows of the task: :meth:`to_dict` with its
+        credentials masked (H495). Nothing that runs or signs the task may use it."""
+        return scrub_record(self.to_dict())
+
+    def unopened(self) -> bool:
+        """The task holds a credential encrypted with a key this hub does not have (H495)."""
+        return unopened(self.title) or unopened(self.payload)
 
 
 @dataclass(frozen=True)
@@ -457,7 +472,8 @@ class TaskQueue:
     def _connect(self) -> sqlite3.Connection:
         # check_same_thread=False: queue is accessed from asyncio.to_thread
         # helpers; the threading.Lock above serialises every operation.
-        return sqlite3.connect(self.db_path, check_same_thread=False, timeout=30.0)
+        # H495: a credential in a row (a command, a result) is encrypted in the file.
+        return sqlite3.connect(self.db_path, check_same_thread=False, timeout=30.0, factory=SealedConnection)
 
     def _initialize_locked(self) -> "TaskQueue":
         self._conn = self._connect()
@@ -869,6 +885,7 @@ class TaskQueue:
         self._conn.commit()
         if self.mediation_mode in {"enforce", "hold"}:
             self.scan_unmediated_tasks()
+        seal_earlier(self._conn, "autonomy.db")
         return self
 
     def close(self) -> None:
@@ -1802,6 +1819,9 @@ class TaskQueue:
                 self._associate_chat_approval_locked(int(cur.lastrowid), now)
                 self._conn.commit()
                 return cur.lastrowid
+            except SealUnavailable as exc:
+                self._conn.rollback()
+                raise TaskQueueError(str(exc)) from exc
             except Exception:
                 self._conn.rollback()
                 raise
@@ -2034,6 +2054,9 @@ class TaskQueue:
             except TaskQueueError:
                 self._conn.rollback()
                 raise
+            except SealUnavailable as exc:
+                self._conn.rollback()
+                raise TaskQueueError(str(exc)) from exc
             except Exception as exc:
                 self._conn.rollback()
                 raise TaskQueueError("could not persist mediation evidence") from exc

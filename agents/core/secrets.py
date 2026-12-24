@@ -220,10 +220,10 @@ class SecretStore:
             "ciphertext requires the 'cryptography' package, which is not installed"
         )
 
-    def _fallback_encrypt_bytes(self, data: bytes) -> bytes:
+    def _fallback_encrypt_bytes(self, data: bytes, nonce: bytes | None = None) -> bytes:
         """Pure-Python core: HMAC-SHA256 keystream XOR + HMAC-SHA256 tag → raw blob."""
         key = base64.urlsafe_b64decode(self._key_b64)
-        nonce = _secrets.token_bytes(16)
+        nonce = nonce or _secrets.token_bytes(16)
         keystream = _hmac_keystream(key, nonce, len(data))
         cipher = bytes(a ^ b for a, b in zip(data, keystream))
         tag = hmac.new(key, nonce + cipher, hashlib.sha256).digest()
@@ -256,6 +256,24 @@ class SecretStore:
     def encrypt_value(self, plaintext: str) -> str:
         """Encrypt a single string value; returns a self-describing token."""
         return self._encrypt(plaintext)
+
+    def encrypt_same(self, plaintext: str) -> str:
+        """:meth:`encrypt_value` whose answer is the same each time for the same text, so that a
+        database can compare two of them (H495). The start value is a MAC of the text in place of
+        a random one, as in AES-SIV: a token says that two texts are equal and nothing else.
+        :meth:`decrypt_value` reads it."""
+        data, key = plaintext.encode("utf-8"), base64.urlsafe_b64decode(self._key_b64)
+        start = hmac.new(key, b"nerva-same-token\0" + data, hashlib.sha256).digest()[:16]
+        if not _HAS_CRYPTOGRAPHY:
+            blob = self._fallback_encrypt_bytes(data, start)
+            return (_FALLBACK_PREFIX + base64.urlsafe_b64encode(blob)).decode("ascii")
+        from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+        from cryptography.hazmat.primitives.padding import PKCS7
+
+        padder, aes = PKCS7(128).padder(), Cipher(algorithms.AES(key[16:]), modes.CBC(start)).encryptor()
+        body = b"\x80" + bytes(8) + start            # a Fernet token, with no time in it
+        body += aes.update(padder.update(data) + padder.finalize()) + aes.finalize()
+        return base64.urlsafe_b64encode(body + hmac.new(key[:16], body, hashlib.sha256).digest()).decode("ascii")
 
     def decrypt_value(self, token: str) -> str:
         """Inverse of :meth:`encrypt_value`."""

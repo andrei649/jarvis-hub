@@ -62,12 +62,12 @@ class Install:
         queue.signer = signer
         return queue
 
-    def signed_card(self, queue, monkeypatch, kind="files.delete"):
+    def signed_card(self, queue, monkeypatch, kind="files.delete", text="a"):
         monkeypatch.setenv("JARVIS_ACTION_KERNEL", "1")
         ask = SimpleNamespace(decide=lambda _action: SimpleNamespace(outcome="ask", tier=3, reason="asks"))
         grant = MediationKernelBridge(lambda _action: Decision(Verdict.QUEUE, reason="asks", tier=3))
         worker = AutonomyWorker(queue, policy=ask, kernel=grant, mediation_signer=queue.signer)
-        task_id = worker.govern_enqueue("jarvis", kind, "Delete", {"path": "a"}, 3)
+        task_id = worker.govern_enqueue("jarvis", kind, "Delete", {"path": text}, 3)
         assert queue.get(task_id).status == "blocked"
         return task_id
 

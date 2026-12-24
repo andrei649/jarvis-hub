@@ -49,6 +49,7 @@ from agents.core.env_provenance import SECRET_HINTS, masked
 from agents.core.log_safe import log_safe
 from agents.core.paths import data_path
 from agents.core.routers._deps import admin_guard, edited_profile
+from agents.core.security.log_redaction import scrub_record
 from agents.core.web_helpers import mask_secret, nocache_json, read_bounded_body, safe_reflect
 
 logger = logging.getLogger("jarvis.web")
@@ -1512,7 +1513,7 @@ async def admin_get_audit(page: int = Query(1, ge=1), limit: int = Query(50, ge=
         finally:
             conn.close()
 
-    total, rows = await asyncio.to_thread(_read)
+    total, rows = await asyncio.to_thread(lambda: scrub_record(_read()))     # H495: older rows too
     return {"page": page, "limit": limit, "total": total, "rows": rows}
 
 

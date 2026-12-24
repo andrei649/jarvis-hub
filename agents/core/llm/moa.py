@@ -38,6 +38,7 @@ from typing import Any
 
 from agents.core.env_config import env_flag, env_str
 from agents.core.paths import data_root
+from agents.core.security.store_seal import open_text, seal_text
 
 from . import local_turn
 from .base import LLMBackend, is_degraded_reply
@@ -166,7 +167,7 @@ def _read_raw() -> dict[str, Any]:
     if not path.is_file():
         return {"presets": {}, "active": None}
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(open_text(path.read_text(encoding="utf-8")))
     except (OSError, ValueError):
         return {"presets": {}, "active": None}
     if not isinstance(data, dict):
@@ -183,7 +184,7 @@ def _write_raw(state: dict[str, Any]) -> None:
     path = _store_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f".{path.name}.{uuid.uuid4().hex[:8]}")
-    payload = json.dumps(state, indent=2, sort_keys=True)
+    payload = seal_text(json.dumps(state, indent=2, sort_keys=True))      # H495
     fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:

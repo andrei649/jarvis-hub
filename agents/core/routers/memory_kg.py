@@ -51,7 +51,8 @@ from agents.core.security import quarantine, taint
 from agents.core.security.rag_guard import REDACTION, provenance_from_hit
 from agents.core.security.recall_taint import mark_turn_recall_tainted
 
-from agents.core.web_helpers import nocache_json, error_json
+from agents.core.security.store_seal import MASK, MaskedEdit, named_as_shown, restore_edit
+from agents.core.web_helpers import error_json, shown_json
 from agents.core.app_state import get_orch
 from agents.core.validation import coerce_kg_rel_type, is_safe_kg_label, is_safe_kg_rel_type
 
@@ -285,7 +286,7 @@ async def memory_consolidate(req: Request):
         return p, eng.summarize(p)
 
     plan, summary = await _kg_call(_plan)
-    return nocache_json({"plan": plan, "summary": summary})
+    return shown_json({"plan": plan, "summary": summary})
 
 
 async def _fused_recall(memory, q: str, top_k: int):
@@ -316,7 +317,7 @@ async def memory_consolidate_preview(q: str = "", top_k: int = Query(20, ge=1, l
     orch = get_orch()
     memory = getattr(orch, "memory", None) if orch else None
     if memory is None or not hasattr(memory, "hybrid_search"):
-        return nocache_json({"available": False, "reason": "memory_unavailable",
+        return shown_json({"available": False, "reason": "memory_unavailable",
                              "existing": [], "total": 0, "query": q, "tainted": False})
     kept = _kept_store(memory)
     async with _recall_scope():
@@ -346,7 +347,7 @@ async def memory_consolidate_preview(q: str = "", top_k: int = Query(20, ge=1, l
                 entry["injection_flagged"] = True
             entry["tainted"] = bool(row.get("tainted"))
             existing.append(entry)
-        return nocache_json({"available": True, "existing": existing, "total": len(existing),
+        return shown_json({"available": True, "existing": existing, "total": len(existing),
                              "vector_backend": kept,
                              "query": q, "tainted": tainted,
                              "action_origin": current_action_origin()})
@@ -496,14 +497,14 @@ async def memory_consolidate_apply(req: Request):
 
             await admin_guard(req)
             if safe_mode.enabled():
-                return nocache_json({"error": "safe mode"}, 409)
+                return shown_json({"error": "safe mode"}, 409)
         elif any(isinstance(row, dict) and row.get("vector_revision") for row in existing):
-            return nocache_json({"error": "memory destination changed"}, 409)
+            return shown_json({"error": "memory destination changed"}, 409)
         from agents.core.learning.direct_memory import hold_consolidation
 
         held = await hold_consolidation(orch, plan, existing)
         if held is not None:
-            return nocache_json(held[1], status_code=held[0])
+            return shown_json(held[1], status_code=held[0])
     store = ListStore(existing)
     report = await _kg_call(eng.apply_report, plan, store, dry_run=dry_run)
     out = {"ok": not report["errors"], "dry_run": dry_run, "counts": report["counts"],
@@ -516,7 +517,7 @@ async def memory_consolidate_apply(req: Request):
         # recall results (H428); a plan whose rows were all skipped removes nothing.
         out.update(await _persist_consolidation(getattr(orch, "memory", None), plan, existing,
                                                 on_removed=lambda: _recall_forget(orch)))
-    return nocache_json(out)
+    return shown_json(out)
 
 
 @router.get("/api/memory/search", dependencies=[Depends(user_guard)])
@@ -529,7 +530,7 @@ async def memory_search(q: str = "", top_k: int = 10):
     orch = get_orch()
     top_k = max(1, min(top_k, 50))
     if not orch or not orch.memory:
-        return nocache_json({"results": [], "query": q, "total": 0, "tainted": False})
+        return shown_json({"results": [], "query": q, "total": 0, "tainted": False})
     async with _recall_scope():
         try:
             hits = await _fused_recall(orch.memory, q, top_k)
@@ -538,7 +539,7 @@ async def memory_search(q: str = "", top_k: int = 10):
                               extra={"results": [], "query": q, "total": 0, "tainted": False})
         results = [_guard_hit(h) for h in hits]
         tainted = _mark_if_tainted(results)
-        return nocache_json({
+        return shown_json({
             "results": results,
             "query": q,
             "total": len(results),
@@ -553,8 +554,8 @@ async def memory_entities(q: str = "", type: str = "", limit: int = Query(50, ge
     """H8.1b — search/list the named-entity store (+ stats)."""
     orch = get_orch()
     if not orch or not getattr(orch, "entities", None):
-        return nocache_json({"entities": [], "stats": {}, "error": "entity store not available"})
-    return nocache_json({
+        return shown_json({"entities": [], "stats": {}, "error": "entity store not available"})
+    return shown_json({
         "entities": orch.entities.search(q, type, limit),
         "stats": orch.entities.stats(),
     })
@@ -589,7 +590,7 @@ def _structured_recall(query: str, top_k: int = 5) -> list:
 async def memory_tool_spec():
     """H8.3b — the search_memory function-calling spec the model can invoke."""
     from agents.core.memory.rag_tool import TOOL_SPEC
-    return nocache_json(TOOL_SPEC)
+    return shown_json(TOOL_SPEC)
 
 
 @router.post("/api/memory/search-tool", dependencies=[Depends(user_guard)])
@@ -622,7 +623,7 @@ async def memory_search_tool(req: Request):
             mark_turn_recall_tainted()
         result["tainted"] = tainted
         result["action_origin"] = current_action_origin()
-        return nocache_json(result)
+        return shown_json(result)
 
 
 def _hit_is_tainted(hit) -> bool:
@@ -639,9 +640,9 @@ async def memory_decay_ranking(limit: int = Query(100, ge=1, le=1000)):
     orch = get_orch()
     d = getattr(orch, "decay", None) if orch else None
     if d is None:
-        return nocache_json({"ranking": []})
+        return shown_json({"ranking": []})
     # ranking() scores the items under the store lock — off-loop.
-    return nocache_json({"ranking": await _kg_call(d.ranking, limit=limit)})
+    return shown_json({"ranking": await _kg_call(d.ranking, limit=limit)})
 
 
 @router.get("/api/memory/decay/candidates", dependencies=[Depends(user_guard)])
@@ -650,10 +651,10 @@ async def memory_decay_candidates(threshold: float = 0.0):
     orch = get_orch()
     d = getattr(orch, "decay", None) if orch else None
     if d is None:
-        return nocache_json({"candidates": []})
+        return shown_json({"candidates": []})
     # forget_candidates() ranks up to 10k items under the store lock — off-loop.
     candidates = await _kg_call(d.forget_candidates, threshold)
-    return nocache_json({"threshold": threshold, "candidates": candidates})
+    return shown_json({"threshold": threshold, "candidates": candidates})
 
 
 @router.post("/api/memory/decay/forget", dependencies=[Depends(admin_guard)])
@@ -676,20 +677,20 @@ async def memory_decay_forget(req: Request):
     except Exception:
         body = None
     if not isinstance(body, dict) or not isinstance(body.get("id"), str) or not body["id"].strip():
-        return nocache_json({"error": "id required"}, 400)
+        return shown_json({"error": "id required"}, 400)
     review = body.get("review")
     if set(body) == {"id", "preview"} and body["preview"] is True:
         review = None
     elif (set(body) != {"id", "confirm", "review"} or body["confirm"] is not True
           or not isinstance(review, str) or len(review) != 64 or not review.isascii()):
-        return nocache_json({"error": "Review the affected items before confirming removal."}, 400)
+        return shown_json({"error": "Review the affected items before confirming removal."}, 400)
     try:
         status, result = await removal.request(orch, body["id"], review)
     except ReviewChanged:
-        return nocache_json({"error": "Memory changed. Reload and review the current items."}, 409)
+        return shown_json({"error": "Memory changed. Reload and review the current items."}, 409)
     except (OSError, RuntimeError, ValueError, TypeError, KeyError):
-        return nocache_json({"error": "Memory unavailable. Reload before retrying."}, 503)
-    return nocache_json(result, status)
+        return shown_json({"error": "Memory unavailable. Reload before retrying."}, 503)
+    return shown_json(result, status)
 
 
 # ── H12.3 Knowledge-graph editor (query / edit / delete entities + relations) ─
@@ -713,14 +714,19 @@ async def _kg_call(fn, *args, **kwargs):
     return await asyncio.to_thread(fn, *args, **kwargs)
 
 
+def _kg_name(g, name: str) -> str:
+    """The entity a screen names, whose name it may have been shown with a mask in it (H495)."""
+    return named_as_shown(name, (row.get("name") for row in g.list_entities(5000))) if MASK.search(name) else name
+
+
 @router.get("/api/kg/entities", dependencies=[Depends(user_guard)])
 async def kg_entities(q: str = "", limit: int = Query(100, ge=1, le=500)):
     """List (or search with ?q=) knowledge-graph entities."""
     g = _kg()
     if g is None:
-        return nocache_json({"entities": [], "error": "graph not available"})
+        return shown_json({"entities": [], "error": "graph not available"})
     entities = await _kg_call(g.search, q) if q else await _kg_call(g.list_entities, limit)
-    return nocache_json({"entities": entities[:limit], "total": len(entities)})
+    return shown_json({"entities": entities[:limit], "total": len(entities)})
 
 
 @router.get("/api/kg/entities/{name:path}", dependencies=[Depends(user_guard)])
@@ -729,10 +735,11 @@ async def kg_entity(name: str):
     g = _kg()
     if g is None:
         return JSONResponse({"error": "graph not available"}, status_code=503)
+    name = await _kg_call(_kg_name, g, name)
     ent = await _kg_call(g.get_entity, name)
     if ent is None:
         return JSONResponse({"error": "not found"}, status_code=404)
-    return nocache_json({"entity": ent, "relations": await _kg_call(g.get_relations, name)})
+    return shown_json({"entity": ent, "relations": await _kg_call(g.get_relations, name)})
 
 
 _KG_MAP_MAX = 1000
@@ -783,7 +790,7 @@ async def kg_map(limit: int = 500):
         return JSONResponse({"error": "graph not available"}, status_code=503)
     body = await read_kg_map(get_orch(), max(1, min(int(limit), _KG_MAP_MAX)))
     body.pop("error")
-    return nocache_json(body)
+    return shown_json(body)
 
 
 @router.post("/api/kg/entities", dependencies=[Depends(user_guard)])
@@ -805,6 +812,7 @@ async def kg_upsert_entity(req: Request):
         return JSONResponse({"error": "name must not start or end with whitespace"}, status_code=400)
     if not name:
         return JSONResponse({"error": "name required"}, status_code=400)
+    name = await _kg_call(_kg_name, g, name)
     entity_type = body.get("type") or "unknown"
     # AUD-12 (F11): the label is interpolated into Cypher — reject a non-identifier
     # type outright rather than let the graph coerce it (strict API contract).
@@ -817,7 +825,13 @@ async def kg_upsert_entity(req: Request):
     denied = _kg_kernel_denial(get_orch(), payload, presented_capability(req))
     if denied is not None:
         return JSONResponse({"error": f"kernel denied: {denied}"}, status_code=403)
-    return await _kg_commit(payload, {"properties": body.get("properties") or {}})
+    # H495: an entity is shown with its credentials masked; a mask left in place stands for the same text.
+    kept = await _kg_call(g.get_entity, name)
+    try:
+        properties = restore_edit((kept or {}).get("properties") or {}, body.get("properties") or {})
+    except MaskedEdit as exc:
+        return JSONResponse({"error": str(exc)}, status_code=422)
+    return await _kg_commit(payload, {"properties": properties})
 
 
 async def _kg_commit(payload: dict, fields: dict, *, owner: bool = True):
@@ -832,9 +846,9 @@ async def _kg_commit(payload: dict, fields: dict, *, owner: bool = True):
                                                  "text": kg_line(payload, fields), **_kg_fields(payload), **fields},
                       before=lambda: kg_before(orch, payload, fields))
     if held is not None:
-        return nocache_json(held[1], status_code=held[0])
+        return shown_json(held[1], status_code=held[0])
     status, out = await kg_write(orch, payload, fields, by="owner" if owner else "user")
-    return nocache_json(out, status_code=status)
+    return shown_json(out, status_code=status)
 
 
 def _kg_fields(payload: dict) -> dict:
@@ -986,6 +1000,7 @@ async def kg_delete_entity(name: str, req: Request = None):
     # helper mints its own operator token when none is presented (wave-4b).
     # Deny precedes the existence lookup so a halt doesn't leak whether the entity exists.
     token_id = presented_capability(req)
+    name = await _kg_call(_kg_name, g, name)
     payload = {"op": "delete_entity", "name": name}
     denied = _kg_contract_denial(payload)
     if denied is not None:
@@ -1059,6 +1074,7 @@ async def kg_add_relation(req: Request):
     # non-identifier value outright (strict API contract).
     if not is_safe_kg_rel_type(relation):
         return JSONResponse({"error": "invalid relation type"}, status_code=400)
+    source, target = await _kg_call(_kg_name, g, source), await _kg_call(_kg_name, g, target)
     payload = {"op": "add_relation", "source": source, "relation": relation, "target": target}
     denied = _kg_contract_denial(payload)
     if denied is not None:
@@ -1082,6 +1098,7 @@ async def kg_delete_relation(source: str, relation: str, target: str, req: Reque
     # req is None only for a direct (non-HTTP) call — see kg_delete_entity above.
     # Deny precedes the lookup so a halt doesn't leak whether the relation exists.
     token_id = presented_capability(req)
+    source, target = await _kg_call(_kg_name, g, source), await _kg_call(_kg_name, g, target)
     payload = {"op": "delete_relation", "source": source, "relation": relation, "target": target}
     denied = _kg_contract_denial(payload)
     if denied is not None:
@@ -1186,9 +1203,9 @@ async def kg_facts_as_of(at: Optional[float] = None, subject: str = "", predicat
         if explorer:
             facts.sort(key=lambda f: (f["valid_from"], f["id"]))
     if not explorer:
-        return nocache_json({"at": at, "facts": facts})
+        return shown_json({"at": at, "facts": facts})
     clipped = limit is not None and len(facts) > limit
-    return nocache_json({"at": at, "axis": axis or "valid", "facts": facts[-limit:] if limit else facts,
+    return shown_json({"at": at, "axis": axis or "valid", "facts": facts[-limit:] if limit else facts,
                          "clipped": clipped, "bounds": await _kg_call(bt.bounds)})
 
 
@@ -1199,7 +1216,7 @@ async def kg_facts_history(subject: str, predicate: str = ""):
     if err is not None:
         return err
     history = await _kg_call(bt.history, subject, predicate)
-    return nocache_json({"subject": subject, "history": history})
+    return shown_json({"subject": subject, "history": history})
 
 
 # ── H447 the owner's verdicts: feedback, retraction, held changes, entity merge ─
@@ -1308,7 +1325,7 @@ async def kg_fact_proposals(status: Literal["pending", "approved", "declined"] =
     _, bt, err = require_component("bitemporal", "bi-temporal KG not available")
     if err is not None:
         return err
-    return nocache_json({"proposals": await _kg_call(bt.proposals, status), "full": await _kg_call(bt.full_kinds)})
+    return shown_json({"proposals": await _kg_call(bt.proposals, status), "full": await _kg_call(bt.full_kinds)})
 
 
 @router.post("/api/kg/facts/proposals/{proposal_id}/decide", dependencies=[Depends(admin_guard)])
@@ -1327,7 +1344,7 @@ async def kg_decide_fact(proposal_id: int, body: FactDecisionBody, req: Request)
     if refused is not None:
         return refused
     drawn = await _redraw(orch, [result["fact"], *result["closed"]]) if result["fact"] else True
-    return nocache_json({"ok": True, **result, "map_updated": drawn, "audited": _audit_fact(
+    return shown_json({"ok": True, **result, "map_updated": drawn, "audited": _audit_fact(
         orch, "decide_fact", proposal_id=proposal_id, approve=body.approve)})
 
 
@@ -1349,7 +1366,7 @@ async def kg_fact_feedback(fact_id: int, body: FactFeedbackBody, req: Request):
         _recall_forget(orch)
     if refused is not None:
         return refused
-    return nocache_json({"ok": True, "fact": fact, "recalled": trust_of(fact) >= RECALL_FLOOR})
+    return shown_json({"ok": True, "fact": fact, "recalled": trust_of(fact) >= RECALL_FLOOR})
 
 
 @router.get("/api/kg/facts/{fact_id}/affected", dependencies=[Depends(admin_guard)])
@@ -1366,7 +1383,7 @@ async def kg_fact_affected(fact_id: int):
         with contextlib.suppress(Exception):      # None: the map could not be asked
             rels = await _kg_call(g.get_relations, fact["subject"], "outgoing")
             on_map = any(r["relation"] == fact["predicate"] and r["target"] == fact["object"] for r in rels)
-    return nocache_json({"ok": True, **result, "relation_on_map": on_map, "stays": _RETRACTION_STAYS})
+    return shown_json({"ok": True, **result, "relation_on_map": on_map, "stays": _RETRACTION_STAYS})
 
 
 @router.post("/api/kg/facts/{fact_id}/retract", dependencies=[Depends(admin_guard)])
@@ -1394,7 +1411,7 @@ async def kg_retract_fact(fact_id: int, body: FactRetractBody, req: Request):
         return refused
     heir = result["restored"] or result["corrected"]
     drawn = await _redraw(orch, [result["fact"]])
-    return nocache_json({"ok": True, **result, "map_updated": drawn, "stays": _RETRACTION_STAYS,
+    return shown_json({"ok": True, **result, "map_updated": drawn, "stays": _RETRACTION_STAYS,
                          "audited": _audit_fact(orch, "retract_fact", fact_id=fact_id,
                                                 replaced_by=heir["id"] if heir else None)})
 
@@ -1437,7 +1454,7 @@ async def kg_merge_entities(body: EntityMergeBody, req: Request):
         return refused
     true_now = result.pop("true_now")
     if body.preview:
-        return nocache_json({"ok": True, "preview": True, **result})
+        return shown_json({"ok": True, "preview": True, **result})
     drawn = True
     if on_map:
         try:
@@ -1450,7 +1467,7 @@ async def kg_merge_entities(body: EntityMergeBody, req: Request):
     drawn = await _redraw(orch, result["closed"] + result["held"] + true_now) and drawn
     if indexed:
         await _kg_call(entities.merge, name, result["into"])
-    return nocache_json({"ok": True, **result, "map_updated": bool(drawn),
+    return shown_json({"ok": True, **result, "map_updated": bool(drawn),
                          "audited": _audit_fact(orch, "merge_entity", facts_moved=result["facts_moved"])})
 
 
@@ -1481,7 +1498,7 @@ async def kg_ingest(req: Request):
 async def memory_eval_corpus():
     """H14.2 — the owned memory-eval corpus (cases across 5 abilities)."""
     from agents.core.memory.eval import DEFAULT_CORPUS, ABILITIES
-    return nocache_json({
+    return shown_json({
         "abilities": ABILITIES,
         "cases": [c.to_dict() for c in DEFAULT_CORPUS],
     })
@@ -1493,9 +1510,9 @@ async def memory_eval_run(mode: str = "keyword"):
     from agents.core.memory.eval import run_eval, keyword_answer, run_recall_eval
     mode = (mode or "keyword").strip().lower()
     if mode == "keyword":
-        return nocache_json(run_eval(keyword_answer))
+        return shown_json(run_eval(keyword_answer))
     if mode == "recall":
-        return nocache_json(await run_recall_eval())
+        return shown_json(await run_recall_eval())
     return JSONResponse({"error": "mode must be keyword or recall"}, status_code=400)
 
 
@@ -1515,7 +1532,7 @@ async def memory_core():
 
     living = _living_memory()
     if living is None:
-        return nocache_json({"enabled": False, "memory": [], "user": [], "undoable": []})
+        return shown_json({"enabled": False, "memory": [], "user": [], "undoable": []})
     from agents.core.memory_tool import MemoryToolError, _read_rings
 
     # H423 review: reread the rings from their files first (another process's write, a
@@ -1531,7 +1548,7 @@ async def memory_core():
             "undoable": [] if drift else UNDO.recent(rings={"memory": memory, "user": user})}
     if drift:
         body["drift"] = drift
-    return nocache_json(body)
+    return shown_json(body)
 
 
 class SavedChatFact(BaseModel):
@@ -1553,7 +1570,7 @@ async def chat_saved_facts(store: Literal["memory", "user"]):
 
     living = _memory_module(get_orch())
     if living is None:
-        return nocache_json({"error": "Curated memory is unavailable."}, status_code=503)
+        return shown_json({"error": "Curated memory is unavailable."}, status_code=503)
 
     def entries():
         _read_rings(living, only=store)
@@ -1561,9 +1578,9 @@ async def chat_saved_facts(store: Literal["memory", "user"]):
                 for value in getattr(living, TARGETS[store]).list()]
 
     try:
-        return nocache_json({"entries": await asyncio.to_thread(entries)})
+        return shown_json({"entries": await asyncio.to_thread(entries)})
     except MemoryToolError as exc:
-        return nocache_json({"error": "Cannot read the selected saved facts.", "reason": exc.reason},
+        return shown_json({"error": "Cannot read the selected saved facts.", "reason": exc.reason},
                             status_code=409)
 
 
@@ -1580,8 +1597,8 @@ async def memory_core_undo(body: dict):
             audit=getattr(orch, "intent_log", None) if orch else None)
     except MemoryToolError as exc:
         status = 404 if exc.reason == "memory_undo_unknown" else 409
-        return nocache_json({"ok": False, "reason": exc.reason, "detail": exc.detail}, status_code=status)
-    return nocache_json(result)
+        return shown_json({"ok": False, "reason": exc.reason, "detail": exc.detail}, status_code=status)
+    return shown_json(result)
 
 
 def _memory_module(orch):
@@ -1706,7 +1723,7 @@ async def memory_status():
     section takes in the prompt), and what else a reset erases with it (``copies``:
     hand-edit ``.bak`` files, ``undo_writes``). Reported
     with memory switched off too; ``builtin_files`` is Hermes's bytes-per-store shape."""
-    return nocache_json(await _memory_status_body(get_orch()))
+    return shown_json(await _memory_status_body(get_orch()))
 
 
 @router.get("/api/memory/providers", dependencies=[Depends(user_guard)])
@@ -1718,7 +1735,7 @@ async def memory_providers():
 
     memory = getattr(get_orch(), "memory", None)
     used = getattr(memory, "vector_backend", None)
-    return nocache_json({"in_use": used, "providers": await asyncio.to_thread(
+    return shown_json({"in_use": used, "providers": await asyncio.to_thread(
         providers.listed, used, getattr(memory, "_places", None) or providers.Places())})
 
 
@@ -1741,32 +1758,32 @@ async def memory_move(body: MemoryMoveBody):
 
     memory = getattr(get_orch(), "memory", None)
     if not callable(getattr(memory, "move_search_memory", None)):
-        return nocache_json({"ok": False, "reason": "memory_unavailable", "error": "the hub is not ready"}, status_code=503)
+        return shown_json({"ok": False, "reason": "memory_unavailable", "error": "the hub is not ready"}, status_code=503)
     if safe_mode.enabled():
-        return nocache_json({"ok": False, "reason": "safe_mode", "error": "safe mode changes no memory"}, status_code=409)
+        return shown_json({"ok": False, "reason": "safe_mode", "error": "safe mode changes no memory"}, status_code=409)
     host = providers.host_of(providers.address(body.provider)) if providers.PROVIDERS[body.provider].service else ""
     if body.allow.strip():
         if body.allow.strip().lower() != host:
-            return nocache_json({"ok": False, "reason": "other_address", "address": host,
+            return shown_json({"ok": False, "reason": "other_address", "address": host,
                                  "error": f"the service is at {host or 'no address'}, not at the one you named"}, status_code=409)
         await asyncio.to_thread(put_category, "memory", {"provider_consent": host})
     refused = await asyncio.to_thread(providers.refusal, body.provider)
     if refused:
-        return nocache_json({"ok": False, "reason": "consent_needed", "address": host, "error": refused}, status_code=409)
+        return shown_json({"ok": False, "reason": "consent_needed", "address": host, "error": refused}, status_code=409)
     try:
         result = await memory.move_search_memory(body.provider)
     except ValueError as exc:
-        return nocache_json({"ok": False, "reason": "not_possible", "error": str(exc)}, status_code=409)
+        return shown_json({"ok": False, "reason": "not_possible", "error": str(exc)}, status_code=409)
     except Exception as exc:
         logger.warning("search memory was not moved", exc_info=True)
-        return nocache_json({"ok": False, "reason": "not_moved",
+        return shown_json({"ok": False, "reason": "not_moved",
                              "error": f"Nothing was changed: {exc}"}, status_code=502)
     with contextlib.suppress(Exception):
         get_orch().intent_log.record(actor="owner", action="memory.move", cause="",
                                      why=f"the owner moved search memory from {result['from']} to {result['to']}",
                                      metadata={k: result[k] for k in ("from", "to", "copied", "asked", "same", "erased")})
     _recall_forget(get_orch())
-    return nocache_json({"ok": True, **result})
+    return shown_json({"ok": True, **result})
 
 
 class MemorySwitchBody(BaseModel):
@@ -1787,15 +1804,15 @@ async def memory_switch(body: MemorySwitchBody):
 
     orch = get_orch()
     if orch is None:
-        return nocache_json({"ok": False, "reason": "memory_unavailable",
+        return shown_json({"ok": False, "reason": "memory_unavailable",
                              "error": "the hub is not ready"}, status_code=503)
     try:
         result = await asyncio.to_thread(set_switch, body.enabled, audit=getattr(orch, "intent_log", None))
     except MemoryToolError as exc:
-        return nocache_json({"ok": False, "reason": exc.reason, "error": exc.detail}, status_code=400)
+        return shown_json({"ok": False, "reason": exc.reason, "error": exc.detail}, status_code=400)
     except Exception:
         logger.warning("memory switch: the setting could not be written", exc_info=True)
-        return nocache_json({"ok": False, "reason": "memory_switch_failed",
+        return shown_json({"ok": False, "reason": "memory_switch_failed",
                              "error": "the memory switch could not be saved; GET /api/memory says what the hub reads"}, status_code=503)
     # Apply it now, as the 30 s settings watcher would: the runtime reads the switch there.
     reload = getattr(orch, "load_runtime_settings", None)
@@ -1811,8 +1828,8 @@ async def memory_switch(body: MemorySwitchBody):
     if not applied:
         reply["error"] = ("the switch was saved, but the running hub still reads the old value; "
                           "it applies it within 30 s (the settings watcher)")
-        return nocache_json(reply, status_code=202)
-    return nocache_json(reply)
+        return shown_json(reply, status_code=202)
+    return shown_json(reply)
 
 
 class MemoryApprovalBody(BaseModel):
@@ -1853,7 +1870,7 @@ async def memory_proposals():
     Only the administrator sees the proposed contents. The current write approval
     setting affects new requests. A pending request still needs a decision.
     """
-    return nocache_json(await _memory_proposals_body(get_orch()))
+    return shown_json(await _memory_proposals_body(get_orch()))
 
 
 @router.post("/api/memory/proposals/{proposal_id}/decide", dependencies=[Depends(admin_guard)])
@@ -1864,25 +1881,25 @@ async def memory_proposal_decide(proposal_id: str, body: MemoryProposalDecision)
     outcome before retrying. Rejection writes nothing to memory."""
     orch = get_orch()
     if orch is None or getattr(orch, "memory_proposals", None) is None:
-        return nocache_json({"ok": False, "reason": "unavailable",
+        return shown_json({"ok": False, "reason": "unavailable",
                              "error": "held memory writes are not available on this hub"}, status_code=503)
     if len(proposal_id) > 64:
-        return nocache_json({"ok": False, "reason": "unknown_proposal"}, status_code=404)
+        return shown_json({"ok": False, "reason": "unknown_proposal"}, status_code=404)
     with responder_scope(Responder.owner_web()):
         result = await orch.decide_memory_proposal(proposal_id, body.approved, by="admin", reason=body.reason)
     reason = str(result.get("reason") or "")
     if reason == "unknown_proposal":
-        return nocache_json(result, status_code=404)
+        return shown_json(result, status_code=404)
     if reason.startswith("not_pending") or reason in ("superseded", "card_missing", "card_not_decided",
                                                      "apply_incomplete"):
-        return nocache_json(result, status_code=409)
+        return shown_json(result, status_code=409)
     if reason == "bad_reason":
-        return nocache_json(result, status_code=400)
+        return shown_json(result, status_code=400)
     if reason in ("approval_queue_unavailable", "unavailable"):
-        return nocache_json(result, status_code=503)
+        return shown_json(result, status_code=503)
     if getattr(orch, "_core_rings_reread", None) is not None and result.get("applied"):
         orch._core_rings_reread = None
-    return nocache_json(result)
+    return shown_json(result)
 
 
 @router.post("/api/memory/approval", dependencies=[Depends(admin_guard)])
@@ -1898,18 +1915,18 @@ async def memory_write_approval(body: MemoryApprovalBody):
 
     orch = get_orch()
     if orch is None:
-        return nocache_json({"ok": False, "reason": "unavailable", "error": "the hub is not ready"}, status_code=503)
+        return shown_json({"ok": False, "reason": "unavailable", "error": "the hub is not ready"}, status_code=503)
     try:
         result = await asyncio.to_thread(set_write_approval, body.enabled,
                                          audit=getattr(orch, "intent_log", None))
     except Exception:
         logger.warning("memory write approval: the gate could not be changed", exc_info=True)
-        return nocache_json({"ok": False, "reason": "memory_approval_not_saved",
+        return shown_json({"ok": False, "reason": "memory_approval_not_saved",
                              "error": "the gate was not changed: the setting or its intent-log record could "
                                       "not be saved; GET /api/memory/proposals says what the hub reads",
                              "write_approval": await asyncio.to_thread(write_approval_required)},
                             status_code=503)
-    return nocache_json({"ok": True, **result, "write_approval": await asyncio.to_thread(write_approval_required)})
+    return shown_json({"ok": True, **result, "write_approval": await asyncio.to_thread(write_approval_required)})
 
 
 @router.post("/api/memory/reset", dependencies=[Depends(admin_guard)])
@@ -1927,15 +1944,15 @@ async def memory_reset(body: dict):
     try:
         targets = reset_targets(body.get("target", "all"))
     except MemoryToolError as exc:
-        return nocache_json({"ok": False, "reason": exc.reason, "error": exc.detail}, status_code=400)
+        return shown_json({"ok": False, "reason": exc.reason, "error": exc.detail}, status_code=400)
     orch = get_orch()
     living = _memory_module(orch)
     if orch is None or living is None:
-        return nocache_json({"ok": False, "reason": "memory_unavailable",
+        return shown_json({"ok": False, "reason": "memory_unavailable",
                              "error": "this hub has no long-term memory module"}, status_code=503)
     if body.get("confirm") != RESET_CONFIRM:
         stores = (await asyncio.to_thread(_memory_view, living))["stores"]
-        return nocache_json({"ok": False, "reason": "memory_reset_unconfirmed",
+        return shown_json({"ok": False, "reason": "memory_reset_unconfirmed",
                              "error": f'a reset erases memory for good — send {{"confirm": "{RESET_CONFIRM}"}}',
                              "would_erase": {target: stores[target] for target in targets}}, status_code=400)
     try:
@@ -1943,7 +1960,7 @@ async def memory_reset(body: dict):
         result = await asyncio.to_thread(reset, body.get("target", "all"), living=living,
                                          audit=getattr(orch, "intent_log", None))
     except MemoryToolError as exc:
-        return nocache_json({"ok": False, "reason": exc.reason, "error": exc.detail}, status_code=503)
+        return shown_json({"ok": False, "reason": exc.reason, "error": exc.detail}, status_code=503)
     # A reread a turn made before the reset (with notes on the files as they were) must
     # not reach a block rendered after it; the frozen block itself is left alone.
     if getattr(orch, "_core_rings_reread", None) is not None:
@@ -1953,8 +1970,8 @@ async def memory_reset(body: dict):
     if not result["ok"]:
         result["error"] = (f"{', '.join(result['not_erased'])} could not be erased (another writer holds "
                            "it, or it cannot be saved); the rest was; run the reset again")
-        return nocache_json(result, status_code=409)
-    return nocache_json(result)
+        return shown_json(result, status_code=409)
+    return shown_json(result)
 
 
 @router.post("/api/memory/remember", dependencies=[Depends(user_guard)])
@@ -1967,7 +1984,7 @@ async def memory_remember(req: Request):
     except Exception:
         body = {}
     status, result = await remember(get_orch(), body, origin="remember_api")
-    return nocache_json(result, status)
+    return shown_json(result, status)
 
 
 @router.get("/api/memory/recall", dependencies=[Depends(user_guard)])

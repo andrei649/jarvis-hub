@@ -69,6 +69,26 @@ owner resolves it. A clean install uses the central data root. Credentials in `s
 **Fernet-encrypted at rest**; backups are written **encrypted** (`.tar.gz.enc`)
 and do not hold the generated key file that opens them.
 
+A key or a password that turns up in ordinary text is not kept as written. Where nobody needs it
+again (a conversation, the search index, a trace, a large tool result, a data export) the hub keeps
+`[REDACTED:…]` in its place. Where the text must come back exactly (a command waiting for your
+approval, a job, a note, a room, a board card) that part of it is encrypted with the hub's at-rest
+key, `security/secrets.enc.key` or `NERVA_SECRET_KEY`. Without that key such a task or job does not
+run, and says so. The lists and cards on the screen show the mask in both cases. The model reads a
+key you type in the turn you type it in; from the next turn on the conversation holds the mask, so
+give a key that is needed later to the secret store instead. What counts as a key: the format of a
+known provider, a value the hub itself holds, or a value that a name or its place marks as one
+(`SERVICE_PASSWORD="…"`, `--api-key …`, `curl -u user:…`, `https://user:…@host`,
+`{"name": "API_KEY", "value": "…"}`), also inside a JSON text.
+
+This finds ordinary ways to write a key, not every way. A password in a sentence that nothing names
+reads as a word. So does one of letters alone after `api key:`, one that looks like code after its
+name (`SERVICE_PASSWORD=settings.password`), and one of fewer than four characters. Without quotes a
+value ends at a space, a quote, `<`, `>` or `|`. Some places show or keep the text as it is: the
+notes and a Workshop board in their editors, the names in the vault, the owner's own files and
+imported archives, what the hub wrote on disk of a conversation before December 24, 2026 (the screen
+and the model get it masked), and Nerva Workspace, which has its own store.
+
 ## What can leave the machine — and only when you opt in
 
 Nothing leaves unless you enable an agent/plugin that talks to the cloud. Each plugin

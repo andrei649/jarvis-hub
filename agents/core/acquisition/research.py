@@ -26,6 +26,7 @@ from agents.core.paths import data_path
 from agents.core.secrets import SecretStore, SecretStoreError
 from agents.core.security.quarantine import detect_injection
 from agents.core.security.scanner import PIIScanner, SecretScanner
+from agents.core.security.store_seal import open_text, seal_text
 
 from .models import CapabilityRequest
 from .store import CapabilityStoreError
@@ -782,7 +783,7 @@ class DeepResearchReportStore:
                 with suppress(OSError):
                     oldest.unlink(missing_ok=True)
 
-            encoded = (json.dumps(report, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+            encoded = (seal_text(json.dumps(report, ensure_ascii=False, indent=2)) + "\n").encode("utf-8")      # H495
             tmp_name: str | None = None
             try:
                 with tempfile.NamedTemporaryFile(
@@ -809,7 +810,7 @@ class DeepResearchReportStore:
             if not path.is_file() or path.is_symlink():
                 return None
             try:
-                return json.loads(path.read_text(encoding="utf-8"))
+                return json.loads(open_text(path.read_text(encoding="utf-8")))
             except (OSError, json.JSONDecodeError):
                 return None
 
@@ -822,7 +823,7 @@ class DeepResearchReportStore:
                 if not path.is_file() or path.is_symlink():
                     continue
                 try:
-                    data = json.loads(path.read_text(encoding="utf-8"))
+                    data = json.loads(open_text(path.read_text(encoding="utf-8")))
                 except (OSError, json.JSONDecodeError):
                     continue
                 if isinstance(data, dict) and _REPORT_ID_RE.fullmatch(str(data.get("report_id") or "")):

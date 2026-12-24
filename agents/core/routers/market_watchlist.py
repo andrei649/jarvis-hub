@@ -15,10 +15,11 @@ from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
 
 from agents.core.routers._deps import user_guard
+from agents.core.security.store_seal import MaskedEdit, restore_edit
 from agents.core.session_access import without_words
-from agents.core.web_helpers import error_json, nocache_json
+from agents.core.web_helpers import MaskedRoute, error_json, nocache_json
 
-router = APIRouter(tags=["market"])
+router = APIRouter(tags=["market"], route_class=MaskedRoute)      # H495
 
 
 class SaveWatchBody(BaseModel):
@@ -41,8 +42,11 @@ async def market_watchlist_save(body: SaveWatchBody):
     """Add/upsert a symbol in the curated watchlist (one entry per symbol)."""
     from agents.core.market.watchlist_store import WatchlistStore
     try:
-        item = WatchlistStore().add(symbol=body.symbol, low=body.low, high=body.high,
-                                    note=body.note, now=time.time())
+        store = WatchlistStore()
+        note = restore_edit((store.get(body.symbol) or {}).get("note", ""), body.note)      # H495: as the list showed it
+        item = store.add(symbol=body.symbol, low=body.low, high=body.high, note=note, now=time.time())
+    except MaskedEdit as e:
+        return nocache_json({"ok": False, "error": str(e)}, status_code=422)
     except ValueError as e:
         # CWE-209: never echo the raw exception text back to the client. error_json
         # logs the full detail server-side and returns only this static message.

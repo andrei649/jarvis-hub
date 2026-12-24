@@ -554,6 +554,13 @@ def _digest(text: object) -> str:
     return hashlib.sha256(str(text).encode("utf-8", "surrogatepass")).hexdigest()
 
 
+def _as_kept(text: object) -> object:
+    """A message as the conversation keeps it (H495): what the rows are compared with."""
+    from agents.core.security.store_scrub import scrub_stored_text
+
+    return scrub_stored_text(text) if isinstance(text, str) else text
+
+
 #: Tools whose answers come from the owner's own folders. They say which file they read
 #: (:func:`note_file`), and whoever relies on a conversation decides whether it may.
 FILE_TOOLS = frozenset({"file_read", "file_list", "file_search", "file_write", "file_patch"})
@@ -792,7 +799,7 @@ class ConversationAgents:
         elif not owner:
             self.hold(session_id, "guest")
         else:
-            known.own.add(_digest(text))
+            known.own.add(_digest(_as_kept(text)))
             if not turn_is_the_hubs_own():      # a recurring instruction comes in like a web chat's message
                 return
         known.other = known.other or "message"
@@ -813,12 +820,12 @@ class ConversationAgents:
             return
         if (plain and sources is not None and sources.read and not sources.mixed
                 and len(known.replies) < MAX_OWN_MESSAGES):
-            known.replies.add(_digest(text))
+            known.replies.add(_digest(_as_kept(text)))
         else:
             self.hold(session_id, "mixed_sources")
         if (sources is not None and sources.read and not sources.other and sources.session_id == session_id
                 and len(known.typed) < MAX_OWN_MESSAGES):
-            known.typed.add(_digest(text))
+            known.typed.add(_digest(_as_kept(text)))
             known.files.update(sources.files)
         else:
             known.other = known.other or (sources.other if sources is not None else "") or "reply"

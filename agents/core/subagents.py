@@ -89,6 +89,8 @@ from . import subagent_approvals
 from .env_config import env_flag
 from .estop import SPAWN_PAUSE_SENTINEL
 from .iteration_budget import IterationBudget
+from .security.log_redaction import scrub_record
+from .security.store_scrub import scrub_stored_text
 from .tool_rpc import bind_sync_thread_sink, current_tool_turn, reset_sync_thread_sink
 from .turn_approvals import child_approvals
 
@@ -703,7 +705,7 @@ def write_pause(path: Path, paused: bool, *, reason: str = "", actor: str = "") 
         with contextlib.suppress(FileNotFoundError):
             path.unlink()
         return
-    body = json.dumps({"reason": str(reason or "")[:PAUSE_REASON_MAX] or None,
+    body = json.dumps({"reason": scrub_stored_text(str(reason or ""))[:PAUSE_REASON_MAX] or None,      # H495
                        "paused_at": time.time(), "by": str(actor or "")[:80] or None})
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
@@ -767,6 +769,9 @@ def _usage_from_result(result: Any) -> Optional[dict]:
 
 def _compact_for_log(rec: dict, limit: int = 2000) -> dict:
     """Bound the persisted line: long outputs are previewed, not stored whole."""
+    rec = scrub_record(rec)          # H495: before a preview could cut a credential in half
+    if not isinstance(rec, dict):
+        return {"result": rec}
     out = {k: v for k, v in rec.items() if k != "result"}
     result = rec.get("result")
     if isinstance(result, dict):
@@ -874,7 +879,7 @@ class Transcript:
                 if self.path is None or self._truncated:
                     pass
                 else:
-                    line = json.dumps(row, ensure_ascii=False, sort_keys=True, default=str) + "\n"
+                    line = json.dumps(scrub_record(row), ensure_ascii=False, sort_keys=True, default=str) + "\n"
                     if self._count > TRANSCRIPT_MAX_EVENTS or self._bytes + len(line) > TRANSCRIPT_MAX_BYTES:
                         self._truncated = True
                         line = json.dumps({"seq": self._count, "at": row["at"], "type": "truncated"}) + "\n"
@@ -1864,7 +1869,8 @@ class SubAgentManager:
 
         def write() -> None:
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(json.dumps(body, ensure_ascii=False, indent=1, default=str), encoding="utf-8")
+            path.write_text(json.dumps(scrub_record(body), ensure_ascii=False, indent=1, default=str),
+                            encoding="utf-8")
 
         try:
             await asyncio.to_thread(write)

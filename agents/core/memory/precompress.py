@@ -51,6 +51,8 @@ import time
 from pathlib import Path
 from typing import Any
 
+from agents.core.security.store_scrub import scrub_stored_text
+
 logger = logging.getLogger("jarvis.memory.precompress")
 
 CHECKPOINT_API_VERSION = 2
@@ -200,11 +202,11 @@ def turn_id(turn: dict) -> str:
 
 def _archived_content(content: Any) -> str:
     if isinstance(content, str):
-        return "[image]" if content.startswith("data:image/") else content
+        return "[image]" if content.startswith("data:image/") else scrub_stored_text(content)      # H495
     try:
-        return json.dumps(content, ensure_ascii=False, sort_keys=True, default=str)
+        return scrub_stored_text(json.dumps(content, ensure_ascii=False, sort_keys=True, default=str))
     except (TypeError, ValueError):
-        return str(content)
+        return scrub_stored_text(str(content))
 
 
 class TranscriptArchive:

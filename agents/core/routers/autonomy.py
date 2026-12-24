@@ -31,7 +31,7 @@ from agents.core.autonomy.decision_reasons import Responder, responder_scope
 from agents.core.routers._deps import user_guard, admin_guard
 from agents.core.routers._component import require_component
 
-from agents.core.web_helpers import nocache_json, error_json
+from agents.core.web_helpers import nocache_json, error_json, shown_json
 from agents.core.app_state import get_orch
 
 
@@ -73,7 +73,7 @@ async def autonomy_preview(req: Request):
         body = {}
     if not (body or {}).get("kind") and not (body or {}).get("title"):
         return JSONResponse({"error": "task with kind/title required"}, status_code=400)
-    return nocache_json(preview_task(body))
+    return shown_json(preview_task(body))
 
 
 @router.get("/api/autonomy/escalation/targets")
@@ -395,7 +395,7 @@ async def autonomy_list(
         visible = {task.id for task in tasks}
         groups = [group for group in orch.autonomy_queue.pending_groups()
                   if set(group['member_ids']) <= visible]
-    return nocache_json({"tasks": [{**_approval_projection(t, _task_judge(orch)),
+    return shown_json({"tasks": [{**_approval_projection(t, _task_judge(orch)),
                                    **_consent_projection(orch.autonomy_queue, t),
                                    **_mode_projection(orch, t)} for t in tasks], "total": len(tasks),
                          **_task_judge_status(orch), **({'groups': groups} if groups else {})})
@@ -407,7 +407,7 @@ async def autonomy_status():
     orch = get_orch()
     if not orch:
         return JSONResponse({"error": "not initialized"}, status_code=503)
-    return nocache_json({
+    return shown_json({
         "stats": orch.autonomy_queue.stats(),
         "interrupt_budget_remaining": orch.autonomy.budget.remaining(),
         "interrupt_budget_per_day": orch.autonomy.budget.per_day,
@@ -510,7 +510,7 @@ async def autonomy_submit(body: AutonomyTaskBody, request: Request):
         # Return committed durable IDs, never raw exception text or an implied approval.
         return nocache_json({"error": "approval deadline elapsed",
                              "expired_task_ids": [task.id for task in exc.batch.tasks]}, status_code=409)
-    return nocache_json({"ok": True, "task": task.to_dict()})
+    return shown_json({"ok": True, "task": task.to_dict()})
 
 
 @router.post('/autonomy/tasks/groups/{group_id}/reject', dependencies=[Depends(admin_guard)])
@@ -528,7 +528,7 @@ async def autonomy_reject_group(group_id: str, body: AutonomyGroupRejectBody):
         return error_json(exc, 409, "approval group changed")
     if rejected is None:
         return JSONResponse({'error': 'approval group changed'}, status_code=409)
-    return nocache_json({'ok': True, 'tasks': [task.to_dict() for task in rejected]})
+    return shown_json({'ok': True, 'tasks': [task.to_dict() for task in rejected]})
 
 
 @router.post("/autonomy/tasks/{task_id}/decision", dependencies=[Depends(admin_guard)])
@@ -537,16 +537,18 @@ async def autonomy_decide(task_id: int, body: AutonomyDecisionBody):
     orch = get_orch()
     if not orch:
         return JSONResponse({"error": "not initialized"}, status_code=503)
-    from agents.core.autonomy.queue import TaskQueueError
+    from agents.core.autonomy.queue import EditHoldsMask, TaskQueueError
     try:
         with responder_scope(Responder.owner_web()):
             task = await orch.autonomy.apply_decision(
                 task_id, body.action.strip().lower(), decided_by="admin", payload=body.payload,
                 reason=body.reason,
             )
+    except EditHoldsMask as e:
+        return error_json(e, 409, EditHoldsMask.__doc__)
     except TaskQueueError as e:
         return error_json(e, 409, "decision could not be applied")
-    return nocache_json({"ok": True, "task": task.to_dict()})
+    return shown_json({"ok": True, "task": task.to_dict()})
 
 
 def _consent_admin_current(request: Request, orch) -> bool:
@@ -593,7 +595,7 @@ async def autonomy_consent(task_id: int, body: AutonomyConsentBody, request: Req
         return error_json(exc, 409, 'consent offer changed')
     if result is None:
         return JSONResponse({'error': 'consent offer changed'}, status_code=409)
-    return nocache_json({'ok': True, 'tasks': [task.to_dict() for task in result.tasks]})
+    return shown_json({'ok': True, 'tasks': [task.to_dict() for task in result.tasks]})
 
 
 @router.get("/autonomy/brief", dependencies=[Depends(admin_guard)])
@@ -821,7 +823,7 @@ async def autonomy_approvals():
                   **_mode_projection(orch, t)} for t in pending]
     reversible = [t for t in annotated if t["reversible"]]
     irreversible = [t for t in annotated if not t["reversible"]]
-    return nocache_json({
+    return shown_json({
         "pending": annotated,
         "mode": approval_mode.global_mode(orch),
         "recalled_waiting": _recalled_waiting(orch),

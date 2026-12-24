@@ -95,6 +95,7 @@ from typing import Any
 
 from .capability_manifests import RollbackContract
 from .learning.core_block import CHAR_BUDGETS
+from .security.store_scrub import scrub_stored_text
 
 logger = logging.getLogger("jarvis.memory_tool")
 
@@ -238,6 +239,8 @@ def _clean_text(raw: Any, index: int, field: str) -> str:
             or strip_format_chars(text) != text):
         raise MemoryToolError("memory_bad_text",
                               f"operation {index}: {field} holds a control or invisible character")
+    if field != "old_text":          # which quotes a saved fact, as it is
+        text = scrub_stored_text(text)     # H495: a saved fact is in every later prompt
     if not text:
         raise MemoryToolError("memory_bad_text", f"operation {index}: {field} is empty")
     if len(text) > MAX_FACT_CHARS:

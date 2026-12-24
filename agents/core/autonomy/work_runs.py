@@ -66,6 +66,7 @@ from typing import Any
 
 from agents.core.paths import data_path
 from agents.core.persistence.migrations import apply_migrations, column_adder
+from agents.core.security.store_seal import SealedConnection, seal_earlier
 
 logger = logging.getLogger("jarvis.work_runs")
 
@@ -509,11 +510,12 @@ class WorkRunLedger:
         self._lock = threading.Lock()
         if str(self.path) != ":memory:":
             self.path.parent.mkdir(parents=True, exist_ok=True)
-        self._conn = sqlite3.connect(str(self.path), check_same_thread=False)
+        self._conn = sqlite3.connect(str(self.path), check_same_thread=False, factory=SealedConnection)
         self._conn.row_factory = sqlite3.Row
         self._conn.execute("PRAGMA journal_mode=WAL")
         self._conn.execute("PRAGMA synchronous=NORMAL")
         apply_migrations(self._conn, MIGRATIONS, name="work_runs")
+        seal_earlier(self._conn, "work_runs.db")
 
     def close(self) -> None:
         with self._lock:

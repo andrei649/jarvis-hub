@@ -70,6 +70,8 @@ def _replace_locked(store, items):
 
 
 class DecayMemory(JsonStore):
+    sealed = False   # what comes here is masked already (H495)
+
     def __init__(self, path: str | Path = DEFAULT_PATH, decay: float = DEFAULT_DECAY) -> None:
         self._review_scope = secrets.token_bytes(32)
         self.decay = decay

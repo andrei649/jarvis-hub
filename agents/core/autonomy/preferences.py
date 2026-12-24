@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Optional
 
 from agents.core.paths import data_path
+from agents.core.security.store_seal import SealedConnection
 
 logger = logging.getLogger("jarvis.autonomy.preferences")
 
@@ -45,7 +46,7 @@ class PreferenceStore:
         self._lock = threading.Lock()
 
     def initialize(self) -> "PreferenceStore":
-        self._conn = sqlite3.connect(self.db_path, check_same_thread=False)
+        self._conn = sqlite3.connect(self.db_path, check_same_thread=False, factory=SealedConnection)
         self._conn.row_factory = sqlite3.Row
         self._conn.execute("""
             CREATE TABLE IF NOT EXISTS preferences (

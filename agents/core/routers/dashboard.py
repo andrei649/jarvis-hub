@@ -36,7 +36,7 @@ from agents.core.app_state import get_orch
 from agents.core.memory_tool import MAX_FACT_CHARS
 from agents.core.routers._deps import admin_guard, presented_capability, user_guard
 from agents.core.session_access import without_words
-from agents.core.web_helpers import nocache_json
+from agents.core.web_helpers import nocache_json, shown_json
 
 logger = logging.getLogger("jarvis.web")
 
@@ -176,7 +176,7 @@ async def get_tasks(
 
     # Format and enrich tasks for both backend model schema and frontend React network/widgets schema
     def format_task(t):
-        d = t.to_dict() if hasattr(t, "to_dict") else dict(t)
+        d = t.to_view() if hasattr(t, "to_view") else dict(t)
         # TASK-5: this is a USER-tier surface; the raw row carries the full payload
         # and result (email drafts, writeback bodies) that every /autonomy/* read
         # keeps admin-only. Titles/decisions/status only — never payload/result.
@@ -269,7 +269,7 @@ async def dashboard_today(days: int = Query(1, ge=1, le=30), limit: int = Query(
                      else item for item in body["items"]]
     if drift:
         body["drift"] = drift
-    return nocache_json(body)
+    return shown_json(body)
 
 
 # ── H046: one learned entry of the timeline, by its id (Hermes `hermes journey`) ─────

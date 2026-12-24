@@ -191,7 +191,9 @@ def human_title(raw: object) -> str:
     :data:`MAX_HUMAN_TITLE_CHARS`, or ``""`` when it is blank, too long or not text."""
     if not isinstance(raw, str):
         return ""
-    title = _clean_line(raw)
+    from .security.store_scrub import scrub_stored_text
+
+    title = scrub_stored_text(_clean_line(raw))      # H495: a title is shown in every list
     return title if 0 < len(title) <= MAX_HUMAN_TITLE_CHARS else ""
 
 

@@ -173,6 +173,7 @@ from agents.core.paths import (
     profiles_root,
     user_skills_dir,
 )
+from agents.core.security.store_seal import open_file, seal_file, sealed_size
 from agents.core.tool_result_store import SPILL_DIRNAME as _SPILL_DIRNAME
 from agents.core.tool_result_store import is_reference as _is_spill_reference
 from agents.core.tool_rpc import (
@@ -945,6 +946,8 @@ class SnapshotStore:
 
     def _persist_captured(self, target: Path, *, existed: bool, data: bytes,
                           mode: int, now: float | None) -> Snapshot:
+        from .file_checkpoint_history import MAX_CAPTURE_BYTES
+
         sha = hashlib.sha256(data).hexdigest()
         snap = Snapshot(
             path=str(target), existed=existed, blob_sha=sha, size=len(data),
@@ -955,7 +958,8 @@ class SnapshotStore:
         blobs.mkdir(parents=True, exist_ok=True, mode=0o700)
         blob = self._blob_path(sha)
         if not blob.exists():
-            _atomic_write(blob, data, mode=0o600)
+            # H495: the copy of a file that holds a credential is encrypted.
+            _atomic_write(blob, seal_file(data, cap=MAX_CAPTURE_BYTES), mode=0o600)
         # Capture already knows the exact size. A corrupt existing blob must
         # not expand a bounded preimage into an unbounded verification read.
         from .checkpoint_windows_write import is_reparse_or_link
@@ -966,10 +970,11 @@ class SnapshotStore:
                      | getattr(os, "O_NONBLOCK", 0))
         try:
             info = os.fstat(fd)
-            if not stat.S_ISREG(info.st_mode) or info.st_size != len(data):
+            longest = max(len(data), min(sealed_size(len(data)), MAX_CAPTURE_BYTES))
+            if not stat.S_ISREG(info.st_mode) or info.st_size > longest:
                 raise OSError("snapshot verification failed")
             with os.fdopen(os.dup(fd), "rb") as handle:
-                if handle.read(len(data) + 1) != data:
+                if open_file(handle.read(longest + 1)) != data:
                     raise OSError("snapshot verification failed")
         finally:
             os.close(fd)
@@ -998,7 +1003,7 @@ class SnapshotStore:
 
     def blob(self, snap: Snapshot) -> bytes | None:
         try:
-            data = self._blob_path(snap.blob_sha).read_bytes()
+            data = open_file(self._blob_path(snap.blob_sha).read_bytes())
         except OSError:
             return None
         if hashlib.sha256(data).hexdigest() != snap.blob_sha:

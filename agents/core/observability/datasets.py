@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Awaitable, Callable, Optional
 
 from agents.core.paths import data_path
+from agents.core.security.store_seal import open_text, seal_text
 
 from .eval import EvalCase, EvalHarness
 
@@ -119,7 +120,7 @@ class DatasetStore:
         path = self._version_file(name, version)
         with path.open("w", encoding="utf-8") as fh:
             for case in cases:
-                fh.write(json.dumps(case, ensure_ascii=False) + "\n")
+                fh.write(seal_text(json.dumps(case, ensure_ascii=False)) + "\n")      # H495
         return version
 
     def load(self, name: str, version: Optional[int] = None) -> list[dict]:
@@ -132,7 +133,7 @@ class DatasetStore:
         if not path.exists():
             return []
         cases = []
-        for line in path.read_text(encoding="utf-8").splitlines():
+        for line in open_text(path.read_text(encoding="utf-8")).splitlines():
             line = line.strip()
             if line:
                 cases.append(json.loads(line))
@@ -170,7 +171,7 @@ class DatasetStore:
         if not path.exists():
             return []
         out = []
-        for line in path.read_text(encoding="utf-8").splitlines():
+        for line in open_text(path.read_text(encoding="utf-8")).splitlines():
             line = line.strip()
             if line:
                 out.append(json.loads(line))
@@ -210,7 +211,7 @@ class DatasetStore:
             record.update(judge(record))
         self._dir(name).mkdir(parents=True, exist_ok=True)
         with self._runs_file(name).open("a", encoding="utf-8") as fh:
-            fh.write(json.dumps(record, ensure_ascii=False) + "\n")
+            fh.write(seal_text(json.dumps(record, ensure_ascii=False)) + "\n")
         return run_id
 
     def runs(self, name: str, last_n: int = 20) -> list[dict]:

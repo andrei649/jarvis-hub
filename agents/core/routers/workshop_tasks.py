@@ -22,6 +22,7 @@ from agents.core.llm.auxiliary_text import MAX_ONESHOT_CHARS, AuxiliaryBackendFa
 from agents.core.persistence.shared_file import one_writer
 from agents.core.routers._deps import user_guard
 from agents.core.routers.workshop_studio import _generate_revision, _validate_generated_content
+from agents.core.security.store_seal import SealedConnection
 from agents.core.web_helpers import nocache_json
 from agents.core.workshop_studio import (
     WorkshopStudioError,
@@ -46,7 +47,7 @@ _STEP_PREFIX_RE = re.compile(r"^\s*(?:[-*•]|\d+[.)])\s*")
 
 
 def _result_db(missions):
-    return sqlite3.connect(missions.db_path, timeout=5)
+    return sqlite3.connect(missions.db_path, timeout=5, factory=SealedConnection)
 
 
 def _ensure_schema(missions) -> None:

@@ -36,6 +36,8 @@ from pathlib import Path
 from typing import Any, Optional
 
 from agents.core.paths import data_path
+from agents.core.security.store_scrub import scrub_stored_text
+from agents.core.security.store_seal import SealedConnection, seal_earlier
 
 logger = logging.getLogger("jarvis.autonomy.missions")
 
@@ -144,7 +146,7 @@ class MissionStore:
 
     # ── lifecycle ─────────────────────────────────────────────────
     def initialize(self) -> "MissionStore":
-        self._conn = sqlite3.connect(self.db_path, check_same_thread=False)
+        self._conn = sqlite3.connect(self.db_path, check_same_thread=False, factory=SealedConnection)
         self._conn.row_factory = sqlite3.Row
         self._conn.execute("PRAGMA journal_mode=WAL")
         self._conn.execute("PRAGMA synchronous=NORMAL")
@@ -177,6 +179,7 @@ class MissionStore:
         self._conn.execute("CREATE INDEX IF NOT EXISTS idx_missions_status ON missions(status, id)")
         self._conn.execute("CREATE INDEX IF NOT EXISTS idx_mission_events_mid ON mission_events(mission_id, id)")
         self._conn.commit()
+        seal_earlier(self._conn, "missions.db")
         return self
 
     def close(self) -> None:
@@ -320,7 +323,7 @@ class MissionStore:
         mission_dir = (self._artifact_root / str(mission_id))
         mission_dir.mkdir(parents=True, exist_ok=True)
         path = mission_dir / safe
-        path.write_text(content or "", encoding="utf-8")
+        path.write_text(scrub_stored_text(content or ""), encoding="utf-8")      # H495: read, never run
         self._event(mission_id, "artifact", safe)
         return str(path)
 

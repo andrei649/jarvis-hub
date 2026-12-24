@@ -27,7 +27,7 @@ from agents.core.app_state import get_orch
 from agents.core.hub_gateways import LOCAL_ID, GatewayError, address, registry
 from agents.core.routers._deps import admin_guard, presented_capability
 from agents.core.security.browser_session import same_origin
-from agents.core.web_helpers import nocache_json
+from agents.core.web_helpers import nocache_json, shown_json
 
 #: Names the failure of a gateway request to the page, so it can tell this hub's answer about
 #: the wire from an answer of the far hub.
@@ -175,13 +175,13 @@ def _own_address(request: Request, body: BaseModel) -> None:
 @router.get("/api/gateways")
 async def gateways_list():
     """Saved gateways, the primary one and the launch mode. No access key, no header value."""
-    return nocache_json(await _do(registry().listing))
+    return shown_json(await _do(registry().listing))
 
 
 @router.get("/api/gateways/launch")
 async def gateways_launch():
     """The gateway a new desktop window opens on; ``null`` for this hub."""
-    return nocache_json({"gateway": await _do(registry().launch_target)})
+    return shown_json({"gateway": await _do(registry().launch_target)})
 
 
 @router.get("/api/gateways/ssh-hosts")
@@ -193,7 +193,7 @@ async def gateways_ssh_hosts():
 @router.get("/api/gateways/updates")
 async def gateways_updates():
     """The last update asked of each gateway from here, and how it stands."""
-    return nocache_json(await _do(updates.listing))
+    return shown_json(await _do(updates.listing))
 
 
 @router.post("/api/gateways/updates")
@@ -207,7 +207,7 @@ async def gateways_update_all(request: Request):
 async def gateways_launch_mode(body: LaunchBody):
     """Open new windows on the primary gateway, or on the last one used."""
     await _do(registry().set_launch_mode, body.launch_mode)
-    return nocache_json(await _do(registry().listing))
+    return shown_json(await _do(registry().listing))
 
 
 @router.post("/api/gateways")
@@ -215,7 +215,7 @@ async def gateways_add(body: GatewayBody, request: Request):
     """Save a gateway. Nothing is contacted: it stays untested until the owner tests it."""
     _own_address(request, body)
     await _may_issue(request, body.label)
-    return nocache_json({"gateway": await _do(registry().create, body.model_dump())}, status_code=201)
+    return shown_json({"gateway": await _do(registry().create, body.model_dump())}, status_code=201)
 
 
 @router.put("/api/gateways/{gateway_id}")
@@ -226,7 +226,7 @@ async def gateways_edit(gateway_id: str, body: GatewayEdit, request: Request):
     entry, changed = await _do(registry().update, gateway_id, body.model_dump(exclude_none=True))
     if changed:
         await links.close(gateway_id)
-    return nocache_json({"gateway": entry})
+    return shown_json({"gateway": entry})
 
 
 @router.delete("/api/gateways/{gateway_id}")
@@ -235,7 +235,7 @@ async def gateways_remove(gateway_id: str):
     await _do(registry().remove, gateway_id)
     await links.close(gateway_id)
     await _do(updates.forget, gateway_id)
-    return nocache_json(await _do(registry().listing))
+    return shown_json(await _do(registry().listing))
 
 
 @router.post("/api/gateways/{gateway_id}/test")
@@ -307,7 +307,7 @@ async def gateways_update_follow(gateway_id: str):
 async def gateways_primary(gateway_id: str):
     """Make a gateway primary; refused unless it just passed its test."""
     await _do(registry().set_primary, gateway_id)
-    return nocache_json(await _do(registry().listing))
+    return shown_json(await _do(registry().listing))
 
 
 @router.post("/api/gateways/{gateway_id}/use")

@@ -50,6 +50,7 @@ from urllib.parse import urlsplit
 
 from agents.core.env_config import env_str
 from agents.core.paths import data_path
+from agents.core.security.store_seal import open_text, seal_text
 from agents.core.skills import transfer
 
 logger = logging.getLogger("jarvis.e2e_sync")
@@ -155,9 +156,10 @@ def sync_enabled() -> bool:
     return env_flag(_ENV_FLAG)
 
 
-def _write_private_json(path: Path, payload: dict[str, Any]) -> None:
+def _write_private_json(path: Path, payload: dict[str, Any], *, sealed: bool = False) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    raw = json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True).encode("utf-8")
+    text = json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True)
+    raw = (seal_text(text) if sealed else text).encode("utf-8")      # H495
     fd, tmp_name = tempfile.mkstemp(dir=str(path.parent), prefix=".sync_", suffix=".tmp")
     tmp_path = Path(tmp_name)
     try:
@@ -421,7 +423,7 @@ class E2ESync:
         if not path.is_file():
             return
         try:
-            doc = json.loads(path.read_text(encoding="utf-8"))
+            doc = json.loads(open_text(path.read_text(encoding="utf-8")))
         except (OSError, ValueError):
             return
         if not isinstance(doc, dict):
@@ -472,7 +474,7 @@ class E2ESync:
             payload["org"] = dict(self._org)
             payload["org_skills"] = sorted(self._org_skills)
         try:
-            _write_private_json(path, payload)
+            _write_private_json(path, payload, sealed=True)
         except OSError:
             logger.debug("could not persist e2e_sync_state.json", exc_info=True)
 

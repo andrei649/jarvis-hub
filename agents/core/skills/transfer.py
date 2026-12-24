@@ -43,6 +43,7 @@ from pathlib import Path
 from typing import Any
 
 from agents.core import archive_safe
+from agents.core.security.store_seal import SealedConnection
 
 from . import mutation_ledger, package_scan, signing
 from .validate import SkillDocumentInvalid, declared_name, require_valid
@@ -384,7 +385,7 @@ class SkillInbox:
             os.close(os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600))
         if not stat.S_ISREG(self.path.lstat().st_mode):
             raise sqlite3.OperationalError("the inbox is not a plain file")
-        conn = sqlite3.connect(self.path, timeout=10, isolation_level=None)
+        conn = sqlite3.connect(self.path, timeout=10, isolation_level=None, factory=SealedConnection)      # H495
         try:
             conn.row_factory = sqlite3.Row
             conn.execute("BEGIN IMMEDIATE")

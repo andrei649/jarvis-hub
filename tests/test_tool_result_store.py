@@ -449,6 +449,9 @@ def test_stream_flush_failure_closes_the_handle_before_cleanup(tmp_path):
     handle = stream._handle
 
     class FailedFlush:
+        def write(self, data):
+            return len(data)
+
         def flush(self):
             raise OSError("simulated flush failure")
 

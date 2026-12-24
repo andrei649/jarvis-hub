@@ -56,6 +56,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from agents.core.security.store_seal import open_text, seal_text
+
 from . import switches
 
 logger = logging.getLogger("jarvis.skills.bundles")
@@ -231,7 +233,7 @@ def _parse(path: Path, info: os.stat_result | OSError) -> Bundle:
     if len(raw) > MAX_FILE_BYTES:
         raise BundleError("too_large", f"more than {MAX_FILE_BYTES:,} bytes")
     try:
-        data = yaml.safe_load(raw.decode("utf-8"))
+        data = yaml.safe_load(open_text(raw.decode("utf-8")))
     except (UnicodeDecodeError, yaml.YAMLError):
         raise BundleError("invalid_yaml", "not UTF-8 YAML") from None
     if not isinstance(data, Mapping):
@@ -378,7 +380,7 @@ def save(name: Any, members: Any, *, description: Any = "", instruction: Any = N
         if instruction is None:
             instruction = existing.instruction if existing is not None else ""
         instruction = clean_instruction(instruction)
-        data = _dump(name, members, description, instruction)
+        data = seal_text(_dump(name, members, description, instruction).decode("utf-8")).encode("utf-8")      # H495
         if len(data) > MAX_FILE_BYTES:
             raise BundleError("too_large", f"the bundle file would be more than {MAX_FILE_BYTES:,} bytes")
         if existing is not None and (not os.path.lexists(existing.path)

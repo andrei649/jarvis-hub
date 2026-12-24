@@ -33,7 +33,7 @@ from typing import Awaitable, Callable, Optional
 
 from ..action_origin import current_action_origin
 from ..ambient.policy import AttentionDeliveryBroker, AttentionLedger
-from ..security import taint
+from ..security import store_seal, taint
 from . import irreversible
 from .mediation import (
     CANNOT_BE_SIGNED,
@@ -48,6 +48,7 @@ from .owner_once_execution import _worker_scope, owner_once_current
 from .policy import ACT, ASK, NOTIFY, AutonomyPolicy, RiskTier
 from .queue import (
     MAX_ATTEMPTS,
+    EditHoldsMask,
     MediationStateUnavailable,
     Task,
     TaskNotSignable,
@@ -945,6 +946,8 @@ class AutonomyWorker:
     def execution_allowed(self, task: Task) -> bool:
         """Guard a TaskExecutor call with the worker's private validated-claim context."""
 
+        if task.unopened():
+            return False                       # H495: these are not the arguments that were approved
         try:
             persisted = self.queue.get(getattr(task, 'id', 0))
             marker = getattr(self.queue, 'consent_task_marker', None)
@@ -2849,6 +2852,10 @@ class AutonomyWorker:
         return not callable(handles) or handles(task.kind) is not False
 
     async def _execute(self, task: Task) -> dict:
+        if task.unopened():
+            raise TaskQueueError(
+                "this task holds a credential that was encrypted with a key this hub no longer has "
+                "(security/secrets.enc.key or JARVIS_SECRET_KEY), so it did not run; ask for it again")
         if self.executor is None:
             # No executor wired → no-op success so the loop is observable.
             return {"status": "noop", "note": "no executor configured"}
@@ -3120,6 +3127,11 @@ class AutonomyWorker:
         elif action == "edit":
             if payload is not None:
                 edited = self.queue.get(task_id)
+                try:
+                    # H495: the screen showed the arguments with their credentials masked.
+                    payload = store_seal.restore_edit(edited.payload, payload)
+                except store_seal.MaskedEdit:
+                    raise EditHoldsMask(EditHoldsMask.__doc__) from None
                 edited_origin = self._effective_origin(edited.origin)
                 marked_payload, tainted = self._mark_payload_for_origin(
                     payload,

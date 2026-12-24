@@ -18,7 +18,7 @@ from agents.core.routers._deps import admin_guard, audit_capability, presented_c
 from agents.core.routers._component import component_unavailable, require_component
 
 from agents.core.session_access import INTENT_WORDS, without_words
-from agents.core.web_helpers import nocache_json
+from agents.core.web_helpers import nocache_json, shown_json
 from agents.core.app_state import get_orch
 
 logger = logging.getLogger("jarvis.web")
@@ -350,7 +350,7 @@ async def kill_switch_details():
     _, kill, err = require_component("kill_switch", "kill-switch not available")
     if err is not None:
         return err
-    return nocache_json(kill.status())
+    return shown_json(kill.status())
 
 
 @router.post("/api/security/kill-switch", dependencies=[Depends(admin_guard)])
@@ -431,7 +431,8 @@ async def audit_intent(limit: int = Query(100, ge=1, le=1000)):
     _, log, err = require_component("intent_log", "intent log not available")
     if err is not None:
         return err
-    return nocache_json({"verify": log.verify(), "entries": without_words(
+    # H495: an entry from before the scrub is signed as it is; it is masked where it is shown.
+    return shown_json({"verify": log.verify(), "entries": without_words(
         log.list(limit), *INTENT_WORDS, "metadata")})       # H435: metadata repeats the call's own fields
 
 

@@ -114,7 +114,9 @@ from .bench import LatencyBenchmark
 from .plugin_gate import PermissionGate
 from .security import GuardrailsEngine, bind_guardrails
 from .security.audit import AuditLogger
+from .security.log_redaction import scrub_record  # H495: what is kept of a turn
 from .security.recall_taint import mark_turn_recall_tainted
+from .security.store_scrub import scrub_stored_text
 from .learning.memory_proposals import (
     RECALLED_UNPROVEN,
     close_unproven_reads,
@@ -4479,7 +4481,7 @@ class Orchestrator:
         if not local_turn.held():               # /retry sends a message again, to any model
             self._note_own_message(text)
         self._begin_chat_outcomes()
-        self._title_session(local_turn.storable(text), channel)   # H413: a first message names the session
+        self._title_session(scrub_stored_text(local_turn.storable(text)), channel)   # H413: a first message names the session
         turn_tools.begin()          # H441: the reply records the tools this turn calls
         await _begin_project_context(self)   # H594: the project's convention files
 
@@ -7125,6 +7127,9 @@ class Orchestrator:
         append_receipt = await self.memory.add_turn(
             self.session_id, "assistant", synthesized, agent_id=responder_id, **turn_fields)
         local_hold.note_reply(contributors)
+        # H495: the conversation masked its copy; so does everything kept or logged from here
+        # on (the plan, the checkpoint, the traces, the lessons). The caller still has the reply.
+        text, synthesized, responses = await asyncio.to_thread(scrub_record, (text, synthesized, responses))
         await Orchestrator._open_turn_title(self, contributors)
         state = _TURN_CHAT_OUTCOMES.get()
         if state is not None and not failed:
@@ -7216,7 +7221,7 @@ class Orchestrator:
             await self.memory.add_turn(session_id, "user", user_text, channel="web", media=media,
                                        **Orchestrator._exchange_mark(self, local_hold.ask))
             Orchestrator._note_turn_agents(self, [agent_id])
-            self._title_session(question, "web")
+            self._title_session(scrub_stored_text(question), "web")
             await self._complete_llm_turn(
                 text=question, intent=intent, plugin_data={},
                 responses={agent_id: answer}, synthesized=answer,
@@ -7985,7 +7990,9 @@ class Orchestrator:
         A message is saved before its prompt is built, and the prompt ends with it: as the
         last line of the history it would be there twice (D44). The same message sent just
         before and never answered (the hub stopped in the middle) is the same request, so it
-        goes as well. Anything with a reply after it stays."""
+        goes as well. Anything with a reply after it stays. The history holds the message
+        without its credentials (H495)."""
+        text = scrub_stored_text(text)
         sid = self.session_id if "_session_id_default" in self.__dict__ else None
         if sid in getattr(getattr(getattr(self, "memory", None), "conversation", None), "foreign_origins", {}):
             from .foreign_history import render_turn

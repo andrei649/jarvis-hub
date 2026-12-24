@@ -122,9 +122,10 @@ def _strings(value: Any) -> Iterable[str]:
 def unportable_text(value: Any, *, prose: bool = False) -> str | None:
     """Why *value* must stay on its computer, or None. *prose* (a persona, a prompt, a
     skill) may name a web address; a stored value may not."""
+    from agents.core.security.store_seal import unopened
     from agents.core.settings_db import _looks_like_credential
 
-    if _looks_like_credential(value):
+    if _looks_like_credential(value) or unopened(value):       # H495: read from the file, so still sealed
         return HAS_KEY
     if prose:
         return None

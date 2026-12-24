@@ -54,6 +54,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from ..security.store_seal import SealedConnection
 from .pipelines import piped_commands
 from .threat_rules import CRITICAL, HIGH, LOW, MEDIUM, RULES, SEVERITIES, ThreatRule, starts_command
 
@@ -872,7 +873,7 @@ class ScanStore:
     @contextlib.contextmanager
     def _open(self) -> Iterator[sqlite3.Connection]:
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        conn = sqlite3.connect(str(self.path), timeout=30)
+        conn = sqlite3.connect(str(self.path), timeout=30, factory=SealedConnection)
         try:
             conn.row_factory = sqlite3.Row
             conn.executescript(_SCHEMA)

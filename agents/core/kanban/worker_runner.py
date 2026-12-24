@@ -34,6 +34,7 @@ def _check_ownership(context):
         path = kb.kanban_db_path(board=context.board)
         with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
             conn.row_factory = sqlite3.Row
+            conn.text_factory = kb._lossy_text
             task = kb.get_task(conn, context.task_id)
             run = kb.get_run(conn, context.run_id)
     except (OSError, sqlite3.Error, ValueError, PermissionError) as exc:

@@ -41,6 +41,7 @@ from pathlib import Path
 from typing import Any
 
 from agents.core.persistence.shared_file import one_writer
+from agents.core.security.store_seal import SealedConnection
 
 logger = logging.getLogger("jarvis.verify.evidence")
 
@@ -124,7 +125,7 @@ def set_db_path(path: Path | None) -> None:
 def _connect() -> sqlite3.Connection:
     path = db_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(path), timeout=5)
+    conn = sqlite3.connect(str(path), timeout=5, factory=SealedConnection)
     conn.row_factory = sqlite3.Row
     for ddl in _SCHEMA:
         conn.execute(ddl)

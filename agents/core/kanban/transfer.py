@@ -26,6 +26,9 @@ from contextlib import closing, suppress
 from pathlib import Path
 
 from agents.core import archive_safe
+from agents.core.security.log_redaction import scrub_record
+from agents.core.security.store_scrub import scrub_stored_text
+from agents.core.security.store_seal import mask_database, open_text
 
 from .cli_upstream.board_selection import select_board
 from .context import require_context, require_mutation
@@ -209,11 +212,13 @@ def export_board_archive(
     # The board's own words only: its default folder and project are this computer's.
     known = kb.read_board_metadata(norm_slug)
     meta = {"slug": norm_slug, **{key: known.get(key) for key in ("name", "description", "icon", "color", "created_at")}}
-    meta_bytes = (json.dumps(meta, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+    # H495: an exported board goes somewhere else, so its credentials are masked in it.
+    meta_bytes = (json.dumps(scrub_record(meta), indent=2, ensure_ascii=False) + "\n").encode("utf-8")
 
     tasks_count = 0
     comments_count = 0
     attachment_files_count = 0
+    sent_as: dict[str, int] = {}                # the attachment a file belongs to, by ``<card>/<name>``
 
     with tempfile.TemporaryDirectory() as tmpdir:
         snap_db = Path(tmpdir) / "kanban.db"
@@ -223,7 +228,8 @@ def export_board_archive(
             closing(sqlite3.connect(snap_db)) as dst_conn,
         ):
             src_conn.backup(dst_conn)
-            dst_conn.text_factory = kb._lossy_text
+            # Not the board's own reader: that one opens what is encrypted, and here it must be masked.
+            dst_conn.text_factory = _as_stored
             tasks_count = int(dst_conn.execute("SELECT COUNT(*) FROM tasks").fetchone()[0])
             comments_count = int(dst_conn.execute("SELECT COUNT(*) FROM task_comments").fetchone()[0])
             cards = {row[0] for row in dst_conn.execute("SELECT id FROM tasks")}
@@ -233,8 +239,9 @@ def export_board_archive(
                 dst_conn.execute("DELETE FROM task_attachments")
             for ident, task_id, stored in dst_conn.execute("SELECT id, task_id, stored_path FROM task_attachments").fetchall():
                 dst_conn.execute("UPDATE task_attachments SET stored_path = ? WHERE id = ?",
-                                 (f"{task_id}/{ntpath.basename(stored)}", ident))
-            dst_conn.commit()
+                                 (f"{task_id}/{_name_to_send(ntpath.basename(open_text(stored)), ident)}", ident))
+                sent_as[f"{task_id}/{ntpath.basename(open_text(stored))}"] = ident
+            mask_database(dst_conn)                              # it commits
             # What was taken out is still in the file's free pages until it is written anew.
             dst_conn.execute("PRAGMA journal_mode=DELETE")
             dst_conn.execute("VACUUM")
@@ -246,8 +253,10 @@ def export_board_archive(
                 files = [fp for fp in archive_safe.collect_regular_files(att_root)[0]
                          if _belongs_to(fp.relative_to(att_root), cards)]
                 attachment_files_count = len(files)
-                for fp in files:
-                    archive_files.append((fp, f"attachments/{fp.relative_to(att_root).as_posix()}"))
+                for number, fp in enumerate(files):
+                    rel = fp.relative_to(att_root)
+                    name = _name_to_send(rel.name, sent_as.get(rel.as_posix(), f"left-{number}"))
+                    archive_files.append((fp, f"attachments/{rel.with_name(name).as_posix()}"))
         if include_logs:
             log_root = require_scoped_path(kb.worker_logs_dir(norm_slug))
             if log_root.is_dir():
@@ -275,6 +284,17 @@ def export_board_archive(
             "attachment_files": attachment_files_count,
         },
     }
+
+
+def _as_stored(raw: bytes) -> str:
+    """A text of the database as the file has it, encrypted parts too; a damaged byte does not stop it."""
+    return raw.decode("utf-8", errors="replace")
+
+
+def _name_to_send(name: str, ident: int | str) -> str:
+    """What a file is called in the archive: its own name, or one made from *ident* when its name
+    holds a credential (H495). A mask is no file name everywhere, and two of them could be the same."""
+    return name if scrub_stored_text(name) == name else f"attachment-{ident}"
 
 
 def _belongs_to(rel: Path, cards: set[str]) -> bool:

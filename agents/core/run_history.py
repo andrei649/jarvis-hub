@@ -24,6 +24,8 @@ DEFAULT_PATH = data_path("run_history.json")
 
 
 class RunHistory(JsonStore):
+    sealed = False   # what comes here is masked already (H495)
+
     def __init__(self, path: str | Path = DEFAULT_PATH, max_per_agent: int = MAX_PER_AGENT) -> None:
         self.max_per_agent = max_per_agent
         super().__init__(path)

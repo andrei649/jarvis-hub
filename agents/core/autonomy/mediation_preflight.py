@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import time
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from contextlib import closing
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -20,6 +20,7 @@ from agents.core.autonomy.mediation import DetachedHMACSigner, MonotonicHeadAnch
 from agents.core.autonomy.mediation_head_store import MEDIATION_MODES, FileMediationHeadStore
 from agents.core.autonomy.queue import TaskQueue
 from agents.core.env_config import truthy
+from agents.core.security import store_seal
 from agents.core.security.anchor import sign_with_key, signing_key_paths
 
 #: Every kind the program itself can put on the queue. A tool of a connected MCP server
@@ -82,12 +83,13 @@ class Preflight:
     problems: list[Problem] = field(default_factory=list)
 
 
-def _copy_in_memory(path: Path) -> sqlite3.Connection | None:
+def _copy_in_memory(path: Path, read: Callable[[bytes], str]) -> sqlite3.Connection | None:
     """*path* copied into memory, None when there is no such file.
 
     A database that no program has open has no ``-wal`` file; it is opened as immutable,
     because an ordinary read-only connection leaves two new files beside it."""
     held = sqlite3.connect(":memory:", check_same_thread=False)
+    held.text_factory = read         # H495: a credential in a row is encrypted in the file and signed as it was
     try:
         if not path.exists():
             held.close()
@@ -162,7 +164,7 @@ def _signing_key(environ: Mapping[str, str], data_root: Path) -> tuple[str, str,
     return "none_yet", str(paths[0]), None
 
 
-def _start_up(data_root: Path, target: str, key: bytes) -> tuple[_Rehearsal, bool]:
+def _start_up(data_root: Path, target: str, key: bytes, read: Callable[[bytes], str]) -> tuple[_Rehearsal, bool]:
     """The queue started on a copy, and whether its signed record is whole. A running hub
     moves the head file and the database one after the other, so a mismatch is read again."""
     signer = DetachedHMACSigner(lambda payload: sign_with_key(key, payload))
@@ -170,7 +172,7 @@ def _start_up(data_root: Path, target: str, key: bytes) -> tuple[_Rehearsal, boo
     for attempt in range(3):
         if attempt:
             time.sleep(0.05)
-        copy = _copy_in_memory(data_root / "autonomy.db")
+        copy = _copy_in_memory(data_root / "autonomy.db", read)
         try:
             held = [store.load()]
         except Exception:  # noqa: BLE001 — absent or not a head: the store reads both as none
@@ -195,9 +197,9 @@ def _start_up(data_root: Path, target: str, key: bytes) -> tuple[_Rehearsal, boo
     return queue, whole
 
 
-def _job_kinds(data_root: Path) -> dict[str, str]:
+def _job_kinds(data_root: Path, read: Callable[[bytes], str]) -> dict[str, str]:
     """``{kind: who asks}`` for the enabled scheduled jobs that queue a task."""
-    copy = _copy_in_memory(data_root / "autonomy" / "jobs.db")
+    copy = _copy_in_memory(data_root / "autonomy" / "jobs.db", read)
     if copy is None:
         return {}
     with closing(copy):
@@ -238,6 +240,7 @@ def preflight(environ: Mapping[str, str], data_root: Path) -> Preflight:
     found = Preflight(mode=mode, target="enforce" if mode == "off" else mode,
                       kernel_on=truthy(environ.get("JARVIS_ACTION_KERNEL")))
     add = found.problems.append
+    read = store_seal.reader(data_root, environ.get("JARVIS_SECRET_KEY") or "")
     if not found.kernel_on:
         add(Problem("kernel_off", "the Action Kernel is off, so every new task that needs a signed record "
                     "is refused", "set JARVIS_ACTION_KERNEL=1 and restart the hub"))
@@ -260,13 +263,13 @@ def preflight(environ: Mapping[str, str], data_root: Path) -> Preflight:
         found.head = "unreadable"
     asked = dict.fromkeys(sorted(PRODUCER_KINDS), "the hub itself")
     try:
-        asked.update(_job_kinds(data_root))
+        asked.update(_job_kinds(data_root, read))
     except _NotReadable as exc:
         add(Problem("jobs_not_checked", f"scheduled jobs were not checked: {exc}", "repair it, then run this again"))
     whole = False
     try:
         # With no key to read, any key shows what an unsigned row meets.
-        queue, whole = _start_up(data_root, found.target, b"no key yet" if key is None else key)
+        queue, whole = _start_up(data_root, found.target, b"no key yet" if key is None else key, read)
     except _NotReadable as exc:
         add(Problem("queue_not_checked", f"waiting tasks were not checked: {exc}", "repair it, then run this again"))
         queue = _Rehearsal(None, mediation_mode=found.target)      # it still knows the kinds

@@ -106,6 +106,15 @@ def read_feedback_rows(path: Path) -> list[dict]:
     return [{"kind": row["kind"], "score": row["score"], "message": row["message"]} for row in rows]
 
 
+def _masked(message: str) -> str:
+    """H495: the packet goes to somebody else; a credential in a message does not."""
+    try:
+        from agents.core.security.store_scrub import scrub_stored_text
+    except Exception:  # noqa: BLE001 - without the check the text is left out, not sent as it is
+        return "[redaction-unavailable]"
+    return scrub_stored_text(message)
+
+
 def read_autonomy_rows(path: Path) -> list[dict]:
     rows = _readonly_rows(path, "SELECT status FROM tasks ORDER BY id ASC LIMIT 100000")
     return [{"status": row["status"]} for row in rows]
@@ -218,7 +227,7 @@ def _feedback(rows: list[dict]) -> dict:
                 {
                     "kind": kind,
                     "score": row.get("score"),
-                    "message": str(row["message"])[:4000],
+                    "message": _masked(str(row["message"]))[:4000],
                 }
             )
     return {

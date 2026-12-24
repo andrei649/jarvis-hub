@@ -79,6 +79,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from agents.core.security.store_seal import SealedConnection
+
 logger = logging.getLogger("jarvis.channels.delivery")
 
 MAX_ATTEMPTS = 3
@@ -294,7 +296,8 @@ class ReliabilityStore:
         self.path = Path(path)
         self._lock = threading.RLock()
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self._conn = sqlite3.connect(str(self.path), check_same_thread=False, timeout=10)
+        self._conn = sqlite3.connect(str(self.path), check_same_thread=False, timeout=10,
+                                     factory=SealedConnection)
         try:
             with contextlib.suppress(OSError):
                 os.chmod(self.path, 0o600)

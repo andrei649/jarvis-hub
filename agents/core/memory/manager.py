@@ -21,6 +21,7 @@ from typing import Optional
 
 from ..action_origin import INBOUND_ACTION_ORIGIN, origin_for_channel
 from ..security import taint
+from ..security.store_scrub import scrub_stored_text
 from ..turn_runtime import TurnAbandoned, run_abandoned
 from . import earlier_turns, persistence
 from .conversation import ConversationMemory, UnverifiedRewind
@@ -589,6 +590,7 @@ class MemoryManager:
                 # H443: the model wrote this after reading a conversation that untrusted text
                 # entered earlier, and may repeat it. The owner's own message does not.
                 metadata = taint.mark(metadata, source="conversation:unclean")
+            content = scrub_stored_text(content)      # H495: what recall keeps is what history keeps
             if media is not None:
                 # H586: an image turn carries the model's reading of an image (text in an
                 # image is attacker-controllable), so it is not indexed by itself either.
@@ -1082,6 +1084,7 @@ class MemoryManager:
         vector = None
         generation = self._embed_generation
         if text is not None:
+            text = scrub_stored_text(text)        # H495
             # Check the profile before sending replacement text to its embedder.
             if not await asyncio.to_thread(self.vectors.is_current, record_id, revision):
                 return "stale"
@@ -1201,7 +1204,7 @@ class MemoryManager:
         """A degraded remote store can return from add without keeping the record."""
         async with self._store_lock:
             row = await asyncio.to_thread(self.vectors.get, record_id)
-        return bool(row and row.id == record_id and row.metadata.get("text") == text
+        return bool(row and row.id == record_id and row.metadata.get("text") == scrub_stored_text(text)
                     and all(k in row.metadata and row.metadata[k] == v for k, v in metadata.items()))
 
     async def remember(self, text: str, record_id: str = None, metadata: dict = None) -> Optional[str]:
@@ -1211,6 +1214,7 @@ class MemoryManager:
         Like a turn embedding it carries the purge generation it started under
         (H428): a purge that runs while it is being embedded wins."""
         generation = self._embed_generation
+        text = scrub_stored_text(text)            # H495
         vec = await self.embed(text)
         return await self._store_remembered(text, vec, record_id=record_id, metadata=metadata,
                                             generation=generation)

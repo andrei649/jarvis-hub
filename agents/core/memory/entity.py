@@ -77,6 +77,8 @@ def extract_entities(text: str) -> list[tuple[str, str]]:
 
 
 class EntityStore(JsonStore):
+    sealed = False   # what comes here is masked already (H495)
+
     #: H447 — name -> the entity the owner merged it into (``BiTemporalKG.resolve``).
     resolver = None
 

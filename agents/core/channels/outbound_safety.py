@@ -47,6 +47,7 @@ with :data:`EMPTY_TURN_REPLY`, and one that failed with an exception with
 from __future__ import annotations
 
 import logging
+import os
 import re
 import threading
 from collections.abc import Callable
@@ -161,7 +162,25 @@ _SECRET_SUFFIXES = ("KEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD", "PASS", "_PA
 _IGNORE_ENV_VALUES: frozenset[str] = frozenset()
 
 
+#: What :func:`_env_credentials` last found, and the environment it was found in. Every text the
+#: hub stores is checked (H495), and reading a hundred variables' names each time costs more than
+#: the check itself.
+_env_found: tuple[tuple, list[tuple[str, str]]] | None = None
+
+
 def _env_credentials() -> list[tuple[str, str]]:
+    global _env_found
+    from ..env_config import pinned_environment
+
+    # A copy of the raw table compares in microseconds; decoding every variable does not.
+    now = (dict(getattr(os.environ, "_data", os.environ)), pinned_environment(), _IGNORE_ENV_VALUES)
+    known = _env_found
+    if known is None or known[0] != now:
+        known = _env_found = (now, _read_env_credentials())
+    return list(known[1])
+
+
+def _read_env_credentials() -> list[tuple[str, str]]:
     from .. import env_alias
     from ..env_config import credential_values
     from ..env_provenance import masked
@@ -195,9 +214,8 @@ class Uncheckable(ValueError):
     """The text cannot be kept as it is written: str() of this says why, for the owner."""
 
 
-def _masked(text: str) -> str:
-    """*text* with every credential value and every known key format masked, or
-    :class:`Uncheckable` when that could not be done."""
+def _held_masked(text: str) -> str:
+    """*text* with every credential value the hub holds masked, or :class:`Uncheckable`."""
     out = text
     try:
         # Longest first, so a value that contains another is masked whole.
@@ -219,16 +237,33 @@ def _masked(text: str) -> str:
         if not isinstance(masked_text, str):
             raise Uncheckable("the text could not be checked for keys")
         out = masked_text
+    return out
+
+
+def _masked(text: str, *, passwords: bool = True) -> str:
+    """*text* with every credential value and every known key format masked, or
+    :class:`Uncheckable` when that could not be done. *passwords*: ``password=...`` too."""
+    out = _held_masked(text)
     for name, pattern in _compiled():
         out = pattern.sub(f"[REDACTED:{name}]", out)
-    return _PASSWORD_LITERAL.sub(_mask_password, out)
+    return _PASSWORD_LITERAL.sub(_mask_password, out) if passwords else out
 
 
-def redact_secrets(text: str) -> str:
+def redact_secrets(text: str, *, passwords: bool = True) -> str:
     """*text* with every credential value and every known key format masked; the fixed
+    :data:`WITHHELD` sentence when that could not be done. *passwords* is off for a caller that
+    has read ``password=...`` itself (``security/store_scrub``)."""
+    try:
+        return _masked(text, passwords=passwords)
+    except Uncheckable:
+        return WITHHELD
+
+
+def mask_held(text: str) -> str:
+    """*text* with the credential values the hub holds masked, whatever their shape; the fixed
     :data:`WITHHELD` sentence when that could not be done."""
     try:
-        return _masked(text)
+        return _held_masked(text)
     except Uncheckable:
         return WITHHELD
 

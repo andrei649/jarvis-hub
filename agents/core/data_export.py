@@ -6,7 +6,10 @@ is deliberately distinct from ``backup.py``: backup produces a binary,
 restore-oriented ``.tar.gz`` of the whole data root; export produces a readable,
 inspectable, portable JSON of the data the user actually owns.
 
-**Secret hygiene.** Only an allow-list of user-*content* DBs is exported
+**Secret hygiene.** Credentials in what is exported are masked (``[REDACTED:...]``, H495): the
+document is made to be carried somewhere else. ``credentials_masked`` in the manifest and in the
+document says how many. The vault is the exception: its items are embedded as the owner put them
+there, which is what exporting a vault is for. Only an allow-list of user-*content* DBs is exported
 (notes, missions, autonomy tasks, analytics), plus the two canonical private
 Howard roots (raw imports and the derived archive). ``settings.db`` (config +
 secret references) and unrelated stores are **never** exported, so a
@@ -31,6 +34,8 @@ from typing import Optional
 
 from agents.core.ingestion.lifecycle import PRIVATE_INGESTION_ROOTS, legacy_import_status
 from agents.core.paths import data_root
+from agents.core.security.log_redaction import scrub_record
+from agents.core.security.store_seal import MASK
 
 logger = logging.getLogger("jarvis.data_export")
 
@@ -244,6 +249,10 @@ def _dump_vault(src: Path) -> dict:
     return {"available": True, "items": items, "skipped": skipped}
 
 
+def _masks(value: object) -> int:
+    return len(MASK.findall(json.dumps(value, ensure_ascii=False, default=str)))
+
+
 def export_data(source_root: Optional[str] = None, out_dir: Optional[str] = None) -> dict:
     """Write a portable JSON export of the user-content DBs; return a manifest.
 
@@ -292,18 +301,29 @@ def export_data(source_root: Optional[str] = None, out_dir: Optional[str] = None
     vault_export = _dump_vault(src)
     search_memory = _dump_search_memory(src)
 
+    # H495: a store keeps what a person typed exactly (its credentials encrypted), and an
+    # imported archive is raw. The export holds neither the credential nor its ciphertext.
+    sections = {
+        "databases": databases,
+        "json_stores": json_stores,
+        "private_ingestion": private_ingestion,
+        "binary_artifacts": binary_artifacts,
+        "generated_media": generated_media,
+        "search_memory": search_memory,
+    }
+    masked = scrub_record(sections)
+    if not isinstance(masked, dict):
+        raise ValueError("the export could not be checked for credentials, so it was not written")
+    credentials_masked = _masks(masked) - _masks(sections)
+
     doc = {
         "version": EXPORT_VERSION,
         "generated_at": _now_iso(),
         "source_root": str(src),
-        "databases": databases,
-        "json_stores": json_stores,
-        "private_ingestion": private_ingestion,
+        "credentials_masked": credentials_masked,
+        **masked,
         "legacy_private_ingestion": legacy_ingestion,
         "vault": vault_export,
-        "binary_artifacts": binary_artifacts,
-        "generated_media": generated_media,
-        "search_memory": search_memory,
     }
     # Filename is a server-generated timestamp only — no user value in the path.
     ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S_%fZ")
@@ -325,6 +345,7 @@ def export_data(source_root: Optional[str] = None, out_dir: Optional[str] = None
         "private_ingestion_complete": private_complete,
         "legacy_private_ingestion": legacy_ingestion,
         "row_counts": row_counts,
+        "credentials_masked": credentials_masked,
         "vault_items": len(vault_export["items"]),
         "search_memory_texts": len(search_memory["texts"]),
         "search_memory_complete": not search_memory["missing"],

@@ -109,6 +109,8 @@ class IntentLog(JsonStore):
     The file is one JSON array. ``record`` writes only the new entry, over the closing bracket,
     so that a decision takes the same time in a long log as in a short one.
     """
+    sealed = False   # its entries are scrubbed before they are signed
+
 
     def __init__(self, path: str | Path = INTENT_PATH, secret_key: Optional[str] = None) -> None:
         super().__init__(path)
@@ -345,6 +347,8 @@ class IntentLog(JsonStore):
 
 class TransparencyAnchor(JsonStore):
     """Append-only, hash-linked external anchor log (stands in for a public log)."""
+    sealed = False   # its entries are scrubbed before they are signed
+
 
     def __init__(self, path: str | Path = ANCHOR_PATH) -> None:
         super().__init__(path)

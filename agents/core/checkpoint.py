@@ -16,6 +16,7 @@ from typing import Optional
 
 from agents.core.paths import data_path
 from agents.core.persistence.shared_file import one_writer, use_wal
+from agents.core.security.store_seal import SealedConnection, seal_earlier
 from agents.core.session_access import PUBLIC_ROWS_SQL
 
 logger = logging.getLogger("jarvis.checkpoint")
@@ -158,7 +159,8 @@ class CheckpointManager:
         # so the connection is touched from pool worker threads; a threading.Lock
         # serializes access. WAL + synchronous=NORMAL keeps the per-turn commit
         # cheap (~36x faster in-bench) without losing durability.
-        self._conn = sqlite3.connect(self.db_path, check_same_thread=False, timeout=self.BUSY_TIMEOUT_S)
+        self._conn = sqlite3.connect(self.db_path, check_same_thread=False, timeout=self.BUSY_TIMEOUT_S,
+                                     factory=SealedConnection)
         # H262 review: the hub and the coordinator share this file; a write from the one
         # that is not vacuuming waits for the VACUUM instead of being dropped after 5 s.
         self._conn.execute(f"PRAGMA busy_timeout={int(self.BUSY_TIMEOUT_S * 1000)}")
@@ -171,6 +173,7 @@ class CheckpointManager:
             self._conn.close()
             self._conn = None
             raise
+        seal_earlier(self._conn, "checkpoints.db")
         logger.info(f"Checkpoint DB initialized: {self.db_path}")
 
     def _create_tables(self):
@@ -448,6 +451,9 @@ class CheckpointManager:
         between stays deleted."""
         if not self._conn or not isinstance(title, str) or not title:
             return False
+        from .security.store_scrub import scrub_stored_text
+
+        title = scrub_stored_text(title)        # H495: a title is shown in every list
         from .session_titles import (
             FIRST_WORDS,
             MAX_MODEL_TITLE_CHARS,

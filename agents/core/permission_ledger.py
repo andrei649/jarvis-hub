@@ -69,6 +69,7 @@ from agents.core.autonomy.policy import ASK, RiskTier
 from agents.core.env_config import env_flag
 from agents.core.paths import data_path
 from agents.core.persistence.migrations import apply_migrations
+from agents.core.security.store_seal import SealedConnection, same_text, seal_earlier
 
 logger = logging.getLogger("jarvis.permissions")
 
@@ -639,11 +640,12 @@ class PermissionLedger:
         self.boot_id = uuid.uuid4().hex
         if str(self.path) != ":memory:":
             self.path.parent.mkdir(parents=True, exist_ok=True)
-        self._conn = sqlite3.connect(str(self.path), check_same_thread=False)
+        self._conn = sqlite3.connect(str(self.path), check_same_thread=False, factory=SealedConnection)
         self._conn.row_factory = sqlite3.Row
         self._conn.execute("PRAGMA journal_mode=WAL")
         self._conn.execute("PRAGMA synchronous=NORMAL")
         apply_migrations(self._conn, MIGRATIONS, name="permissions")
+        seal_earlier(self._conn, "permissions.db")
         self._expire_previous_sessions()
 
     # ── plumbing ──────────────────────────────────────────────────────────
@@ -744,11 +746,17 @@ class PermissionLedger:
         return len(rows)
 
     def _never_row(self, surface: str, key: str) -> Grant | None:
-        row = self._conn.execute(
-            "SELECT * FROM grants WHERE surface=? AND key=? AND status='never' LIMIT 1",
-            (surface, key),
-        ).fetchone()
-        return self._row_to_grant(row) if row is not None else None
+        return next((self._row_to_grant(row) for row in self._rows(surface, "never") if row["key"] == key), None)
+
+    def _forbidden(self, surface: str, key: str) -> bool:
+        """Whether a ``never`` rule is about *key*. The keys are compared here, not in SQL: the file
+        holds a credential in a path encrypted (H495), and a rule that forbids has to hold for a row
+        from before that, and for one whose encrypted part can no longer be read."""
+        return any(same_text(row["key"], key) for row in self._rows(surface, "never"))
+
+    def _rows(self, surface: str, status: str) -> list[sqlite3.Row]:
+        return self._conn.execute("SELECT * FROM grants WHERE surface=? AND status=? ORDER BY created_at ASC",
+                                  (surface, status)).fetchall()
 
     # ── reads ─────────────────────────────────────────────────────────────
 
@@ -781,14 +789,9 @@ class PermissionLedger:
         if surface in TERMS_SURFACES:
             return "ask"   # the key does not name an action; see chat_edits.py, command_rules.py
         with self._lock:
-            if self._never_row(surface, norm) is not None:
+            if self._forbidden(surface, norm):
                 return "deny"
-            rows = self._conn.execute(
-                "SELECT * FROM grants WHERE surface=? AND key=? AND status='active'"
-                " ORDER BY created_at ASC",
-                (surface, norm),
-            ).fetchall()
-            grants = [self._row_to_grant(r) for r in rows]
+            grants = [self._row_to_grant(r) for r in self._rows(surface, "active") if r["key"] == norm]
             for grant in grants:
                 if grant.scope == "always":
                     return "allow"
@@ -946,7 +949,7 @@ class PermissionLedger:
         if default_denied("file_root", str(path)) is not None:
             return True
         with self._lock:
-            return any(self._never_row("file_root", normalize_key("file_root", str(part))) is not None
+            return any(self._forbidden("file_root", normalize_key("file_root", str(part)))
                        for part in (path, *path.parents))
 
     def audit_rows(self, limit: int = 100) -> list[dict[str, Any]]:
@@ -1026,7 +1029,7 @@ class PermissionLedger:
         if not decision.admissible:
             raise PermissionRequestError(decision.reason or "contract_denied")
         with self._lock:
-            if self._never_row(surface, norm) is not None:
+            if self._forbidden(surface, norm):
                 raise PermissionRequestError("never_entry")
         if self._authorizer is not None and _kernel_on():
             from agents.core.kernel import Action, Verdict
@@ -1151,7 +1154,7 @@ class PermissionLedger:
                     if legacy:
                         grant = self._row_to_grant(legacy[0])
                         replayed = True
-                    elif self._never_row(grant.surface, grant.key) is not None:
+                    elif self._forbidden(grant.surface, grant.key):
                         self._conn.rollback()
                         return {"status": "refused", "reason": "never_entry"}
                     else:
@@ -1270,11 +1273,9 @@ class PermissionLedger:
             existing = self._never_row(surface, norm)
             if existing is not None:
                 return existing
-            rows = self._conn.execute(
-                "SELECT * FROM grants WHERE surface=? AND key=? AND status='active'", (surface, norm)
-            ).fetchall()
-            for row in rows:
-                self._transition(self._row_to_grant(row), "revoked", actor=str(by), detail="superseded by never")
+            for row in self._rows(surface, "active"):
+                if row["key"] == norm:
+                    self._transition(self._row_to_grant(row), "revoked", actor=str(by), detail="superseded by never")
             grant = Grant(
                 id=uuid.uuid4().hex,
                 surface=surface,

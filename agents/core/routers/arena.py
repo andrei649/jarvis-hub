@@ -7,12 +7,12 @@ from agents.core.routers._component import require_component
 from fastapi.responses import JSONResponse
 
 from agents.core.session_access import kept_apart, without_words
-from agents.core.web_helpers import nocache_json, error_json
+from agents.core.web_helpers import MaskedRoute, error_json, nocache_json
 from agents.core.app_state import get_orch
 from agents.core.turn_runtime import not_answered, nothing_sent
 
 
-router = APIRouter(tags=["arena"])
+router = APIRouter(tags=["arena"], route_class=MaskedRoute)      # H495
 
 
 def _shown(arena, match: dict) -> dict:

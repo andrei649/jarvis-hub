@@ -31,6 +31,7 @@ from pathlib import Path
 from agents.core.env_config import env_flag, truthy
 from agents.core.media_gen import KINDS
 from agents.core.paths import data_path
+from agents.core.security.store_seal import open_text, seal_text
 
 _DEFAULT_FILE = data_path("media") / "catalog.json"
 _DEFAULT_MAX_KEEP = 10_000
@@ -140,7 +141,7 @@ class MediaCatalog:
                 raise ValueError("catalog size limit exceeded")
             return []
         try:
-            data = json.loads(self._path.read_text(encoding="utf-8"))
+            data = json.loads(open_text(self._path.read_text(encoding="utf-8")))
         except (ValueError, OSError) as exc:
             if strict:
                 raise ValueError("catalog store is unreadable") from exc
@@ -201,7 +202,7 @@ class MediaCatalog:
         return bounded_prompt, bounded_path, bounded_backend, bounded_tags, bounded_meta
 
     def _write_atomic(self, items: list[dict]) -> None:
-        encoded = self._encoded_json(items, label="catalog")
+        encoded = seal_text(self._encoded_json(items, label="catalog").decode("utf-8")).encode("utf-8")      # H495
         if len(encoded) > _MAX_FILE_BYTES:
             raise ValueError("catalog size limit exceeded")
         fd, tmp = tempfile.mkstemp(dir=self._path.parent, suffix=".tmp")

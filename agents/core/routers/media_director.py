@@ -18,9 +18,10 @@ from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
 
 from agents.core.routers._deps import admin_guard, user_guard
-from agents.core.web_helpers import error_json, nocache_json
+from agents.core.security.store_seal import MaskedEdit, restore_edit
+from agents.core.web_helpers import MaskedRoute, error_json, nocache_json
 
-router = APIRouter(tags=["media"])
+router = APIRouter(tags=["media"], route_class=MaskedRoute)      # H495
 
 _director = None
 _DOMAIN_RE = re.compile(
@@ -228,6 +229,11 @@ async def media_register_device(body: DeviceBody):
         return nocache_json(_disabled_body())
     from agents.core.media_director import MediaDevice, MediaError
 
+    try:
+        kept = next((row for row in _get_director().registry.list() if row.get("id") == body.id), {})
+        body.name, body.room = restore_edit((kept.get("name", ""), kept.get("room", "")), (body.name, body.room))
+    except MaskedEdit as exc:                 # H495: a device is listed with its credentials masked
+        return nocache_json({"error": str(exc)}, status_code=422)
     try:
         device = _get_director().registry.register(
             MediaDevice(

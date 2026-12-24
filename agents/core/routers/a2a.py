@@ -12,7 +12,8 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from agents.core.routers._deps import admin_guard, audit_door
 
-from agents.core.web_helpers import nocache_json
+from agents.core.security.log_redaction import scrub_record
+from agents.core.web_helpers import nocache_json, shown_json
 
 
 router = APIRouter(tags=["a2a"])
@@ -181,14 +182,15 @@ async def a2a_receive_task(request: Request):
 
 @router.get("/api/a2a/peers", dependencies=[Depends(admin_guard)])
 async def a2a_list_peers():
-    return nocache_json({"peers": _get_a2a_registry().list_peers()})
+    return shown_json({"peers": _get_a2a_registry().list_peers()})
 
 
 @router.post("/api/a2a/peers", dependencies=[Depends(admin_guard)])
 async def a2a_add_peer(body: A2APeerBody):
     """Allowlist a peer; the shared secret is returned ONCE."""
     try:
-        return nocache_json(_get_a2a_registry().add_peer(body.peer_id, name=body.name))
+        peer = _get_a2a_registry().add_peer(body.peer_id, name=body.name)
+        return nocache_json({**scrub_record(peer), "secret": peer["secret"]})      # H495: the secret, this once
     except ValueError:
         return nocache_json({"error": "peer_id is required"}, status_code=400)
 

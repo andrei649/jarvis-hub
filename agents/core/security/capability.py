@@ -28,6 +28,7 @@ from typing import Optional
 from agents.core.paths import data_path
 
 from ..persistence import JsonStore
+from .store_scrub import scrub_stored_text
 
 logger = logging.getLogger("jarvis.security.capability")
 
@@ -92,6 +93,8 @@ class CapabilityBroker:
 
 class KillSwitch(JsonStore):
     """Out-of-band halt; persisted so a restart preserves an engaged halt."""
+    sealed = False   # a stop must always be saved; its reason is masked
+
 
     def __init__(self, path: str | Path = DEFAULT_KILL_PATH) -> None:
         super().__init__(path)
@@ -121,7 +124,8 @@ class KillSwitch(JsonStore):
 
     def engage(self, scope: str = GLOBAL, reason: str = "") -> dict:
         with self._lock:
-            entry = {"scope": scope, "reason": reason, "at": time.time()}
+            # H495: masked and not encrypted. A stop is saved even when the at-rest key cannot be read.
+            entry = {"scope": scope, "reason": scrub_stored_text(reason), "at": time.time()}
             self._halted[scope] = entry
             self._save()
             return dict(entry)

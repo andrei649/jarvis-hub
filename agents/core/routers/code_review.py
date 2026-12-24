@@ -23,6 +23,7 @@ from agents.core.app_state import get_orch
 from agents.core.file_tools import FileScope, FileScopeError
 from agents.core.paths import data_path
 from agents.core.routers._deps import admin_guard
+from agents.core.security.store_seal import open_text, seal_text
 from agents.core.web_helpers import nocache_json
 
 router = APIRouter(tags=["code-review"], dependencies=[Depends(admin_guard)])
@@ -90,7 +91,8 @@ def _atomic_write_json(target: Path, payload: dict[str, Any]) -> None:
     parent = _ensure_private_store_dir()
     if target.parent != parent or target.is_symlink():
         raise CodeReviewError("store_symlink_refused", 403)
-    raw = (json.dumps(payload, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+    # H495: a reviewed diff may hold a credential; it is encrypted in the file.
+    raw = (seal_text(json.dumps(payload, ensure_ascii=False, indent=2)) + "\n").encode("utf-8")
     fd = -1
     tmp_name: str | None = None
     try:
@@ -349,7 +351,7 @@ def _load_session_unlocked(review_id: str) -> dict[str, Any]:
     if not path.is_file() or path.is_symlink():
         raise CodeReviewError("review_not_found", 404)
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(open_text(path.read_text(encoding="utf-8")))
     except (OSError, ValueError):
         raise CodeReviewError("review_not_found", 404) from None
     if not isinstance(data, dict) or data.get("review_id") != review_id:
@@ -365,7 +367,7 @@ def _list_sessions_sync() -> list[dict[str, Any]]:
             if entry.is_symlink() or not _REVIEW_ID_RE.fullmatch(entry.stem):
                 continue
             with suppress(OSError, ValueError):
-                parsed = json.loads(entry.read_text(encoding="utf-8"))
+                parsed = json.loads(open_text(entry.read_text(encoding="utf-8")))
                 if isinstance(parsed, dict) and parsed.get("review_id") == entry.stem:
                     sessions.append(parsed)
         sessions.sort(key=lambda item: float(item.get("updated_at") or 0.0), reverse=True)

@@ -11,6 +11,7 @@ from pathlib import Path
 
 from agents.core.paths import data_root
 from agents.core.persistence import atomic_write_json
+from agents.core.security.log_redaction import scrub_record
 from agents.core.session_files import is_session_stem, looks_like_session_snapshot
 from agents.core.validation import is_valid_session_id
 
@@ -317,7 +318,9 @@ def load_memory_snapshot(session_id: str) -> dict:
         with open(path, "r", encoding="utf-8") as f:
             data = json.load(f)
         logger.info(f"Memory loaded: {path} ({len(data.get('turns', []))} turns)")
-        return data if isinstance(data, dict) else {}
+        # H495: a conversation saved before its credentials were masked on the way in is masked on
+        # the way out, so no screen and no model reads them. The journal beside it keeps its lines.
+        return scrub_record(data) if isinstance(data, dict) else {}
     except Exception as e:
         logger.warning(f"Failed to load memory: {e}")
         return {}

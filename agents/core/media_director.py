@@ -43,6 +43,7 @@ from agents.core.automation_contracts import (
 )
 from agents.core.env_config import env_flag
 from agents.core.paths import data_path
+from agents.core.security.store_seal import open_text, seal_text
 
 MEDIA_DIRECTOR_ENV = "JARVIS_MEDIA_DIRECTOR"
 
@@ -299,7 +300,7 @@ class _BoundedJsonStore:
         try:
             if self._path.stat().st_size > _MAX_STORE_BYTES:
                 return []
-            raw = json.loads(self._path.read_text(encoding="utf-8"))
+            raw = json.loads(open_text(self._path.read_text(encoding="utf-8")))
             return [item for item in raw if isinstance(item, dict)] if isinstance(raw, list) else []
         except (ValueError, OSError):
             return []  # corrupt/missing degrades to empty, never crashes
@@ -311,7 +312,7 @@ class _BoundedJsonStore:
             pruned = items[-self._max_keep :]
             self._path.parent.mkdir(parents=True, exist_ok=True)
             tmp = self._path.with_suffix(".tmp")
-            tmp.write_text(json.dumps(pruned, ensure_ascii=False, indent=1), encoding="utf-8")
+            tmp.write_text(seal_text(json.dumps(pruned, ensure_ascii=False, indent=1)), encoding="utf-8")      # H495
             tmp.replace(self._path)
 
 

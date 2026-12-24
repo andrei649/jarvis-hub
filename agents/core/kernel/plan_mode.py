@@ -143,8 +143,10 @@ class PlanModeStore:
             raise PlanModeRefused("only the owner can turn plan mode on")
         if not valid_session(session_id):
             raise ValueError("plan mode needs a conversation")
-        row = {"since": time.time(), "by": str(by or "owner")[:120],
-               "task": " ".join(str(task or "").split())[:_MAX_TASK], "plans": []}
+        from agents.core.security.store_scrub import scrub_stored_text
+
+        task = scrub_stored_text(" ".join(str(task or "").split()))      # H495: it is only shown
+        row = {"since": time.time(), "by": str(by or "owner")[:120], "task": task[:_MAX_TASK], "plans": []}
         with self._lock:
             try:
                 sessions = self._read()

@@ -26,7 +26,9 @@ from agents.core.llm.selection_guards import UnsafeLocalModel, choices_from_moa,
 from agents.core.managed_scope import check_llm_write
 from agents.core.routers._component import require_component
 from agents.core.routers._deps import admin_guard
-from agents.core.web_helpers import nocache_json
+from agents.core.security.log_redaction import scrub_record
+from agents.core.security.store_seal import MaskedEdit, restore_edit
+from agents.core.web_helpers import nocache_json, shown_json
 
 router = APIRouter(tags=["models"])
 
@@ -71,7 +73,7 @@ async def moa_list_presets():
     )
     return nocache_json(
         {
-            "presets": presets,
+            "presets": scrub_record(presets),      # H495
             "active": active,
             "recent_runs": recent_runs()[:20],
         }
@@ -82,6 +84,8 @@ async def moa_list_presets():
 async def moa_put_preset(name: str, body: MoAPresetBody):
     """Create or update a named MoA committee preset."""
     try:
+        kept = await asyncio.to_thread(lambda: next((p.description for p in list_presets() if p.name == name), ""))
+        body.description = restore_edit(kept, body.description)
         preset = validate_preset(
             name,
             proposers=body.proposers,
@@ -95,10 +99,10 @@ async def moa_put_preset(name: str, body: MoAPresetBody):
         saved = await asyncio.to_thread(save_preset, preset)
     except UnsafeLocalModel as exc:
         return nocache_json(exc.payload(), status_code=409)
-    except MoAConfigError as exc:
+    except (MoAConfigError, MaskedEdit) as exc:
         return nocache_json({"error": "invalid_moa_preset", "detail": str(exc)}, status_code=422)
     _invalidate_router_cache()
-    return nocache_json({"ok": True, "preset": saved.to_dict()})
+    return shown_json({"ok": True, "preset": saved.to_dict()})
 
 
 @router.delete("/api/llm/moa/presets/{name}", dependencies=[Depends(admin_guard)])

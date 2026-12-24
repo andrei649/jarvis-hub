@@ -44,6 +44,7 @@ import unicodedata
 from pathlib import Path
 from typing import Any
 
+from .security.store_scrub import holds_credential
 from .soul_edit import AGENT_ID_RE, MAX_SOUL_BYTES, SoulEditError
 
 logger = logging.getLogger("jarvis.agent_roster")
@@ -84,7 +85,9 @@ def _load(path: Path) -> dict:
         raw = path.read_text(encoding="utf-8")
     except FileNotFoundError:
         return {"schema": SCHEMA, "agents": {}}
-    data = json.loads(raw)
+    from .security.store_seal import open_text
+
+    data = json.loads(open_text(raw))
     if not isinstance(data, dict) or not isinstance(data.get("agents", {}), dict):
         raise ValueError("the agent roster must be a mapping with an 'agents' mapping")
     data.setdefault("agents", {})
@@ -104,10 +107,11 @@ def read() -> dict:
 
 def _write(data: dict) -> None:
     from .persistence.json_store import atomic_write_json
+    from .security.store_seal import SealUnavailable
 
     try:
-        atomic_write_json(roster_path(), data)
-    except OSError as exc:
+        atomic_write_json(roster_path(), data, sealed=True)
+    except (OSError, SealUnavailable) as exc:
         logger.warning("the agent roster could not be written: %s", exc)
         raise SoulEditError("write_failed", 500) from exc
 
@@ -182,6 +186,8 @@ def clean_name(raw: Any) -> str:
     name = " ".join(raw.split()) if isinstance(raw, str) else ""
     if not name or len(name) > NAME_CHARS or any(unicodedata.category(ch).startswith("C") for ch in name):
         raise SoulEditError("bad_name", 422, detail=f"a name is 1-{NAME_CHARS} printable characters")
+    if holds_credential([name]):              # H495: the agent's id and its folder are made of it
+        raise SoulEditError("bad_name", 422, detail="a name cannot hold a key or a password")
     return name
 
 

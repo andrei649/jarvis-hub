@@ -11,6 +11,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from ..security.store_seal import SealedConnection
 from .contracts import AmbientDecision, AmbientEvent, MonitorDefinition
 
 _CAMERA_LABELS = frozenset({"animal", "car", "motion", "package", "person"})
@@ -75,7 +76,8 @@ class AmbientSituationMemory:
         #: decides first (``learning.held_writes.situation_hold``).
         self._hold = hold
         self._lock = threading.RLock()
-        self._db = sqlite3.connect(str(self.path), timeout=5, check_same_thread=False)
+        self._db = sqlite3.connect(str(self.path), timeout=5, check_same_thread=False,
+                                   factory=SealedConnection)
         self._db.row_factory = sqlite3.Row
         self._db.execute("PRAGMA foreign_keys=ON")
         self._db.execute("PRAGMA journal_mode=WAL")

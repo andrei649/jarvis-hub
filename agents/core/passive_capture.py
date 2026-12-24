@@ -30,6 +30,7 @@ from pathlib import Path
 from typing import Optional
 
 from agents.core.paths import data_path
+from agents.core.security.log_redaction import scrub_record
 
 from .persistence import JsonStore
 
@@ -243,5 +244,5 @@ class PassiveCapture(JsonStore):
         payload = self.export(surface=surface, now=now)
         dest = Path(dest)
         dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        dest.write_text(json.dumps(scrub_record(payload), ensure_ascii=False, indent=2), encoding="utf-8")
         return {"path": str(dest), "count": payload["count"]}

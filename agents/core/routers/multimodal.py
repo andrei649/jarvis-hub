@@ -29,7 +29,7 @@ from agents.core.env_config import env_flag
 from agents.core.image_generation_view import ImageTaskView, project_image_task
 from agents.core.media_backends.comfyui import ImageEditRegion
 from agents.core.routers._deps import admin_guard, user_guard
-from agents.core.web_helpers import error_json, nocache_json
+from agents.core.web_helpers import error_json, nocache_json, shown_json
 
 router = APIRouter(tags=["multimodal"])
 
@@ -609,7 +609,7 @@ def media_catalog(
                               limit=limit, cursor=cursor, agent=HOUSE_GUEST if guest else None)
     except ValueError:
         return nocache_json({'error': 'Invalid gallery request; refresh the catalog.'}, status_code=400)
-    return nocache_json({"enabled": generated or attached, **result})
+    return shown_json({"enabled": generated or attached, **result})
 
 
 @router.get("/api/media/generation-tasks/{task_id}", dependencies=[Depends(admin_guard)],

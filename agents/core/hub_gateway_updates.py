@@ -40,6 +40,7 @@ from agents.core.app_state import get_orch
 from agents.core.hub_gateways import GatewayError, address, checkout, passed, registry
 from agents.core.paths import data_path
 from agents.core.persistence.json_store import atomic_write_json
+from agents.core.security.store_seal import open_text
 
 logger = logging.getLogger("jarvis.gateways")
 
@@ -77,7 +78,7 @@ def _path() -> Path:
 def _read() -> dict[str, dict]:
     path = _path()
     try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
+        raw = json.loads(open_text(path.read_text(encoding="utf-8")))
         rows = raw["updates"]
         if not isinstance(rows, dict) or not all(
                 isinstance(r, dict) and isinstance(r.get("phase"), str) and isinstance(r.get("to"), str)
@@ -106,7 +107,7 @@ def _save(record: dict, *, new: bool = False) -> None:
             return          # the gateway was removed meanwhile
         elif held == record:
             return
-        atomic_write_json(_path(), {"version": 1, "updates": {**rows, record["gateway"]: record}})
+        atomic_write_json(_path(), {"version": 1, "updates": {**rows, record["gateway"]: record}}, sealed=True)
 
 
 def record_of(gid: str) -> dict | None:
@@ -128,7 +129,7 @@ def forget(gid: str) -> None:
     with _file_lock:
         rows = _read()
         if rows.pop(gid, None) is not None:
-            atomic_write_json(_path(), {"version": 1, "updates": rows})
+            atomic_write_json(_path(), {"version": 1, "updates": rows}, sealed=True)
 
 
 # ── asking the far hub ───────────────────────────────────────────────

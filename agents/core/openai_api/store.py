@@ -31,6 +31,7 @@ from pathlib import Path
 from typing import Any
 
 from agents.core.persistence.shared_file import one_writer, use_wal
+from agents.core.security.store_seal import SealedConnection, seal_earlier
 
 KEY_PREFIX = "nrv-"
 RESPONSE_TTL_SECONDS = 30 * 24 * 3600
@@ -99,6 +100,7 @@ class OpenAIApiStore:
                 " created_at REAL NOT NULL, body TEXT NOT NULL)")
             conn.execute("CREATE INDEX IF NOT EXISTS responses_created ON responses (created_at)")
             conn.execute("CREATE INDEX IF NOT EXISTS responses_key ON responses (key_id, created_at)")
+            seal_earlier(conn, "openai_api.db")
 
     @contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
@@ -107,7 +109,8 @@ class OpenAIApiStore:
                 self._memory = sqlite3.connect(":memory:", check_same_thread=False, isolation_level=None)
             yield self._memory
             return
-        conn = sqlite3.connect(self.path, timeout=BUSY_TIMEOUT_SECONDS, isolation_level=None)
+        conn = sqlite3.connect(self.path, timeout=BUSY_TIMEOUT_SECONDS, isolation_level=None,
+                               factory=SealedConnection)
         try:
             use_wal(conn, BUSY_TIMEOUT_SECONDS)
             yield conn

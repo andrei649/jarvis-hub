@@ -490,7 +490,9 @@ class MemoryProposalStore(JsonStore):
             self._deserialize({})
         else:
             try:
-                raw = json.loads(self.path.read_text(encoding="utf-8"))
+                from ..security.store_seal import open_text
+
+                raw = json.loads(open_text(self.path.read_text(encoding="utf-8")))
                 if not isinstance(raw, dict) or not isinstance(raw.get("proposals"), dict) \
                         or not isinstance(raw.get("clean_sessions"), dict):
                     raise ValueError("not a memory proposal ledger")

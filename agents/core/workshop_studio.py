@@ -30,6 +30,7 @@ from pathlib import Path
 from typing import Any
 
 from agents.core.paths import data_path
+from agents.core.security.store_seal import open_text, seal_text
 from agents.core.workshop_preview import PREVIEW_INSTRUCTIONS, parse_preview, valid_preview
 
 logger = logging.getLogger("jarvis.workshop_studio")
@@ -281,7 +282,7 @@ class WorkshopStudioStore:
         if not self._path.is_file():
             return {"boards": []}
         try:
-            raw = json.loads(self._path.read_text(encoding="utf-8"))
+            raw = json.loads(open_text(self._path.read_text(encoding="utf-8")))
             if isinstance(raw, dict) and isinstance(raw.get("boards"), list):
                 return raw
         except (OSError, ValueError) as exc:
@@ -294,7 +295,7 @@ class WorkshopStudioStore:
         fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                fh.write(json.dumps(state, ensure_ascii=False, indent=2))
+                fh.write(seal_text(json.dumps(state, ensure_ascii=False, indent=2)))      # H495
             os.replace(str(tmp), str(self._path))
         except BaseException:
             tmp.unlink(missing_ok=True)

@@ -21,7 +21,8 @@ from agents.core.routers._deps import admin_guard, audit_door
 from agents.core.routers._component import require_component
 
 from agents.core.secret_refs import HOLDS_THE_VALUE, is_reference
-from agents.core.web_helpers import nocache_json, error_json
+from agents.core.security.log_redaction import scrub_record
+from agents.core.web_helpers import error_json, nocache_json
 from agents.core.app_state import get_orch
 
 
@@ -124,7 +125,8 @@ async def widgets_issue(req: Request):
         body = await req.json()
     except Exception:
         body = {}
-    return nocache_json({"ok": True, "widget": store.issue(body or {})})
+    widget = store.issue(body or {})
+    return nocache_json({"ok": True, "widget": {**scrub_record(widget), "token": widget["token"]}})
 
 
 @router.get("/api/admin/widgets", dependencies=[Depends(admin_guard)])
@@ -133,7 +135,8 @@ async def widgets_list():
     store = getattr(orch, "widgets", None) if orch else None
     if store is None:
         return nocache_json({"widgets": []})
-    return nocache_json({"widgets": store.list()})
+    # H495: the token stays, it is what a widget is revoked by.
+    return nocache_json({"widgets": [{**scrub_record(row), "token": row.get("token")} for row in store.list()]})
 
 
 @router.delete("/api/admin/widgets/{token}", dependencies=[Depends(admin_guard)])

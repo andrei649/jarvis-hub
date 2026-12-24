@@ -16,7 +16,7 @@ from agents.core.autonomy import mode as approval_mode
 from agents.core.rooms import RoomAuthorityError
 from agents.core.routers._component import require_component
 from agents.core.routers._deps import admin_guard, user_guard
-from agents.core.web_helpers import logsafe, nocache_json
+from agents.core.web_helpers import logsafe, shown_json
 
 logger = logging.getLogger("jarvis.web")
 
@@ -53,7 +53,7 @@ async def rooms_list():
     orch = get_orch()
     store = getattr(orch, "rooms", None) if orch else None
     held = approval_mode.room_modes(orch) if store else {}
-    return nocache_json({"rooms": [{**room, "approval_mode": held.get(room["id"], "auto")}
+    return shown_json({"rooms": [{**room, "approval_mode": held.get(room["id"], "auto")}
                                    for room in store.list()] if store else []})
 
 
@@ -74,7 +74,7 @@ async def rooms_create(req: Request):
         (body or {}).get("agents"),
         (body or {}).get("default_agent", "jarvis"),
     )
-    return nocache_json({"ok": True, "room": room})
+    return shown_json({"ok": True, "room": room})
 
 
 @router.get("/api/rooms/{room_id}", dependencies=[Depends(user_guard)])
@@ -84,7 +84,7 @@ async def rooms_get(room_id: str):
     room = store.get(room_id) if store else None
     if room is None:
         return JSONResponse({"error": "not found"}, status_code=404)
-    return nocache_json({**room, "approval_mode": approval_mode.room_mode(orch, room_id)})
+    return shown_json({**room, "approval_mode": approval_mode.room_mode(orch, room_id)})
 
 
 @router.post("/api/rooms/{room_id}/approval-mode", dependencies=[Depends(admin_guard)])
@@ -102,12 +102,12 @@ async def rooms_approval_mode(room_id: str, body: RoomApprovalModeBody):
         out = await asyncio.to_thread(approval_mode.set_room_mode, orch, room_id, body.mode,
                                       actor="admin", surface="api")
     except approval_mode.ModeManaged as exc:
-        return nocache_json({"error": "managed", "detail": str(exc)}, status_code=409)
+        return shown_json({"error": "managed", "detail": str(exc)}, status_code=409)
     except approval_mode.ModeNotSaved:
-        return nocache_json({"error": "mode_not_saved"}, status_code=503)
+        return shown_json({"error": "mode_not_saved"}, status_code=503)
     except ValueError as exc:
-        return nocache_json({"error": "invalid_room", "detail": str(exc)}, status_code=422)
-    return nocache_json({"ok": True, **out})
+        return shown_json({"error": "invalid_room", "detail": str(exc)}, status_code=422)
+    return shown_json({"ok": True, **out})
 
 
 @router.delete("/api/rooms/{room_id}", dependencies=[Depends(user_guard)])
@@ -116,7 +116,7 @@ async def rooms_delete(room_id: str):
     store = getattr(orch, "rooms", None) if orch else None
     if store is None or not store.delete(room_id):
         return JSONResponse({"error": "not found"}, status_code=404)
-    return nocache_json({"ok": True, "deleted": room_id})
+    return shown_json({"ok": True, "deleted": room_id})
 
 
 @router.get("/api/rooms/{room_id}/history", dependencies=[Depends(user_guard)])
@@ -125,7 +125,7 @@ async def rooms_history(room_id: str, limit: int = Query(50, ge=1, le=200)):
     store = getattr(orch, "rooms", None) if orch else None
     if store is None or store.get(room_id) is None:
         return JSONResponse({"error": "not found"}, status_code=404)
-    return nocache_json({"history": store.history(room_id, limit)})
+    return shown_json({"history": store.history(room_id, limit)})
 
 
 @router.get("/api/rooms/{room_id}/replica-state", dependencies=[Depends(user_guard)])
@@ -137,7 +137,7 @@ async def rooms_replica_state(room_id: str):
     state = store.replica_state(room_id)
     if state is None:
         return JSONResponse({"error": "not found"}, status_code=404)
-    return nocache_json(state)
+    return shown_json(state)
 
 
 @router.get("/api/rooms/{room_id}/log-page", dependencies=[Depends(user_guard)])
@@ -154,7 +154,7 @@ async def rooms_log_page(
     if page is None:
         return JSONResponse({"error": "not found"}, status_code=404)
     page["room_meta"]["approval_mode"] = approval_mode.room_mode(orch, room_id)   # H484: the standby holds it too
-    return nocache_json(page)
+    return shown_json(page)
 
 
 @router.post("/api/rooms/{room_id}/replicate", dependencies=[Depends(admin_guard)])
@@ -173,16 +173,16 @@ async def rooms_replicate(room_id: str, body: RoomReplicateBody):
             await asyncio.to_thread(approval_mode.set_room_mode, orch, room_id, floor,
                                     actor="admin", surface="replicate", only_stricter=True)
         except (approval_mode.ModeNotSaved, ValueError) as exc:
-            return nocache_json({"ok": False, "error": "approval_mode_not_kept", "detail": str(exc)},
+            return shown_json({"ok": False, "error": "approval_mode_not_kept", "detail": str(exc)},
                                 status_code=503)
     try:
         result = store.replicate(room_id, page)
     except RoomAuthorityError as exc:
-        return nocache_json(
+        return shown_json(
             {"ok": False, "error": exc.reason, "detail": exc.detail},
             status_code=exc.status,
         )
-    return nocache_json(result)
+    return shown_json(result)
 
 
 @router.post("/api/rooms/{room_id}/promote", dependencies=[Depends(admin_guard)])
@@ -199,13 +199,13 @@ async def rooms_promote(room_id: str, body: RoomPromoteBody):
             reason=body.reason,
         )
     except RoomAuthorityError as exc:
-        return nocache_json(
+        return shown_json(
             {"ok": False, "error": exc.reason, "detail": exc.detail},
             status_code=exc.status,
         )
     if result is None:
         return JSONResponse({"error": "not found"}, status_code=404)
-    return nocache_json(result)
+    return shown_json(result)
 
 
 @router.post("/api/rooms/{room_id}/demote", dependencies=[Depends(admin_guard)])
@@ -217,13 +217,13 @@ async def rooms_demote(room_id: str, body: RoomDemoteBody):
     try:
         result = store.demote(room_id, proof=body.proof)
     except RoomAuthorityError as exc:
-        return nocache_json(
+        return shown_json(
             {"ok": False, "error": exc.reason, "detail": exc.detail},
             status_code=exc.status,
         )
     if result is None:
         return JSONResponse({"error": "not found"}, status_code=404)
-    return nocache_json(result)
+    return shown_json(result)
 
 
 @router.post("/api/rooms/{room_id}/message", dependencies=[Depends(user_guard)])
@@ -250,7 +250,7 @@ async def rooms_message(room_id: str, req: Request):
     try:
         store.add_message(room_id, "user", text)
     except RoomAuthorityError as exc:
-        return nocache_json(
+        return shown_json(
             {"ok": False, "error": exc.reason, "detail": exc.detail},
             status_code=exc.status,
         )
@@ -282,10 +282,10 @@ async def rooms_message(room_id: str, req: Request):
     try:
         store.add_message(room_id, "assistant", reply, agent=target)
     except RoomAuthorityError as exc:
-        return nocache_json(
+        return shown_json(
             {"ok": False, "error": exc.reason, "detail": exc.detail},
             status_code=exc.status,
         )
-    return nocache_json(
+    return shown_json(
         {"reply": reply, "agent": target, "mentioned": store.parse_mentions(text)}
     )

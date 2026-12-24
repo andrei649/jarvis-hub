@@ -30,6 +30,7 @@ from pathlib import Path
 from typing import Any
 
 from ..security import taint
+from ..security.store_seal import SealedConnection
 
 logger = logging.getLogger("jarvis.learning.imported_memory")
 
@@ -84,7 +85,7 @@ class PendingMemoryStore:
                 conn.execute(f"PRAGMA user_version = {_SCHEMA_VERSION}")
 
     def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(str(self.path), timeout=5.0)
+        conn = sqlite3.connect(str(self.path), timeout=5.0, factory=SealedConnection)
         conn.row_factory = sqlite3.Row
         return conn
 

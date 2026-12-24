@@ -26,6 +26,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from agents.core.security.store_seal import open_text, seal_text
+
 from .compat import get_toolset_names
 
 _log = logging.getLogger(__name__)
@@ -41,9 +43,9 @@ def _lossy_text(value: Any) -> Any:
     to UTF-8") and applied to BLOB-typed cells in the ``from_row`` constructors
     (task, comment, event, run), so one
     corrupt row degrades to replacement characters instead of taking the board
-    listing down."""
+    listing down. A credential the file holds encrypted comes back as it was (H495)."""
     if isinstance(value, bytes):
-        return value.decode("utf-8", errors="replace")
+        return open_text(value.decode("utf-8", errors="replace"))
     return value
 
 
@@ -506,7 +508,7 @@ def read_board_metadata(board: str | None = None) -> dict:
     try:
         p = board_metadata_path(slug)
         if p.exists():
-            raw = json.loads(p.read_text(encoding="utf-8-sig"))
+            raw = json.loads(open_text(p.read_text(encoding="utf-8-sig")))
             if isinstance(raw, dict):
                 # Never let the metadata file claim a different slug than
                 # its directory — trust the filesystem.
@@ -546,7 +548,7 @@ def write_board_metadata(
     path = board_metadata_path(slug)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(
-        json.dumps(meta, indent=2, ensure_ascii=False) + "\n", encoding="utf-8",
+        seal_text(json.dumps(meta, indent=2, ensure_ascii=False)) + "\n", encoding="utf-8",
     )
     meta["db_path"] = str(kanban_db_path(slug))
     return meta

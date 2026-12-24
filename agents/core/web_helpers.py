@@ -13,14 +13,17 @@ call site — and any test that references them — keeps working unchanged.
 
 from __future__ import annotations
 
+import asyncio
 import html
 import json
 import logging
 import re
+from collections.abc import Callable, Coroutine
 from typing import Any
 
-from fastapi import Request
+from fastapi import Request, Response
 from fastapi.responses import JSONResponse
+from fastapi.routing import APIRoute
 
 logger = logging.getLogger("jarvis.web")
 
@@ -58,6 +61,37 @@ def nocache_json(content: dict, status_code: int = 200) -> JSONResponse:
         status_code=status_code,
         headers={"Cache-Control": "no-cache, no-store, must-revalidate"},
     )
+
+
+def shown_json(payload: Any, status_code: int = 200) -> JSONResponse:
+    """:func:`nocache_json` for an answer that carries what people typed or a program printed:
+    its credentials are masked (H495). Not for the editor of a text that is saved back, unless
+    the route that saves it puts the masks back (``store_seal.restore_edit``)."""
+    from agents.core.security.log_redaction import scrub_record
+
+    return nocache_json(scrub_record(payload), status_code=status_code)
+
+
+class MaskedRoute(APIRoute):
+    """A route whose JSON answers have their credentials masked (H495), for a router that
+    returns plain dicts: ``APIRouter(route_class=MaskedRoute)``. See :func:`shown_json`."""
+
+    def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
+        answer = super().get_route_handler()
+
+        async def masked(request: Request) -> Response:
+            from agents.core.security.store_scrub import scrub_stored_text
+
+            response = await answer(request)
+            if isinstance(response, JSONResponse):
+                text = bytes(response.body).decode("utf-8")
+                shown = await asyncio.to_thread(scrub_stored_text, text)
+                if shown != text:
+                    response.body = shown.encode("utf-8")
+                    response.headers["content-length"] = str(len(response.body))
+            return response
+
+        return masked
 
 
 def error_json(exc, status_code: int, public_message: str, *, extra: dict | None = None, log=None) -> JSONResponse:

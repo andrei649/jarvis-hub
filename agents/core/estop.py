@@ -124,10 +124,12 @@ def is_engaged() -> bool:
 
 def engage(reason: str | None = None) -> Path:
     """Create the ESTOP sentinel. Idempotent; re-engaging updates the file."""
+    from agents.core.security.store_scrub import scrub_stored_text  # the CLI starts without it
+
     path = sentinel_path()
     payload = {
         "engaged_at": datetime.now(UTC).isoformat(),
-        "reason": reason or None,
+        "reason": scrub_stored_text(reason or "") or None,      # H495
     }
     try:
         path.parent.mkdir(parents=True, exist_ok=True)

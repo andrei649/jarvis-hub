@@ -49,7 +49,9 @@ from pydantic.json_schema import SkipJsonSchema
 from agents.core.action_origin import INBOUND_ACTION_ORIGIN, bind_action_origin, reset_action_origin
 from agents.core.security.taint import TaintedStr
 from agents.core.turn_runtime import TURN_CAPACITY_REPLY, TURN_STALLED_REPLY, nothing_sent
-from agents.core.web_helpers import nocache_json, error_json
+from agents.core.security.log_redaction import scrub_record
+from agents.core.security.store_seal import MaskedEdit, restore_edit
+from agents.core.web_helpers import error_json, nocache_json, shown_json
 from agents.core.app_state import get_orch
 from agents.core.routers._deps import admin_guard, audit_door
 from agents.core.webhooks import DELIVER_CHOICES, DELIVER_REVIEW, FILTER_OPS, MAX_FILTER_RULES, SIGNATURE_HEADERS
@@ -259,7 +261,7 @@ async def _audit_webhook(action: str, record: dict) -> None:
 @router.get("/api/webhooks", dependencies=[Depends(admin_guard)])
 async def list_webhooks():
     """List configured inbound webhooks (tokens masked)."""
-    return nocache_json({"webhooks": _get_webhook_store().list()})
+    return shown_json({"webhooks": _get_webhook_store().list()})      # H495
 
 
 @router.post("/api/webhooks", dependencies=[Depends(admin_guard)])
@@ -273,7 +275,8 @@ async def create_webhook(body: WebhookCreateBody):
     except ValueError as exc:
         return error_json(exc, 400, "invalid webhook target")
     await _audit_webhook("create", rec)
-    return nocache_json(rec)
+    # H495: the token and the signing secret are shown this once; what was typed is masked.
+    return nocache_json({**scrub_record(rec), **{key: rec[key] for key in ("token", "signing_secret") if key in rec}})
 
 
 @router.patch("/api/webhooks/{hook_id}", dependencies=[Depends(admin_guard)])
@@ -283,6 +286,10 @@ async def update_webhook(hook_id: str, body: WebhookUpdateBody):
     changes = {name: getattr(body, name) for name in body.model_fields_set}
     store = _get_webhook_store()
     current = store.get(hook_id)
+    try:
+        changes = restore_edit({name: (current or {}).get(name) for name in changes}, changes)      # as the list showed it
+    except MaskedEdit as exc:
+        return nocache_json({"error": str(exc)}, status_code=422)
     if current is not None and {"deliver", "deliver_only", "repo"} & set(changes):
         from agents.core.webhooks import delivery_problem
 
@@ -302,7 +309,7 @@ async def update_webhook(hook_id: str, body: WebhookUpdateBody):
         await _audit_webhook("enable" if body.enabled else "disable", rec)
     else:
         await _audit_webhook("update", rec)
-    return nocache_json({"ok": True, "webhook": rec})
+    return shown_json({"ok": True, "webhook": rec})
 
 
 @router.delete("/api/webhooks/{hook_id}", dependencies=[Depends(admin_guard)])

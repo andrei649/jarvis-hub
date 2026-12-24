@@ -35,6 +35,7 @@ from agents.core.routers.integrations_setup import same_origin_write
 from agents.core.secrets import SecretStoreError
 from agents.core.security import browser_session as _browser
 from agents.core.security.download_ticket import TTL_SECONDS, DownloadTickets
+from agents.core.security.store_scrub import scrub_stored_text
 from agents.core.web_helpers import nocache_json
 
 logger = logging.getLogger("jarvis.web")
@@ -80,7 +81,7 @@ async def backup_create(req: Request):
     try:
         # tar+gzip (and optional encrypt) of the whole data root — blocking, so
         # offload it like the export sibling below or it freezes the event loop.
-        result = await asyncio.to_thread(_backup.create_backup, label=(body or {}).get("label", ""))
+        result = await asyncio.to_thread(_backup.create_backup, label=scrub_stored_text(str((body or {}).get("label") or "")))
     except _backup.BackupKeyUnwritable as e:
         # H253: never a plain copy instead; the message names the directory and the way out.
         logger.warning("backup create refused: %s", e.strerror)

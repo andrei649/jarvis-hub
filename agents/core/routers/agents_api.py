@@ -49,7 +49,7 @@ from agents.core.routers._deps import (
     user_guard,
 )
 from agents.core.session_access import kept_apart, without_words
-from agents.core.web_helpers import nocache_json
+from agents.core.web_helpers import nocache_json, shown_json
 
 logger = logging.getLogger("jarvis.agents_api")
 
@@ -110,7 +110,7 @@ async def api_agents():
         cards = [{**row, "path": ""} for row in cards]
     agents = [{**row, "readiness": state, **card, "description": card["description"] or row.get("role") or ""}
               for row, state, card in zip(agents, states, cards, strict=True)]
-    return nocache_json({"agents": agents})
+    return shown_json({"agents": agents})
 
 
 def _known_agent(agent_id: str) -> str:
@@ -381,7 +381,7 @@ async def _roster_change(req: Request, op: str, agent: str, change, *, status_co
         result = await asyncio.to_thread(change, orch)
     except soul_edit.SoulEditError as exc:
         return JSONResponse(exc.body(), status_code=exc.status)
-    return nocache_json({"ok": True, **result}, status_code=status_code)
+    return shown_json({"ok": True, **result}, status_code=status_code)
 
 
 class AgentCreateBody(BaseModel):
@@ -421,7 +421,7 @@ async def agent_roster_view():
         body = await asyncio.to_thread(agent_roster.roster, orch)
     except soul_edit.SoulEditError as exc:
         return JSONResponse(exc.body(), status_code=exc.status)
-    return nocache_json(body)
+    return shown_json(body)
 
 
 @router.post("/api/admin/agents", dependencies=[Depends(admin_guard)])
@@ -505,7 +505,7 @@ async def get_agents():
             "skills": skills,
             "description": soul_edit.description_of(agent),   # H156
         }
-    return nocache_json({"agents": result})
+    return shown_json({"agents": result})
 
 
 @router.get("/api/agents/history", dependencies=[Depends(user_guard)])

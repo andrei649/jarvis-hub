@@ -3,8 +3,10 @@ import asyncio
 import hashlib
 import json
 import logging
+import re
 
 from .. import tool_recovery
+from ..security.store_scrub import scrub_stored_text
 from ..session_continuation import history_identity
 from ..turn_notices import record_turn_notice
 from . import persistence
@@ -12,6 +14,12 @@ from . import persistence
 _active = tool_recovery.active_capture
 _LIMIT = 64 * 1024
 _log = logging.getLogger(__name__)
+_LONGEST = 16 * 1024
+#: A word that names a credential: the next ones may be the value.
+_NAMES_IT = re.compile(r"(?:key|token|secret|pass(?:word|wd|phrase)?|pwd|parola|credentials?|authorization|cookie|bearer)\b"
+                       r"|[a-z]+://", re.I)
+#: A last word that does not read as an ordinary one: a credential may be arriving.
+_HALF_WORD = re.compile(r"(?:(?<=\s)|^)(?:(?=\S*[\d_@:=/+-])\S+|\S{25,}|\W*(?:sk|gh|xox|pk|rk|hf|AI|ey|AK)[A-Za-z]{0,3})$")
 
 
 def initialize(conn):
@@ -69,6 +77,7 @@ class Capture:
         self.cp, self.sid, self.instance = cp, sid, instance
         self.question = self.writer = None
         self.size = 0
+        self.held = ""
         self.closed = self.failed = self.clipped = False
         self.lock = asyncio.Lock()
 
@@ -77,6 +86,7 @@ class Capture:
         return self
 
     def __exit__(self, *_):
+        self._keep_rest()
         self.closed = True
         self.writer = None
         _active.reset(self.token)
@@ -134,7 +144,46 @@ class Capture:
                 db.execute("DELETE FROM session_reply_fragments WHERE session_id=? AND instance=? AND question=?",
                            (self.sid, self.instance, self.question))
 
+    def _checked(self, text):
+        """H495: what of the reply may be kept now, its credentials masked. The text arrives in
+        pieces, so a word that may be the start of a credential waits for the rest of it: the
+        fragment of a reply cut off there ends before that word."""
+        self.held += text
+        cut = len(self.held)
+        word = _HALF_WORD.search(self.held)
+        if word:
+            cut = word.start()
+        for name in _NAMES_IT.finditer(self.held):
+            rest = self.held[name.start():]
+            if len(rest.split()) <= 4 or rest.count('"') % 2:
+                cut = min(cut, name.start())
+                break
+        block = self.held.rfind("-----BEGIN ")
+        if block >= 0 and "-----END " not in self.held[block:]:
+            cut = min(cut, block)
+        if len(self.held) > _LONGEST:           # nothing this long is still about to become one
+            cut = len(self.held)
+        ready, self.held = self.held[:cut], self.held[cut:]
+        return scrub_stored_text(ready)
+
+    def _keep_rest(self):
+        """The reply stopped here: what was waiting is kept too, but for a last word that may be
+        the first half of a credential."""
+        if not self.held or not self.question or self.closed or self.failed or self.clipped:
+            return
+        rest, self.held = self.held, ""
+        word = _HALF_WORD.search(rest)
+        try:
+            self._write(scrub_stored_text(rest[:word.start()] if word and len(word.group()) >= 8 else rest))
+        except Exception:
+            _log.warning("Could not keep the end of an interrupted reply")
+
     def _append(self, text):
+        text = self._checked(text)
+        if text:
+            self._write(text)
+
+    def _write(self, text):
         raw = text.encode("utf-8")
         remaining = _LIMIT - self.size
         clipped = len(raw) > remaining

@@ -49,6 +49,7 @@ from typing import Any
 
 from agents.core.paths import data_path
 
+from ..security.store_seal import SealedConnection, seal_earlier, unopened
 from .nl_schedule import parse_schedule
 from .schedule_timezone import app_schedule_timezone
 
@@ -445,6 +446,9 @@ def validate_action(action: Any, options: dict | None = None) -> list[str]:
     """Named reasons an action is not acceptable; empty when it is."""
     if not isinstance(action, dict):
         return ["action must be an object"]
+    if unopened(action):
+        return ["the job holds a credential that was encrypted with a key this hub no longer has "
+                "(security/secrets.enc.key or JARVIS_SECRET_KEY); write its text again"]
     kind = action.get("type")
     if options and ("enabled_toolsets" in options or "reasoning_effort" in options) and kind != "ask":
         return ["toolsets and reasoning effort require a model-bearing ask action"]
@@ -956,7 +960,8 @@ class JobStore:
         self._lock = threading.Lock()
         # H288 (HERMES_CRON_SESSION_DB_TIMEOUT): wait for a busy writer as long as the task
         # queue does — the WAL is shared by the gateway drain loop and cron firings.
-        self._conn = sqlite3.connect(str(self._path), check_same_thread=False, timeout=30.0)
+        self._conn = sqlite3.connect(str(self._path), check_same_thread=False, timeout=30.0,
+                                     factory=SealedConnection)
         self._conn.row_factory = sqlite3.Row
         with self._lock, self._conn:
             self._conn.execute("PRAGMA busy_timeout=30000")
@@ -1042,7 +1047,7 @@ class JobStore:
             if "owner" not in {row[1] for row in self._conn.execute("PRAGMA table_info(job_direct_attempts)")}:
                 self._conn.execute("ALTER TABLE job_direct_attempts ADD COLUMN owner TEXT")
             self._conn.execute("CREATE INDEX IF NOT EXISTS job_direct_attempts_job ON job_direct_attempts(job_id)")
-
+        seal_earlier(self._conn, "jobs.db")
 
     def record_scheduler_result(self, job_id: str, status: str) -> None:
         """Keep only bounded, structured native execution outcomes, never payloads."""

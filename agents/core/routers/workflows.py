@@ -21,8 +21,9 @@ from pydantic import BaseModel, Field
 
 from agents.core.app_state import get_orch
 from agents.core.routers._deps import admin_guard, refused_to_guests, user_guard
+from agents.core.security.store_seal import MaskedEdit, restore_edit
 from agents.core.session_access import without_words
-from agents.core.web_helpers import error_json, nocache_json
+from agents.core.web_helpers import error_json, nocache_json, shown_json
 
 logger = logging.getLogger("jarvis.web")
 
@@ -88,7 +89,7 @@ async def list_workflows():
     for u in user_dicts:
         merged[u["id"]] = without_words(u, "description", *_STEP_TEXT)     # H435: the owner's own text
     workflows = list(merged.values())
-    return nocache_json({"workflows": workflows, "total": len(workflows)})
+    return shown_json({"workflows": workflows, "total": len(workflows)})
 
 
 @router.post("/api/workflows/run", dependencies=[Depends(user_guard)])
@@ -110,7 +111,7 @@ async def run_workflow(body: WorkflowRunBody):
             return refused
     try:
         result = await orch.workflow_engine.run(pipeline, initial_input=body.input)
-        return nocache_json({"ok": result.get("_ok", True), "result": result})
+        return shown_json({"ok": result.get("_ok", True), "result": result})
     except Exception as e:
         return error_json(e, 200, "workflow run failed", extra={"ok": False})
 
@@ -124,7 +125,15 @@ async def workflow_traces(limit: int = Query(20, ge=1, le=50)):
     engine = getattr(orch, "workflow_engine", None) if orch else None
     if engine is None:
         return nocache_json({"runs": []})
-    return nocache_json({"runs": [without_words(run) for run in engine.recent(limit)]})
+    return shown_json({"runs": [without_words(run) for run in engine.recent(limit)]})
+
+
+def _unmasked(raw: dict) -> dict:
+    """The definition to save: a screen edits what it was shown, with its credentials masked (H495)."""
+    current = _wf_store().get(raw["id"])
+    if current is None:
+        return restore_edit({}, raw)
+    return restore_edit({key: current.get(key) for key in raw}, raw)
 
 
 @router.post("/api/workflows", dependencies=[Depends(admin_guard)])
@@ -135,7 +144,10 @@ async def create_workflow(body: WorkflowSaveBody):
         return nocache_json({"ok": False, "error": "not initialized"}, status_code=503)
     raw = body.model_dump()
     try:
-        saved = _wf_store().save(raw)
+        saved = _wf_store().save(_unmasked(raw))
+    except MaskedEdit:
+        raise HTTPException(status_code=422, detail="a step holds [REDACTED:...] where there was no credential; "
+                            "write the credential itself there") from None
     except (ValueError, KeyError) as e:
         # CWE-209: log the validation detail, return a static message only.
         logger.warning(f"workflow/save rejected: {e}")
@@ -149,7 +161,7 @@ async def create_workflow(body: WorkflowSaveBody):
         orch.workflow_registry.register(_Pipeline.from_dict(saved))
     except Exception:
         pass
-    return nocache_json(saved)
+    return shown_json(saved)
 
 
 @router.put("/api/workflows/{pipeline_id}", dependencies=[Depends(admin_guard)])
@@ -161,7 +173,10 @@ async def update_workflow(pipeline_id: str, body: WorkflowSaveBody):
     raw = body.model_dump()
     raw["id"] = pipeline_id  # id in URL takes precedence
     try:
-        saved = _wf_store().save(raw)
+        saved = _wf_store().save(_unmasked(raw))
+    except MaskedEdit:
+        raise HTTPException(status_code=422, detail="a step holds [REDACTED:...] where there was no credential; "
+                            "write the credential itself there") from None
     except (ValueError, KeyError) as e:
         # CWE-209: log the validation detail, return a static message only.
         logger.warning(f"workflow/update rejected: {e}")
@@ -174,7 +189,7 @@ async def update_workflow(pipeline_id: str, body: WorkflowSaveBody):
         orch.workflow_registry.register(_Pipeline.from_dict(saved))
     except Exception:
         pass
-    return nocache_json(saved)
+    return shown_json(saved)
 
 
 @router.delete("/api/workflows/{pipeline_id}", dependencies=[Depends(admin_guard)])

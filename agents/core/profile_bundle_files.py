@@ -393,7 +393,8 @@ def _filled_tables(path: Path) -> dict[str, int] | None:
         for name in names:
             quoted = name.replace('"', '""')
             rows[name] = conn.execute(f'SELECT COUNT(*) FROM "{quoted}"').fetchone()[0]  # nosec B608 - a quoted name
-    return {name: count for name, count in rows.items() if count}
+    # H495: how far the hub has encrypted a file's earlier rows is a mark of its own.
+    return {name: count for name, count in rows.items() if count and name != "sealed_so_far"}
 
 
 def _empty_database(path: Path) -> bool:

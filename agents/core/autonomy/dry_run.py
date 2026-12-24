@@ -42,7 +42,7 @@ def _as_dict(task: Union[dict, object]) -> dict:
     if isinstance(task, dict):
         return task
     if hasattr(task, "to_dict"):
-        return task.to_dict()
+        return task.to_view() if hasattr(task, "to_view") else task.to_dict()
     return dict(getattr(task, "__dict__", {}))
 
 

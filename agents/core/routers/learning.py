@@ -28,11 +28,11 @@ from agents.core.routers.dashboard import read_journey
 from agents.core.routers.integrations_setup import same_origin_write
 from agents.core.routers.memory_kg import read_kg_map
 from agents.core.routers.skills import skill_switch_view
-from agents.core.web_helpers import nocache_json
+from agents.core.web_helpers import MaskedRoute, nocache_json
 
 logger = logging.getLogger("jarvis.web")
 
-router = APIRouter(tags=["learning"])
+router = APIRouter(tags=["learning"], route_class=MaskedRoute)      # H495
 
 
 @router.post("/api/learning/propose", dependencies=[Depends(admin_guard)])

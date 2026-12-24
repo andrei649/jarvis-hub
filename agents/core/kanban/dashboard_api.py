@@ -30,6 +30,8 @@ from agents.core import archive_safe
 from agents.core.app_state import get_orch
 from agents.core.commands import Principal
 from agents.core.file_tools import FileScope, FileScopeError
+from agents.core.security.store_seal import MaskedEdit, restore_edit
+from agents.core.web_helpers import MaskedRoute
 
 from . import dispatch_store, projects
 from .chat_sources import BoardReference, recorded_source
@@ -43,7 +45,7 @@ from .upstream import kanban_diagnostics as kd
 from .upstream.compat import normalize_profile_name, require_scoped_path
 from .workspaces import _git_root
 
-router = APIRouter()
+router = APIRouter(route_class=MaskedRoute)      # H495: a card shows its text without credentials
 COLUMNS = ("triage", "todo", "scheduled", "ready", "running", "blocked", "review", "done")
 
 
@@ -464,6 +466,13 @@ def _apply_patch(conn, task_id: str, payload: UpdateTaskBody, board: str):
     if payload.title is not None and not payload.title.strip():
         raise _error(400, "title cannot be empty")
     task = _active_guard(conn, task_id, destructive=payload.status in {"triage", "todo", "ready", "archived"})
+    try:
+        # H495: the card was edited as it was shown, with its credentials masked.
+        title, body = restore_edit((task.title, task.body), (payload.title, payload.body))
+    except MaskedEdit as exc:
+        raise _error(400, str(exc)) from None
+    payload = payload.model_copy(update={name: value for name, value in (("title", title), ("body", body))
+                                         if value is not None})
     if payload.status == "running":
         raise _error(400, "running requires the dispatcher claim path")
     if payload.status in {"review", "done", "archived"} and task.workspace_path:
@@ -908,7 +917,12 @@ def rename_board(slug: str, payload: RenameBoardBody):
     _scope(mutate=True)
     slug = _board(slug)
     updates = _board_workspace_updates(payload, kb.read_board_metadata(slug))
-    meta = kb.write_board_metadata(slug, name=payload.name, description=payload.description,
+    was = kb.read_board_metadata(slug)
+    try:                                  # H495: as the board was shown, with its credentials masked
+        name, description = restore_edit((was.get("name"), was.get("description")), (payload.name, payload.description))
+    except MaskedEdit as exc:
+        raise _error(400, str(exc)) from None
+    meta = kb.write_board_metadata(slug, name=name, description=description,
                                    icon=payload.icon, color=payload.color, **updates)
     return {"board": _annotate_board(meta)}
 

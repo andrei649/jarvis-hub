@@ -37,6 +37,7 @@ from agents.core.paths import PROFILE_ENV, data_path, profile_error
 from agents.core.persistence.json_store import atomic_write_json
 from agents.core.secret_refs import HOLDS_THE_VALUE
 from agents.core.secrets import SecretStore, SecretStoreError
+from agents.core.security.store_seal import MaskedEdit, open_text, restore_edit
 from agents.core.web_base_path import normalize_root_path
 
 logger = logging.getLogger("jarvis.gateways")
@@ -298,7 +299,7 @@ class GatewayRegistry:
         state = self._empty()
         text = self.path.read_bytes()
         try:
-            raw = json.loads(text.decode("utf-8"))
+            raw = json.loads(open_text(text.decode("utf-8")))
             if not isinstance(raw, dict) or not isinstance(raw.get("gateways", []), list):
                 raise ValueError("not a gateway registry")
         except (ValueError, RecursionError):
@@ -338,7 +339,7 @@ class GatewayRegistry:
         atomic_write_json(self.path, {
             "version": 1, "primary": state["primary"], "launch_mode": state["launch_mode"],
             "last_used": state["last_used"], "gateways": list(state["entries"].values()),
-            "quarantined": state["quarantined"]})
+            "quarantined": state["quarantined"]}, sealed=True)
         self._stamp = None
 
     @staticmethod
@@ -443,7 +444,11 @@ class GatewayRegistry:
             if body.get("expected_revision") != current["revision"]:
                 raise GatewayError("gateway_changed",
                                    "This gateway changed since you opened it. Review it again.", 409)
-            entry = _entry({**current, "label": body.get("label", current["label"]),
+            try:                                  # H495: the list shows a label with its credentials masked
+                label = restore_edit(current["label"], body.get("label", current["label"]))
+            except MaskedEdit as exc:
+                raise GatewayError("masked_edit", str(exc)) from None
+            entry = _entry({**current, "label": label,
                             "url": body.get("url") or current.get("url"),
                             "ssh": body.get("ssh") or current.get("ssh")})
             entries = dict(state["entries"])

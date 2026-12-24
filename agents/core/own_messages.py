@@ -52,7 +52,11 @@ def initialize(conn: sqlite3.Connection) -> None:
 
 
 def _digest(session_id: str, text: str) -> str:
-    return hashlib.sha256(f"{session_id}\0{text}".encode("utf-8", "surrogatepass")).hexdigest()
+    from .security.store_scrub import scrub_stored_text
+
+    # H495: ``/retry`` asks about the message as the conversation kept it.
+    kept = scrub_stored_text(text)
+    return hashlib.sha256(f"{session_id}\0{kept}".encode("utf-8", "surrogatepass")).hexdigest()
 
 
 def note(checkpoints, session_id: str, *texts: str) -> None:
