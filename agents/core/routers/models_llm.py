@@ -726,7 +726,7 @@ async def llm_unload(body: LMUnload):
 class ProviderPackageStage(BaseModel):
     model_config = {"extra": "forbid"}
     candidate: str = Field(min_length=1, max_length=64, pattern=r"^[a-z0-9][a-z0-9._-]*$")
-    source: Literal["user", "legacy", "bundled"] = "user"
+    source: Literal["user", "legacy", "bundled", "pip"] = "user"
     profile: dict = Field(max_length=64)
     hooks: list[str] = Field(min_length=1, max_length=16)
     replacement_target: str | None = Field(default=None, max_length=128)
@@ -779,7 +779,16 @@ async def _provider_install_worker(fn, *args):
 
 
 #: Provider-package steps that change what the hub can run (G1: refused in managed mode).
-_PACKAGE_MUTATIONS = frozenset({"stage", "propose", "decide"})
+_PACKAGE_MUTATIONS = frozenset({"stage", "propose", "decide", "discard", "create_signing_key"})
+
+
+def _provider_install_refusal(exc: Exception, code: str = "provider_install_refused", *, field: str = "detail"):
+    """The refusal with its reason. Only the package code's own fixed sentences are repeated:
+    another exception can quote a path or a value of the request."""
+    from agents.core.llm.providers.packages import ProviderPackageError
+
+    said = {"message": str(exc)} if type(exc) is ProviderPackageError else {}
+    return nocache_json({field: code, **said}, status_code=409)
 
 
 def _refuse_package_change_when_managed() -> None:
@@ -800,8 +809,8 @@ async def _provider_install_call(request: Request, method: str, *args, **kwargs)
         return nocache_json(result)
     except HTTPException:
         raise
-    except (ProviderPackageError, ValueError, TypeError, KeyError, OSError):
-        raise HTTPException(status_code=409, detail="provider_install_refused") from None
+    except (ProviderPackageError, ValueError, TypeError, KeyError, OSError) as exc:
+        return _provider_install_refusal(exc)
 
 
 @router.get("/api/llm/provider-packages/status", dependencies=[Depends(admin_guard)])
@@ -811,13 +820,40 @@ async def provider_packages_status():
                          "selects_model": False})
 
 
+@router.get("/api/llm/provider-packages", dependencies=[Depends(admin_guard)])
+async def provider_packages_overview(request: Request):
+    """What is ready, what waits for the owner and what is installed. With the switch off it
+    names the switch and creates nothing."""
+    from agents.core.llm.providers import install_service
+    from agents.core.llm.providers.packages import ProviderPackageError
+
+    listed: dict = {"drop_directories": {}, "candidates": [], "packages": []}
+    try:
+        checks = await _provider_install_worker(install_service.readiness, get_orch())
+        if checks[0]["ok"]:
+            listed = await _provider_install_worker(_provider_install_sync, request, "overview", (), {})
+        return nocache_json({"checks": checks, "ready": all(row["ok"] for row in checks), **listed})
+    except (ProviderPackageError, ValueError, TypeError, KeyError, OSError) as exc:
+        return _provider_install_refusal(exc)
+
+
+@router.post("/api/llm/provider-packages/signing-key", dependencies=[Depends(admin_guard)])
+async def provider_packages_signing_key(request: Request):
+    """Create this hub's first package-signing key; it stays in the hub, and one that exists is
+    never replaced."""
+    return await _provider_install_call(request, "create_signing_key")
+
+
 @router.post("/api/llm/provider-packages/stage", dependencies=[Depends(admin_guard)])
 async def provider_packages_stage(body: ProviderPackageStage, request: Request):
     from agents.core.llm.providers import ProviderProfile
 
     try:
-        profile = ProviderProfile(**body.profile)
-    except (TypeError, ValueError, KeyError):
+        # A package is always the owner's own provider, never one of Nerva's.
+        profile = ProviderProfile(**{"is_user_defined": True, **body.profile})
+    except ValueError as exc:
+        return nocache_json({"detail": "invalid_provider_profile", "message": str(exc)[:300]}, status_code=422)
+    except (TypeError, KeyError):
         raise HTTPException(status_code=422, detail="invalid_provider_profile") from None
     return await _provider_install_call(request, "stage", body.candidate, profile=profile,
                                         hooks=body.hooks, source=body.source,
@@ -827,6 +863,12 @@ async def provider_packages_stage(body: ProviderPackageStage, request: Request):
 @router.get("/api/llm/provider-packages/{artifact_id}", dependencies=[Depends(admin_guard)])
 async def provider_packages_inspect(artifact_id: str, request: Request):
     return await _provider_install_call(request, "inspect", artifact_id)
+
+
+@router.delete("/api/llm/provider-packages/{artifact_id}", dependencies=[Depends(admin_guard)])
+async def provider_packages_discard(artifact_id: str, request: Request):
+    """Forget a signed copy that is not active, with the key saved for it."""
+    return await _provider_install_call(request, "discard", artifact_id)
 
 
 @router.post("/api/llm/provider-packages/{artifact_id}/propose", dependencies=[Depends(admin_guard)])
@@ -862,8 +904,8 @@ async def provider_packages_promote(proposal_id: str, request: Request):
         return nocache_json(result)
     except HTTPException:
         raise
-    except (ProviderPackageError, ValueError, TypeError, KeyError, OSError):
-        raise HTTPException(status_code=409, detail="provider_install_refused") from None
+    except (ProviderPackageError, ValueError, TypeError, KeyError, OSError) as exc:
+        return _provider_install_refusal(exc)
 
 
 @router.post("/api/llm/provider-packages/{provider_id}/revoke",
@@ -879,5 +921,5 @@ async def provider_packages_revoke(provider_id: str, request: Request):
         return nocache_json(result)
     except HTTPException:
         raise
-    except (ProviderPackageError, ValueError, TypeError, KeyError, OSError):
-        raise HTTPException(status_code=409, detail="provider_install_refused") from None
+    except (ProviderPackageError, ValueError, TypeError, KeyError, OSError) as exc:
+        return _provider_install_refusal(exc)

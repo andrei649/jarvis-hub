@@ -714,7 +714,7 @@ class ProviderPackageStore:
             state = self._load()
             journal = self._journal()
             if len(state["artifacts"]) >= MAX_ARTIFACTS:
-                raise ProviderPackageError("provider quarantine capacity reached")
+                raise ProviderPackageError("provider quarantine capacity reached; discard a package that is not active")
             if not self._journal_path.exists():
                 self._commit_journal(journal)
             state["artifacts"][artifact_id] = row
@@ -1080,6 +1080,41 @@ class ProviderPackageStore:
             if artifact is None:
                 raise ProviderPackageError("provider artifact is unknown")
             return self._record(artifact)
+
+    def overview(self) -> list[dict]:
+        """Every stored artifact with its proposals and where it stands. An artifact whose
+        signature no longer verifies is listed as unreadable, so that it can be discarded."""
+        with self._locked():
+            state = self._load()
+            revoked = set(self._journal()["revoked_artifacts"])
+            active = set(state["active"].values())
+            rows = []
+            for artifact_id, row in state["artifacts"].items():
+                proposals = {key: value["status"] for key, value in state["proposals"].items()
+                             if value["artifact_id"] == artifact_id}
+                try:
+                    record = self._record(row)
+                except ProviderPackageError:
+                    record = None
+                waiting = [name for name in ("approved", "pending", "denied") if name in proposals.values()]
+                rows.append({"artifact_id": artifact_id, "record": record, "proposals": proposals,
+                             "state": "revoked" if artifact_id in revoked else "active" if artifact_id in active
+                             else "unreadable" if record is None else waiting[0] if waiting else "staged"})
+            return rows
+
+    def discard(self, artifact_id: str) -> None:
+        """Forget a stored artifact that is not in use, and its proposals. The journal keeps
+        a revoked artifact's name: it can never be promoted again."""
+        with self._locked():
+            state = self._load()
+            if artifact_id not in state["artifacts"]:
+                raise ProviderPackageError("provider artifact is unknown")
+            if artifact_id in state["active"].values():
+                raise ProviderPackageError("this package is active; revoke the provider first")
+            del state["artifacts"][artifact_id]
+            state["proposals"] = {key: value for key, value in state["proposals"].items()
+                                  if value["artifact_id"] != artifact_id}
+            self._commit(state)
 
     def list_active(self, *, home: str | None = None) -> tuple[ProviderRecord, ...]:
         """Return signed, owner-promoted records in the requested home scope."""

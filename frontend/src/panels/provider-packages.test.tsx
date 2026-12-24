@@ -155,6 +155,7 @@ describe('ProviderPackagesPanel owner surface', () => {
       source: 'user',
       profile: {
         id: 'synthetic-addon',
+        aliases: [],
         display_name: 'Synthetic Addon',
         backend_kind: 'openai-compatible',
         api_mode: 'chat_completions',
@@ -164,7 +165,9 @@ describe('ProviderPackagesPanel owner surface', () => {
         capabilities: ['chat', 'cloud'],
         fallback_models: ['addon-chat'],
       },
-      hooks: ['build_headers'],
+      // The hub refuses a package without these three; tests/test_h361_owner_provider_journey.py
+      // sends this same body to the real route.
+      hooks: ['prepare_messages', 'build_extra_body', 'build_api_kwargs_extras'],
       replacement_target: null,
     });
 
@@ -218,6 +221,73 @@ describe('ProviderPackagesPanel owner surface', () => {
     fireEvent.click(screen.getByText('Revoke (deactivate / remove)'));
     await screen.findByText(/Provider synthetic-addon revoked/);
     expect(calls.some(([m, u]) => m === 'POST' && u.endsWith('/api/llm/provider-packages/synthetic-addon/revoke'))).toBe(true);
+  });
+
+  it('lists what the hub holds after a reload, fills the form from a waiting package, and carries no agreement over', async () => {
+    const calls = [];
+    const declared = {
+      display_name: 'Acme', address: 'https://api.example.org/v1/tenant', models: ['acme-chat'],
+      aliases: [], header_names: ['X-Team'], also_set: ['default_max_tokens'],
+    };
+    const row = (id, state, proposals) => ({ ...samplePreview, artifact_id: id, state, proposals, declared });
+    let keyed = false;
+    global.fetch = vi.fn(async (url, init = {}) => {
+      const target = String(url);
+      const method = init.method || 'GET';
+      calls.push([method, target, init.body ? JSON.parse(init.body) : undefined]);
+      const reply = (body, status = 200) => ({ ok: status < 400, status, json: async () => body });
+      if (target.endsWith('/provider-packages/status')) return reply({ enabled: true, runtime_present: true, selects_model: false });
+      if (target.endsWith('/provider-selection')) return reply({ status: 'unselected' });
+      if (target.endsWith('/provider-packages/signing-key')) { keyed = true; return reply({ created: true }); }
+      if (method === 'GET' && target.endsWith('/api/llm/provider-packages')) {
+        return reply({
+          checks: [{ id: 'signing_key', ok: keyed, fix: keyed ? '' : 'create the key this hub signs packages with' }],
+          drop_directories: { user: '/srv/nerva/incoming/user' },
+          candidates: [
+            {
+              name: 'acme', source: 'pip', provider_id: 'acme-ai', aliases: ['ac'], replacement_target: null, problem: null,
+              suggested: { display_name: 'Acme', default_base_url: 'https://api.example.org/v1', fallback_models: ['acme-chat'] },
+            },
+            { name: 'broken', source: 'user', provider_id: null, aliases: [], replacement_target: null, suggested: null, problem: 'it has no provider.json' },
+          ],
+          packages: [row(ARTIFACT_ID, 'pending', { 'prop-1': 'pending' }), row(ARTIFACT_ID_2, 'approved', { 'prop-2': 'approved' })],
+        });
+      }
+      if (target.endsWith('/provider-packages/stage')) {
+        return reply({ detail: 'provider_install_refused', message: 'explicit managed signing key required' }, 409);
+      }
+      return reply({});
+    });
+
+    render(<ProviderPackagesPanel />);
+    fireEvent.click(await screen.findByText('Create signing key'));
+    await screen.findByText(/Signing key created/);
+    await waitFor(() => expect(screen.queryByText('Create signing key')).toBeNull());
+    expect(screen.getByText(/it has no provider.json/)).toBeTruthy();
+
+    // The pending package can be judged from the list alone, with the address and models it was signed with.
+    fireEvent.click(screen.getAllByText('Inspect view')[0]);
+    const detail = screen.getByRole('region', { name: 'Selected package detail' });
+    for (const said of ['https://api.example.org/v1/tenant', 'acme-chat', 'X-Team', 'default_max_tokens']) {
+      expect(detail.textContent).toContain(said);
+    }
+    expect(screen.getByLabelText('Decision proposal ID').value).toBe('prop-1');
+    const consent = screen.getByLabelText(/I permanently authorize/);
+    fireEvent.click(consent);
+    fireEvent.click(screen.getAllByText('Inspect view')[1]);
+    expect(consent.checked).toBe(false);
+    expect(screen.getByLabelText('Decision proposal ID').value).toBe('prop-2');
+
+    fireEvent.click(screen.getByLabelText('Fill the form from acme'));
+    fireEvent.click(screen.getByText('Stage candidate'));
+    expect((await screen.findByRole('alert')).textContent).toContain('explicit managed signing key required');
+    expect(calls.find(([, u]) => u.endsWith('/provider-packages/stage'))[2]).toMatchObject({
+      candidate: 'acme', source: 'pip', profile: { id: 'acme-ai', aliases: ['ac'], data_policy: 'unknown', fallback_models: ['acme-chat'] },
+    });
+
+    fireEvent.click(screen.getByLabelText(`Discard ${ARTIFACT_ID}`));
+    await screen.findByText(`Discarded ${ARTIFACT_ID}`);
+    expect(calls.some(([m, u]) => m === 'DELETE' && u.endsWith(`/api/llm/provider-packages/${ARTIFACT_ID}`))).toBe(true);
   });
 
   it('checks, rotates, and deletes provider credentials while clearing secrets on both 200 and 409', async () => {

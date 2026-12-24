@@ -592,8 +592,9 @@ def snapshot_directory(
     return tuple(sorted(files)), tuple(sorted(directories))
 
 
-def list_candidate_subdirs(root: Path, *, max_entries: int) -> list[str]:
-    """List immediate non-reparse child directories of a candidate root."""
+def list_candidate_subdirs(root: Path, *, max_entries: int, linked: list[str] | None = None) -> list[str]:
+    """List immediate non-reparse child directories of a candidate root. A linked child ends
+    the listing, or is named in *linked* when the caller gives that list."""
     api = _win_ext()[0]
     try:
         root_handle, _ = open_verified_dir_chain(root)
@@ -613,12 +614,18 @@ def list_candidate_subdirs(root: Path, *, max_entries: int) -> list[str]:
             try:
                 probe = _open(root / name, 0x80 | 0x20000, directory=True, share=0x7)
             except LeaseUnavailable as exc:
+                if linked is not None:
+                    linked.append(name)
+                    continue
                 raise ValueError("candidate root contains a symlink") from exc
             if probe is None:
                 continue
             try:
                 info = api.stamp(probe)
                 if info.reparse_tag or (info.attributes & 0x400):
+                    if linked is not None:
+                        linked.append(name)
+                        continue
                     raise ValueError("candidate root contains a symlink")
                 if info.is_directory and not info.delete_pending:
                     directories.append(name)
@@ -629,8 +636,9 @@ def list_candidate_subdirs(root: Path, *, max_entries: int) -> list[str]:
         _close(root_handle)
 
 
-def read_candidate_manifest(root: Path, directory: str, *, max_bytes: int) -> bytes:
-    """Read an immediate child provider.json without following reparse points."""
+def read_candidate_manifest(root: Path, directory: str, *, max_bytes: int,
+                            name: str = "provider.json") -> bytes:
+    """Read an immediate child's metadata file without following reparse points."""
     if not directory or directory in {".", ".."} or "/" in directory or "\\" in directory:
         raise ValueError("candidate directory escapes root")
     try:
@@ -641,7 +649,7 @@ def read_candidate_manifest(root: Path, directory: str, *, max_bytes: int) -> by
         raise ValueError("candidate root contains a symlink or non-directory") from exc
     _close(pkg_handle)
     try:
-        raw, stamp = read_regular_bytes(Path(root) / directory / "provider.json", max_bytes=max_bytes)
+        raw, stamp = read_regular_bytes(Path(root) / directory / name, max_bytes=max_bytes)
     except FileNotFoundError:
         raise
     except OSError as exc:

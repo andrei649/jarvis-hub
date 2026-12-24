@@ -76,8 +76,11 @@ def _options(ns):
 
 
 def register_parser(verbs):
-    provider = verbs.add_parser('provider', help='owner named compatible endpoints')
+    from .provider_packages import register_parser as register_packages
+
+    provider = verbs.add_parser('provider', help='your own model providers: named endpoints and packages')
     families = provider.add_subparsers(dest='family', required=True)
+    register_packages(families)
     custom = families.add_parser('custom', help='manage named OpenAI-compatible endpoints')
     commands = custom.add_subparsers(dest='operation', required=True)
     commands.add_parser('list', help='redacted endpoint status')
@@ -121,6 +124,10 @@ def register_parser(verbs):
 
 
 def run(ns: argparse.Namespace, ctx) -> int:
+    if ns.family == 'package':
+        from .provider_packages import run as run_packages
+
+        return run_packages(ns, ctx)
     if ns.family != 'custom':
         raise argparse.ArgumentTypeError('unknown provider family')
     op = ns.operation

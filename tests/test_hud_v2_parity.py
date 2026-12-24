@@ -901,6 +901,8 @@ def test_provider_packages_routes_have_a_live_admin_surface():
     provider_routes = {
         "/api/admin/llm/provider-credentials",
         "/api/admin/llm/provider-selection",
+        "/api/llm/provider-packages",
+        "/api/llm/provider-packages/signing-key",
         "/api/llm/provider-packages/status",
         "/api/llm/provider-packages/stage",
         "/api/llm/provider-packages/{artifact_id}",
@@ -923,6 +925,9 @@ def test_provider_packages_routes_have_a_live_admin_surface():
     panel = files["frontend/src/panels/provider-packages.tsx"]
     expected_expressions = (
         "apiGet<PackageStatus>('/api/llm/provider-packages/status', { admin: true })",
+        "apiGet<Inventory>('/api/llm/provider-packages', { admin: true })",
+        "apiPost('/api/llm/provider-packages/signing-key', {}, { admin: true })",
+        "apiDelete(`/api/llm/provider-packages/${encodeURIComponent(targetArtifact)}`, { admin: true })",
         "apiPost<PackagePreview>('/api/llm/provider-packages/stage', stageBody, { admin: true })",
         "apiGet<PackagePreview>(`/api/llm/provider-packages/${encodeURIComponent(targetArtifact)}`, { admin: true })",
         "apiPost<ProposeResult>(`/api/llm/provider-packages/${encodeURIComponent(targetArtifact)}/propose`, {}, { admin: true })",

@@ -2676,6 +2676,11 @@ is a separate owner API: GET/PUT/DELETE `/api/admin/llm/provider-selection`.
 The owner supplies the exact signed provider/hash/model and expected revision,
 acknowledges unknown pricing and any required data policy, and receives metadata
 only. Credentials are managed separately at `/api/admin/llm/provider-credentials`.
+The owner does all of it with `nerva provider package` or in Console → Admin →
+Provider packages; `GET /api/llm/provider-packages` lists what the hub still needs,
+what waits and what is installed
+([steps](EXTENDING.md#a-model-provider-as-a-package)). Without a digest-pinned
+`NERVA_ACQUISITION_SANDBOX_IMAGE` the hub starts, and staging and answering refuse.
 
 Selected OpenAI-compatible, Anthropic, Gemini, DeepInfra, Responses and xAI requests
 share the signed preparation/Kernel guard. The host reads the exact credential
@@ -2688,7 +2693,7 @@ in force; a failed signed selection does not silently choose another cloud provi
 Unset the flag to refuse new lifecycle work and selected physical attempts; retained
 signed state remains available for explicit owner review. Local synthetic Kernel,
 Vault, DNS and TLS tests establish this source behavior. Live provider availability,
-billing, Docker worker, native platform and HUD/mobile controls remain separate
+billing, the Docker worker and other platforms remain separate
 acceptance requirements; the production flag remains off by default.
 
 ## H062 — named channels and the home channel

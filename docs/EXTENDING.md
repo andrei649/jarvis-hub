@@ -9,7 +9,7 @@ same kind of "I want to add X" map (acp-mcp-dev.plugin-interface-map).
 |---|---|---|---|
 | a tool the assistant can call, an owner slash command, or an observer of lifecycle events | a declarative extension (`docs/EXTENSIONS.md`; `agents/core/extensions/`) | **yes** — an author folder, a Python distribution (`nerva.extensions` entry point) or a pack, installed with `nerva extensions install` | static checks, sealed sandbox verification, an `extensions.install` approval card, consent to the declared surface, isolated activation |
 | a script that runs on a lifecycle event and can block a tool call | an owner hook (`docs/HOOKS.md`; `agents/core/hooks/`) | **yes** — any program, in any language | a `hooks.define` approval card binding the argv and file hashes; `hook.exec` with the kernel on |
-| a model provider (request shaping hooks, catalog) | a signed provider package (`agents/core/llm/providers/packages.py`, Console → Admin → Provider packages, `/api/llm/provider-packages/*`) | **yes** | quarantine, signature, owner admission, sandboxed hooks (`agents/core/llm/providers/hook_runtime.py`) |
+| a model provider (request shaping hooks, catalog) | a signed provider package (`agents/core/llm/providers/packages.py`, Console → Admin → Provider packages, `nerva provider package`; [how](#a-model-provider-as-a-package)) | **yes** | quarantine, signature, owner admission, sandboxed hooks (`agents/core/llm/providers/hook_runtime.py`) |
 | one more server that speaks the OpenAI chat protocol | your own endpoint (Console → Start → Integrations → Your own endpoints, or `nerva provider custom create`) — no code | **yes** | your activation of that address, model and data policy; its key is kept encrypted for that address |
 | a cloud model provider that ships with Nerva | one `ProviderProfile` in `BUILTIN_PROFILES` (`agents/core/llm/providers/__init__.py`): identity, dialect, address, key names, default headers, request limits, models, data policy. The router, the settings, the Integrations page, the model picker, the key check, fallback models, helper tasks and job pins read it, so a new one needs no line in any of them | no — in-tree only | the declaration is checked when it is written; a new dialect also needs an adapter in `agents/core/llm/backend_factory.py`; agent policy and strict-local agents are decided before it |
 | text-to-speech or speech-to-text through a local command | a config-driven command provider (`agents/core/voice/provider_registry.py`) — no Python | **yes** | owner-approved voice command settings (`settings.voice_command` card) |
@@ -73,6 +73,35 @@ is asked first) stays where it is when the implementation changes.
 `tests/test_h569_adapter_lifecycle.py` takes one search backend that nothing else knows through
 all of it: unknown, added, chosen, failing with another one taking over, blocked by a rule with
 nobody taking over, and removed, after which neither its name nor its remembered answers are used.
+
+## A model provider as a package
+
+A package is one directory with `provider.json` (`schema_version` 1, `id`, `aliases`, and `replacement_target` when it
+takes the place of one of Nerva's own), `main.py` with `register_provider()` and its hooks, and, if the author wants,
+`profile.json`: a proposal with `display_name`, `default_base_url`, `auth_type`, `backend_kind`, `api_mode`,
+`capabilities`, `fallback_models` and `hooks`. The owner sees the proposal and can change every line. What the vendor
+does with prompts is not in it: only the owner states that, and it is "unknown" until they do.
+
+It reaches the hub in one of two ways: put the directory in the folder that `nerva provider package list` names, or
+install it with pip in the hub's own environment, with an entry point in the group `nerva.model_providers` that names the
+Python package holding these files. From pip, Nerva takes only files whose sha256 is the one pip recorded. It never
+imports the package. (`pip` itself runs an author's build code for a source archive: use a wheel,
+`pip install --only-binary :all: --no-deps NAME`.)
+
+Before the first one, `nerva provider package list` says what the hub still needs: `NERVA_PROVIDER_PLUGINS=1`,
+`NERVA_ACTION_KERNEL=1`, a sandbox image pinned by its digest in `NERVA_ACQUISITION_SANDBOX_IMAGE`, Docker, and a signing
+key (`nerva provider package signing-key`, once). The same steps are buttons in Console → Admin → Provider packages.
+
+| Step | Command | What holds |
+|---|---|---|
+| Copy and sign | `nerva provider package stage NAME` (`--source pip` for one from pip) | The hub keeps its own signed copy. Later changes in the folder do not reach it. None of its code runs |
+| Read | `nerva provider package show ID` | Address, models, key type, hooks, files, image, and the hash of all of it |
+| Approve | `nerva provider package approve ID --hash SHA256` | For exactly that hash. `deny` refuses it |
+| Install | `nerva provider package activate ID` | The Action Kernel is asked again. The model that answers does not change |
+| Key | `nerva provider package credential-set PROVIDER` | Read from stdin, kept encrypted, bound to this copy. The package's code never gets it |
+| Choose | `nerva provider package select PROVIDER --acknowledge-unknown-price` | Also asks for `--acknowledge-data-policy` when the vendor may train on prompts or its policy is unknown |
+| Stop | `nerva provider package clear`, or `revoke PROVIDER` | `clear` gives the usual route back. `revoke` also deletes the key, and that copy can never be installed again |
+| Forget | `nerva provider package discard ID` | For a copy that is not active. The hub keeps up to 64 copies |
 
 ## A context engine
 

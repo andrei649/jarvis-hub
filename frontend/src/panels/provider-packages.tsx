@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { apiDeleteBody, apiGet, apiPost, apiPut } from '../api/client';
+import { apiDelete, apiDeleteBody, apiGet, apiPost, apiPut } from '../api/client';
 import { Card, Row, Tag, asLive, inpS, mono, note } from '../panel-kit';
 import { LABEL_STRONG } from '../theme/type';
 
@@ -39,12 +39,41 @@ type PackagePreview = {
   proposal_id?: string;
   lifecycle_status?: string;
   declared_models?: string[];
+  declared?: Declared;
+};
+
+type Declared = {
+  display_name: string;
+  address: string;
+  models: string[];
+  aliases: string[];
+  header_names: string[];
+  also_set: string[];
+};
+type Candidate = {
+  name: string;
+  source: StageSource;
+  provider_id: string | null;
+  aliases: string[];
+  replacement_target: string | null;
+  suggested: {
+    display_name?: string; backend_kind?: string; api_mode?: string; default_base_url?: string;
+    auth_type?: string; capabilities?: string[]; fallback_models?: string[]; hooks?: string[];
+  } | null;
+  problem: string | null;
+};
+type StageSource = 'user' | 'legacy' | 'bundled' | 'pip';
+type Inventory = {
+  checks: { id: string; ok: boolean; fix: string }[];
+  drop_directories: Record<string, string>;
+  candidates: Candidate[];
+  packages: (Partial<PackagePreview> & { artifact_id: string; state: string; proposals: Record<string, string> })[];
 };
 
 type ProposeResult = PackagePreview & { proposal_id: string; status: string };
 type DecisionResult = { proposal_id: string; status: string };
 type PromoteResult = PackagePreview & { status: string };
-type RevokeResult = { provider_id: string; status: string };
+type RevokeResult = { provider_id: string; status: string; key?: string };
 type CredentialStatus = { configured: boolean; generation: number };
 type SelectionStatus = {
   status: 'unselected' | 'selected' | 'stale';
@@ -56,6 +85,8 @@ type SelectionStatus = {
 };
 
 type Banner = { kind: 'ok' | 'error'; text: string } | null;
+
+const REQUIRED_HOOKS = 'prepare_messages,build_extra_body,build_api_kwargs_extras';
 
 const BACKEND_KINDS = [
   'openai-compatible',
@@ -78,7 +109,7 @@ const API_MODES = [
 function formatRefusal(err: unknown): string {
   const response = err as {
     status?: number;
-    body?: { error?: string; reason?: string; detail?: unknown; needs?: string[] };
+    body?: { error?: string; reason?: string; detail?: unknown; message?: string; needs?: string[] };
   };
   const status = response?.status || 'error';
   const body = response?.body;
@@ -99,7 +130,8 @@ function formatRefusal(err: unknown): string {
   const needs = Array.isArray(body?.needs) && body.needs.length
     ? ` · needs ${body.needs.join(', ')}`
     : '';
-  return `refused · HTTP ${status} · ${code}${needs}`;
+  const why = typeof body?.message === 'string' && body.message.trim() ? ` · ${body.message.trim()}` : '';
+  return `refused · HTTP ${status} · ${code}${needs}${why}`;
 }
 
 const sectionBox: React.CSSProperties = {
@@ -135,11 +167,14 @@ export function ProviderPackagesPanel() {
   const [packages, setPackages] = useState<Record<string, PackagePreview>>({});
   const [selectedArtifactId, setSelectedArtifactId] = useState('');
   const [inspectInput, setInspectInput] = useState('');
+  const [listing, setListing] = useState<Inventory | null>(null);
+  const [listingRefusal, setListingRefusal] = useState('');
 
   const [stageForm, setStageForm] = useState({
     candidate: 'addon',
-    source: 'user' as 'user' | 'legacy' | 'bundled',
+    source: 'user' as StageSource,
     providerId: '',
+    aliases: '',
     displayName: '',
     baseUrl: '',
     backendKind: 'openai-compatible',
@@ -148,7 +183,7 @@ export function ProviderPackagesPanel() {
     dataPolicy: 'unknown',
     capabilities: 'chat,cloud',
     models: '',
-    hooks: 'build_headers',
+    hooks: REQUIRED_HOOKS,
     replacementTarget: '',
   });
 
@@ -173,12 +208,14 @@ export function ProviderPackagesPanel() {
 
   const syncFromPreview = useCallback((preview: PackagePreview, declaredModels?: string[]) => {
     setSelectedArtifactId(preview.artifact_id);
+    // An agreement given for one package never counts for another.
+    setPermanentConsent(false);
+    setAckUnknownPrice(false);
+    setAckDataPolicy(false);
     setProposeArtifactId(preview.artifact_id);
     setDecisionArtifactId(preview.artifact_id);
     setDecisionHash(preview.package_hash);
-    if (preview.proposal_id) {
-      setDecisionProposalId(preview.proposal_id);
-    }
+    setDecisionProposalId(preview.proposal_id || '');
     setRevokeProviderId(preview.provider_id);
     setCredProvider(preview.provider_id);
     setCredHash(preview.package_hash);
@@ -207,6 +244,24 @@ export function ProviderPackagesPanel() {
     });
   }, []);
 
+  const loadListing = useCallback(async () => {
+    try {
+      const found = await apiGet<Inventory>('/api/llm/provider-packages', { admin: true });
+      setListingRefusal('');
+      if (!Array.isArray(found?.packages) || !Array.isArray(found.candidates) || !Array.isArray(found.checks)) return;
+      setListing(found);
+      setPackages(Object.fromEntries(found.packages.map((row) => {
+        const open = ['approved', 'pending'].map((status) => (
+          Object.keys(row.proposals).find((id) => row.proposals[id] === status))).find(Boolean);
+        return [row.artifact_id, {
+          ...row, proposal_id: open, lifecycle_status: row.state, declared_models: row.declared?.models,
+        } as PackagePreview];
+      })));
+    } catch (err) {
+      setListingRefusal(formatRefusal(err));
+    }
+  }, []);
+
   const reload = useCallback(async () => {
     const [statusOutcome, selectionOutcome] = await Promise.allSettled([
       apiGet<PackageStatus>('/api/llm/provider-packages/status', { admin: true }),
@@ -233,7 +288,8 @@ export function ProviderPackagesPanel() {
 
   useEffect(() => {
     void reload();
-  }, [reload]);
+    void loadListing();
+  }, [reload, loadListing]);
 
   const runAction = async (
     operation: () => Promise<string>,
@@ -246,6 +302,7 @@ export function ProviderPackagesPanel() {
       if (opts.clearSecret) setCredSecret('');
       if (opts.resetConsent) setPermanentConsent(false);
       if (opts.refreshSelection) await reload();
+      await loadListing();
       setBanner({ kind: 'ok', text: okMessage });
     } catch (err) {
       if (opts.clearSecret) setCredSecret('');
@@ -276,6 +333,44 @@ export function ProviderPackagesPanel() {
     });
   };
 
+  const handleSigningKey = () => {
+    void runAction(async () => {
+      await apiPost('/api/llm/provider-packages/signing-key', {}, { admin: true });
+      return 'Signing key created; it stays in the hub';
+    });
+  };
+
+  const handleDiscard = (targetArtifact: string) => {
+    void runAction(async () => {
+      await apiDelete(`/api/llm/provider-packages/${encodeURIComponent(targetArtifact)}`, { admin: true });
+      return `Discarded ${targetArtifact}`;
+    });
+  };
+
+  const fillForm = (row: Candidate) => {
+    const proposed = row.suggested || {};
+    setStageForm({
+      candidate: row.name,
+      source: row.source,
+      providerId: row.provider_id || '',
+      aliases: row.aliases.join(','),
+      displayName: proposed.display_name || row.provider_id || '',
+      baseUrl: proposed.default_base_url || '',
+      backendKind: proposed.backend_kind || 'openai-compatible',
+      apiMode: proposed.api_mode || 'chat_completions',
+      authType: proposed.auth_type || 'bearer',
+      dataPolicy: 'unknown',
+      capabilities: (proposed.capabilities || ['chat', 'cloud']).join(','),
+      models: (proposed.fallback_models || []).join(','),
+      hooks: (proposed.hooks || [REQUIRED_HOOKS]).join(','),
+      replacementTarget: row.replacement_target || '',
+    });
+    setBanner({
+      kind: 'ok',
+      text: `The form below holds what ${row.name} proposes. Check each line; what the vendor does with prompts is yours to state.`,
+    });
+  };
+
   const handleStage = (event: React.FormEvent) => {
     event.preventDefault();
     const declaredModels = stageForm.models.split(',').map((m) => m.trim()).filter(Boolean);
@@ -286,6 +381,7 @@ export function ProviderPackagesPanel() {
       source: stageForm.source,
       profile: {
         id: stageForm.providerId.trim(),
+        aliases: stageForm.aliases.split(',').map((alias) => alias.trim()).filter(Boolean),
         display_name: stageForm.displayName.trim(),
         backend_kind: stageForm.backendKind,
         api_mode: stageForm.apiMode,
@@ -386,7 +482,8 @@ export function ProviderPackagesPanel() {
         }
         return next;
       });
-      return `Provider ${result.provider_id} ${result.status}`;
+      return `Provider ${result.provider_id} ${result.status}${
+        result.key === 'left' ? '; its saved key could not be deleted, discard the package to try again' : ''}`;
     }, { refreshSelection: true });
   };
 
@@ -485,7 +582,7 @@ export function ProviderPackagesPanel() {
       title="SIGNED PROVIDER PACKAGES"
       live={asLive(pkgStatus, pkgStatus?.enabled)}
       sub={subSummary}
-      onReload={() => { void reload(); }}
+      onReload={() => { void reload(); void loadListing(); }}
     >
       <p style={{ fontSize: 'var(--n-fs-label)', color: 'var(--ink-2)', margin: '0 0 8px' }}>
         Owner-governed signed provider packages, host-encrypted credentials, and revisioned model selection.
@@ -533,6 +630,51 @@ export function ProviderPackagesPanel() {
         </Row>
       )}
 
+      {listingRefusal && (
+        <div role="alert" style={{ ...note, color: 'var(--amber)', marginBottom: 8 }}>
+          package list · {listingRefusal}
+        </div>
+      )}
+
+      {listing && listing.checks.some((check) => !check.ok) && (
+        <section aria-label="What this hub still needs" style={sectionBox}>
+          <h4 style={{ ...LABEL_STRONG, fontSize: 'var(--n-fs-meta)', margin: 0 }}>Still needed</h4>
+          {listing.checks.filter((check) => !check.ok).map((check) => (
+            <Row key={check.id}>
+              <span style={note}>{check.fix}</span>
+              {check.id === 'signing_key' && (
+                <button type="button" className="tool-btn" disabled={busy} onClick={handleSigningKey}>
+                  Create signing key
+                </button>
+              )}
+            </Row>
+          ))}
+        </section>
+      )}
+
+      {listing?.drop_directories.user && (
+        <section aria-label="Packages waiting" style={sectionBox}>
+          <h4 style={{ ...LABEL_STRONG, fontSize: 'var(--n-fs-meta)', margin: 0 }}>Waiting for your review</h4>
+          <p style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', margin: '6px 0' }}>
+            Put a package directory in <span style={mono}>{listing.drop_directories.user}</span> on the hub&apos;s
+            computer, or install it there with pip. Its code does not run until you approve it, and then only in a container.
+          </p>
+          {listing.candidates.map((row) => (
+            <Row key={`${row.source}:${row.name}`}>
+              <span style={mono}><strong>{row.name}</strong> · {row.source}{row.provider_id ? ` · ${row.provider_id}` : ''}</span>
+              {row.problem
+                ? <span style={{ ...note, color: 'var(--amber)' }}>cannot be used: {row.problem}</span>
+                : (
+                  <button type="button" className="tool-btn" style={{ marginLeft: 'auto' }} onClick={() => fillForm(row)}
+                    aria-label={`Fill the form from ${row.name}`}>
+                    Fill the form
+                  </button>
+                )}
+            </Row>
+          ))}
+        </section>
+      )}
+
       {/* 1. Package Inventory & Artifact Inspection */}
       <section aria-label="Package inventory" style={sectionBox}>
         <h4 style={{ ...LABEL_STRONG, fontSize: 'var(--n-fs-meta)', margin: 0 }}>Package inventory &amp; inspection</h4>
@@ -551,25 +693,30 @@ export function ProviderPackagesPanel() {
 
         {inventory.length === 0 ? (
           <p style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', margin: '8px 0 0' }}>
-            No artifacts loaded in this session yet. Stage a signed candidate below or inspect an existing artifact ID.
+            No packages yet. Stage a waiting one below.
           </p>
         ) : (
           <div style={{ marginTop: 8 }}>
             {inventory.map((item) => (
               <Row key={item.artifact_id}>
                 <span style={mono}>
-                  <strong>{item.provider_id}</strong> · {item.artifact_id.slice(0, 12)}… · {item.endpoint_host}
+                  <strong>{item.provider_id || 'signature not valid'}</strong> · {item.artifact_id.slice(0, 12)}… · {item.endpoint_host}
                 </span>
                 <Tag>{item.lifecycle_status || 'staged'}</Tag>
-                <Tag>{item.backend_kind}</Tag>
-                <button
-                  type="button"
-                  className="tool-btn"
-                  style={{ marginLeft: 'auto' }}
-                  onClick={() => syncFromPreview(item)}
-                >
-                  Inspect view
-                </button>
+                {item.package_hash && <Tag>{item.backend_kind}</Tag>}
+                <span style={{ marginLeft: 'auto', display: 'inline-flex', gap: 6 }}>
+                  {item.package_hash && (
+                    <button type="button" className="tool-btn" onClick={() => syncFromPreview(item)}>
+                      Inspect view
+                    </button>
+                  )}
+                  {item.lifecycle_status !== 'active' && (
+                    <button type="button" className="tool-btn" disabled={busy}
+                      aria-label={`Discard ${item.artifact_id}`} onClick={() => handleDiscard(item.artifact_id)}>
+                      Discard
+                    </button>
+                  )}
+                </span>
               </Row>
             ))}
           </div>
@@ -605,6 +752,14 @@ export function ProviderPackagesPanel() {
               members: {selectedPkg.member_count} ({selectedPkg.member_bytes} B) ·
               sandbox: {selectedPkg.sandbox_image}
             </div>
+            {selectedPkg.declared && (
+              <div>
+                sends to: {selectedPkg.declared.address} · models: {selectedPkg.declared.models.join(', ') || 'none'}
+                {selectedPkg.declared.aliases.length > 0 && ` · aliases: ${selectedPkg.declared.aliases.join(', ')}`}
+                {selectedPkg.declared.header_names.length > 0 && ` · extra headers: ${selectedPkg.declared.header_names.join(', ')}`}
+                {selectedPkg.declared.also_set.length > 0 && ` · also set: ${selectedPkg.declared.also_set.join(', ')}`}
+              </div>
+            )}
             {selectedPkg.replacement_target && (
               <div>replacement_target: {selectedPkg.replacement_target}</div>
             )}
@@ -631,12 +786,13 @@ export function ProviderPackagesPanel() {
             <select
               aria-label="Package source"
               value={stageForm.source}
-              onChange={(e) => setStageForm({ ...stageForm, source: e.target.value as 'user' | 'legacy' | 'bundled' })}
+              onChange={(e) => setStageForm({ ...stageForm, source: e.target.value as StageSource })}
               style={inpS}
             >
               <option value="user">user</option>
               <option value="legacy">legacy</option>
               <option value="bundled">bundled</option>
+              <option value="pip">pip</option>
             </select>
           </label>
           <label style={labelStyle}>
@@ -648,6 +804,15 @@ export function ProviderPackagesPanel() {
               placeholder="synthetic-addon"
               style={inpS}
               required
+            />
+          </label>
+          <label style={labelStyle}>
+            Aliases (comma-separated)
+            <input
+              aria-label="Stage aliases"
+              value={stageForm.aliases}
+              onChange={(e) => setStageForm({ ...stageForm, aliases: e.target.value })}
+              style={inpS}
             />
           </label>
           <label style={labelStyle}>

@@ -57,7 +57,7 @@ async def _call(request, method, kwargs):
     from agents.core.llm.providers.packages import ProviderPackageError
     from agents.core.llm.providers.selection_gates import SelectionBusy, SelectionUnavailable
 
-    from .models_llm import _provider_install_worker
+    from .models_llm import _provider_install_refusal, _provider_install_worker
 
     if method in {'select_provider', 'clear_selection'}:
         from agents.core.managed_scope import check_llm_write
@@ -98,8 +98,8 @@ async def _call(request, method, kwargs):
         if any(flag != selection_guards.ACKNOWLEDGE_TRAINING for flag in exc.missing):
             needs.append('additional_guard')
         return nocache_json({'error': 'selection_guard', 'needs': needs}, status_code=409)
-    except (ProviderPackageError, SelectionInvalid, ValueError, TypeError, KeyError, OSError):
-        return nocache_json({'error': 'provider_selection_refused'}, status_code=409)
+    except (ProviderPackageError, SelectionInvalid, ValueError, TypeError, KeyError, OSError) as exc:
+        return _provider_install_refusal(exc, 'provider_selection_refused', field='error')
 
 
 @router.get('/api/admin/llm/provider-selection', dependencies=[Depends(admin_guard)])

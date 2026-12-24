@@ -1893,9 +1893,12 @@ catalogs, FAL upload/Clarity, managed OAuth and native/mobile acceptance remain 
 
 The default-off owner API can stage a server-managed candidate, show a redacted
 signed summary, record an exact permanent owner decision, promote and revoke it.
-No dedicated HUD install/review flow is present yet. Package installation alone
-does not change the active model or make another native dialect available; owner
-selection, credential controls and live runtime/provider acceptance remain open.
+Console → Admin → Provider packages does the whole journey: it lists what the hub still
+needs, what waits and what is installed, creates the signing key, fills the form from a
+waiting package, and holds the decision, the key and the choice of model
+(`frontend/src/panels/provider-packages.tsx`). `nerva provider package` has the same steps.
+Package installation alone does not change the active model. An answer from a real
+provider through a real container remains open.
 
 ## Named compatible endpoints — local integration (2026-10-29)
 
