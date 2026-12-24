@@ -17,7 +17,7 @@ from agents.core.autonomy import goal_intake
 from agents.core.autonomy.goal_contract import GoalContractError
 from agents.core.environments.processes import Processes
 from tests.goal_loop_world import goal_world  # noqa: F401
-from tests.test_h302_process_tree import PROGRAM, alive
+from tests.test_h302_process_tree import PROGRAM, alive, until
 from tests.test_h462_goal_entry_e2e import governed  # noqa: F401 — goal_world asks for it
 
 
@@ -111,6 +111,11 @@ async def test_a_hub_that_ended_uncleanly_leaves_no_barrier_and_no_program(runs,
     live.task.cancel = lambda: None
     follow, runs.held._live = live, {}
     follow.task.set_name("orphaned")
+    if os.name == "nt":                                     # there the program ends with the hub: its job is closed
+        from agents.core.sandbox import Sandbox
+
+        Sandbox._release_windows_job(live.proc, terminate=False)
+        await asyncio.to_thread(until, lambda: not alive(pid) and not alive(child))
     next_hub = Processes(runs.held.folder)
     assert await asyncio.to_thread(next_hub.recover) == 1
     assert not alive(pid) and not alive(child)

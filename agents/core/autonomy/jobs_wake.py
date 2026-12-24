@@ -190,10 +190,16 @@ class LaunchdTimer(_Files):
     def _domain(self) -> str:
         return f"gui/{os.getuid()}" if hasattr(os, "getuid") else "gui/0"
 
+    @staticmethod
+    def _now() -> datetime:
+        return datetime.now(UTC)
+
     def arm(self, at: datetime, command: Sequence[str]) -> None:
         from agents.cli.service_install import LAUNCHCTL
 
         path, local = self._path(), at.astimezone()              # launchd counts in the computer's own time
+        if local.replace(second=0, microsecond=0) <= self._now().astimezone():
+            local += timedelta(minutes=1)                        # and in full minutes: one that has begun comes back next year
         self.write(path, plistlib.dumps({
             "Label": path.stem, "Comment": _MARKER, "ProgramArguments": list(command), "WorkingDirectory": str(_repo()),
             "RunAtLoad": True, "ProcessType": "Background",
@@ -362,11 +368,12 @@ class JobsWake:
         _TRIGGERS[name](self._root).disarm()
 
     def status(self) -> dict[str, Any]:
-        name, at = self._name(), None
+        name, at, now = self._name(), None, self._set
         if name != OFF:
             with contextlib.suppress(ValueError):
                 at = read_record(record_path(self._root))["at"].isoformat(timespec="seconds")
-        return {"trigger": name, "at": at, "problem": self.problem}
+        # ``set``: this hub has told the trigger that time. The record is written a moment before.
+        return {"trigger": name, "at": at, "set": now is not None and now[0] == name and now[1] is not None, "problem": self.problem}
 
 
 __all__ = ["FileOnly", "JobsWake", "LEAD", "OFF", "SETTING", "Trigger", "WakeRefused", "read_record", "record_path", "register"]

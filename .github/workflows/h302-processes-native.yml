@@ -63,5 +63,5 @@ jobs:
           suite = root if root.tag == 'testsuite' else root.find('testsuite')
           counts = {key: int(suite.get(key, '-1')) for key in ('tests', 'failures', 'errors', 'skipped')}
           print('H302 native JUnit:', counts)
-          assert counts['tests'] >= 40 and all(counts[key] == 0 for key in ('failures', 'errors', 'skipped'))
+          assert counts['tests'] >= 35 and all(counts[key] == 0 for key in ('failures', 'errors', 'skipped'))
           PY

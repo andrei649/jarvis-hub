@@ -11,7 +11,7 @@ import json
 import plistlib
 import sys
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from types import SimpleNamespace
 from xml.etree import ElementTree
 
@@ -24,7 +24,7 @@ from agents.core.autonomy.jobs import JobRunner, JobStore
 from agents.core.autonomy.jobs_wake import LEAD, JobsWake, WakeRefused, read_record, record_path
 from agents.core.observability.http_metrics import HTTP_METRICS
 
-NOW = datetime(2026, 12, 24, 17, 0, tzinfo=UTC)
+NOW = datetime(2099, 12, 24, 17, 0, tzinfo=UTC)          # the command that wakes a hub reads the real clock
 AT = datetime(2026, 12, 28, 6, 58, 30, tzinfo=UTC)
 REMIND = {"type": "remind", "message": "Water the plants"}
 
@@ -73,7 +73,7 @@ def test_the_trigger_follows_the_next_job_and_is_asked_only_when_that_changes(wa
     assert at == NOW + timedelta(hours=1, minutes=30) - LEAD
     assert command == [sys.executable, "-m", "agents.cli.nerva", "jobs", "wake", "--file", str(record_path(wake.root))]
     assert read_record(record_path(wake.root))["at"] == at and wake.wake.status() == {
-        "trigger": "asked", "at": at.isoformat(timespec="seconds"), "problem": ""}
+        "trigger": "asked", "at": at.isoformat(timespec="seconds"), "set": True, "problem": ""}
     job(wake.runner, "0 18 * * *", "earlier")
     wake.wake.settle()
     assert Asked.calls[-1][0] == NOW + timedelta(hours=1) - LEAD
@@ -91,7 +91,7 @@ def test_the_trigger_follows_the_next_job_and_is_asked_only_when_that_changes(wa
     assert Asked.calls[-1] == "gone" and json.loads(record_path(wake.root).read_text())["trigger"] == "file"
     wake.settings["jobs.wake"] = "off"
     wake.wake.settle()
-    assert not record_path(wake.root).exists() and wake.wake.status() == {"trigger": "off", "at": None, "problem": ""}
+    assert not record_path(wake.root).exists() and wake.wake.status() == {"trigger": "off", "at": None, "set": False, "problem": ""}
 
 
 def test_a_hub_that_starts_later_takes_away_what_the_one_before_had_set(wake):
@@ -139,6 +139,7 @@ def ran(monkeypatch, tmp_path):
 
 def test_systemd_gets_a_timer_that_is_caught_up_after_a_restart(ran, tmp_path, monkeypatch):
     monkeypatch.setattr("agents.core.service_status.systemctl_path", lambda **_kw: "/usr/bin/systemctl")
+    monkeypatch.setattr(jobs_wake, "_repo", lambda: PurePosixPath("/srv/nerva"))       # a unit has the paths of Linux
     timer = jobs_wake.SystemdTimer(tmp_path / "data")
     timer.arm(AT, ["/py thon", "-m", "agents.cli.nerva", "jobs", "wake", "--file", "/data/50% $x/wake.json"])
     folder = tmp_path / "home/.config/systemd/user"
@@ -154,7 +155,8 @@ def test_systemd_gets_a_timer_that_is_caught_up_after_a_restart(ran, tmp_path, m
         timer.arm(AT, ["x"])
 
 
-def test_launchd_gets_an_agent_in_the_computers_own_time(ran, tmp_path):
+def test_launchd_gets_an_agent_in_the_computers_own_time(ran, tmp_path, monkeypatch):
+    monkeypatch.setattr(jobs_wake.LaunchdTimer, "_now", staticmethod(lambda: AT - timedelta(days=1)))
     timer = jobs_wake.LaunchdTimer(tmp_path / "data")
     timer.arm(AT, ["/python", "jobs"])
     (path,) = (tmp_path / "home/Library/LaunchAgents").iterdir()
@@ -162,6 +164,10 @@ def test_launchd_gets_an_agent_in_the_computers_own_time(ran, tmp_path):
     assert agent["Label"] == path.stem and agent["ProgramArguments"] == ["/python", "jobs"] and agent["RunAtLoad"] is True
     assert agent["StartCalendarInterval"] == {"Month": local.month, "Day": local.day, "Hour": local.hour, "Minute": local.minute}
     assert [argv[1] for argv in ran] == ["bootout", "bootstrap"]
+    # It counts in full minutes: the one that has begun would come back only next year.
+    monkeypatch.setattr(jobs_wake.LaunchdTimer, "_now", staticmethod(lambda: AT - timedelta(seconds=20)))
+    timer.arm(AT, ["/python", "jobs"])
+    assert plistlib.loads(path.read_bytes())["StartCalendarInterval"]["Minute"] == (local + timedelta(minutes=1)).minute
     timer.disarm()
     assert not path.exists() and ran[-1][1] == "bootout"
 
@@ -206,7 +212,7 @@ def test_a_wake_starts_a_hub_only_when_a_job_is_due_and_none_runs(wake, started,
     wake.settings["jobs.wake"] = "file"
     wake.wake.settle()
     path = record_path(wake.root)
-    assert nerva("--file", str(path))[1].startswith("no job is due before 2026-12-24") and started == []
+    assert nerva("--file", str(path))[1].startswith("no job is due before 2099-12-24") and started == []
     due = json.loads(path.read_text(encoding="utf-8"))
     due.update(at=datetime.now(UTC).isoformat(), env={"JARVIS_HOME": str(wake.root), "PYTHONPATH": "/elsewhere"})
     path.write_text(json.dumps(due), encoding="utf-8")

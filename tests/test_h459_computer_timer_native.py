@@ -34,12 +34,13 @@ def test_the_operating_systems_timer_starts_the_hub_for_its_job(tmp_path):
             choose(hub, "computer")
             _job, due = in_two_minutes(hub)
             until(lambda: (found := record(hub)) and datetime.fromisoformat(found["at"]) < due, 40)
-            told = hub.json("GET", "/api/jobs")["scheduler"]["wake"]
+            told = until(lambda: (now := hub.json("GET", "/api/jobs")["scheduler"]["wake"])["set"] and now, 40)
             assert (told["trigger"], told["problem"]) == ("computer", ""), told
             hub.kill()
             assert not hub_lock_taken(hub.data) and runs(hub) == []
 
-            until(lambda: hub_lock_taken(hub.data), 200)                    # nobody here started it
+            until(lambda: runs(hub), 240)                                   # nobody here started the hub that ran it
+            assert hub_lock_taken(hub.data)
             until(lambda: not hub_lock_taken(hub.data), 240)                # and it ended by itself
             ((status, at),) = runs(hub)
             assert status == "ok" and timedelta(0) <= at - due < timedelta(seconds=90), (at, due)

@@ -28,7 +28,7 @@ hub = _hub_of_h302
 
 #: A server with a child of its own. It listens after a moment, and its health page is ready later still.
 SERVER = '''\
-import subprocess, sys, time
+import socketserver, subprocess, sys, time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)"])
 print("child", child.pid, flush=True)
@@ -43,8 +43,11 @@ class Page(BaseHTTPRequestHandler):
     def log_message(self, *_args):
         print("asked for", self.path, flush=True)
 
+class Server(HTTPServer):
+    server_bind = socketserver.TCPServer.server_bind      # its own asks for this computer's name, which takes a Mac half a minute
+
 time.sleep(0.5)
-HTTPServer(("127.0.0.1", int(sys.argv[1])), Page).serve_forever()
+Server(("127.0.0.1", int(sys.argv[1])), Page).serve_forever()
 '''
 
 
