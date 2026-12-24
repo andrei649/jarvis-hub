@@ -8357,14 +8357,9 @@ class Orchestrator:
                 # H674 — the turn went on without its summary: say so, and leave the
                 # merge prior to the summary still being written (a digest here would
                 # overwrite it).
-                from .compaction_hold import DEFERRED_NOTICE, NOTICE_CODE
-                from .turn_notices import record_turn_notice
-                said = self.get_setting("memory.compaction_notices", True) is not False      # H434
                 logger.info("compaction summary deferred for this turn (%s); the turn used %s",
                             "memory.compression_max_turn_hold_seconds",
                             "the digest" if result["summary"] else "its turns verbatim")
-                if said:
-                    record_turn_notice(NOTICE_CODE, DEFERRED_NOTICE)
             elif result.get("summary_failed"):
                 # D43 — this turn used a digest. It is not a summary to build on: the last
                 # good one stays, and the turns it does not cover are read again later.
@@ -8393,6 +8388,12 @@ class Orchestrator:
                     turn_state.attempts.mark_completed()
         async def told():
             await compaction_lineage.settle(receipt)
+            if result.get("summary_deferred") and self.get_setting("memory.compaction_notices", True) is not False:
+                from .compaction_hold import DEFERRED_NOTICE, NOTICE_CODE
+                from .turn_notices import record_turn_notice
+                digest = receipt is not None and receipt.row.get("fallback")
+                record_turn_notice(NOTICE_CODE, DEFERRED_NOTICE
+                                   + (f" {compaction_lineage.proof(receipt)}" if digest else ""))
 
         def _fmt(ts):
             return [(f"{REFERENCE_ONLY}\n" if summarises and not tainted_history and t.get("synthetic_summary") else "")

@@ -8483,6 +8483,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/kanban/tasks/{task_id}/review": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Review Task
+         * @description Hand a card in for review, or decide about one that waits there.
+         */
+        post: operations["review_task_api_kanban_tasks__task_id__review_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/kanban/tasks/bulk": {
         parameters: {
             query?: never;
@@ -26728,20 +26748,6 @@ export interface components {
             /** Confirm Sha256 */
             confirm_sha256?: string | null;
         };
-        /** ReviewBody */
-        ReviewBody: {
-            /** Card */
-            card?: {
-                [key: string]: unknown;
-            };
-            /** Quality */
-            quality: number;
-            /**
-             * Now Day
-             * @default 0
-             */
-            now_day: number;
-        };
         /** ReviewChoice */
         ReviewChoice: {
             /** Listing */
@@ -28850,12 +28856,53 @@ export interface components {
              */
             switch: boolean;
         };
+        /** ReviewBody */
+        agents__core__kanban__dashboard_api__ReviewBody: {
+            /**
+             * Action
+             * @enum {string}
+             */
+            action: "request_review" | "request_changes" | "reopen" | "accept";
+            /** Reason */
+            reason?: string | null;
+            /** Summary */
+            summary?: string | null;
+            /** Metadata */
+            metadata?: {
+                [key: string]: unknown;
+            } | null;
+            /** Reviewer */
+            reviewer?: string | null;
+            /** Reviewed Event */
+            reviewed_event?: number | null;
+            /**
+             * Force
+             * @default false
+             */
+            force: boolean;
+            /** Expected Run Id */
+            expected_run_id?: number | null;
+        };
         /** TestBody */
         agents__core__routers__channel_config__TestBody: {
             /** Token */
             token?: string | null;
             /** Proxy */
             proxy?: string | null;
+        };
+        /** ReviewBody */
+        agents__core__routers__coach__ReviewBody: {
+            /** Card */
+            card?: {
+                [key: string]: unknown;
+            };
+            /** Quality */
+            quality: number;
+            /**
+             * Now Day
+             * @default 0
+             */
+            now_day: number;
         };
         /** BriefBody */
         agents__core__routers__creative__BriefBody: {
@@ -35338,7 +35385,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["ReviewBody"];
+                "application/json": components["schemas"]["agents__core__routers__coach__ReviewBody"];
             };
         };
         responses: {
@@ -42195,6 +42242,43 @@ export interface operations {
             cookie?: never;
         };
         requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    review_task_api_kanban_tasks__task_id__review_post: {
+        parameters: {
+            query?: {
+                board?: string | null;
+            };
+            header?: never;
+            path: {
+                task_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["agents__core__kanban__dashboard_api__ReviewBody"];
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {

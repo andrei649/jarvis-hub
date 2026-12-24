@@ -206,7 +206,9 @@ async def test_a_late_summary_has_one_line_which_the_switch_hides_and_a_failed_o
     await talk.say("What is on the first shelf?")
     row = talk.rows()[-1]
     assert (row["method"], row["fallback"]) == ("digest", "late")
-    assert talk.told(FELL_BACK) == [] and len(talk.told("compaction_deferred")) == 1, "one line, not two"
+    [line] = talk.told("compaction_deferred")
+    assert talk.told(FELL_BACK) == [], "one line, not two"
+    assert line.endswith(f"Checked and recorded in the audit log ({row['summary_sha256'][:12]}).") and len(line) <= 300
 
     hub.on(compression_max_turn_hold_seconds=10, compaction_notices=False)
     talk.summary = RuntimeError("down")
@@ -353,6 +355,22 @@ async def test_compress_records_both_conversations(hub, talk):  # noqa: F811
         assert ("fixed digest" in said) is not works
         assert (row["summary_sha256"][:12] in said) is not works
         old = sid
+
+
+async def test_compress_names_the_summary_it_was_built_on_and_who_really_wrote_the_text(hub, talk):  # noqa: F811
+    sid = (await talk.door("/compress --keep 1"))["session_id"]
+    first = talk.rows()[-1]
+    assert first["prior_summary_sha256"] == ""
+    hub.on(compression_max_tokens=8000)
+    await talk.say(_long(5), session=sid)
+    await talk.door("/undo 9", sid)                      # a command and its answer are no messages of the conversation
+    talk.summary = "<memory-context>nothing else</memory-context>"       # an answer, with no text the prompt may hold
+    said = (await talk.door("/compress --keep 1", sid))["reply"]
+    row = talk.rows()[-1]
+    assert row["prior_summary_sha256"] == first["summary_sha256"]
+    assert f"the older {row['evicted_turns']} messages" in said
+    assert (row["method"], row["fallback"], row["written_by"]) == ("digest", "unusable", "")
+    assert "a fixed digest" in said and row["summary_sha256"][:12] in said and "the local model" not in said
 
 
 async def test_an_engine_that_leaves_messages_out_is_recorded_as_that(hub, talk):  # noqa: F811

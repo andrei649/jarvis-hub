@@ -401,15 +401,6 @@ async def _prepare_compress(orch, source: str, turns: list[dict], users: list[in
         raise ChangeRefused(f"This conversation has {_count(len(users), 'exchange')} and the "
                             f"last {change.count} are kept word for word, so there is nothing to compress. {_UNCHANGED}")
     build = getattr(orch, "_compression_summarizer", None)
-    answered = False
-
-    def note(make):
-        async def summarise(prompt: str) -> str:
-            nonlocal answered
-            text = await make(prompt)
-            answered = bool(str(text or "").strip())
-            return text
-        return summarise
 
     # Strictly local or nothing: the summariser reads the raw conversation, and with no
     # local model the compressor falls back to its own digest.
@@ -418,7 +409,7 @@ async def _prepare_compress(orch, source: str, turns: list[dict], users: list[in
 
     checkpoint = _precompress_checkpoint(orch, source) if _checkpoint_comes_first(orch) else None    # H427
     result = await ContextCompressor(
-        summarizer=note(make) if make is not None else None, max_tokens=0,
+        summarizer=make, max_tokens=0,
         keep_recent=len(turns) - cut, structured=make is not None, untrusted_history=True,
         checkpoint=checkpoint,
     ).compress(turns)
@@ -428,15 +419,19 @@ async def _prepare_compress(orch, source: str, turns: list[dict], users: list[in
                             f"work: {why}. {_UNCHANGED}")
     if not result["compressed"]:
         raise ChangeRefused(f"A summary would be no shorter than the messages it replaces. {_UNCHANGED}")
+    # H390: the compressor says who wrote the text. An answer that held nothing usable is no summary.
+    answered = result.get("summary_method") == "model"
     tier = str(getattr(make, "tier", "") or "")
     model = "the cloud model you chose for summaries" if tier == "cloud-auxiliary" else "the local model"
-    how = model if answered else "a fixed digest, because no local model answered"
+    how = model if answered else "a fixed digest, because no model gave a usable summary"
     text = result["summary"]
     if not text.startswith("[summary of earlier conversation]"):
         text = "[summary of earlier conversation]\n" + text
     summary = {"role": "assistant", "content": text, "agent_id": "summary"}
+    before = str(turns[0].get("content") or "") if turns[0].get("agent_id") == "summary" else ""
     lineage = lineage_row(
-        session_id=source, summary=text, evicted=cut, images_dropped=0, tier="summarize",
+        session_id=source, summary=text, evicted=messages(orch, turns[:cut]), images_dropped=0, tier="summarize",
+        prior_summary=before,
         method="model" if answered else "digest", written_by=tier if answered else "",
         fallback="" if answered else str(result.get("summary_fallback") or "no_model"))
     return Prepared([summary, *turns[cut:]],
