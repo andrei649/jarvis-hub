@@ -45,6 +45,14 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+from agents.core.autonomy.goal_probes import (
+    GATE_KIND,
+    MAX_GATES,
+    PLAN_TASKS_COMPLETED,
+    Gate,
+    ProbeError,
+    form_of,
+)
 from agents.core.autonomy.policy import ASK, RiskTier
 from agents.core.autonomy.work_runs import Budget
 
@@ -67,7 +75,8 @@ MAX_SCOPE_KINDS = 20
 # A plan the owner reads before approving. Bounded because a card nobody can
 # finish reading is a card nobody actually approved.
 MAX_PLAN_STEPS = 40
-PLAN_TASKS_COMPLETED = "plan tasks completed"
+# How many times one run may work toward the same frozen checks (H593).
+MAX_ATTEMPTS = 5
 
 
 class GoalContractError(ValueError):
@@ -165,6 +174,11 @@ class GoalDraft:
     # reading under which approving the goal and approving the work are the same
     # act, which is what makes the card meaningful.
     plan: tuple[Mapping[str, Any], ...] = ()
+    # H593: while a check fails, the run works the approved rows again, up to this many
+    # attempts in all, inside the same budget. 1 is graded once.
+    attempts: int = 1
+    # H463: the scripts behind the ``gate:`` checks, as the exact bytes the owner approves.
+    gates: tuple[Gate, ...] = ()
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "title", _text(self.title, "title", limit=MAX_TITLE))
@@ -243,12 +257,34 @@ class GoalDraft:
             raise GoalContractError("plan_too_long")
         object.__setattr__(self, "plan", tuple(plan))
 
+        if type(self.attempts) is not int or not 1 <= self.attempts <= MAX_ATTEMPTS:
+            raise GoalContractError("invalid_attempts")
+        self._validate_gates(kinds, plan)
+
         object.__setattr__(
             self, "deliverable", str(self.deliverable or "").strip()[:MAX_SENTENCE]
         )
         object.__setattr__(
             self, "requested_by", str(self.requested_by or "owner").strip()[:128]
         )
+
+    def _validate_gates(self, kinds: Sequence[str], plan: Sequence[Mapping[str, Any]]) -> None:
+        """Each ``gate:`` check has its one script, and the card says exactly that script."""
+        gates = tuple(self.gates or ())
+        if not all(isinstance(gate, Gate) for gate in gates):
+            raise GoalContractError("invalid_gate")
+        if len(gates) > MAX_GATES:
+            raise GoalContractError("too_many_gates")
+        said = {c.id: c for c in self.checks if form_of(c.probe_ref) == "gate"}
+        if len({g.check for g in gates}) != len(gates) or set(said) != {g.check for g in gates}:
+            raise GoalContractError("invalid_gate")
+        if any(said[g.check].probe_ref != g.text or said[g.check].describe != g.text
+               for g in gates):
+            raise GoalContractError("invalid_gate")
+        if GATE_KIND in kinds or any(row["kind"] == GATE_KIND for row in plan):
+            # The hub's own step kind: a plan row under it would read as a gate that ran.
+            raise GoalContractError("reserved_step_kind")
+        object.__setattr__(self, "gates", gates)
 
     def validate_deadline(self, now: float) -> None:
         """A deadline in the past is not a deadline."""
@@ -275,6 +311,9 @@ class GoalDraft:
             # the card was shown invalidates the approval, exactly like editing
             # the budget would.
             "plan": [dict(step) for step in self.plan],
+            # Only when used, so a goal approved before these existed keeps its fingerprint.
+            **({"attempts": self.attempts} if self.attempts != 1 else {}),
+            **({"gates": [gate.as_dict() for gate in self.gates]} if self.gates else {}),
             "risk_tier": int(RiskTier.EXTERNAL),
             "reversible": True,
         }
@@ -363,10 +402,14 @@ class ApprovedGoal:
         """The judge's view of this goal."""
         from agents.core.autonomy.work_judge import GoalTerms
 
+        # A gate the owner approved on the card is a step of the run, outside its plan.
+        scope = self.scope_kinds
+        if scope and self.draft.gates:
+            scope |= {GATE_KIND}
         return GoalTerms(
             goal_id=self.goal_id,
             title=self.title,
-            scope_kinds=self.scope_kinds,
+            scope_kinds=scope,
             deliverable=self.draft.deliverable,
         )
 
@@ -493,6 +536,13 @@ def draft_from_payload(payload: Mapping[str, Any]) -> GoalDraft:
         for row in raw_checks
         if isinstance(row, Mapping)
     )
+    raw_gates: Sequence[Any] = payload.get("gates") or ()
+    if not isinstance(raw_gates, Sequence) or isinstance(raw_gates, (str, bytes)):
+        raise GoalContractError("invalid_gate")
+    try:
+        gates = tuple(Gate.from_row(row) for row in raw_gates)
+    except ProbeError as exc:
+        raise GoalContractError(exc.reason) from exc
     try:
         return GoalDraft(
             title=str(payload.get("title", "")),
@@ -505,6 +555,8 @@ def draft_from_payload(payload: Mapping[str, Any]) -> GoalDraft:
             deliverable=str(payload.get("deliverable", "") or ""),
             requested_by=str(payload.get("requested_by", "owner") or "owner"),
             plan=tuple(row for row in (payload.get("plan") or ()) if isinstance(row, Mapping)),
+            attempts=payload.get("attempts", 1),
+            gates=gates,
         )
     except GoalContractError:
         raise
@@ -515,6 +567,8 @@ def draft_from_payload(payload: Mapping[str, Any]) -> GoalDraft:
 __all__ = [
     "KIND",
     "MACHINE_DECIDERS",
+    "MAX_ATTEMPTS",
+    "PLAN_TASKS_COMPLETED",
     "SCHEMA",
     "ApprovedGoal",
     "GoalContractError",

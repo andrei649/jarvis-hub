@@ -30,9 +30,10 @@ words ("/goal stop the leaking tap") is still a goal; ``remove``/``clear`` in
 ``/subgoal`` likewise only when followed by a criterion number or nothing.
 
 Hermes' ``/goal`` re-prompts the agent after every turn until a judge says done.
-Nerva's run is the approved checklist, worked one governed step per sweep and
-graded by the verifier and the judge; these commands are the conversational door
-to it, not a second loop.
+Nerva's run is the approved checklist, worked one governed step per sweep. When it is
+done the verifier looks at the approved checks. While one fails and the card allows
+another attempt, approved steps are asked for again; otherwise the judge settles the
+run. These commands are the conversational door to it, not a second loop.
 """
 
 from __future__ import annotations
@@ -46,7 +47,10 @@ logger = logging.getLogger("jarvis.goal_commands")
 
 GOAL_USAGE = (
     "Usage: /goal <what you want done>, then optional lines:\n"
-    "  verify: <how anyone would know it is done>\n"
+    "  verify: <how anyone would know it is done>. The hub looks for itself at:\n"
+    "    file exists: <path> · file contains: <path> :: <text> · file sha256: <path> = <hex>\n"
+    "    json value: <path> :: <key> = <value> · gate: <script.py> · plan tasks completed\n"
+    "  attempts: <1-5, how many times to work toward checks that fail>\n"
     "  scope: <step kinds, e.g. research, write> | unrestricted\n"
     "  step: <kind>: <one step of the plan>\n"
     "  must not: <a constraint>\n"
@@ -123,6 +127,10 @@ def _status_line(ledger: Any, run: Any) -> str:
         facts.append(f"waiting on {describe(run.barrier)}")
     elif run.status == "blocked":
         facts.append("waiting on your decision in the inbox")
+    unmet = ledger.unmet_attempts(run.id)
+    if unmet:
+        facts.append(f"attempt {len(unmet) + 1} of {unmet[-1].get('of')}, after: "
+                     + "; ".join(str(line) for line in unmet[-1].get("unmet") or ()))
     count = len(ledger.subgoals(run.id))
     if count:
         facts.append(f"{count} criteria added")
@@ -264,6 +272,7 @@ async def goal_command(ctx: Any) -> str:
         result = await asyncio.to_thread(
             propose_goal, ctx.orch, text, requested_by=_who(ctx),
             push_loop=asyncio.get_running_loop(),
+            owner_typed=ctx.principal.admin is True,
         )
     except GoalContractError as exc:
         return f"Not proposed: {refusal_text(exc.reason)}."
@@ -330,7 +339,8 @@ async def _subgoal_change(ledger: Any, runs: list[Any], verb: str, run_id: str, 
 async def subgoal_command(ctx: Any) -> str:
     """``/subgoal <criterion>`` adds a criterion to the running goal; bare lists them;
     ``/subgoal remove <N>`` and ``/subgoal clear`` take the owner's own back."""
-    from agents.core.autonomy.goal_intake import subgoal_target
+    from agents.core.autonomy.goal_intake import refusal_text, subgoal_target
+    from agents.core.autonomy.goal_probes import ProbeError, criterion_text
     from agents.core.autonomy.work_runs import WorkRunError
 
     ledger = _ledger(ctx.orch)
@@ -367,7 +377,10 @@ async def subgoal_command(ctx: Any) -> str:
         ids = ", ".join(r.id for r in runs)
         return f"Several goals are running ({ids}); say which: /subgoal <run id> <criterion>."
     try:
+        criterion = await asyncio.to_thread(criterion_text, criterion)
         record = await asyncio.to_thread(ledger.add_subgoal, run.id, criterion, by=_who(ctx))
+    except ProbeError as exc:
+        return f"Not added: {refusal_text(exc.reason).removesuffix('; nothing was proposed')}."
     except WorkRunError as exc:
         return f"Not added: {_subgoal_refusal(exc.reason)}."
     return (

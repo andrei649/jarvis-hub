@@ -144,6 +144,34 @@ def _review_media(preview: dict, task) -> None:
         for name, value in lines for index, part in enumerate(_docket_parts(value), 1)]
 
 
+def _review_goal(preview: dict, payload: dict) -> None:
+    """The whole goal card, the source of every script it runs included (H463), in the
+    parts Docket shows uncut."""
+    if preview["kind"] != "goal.approve":
+        return
+    from agents.core.autonomy.goal_contract import draft_from_payload
+    from agents.core.autonomy.goal_intake import card_lines
+
+    preview["summary"] = "Read the whole goal before approving. Its checks are fixed once you do."
+    try:
+        lines = card_lines(draft_from_payload(payload))
+    except (ValueError, RuntimeError):      # a contract or a budget that cannot be read
+        preview["effects"] = [{"field": "goal", "value": "This card cannot be read as a goal. "
+                               "Approving it opens nothing."}]
+        return
+    blocks: list[tuple[str, str]] = []
+    for line in lines:
+        if line.startswith("  | ") and blocks:
+            field, value = blocks[-1]
+            blocks[-1] = (field, value + "\n" + line[2:])
+            continue
+        field, found, value = line.partition(": ")
+        blocks.append((field, value) if found and len(field) <= 40 else ("note", line))
+    preview["effects"] = [
+        {"field": field if index == 1 else f"{field} ({index})", "value": part}
+        for field, value in blocks for index, part in enumerate(_docket_parts(value), 1)]
+
+
 def _review_tool_args(preview: dict, payload: dict) -> None:
     """Keep argument details on the admin card, out of shared previews and notifications."""
     from agents.core.autonomy.dry_run import outgoing_message
@@ -223,6 +251,7 @@ async def autonomy_task_preview(task_id: int):
     if isinstance(payload, dict):
         _review_tool_args(preview, payload)
         _review_media(preview, task)
+        _review_goal(preview, payload)
     return nocache_json(preview)
 
 

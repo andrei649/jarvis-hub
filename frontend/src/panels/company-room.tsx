@@ -98,8 +98,18 @@ const refusalText = (err: any) => {
    becomes one `prefix: value` line per line typed — the same text `/goal` takes. */
 export type GoalFields = {
   goal: string; verify: string; scope: string; steps: string; mustNot: string; stopWhen: string;
+  attempts?: string;
 };
-const EMPTY_GOAL: GoalFields = { goal: '', verify: '', scope: '', steps: '', mustNot: '', stopWhen: '' };
+const EMPTY_GOAL: GoalFields = { goal: '', verify: '', scope: '', steps: '', mustNot: '', stopWhen: '', attempts: '' };
+
+/* The `verify:` lines the hub can look at (agents/core/autonomy/goal_probes.py). */
+const CHECK_FORMS = [
+  'file exists: <path>',
+  'file contains: <path> :: <text>',
+  'file sha256: <path> = <64 hex>',
+  'json value: <path> :: <key> = <value>',
+  'gate: <script.py> — a Python file in the hub’s scripts folder that must exit with 0',
+];
 
 const linesOf = (v: string) => String(v || '').split('\n').map((l) => l.trim()).filter(Boolean);
 
@@ -110,6 +120,7 @@ export const composeGoalText = (f: GoalFields): string => {
   for (const l of linesOf(f.steps)) out.push(`step: ${l}`);
   for (const l of linesOf(f.mustNot)) out.push(`must not: ${l}`);
   for (const l of linesOf(f.stopWhen)) out.push(`stop when: ${l}`);
+  if (String(f.attempts || '').trim()) out.push(`attempts: ${String(f.attempts).trim()}`);
   return out.filter(Boolean).join('\n');
 };
 
@@ -244,6 +255,10 @@ export function CompanyRoomPanel() {
             In the default scheduler, free text and missing checks cannot automatically pass.
             {' '}“plan tasks completed” checks that every listed task finished. It requires at least one step
             {' '}and cannot certify output quality.
+            {' '}The hub looks at the result itself for a line in one of these forms, fixed when you send it:
+            <ul aria-label="checks the hub can look at" style={{ ...mono, margin: '2px 0 0', paddingLeft: 16 }}>
+              {CHECK_FORMS.map((form) => <li key={form}>{form}</li>)}
+            </ul>
           </div>
           <button
             className="tool-btn" type="button" aria-describedby="goal-verify-help"
@@ -265,6 +280,9 @@ export function CompanyRoomPanel() {
           <Field label="stop when — when to give up (one per line)">
             <textarea aria-label="stop when" style={{ ...taS, minHeight: 32 }} value={fields.stopWhen} onChange={setField('stopWhen')} />
           </Field>
+          <Field label="attempts — how many times to work toward checks that fail, 1 to 5 (empty: the hub decides, and the card says)">
+            <input aria-label="attempts" inputMode="numeric" style={{ ...inpS, width: 60 }} value={fields.attempts} onChange={setField('attempts')} />
+          </Field>
           <Row>
             <span style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>
               Review the step limit and deadline on the card. The goal waits in the decision inbox for approval.
@@ -281,7 +299,10 @@ export function CompanyRoomPanel() {
       {card && card.length > 0 && (
         <>
           <Head k="PROPOSED — WAITING IN THE INBOX" />
-          {card.map((line, i) => <Note key={i}>{line}</Note>)}
+          {/* A gate's source is on the card: its spaces are part of what is approved. */}
+          <div style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
+            {card.map((line, i) => <Note key={i}>{line}</Note>)}
+          </div>
         </>
       )}
       {raw && empty && (

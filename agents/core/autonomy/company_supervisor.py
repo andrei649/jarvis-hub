@@ -101,6 +101,7 @@ TICK_OUTCOMES = (
     "disabled",       # company mode is off
     "idle",           # the run is already terminal; nothing to do
     "waiting",        # parked on a process, a trigger or a clock (H464)
+    "continued",      # a check did not hold and the card allows another attempt (H593)
 )
 
 # The action kind that parks the run instead of doing anything (H464).
@@ -232,6 +233,7 @@ class CompanySupervisor:
         barrier_active: Callable[[str], bool] | None = None,
         barriers: Any = None,
         judge_wait: Callable[[str], Any] | None = None,
+        advance: Callable[[str], Any] | None = None,
     ) -> None:
         self._ledger = ledger
         self._enqueue = enqueue
@@ -247,6 +249,8 @@ class CompanySupervisor:
             barriers.active if barriers is not None else None
         )
         self._judge_wait = judge_wait
+        # H463/H593: what the run needs before its one pair of verdicts (GoalLoop.advance).
+        self._advance = advance
         self.config = config or SupervisorConfig()
         # Per-run failure streaks. In-memory on purpose: after a restart the run
         # deserves a fresh attempt at whatever it was stuck on, and the durable
@@ -570,6 +574,20 @@ class CompanySupervisor:
         parked = self._hub_parks(run_id)
         if parked is not None:
             return parked
+        if self._advance is not None:
+            # An error here leaves the tick: no verdict is written on a run that could not
+            # be looked at, and the next sweep looks again.
+            try:
+                needed = await _maybe_await(self._advance(run_id))
+            except WorkRunError as exc:
+                # The run was stopped while its checks ran: the stop wins.
+                return TickResult("idle", exc.reason, run_id)
+            if isinstance(needed, Action):
+                return await self._arrange(run_id, needed)
+            if isinstance(needed, Hold):
+                return self._hold(run_id, needed)
+            if needed:
+                return TickResult("continued", str(needed), run_id)
         if self._verify is None or self._judge is None:
             return TickResult(
                 "idle", "no work left, and no grader is wired to settle the run", run_id

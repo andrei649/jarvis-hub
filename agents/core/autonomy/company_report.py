@@ -203,6 +203,11 @@ def _verdict_lines(snapshot: Mapping[str, Any]) -> list[str]:
     """The graders' words, or the absence of them stated plainly."""
     verdicts = {v["role"]: v for v in snapshot.get("verdicts") or ()}
     lines: list[str] = []
+    # H593: each attempt that ended with a check unmet, before what came of the run.
+    for closed in snapshot.get("unmet_attempts") or ():
+        unmet = "; ".join(str(line) for line in closed.get("unmet") or ())
+        lines.append(_clip(f"· attempt {closed.get('attempt')} of {closed.get('of')} left a check "
+                           + (f"unmet: {unmet}" if unmet else "unmet")))
     judge = verdicts.get("judge")
     verifier = verdicts.get("verifier")
     if judge is None and verifier is None:

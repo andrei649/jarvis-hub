@@ -2,7 +2,7 @@
 
 ## December 9 · Compare daily work with Hermes 1.0
 
-[Verify a plan in Company Room](automations-operations.md#verify-an-approved-goal). H462 and H463 check task completion against the original approval. H593 settles an owner stop on an enabled sweep. Keep broader output checks and bounded replanning open.
+[Verify a plan in Company Room](automations-operations.md#verify-an-approved-goal). H462 checks files and values itself, H463 runs the approved source of an owner's script, and H593 works approved steps again, up to five attempts, while a check fails.
 
 [Review the 697 requirements and later progress](DAILY_USE_P0.md#where-the-697-requirements-stand) before moving a workflow. For repeated failures, [check the saved incident](automations-operations.md#acknowledge-a-scheduled-incident) and repair the job before resuming it. H452 now [checks locally known model and delivery blockers](automations-operations.md#check-a-job-before-it-starts) before spending an attempt. Still test provider changes during execution and recovery with real destinations.
 

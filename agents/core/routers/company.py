@@ -48,6 +48,7 @@ from agents.core.app_state import get_orch
 from agents.core.autonomy.company_report import build_company_brief
 from agents.core.autonomy.goal_contract import GoalContractError
 from agents.core.autonomy.goal_intake import MAX_TEXT, propose_goal, refusal_text
+from agents.core.autonomy.goal_probes import ProbeError, criterion_text
 from agents.core.autonomy.run_barriers import RunBarriers, describe
 from agents.core.autonomy.work_runs import FLAG, MAX_SUBGOAL_CHARS, WorkRunError, WorkRunLedger
 from agents.core.routers._deps import admin_guard, user_guard
@@ -104,7 +105,7 @@ def _shown(row):
     """A run for whoever asks (H435): a guest sees its state, budget and counts, not the goal,
     the criteria, the steps' or the verdicts' text."""
     return without_words(row, "title", "summary", "detail", "describe", "text", "reason", "evidence", "stop_reason",
-                         "label")
+                         "label", "unmet", "output")
 
 
 def _valid(run_id: str) -> bool:
@@ -260,7 +261,7 @@ async def company_goal_propose(body: GoalProposalBody):
         # The card is an interrupt: the intake runs off the loop, and pushes the
         # card on it (captured here, before to_thread).
         result = await asyncio.to_thread(propose_goal, orch, body.text, requested_by="owner:api",
-                                         push_loop=asyncio.get_running_loop())
+                                         push_loop=asyncio.get_running_loop(), owner_typed=True)
     except GoalContractError as exc:
         return nocache_json(
             {"ok": False, "reason": exc.reason, "detail": refusal_text(exc.reason)},
@@ -291,7 +292,10 @@ async def company_run_subgoal(run_id: str, body: SubgoalBody):
         return nocache_json({"ok": False, "reason": "invalid_run_id"}, status_code=400)
     ledger = await _get_ledger()
     try:
-        record = await asyncio.to_thread(ledger.add_subgoal, run_id, body.text, by="owner")
+        text = await asyncio.to_thread(criterion_text, body.text)
+        record = await asyncio.to_thread(ledger.add_subgoal, run_id, text, by="owner")
+    except ProbeError as exc:
+        return nocache_json({"ok": False, "reason": exc.reason}, status_code=400)
     except WorkRunError as exc:
         status = {"unknown_run": 404, "missing_subgoal": 400,
                   "subgoal_too_long": 400}.get(exc.reason, 409)

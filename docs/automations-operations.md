@@ -2,15 +2,62 @@
 
 ## Verify an approved goal
 
-With Company mode enabled, open **Company Room** at `/v2/console/company-room` in the desktop app. Choose **propose a goal**, enter the goal and list each planned step. Use **add task completion check** only if finishing those tasks is itself the result you need. The same choice in a text goal is a separate line reading `verify: plan tasks completed`.
+With Company mode enabled, open **Company Room** at `/v2/console/company-room` in the desktop app. Choose **propose a goal**, enter the goal, list each planned step and say how anyone would know it is done. The same text works after `/goal` in Chat and with `nerva goal propose`:
 
-Read the approval card before accepting it. The check requires a nonempty plan. For 20 or more steps, the approval card includes room for grading after the last task. For each row the scheduler looks up a distinct linked queue task and checks its identity, final status and explicit handler success. A task marked done with an error, refusal, simulated result or no work cannot pass. Approval, a running task or an expired wait cannot certify completion. A failed, refused, extra or missing step prevents success. Verify the actual document, delivery or other output separately.
+```
+Prepare the quarterly brief
+step: research: gather the Q3 figures
+step: draft: write the brief to brief.md
+verify: file contains: brief.md :: Total
+verify: gate: check_brief.py
+attempts: 3
+```
 
-Keep any stronger written requirements. The default scheduler cannot certify free text, an unspecified outcome or a later written subgoal. Those required checks prevent automatic success. Older approvals retain their original meaning. Use a new proposal to opt in.
+Nothing runs until you accept the card in the decision inbox, and each step asks again on its own.
 
-Nerva pins a fingerprint of the approved criteria at the start. The verifier and judge read the approval again. Changing it, even with a replacement fingerprint, prevents success. Keep the approval and task records available. After a restart a saved verifier pass alone cannot settle a goal. The judge checks the evidence again. Previously settled runs keep their original verdicts.
+### Checks the hub looks at itself
 
-An owner stop settles on an enabled scheduler sweep, including while a run waits for approval or a timer. Inspect work already sent to the queue separately. Stopping a goal cannot undo an effect. The scheduler still uses a bounded checklist. Automatic replanning, command checks and independent evaluation of output quality remain open.
+| `verify:` line | Holds when |
+|---|---|
+| `file exists: <path>` | the file is there |
+| `file contains: <path> :: <text>` | the text is in the file |
+| `file sha256: <path> = <64 hex>` | the file has exactly these bytes |
+| `json value: <path> :: <key.subkey.0> = <value>` | the JSON file has this value there |
+| `gate: <script.py>` or `gate: <script.py> :: <folder>` | your script exits with 0 |
+| `plan tasks completed` | every planned queue task finished successfully |
+
+- Paths are read inside the folders in `JARVIS_FILE_ROOTS`. The card shows the full path, and later changes to that setting do not move the check. A file over 8 MB, a link that appears later or a file that cannot be read does not hold.
+- A line that starts like one of these forms but is not complete refuses the goal and says why. Any other line stays words. Nothing can establish words, so they prevent automatic success. Keep them when you want to review the result yourself.
+- The card you get back also says which file checks already hold before any work. Such a check could pass on an old result.
+- `plan tasks completed` says nothing about the quality of a result. A task marked done with an error, a refusal, a simulated result or no work does not count.
+- `/subgoal file contains: brief.md :: Total` adds a check to a running goal. A gate cannot be added that way.
+
+### Gates: your own script decides
+
+A gate is a Python file in the hub's `scripts` folder (`<data>/scripts`), the same place and limits as a scheduled script: at most 2,000 bytes, and no reference to another script file. It needs the governed local terminal (`JARVIS_TERMINAL_TARGETS`, `JARVIS_TERMINAL_LOCAL_HOST` and `JARVIS_ACTION_KERNEL`) and runs in the first folder of `JARVIS_TERMINAL_LOCAL_ROOTS` unless you name another one inside those folders. It has 60 seconds.
+
+- The script is read once, when you propose the goal. Its whole source is on the card, and exactly that source runs. Editing, weakening or deleting the file afterwards changes nothing. To use a new version, propose the goal again.
+- Only the script is frozen. Files it reads or programs it starts are taken as they are at that moment.
+- Every run of a gate asks for your approval like any other terminal command. It is asked for only after the steps have finished and the cheaper checks hold. If you decline it, the goal fails.
+- All gates must pass before the goal can be judged. Only your own words can add one: a goal text from a model or another program is refused if it contains a gate.
+
+### Attempts: working again while a check fails
+
+`attempts:` is a number from 1 to 5. Without it, the hub allows 3 when it can look at every check and at least one is about a result, and 1 otherwise. The card says which.
+
+When the steps are finished and a check does not hold, the attempt is closed on the run's record and the steps that failed are asked for again, or the last step when none failed. The new request says which checks failed, and quotes what a failing gate printed. The checks, the budget and the deadline stay as you approved them. `/goal status` and Company Room show the attempt and what was unmet.
+
+A goal ends as:
+
+- **succeeded**: every check held. The judge looks again before it settles.
+- **failed**: a check does not hold and there is no further attempt. It was the last one, you declined a step or a gate, a check is only words, or too few steps are left in the budget.
+- **stopped**: you stopped it, or a time or step budget ran out. The reason is on the run.
+
+A stop or a pause always comes before another attempt, also after a restart. Stopping a goal cannot undo work already done. Inspect tasks already in the queue separately.
+
+### What is pinned
+
+Nerva pins a fingerprint of the approved goal when the run opens. Every sweep, the verifier and the judge read the approval again. Changing it, even with a replacement fingerprint, prevents success. Keep the approval and task records available. Older approvals keep their original meaning, and runs already settled keep their verdicts. The hub does not judge the quality of a text or invent new steps.
 
 ## Run one task in the background
 

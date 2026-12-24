@@ -572,6 +572,13 @@ the owner's own pause never counts as letting go of a planner's or judge's wait)
 `/subgoal remove <N>` / `/subgoal clear` take back the owner's own criteria — never
 the checks approved on the card.
 
+**Checks, gates and attempts (H462, H463, H593).** A `verify:` line about a file, a JSON
+value or a `gate:` script is looked at by the hub itself, and while one fails the approved
+steps are asked for again up to the card's number of attempts
+([how to write them](automations-operations.md#verify-an-approved-goal)). A gate also needs
+`JARVIS_TERMINAL_TARGETS`, `JARVIS_TERMINAL_LOCAL_HOST` and `JARVIS_ACTION_KERNEL`; without
+them a goal that names one is refused before a card exists.
+
 **What it takes to actually run.** As of `company_runtime.py`, the flag being set
 **at boot** is what registers the `company-mode-sweep` job
 (`scheduler_service.schedule_company_mode`, every `autonomy.company_tick_seconds`,

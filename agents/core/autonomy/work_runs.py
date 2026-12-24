@@ -1754,6 +1754,54 @@ class WorkRunLedger:
             return None
         return {"reason": str(_load(last["detail"]).get("reason") or ""), "since": last["at"]}
 
+    # ── attempts at the same checks (H593) ───────────────────────────────
+
+    def _unmet_locked(self, run_id: str) -> list[dict[str, Any]]:
+        rows = self._conn.execute(
+            "SELECT at, detail FROM run_events WHERE run_id = ? AND kind = 'attempt.unmet' "
+            "ORDER BY seq", (run_id,),
+        ).fetchall()
+        return [{**_load(row["detail"]), "at": row["at"]} for row in rows]
+
+    def note_unmet_attempt(self, run_id: str, record: Mapping[str, Any]) -> bool:
+        """Close one attempt whose checks did not hold, so the next one may work.
+
+        ``record`` names the ``attempt`` being closed, how many there are (``of``), the
+        approved ``rows`` the next one works again, and what did not hold. An event, never
+        a step or a verdict: the budget, the criteria and the pin are untouched. Returns
+        ``False`` when that attempt is already closed (a repeat after a crash). Refused on
+        a run that is not planning or working, so a stop always wins, and once a verdict
+        is written."""
+        detail = dict(record)
+        with self._lock:
+            try:
+                self._conn.execute("BEGIN IMMEDIATE")
+                run = self._run_locked(run_id)
+                if run.status not in _PARKABLE:
+                    raise WorkRunError(f"run_{run.status}")
+                if self._conn.execute(
+                    "SELECT 1 FROM verdicts WHERE run_id = ? LIMIT 1", (run_id,)
+                ).fetchone():
+                    raise WorkRunError("run_already_graded")
+                closed = len(self._unmet_locked(run_id))
+                if detail.get("attempt") != closed + 1:
+                    self._conn.rollback()
+                    return False
+                self._event_locked(run_id, "attempt.unmet", self._now(), detail)
+                self._conn.commit()
+            except BaseException:
+                self._conn.rollback()
+                raise
+        logger.info("run %s: attempt %s of %s left a check unmet", run_id,
+                    detail.get("attempt"), detail.get("of"))
+        return True
+
+    def unmet_attempts(self, run_id: str) -> list[dict[str, Any]]:
+        """Every attempt that ended with a check unmet, oldest first, as recorded. Read
+        from the append-only audit, so a restart goes on with the right attempt."""
+        with self._lock:
+            return self._unmet_locked(run_id)
+
     # ── acceptance criteria added mid-run (H462) ────────────────────────
 
     def _subgoals_locked(self, run_id: str) -> list[dict[str, Any]]:
@@ -1993,7 +2041,7 @@ class WorkRunLedger:
 
     # ── reporting ────────────────────────────────────────────────────────
 
-    def snapshot(self, run_id: str, *, step_limit: int = 100) -> dict[str, Any]:
+    def snapshot(self, run_id: str, *, step_limit: int = 500) -> dict[str, Any]:
         """Everything a report or a HUD needs about one run, in one read.
 
         Read-only: it writes nothing and reads a queue task only where an open
@@ -2020,6 +2068,8 @@ class WorkRunLedger:
             # H462: the acceptance criteria the owner added mid-run. The verifier
             # folds every one of them in as a required check.
             "subgoals": self.subgoals(run_id),
+            # H593: the attempts that ended with a check unmet, oldest first.
+            "unmet_attempts": self.unmet_attempts(run_id),
             # A run is only "authorised throughout" when every step that changed
             # something names the durable task that was approved to change it.
             "unauthorised_steps": [

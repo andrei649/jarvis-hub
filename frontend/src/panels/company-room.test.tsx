@@ -378,6 +378,28 @@ describe('CompanyRoomPanel — proposing a goal and adding a criterion (H462)', 
     ].join('\n'));
   });
 
+  it('names the checks the hub can look at, sends the attempts, and shows a script as it will run', async () => {
+    const fn = mockFetch({
+      '/api/company/goals': ok({ ok: true, task_id: 13, title: 'Prepare the brief', card: [
+        'verify-1 runs exactly this source:', '  | if bad:', '  |     raise SystemExit(1)'] }),
+      '/api/company/runs': ok(BRIEF),
+    });
+    render(<CompanyRoomPanel />);
+    fireEvent.click(await screen.findByText('propose a goal'));
+    const forms = screen.getByRole('list', { name: 'checks the hub can look at' }).textContent;
+    for (const form of ['file exists:', 'file contains:', 'file sha256:', 'json value:', 'gate:']) expect(forms).toContain(form);
+    fireEvent.change(screen.getByLabelText('goal'), { target: { value: 'Prepare the brief' } });
+    fireEvent.change(screen.getByLabelText('verify'), { target: { value: 'gate: check.py' } });
+    fireEvent.change(screen.getByLabelText('steps'), { target: { value: 'draft: write it' } });
+    fireEvent.change(screen.getByLabelText('attempts'), { target: { value: '4' } });
+    fireEvent.click(screen.getByText('send for approval'));
+    const line = await screen.findByText((_t, el) => el?.children.length === 0 && el.textContent === '  |     raise SystemExit(1)');
+    expect(line.parentElement!.style.whiteSpace).toBe('pre-wrap');
+    const call = fn.mock.calls.find((c) => String(c[0]) === '/api/company/goals');
+    expect(JSON.parse(call[1].body).text).toBe(
+      'Prepare the brief\nverify: gate: check.py\nstep: draft: write it\nattempts: 4');
+  });
+
   it('composes the same text /goal takes, one prefixed line per line typed', () => {
     expect(composeGoalText({
       goal: '  Prepare the quarterly brief ', verify: 'the brief is in docs/\n\n a reviewer signs it ',
