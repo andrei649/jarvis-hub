@@ -94,7 +94,7 @@ export function ConsentCard({ item, refusal, onConfirm, onCancel }: {
   );
 }
 
-function IntegrationDetail({ item, route, onChanged }: { item: Integration; route?: RouteInUse; onChanged: () => void }) {
+export function IntegrationDetail({ item, route, onChanged }: { item: Integration; route?: RouteInUse; onChanged: () => void }) {
   const [value, setValue] = useState('');
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);

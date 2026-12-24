@@ -57,6 +57,8 @@ from __future__ import annotations
 
 import contextlib
 import difflib
+import hashlib
+import json
 import logging
 import os
 import posixpath
@@ -448,6 +450,37 @@ def _check_standing(target: _Target, loader: Any, index: int, op: dict) -> None:
         raise BatchError("skill_batch_signing_key_missing", f"{target.name!r} is signed with a key this hub does "
                          "not have now, so its signature could not be renewed", index=index, op=op)
     target.standing = {k: standing.get(k) for k in ("signed", "approved")}
+
+
+def edit_refusal(name: str, loader: Any) -> dict | None:
+    """H147 — why a batch would refuse to change the installed skill ``name`` now, before
+    any operation is looked at (``{"reason", "detail"}``), or None when it would not. The
+    Skills page reads it to say up front that a skill cannot be edited; :func:`run_batch`
+    checks it all again. A link is named first: with one, nothing else can be read."""
+    from .validate import folder_safe
+
+    skill = (getattr(loader, "skills", {}) or {}).get(name)
+    if skill is None:
+        return {"reason": "skill_batch_unknown_skill", "detail": f"no skill named {name!r} exists"}
+    target, op = _Target(name, Path(skill.path), existing=True, skill=skill), {"name": name}
+    try:
+        if _has_link(target.live):
+            raise BatchError("skill_batch_linked", f"{name!r} contains a link; linked skills are not edited here")
+        _check_standing(target, loader, 0, op)
+        if len(name) > MAX_NAME:
+            raise BatchError("skill_batch_bad_name", f"{name!r} is longer than {MAX_NAME} characters, so it is not "
+                             "edited here")
+        if not folder_safe(name):
+            # The check every write ends with refuses this name, and a batch does not rename.
+            raise BatchError("skill_batch_invalid_skill_md", f"{name!r} cannot name a skill folder (letters, digits, "
+                             "spaces, '.', '_' or '-', starting with a letter or digit), so its files are not "
+                             "edited here until its name changes: change `name:` in its SKILL.md on the hub's "
+                             "computer, then restart the hub")
+    except BatchError as exc:
+        return {"reason": exc.reason, "detail": str(exc)}
+    except OSError:
+        return {"reason": "skill_batch_unreadable", "detail": f"{name!r} could not be read just now"}
+    return None
 
 
 def _usage_name(target: _Target) -> str:
@@ -1246,6 +1279,12 @@ def _bundle_drift(moves: list[dict], left: list[dict], allowed: Any) -> str | No
     return None
 
 
+def references_pin(report: Any) -> str:
+    """H147 — a digest of what a dry run said about its deletes (``references``): sent back as
+    ``expect_references``, it holds the apply to the same list of what still names each one."""
+    return hashlib.sha256(json.dumps(report or [], sort_keys=True, default=str).encode("utf-8")).hexdigest()
+
+
 def _cross_kernel(order: list[_Target], deletes: dict[str, str | None], bundle_moves: list[dict], actor: str, *,
                   delete_gate: Callable[[dict], str] | None, write_gate: Callable[[dict], str] | None) -> None:
     """Every effect of the batch crosses the action kernel before any folder moves.
@@ -1341,7 +1380,7 @@ def run_batch(operations: Any, loader: Any, *, create_root: Path | None = None, 
               write_gate: Callable[[dict], str] | None = None, allow_bundles: dict[str, str | None] | None = None,
               exclude_batch: str | None = None, respect_pins: bool | None = None,
               archive_rows: bool = False, strict: bool = False, allow_jobs: dict[str, str] | None = None,
-              journal: Callable[[dict], Any] | None = None) -> dict:
+              journal: Callable[[dict], Any] | None = None, expect_references: str | None = None) -> dict:
     """Check, stage and (unless ``dry_run``) atomically apply ``operations``. Never raises.
 
     ``expect`` pins each touched skill to the tree fingerprint a reviewer saw (a governed
@@ -1359,7 +1398,9 @@ def run_batch(operations: Any, loader: Any, *, create_root: Path | None = None, 
     crosses (default: the live hub's kernel). ``allow_bundles`` (a governed apply) maps
     the bundles the owner saw rewritten to their pins: only those are rewritten, and only
     while they are as the review showed them. ``exclude_batch`` is the batch being
-    applied, never reported as a reference to itself.
+    applied, never reported as a reference to itself. ``expect_references``
+    (:func:`references_pin`) makes a delete whose ``references`` are no longer the ones that
+    were checked ``skill_batch_drifted``.
 
     H349 — ``respect_pins``: whether the owner's pin stops a delete. By default it stops
     every batch but the owner's own (``actor == "owner"``: deleting a pinned skill there is
@@ -1493,6 +1534,10 @@ def run_batch(operations: Any, loader: Any, *, create_root: Path | None = None, 
                 report["references"] = _report(deletes, targets, loader, found, may_see=may_see, blocked=blocked,
                                                bundle_moves=bundle_moves, bundle_left=bundle_left,
                                                exclude_batch=exclude_batch, job_moves=job_moves)
+            if expect_references is not None and expect_references != references_pin(report.get("references")):
+                return {**BatchError("skill_batch_drifted", "what still names the deleted skill changed after this "
+                                     "batch was checked; nothing was applied",
+                                     hints=["check it again and read what names it now"]).payload(), **report}
             if dry_run:
                 pins = {t.name: (t.before_fp if t.existing else None) for t in order}
                 # bundle_pins is for the ledger, never the model: a digest of a member list could

@@ -24,7 +24,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictStr, model_
 from agents.core.app_state import get_orch
 from agents.core.web_helpers import nocache_json
 
-from ._deps import user_guard
+from ._deps import admin_guard, user_guard
 from .skill_setup import WRITE_GUARDS, _QuietRoute, _setup_view, _skill, _unavailable
 
 logger = logging.getLogger("jarvis.routers.skill_taps")
@@ -43,7 +43,7 @@ def _tap_refusal(exc) -> JSONResponse:
               "not_approved": 409, "changed_during_refresh": 409, "refused_entry": 422,
               "store_unavailable": 503, "approval_queue_unavailable": 503, "approval_queue_refused": 503,
               "unknown_kind": 503, "fetch_failed": 502, "egress_denied": 403, "too_many_taps": 409,
-              "refresh_budget": 413, "bad_index": 502}.get(exc.code, 422)
+              "refresh_budget": 413, "bad_index": 502, "digest_mismatch": 502}.get(exc.code, 422)
     body = {"error": exc.code}
     if exc.detail:
         body["detail"] = exc.detail
@@ -200,6 +200,67 @@ async def taps_search(q: str = Query("", max_length=100), tap: str = Query("", m
         return nocache_json(await asyncio.to_thread(taps.search, q, tap=tap, limit=limit, imported=imported))
     except taps.TapRefused as exc:
         return _tap_refusal(exc)
+
+
+class TapPreviewBody(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    tap: StrictStr = Field(min_length=1, max_length=210)
+    skill: StrictStr = Field(min_length=1, max_length=64)
+
+
+@router.post("/api/skills/taps/preview", dependencies=WRITE_GUARDS)
+async def taps_preview(body: TapPreviewBody):
+    """H147 — one skill a source lists, read and scanned before it is installed.
+
+    The files are the ones an install would write: at the source's pinned commit, through
+    the kernel's egress gate, each equal to the digest the install checks (502
+    ``digest_mismatch`` otherwise). Nothing is written. What the scan has no rules for, or
+    did not finish, is named in ``scan.not_scanned`` and ``scan.complete`` is false; a
+    finding is advice, and an installed skill still waits for the owner's review. It is a
+    POST because it can reach GitHub, which a page from another site must not make it do."""
+    from agents.core.skills import source_preview, taps
+
+    orch = get_orch()
+    if not orch:
+        return _unavailable()
+    grants = [0]
+    try:
+        source = await asyncio.to_thread(source_preview.locate, body.tap, body.skill)
+        if source.local is not None:
+            files = source.local
+        else:
+            async with _open_fetcher(orch, _egress_gate(orch, grants, "skill preview")) as fetch:
+                files = await source_preview.read(source, fetch)
+            if grants[0] < 1:
+                return nocache_json({"error": "authorization_unavailable"}, status_code=503)
+    except taps.TapRefused as exc:
+        return _tap_refusal(exc)
+    installed = body.skill in (getattr(getattr(orch, "skills", None), "skills", None) or {})
+    return nocache_json(await asyncio.to_thread(source_preview.report, source, files, installed=installed))
+
+
+@router.get("/api/skills/updates", dependencies=[Depends(admin_guard)])
+async def skill_updates():
+    """H147 — the installed pinned skills behind their source, and those with no commit to
+    compare with and why: what ``nerva skills check`` says. It reads what the hub already
+    holds and reaches no network, so a source is as new as its last refresh."""
+    from agents.core.routers.skills import _opted_out_of_updates
+    from agents.core.skills import source_check, taps
+
+    orch = get_orch()
+    importer = getattr(orch, "skill_importer", None)
+    if not orch or importer is None:
+        return _unavailable()
+    imported = {"imported": await asyncio.to_thread(importer.list_imported),
+                "updates_opted_out": await asyncio.to_thread(_opted_out_of_updates, importer)}
+    try:
+        listing = await asyncio.to_thread(taps.listing)
+    except taps.TapRefused as exc:
+        return _tap_refusal(exc)
+    behind, unchecked = await asyncio.to_thread(source_check.compare, imported, listing)
+    return nocache_json({"behind": behind, "unchecked": unchecked,
+                         "pinned": len(source_check.pinned_manifests(imported)),
+                         "opted_out": source_check.held(imported)})
 
 
 class TapInstallBody(BaseModel):

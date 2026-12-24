@@ -10,10 +10,12 @@
    that keeps a copy of each on the hub. An `upstream_only` row carries code and is shown with
    its code files and no install button, an `excluded` row with its reason. A response without
    the key (an older hub) shows no catalog section at all — never an empty catalog. */
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 // The panels keep their last answer in a `note` state, so the kit's note style is noteS here.
 import { useApi, arr, mono, note as noteS, asLive, Card, State, Row, Tag, Btn, actA, inpS, Json } from '../panel-kit';
 import { apiDelete, apiGet, apiPost, apiPut } from '../api/client';
+import { readDemoMode } from '../demo-mode';
+import { SourcePreview } from './skill-files';
 import { LABEL, MONO, IDENT } from '../theme/type';
 
 const IMPORTED_PATH = '/skills/imported';
@@ -31,6 +33,7 @@ const SETUP_PATH = '/api/skills/setup';
 const TAPS_PATH = '/api/skills/taps';
 const TAPS_SEARCH_PATH = '/api/skills/taps/search';
 const TAPS_INSTALL_PATH = '/api/skills/taps/install';
+const TAPS_PREVIEW_PATH = '/api/skills/taps/preview';
 const TRUST_COLOR: Record<string, string> = { official: 'var(--green)', trusted: 'var(--accent-light)', community: 'var(--amber)' };
 
 /* A local naming hint; the server validates the complete import request. */
@@ -85,12 +88,15 @@ const Amber = ({ children }) => (
 /* H342 — which environment variables a skill declares, which are set (stored for this skill,
    or in the hub's environment) and which are missing. A value is typed into a password field,
    sent once with PUT and cleared from the field; the hub never sends any part of it back. */
-export function SkillSetup({ initial = '' }: { initial?: string }) {
-  const [name, setName] = useState(initial);
+/* H147 — with `skill` (the Skills page's detail view) it is that one skill's setup: it loads
+   itself and has no name field. */
+export function SkillSetup({ skill = '' }: { skill?: string }) {
+  const [name, setName] = useState(skill);
   const [view, setView] = useState<any>(null);
   const [err, setErr] = useState('');
   const [values, setValues] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState('');
+  const demo = readDemoMode(window.location.search);
   const load = (skillName = name) => {
     const target = String(skillName || '').trim();
     if (!target) return;
@@ -99,6 +105,7 @@ export function SkillSetup({ initial = '' }: { initial?: string }) {
       .then((v: any) => setView(v))
       .catch((e: any) => { setView(null); setErr(`HTTP ${e?.status || '?'} · ${String(e?.body?.error || e?.message || 'failed')}`); });
   };
+  useEffect(() => { if (skill) load(skill); }, [skill]);
   const save = (variable: string) => {
     const value = values[variable] || '';
     if (!value || busy) return;
@@ -118,11 +125,11 @@ export function SkillSetup({ initial = '' }: { initial?: string }) {
   };
   return (
     <div>
-      <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+      {!skill && <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
         <input aria-label="skill to set up" placeholder="installed skill name" value={name}
           onChange={(ev) => setName(ev.target.value)} style={{ ...inpS, flex: 1, minWidth: 120 }} />
         <button className="tool-btn" disabled={!name.trim()} onClick={() => load()}>show setup</button>
-      </div>
+      </div>}
       {err && <Fail>{err}</Fail>}
       {view && (
         <>
@@ -145,16 +152,27 @@ export function SkillSetup({ initial = '' }: { initial?: string }) {
                   <input type="password" autoComplete="off" aria-label={`value for ${r.name}`} placeholder="value"
                     value={values[r.name] || ''} onChange={(ev) => setValues((cur) => ({ ...cur, [r.name]: ev.target.value }))}
                     style={{ ...inpS, width: 140 }} />
-                  <button className="tool-btn" disabled={!!busy || !values[r.name]} aria-label={`save ${r.name}`}
+                  <button className="tool-btn" disabled={demo || !!busy || !values[r.name]} aria-label={`save ${r.name}`}
                     onClick={() => save(String(r.name))}>save</button>
                   {r.source === 'skill' && (
-                    <button className="tool-btn" disabled={!!busy} aria-label={`clear ${r.name}`}
+                    <button className="tool-btn" disabled={demo || !!busy} aria-label={`clear ${r.name}`}
                       onClick={() => clear(String(r.name))}>clear</button>
                   )}
                 </>
               )}
             </Row>
           ))}
+          {arr(view, 'credential_files').map((f: any) => (
+            <Row key={`file-${f.path}`}>
+              <span style={{ ...mono, color: 'var(--accent-light)' }}>{String(f.path)}</span>
+              <Tag c={f.present ? 'var(--green)' : 'var(--amber)'}>{f.present ? 'file present' : f.refused ? 'never looked for' : 'file missing'}</Tag>
+              {f.refused && <span style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>{f.refused === 'invalid_skill'
+                ? 'the skill’s name cannot name the folder its files go in (letters, digits, . _ -)' : 'the skill asks for it at an unsafe path'}</span>}
+            </Row>
+          ))}
+          {arr(view, 'credential_files').length > 0 && view.credential_folder && (
+            <Note>put these files in <span style={IDENT}>{String(view.credential_folder)}</span> on the hub’s computer</Note>
+          )}
           <Note>values are stored encrypted on the hub, never shown again (not even in part), and handed only
             to this skill’s own commands, for this install of it — never to the hub’s environment, to another
             skill, or to the code interpreter (it runs code the model writes; it keeps reading only the hub’s
@@ -180,7 +198,12 @@ export function SkillTaps({ onInstalled }: { onInstalled?: (skill: string) => vo
   const [path, setPath] = useState('skills');
   const [trust, setTrust] = useState('community');
   const [q, setQ] = useState('');
+  const [source, setSource] = useState('');
   const [results, setResults] = useState<any[] | null>(null);
+  const [matched, setMatched] = useState(0);
+  const [asked, setAsked] = useState({ q: '', source: '' });
+  const [preview, setPreview] = useState<{ key: string; view?: any; error?: string } | null>(null);
+  const demo = readDemoMode(window.location.search);
   const [busy, setBusy] = useState('');
   const [note, setNote] = useState<{ ok: boolean; text: string } | null>(null);
   const addValid = /^[A-Za-z0-9][A-Za-z0-9._-]*\/[A-Za-z0-9][A-Za-z0-9._-]*$/.test(repo.trim())
@@ -215,10 +238,23 @@ export function SkillTaps({ onInstalled }: { onInstalled?: (skill: string) => vo
       .then(() => { setBusy(''); setNote({ ok: true, text: `${id} removed` }); reload(); })
       .catch(fail(`remove ${id}`));
   };
-  const search = () => {
-    apiGet(`${TAPS_SEARCH_PATH}?q=${encodeURIComponent(q.trim())}&limit=40`)
-      .then((r: any) => setResults(arr(r, 'results')))
+  const search = (what = { q: q.trim(), source }, limit = 40) => {
+    const only = what.source ? `&tap=${encodeURIComponent(what.source)}` : '';
+    setPreview(null);
+    apiGet(`${TAPS_SEARCH_PATH}?q=${encodeURIComponent(what.q)}&limit=${limit}${only}`)
+      .then((r: any) => { setResults(arr(r, 'results')); setMatched(Number(r?.matched) || 0); setAsked(what); })
       .catch((err: any) => { setResults(null); setNote({ ok: false, text: `search: HTTP ${err?.status || '?'}` }); });
+  };
+  /* H147 — read one listed skill whole before installing it. Only the answer to the newest
+     request is shown: the row asked for last. */
+  const show = (row: any) => {
+    const key = `${row.tap}/${row.slug}`;
+    if (preview?.key === key) { setPreview(null); return; }
+    setPreview({ key });
+    const land = (next: { view?: any; error?: string }) => setPreview((cur) => (cur?.key === key ? { key, ...next } : cur));
+    apiPost(TAPS_PREVIEW_PATH, { tap: String(row.tap), skill: String(row.slug) }, { admin: true })
+      .then((view: any) => land({ view }))
+      .catch((err: any) => land({ error: `not shown · HTTP ${err?.status || '?'} · ${String(err?.body?.detail || refusal(err).text)}` }));
   };
   const install = (row: any) => {
     if (busy || !row.installable) return;
@@ -259,12 +295,12 @@ export function SkillTaps({ onInstalled }: { onInstalled?: (skill: string) => vo
             </div>
           </div>
           {!t.builtin && t.status === 'active' && (
-            <button className="tool-btn" disabled={!!busy} aria-label={`refresh ${t.id}`} onClick={() => refresh(String(t.id))}>
+            <button className="tool-btn" disabled={demo || !!busy} aria-label={`refresh ${t.id}`} onClick={() => refresh(String(t.id))}>
               {busy === t.id ? 'reading…' : 'refresh'}
             </button>
           )}
           {!t.builtin && (
-            <button className="tool-btn" disabled={!!busy} aria-label={`remove ${t.id}`} onClick={() => remove(String(t.id))}>remove</button>
+            <button className="tool-btn" disabled={demo || !!busy} aria-label={`remove ${t.id}`} onClick={() => remove(String(t.id))}>remove</button>
           )}
         </Row>
       ))}
@@ -285,7 +321,7 @@ export function SkillTaps({ onInstalled }: { onInstalled?: (skill: string) => vo
             <option value="community">community</option>
             <option value="trusted">trusted</option>
           </select>
-          <button className="tool-btn" disabled={!addValid || !!busy} onClick={add}>{busy === 'add' ? 'asking…' : 'ask to add tap'}</button>
+          <button className="tool-btn" disabled={demo || !addValid || !!busy} onClick={add}>{busy === 'add' ? 'asking…' : 'ask to add tap'}</button>
         </div>
         <Note>a tap is a trust root: this queues an approval card and does nothing else. Only an exact commit is
           accepted (a branch or tag can move). After you accept the card, refresh reads the tap’s index at that
@@ -293,12 +329,18 @@ export function SkillTaps({ onInstalled }: { onInstalled?: (skill: string) => vo
       </div>
       <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap', marginTop: 8 }}>
         <input aria-label="search all skill sources" placeholder="search every source" value={q}
-          onChange={(ev) => setQ(ev.target.value)} style={{ ...inpS, flex: 1, minWidth: 120 }} />
-        <button className="tool-btn" onClick={search}>search</button>
+          onChange={(ev) => setQ(ev.target.value)} onKeyDown={(ev) => { if (ev.key === 'Enter') search(); }}
+          style={{ ...inpS, flex: 1, minWidth: 120 }} />
+        <select aria-label="skill source" value={source} onChange={(ev) => setSource(ev.target.value)} style={inpS}>
+          <option value="">every source</option>
+          {rows.filter((t: any) => t.status === 'active').map((t: any) => <option key={t.id} value={String(t.id)}>{String(t.id)}</option>)}
+        </select>
+        <button className="tool-btn" onClick={() => search()}>search</button>
       </div>
       {results && results.length === 0 && <Note>no source lists a match</Note>}
       {results && results.map((r: any) => (
-        <Row key={`res-${r.tap}-${r.slug}`}>
+        <React.Fragment key={`res-${r.tap}-${r.slug}`}>
+        <Row>
           <div style={{ flex: 1, minWidth: 0 }}>
             <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
               <span style={{ ...mono, color: 'var(--accent-light)' }}>{String(r.slug)}</span>
@@ -311,13 +353,28 @@ export function SkillTaps({ onInstalled }: { onInstalled?: (skill: string) => vo
             {r.description ? <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginTop: 2 }}>{String(r.description)}</div> : null}
             {!r.installable && r.reason ? <Note>not installable: {String(r.reason)}</Note> : null}
           </div>
+          <button className="tool-btn" disabled={demo} aria-expanded={preview?.key === `${r.tap}/${r.slug}`}
+            aria-label={`preview ${r.slug} from ${r.tap}`} onClick={() => show(r)}>
+            {preview?.key === `${r.tap}/${r.slug}` ? 'close' : 'preview'}
+          </button>
           {r.installable && (
-            <button className="tool-btn" disabled={!!busy} aria-label={`install ${r.slug} from ${r.tap}`} onClick={() => install(r)}>
+            <button className="tool-btn" disabled={demo || !!busy} aria-label={`install ${r.slug} from ${r.tap}`} onClick={() => install(r)}>
               {busy === `${r.tap}/${r.slug}` ? 'installing…' : 'install'}
             </button>
           )}
         </Row>
+        {preview?.key === `${r.tap}/${r.slug}` && (preview.error ? <Fail>{preview.error}</Fail>
+          : preview.view ? <SourcePreview view={preview.view} /> : <Note>reading and scanning…</Note>)}
+        </React.Fragment>
       ))}
+      {results && matched > results.length && (
+        <Note>
+          {results.length} of {matched} shown ·{' '}
+          {results.length < 100
+            ? <button className="tool-btn" onClick={() => search(asked, 100)}>show more</button>
+            : 'search for a name or pick one source to see the rest'}
+        </Note>
+      )}
       {note && (note.ok ? <Good>{note.text}</Good> : <Fail>{note.text}</Fail>)}
     </div>
   );

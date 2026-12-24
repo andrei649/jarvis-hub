@@ -1975,4 +1975,7 @@ Native mobile has no separate control.
 
 Updating a tap or import-pin skill in place and [opting a skill out of updates](../SKILLS_CATALOG.md#see-what-you-changed-move-a-skill-set-add-a-source)
 (`POST /api/skills/updates`, and `POST /api/skills/imported/update` for a commit you name) are commands of `nerva skills`. The desktop reviews the new version in the
-pending skills panel. A desktop button for the update and for the choice remains open.
+pending skills panel. The update of one skill or of all, the choice, and the commit you name are
+buttons of the Skills page (`/v2/console/skills`, H147). The page's other reads are
+`GET /api/skills/installed`, `GET /api/skills/updates`, `POST /api/skills/taps/preview` and
+`GET /api/tools/toolsets`; all four are the owner's. Native mobile has none of them.

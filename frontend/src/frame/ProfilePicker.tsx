@@ -10,7 +10,7 @@ const ORIGIN = /^http:\/\/nerva-[0-9a-f]{32}\.localhost:([1-9][0-9]{0,4})$/;
 const DESTINATIONS = [
   { path: '/v2/chat', en: 'Chat', ro: 'Chat' },
   { path: '/v2/console/sessions', en: 'Sessions', ro: 'Sesiuni' },
-  { path: '/v2/console/skills-import', en: 'Skills', ro: 'Abilități' },
+  { path: '/v2/console/skills', en: 'Skills', ro: 'Abilități' },
   { path: '/v2/jobs', en: 'Jobs', ro: 'Sarcini' },
 ] as const;
 

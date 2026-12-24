@@ -169,7 +169,7 @@ export function HeldSkills({ held }: { held: any[] }) {
   ))}</>;
 }
 
-function BatchDiffs({ skills }: { skills: SkillChange[] }) {
+export function BatchDiffs({ skills }: { skills: SkillChange[] }) {
   return <>{skills.map((s, i) => (
     <div key={`${s.name}-${i}`} data-testid="skill-batch-skill" style={{ marginTop: 4 }}>
       <div style={{ ...noteS, fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>{s.name} · {s.change}

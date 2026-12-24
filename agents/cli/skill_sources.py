@@ -229,8 +229,9 @@ def _tap_ident(raw: str) -> str | None:
 
 
 def _tap_rows(reply: Any) -> list[Mapping]:
-    rows = reply.get("taps") if isinstance(reply, Mapping) else None
-    return [row for row in rows[:200] if isinstance(row, Mapping)] if isinstance(rows, list) else []
+    from agents.core.skills import source_check
+
+    return source_check.tap_rows(reply)
 
 
 def _tap(ns: argparse.Namespace, ctx) -> int:
@@ -329,12 +330,9 @@ def _entry_parts(source_path: Any) -> tuple[str, str] | None:
 
 def _tap_of(label: Any, repo: str) -> str:
     """The id of the source a pinned import follows: the built-in pin or a tap of its repository."""
-    from agents.core.skills import taps
+    from agents.core.skills import source_check
 
-    # Any other import is labelled with its repository's own name, so ``acme/hermes`` says
-    # "hermes" as well; the pin's repository has another name.
-    pin = label == taps.BUILTIN_PIN and repo.rsplit("/", 1)[-1] != taps.BUILTIN_PIN
-    return taps.BUILTIN_PIN if pin else taps.tap_id(repo)
+    return source_check.tap_of(label, repo)
 
 
 def _skill_record(manifest: Mapping) -> tuple[dict | None, str]:
@@ -1127,58 +1125,44 @@ def _search(ns: argparse.Namespace, ctx) -> int:
 
 def _held(imported_reply: Any) -> list[str] | None:
     """The skills the hub says the owner opted out of updates; None when it cannot say."""
-    names = imported_reply.get("updates_opted_out") if isinstance(imported_reply, Mapping) else None
-    if not isinstance(names, list):
-        return None
-    return sorted({n for n in names[:5000] if isinstance(n, str) and _SLUG.fullmatch(n)})
+    from agents.core.skills import source_check
+
+    return source_check.held(imported_reply)
+
+
+_BEHIND_KEYS = ("skill", "kind", "source", "installed_commit", "source_commit", "opted_out", "identifier", "folder")
 
 
 def compare_with_sources(imported_reply: Any, taps_reply: Any) -> tuple[list[dict], dict[str, str]]:
     """``(behind, unchecked)`` for the installed pinned skills (pure): the rows whose source
     now names another commit, and ``{slug: why}`` for those the hub has no commit to compare
     with. Every pinned skill in neither is at its source's current commit."""
-    from agents.core.skills import hermes_catalog, taps
+    from agents.core.skills import source_check, taps
 
-    hub_taps = {str(row.get("id")): row for row in _tap_rows(taps_reply)}
-    held = set(_held(imported_reply) or [])
-    behind, unchecked = [], {}
-    for manifest in _pinned_manifests(imported_reply):
-        commit, entry = manifest["source_commit"], PurePosixPath(manifest["source_path"])
-        slug, folder = _plain(entry.parent.name, 64), entry.parent.as_posix()
-        repo, identifier = manifest.get("source_repository"), None
-        if manifest.get("source_catalog"):
-            source, kind, identifier = taps.BUILTIN_CATALOG, "catalog", folder
-        elif not taps.valid_repo(repo):
+    rows, without = source_check.compare(imported_reply, taps_reply)
+    behind = [{**{key: row[key] for key in _BEHIND_KEYS}, "skill": _plain(row["skill"], 64)} for row in rows]
+    unchecked = {}
+    for row in without:
+        slug, repo = _plain(row["skill"], 64), row["repository"]
+        if row["reason"] == source_check.NO_REPOSITORY:
             unchecked[slug] = "the record of its install names no repository"
-            continue
-        else:
-            source, kind = _tap_of(manifest.get("source"), repo), "tap"
-        tap = hub_taps.get(source) or {}
-        now = tap.get("commit")
-        if tap.get("status") == "active" and isinstance(now, str) and _SHA40.fullmatch(now):
-            if now != commit:
-                behind.append({"skill": slug, "kind": kind,
-                               "source": hermes_catalog.REQUEST_SOURCE if kind == "catalog" else source,
-                               "installed_commit": commit, "source_commit": now, "opted_out": slug in held,
-                               "identifier": identifier, "folder": folder})
-        elif source in (taps.BUILTIN_CATALOG, taps.BUILTIN_PIN):
-            unchecked[slug] = f"the hub's built-in source {source} is unavailable"
+        elif row["reason"] == source_check.SOURCE_UNAVAILABLE:
+            unchecked[slug] = f"the hub's built-in source {row['source']} is unavailable"
         else:
             why = (f"no active tap of {repo}, so the hub knows no newer commit; name one: nerva skills update "
                    f"{slug} --commit <sha>")
-            parent = entry.parent.parent.as_posix()
-            if entry.name == "SKILL.md" and taps.valid_path(parent) and not tap:
+            parent = PurePosixPath(row["folder"]).parent.as_posix()
+            if row["entry"] == "SKILL.md" and taps.valid_path(parent) and not row["listed"]:
                 why += f", or follow the repository: nerva skills tap add {repo} --commit <sha> --path {parent}"
             unchecked[slug] = why
-    return sorted(behind, key=lambda r: (r["source"], r["skill"])), unchecked
+    return behind, unchecked
 
 
 def _pinned_manifests(imported_reply: Any) -> list[Mapping]:
     """The install records that name a commit and a path: catalog, tap, import-pin and pinned imports."""
-    manifests = imported_reply.get("imported") if isinstance(imported_reply, Mapping) else None
-    return [m for m in (manifests if isinstance(manifests, list) else [])[:5000]
-            if isinstance(m, Mapping) and m.get("source") != OPTIONAL_SOURCE and isinstance(m.get("source_path"), str)
-            and isinstance(m.get("source_commit"), str) and _SHA40.fullmatch(m["source_commit"])]
+    from agents.core.skills import source_check
+
+    return source_check.pinned_manifests(imported_reply)
 
 
 def _say_unchecked(ctx, unchecked: Mapping) -> None:
@@ -1188,7 +1172,9 @@ def _say_unchecked(ctx, unchecked: Mapping) -> None:
 
 def _not_read(tap: Any) -> bool:
     """Whether an accepted tap's index was never read, so what it lists is not known."""
-    return isinstance(tap, Mapping) and not tap.get("builtin") and "refreshed_at" in tap and not tap["refreshed_at"]
+    from agents.core.skills import source_check
+
+    return source_check.not_read(tap)
 
 
 def _say_update(ctx, item: Mapping) -> None:

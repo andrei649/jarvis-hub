@@ -25,6 +25,7 @@ import { SavedFacts } from './panels/saved-facts';
 import { LongTermMemoryPanel } from './panels/long-term-memory';
 import { MemoryApprovalScope, MemoryRemovalReview, memoryApprovalScope, useRomanian } from './panels/memory-removal';
 import { SessionUsage } from './panels/session-usage';
+import { SkillManagerPanel } from './panels/skill-manager';
 import { SkillSwitchesPanel } from './panels/skill-switches';
 import { SkillCuratorPanel } from './panels/skill-curator';
 import { SkillLedger } from './panels/skill-ledger';
@@ -6398,6 +6399,7 @@ const PANEL_COMPONENTS = {
   InjectionScanPanel,
   PermissionsPanel,
   MarketplaceAdminPanel,
+  SkillManagerPanel,
   SkillsImportPanel,
   WritebackDigestPanel,
   A2AInboxPanel,

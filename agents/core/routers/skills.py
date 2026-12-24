@@ -1168,6 +1168,24 @@ def _opted_out_of_updates(importer) -> list[str] | None:
         return None
 
 
+@router.get("/api/skills/installed", dependencies=[Depends(admin_guard)])
+async def skill_installed(name: str = Query(min_length=1, max_length=200)):
+    """H147 — one installed skill as the Skills page opens it: SKILL.md and its other files as
+    text (bounded; a file cut short, binary or behind a link says so), what the code-pattern
+    check found, the ``fingerprint`` an edit is checked against, and ``not_editable``, the
+    reason a batch would refuse to change it now. It names no local path."""
+    import asyncio
+
+    orch = get_orch()
+    loader = getattr(orch, "skills", None) if orch else None
+    if loader is None:
+        return component_unavailable("skills are not available")
+    view = await asyncio.to_thread(loader.installed_skill_detail, name)
+    if view is None:
+        return nocache_json({"error": "unknown_skill"}, status_code=404)
+    return nocache_json(view)
+
+
 @router.get("/skills/imported", dependencies=[Depends(user_guard)])   # manifests carry local source paths
 async def skills_imported():
     orch = get_orch()
@@ -1212,6 +1230,12 @@ def _catalog_refusal(skill_name, refused) -> JSONResponse:
                              "error": f"the installed files of '{skill_name}' were edited; nothing was written. "
                                       "Repair with force to replace them (a copy of each is kept)"},
                             status_code=409)
+    if refused.reason == "not_plain":
+        return JSONResponse({"ok": False, "reason": "not_plain", "files": list(refused.files),
+                             "error": f"{', '.join(refused.files[:3])} in the folder of '{skill_name}' is a link, a "
+                                      "folder where the catalog has a file, or a file where it has a folder; "
+                                      "nothing was written. Move it out of that folder, then try again"},
+                            status_code=409)
     logger.warning("Hermes catalog unavailable: %s", refused.detail)
     return JSONResponse({"ok": False, "reason": "catalog_unavailable",
                          "error": "the vendored Hermes catalog does not match its manifest; nothing was "
@@ -1223,7 +1247,16 @@ class CatalogInstallBody(BaseModel):
 
     skill: str = Field(..., min_length=1, max_length=200)
     repair: StrictBool = False
+    #: H147 — with ``repair``: the owner asked for the newer version, so a file they deleted
+    #: or added is an edit (409 ``local_edits``), not damage to put right.
+    update: StrictBool = False
     force: StrictBool = False
+
+    @model_validator(mode="after")
+    def _update_is_a_repair(self):
+        if self.update and not self.repair:
+            raise ValueError("update goes with repair")
+        return self
 
 
 def _catalog_backups():
@@ -1246,7 +1279,8 @@ async def catalog_install(body: CatalogInstallBody):
     the upstream path or ``official/<category>/<skill>``. A skill a catalog install already
     wrote, or ``repair: true``, is repaired: deleted files are restored from the vendored
     bytes, an edited file refuses the repair (409 ``local_edits``) unless ``force``, which
-    keeps a copy first. A write is recorded in the intent log as ``skill.install`` or
+    keeps a copy first; with ``update`` a file the owner deleted or added refuses it as well.
+    A write is recorded in the intent log as ``skill.install`` or
     ``skill.repair``."""
     import asyncio
 
@@ -1255,7 +1289,7 @@ async def catalog_install(body: CatalogInstallBody):
         return JSONResponse({"error": "not initialized"}, status_code=503)
     try:
         result, refused = await hermes_catalog.owner_install(
-            orch.skill_importer, body.skill, repair_it=body.repair, force=body.force,
+            orch.skill_importer, body.skill, repair_it=body.repair, force=body.force, update=body.update,
             backup_dir=await asyncio.to_thread(_catalog_backups))
     except OSError:
         logger.warning("Hermes catalog install could not write its files", exc_info=True)
@@ -2319,6 +2353,12 @@ class SkillBatchBody(BaseModel):
 
     operations: list[dict] = Field(..., min_length=1, max_length=20)
     dry_run: bool = False
+    #: H147 — what a dry run answered (``fingerprints``, ``bundle_pins``), sent back with the
+    #: same operations: the batch applies only to the skills and bundles as they were checked.
+    expect_fingerprints: dict[str, str | None] | None = Field(default=None, max_length=1000)
+    expect_bundles: dict[str, str | None] | None = Field(default=None, max_length=1000)
+    #: ``references_pin`` of the dry run: what it said still names each deleted skill.
+    expect_references: str | None = Field(default=None, max_length=64)
 
 
 def _batch_archive():
@@ -2332,7 +2372,11 @@ async def skills_batch(body: SkillBatchBody):
     """The owner edits several skills in one call, applied atomically (H665): create,
     patch, write_file, remove_file and delete, in order, on staging copies first; the live
     folders are swapped only when every operation and every resulting SKILL.md passed, and
-    any failure in the swap puts every touched skill back. ``dry_run`` answers the diffs
+    any failure in the swap puts every touched skill back. With ``expect_fingerprints`` (the
+    answer of a dry run) a skill that changed since refuses the whole batch (409
+    ``skill_batch_drifted``), and only the bundles ``expect_bundles`` names are rewritten.
+    ``expect_references`` (its ``references_pin``) refuses it as well when what still names a
+    deleted skill is no longer what the dry run listed. ``dry_run`` answers the diffs
     without changing anything. A refusal is 422 with the failing operation, hints and a
     preview of the file as the batch had it.
 
@@ -2344,15 +2388,22 @@ async def skills_batch(body: SkillBatchBody):
     422 ``skill_batch_kernel_denied`` and nothing changes."""
     import asyncio
 
-    from agents.core.skills.batch import run_batch
+    from agents.core.skills.batch import references_pin, run_batch
 
     orch = get_orch()
     loader = getattr(orch, "skills", None) if orch else None
     if loader is None:
         return component_unavailable("skills are not available")
+    checked = body.expect_fingerprints
+    bundles = body.expect_bundles if body.expect_bundles is not None else {} if checked is not None else None
     result = await asyncio.to_thread(run_batch, body.operations, loader, backup_dir=_batch_archive(),
-                                     dry_run=body.dry_run)
-    return JSONResponse(result, status_code=200 if result.get("ok") else 422,
+                                     dry_run=body.dry_run, expect=checked, allow_bundles=bundles,
+                                     expect_references=body.expect_references)
+    if body.dry_run and result.get("ok"):
+        result["references_pin"] = references_pin(result.get("references"))
+    pinned = checked is not None or body.expect_references is not None
+    drifted = pinned and result.get("reason") == "skill_batch_drifted"
+    return JSONResponse(result, status_code=200 if result.get("ok") else 409 if drifted else 422,
                         headers={"Cache-Control": "no-store"})
 
 

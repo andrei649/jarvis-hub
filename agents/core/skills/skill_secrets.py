@@ -68,6 +68,8 @@ MAX_VALUE = 4096
 #: Where a skill's declared credential files are looked for: ``<data>/<these>/<skill>/``.
 FILES_DIR = ("security", "skill-credentials")
 MAX_FILE_DEPTH = 4
+MAX_SKILL_NAME = 200
+#: A name that can also be the folder of the skill's credential files.
 _SKILL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}\Z")
 _NAME = re.compile(r"[A-Z_][A-Z0-9_]{0,127}\Z")
 _FILE_PART = re.compile(r"[A-Za-z0-9._-]{1,128}\Z")
@@ -82,8 +84,14 @@ class SetupRefused(ValueError):
         super().__init__(reason)
 
 
+def _name_ok(skill: Any) -> bool:
+    """Any name the loader registers a skill under. It is only part of a key of the store,
+    before a dot and a variable's name (which holds no dot), so two never share a key."""
+    return isinstance(skill, str) and 0 < len(skill) <= MAX_SKILL_NAME and skill.isprintable()
+
+
 def _check(skill: str, name: str) -> None:
-    if not isinstance(skill, str) or not _SKILL.fullmatch(skill):
+    if not _name_ok(skill):
         raise SetupRefused("invalid_skill")
     if not isinstance(name, str) or not _NAME.fullmatch(name):
         raise SetupRefused("invalid_name")
@@ -362,7 +370,7 @@ def clear_value(skill: Any, name: str) -> dict:
 def forget_skill(skill_name: str, install_id: str | None = None) -> int:
     """A skill was removed for good: drop its stored values. With *install_id*, only the
     values bound to that install (another install of the name keeps its own)."""
-    if not isinstance(skill_name, str) or not _SKILL.fullmatch(skill_name) or not _store_exists():
+    if not _name_ok(skill_name) or not _store_exists():
         return 0
     head, bind_head = f"{PREFIX}{skill_name}.", f"{BIND_PREFIX}{skill_name}."
     dropped = 0

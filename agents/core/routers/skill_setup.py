@@ -30,7 +30,9 @@ from ._deps import admin_guard
 
 logger = logging.getLogger("jarvis.routers.skill_setup")
 
-SKILL_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+#: A name is only looked up in the loaded skills, so it is any text they may be called
+#: (``Notes (v2)``, ``a/b``); the paths below therefore take a name with a slash in it.
+MAX_SKILL_NAME = 200
 VAR_PATTERN = r"^[A-Z_][A-Z0-9_]{0,127}$"
 
 
@@ -105,8 +107,8 @@ def _setup_view(skill) -> dict:
 
 # ── H342: a skill's setup values ────────────────────────────────────────────────
 
-@router.get("/api/skills/setup/{name}", dependencies=[Depends(admin_guard)])
-async def skill_setup(name: str = Path(pattern=SKILL_PATTERN)):
+@router.get("/api/skills/setup/{name:path}", dependencies=[Depends(admin_guard)])
+async def skill_setup(name: str = Path(min_length=1, max_length=MAX_SKILL_NAME)):
     orch = get_orch()
     if not orch:
         return _unavailable()
@@ -121,8 +123,8 @@ class SetupValueBody(BaseModel):
     value: SecretStr = Field(min_length=1, max_length=4096)
 
 
-@router.put("/api/skills/setup/{name}/{var}", dependencies=WRITE_GUARDS)
-async def skill_setup_put(body: SetupValueBody, name: str = Path(pattern=SKILL_PATTERN),
+@router.put("/api/skills/setup/{name:path}/{var}", dependencies=WRITE_GUARDS)
+async def skill_setup_put(body: SetupValueBody, name: str = Path(min_length=1, max_length=MAX_SKILL_NAME),
                           var: str = Path(pattern=VAR_PATTERN)):
     from agents.core.skills import skill_secrets
 
@@ -145,8 +147,8 @@ async def skill_setup_put(body: SetupValueBody, name: str = Path(pattern=SKILL_P
     return nocache_json({"ok": True, **await asyncio.to_thread(_setup_view, skill)})
 
 
-@router.delete("/api/skills/setup/{name}/{var}", dependencies=WRITE_GUARDS)
-async def skill_setup_delete(name: str = Path(pattern=SKILL_PATTERN), var: str = Path(pattern=VAR_PATTERN)):
+@router.delete("/api/skills/setup/{name:path}/{var}", dependencies=WRITE_GUARDS)
+async def skill_setup_delete(name: str = Path(min_length=1, max_length=MAX_SKILL_NAME), var: str = Path(pattern=VAR_PATTERN)):
     from agents.core.skills import skill_secrets
 
     orch = get_orch()

@@ -47,6 +47,48 @@ By category:
 The live numbers are the catalog's own: `nerva skills catalog` prints them on its first line,
 and `GET /skills/imported` carries them as `hermes_catalog.counts`.
 
+## The Skills page
+
+**Console → Build → Skills** (`/v2/console/skills`) does by form what the rest of this page
+does by command. It is the owner's page: every read of a skill's files and every write needs
+the admin token.
+
+- **Find.** Search the installed skills by any words of the name, description, category or
+  origin, and filter by category. Each skill has its own switch.
+- **Open.** The text of `SKILL.md` and of the supporting files, whether the model is offered
+  the skill and why not, the values and files it still needs, its pin and whether its updates
+  are held.
+- **Edit.** Change `SKILL.md` or a supporting file, add one, remove one. **Check** shows the
+  difference and writes nothing; **save** writes exactly what was checked. If the skill
+  changed in between, nothing is written and the page says so. A skill that ships with Nerva,
+  one that waits for your review, one with a link inside and one whose name cannot name a
+  folder are shown and not edited. The page shows no file behind a link.
+- **New skill** writes the header of `SKILL.md` for you. **Learn a skill** opens the same
+  dialog as the chat: the steps you give become a proposal that waits for your approval.
+- **Uninstall** first shows what still names the skill, then asks again. If the skill
+  or what names it changed in between, nothing is removed. A copy is kept in
+  `skills/batch-archive` under the hub's data folder, and the page repeats what still names the
+  skill: those jobs, bundles and texts are yours to change.
+- **Updates.** What `nerva skills check` says, with a button for each skill and one for all.
+  A held skill is left alone. A skill you changed is not replaced until you ask for that one.
+  A file you added or deleted counts as a change. When you do ask, a copy of each file that is
+  replaced is kept. An updated skill from outside waits for your review.
+- **Find new skills.** Search every source or one of them. **Preview** reads the whole skill at
+  the commit its source names, checks each file against the listed digest, scans it and writes
+  nothing. The scan reads every line of every text file, prose too, for text that reads like an
+  instruction to the model and for commands the approval queue would call dangerous, also when
+  they go on over several lines or stand in quotes. Lines are put together as a shell would, and
+  a script, a Markdown block and a paragraph are each read as one command too (one of over 16,000
+  characters in pieces that overlap). A list with an argument a line is followed over 50 lines. A
+  Python, JavaScript, TypeScript, Go or HTML file is read for its language's risky code, any other
+  file for that of all five. A file or a Markdown block that says it is of another kind (Ruby, a
+  Dockerfile), a file that is not text and one it did not finish are listed as not scanned whole.
+  A sentence that only mentions such a command is a finding too. It also lists what the skill needs
+  and what it mentions without declaring. A clean scan is not a promise.
+- **Toolsets.** What each group of tools does, which of its tools this hub has, and a drawer
+  with its settings and providers. A variable of the hub's `.env` is named and shown as set or
+  not set; it is still changed in `.env`.
+
 ## Browse
 
 ```bash
@@ -95,13 +137,16 @@ Hermes's `repair-official --restore`. The install recorded the sha256 of every f
 a repair compares the folder with that record and:
 
 - restores every **deleted** file from the vendored bytes;
-- **refuses** (409 `local_edits`, with the list of files) when a file was **edited**, unless
-  you pass `--force` (HUD: **replace my edits**), which first keeps a copy of each edited file
+- **refuses** (409 `local_edits`, with the list of files) when a file was **edited**, or when
+  the catalog's newer version has a file where you added one of your own, unless
+  you pass `--force` (HUD: **replace my edits**), which first keeps a copy of each file it replaces
   in `<data root>/skills/catalog-repair-backups/<skill>/<time>/`;
 - answers `intact` and writes nothing when every file matches;
 - brings the skill up to the catalog's commit when the catalog moved since you installed it.
 
-Files you added to the folder are not the catalog's and are never touched. A skill the catalog
+Any other file you added to the folder is not the catalog's and is not touched. A link, a folder
+where the catalog has a file, or a file where it has a folder is not replaced, `--force` or not
+(409 `not_plain`): move it out of the skill's folder first. A skill the catalog
 did not install (your own, another source's import, the older network import of Hermes) is
 never repaired (409 `not_from_catalog`); one that is not installed answers 404
 `not_installed`. Installing a skill that is already installed is a repair without `--force`,
@@ -134,7 +179,7 @@ Hermes's `skills diff`, `skills snapshot export|import` and `skills tap add|list
 (H024; `update` never forces past your edits). `diff` and `list-modified` judge your edits against what the install recorded writing (the
 same record `repair` uses), never against a newer stock copy: a skill you did not touch is
 never "edited" after an upgrade, and what stock changed since is shown apart as "behind".
-Nothing is written. `update` leaves a skill you edited (or deleted files of) alone unless
+Nothing is written. `update` leaves a skill you edited (or added or deleted files of) alone unless
 you pass `--force`; `reset` asks first (or `--yes`).
 
 A tap or import-pin skill (H024) is updated through `POST /api/skills/taps/install` with

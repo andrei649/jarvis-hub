@@ -275,7 +275,8 @@ const SPEC: readonly AreaSpec[] = [
         panel('sandbox', 'Sandbox', 'Mediu izolat', MORE),
       ] },
       { id: 'skills', en: 'Skills', ro: 'Abilități', pages: [
-        panel('skills-import', 'Import skills', 'Importă abilități'),
+        panel('skills', 'Skills', 'Abilități', { aliases: ['Skill manager', 'Toolsets', 'Learn a skill'] }),
+        panel('skills-import', 'Import skills', 'Importă abilități', MORE),
         panel('marketplace', 'Marketplace', 'Piață'),
         panel('marketplace-admin', 'Marketplace admin', 'Administrarea pieței', MORE),
         panel('skill-history', 'Skill history', 'Istoricul abilităților', MORE),

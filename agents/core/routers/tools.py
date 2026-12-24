@@ -1,6 +1,6 @@
 """Agentic-tools endpoints — extracted from web.py (CLN-3).
 
-Covers three non-contiguous routes: `POST /api/context/compress` (H20.3 context
+Covers four non-contiguous routes: `GET /api/tools/toolsets` (H147, the Skills page's grid), `POST /api/context/compress` (H20.3 context
 compression), `POST /api/digest/run` (H12.23 multi-source digest), and
 `POST /api/schedule/parse` (H10.27 NL→cron). Behavior-frozen move: paths,
 methods, guards and bodies are byte-identical to the originals.
@@ -18,10 +18,22 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from agents.core.app_state import get_orch
-from agents.core.routers._deps import user_guard
+from agents.core.routers._deps import admin_guard, user_guard
 from agents.core.web_helpers import nocache_json
 
 router = APIRouter(tags=["tools"])
+
+
+@router.get("/api/tools/toolsets", dependencies=[Depends(admin_guard)])
+async def tools_toolsets():
+    """H147 — the installed toolsets: which of their tools this hub registered, which need an
+    approval, and the settings, provider integrations, environment variables (set or not,
+    never a value) and Console pages that configure each. ``wired`` is false when the hub
+    has no tool server, so nothing is available."""
+    from agents.core.toolset_config import grid
+
+    server = getattr(get_orch(), "tool_rpc", None)
+    return nocache_json({"toolsets": await asyncio.to_thread(grid, server), "wired": server is not None})
 
 
 class ContextCompressBody(BaseModel):

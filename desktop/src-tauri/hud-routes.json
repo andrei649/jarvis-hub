@@ -138,6 +138,8 @@
     "/v2/console/permissions/",
     "/v2/console/marketplace-admin",
     "/v2/console/marketplace-admin/",
+    "/v2/console/skills",
+    "/v2/console/skills/",
     "/v2/console/skills-import",
     "/v2/console/skills-import/",
     "/v2/console/writeback-digest",

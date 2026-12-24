@@ -33,7 +33,7 @@ from agents.core.automation_contracts import (
 )
 
 from . import frontmatter as _fm
-from . import mutation_ledger, signing
+from . import mutation_ledger, readable, signing
 from .approval import SkillApprovalStore
 
 logger = logging.getLogger("jarvis.skills")
@@ -252,6 +252,26 @@ def _matches_bundled_source(path: Path, root: Path) -> bool:
     except OSError:
         return False
     return _snapshot_matches_bundled(snapshot, path.name)
+
+
+def _review_entries(root: Path, snapshot, *, skip: Callable[[str], bool]):
+    """A skill folder's files for :func:`readable.bounded`: the bytes the signing snapshot
+    captured, or the folder itself when no snapshot could be taken (a link, say)."""
+    if snapshot is not None:
+        return [(item.relative_path, item.content) for item in snapshot.files]
+    return readable.folder_entries(root, skip=skip)
+
+
+def _code_warnings(root: Path) -> list[dict]:
+    from ..code_guidance import scan_tree
+
+    if signing._is_link_like(root):
+        return []                       # nothing behind a link is read, so nothing is said of it
+    try:
+        return scan_tree(root)
+    except Exception:
+        logger.warning("code guidance for skill %s failed", root.name, exc_info=True)
+        return []
 
 
 def _shipped_location(path: Path) -> bool:
@@ -2059,58 +2079,14 @@ def register(skill):
             snapshot = signing.source_snapshot(skill_dir)
         except OSError:
             snapshot = None
-        captured = {item.relative_path: item.content for item in snapshot.files} if snapshot else {}
-        paths = ([skill_dir / rel for rel in sorted(captured)] if snapshot is not None
-                 else sorted(skill_dir.rglob("*")))
-        files: list[dict] = []
-        shown = 0
-        more = 0
-        for path in paths:
-            rel = path.relative_to(skill_dir).as_posix()
-            if rel == "PENDING_REVIEW" or (path.is_dir() and not path.is_symlink()):
-                continue
-            if len(files) >= self.REVIEW_MAX_FILES:
-                more += 1
-                continue
-            entry: dict = {"path": rel, "text": None}
-            if path.is_symlink():
-                entry["symlink"] = True
-                files.append(entry)
-                continue
-            if snapshot is not None:
-                raw = captured[rel]
-            else:
-                try:
-                    raw = path.read_bytes()
-                except OSError:
-                    entry["unreadable"] = True
-                    files.append(entry)
-                    continue
-            entry["size"] = len(raw)
-            entry["sha256"] = hashlib.sha256(raw).hexdigest()
-            try:
-                text = raw.decode("utf-8")
-            except UnicodeDecodeError:
-                entry["binary"] = True
-                files.append(entry)
-                continue
-            room = max(0, min(self.REVIEW_FILE_CHARS, self.REVIEW_TOTAL_CHARS - shown))
-            entry["text"] = text[:room]
-            entry["truncated"] = len(text) > room
-            shown += len(entry["text"])
-            files.append(entry)
-        files.sort(key=lambda f: (f["path"] != "SKILL.md", f["path"]))
+        files, more = readable.bounded(
+            _review_entries(skill_dir, snapshot, skip=lambda rel: rel == "PENDING_REVIEW"),
+            max_files=self.REVIEW_MAX_FILES, file_chars=self.REVIEW_FILE_CHARS,
+            total_chars=self.REVIEW_TOTAL_CHARS)
         try:
             note = (skill_dir / "PENDING_REVIEW").read_text(encoding="utf-8", errors="replace")[:4096]
         except OSError:
             note = ""
-        from ..code_guidance import scan_tree
-
-        try:
-            warnings = scan_tree(skill_dir)
-        except Exception:
-            logger.warning("code guidance for pending skill %s failed", skill_dir.name, exc_info=True)
-            warnings = []
         registered = next((n for n, s in self.skills.items() if Path(getattr(s, "path", "")) == skill_dir), None)
         skill = self.skills.get(registered) if registered else None
         return {
@@ -2121,8 +2097,50 @@ def register(skill):
             "review_note": note,
             "files": files,
             "more_files": more,
-            "warnings": warnings,
+            "warnings": _code_warnings(skill_dir),
             "fingerprint": snapshot.fingerprint if snapshot is not None else None,
+        }
+
+    def installed_skill_detail(self, name: str) -> Optional[dict]:
+        """One installed skill as the Skills page opens it (H147): its files as text, the
+        fingerprint an edit is checked against, and whether a batch would take an edit of it
+        now (``not_editable`` is the batch's own refusal). Files and fingerprint come from
+        one read of the folder. None when no skill of that name is loaded."""
+        from .batch import edit_refusal
+
+        skill = self.skills.get(name)
+        if skill is None:
+            return None
+        path = Path(skill.path)
+        try:
+            snapshot = signing.source_snapshot(path)
+        except OSError:
+            snapshot = None
+        files, more = readable.bounded(_review_entries(
+            path, snapshot, skip=lambda rel: signing._excluded_source_path(Path(rel))))
+        refusal = edit_refusal(name, self)
+        try:
+            gate = self.catalog_gate(skill)
+        except Exception:
+            logger.warning("whether %s is offered could not be read", name, exc_info=True)
+            gate = "unknown"
+        return {
+            "name": name,
+            "folder": path.name,
+            "description": str(skill.description or ""),
+            "version": str(skill.version or ""),
+            "agents": list(skill.agents or []),
+            "commands": skill.commands_meta,
+            "offered": gate == "",
+            "not_offered": gate,
+            "files": files,
+            "more_files": more,
+            "warnings": _code_warnings(path),
+            "fingerprint": snapshot.fingerprint if snapshot is not None else None,
+            "editable": refusal is None and snapshot is not None,
+            # A skill whose name alone stops an edit can still be uninstalled here.
+            "removable": snapshot is not None and (refusal is None or refusal["reason"] == "skill_batch_invalid_skill_md"),
+            "not_editable": refusal,
         }
 
     def pending_skill_fingerprint(self, name: str) -> str | None:

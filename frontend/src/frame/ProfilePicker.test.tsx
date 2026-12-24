@@ -8,7 +8,7 @@ vi.mock('../api/client', () => ({ apiFetchOnce: vi.fn() }));
 const get = vi.mocked(apiFetchOnce);
 const answer = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
 const origin = `http://nerva-${'a'.repeat(32)}.localhost:8765`;
-const routes = ['/v2/chat', '/v2/console/sessions', '/v2/console/skills-import', '/v2/jobs'];
+const routes = ['/v2/chat', '/v2/console/sessions', '/v2/console/skills', '/v2/jobs'];
 
 beforeEach(() => get.mockReset());
 

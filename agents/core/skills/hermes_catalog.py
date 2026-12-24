@@ -41,7 +41,9 @@ import functools
 import hashlib
 import hmac
 import json
+import os
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -392,7 +394,7 @@ def provenance(catalog: Catalog, entry: dict, files: dict[str, bytes]) -> dict:
 async def install(importer, slug: str, *, root: Path | None = None) -> tuple[bool, InstallRefusal | None]:
     """Install one catalog skill through ``importer._save_skill``. ``(True, None)`` when it
     was written; ``(False, refusal)`` when the catalog refused it before the importer ran
-    (``not_found``, ``upstream_only``, ``excluded``, ``catalog_unavailable``); ``(False,
+    (``not_found``, ``upstream_only``, ``excluded``, ``local_edits``, ``not_plain``, ``catalog_unavailable``); ``(False,
     None)`` when the importer refused it — ``importer.outcome()`` then says why
     (``exists``, ``name_taken``, ``invalid_skill_md``), exactly as for any import."""
     from .importer import _safe_slug
@@ -417,9 +419,20 @@ async def install(importer, slug: str, *, root: Path | None = None) -> tuple[boo
         files = verified_files(catalog, entry)
     except CatalogError as exc:
         return False, InstallRefusal("catalog_unavailable", str(exc))
-    refused = _update_opted_out(Path(importer.skills_dir) / clean, catalog)
+    target = Path(importer.skills_dir) / clean
+    refused = _update_opted_out(target, catalog)
     if refused is not None:
         return False, refused
+    record = catalog_record(target, entry)
+    if record is not None:
+        # The importer updates its own earlier import in place: not over the owner's files.
+        edited = file_state(target, record)["edited"]
+        odd = _not_plain(target, [*files, *edited])
+        if odd:
+            return False, InstallRefusal("not_plain", "what is there cannot be replaced by a file", tuple(odd))
+        mine = sorted({*edited, *_in_the_way(target, record, files)})
+        if mine:
+            return False, InstallRefusal("local_edits", "the installed files were edited", tuple(mine))
     raw = files["SKILL.md"]
     extras = {rel: data for rel, data in files.items() if rel != "SKILL.md"}
     ok = await importer._save_skill(
@@ -546,7 +559,7 @@ def catalog_record(target: Path, entry: dict) -> dict | None:
 def file_state(target: Path, record: dict) -> dict[str, list[str]]:
     """Each file the install recorded, against its recorded sha256: ``missing`` (deleted),
     ``edited`` (other bytes, or no longer a plain file) or ``intact``. Files the owner
-    added beside them are not the catalog's and are not looked at."""
+    added beside them are not the catalog's: :func:`added_files` names those."""
     out: dict[str, list[str]] = {"missing": [], "edited": [], "intact": []}
     root = target.resolve()
     for item in record.get("source_files") or []:
@@ -573,6 +586,61 @@ def file_state(target: Path, record: dict) -> dict[str, list[str]]:
     return out
 
 
+def added_files(target: Path, record: dict) -> list[str]:
+    """What is in the skill's folder and not in its install record: the owner's own files. A
+    link is named and never followed; the hub's records and Python's caches are left out."""
+    from .signing import _is_link_like
+
+    def unreadable(exc: OSError) -> None:
+        raise exc
+
+    recorded = {item.get("path") for item in record.get("source_files") or [] if isinstance(item, dict)}
+    out = []
+    for current, folders, files in os.walk(target, onerror=unreadable, followlinks=False):
+        here = Path(current)
+        linked = [name for name in folders if _is_link_like(here / name)]
+        folders[:] = [name for name in folders if name not in linked and name != "__pycache__"]
+        for name in [*linked, *files]:
+            rel = (here / name).relative_to(target).as_posix()
+            if rel not in recorded and (rel == "SKILL.md" or rel not in RESERVED_TOP):
+                out.append(rel)
+    return sorted(out)
+
+
+def _in_the_way(target: Path, record: dict, files: dict[str, bytes]) -> list[str]:
+    """The files of the new version that would land on something the install did not write.
+    Asked of the disk, so a name that differs only in case counts where the disk says it is
+    the same file. The very bytes that would be written are not in the way."""
+    recorded = {item.get("path") for item in record.get("source_files") or [] if isinstance(item, dict)}
+    out = []
+    for rel, data in files.items():
+        path = target / rel
+        if rel in recorded or not (path.is_symlink() or path.exists()):
+            continue
+        if path.is_symlink() or not path.is_file() or path.read_bytes() != data:
+            out.append(rel)
+    return sorted(out)
+
+
+def _not_plain(target: Path, rels: Iterable[str]) -> list[str]:
+    """What stands where a file of ``rels`` goes and cannot be replaced by it: a link on the
+    way to it, a folder or special file in its place, or a file where its folder goes. A write
+    would fail there, or land somewhere else, and there is no file to keep a copy of."""
+    from .signing import _is_link_like
+
+    out = set()
+    for rel in rels:
+        parts = PurePosixPath(rel).parts
+        for depth in range(1, len(parts) + 1):
+            path = target.joinpath(*parts[:depth])
+            if not os.path.lexists(path):
+                break
+            if _is_link_like(path) or not (path.is_file() if depth == len(parts) else path.is_dir()):
+                out.add("/".join(parts[:depth]))
+                break
+    return sorted(out)
+
+
 def _back_up(target: Path, rels: list[str], backup_dir: Path) -> list[str]:
     """Copy the owner's edited files of ``target`` under ``backup_dir`` (plain files only)."""
     import time
@@ -596,14 +664,20 @@ def _back_up(target: Path, rels: list[str], backup_dir: Path) -> list[str]:
 
 
 async def repair(importer, ident: str, *, force: bool = False, backup_dir: Path | None = None,
-                 root: Path | None = None) -> tuple[dict | None, InstallRefusal | None]:
+                 root: Path | None = None, update: bool = False) -> tuple[dict | None, InstallRefusal | None]:
     """Restore an installed catalog skill from the vendored bytes (Hermes's
     ``repair-official --restore``). Only a folder a catalog install of that skill wrote is
     touched (``not_installed`` 404, ``not_from_catalog`` 409 otherwise). Deleted files are
     restored; a file whose bytes differ from what the install recorded is the owner's edit,
     so the repair is refused (``local_edits``, with the files) unless ``force``, which first
-    keeps a copy of each edited file under ``backup_dir``. Nothing to do answers
-    ``status: intact``. ``(None, None)`` when the importer refused the write
+    keeps a copy of each edited file under ``backup_dir``. A file the owner added where the
+    catalog's version has one is such an edit. A link or a folder where a file goes, or a file
+    where a folder goes, is refused with ``force`` and without (``not_plain``): the owner moves
+    it away. Nothing to do answers ``status: intact``.
+    ``update`` (H147, the owner asked for the newer version, not for a repair) counts every
+    deleted and every added file as an edit too, as ``nerva skills update`` does; with
+    ``force`` an added file the new version has no file for stays where it is.
+    ``(None, None)`` when the importer refused the write
     (``importer.outcome()`` says why)."""
     try:
         catalog = load(root)
@@ -627,17 +701,24 @@ async def repair(importer, ident: str, *, force: bool = False, backup_dir: Path 
     if refused is not None:
         return None, refused
     state = file_state(target, record)
-    update = str(record.get("source_commit") or "") != catalog.commit
+    behind = str(record.get("source_commit") or "") != catalog.commit
     base = {"skill": entry["slug"], "path": entry["path"], "commit": catalog.commit,
             "missing": state["missing"], "edited": state["edited"]}
-    if not state["missing"] and not state["edited"] and not update:
+    if not state["missing"] and not state["edited"] and not behind:
         return {**base, "status": "intact", "changed": False, "restored": [], "replaced": [],
                 "backed_up": [], "backup_dir": ""}, None
-    if state["edited"] and not force:
-        return None, InstallRefusal("local_edits", "the installed files were edited", tuple(state["edited"]))
+    odd = _not_plain(target, [*files, *state["edited"]])
+    if odd:
+        return None, InstallRefusal("not_plain", "what is there cannot be replaced by a file", tuple(odd))
+    taken = _in_the_way(target, record, files)
+    own = [rel for rel in added_files(target, record) if rel in taken or rel not in files] if update else []
+    changed = sorted({*state["edited"], *taken, *own, *(state["missing"] if update else [])})
+    if changed and not force:
+        return None, InstallRefusal("local_edits", "the installed files were edited", tuple(changed))
     backed_up: list[str] = []
-    if state["edited"] and backup_dir is not None:
-        backed_up = _back_up(target, state["edited"], backup_dir)
+    replaced = sorted({*state["edited"], *taken})
+    if replaced and backup_dir is not None:
+        backed_up = _back_up(target, replaced, backup_dir)
     raw = files["SKILL.md"]
     ok = await importer._save_skill(
         entry["slug"], INSTALL_SOURCE, skill_md_text=raw.decode("utf-8"), skill_md_bytes=raw,
@@ -646,14 +727,14 @@ async def repair(importer, ident: str, *, force: bool = False, backup_dir: Path 
     )
     if not ok:
         return None, None
-    repaired = bool(state["missing"] or state["edited"])
+    repaired = bool(state["missing"] or replaced)
     return {**base, "status": "repaired" if repaired else "updated", "changed": True,
-            "restored": state["missing"], "replaced": state["edited"], "backed_up": backed_up,
+            "restored": state["missing"], "replaced": replaced, "backed_up": backed_up,
             "backup_dir": str(Path(backup_dir) / target.name) if backed_up and backup_dir is not None else ""}, None
 
 
 async def owner_install(importer, ident: str, *, repair_it: bool = False, force: bool = False,
-                        backup_dir: Path | None = None, root: Path | None = None
+                        backup_dir: Path | None = None, root: Path | None = None, update: bool = False
                         ) -> tuple[dict | None, InstallRefusal | None]:
     """The owner's install (``POST /api/skills/catalog/install``). A skill not on disk yet is
     installed through :func:`install`; one a catalog install already wrote, or any call with
@@ -668,7 +749,8 @@ async def owner_install(importer, ident: str, *, repair_it: bool = False, force:
         return None, refused
     target = Path(importer.skills_dir) / entry["slug"]
     if repair_it or catalog_record(target, entry) is not None:
-        result, refused = await repair(importer, entry["slug"], force=force, backup_dir=backup_dir, root=root)
+        result, refused = await repair(importer, entry["slug"], force=force, backup_dir=backup_dir, root=root,
+                                       update=update)
         if result is not None:
             result["action"] = "repair"
         return result, refused
