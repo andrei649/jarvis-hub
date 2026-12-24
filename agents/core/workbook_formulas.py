@@ -444,15 +444,27 @@ class _Workbook:
         if name in _LISTS:
             numbers: list[float] = []
             filled = 0
+            counting = name in ("COUNT", "COUNTA")  # these count past an error instead of showing it
             for arg in args:
                 if isinstance(arg, Reference):
-                    found = [value for value in self.values(arg, home) if value is not None]
-                    filled += len(found)
-                    numbers += [value for value in found if not isinstance(value, str)]
+                    for key in self.keys(arg, home):
+                        try:
+                            value = self.read(key)
+                        except FormulaError:
+                            if not counting:
+                                raise
+                            value = OpaqueText()
+                        filled += value is not None
+                        if value is not None and not isinstance(value, str):
+                            numbers.append(value)
                 else:
                     filled += 1
-                    numbers.append(self.number(arg, home))
-            if name in ("COUNT", "COUNTA"):
+                    try:
+                        numbers.append(self.number(arg, home))
+                    except FormulaError:
+                        if not counting:
+                            raise
+            if counting:
                 return float(filled if name == "COUNTA" else len(numbers))
             return _statistic(name, numbers)
         at = _RANGE_AT.get(name)

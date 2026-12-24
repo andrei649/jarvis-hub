@@ -341,6 +341,24 @@ def test_the_excel_download_keeps_formulas_only_when_asked():
         assert b'<calcPr fullCalcOnLoad="1"/>' in package.read("xl/workbook.xml")
 
 
+@pytest.mark.asyncio
+async def test_amounts_written_with_two_decimals_are_numbers_the_formulas_add_up(tmp_path):
+    rows = [["Item", "Amount"], ["Rent", "1200.50"], ["Refund", "-200.00"], ["Rate", "0.10"], ["Noise", "0.30000000000000004"],
+            ["Code", "007.50"], ["Account", "1234567890123456"], ["Total", "=SUM(B2:B7)"], ["Discount", "=1/(1+B4)"]]
+    _answer, data = await _save(tmp_path, {"format": "xlsx", "allow_safe_formulas": True, "rows": rows})
+    cells = _cells(data)["Sheet1"]
+    assert [cells[f"B{at}"].value for at in range(2, 6)] == ["1200.5", "-200", "0.1", "0.30000000000000004"]
+    assert [(cells[at].type, cells[at].value) for at in ("B6", "B7")] == [("inlineStr", "007.50"), ("inlineStr", "1234567890123456")]
+    assert float(cells["B8"].value) == _near(1000.9)
+    assert float(cells["B9"].value) == _near(1 / 1.1)
+    # A number the owner edits stays a number, and a text cell stays text.
+    cells = _cells(edit_office(data, "xlsx", "B2", "2200.50"))["Sheet1"]
+    assert (cells["B2"].type, cells["B2"].value, float(cells["B8"].value)) == (None, "2200.5", _near(2000.9))
+    assert _cells(edit_office(data, "xlsx", "B6", "12.50"))["Sheet1"]["B6"].type == "inlineStr"
+    # The plain download still writes such a cell as it reads.
+    assert _cells(create_xlsx(rows))["Sheet1"]["B2"].value == "1200.50"
+
+
 def test_a_circular_or_very_long_calculation_is_left_to_the_spreadsheet_app():
     cells = _cells(create_xlsx([["=B1+1", "=A1+1", "=A1"], ["1", "2", "=SUM(A2:B2)"]], allow_safe_formulas=True))["Sheet1"]
     assert [(cells[at].formula, cells[at].value) for at in ("A1", "B1", "C1")] == [("B1+1", None), ("A1+1", None), ("A1", None)]

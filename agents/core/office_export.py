@@ -34,6 +34,7 @@ _BLOCKQUOTE = re.compile(r"^\s{0,3}>\s?(.*)$")
 _HRULE = re.compile(r"^\s{0,3}(?:-\s*-\s*-[-\s]*|\*\s*\*\s*\*[\*\s]*)\s*$")
 _TABLE_RULE = re.compile(r"^\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+\|?\s*$")
 _NUMBER = re.compile(r"-?(?:0|[1-9][0-9]*)(?:\.[0-9]*[1-9])?")
+_DECIMAL = re.compile(r"-?(?:0|[1-9][0-9]{0,14})\.[0-9]{1,30}")
 _OOXML_ESCAPE = re.compile(r"_(?=[xX][0-9A-Fa-f]{4}_)")
 _BAD_SHEET_CHARS = re.compile(r"[:\\/?*\[\]\x00-\x1f]")
 
@@ -226,6 +227,13 @@ def _number(text: str) -> bool:
             and text != "-0")
 
 
+def _decimal(text: str) -> str | None:
+    """*text* as a stored number when a formula may read the cell: also 12.50, which SUM would skip as text."""
+    if _number(text):
+        return text
+    return _cached_value(float(text) + 0.0)[1] if _DECIMAL.fullmatch(text) else None
+
+
 def _safe_formula(text: str, sheets: dict[str, str]) -> Node | None:
     """The allowlisted formula in *text*, naming only sheets of its own workbook, or None."""
     try:
@@ -301,8 +309,8 @@ def _build_sheet_xml(
             elif formulas is not None and not value:
                 # An empty string would make arithmetic on the cell fail; a blank counts as 0.
                 columns.append(f'<c r="{ref}"{style_attr}/>')
-            elif _number(value):
-                columns.append(f'<c r="{ref}"{style_attr}><v>{value}</v></c>')
+            elif number := (_decimal(value) if formulas is not None else value if _number(value) else None):
+                columns.append(f'<c r="{ref}"{style_attr}><v>{number}</v></c>')
             else:
                 safe = escape(_OOXML_ESCAPE.sub("_x005F_", value), quote=False).replace("\r", "&#13;")
                 columns.append(
@@ -359,7 +367,8 @@ def _workbook_formulas(
                     continue
                 if value.startswith("="):
                     kept.append(f"{title}!{_column_name(col_num)}{row_num}")
-                cells[key] = float(value) if _number(value) else value or None
+                number = _decimal(value)
+                cells[key] = float(number) if number else value or None
     formulas: dict[str, dict[tuple[int, int], tuple[str, Value]]] = {title: {} for title, _rows in sheets}
     for key, result in calculate(cells, nodes).items():
         formulas[key[0]][key[1:]] = (formula_text(nodes[key]), result)
@@ -378,8 +387,8 @@ def create_xlsx_workbook(
     """Build a multi-sheet XLSX workbook with optional frozen bold headers and allowlisted formulas.
 
     With *allow_safe_formulas*, a cell inside the grammar of :mod:`workbook_formulas` becomes a
-    formula with its result; every other cell stays text. *kept_as_text* receives the addresses of
-    the ``=`` cells that did.
+    formula with its result, and a plain decimal such as 12.50 a number; every other cell is written
+    as in a plain workbook. *kept_as_text* receives the addresses of the ``=`` cells that stay text.
     """
     if not isinstance(sheets, list) or not (1 <= len(sheets) <= 16):
         raise ValueError("workbook must contain 1..16 sheets")
@@ -1141,14 +1150,15 @@ def _replace_xlsx(parts: dict[str, bytes], target: str, replacement: str,
         raise ValueError("Formula or structured cell cannot be edited safely")
     if cell.find(f"{{{_SHEET_NS}}}is/{{{_SHEET_NS}}}r") is not None:
         raise ValueError("Rich text cell cannot be edited safely")
+    was_text = cell.get("t", "n") != "n"
     for child in list(cell):
         cell.remove(child)
     if formula is not None:
         cell.attrib.pop("t", None)
         ET.SubElement(cell, f"{{{_SHEET_NS}}}f").text = formula_text(formula)
-    elif _number(replacement):
+    elif number := (replacement if _number(replacement) else None if was_text else _decimal(replacement)):
         cell.attrib.pop("t", None)
-        ET.SubElement(cell, f"{{{_SHEET_NS}}}v").text = replacement
+        ET.SubElement(cell, f"{{{_SHEET_NS}}}v").text = number
     else:
         cell.set("t", "inlineStr")
         inline = ET.SubElement(cell, f"{{{_SHEET_NS}}}is")

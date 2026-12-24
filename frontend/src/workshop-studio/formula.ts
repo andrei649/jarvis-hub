@@ -24,6 +24,8 @@ const FUNCTIONS: Record<string, [number, number]> = {
 };
 const LISTS = new Set(['SUM', 'AVERAGE', 'MIN', 'MAX', 'MEDIAN', 'COUNT', 'COUNTA']);
 const RANGE_AT: Record<string, number> = { RANK: 1, LARGE: 0, SMALL: 0, QUARTILE: 0, IRR: 0 };
+// COUNT and COUNTA count past these instead of showing them. #REF!, #LIMIT! and #CYCLE! are this table's own.
+const COUNTED_ERRORS = new Set(['#DIV/0!', '#VALUE!', '#NUM!', '#N/A']);
 
 const SPACE = /^[ \t\r\n]*/;
 const CALL = /^([A-Za-z]+)[ \t\r\n]*\(/;
@@ -217,7 +219,7 @@ function statistic(name: string, numbers: number[]): number {
 
 /** The formula's value; throws the error a spreadsheet shows. `valueAt` takes a column and row from 1. */
 export function evaluateFormula(text: string, valueAt: (column: number, row: number) => Cell): Cell {
-  function cells(ref: Reference): Cell[] {
+  function cells(ref: Reference, counting = false): Cell[] {
     if (ref.sheet !== null) throw new Error('#REF!');  // this table has no other sheets
     const [c0, c1] = [ref.first[0], ref.last[0]].sort((a, b) => a - b);
     const [r0, r1] = [ref.first[1], ref.last[1]].sort((a, b) => a - b);
@@ -225,7 +227,7 @@ export function evaluateFormula(text: string, valueAt: (column: number, row: num
     const out: Cell[] = [];
     for (let row = r0; row <= r1; row++) for (let column = c0; column <= c1; column++) {
       const value = valueAt(column, row);
-      if (typeof value === 'string' && value.startsWith('#')) throw new Error(value);
+      if (typeof value === 'string' && value.startsWith('#') && !(counting && COUNTED_ERRORS.has(value))) throw new Error(value);
       out.push(value);
     }
     return out;
@@ -250,12 +252,18 @@ export function evaluateFormula(text: string, valueAt: (column: number, row: num
     if (LISTS.has(name)) {
       const numbers: number[] = [];
       let filled = 0;
+      const counting = name === 'COUNT' || name === 'COUNTA';
       for (const arg of args) {
         if (arg.kind === 'ref') {
-          const found = cells(arg).filter(value => typeof value === 'number' || value.trim() !== '');
+          const found = cells(arg, counting).filter(value => typeof value === 'number' || value.trim() !== '');
           filled += found.length;
           numbers.push(...numbersIn(found));
-        } else { filled++; numbers.push(number(arg)); }
+        } else {
+          filled++;
+          try { numbers.push(number(arg)); } catch (error) {
+            if (!counting || !COUNTED_ERRORS.has((error as Error).message)) throw error;
+          }
+        }
       }
       return name === 'COUNTA' ? filled : name === 'COUNT' ? numbers.length : statistic(name, numbers);
     }

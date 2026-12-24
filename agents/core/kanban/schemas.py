@@ -361,7 +361,8 @@ KANBAN_ATTACH_SCHEMA = _schema(
                 "numbers; with allow_safe_formulas:true a cell such as =B2*(1+$C$1), =Income!B5 or "
                 "=RANK(D2,D$2:D$9) is a formula. Allowed: + - * / ^ ( ), cells and ranges of this workbook's "
                 "own sheets, SUM AVERAGE MEDIAN MIN MAX COUNT COUNTA ROUND ABS RANK LARGE SMALL QUARTILE IRR. "
-                "Anything else stays text and is listed in formulas_kept_as_text."
+                "Anything else stays text and is listed in formulas_kept_as_text. Write amounts as 1200.50 and "
+                "rates as 0.1: 1,200, 10% or $5 is text, which SUM skips."
             ),
             "oneOf": [
                 {"properties": {"format": {"type": "string", "enum": ["docx"]},
