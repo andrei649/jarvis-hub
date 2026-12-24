@@ -2472,7 +2472,7 @@ export function SystemMapPanel() {
               return (
                 <g key={n.id} style={{ cursor: n.href ? 'pointer' : 'default' }}
                   onClick={() => { if (n.href) window.open(internalLink(n.href), '_blank', 'noopener'); }}>
-                  <title>{`${n.label} — ${info.status}\n${Object.entries(info.stats || {}).map(([k, v]) => `${k}: ${typeof v === 'object' ? JSON.stringify(v) : v}`).join('\n')}`}</title>
+                  <title>{`${n.label} — ${info.status}\n${Object.entries(info.stats || {}).map(([k, v]) => `${k}: ${typeof v === 'object' ? JSON.stringify(v) : v}`).join('\n')}${info.evidence ? `\nevidence: ${info.evidence}` : ''}`}</title>
                   <rect x={n.pos[0]} y={n.pos[1]} width={n.size[0]} height={n.size[1]} rx={6}
                     fill="var(--surface-2)" stroke={stroke} strokeWidth={1.6}
                     opacity={info.status === 'off' ? 0.55 : 1}
