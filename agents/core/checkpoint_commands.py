@@ -13,7 +13,7 @@ import shlex
 
 from .checkpoint_inventory import CheckpointInventory
 from .checkpoint_selection import CheckpointSelection
-from .commands import CommandContext, Principal
+from .commands import CommandContext, Principal, note_outside_words
 from .env_config import env_flag
 from .file_tools import FileScope, SnapshotStore
 from .session_commands import state_line
@@ -172,6 +172,8 @@ async def checkpoint_command(ctx: CommandContext) -> str:
         return _notice(code, json.dumps({**result, **state}, ensure_ascii=False, allow_nan=False))
     try:
         result = await asyncio.to_thread(_query, ctx.principal, query)
+        if "storage_diff" in result:
+            note_outside_words()       # H443: what is in the files; an alias's answer is kept
         text = json.dumps({**result, **state}, ensure_ascii=False, indent=2, allow_nan=False)
     except Exception:
         logger.warning("Checkpoint inventory unavailable", exc_info=True)

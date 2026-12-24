@@ -1153,6 +1153,17 @@ async def _topic(ctx: CommandContext) -> str:
 _KANBAN_READS = frozenset({"show", "context", "runs", "log", "tail", "watch"})
 
 
+def _kanban_prints_a_card(argv: list[str]) -> bool:
+    """Judged by the verb, never by a word of the owner's own text (a comment, a title)."""
+    words = iter(argv)
+    for word in words:
+        if word.startswith("--b") and "=" not in word:      # --board <slug>, or short for it
+            next(words, None)
+        elif not word.startswith("-"):
+            return word in _KANBAN_READS or any(rest.startswith("--j") for rest in words)
+    return False
+
+
 async def _kanban(ctx: CommandContext) -> str:
     from .kanban.cli import execute_command
 
@@ -1162,7 +1173,7 @@ async def _kanban(ctx: CommandContext) -> str:
         return "kanban: invalid quoted arguments"
     result = await execute_command(ctx.orch, argv, ctx.principal,
                                    session_id=getattr(ctx.orch, "session_id", None), owner_command=ctx)
-    if result["ok"] and any(word in _KANBAN_READS or word.startswith("--j") for word in argv):
+    if result["ok"] and _kanban_prints_a_card(argv):
         note_outside_words()
     return result["output"]
 
