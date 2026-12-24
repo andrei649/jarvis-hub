@@ -101,6 +101,7 @@ key (`nerva provider package signing-key`, once). The same steps are buttons in 
 | Key | `nerva provider package credential-set PROVIDER` | Read from stdin, kept encrypted, bound to this copy. The package's code never gets it |
 | Choose | `nerva provider package select PROVIDER --acknowledge-unknown-price` | Also asks for `--acknowledge-data-policy` when the vendor may train on prompts or its policy is unknown |
 | Stop | `nerva provider package clear`, or `revoke PROVIDER` | `clear` gives the usual route back. `revoke` also deletes the key, and that copy can never be installed again |
+| Update | `revoke PROVIDER`, then approve, install and key the newer copy | One copy of a provider is active at a time from each source. Revoking withdraws earlier approvals for that provider too |
 | Forget | `nerva provider package discard ID` | For a copy that is not active. The hub keeps up to 64 copies |
 
 ## A context engine

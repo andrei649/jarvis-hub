@@ -398,6 +398,8 @@ def _installed_members(point, *, only: str | None = None, max_files: int, max_fi
         relative = str(path.relative_to(prefix))
         if relative == "." or only is not None and relative != only:
             continue
+        if "\\" in relative or ":" in relative:       # a way out of the copy's directory on Windows
+            raise ValueError("a file name in it cannot be copied safely")
         if file.hash is None or file.hash.mode != "sha256":
             raise ValueError("its installer recorded no sha256 for a file")
         if len(members) >= max_files:

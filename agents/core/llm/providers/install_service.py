@@ -214,6 +214,9 @@ class ProviderInstallService:
         from agents.core.llm.provider_request import profile_headers
         profile_headers(profile)
         self._preview_profile(profile)
+        from agents.core.llm.backend_factory import package_problem
+        if problem := package_problem(profile):
+            raise ProviderPackageError(problem)
 
         def store(directory, origin):
             return self.preview(self._store().stage(directory, profile=profile, hooks=hooks,
@@ -513,16 +516,18 @@ class ProviderInstallService:
                                          actor=actor, operation='delete')
 
     def selection_status(self, *, actor):
+        from agents.core.llm.provider_selection import current_revision, read_selection
+
         from .selected_runtime import SelectedProviderRuntime
 
         self._owner(actor)
         try:
             selected = self._current_selection()
         except ProviderPackageError:
-            from agents.core.llm.provider_selection import read_selection
             selected = read_selection()
         if selected is None:
-            return {'status': 'unselected'}
+            # The next choice has to name it, and nothing else tells the console.
+            return {'status': 'unselected', 'revision': current_revision()}
         b = selected.binding
         try:
             SelectedProviderRuntime(self, selected)

@@ -229,6 +229,63 @@ def test_a_package_whose_hooks_could_never_run_is_refused_before_it_is_approved(
     assert overview(hub)['packages'] == []
 
 
+def test_the_console_can_choose_and_choose_again_with_the_revision_the_status_gives_it(hub):
+    """The panel knows only this status; a revision it had to guess was always refused."""
+    path = '/api/admin/llm/provider-selection'
+    row = installed(hub)
+    assert hub.cli('credential-set', 'acme-ai', typed=KEY)[0] == 0
+    for _again in range(2):
+        now = hub.http.get(path, headers=HEADERS).json()
+        assert now['status'] == 'unselected'
+        chosen = hub.http.put(path, headers=HEADERS, json={
+            'provider': 'acme-ai', 'package_hash': row['package_hash'], 'model': 'acme-chat',
+            'expected_revision': now['revision'], 'acknowledge_unknown_price': True,
+            'acknowledge_data_policy': True})
+        assert chosen.status_code == 200, chosen.text
+        assert hub.cli('clear')[0] == 0
+
+
+@pytest.mark.parametrize('declared, said', [
+    ({'backend_kind': 'anthropic', 'api_mode': 'chat_completions'}, 'anthropic_messages'),
+    ({'capabilities': ['chat']}, 'cloud'),
+    ({'capabilities': ['cloud']}, 'chat')])
+def test_a_declaration_that_could_never_answer_is_refused_before_it_is_approved(hub, declared, said):
+    assert hub.cli('signing-key')[0] == 0
+    drop(hub.drop / 'user' / 'acme-ai', suggested={**SUGGESTED, **declared})
+    code, refusal = hub.cli('stage', 'acme-ai')
+    assert code == 1 and said in refusal
+    assert overview(hub)['packages'] == []
+
+
+@pytest.mark.parametrize('missing', ['NERVA_ACQUISITION_SANDBOX_IMAGE', 'install Docker'])
+def test_choosing_a_provider_that_cannot_run_yet_says_what_is_missing(hub, monkeypatch, missing):
+    installed(hub)
+    assert hub.cli('credential-set', 'acme-ai', typed=KEY)[0] == 0
+    hub.orch.provider_install_service = None                 # a restart
+    if missing == 'install Docker':
+        monkeypatch.setattr('shutil.which', lambda *_args, **_options: None)
+    else:
+        monkeypatch.setenv('JARVIS_ACQUISITION_SANDBOX_IMAGE', '')
+    code, said = hub.cli('select', 'acme-ai', '--acknowledge-unknown-price', '--acknowledge-data-policy')
+    assert code == 0 and missing in said and 'answers from now on' not in said
+
+
+def test_a_newer_copy_and_a_withdrawn_choice_both_say_what_to_do_next(hub):
+    row = installed(hub)
+    assert hub.cli('credential-set', 'acme-ai', typed=KEY)[0] == 0
+    assert hub.cli('select', 'acme-ai', '--acknowledge-unknown-price', '--acknowledge-data-policy')[0] == 0
+    drop(hub.drop / 'user' / 'acme-ai', code=MAIN + '# newer\n')
+    assert hub.cli('stage', 'acme-ai')[0] == 0
+    newer = next(item for item in overview(hub)['packages'] if item['artifact_id'] != row['artifact_id'])
+    steps = (('approve', newer['artifact_id'], '--hash', newer['package_hash']), ('activate', newer['artifact_id']))
+    assert hub.cli(*steps[0])[0] == 0
+    code, said = hub.cli(*steps[1])
+    assert code == 1 and 'revoke the provider first, then approve this one again' in said
+    code, said = hub.cli('revoke', 'acme-ai')
+    assert code == 0 and 'nerva provider package clear' in said
+    assert [hub.cli(*step)[0] for step in steps] == [0, 0]
+
+
 def test_what_waits_for_the_owner_is_still_there_after_a_restart(hub):
     row = staged(hub)
     hub.http.post(f"{PATH}/{row['artifact_id']}/propose", headers=HEADERS)
@@ -355,6 +412,14 @@ def test_a_package_installed_with_pip_is_reviewed_from_its_recorded_files_and_ne
     code, said = hub.cli('stage', 'acme-ai', '--source', 'pip')
     assert code == 1 and 'changed after it was installed' in said
     assert len(overview(hub)['packages']) == 1
+
+    # On Windows such a name leaves the directory it is copied to.
+    for name in ('..\\..\\out.py', 'C:out.py'):
+        (site / 'acme_nerva' / name).write_bytes(b'')
+        empty = base64.urlsafe_b64encode(hashlib.sha256(b'').digest()).rstrip(b'=').decode()
+        (info / 'RECORD').write_text(f'{rows[0]}\n{rows[2]}\nacme_nerva/{name},sha256={empty},0\n')
+        code, said = hub.cli('stage', 'acme-ai', '--source', 'pip')
+        assert code == 1 and 'cannot be copied safely' in said
 
 
 @pytest.mark.parametrize('image', ['', 'python:3.12'])

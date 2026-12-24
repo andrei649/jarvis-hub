@@ -214,7 +214,8 @@ def _credential(ns, ctx, client) -> int:
 
 
 def _select(ns, ctx, client) -> int:
-    row = _active(client.request("GET", BASE), ns.provider)
+    overview = client.request("GET", BASE)
+    row = _active(overview, ns.provider)
     offered = client.request("GET", SELECTION + "?choices=true")
     choices = {item["model"]: item for item in offered["choices"]
                if item["provider"] == ns.provider and item["package_hash"] == row["package_hash"]}
@@ -234,7 +235,9 @@ def _select(ns, ctx, client) -> int:
         "provider": ns.provider, "package_hash": row["package_hash"], "model": item["model"],
         "expected_revision": offered["revision"], "acknowledge_unknown_price": True,
         "acknowledge_data_policy": ns.acknowledge_data_policy})
-    ctx.say(f"{_line(result['provider'])} {_line(result['model'])} answers from now on")
+    missing = [check["fix"] for check in overview["checks"] if not check["ok"]]
+    ctx.say(f"{_line(result['provider'])} {_line(result['model'])} " + (
+        "is chosen, but cannot answer yet: " + _line("; ".join(missing)) if missing else "answers from now on"))
     return 0
 
 
@@ -270,6 +273,9 @@ def _run(ns, ctx) -> int:
         ctx.say(f"{_line(ns.provider)} is withdrawn" + (
             {"deleted": " and its key is deleted", "none": "; no key was saved for it"}.get(
                 result["key"], "; its saved key could not be deleted. Discard the package to try again")))
+        now = client.request("GET", SELECTION)
+        if now["status"] != "unselected" and now["provider"] == ns.provider:
+            ctx.say("It is still the chosen provider. For the usual route: nerva provider package clear")
         return 0
     overview = client.request("GET", BASE)
     if op == "list":

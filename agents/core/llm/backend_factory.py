@@ -181,6 +181,16 @@ def supports_chat_profile(profile):
             and not ({"local", "cloud"} <= profile.capabilities))
 
 
+def package_problem(profile) -> str:
+    """Why ``construct_backend`` could never build a client for a packaged provider that declares
+    this, or an empty string. Kinds no package can be chosen with are not judged here."""
+    if profile.backend_kind not in ADMITTED_BACKEND_KINDS or (
+            supports_chat_profile(profile) and "cloud" in profile.capabilities):
+        return ""
+    return (f"a provider that speaks {profile.backend_kind} answers only with api_mode "
+            f"{_KINDS[profile.backend_kind][0]} and the capabilities chat and cloud, without local")
+
+
 def construct_backend(provider_id, *, model="", api_key=None, base_url=None, settings=None,
                       auth_pool=None, registry=None):
     """Construct one registered declaration. No auth or HTTP request is made."""

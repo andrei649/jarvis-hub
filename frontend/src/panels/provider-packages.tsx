@@ -106,6 +106,13 @@ const API_MODES = [
   'anthropic_messages',
 ] as const;
 
+const API_MODE_OF: Record<string, string> = {
+  'openai-responses': 'responses',
+  'xai-responses': 'responses',
+  gemini: 'gemini_generate_content',
+  anthropic: 'anthropic_messages',
+};
+
 function formatRefusal(err: unknown): string {
   const response = err as {
     status?: number;
@@ -357,7 +364,7 @@ export function ProviderPackagesPanel() {
       displayName: proposed.display_name || row.provider_id || '',
       baseUrl: proposed.default_base_url || '',
       backendKind: proposed.backend_kind || 'openai-compatible',
-      apiMode: proposed.api_mode || 'chat_completions',
+      apiMode: proposed.api_mode || API_MODE_OF[proposed.backend_kind || ''] || 'chat_completions',
       authType: proposed.auth_type || 'bearer',
       dataPolicy: 'unknown',
       capabilities: (proposed.capabilities || ['chat', 'cloud']).join(','),

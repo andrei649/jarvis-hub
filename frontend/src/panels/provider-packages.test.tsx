@@ -246,7 +246,7 @@ describe('ProviderPackagesPanel owner surface', () => {
           candidates: [
             {
               name: 'acme', source: 'pip', provider_id: 'acme-ai', aliases: ['ac'], replacement_target: null, problem: null,
-              suggested: { display_name: 'Acme', default_base_url: 'https://api.example.org/v1', fallback_models: ['acme-chat'] },
+              suggested: { display_name: 'Acme', backend_kind: 'anthropic', default_base_url: 'https://api.example.org/v1', fallback_models: ['acme-chat'] },
             },
             { name: 'broken', source: 'user', provider_id: null, aliases: [], replacement_target: null, suggested: null, problem: 'it has no provider.json' },
           ],
@@ -282,7 +282,7 @@ describe('ProviderPackagesPanel owner surface', () => {
     fireEvent.click(screen.getByText('Stage candidate'));
     expect((await screen.findByRole('alert')).textContent).toContain('explicit managed signing key required');
     expect(calls.find(([, u]) => u.endsWith('/provider-packages/stage'))[2]).toMatchObject({
-      candidate: 'acme', source: 'pip', profile: { id: 'acme-ai', aliases: ['ac'], data_policy: 'unknown', fallback_models: ['acme-chat'] },
+      candidate: 'acme', source: 'pip', profile: { id: 'acme-ai', aliases: ['ac'], api_mode: 'anthropic_messages', data_policy: 'unknown', fallback_models: ['acme-chat'] },
     });
 
     fireEvent.click(screen.getByLabelText(`Discard ${ARTIFACT_ID}`));
@@ -367,7 +367,7 @@ describe('ProviderPackagesPanel owner surface', () => {
   it('selects and clears provider models with CAS revisions and renders honest 409 and 503 refusals', async () => {
     const calls = [];
     let putMode = 'guard_409';
-    let currentSelection = { status: 'unselected' };
+    let currentSelection = { status: 'unselected', revision: 3 };
 
     global.fetch = vi.fn(async (url, init = {}) => {
       const target = String(url);
@@ -450,7 +450,7 @@ describe('ProviderPackagesPanel owner surface', () => {
       provider: 'synthetic-addon',
       package_hash: PACKAGE_HASH,
       model: 'addon-chat',
-      expected_revision: 0,
+      expected_revision: 3,
       acknowledge_unknown_price: true,
       acknowledge_data_policy: true,
     });

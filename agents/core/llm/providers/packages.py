@@ -808,7 +808,8 @@ class ProviderPackageStore:
                 raise ProviderPackageError("provider artifact was revoked")
             active_key = self._active_key(record)
             if active_key in state["active"]:
-                raise ProviderPackageError("provider scope already promoted")
+                raise ProviderPackageError(
+                    "another package of this provider is active; revoke the provider first, then approve this one again")
             self._authorize(record, phase="promote")
             proposal["status"] = "promoted"
             state["active"][active_key] = record.artifact_id
