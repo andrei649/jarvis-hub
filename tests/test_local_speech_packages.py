@@ -556,6 +556,53 @@ def test_an_english_reply_is_spoken_even_when_the_page_is_romanian(host, text):
     assert host.say(text, lang="ro").headers["content-type"] == "audio/wav"
 
 
+def test_short_everyday_replies_are_told_apart_when_the_page_names_the_other_language(host):
+    """The page starts as English and speaks sentence by sentence, so short Romanian ones arrive as "en"."""
+    host.install("kokoro_onnx", KOKORO)
+    host.kokoro_files()
+    host.start()
+    for text in ("Am deschis lumina.", "Da, am notat.", "Gata, am oprit muzica.", "Ai doua intalniri programate.",
+                 "Trimit emailul imediat.", "Afara ploua, ia o umbrela.", "Temperatura e de 20 de grade.",
+                 "Rezumatul zilei e gata.", "Doresti sa continui?", "Am trimis un e-mail.", "Nicio problema.",
+                 "I-am spus lui Andrei."):
+        assert host.say(text, lang="en").status_code == 503, text
+    for text in ("Am I late?", "I am done.", "Alarm set for 8 am.", "It is eight o'clock.", "E-mail sent.",
+                 "AI model loaded.", "UN report published.", "LA traffic looks heavy.", "Da Vinci's notebook.",
+                 "Lights off.", "Seven o'clock."):
+        assert host.say(text, lang="en").status_code == 200, text
+
+
+def test_replies_that_wait_for_kokoro_do_not_hold_up_the_rest_of_the_hub(host):
+    from concurrent.futures import ThreadPoolExecutor
+
+    host.install("kokoro_onnx", KOKORO)
+    host.kokoro_files()
+    mods = host.start()
+    import kokoro_onnx
+
+    release, real = threading.Event(), kokoro_onnx.Kokoro.create
+
+    def slow(self, *args, **kwargs):
+        release.wait(20)
+        return real(self, *args, **kwargs)
+
+    kokoro_onnx.Kokoro.create = slow
+
+    async def ask():
+        asyncio.get_running_loop().set_default_executor(ThreadPoolExecutor(6))      # a two-core machine's
+        replies = [asyncio.ensure_future(mods.tts.TTSEngine().speak("Hello there.", lang="en")) for _ in range(12)]
+        try:
+            await asyncio.sleep(0.3)
+            await asyncio.wait_for(asyncio.to_thread(lambda: None), 3)              # any other route's work
+        finally:
+            release.set()
+        return await asyncio.gather(*replies)
+
+    said = asyncio.run(ask())
+    assert 1 <= sum(path is not None for path in said) < 12                         # the rest go to the next engine
+    assert host.say("Hello there.", lang="en").status_code == 200
+
+
 @pytest.mark.parametrize("voice", [None, "kokoro:bm_george"])
 def test_a_failed_kokoro_reply_falls_through_to_piper(host, voice):
     from agents.core.channels.spoken_reply import SpokenReply

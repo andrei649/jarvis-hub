@@ -43,6 +43,9 @@ DEFAULT_AMERICAN = "am_michael"
 TIMEOUT_S = 120
 #: One piece of synthesis. Between two pieces an abandoned reply stops.
 MAX_PIECE_CHARS = 300
+#: Replies that may wait for the voice, the one being spoken included. Each holds a worker thread that the
+#: rest of the hub also needs, so one more goes to the next engine at once.
+MAX_AT_ONCE = 4
 
 NOT_INSTALLED = "not_installed"
 WRONG_PACKAGE = "wrong_package"
@@ -142,7 +145,12 @@ _ROMANIAN_LETTERS = re.compile(r"[ăâîșțşţ]", re.IGNORECASE)
 _ROMANIAN_WORDS = (
     "si nu este sunt esti suntem pentru din cu la pe ce mai bine buna salut multumesc te rog iti imi vor fi "
     "fost avem aveti ziua azi maine ieri acum aici unde cum cand acest aceasta sau foarte tot toate despre "
-    "pana dupa")
+    "pana dupa am ai au de un o e sa da ia lui gata doar inca nici nicio niciun imediat sigur vrei doresti "
+    "poti trebuie trimit pornesc opresc caut deschid inchid ora orele zilei seara dimineata afara doua trei "
+    "patru cinci sase sapte opt zece mesajul mesaje emailul alarma muzica lumina luminile vremea ploua")
+#: English that holds one of those words: "I am", "8 am", "o'clock", "e-mail", "Da Vinci", and capitals
+#: such as AI, UN or LA.
+_NOT_ROMANIAN = re.compile(r"\b(?i:i\s+am|am\s+i|o['’](?=\w)|e-(?=mail)|e\.g|da\s+vinci)\b|\d\s*(?i:am)\b|\b[A-Z]{2,3}\b")
 _ENGLISH_WORDS = (
     "the and is was were be been it its this that these those you your we our they their he she his her of "
     "to for with from at by on not have has had will would can could should do does did there what when "
@@ -154,11 +162,9 @@ def speaks(text: str, lang: Any = None, voice: Any = None, *, default: str = "en
     """Whether *text* is English as far as anyone can tell. The words decide when they lean one way: the
     HUD sends its own language with a reply, and the reply can be in the other. When they do not, the
     request's language does, then the voice's, then *default*."""
-    romanian = english = 0
-    for word in _WORD.findall(text):
-        lowered = word.lower()
-        romanian += bool(_ROMANIAN_LETTERS.search(word)) or lowered in _ROMANIAN
-        english += lowered in _ENGLISH
+    english = sum(word.lower() in _ENGLISH for word in _WORD.findall(text))
+    romanian = sum(bool(_ROMANIAN_LETTERS.search(word)) or word.lower() in _ROMANIAN
+                   for word in _WORD.findall(_NOT_ROMANIAN.sub(" ", text)))
     if romanian != english:
         return english > romanian
     for hint in (lang, voice_lang(voice), default):
@@ -170,6 +176,7 @@ def speaks(text: str, lang: Any = None, voice: Any = None, *, default: str = "en
 # ── synthesis ────────────────────────────────────────────────────────────────────────────
 
 _LOCK = threading.Lock()                        # one synthesis at a time: it uses every core
+_PLACES = threading.BoundedSemaphore(MAX_AT_ONCE)
 _loaded: tuple[Any, Any] = (None, None)         # (key of the files, the loaded model)
 _failed: tuple[Any, str] = (None, "")           # (key of the files, the exception's name)
 
@@ -231,8 +238,9 @@ def _pieces(text: str) -> list[str]:
 
 def _synthesize(job: _Job) -> bytes:
     """The reply as a WAV file's bytes. Runs in a worker thread."""
-    if not _LOCK.acquire(timeout=job.limit):
-        raise TimeoutError("another reply is still being spoken")
+    while not _LOCK.acquire(timeout=0.5):
+        if job.abandoned or time.monotonic() > job.until:
+            raise TimeoutError("another reply is still being spoken")
     try:
         files = _files()
         if files is None:
@@ -269,10 +277,13 @@ async def synthesize(text: str, voice: Any = None) -> bytes:
     """*text* spoken, as the bytes of a WAV file; raises when it cannot. The import, the load and the
     synthesis run in a worker thread."""
     job = _Job(text, voice, timeout_for(TIMEOUT_S))
+    if not _PLACES.acquire(blocking=False):
+        raise TimeoutError("too many replies wait for this voice")
     try:
         return await asyncio.wait_for(asyncio.to_thread(_synthesize, job), timeout=job.limit)
     finally:
         job.abandoned = True                    # finished, or nobody waits: a running one stops at the next piece
+        _PLACES.release()
 
 
 __all__ = [

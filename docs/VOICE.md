@@ -245,10 +245,12 @@ such as an edge voice, becomes `bm_george`, or `am_michael` for an `en-US` voice
 **Kokoro speaks English only.** Romanian text goes to Piper, or to edge-tts (a Microsoft service) when that is
 installed and either comes first or Piper cannot answer; `voice.local_only` rules edge-tts out. Without either
 the hub does not speak the reply, `/tts` says why, and the HUD uses the browser's voice. The words of the reply decide the
-language; when they do not tell, the language of the request does.
+language; when they do not tell, the language of the request does. The check is a list of common words, so a very
+short Romanian sentence without its diacritics can still be read by the English voice when the page is in
+English: set **LANG** to **RO** to prevent that.
 
 A long reply is slow on a weak processor: after 120 seconds (or `NERVA_VOICE_COMMAND_TIMEOUT_S`) it is given up
-and the next engine answers. If a file is missing or the model does not load, `providers.kokoro_status` in the capabilities, the voice card
+and the next engine answers. A fifth reply that arrives while four wait goes to the next engine at once. If a file is missing or the model does not load, `providers.kokoro_status` in the capabilities, the voice card
 in the HUD and the doctor's `voice` row say which.
 
 **Dictation cleanup (0.24, opt-in).** Setting `voice.dictation_cleanup` (default off) runs
