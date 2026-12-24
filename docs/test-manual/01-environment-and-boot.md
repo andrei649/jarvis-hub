@@ -609,12 +609,11 @@ poller of the second instance must not open a tab pointed at the first).
     checkout. Worth an owner decision, not a test. **Decided 2026-09-01 (owner):** accept the bound
     (opt-in/default-off, bounded only by `max_bytes × backups`; any box that turns it on sets
     `JARVIS_HOME` off the checkout and uses `WARNING` level); no sweep coverage or path change.
-11. **`docs/GPU_RUNBOOK.md` tells the owner to set two env vars that are never read.** Its H12.14 step 3
-    says: "replace the Howard tier: set `HOWARD_OLLAMA_MODEL` to your model (served at
-    `HOWARD_OLLAMA_URL`, default `http://localhost:11434`)". Both are plain module constants
-    (`agents/core/llm/model_config.py:19-20`) with **no** `os.environ` / `env_str` read anywhere in the
-    tree (grep-confirmed across `agents/`, `scripts/`, `serve.py`). Following the runbook silently does
-    nothing; the `default_model` admin setting named in the same paragraph does work. Doc bug only.
+11. **`docs/GPU_RUNBOOK.md` told the owner to set two env vars that are never read. Fixed 2026-12-24.** Its
+    H12.14 step 3 named `HOWARD_OLLAMA_MODEL` and `HOWARD_OLLAMA_URL`. Both are plain module constants
+    (`agents/core/llm/model_config.py`) that no setting changes, so following it silently did nothing. The
+    runbook now copies the model to the name Howard asks for, and `tests/test_gpu_runbook_commands.py`
+    refuses a variable in its three sections that the code does not read.
 12. **README and `install.ps1` still describe the companion stacks as opt-OUT.** `README.md` §Run calls
     WorldView "auto-started by START.bat/start.sh" and says the Signal Layer is opted out with
     `JARVIS_SIGNAL_LAYER=0`; `install.ps1:84` prints `JARVIS only: set JARVIS_WORLDVIEW=0 then

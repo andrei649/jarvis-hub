@@ -128,7 +128,7 @@ is hard-coded, a "recall" that is hash noise, a cost that is invented, a "live" 
   `Notează pentru mai târziu: măciniș espresso 14 clickuri.`
   - **State A — Ollama not running at all:** `curl -s localhost:11434/api/tags` must fail. Restart Nerva.
   - **State B — Ollama running, `howard-lora-qwen-14b` NOT pulled:** `ollama list` must not contain it. Restart Nerva.
-  - **State C — Ollama running with the model pulled** (or `HOWARD_OLLAMA_MODEL` pointed at a model you do have).
+  - **State C — Ollama running with the model pulled** (or a model you do have copied to that name: `ollama cp <model> howard-lora-qwen-14b`).
 - **Expected:** A → all four succeed via `local-fallback`; `GET /status` `llm_backend` has **no**
   `ollama-howard` component. B → the two `Remember:` prompts fail with the honest
   `⚠️ The local Ollama model hit an error and couldn't answer. Check the Ollama server and try again.`
