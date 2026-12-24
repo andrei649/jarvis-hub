@@ -532,6 +532,7 @@ async def integration_try(body: TryBody, principal: Annotated[Any, Depends(owner
     from agents.core.llm import selection_proof
     from agents.core.managed_scope import check_setting_write
     from agents.core.orchestrator import bind_turn_principal, reset_turn_principal
+    from agents.core.settings_db import validate_category
 
     from . import admin
 
@@ -541,11 +542,15 @@ async def integration_try(body: TryBody, principal: Annotated[Any, Depends(owner
     model = body.model.strip()
     if not model:
         return nocache_json({"error": "model_required", "detail": "name the model to try"}, status_code=422)
+    values = admin._builtin_values(entry.name, model)
     try:                                          # G1: what a pin forbids to choose is not tried either
-        for key, value in admin._builtin_values(entry.name, model).items():
+        for key, value in values.items():
             check_setting_write("llm", key, value)
     except ManagedRefused as exc:
         return await _managed_refused(exc)
+    if problems := validate_category("llm", values):
+        return nocache_json({"error": "model_refused", "detail": f"This cannot be chosen. {problems[0]}"},
+                            status_code=422)
     if body.send:
         key = integrations_catalog._key_state(entry)
         if key["set"] and not _may_probe(entry, key):

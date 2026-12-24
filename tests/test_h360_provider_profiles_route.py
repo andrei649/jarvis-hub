@@ -203,7 +203,7 @@ def test_a_host_that_takes_one_protocol_admits_the_dialect_a_declaration_names_a
         construct_backend(ACME, model=LARGE, api_key=KEY)
 
 
-@pytest.mark.parametrize("wrong", [{"model_setting": "../x"}, {"stands_alone": 1}, {"default_headers": {"Authorization": "x"}},
+@pytest.mark.parametrize("wrong", [{"model_setting": "../x"}, {"model_setting": "acme_model"}, {"stands_alone": 1}, {"default_headers": {"Authorization": "x"}},
                                    {"id": "Acme Cloud"}, {"data_policy": "trust me"}])
 def test_an_invalid_declaration_is_refused_when_it_is_written(wrong):
     with pytest.raises(ValueError):
@@ -331,3 +331,32 @@ def test_a_package_signed_before_a_declaration_field_existed_still_loads_and_a_c
     assert packages._same_declaration(profile, signed)
     assert not packages._same_declaration(replace(profile, stands_alone=True), signed)
     assert not packages._same_declaration(replace(profile, display_name="Other"), signed)
+
+
+# ── what an earlier build stored, and what cannot be chosen ──────────────────────
+
+@pytest.mark.parametrize("provider", ["gemini", "anthropic"])
+async def test_an_acknowledgment_given_before_the_address_was_declared_still_counts(hub, monkeypatch, provider):  # noqa: F811
+    from types import SimpleNamespace
+
+    from agents.core.llm import data_handling
+
+    def scope():
+        backend = construct_backend(provider, model="", api_key="synthetic-key-0000000001",
+                                    base_url=DEFAULT_REGISTRY.get(provider).default_base_url or "")
+        return data_handling.resolve(SimpleNamespace(), backend, backend.model).scope
+
+    now = scope()
+    monkeypatch.setattr("agents.core.llm.backend_factory._at_home", lambda _name, _base: None)
+    monkeypatch.setitem(DEFAULT_REGISTRY._profiles, provider,
+                        replace(DEFAULT_REGISTRY.get(provider), default_base_url=None))
+    assert now and now == scope()
+
+
+async def test_a_model_the_settings_would_refuse_is_not_shown_as_one_that_would_answer(hub):  # noqa: F811
+    await save(hub, "model.gemini", "gemini-synthetic-key-0000001", acknowledge_training=True)
+    for model in ("no-such-model", "../../x"):
+        for send in (False, True):
+            refused = await attempt(hub, {"model": model, "send": send}, name="gemini", status=422)
+            assert refused["error"] == "model_refused" and "gemini_model" in refused["detail"]
+    assert (await attempt(hub, {"model": "gemini-2.5-flash"}, name="gemini"))["used"] is True

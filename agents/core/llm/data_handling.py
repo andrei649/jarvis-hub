@@ -376,7 +376,11 @@ def resolve(router, backend, model, route="") -> Resolved:
             scope = ''
         return Resolved(profile.id, policy, 'Signed selected provider declaration.', scope)
     policy, note = profile.data_policy_for(model)
-    endpoint = getattr(backend, "endpoint", None) or getattr(backend, "base_url", None) or profile.default_base_url
+    endpoint = getattr(backend, "endpoint", None) or getattr(backend, "base_url", None)
+    if not endpoint and profile.id not in ("gemini", "anthropic"):
+        # Those two adapters dial one fixed address and carry none. It stays out of the scope:
+        # with it, every acknowledgment stored by an earlier build would stop counting.
+        endpoint = profile.default_base_url
     if policy == "local":
         from .model_roles import _is_loopback_base
         if not _is_loopback_base(str(endpoint)):

@@ -36,6 +36,8 @@ DATA_POLICIES = ("local", "no-training", "trains-on-inputs", "unknown")
 OMIT_TEMPERATURE = "omit"
 #: The ``llm`` setting that holds the model of the one chosen compatible provider.
 COMPATIBLE_MODEL = "compatible_model"
+#: Every setting the router reads a cloud provider's model from.
+MODEL_SETTINGS = (COMPATIBLE_MODEL, "gemini_model", "claude_model")
 _IDENTITY = re.compile(r"[a-z0-9][a-z0-9._:-]{0,127}\Z")
 _HEADER = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]{1,128}\Z")
 _OWNED_HEADERS = frozenset({"authorization", "proxy-authorization", "cookie", "host",
@@ -149,8 +151,8 @@ class ProviderProfile:
         if self.default_max_tokens is not None and (type(self.default_max_tokens) is not int
                                                     or self.default_max_tokens <= 0):
             raise ValueError("provider maximum tokens must be positive")
-        if type(self.model_setting) is not str or not re.fullmatch(r"[a-z][a-z0-9_]{0,63}", self.model_setting):
-            raise ValueError("provider model setting must be a settings key")
+        if self.model_setting not in MODEL_SETTINGS:
+            raise ValueError("provider model setting must be one the router reads")
         object.__setattr__(self, "closed_models", tuple(self.closed_models))
         object.__setattr__(self, "capabilities", frozenset(self.capabilities))
         object.__setattr__(self, "fallback_models", tuple(self.fallback_models))

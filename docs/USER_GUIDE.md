@@ -125,7 +125,9 @@ own, see [Write a skill](SKILL_AUTHORING.md).
 - **Try it without choosing it**, on a provider's own line: type a model and Nerva shows which
   agents' chats it would answer, where they would go, with which key, and what choosing it asks
   first. "send one test message" then makes one real, billed call through it. What you use now
-  stays in use. In a terminal: `nerva model --try PROVIDER MODEL`, with `--send` for the message.
+  stays in use. Gemini and Claude answer as soon as they have a key, so their lines have no such
+  button. In a terminal, for those two as well: `nerva model --try PROVIDER MODEL`, with `--send`
+  for the message.
 - **Another model in the settings.** A model, provider or address saved in the Admin settings, an
   import, a reset or its undo is in use as soon as it is saved. One written another way (the
   terminal, a restored backup) is in use within half a minute; until then the line says what the

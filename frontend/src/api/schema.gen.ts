@@ -9415,6 +9415,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/admin/integrations/{entry_id}/try": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Integration Try
+         * @description What choosing this provider and model would do, without choosing it; with ``send``, one
+         *     real, billed call through it (``selection_proof.try_choice``). Nothing is stored.
+         */
+        post: operations["integration_try_api_admin_integrations__entry_id__try_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/admin/integrations/proof": {
         parameters: {
             query?: never;
@@ -26362,6 +26383,16 @@ export interface components {
              */
             source: "meeting" | "document";
         };
+        /** TryBody */
+        TryBody: {
+            /** Model */
+            model: string;
+            /**
+             * Send
+             * @default false
+             */
+            send: boolean;
+        };
         /** TurnCompletion */
         TurnCompletion: {
             /** Kind */
@@ -42545,6 +42576,41 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["LocalBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    integration_try_api_admin_integrations__entry_id__try_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                entry_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TryBody"];
             };
         };
         responses: {
