@@ -81,8 +81,10 @@ def test_strict_tier_lets_ordinary_prompts_through(prompt):
 def test_every_shipped_blueprint_passes_the_strict_scan(home):
     checked = 0
     for blueprint in blueprint_catalog():
+        # A schedule is given once: as words, or as the time and days slots where there are any (H458).
+        given = [field for field in blueprint["fields"] if field["key"] not in ("time", "days")]
         params = {field["key"]: (field.get("default") or ("9" if field.get("type") == "number" else "news"))
-                  for field in blueprint["fields"]}
+                  for field in given}
         _name, _schedule, action = instantiate_blueprint(blueprint["id"], params)
         if action.get("type") == "ask":
             checked += 1

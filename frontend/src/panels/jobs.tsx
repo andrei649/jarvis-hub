@@ -1,6 +1,6 @@
 /* SCHEDULED JOBS — the owner's own recurring jobs (Hermes absorption, wave 2b).
 
-   Reads GET /api/jobs and GET /api/jobs/blueprints; arms with POST /api/jobs; edits an
+   Reads GET /api/jobs, GET /api/jobs/suggestions and GET /api/jobs/blueprints; arms with POST /api/jobs; edits an
    existing one with PATCH /api/jobs/{id}; drives one with POST /api/jobs/{id}/run, /pause, /resume;
    removes one with DELETE /api/jobs/{id}; and lists a job's attempts from GET /api/jobs/{id}/runs. Every route is admin-guarded on the backend
    — arming autonomous work is the owner's decision — so every call here carries the admin
@@ -20,9 +20,11 @@
    NOTE: never spell a route path in this comment unless the panel calls it —
    tests/test_hud_v2_parity.py:_has_caller matches comment text as a caller. */
 import React, { useEffect, useRef, useState } from 'react';
-import { defaultTarget, OptionsEditor, ScheduleBuilder, JobOptions } from './job-builder';
+import { defaultTarget, OptionsEditor, ScheduleBuilder, JobOptions, type JobTarget } from './job-builder';
 import { JobCreateDialog } from './job-create-dialog';
+import { fieldsOf, readBlueprintLink, readFormValues, type Blueprint, type BlueprintField, type FormValues } from './blueprint-values';
 import { apiDelete, apiGet, apiPatch, apiPost, apiPut } from '../api/client';
+import { appUrl } from '../base-path';
 // The panel keeps its last answer in a `note` state, so the kit's note style is noteS here.
 import { useApi, arr, mono, note as noteS, Card, State, Row, Tag, actA, refusalReason, inpS } from '../panel-kit';
 import { useSelectionGuard, guardRefusal, type GuardFlags } from '../selection-guard';
@@ -511,6 +513,108 @@ function ProposalReview({ro, proposals, loading, unavailable, reload}: {
   </section>;
 }
 
+/** One input per field, drawn from its type alone. `values` holds what the owner changed, or what a
+ *  link or suggestion filled in once `readFormValues` put it in the form the inputs can show. No
+ *  input cuts a long text: the hub refuses it and names the limit. */
+function BlueprintForm({blueprint, values, onChange, ro}: {
+  blueprint: Blueprint; values: FormValues; onChange: (values: FormValues) => void; ro: boolean;
+}) {
+  const label = (english: string, romanian: string) => ro ? romanian : english;
+  // The owner's own words and the time and days inputs are two ways to say one schedule.
+  const own = String(values.schedule_text ?? '').trim() !== '';
+  const set = (field: BlueprintField, value: string | number) => {
+    const next = {...values, [field.key]: value};
+    if (field.key === 'schedule_text' && String(value).trim()) { delete next.time; delete next.days; }
+    if (field.type === 'time' || field.type === 'weekdays') delete next.schedule_text;
+    onChange(next);
+  };
+  const wide = {...inpS, width: '100%'};
+  return <>{fieldsOf(blueprint).map(field => {
+    const given = values[field.key];
+    if (field.key === 'schedule_text') return <input key={field.key} aria-label="when" value={String(given ?? '')}
+      onChange={ev => set(field, ev.target.value)} placeholder={`when (default: ${blueprint.schedule_text})`} style={wide} />;
+    if (field.type === 'time') return <label key={field.key}>{label('Time of day', 'Ora')} <input aria-label={field.key} type="time" style={inpS}
+      value={String(given ?? (own ? '' : field.default ?? ''))} onChange={ev => set(field, ev.target.value)} /></label>;
+    if (field.type === 'weekdays') {
+      const picked = String(given ?? (own ? '' : field.default ?? '')).split(',');
+      const names = ro ? {mon: 'lun', tue: 'mar', wed: 'mie', thu: 'joi', fri: 'vin', sat: 'sâm', sun: 'dum'} as Record<string, string> : {};
+      const days = field.options || [];
+      return <div key={field.key} role="group" aria-label={field.key} style={{display: 'flex', gap: 4, flexWrap: 'wrap'}}>
+        {days.map(day => <button key={day} type="button" className="tool-btn" aria-pressed={picked.includes(day)}
+          onClick={() => set(field, days.filter(d => (d === day) !== picked.includes(d)).join(','))}>{names[day] || day}</button>)}
+      </div>;
+    }
+    if (field.type === 'enum') return <label key={field.key}>{field.label} <select aria-label={field.key} style={inpS}
+      value={String(given ?? field.default ?? '')} onChange={ev => set(field, ev.target.value)}>
+      {(field.options || []).map(option => <option key={option} value={option}>{option}</option>)}</select></label>;
+    if (field.type === 'number') return <label key={field.key}>{field.label}<input aria-label={field.key} type="number" min={field.minimum}
+      required={field.required} style={inpS} value={given ?? field.default ?? ''} onChange={ev => set(field, ev.target.value === '' ? '' : Number(ev.target.value))} /></label>;
+    // Every line has its rows: an end below the edge of the box would be sent without being seen.
+    const rows = String(given ?? field.default ?? '').split('\n').reduce((sum, line) => sum + Math.max(1, Math.ceil(line.length / 50)), 0);
+    return <label key={field.key}>{field.label}<textarea aria-label={field.key} required={field.required}
+      rows={rows} style={wide} value={String(given ?? field.default ?? '')} onChange={ev => set(field, ev.target.value)} /></label>;
+  })}</>;
+}
+
+type JobSuggestion = {key: string; blueprint: string; params: Record<string, unknown>; name: string; schedule_text: string; cron: string;
+  timezone: string; action: Record<string, unknown>; revision: string; delivery: JobTarget[]};
+
+function SuggestedAutomations({ro, jobCount, onEdit, reloadJobs}: {ro: boolean; jobCount: number; onEdit: (s: JobSuggestion) => void; reloadJobs: () => void}) {
+  const label = (english: string, romanian: string) => ro ? romanian : english;
+  const {d, e, loading, reload} = useApi('/api/jobs/suggestions', true, true);
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState('');
+  const rows = arr(d, 'suggestions') as JobSuggestion[];
+  // A job scheduled anywhere can answer a suggestion.
+  const seen = useRef(jobCount);
+  useEffect(() => { if (seen.current !== jobCount) { seen.current = jobCount; reload(); } }, [jobCount, reload]);
+  const decide = async (row: JobSuggestion, decision: 'accept' | 'dismiss') => {
+    setBusy(true);
+    setMessage('');
+    try {
+      const reply = await apiPost(`/api/jobs/suggestions/${encodeURIComponent(row.key)}`,
+        decision === 'accept' ? {decision, revision: row.revision} : {decision}, {admin: true}) as any;
+      setMessage(decision === 'dismiss'
+        ? label(`Dismissed “${row.name}”. It will not be suggested again.`, `„${row.name}” a fost respinsă. Nu va mai fi sugerată.`)
+        : reply?.replayed
+          ? label(`“${row.name}” was already scheduled as job ${reply.job?.id}. Nothing new was created.`,
+            `„${row.name}” era deja programată ca sarcina ${reply.job?.id}. Nu s-a creat nimic nou.`)
+          : label(`Scheduled “${row.name}” · ${reply?.confirmation || ''}`, `Programată „${row.name}” · ${reply?.confirmation || ''}`));
+    } catch (error: any) {
+      setMessage(error?.status && error.status < 500 ? `${label('Refused', 'Refuzat')} · ${error.body?.detail || refusalReason(error)}`
+        : label('Outcome unknown. Accepting again is safe: one suggestion makes one job.',
+          'Rezultat necunoscut. Poți accepta din nou: o sugestie creează o singură sarcină.'));
+    } finally {
+      setBusy(false);
+      reload();
+      reloadJobs();
+    }
+  };
+  if ((e || !rows.length) && !message) return null;
+  return <section role="region" aria-label={label('Suggested automations', 'Automatizări sugerate')}
+    style={{border: '1px solid var(--panel-line)', borderRadius: 4, padding: 8, marginBottom: 8}}>
+    <strong>{label('Suggested automations', 'Automatizări sugerate')}</strong>
+    <Note>{label('Nothing runs until you accept one. A dismissed suggestion does not come back.',
+      'Nimic nu rulează până nu accepți. O sugestie respinsă nu mai apare.')}</Note>
+    {message && <Note c="var(--amber)"><span role="status">{message}</span></Note>}
+    {rows.map(row => <div key={row.key} style={{borderTop: '1px solid var(--panel-line)', paddingTop: 6, marginTop: 6, overflowWrap: 'anywhere'}}>
+      <strong>{row.name}</strong> · {row.schedule_text} · {row.timezone}
+      <div style={{whiteSpace: 'pre-wrap'}}>{row.action.type === 'ask' ? `${row.action.agent}: ${row.action.prompt}`
+        : row.action.type === 'remind' ? String(row.action.message)
+        : row.action.kind === 'morning' ? label('Prepare the morning brief', 'Pregătește rezumatul de dimineață')
+        : label('Review the day', 'Pregătește bilanțul zilei')}</div>
+      <Note>{label('Result goes to', 'Rezultatul ajunge la')}: {(row.delivery || []).map(target =>
+        target.label + (target.ready ? '' : ` (${label('not ready', 'indisponibil')}: ${target.reason || '?'})`)).join(', ') || label('run history', 'istoricul rulărilor')}
+        {row.action.type === 'ask' && ` · ${label('Uses the enabled models and tools.', 'Folosește modelele și instrumentele activate.')}`}</Note>
+      <Row>
+        <button type="button" className="tool-btn" disabled={busy || loading} onClick={() => void decide(row, 'accept')}>{label(`Accept ${row.name}`, `Acceptă ${row.name}`)}</button>
+        <button type="button" className="tool-btn" disabled={busy || loading} onClick={() => onEdit(row)}>{label(`Change ${row.name} first`, `Modifică întâi ${row.name}`)}</button>
+        <button type="button" className="tool-btn" disabled={busy || loading} onClick={() => void decide(row, 'dismiss')}>{label(`Dismiss ${row.name}`, `Respinge ${row.name}`)}</button>
+      </Row>
+    </div>)}
+  </section>;
+}
+
 export function JobsPanel() {
   const appearance = useAppearanceContext();
   const ro = (appearance?.preferences?.language || (typeof document !== 'undefined' ? document.documentElement.lang : '')) === 'ro';
@@ -525,7 +629,7 @@ export function JobsPanel() {
   const jobs: any[] = arr(d, 'jobs');
   const proposals = [...arr(d, 'proposals'), ...arr(d, 'change_proposals')] as JobProposal[];
   const scheduler: any = (d && (d as any).scheduler) || null;
-  const blueprints: any[] = arr(bp.d, 'blueprints');
+  const blueprints = React.useMemo(() => arr(bp.d, 'blueprints') as Blueprint[], [bp.d]);
 
   const [diagnostic,setDiagnosticText] = useState('');
   // The diagnostic slot holds the hub's JSON (doctor, tick) or a sentence (a refusal, an
@@ -581,13 +685,11 @@ export function JobsPanel() {
   const [kvEntries, setKvEntries] = useState<Record<string, { key: string; value: string }[] | null>>({});
   const [kvDraft, setKvDraft] = useState<Record<string, { key: string; value: string }>>({});
   const [custom,setCustom] = useState(false);
-  const [typed,setTyped] = useState<Record<string, string | number>>({});
+  const [typed,setTyped] = useState<FormValues>({});
   const [options,setOptions] = useState<JobOptions>({});
   const [blueprint, setBlueprint] = useState('');
-  const [when, setWhen] = useState('');
-  const [message, setMessage] = useState('');
-  const [prompt, setPrompt] = useState('');
-  const [agent, setAgent] = useState('');
+  const [filledFrom, setFilledFrom] = useState<'link' | 'suggestion' | null>(null);
+  const formRef = useRef<HTMLDivElement>(null);
   const [note, setNote] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const creatingRef = useRef(false);
@@ -642,7 +744,34 @@ export function JobsPanel() {
   const [editing, setEditing] = useState<Record<string, { name: string; when: string; action: string; options: JobOptions } | null>>({});
 
   const chosen = blueprints.find((b) => b.id === blueprint) || null;
-  const params: string[] = (chosen && chosen.params) || [];
+  const choose = (id: string, values: FormValues = {}, from: 'link' | 'suggestion' | null = null) => {
+    setBlueprint(id); setTyped(values); setFilledFrom(from);
+    // Delivery and other options left over from another form must not ride along unseen.
+    if (from) { setOptions({}); setNote(null); setTimeout(() => formRef.current?.scrollIntoView?.({block: 'nearest'}), 0); }
+  };
+  const edit = (row: JobSuggestion) => {
+    const found = blueprints.find(b => b.id === row.blueprint);
+    if (!found) { setNote('refused · The form is not loaded yet. Try again.'); return; }
+    try {
+      choose(row.blueprint, readFormValues(found, Object.entries(row.params).map(([key, value]) => [key, String(value)])), 'suggestion');
+    } catch (error) {
+      setNote(`refused · ${(error as Error).message}. Nothing was filled in.`);
+    }
+  };
+  // A blueprint link fills in the form and stops there: only the owner's click on arm schedules.
+  useEffect(() => {
+    if (!blueprints.length) return;
+    const read = () => {
+      const link = readBlueprintLink(window.location.hash, blueprints);
+      if (!link) return;
+      if ('error' in link) setNote(`refused · ${link.error}. Nothing was filled in.`);
+      else choose(link.id, link.values, 'link');
+      history.replaceState(history.state, '', window.location.pathname + window.location.search);
+    };
+    read();
+    window.addEventListener('hashchange', read);
+    return () => window.removeEventListener('hashchange', read);
+  }, [blueprints]);
 
   const submitCreate = async (body: Record<string, unknown>, done: (reply: any) => void, flags: GuardFlags = {}) => {
     if (creatingRef.current) return;
@@ -701,16 +830,21 @@ export function JobsPanel() {
 
   const arm = () => {
     if (!chosen) { setNote('pick a blueprint first'); return; }
-    const p: Record<string, string | number> = { ...typed };
-    if (when.trim()) p.schedule_text = when.trim();
-    if (params.includes('message') && message.trim()) p.message = message.trim();
-    if (params.includes('prompt') && prompt.trim()) p.prompt = prompt.trim();
-    if (params.includes('agent') && agent.trim()) p.agent = agent.trim();
+    // Only what was changed or filled in; the hub has the same defaults. An emptied time or day
+    // list is sent as it is, so the hub refuses it instead of using the default.
+    const p: FormValues = {};
+    for (const field of fieldsOf(chosen)) {
+      const value = typed[field.key];
+      const trimmed = typeof value === 'string' && field.type === 'text' ? value.trim() : value;
+      if (trimmed === undefined || (trimmed === '' && field.default == null)) continue;
+      if (trimmed === '' && field.key === 'schedule_text') continue;
+      p[field.key] = trimmed;
+    }
     setNote(null);
     // Governed effect on the owner's behalf: MUST carry onErr so a 422 (a schedule that fires
     // too often, a blueprint missing its message) is printed, not swallowed.
     const body = { blueprint: chosen.id, params: p, ...(Object.keys(options).length ? {options} : {}) };
-    void submitCreate(body, (r: any) => { setNote(armNote(r)); setMessage(''); setPrompt(''); reload(); });
+    void submitCreate(body, (r: any) => { setNote(armNote(r)); setTyped({}); setFilledFrom(null); reload(); });
   };
   const createCustom = (body: Record<string, unknown>) => {
     void submitCreate(body, (r: any) => { setNote(armNote(r)); setCustom(false); reload(); });
@@ -830,6 +964,7 @@ export function JobsPanel() {
       </section>
       <SchedulerDiagnostics scheduler={scheduler} jobs={jobs} ro={ro} error={e} loading={loading} reload={reload} />
       {(d || loading) && <ProposalReview ro={ro} proposals={proposals} loading={loading} unavailable={!!e} reload={reload} />}
+      {!e && <SuggestedAutomations jobCount={jobs.length} ro={ro} reloadJobs={reload} onEdit={edit} />}
       <div style={{display:'flex',gap:6,flexWrap:'wrap'}}>
         <button className="tool-btn" onClick={()=>apiGet('/api/jobs/doctor',{admin:true}).then(r=>{incidentReadRef.current++;setIncidentRows(null);setDiagnostic(JSON.stringify(r,null,2),true);}).catch(e=>setDiagnostic(refusalReason(e)))}>doctor</button>
         <button type="button" className="tool-btn" aria-busy={incidentBusy} disabled={incidentBusy} onClick={()=>void refreshIncidents().then(rows=>{if (rows) setDiagnostic(rows.length?'':(ro?'niciun incident înregistrat':'no recorded incidents'));}).catch(error=>setDiagnostic(ro?`Nu s-au putut actualiza incidentele: ${refusalReason(error)}`:`Could not refresh incidents: ${refusalReason(error)}`))}>{ro?'incidente':'incidents'}</button>
@@ -1022,22 +1157,26 @@ export function JobsPanel() {
 
       <div style={{ marginTop: 10, borderTop: '1px solid var(--panel-line)', paddingTop: 8 }}>
         <div style={{ ...LABEL, fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginBottom: 4 }}>ARM A JOB</div>
-        <select aria-label="blueprint" value={blueprint} onChange={(ev) => {setBlueprint(ev.target.value);setTyped({});}} style={{ ...inpS, width: '100%' }}>
+        <select aria-label="blueprint" value={blueprint} onChange={(ev) => choose(ev.target.value)} style={{ ...inpS, width: '100%' }}>
           <option value="">blueprint…</option>
-          {blueprints.map((b: any) => <option key={b.id} value={b.id}>{b.title} — {b.description}</option>)}
+          {blueprints.map((b) => <option key={b.id} value={b.id}>{b.title} — {b.description}</option>)}
         </select>
         <div role="group" aria-label="Automation blueprint gallery" style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(140px,1fr))',gap:6,marginTop:8}}>
-          {blueprints.map((b:any)=><button key={b.id} className="tool-btn" title={b.description} aria-pressed={blueprint===b.id} onClick={()=>{setBlueprint(b.id);setTyped({});}}>{b.title}</button>)}
+          {blueprints.map((b)=><button key={b.id} className="tool-btn" title={b.description} aria-pressed={blueprint===b.id} onClick={()=>choose(b.id)}>{b.title}</button>)}
         </div>
         {chosen && (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 5, marginTop: 5 }}>
-            <input aria-label="when" value={when} onChange={(ev) => setWhen(ev.target.value)} placeholder={`when (default: ${chosen.schedule_text})`} style={{ ...inpS, width: '100%' }} />
-            {params.includes('message') && <input aria-label="message" value={message} onChange={(ev) => setMessage(ev.target.value)} placeholder="message" style={{ ...inpS, width: '100%' }} />}
-            {params.includes('prompt') && <input aria-label="prompt" value={prompt} onChange={(ev) => setPrompt(ev.target.value)} placeholder="prompt for the agent" style={{ ...inpS, width: '100%' }} />}
-            {params.includes('agent') && <input aria-label="agent" value={agent} onChange={(ev) => setAgent(ev.target.value)} placeholder={`agent (default: ${chosen.action?.agent || 'jarvis'})`} style={{ ...inpS, width: '100%' }} />}
-            {(chosen.fields || []).filter((f:any)=>!['schedule_text','message','prompt','agent'].includes(f.key)).map((f:any)=><label key={f.key}>{f.label}<input aria-label={f.key} type={f.type === 'number' ? 'number' : 'text'} min={f.minimum} required={f.required} style={inpS} value={typed[f.key] ?? f.default ?? ''} onChange={ev=>setTyped(p=>({...p,[f.key]:f.type==='number'?Number(ev.target.value):ev.target.value}))}/></label>)}
-            <ScheduleBuilder onChange={setWhen}/>
+          <div ref={formRef} style={{ display: 'flex', flexDirection: 'column', gap: 5, marginTop: 5 }}>
+            {filledFrom && <Note c="var(--amber)"><span role="status">{filledFrom === 'link'
+              ? (ro ? 'Completat dintr-un link. Verifică fiecare câmp: nimic nu e programat până nu apeși arm.' : 'Filled in from a link. Check every field: nothing is scheduled until you press arm.')
+              : (ro ? 'Completat din sugestie. Nimic nu e programat până nu apeși arm.' : 'Filled in from the suggestion. Nothing is scheduled until you press arm.')}</span></Note>}
+            <BlueprintForm blueprint={chosen} values={typed} onChange={setTyped} ro={ro} />
+            <ScheduleBuilder onChange={when => setTyped(({time: _time, days: _days, ...rest}) => ({...rest, schedule_text: when}))}/>
             <OptionsEditor toolsets={arr(toolCatalog.d, 'toolsets')} targets={arr(toolCatalog.d, 'delivery_targets')} ro={ro} value={options} onChange={setOptions}/>
+            {chosen.slash && chosen.link && <details>
+              <summary>{ro ? 'Din chat sau dintr-un link' : 'From chat or from a link'}</summary>
+              <code style={{whiteSpace: 'pre-wrap', overflowWrap: 'anywhere'}}>{chosen.slash}</code>
+              <div><a href={appUrl(chosen.link)}>{ro ? `Link către formularul ${chosen.title}` : `Link to the ${chosen.title} form`}</a></div>
+            </details>}
             <div style={{ display: 'flex', gap: 6 }}>
               <button className="tool-btn" disabled={creating} onClick={arm}>arm</button>
               <span style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', alignSelf: 'center' }}>a task-type job still crosses the approval queue; a reminder never touches the model</span>

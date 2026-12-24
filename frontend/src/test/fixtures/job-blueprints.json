@@ -1,0 +1,937 @@
+{
+ "blueprints": [
+  {
+   "id": "morning_brief",
+   "title": "Morning brief",
+   "description": "What happened overnight and what needs you, from the task queue and memory.",
+   "schedule_text": "every day at 7:00",
+   "action": {
+    "type": "brief",
+    "kind": "morning"
+   },
+   "params": [
+    "schedule_text",
+    "time",
+    "days"
+   ],
+   "fields": [
+    {
+     "key": "schedule_text",
+     "label": "Schedule",
+     "type": "text",
+     "required": false,
+     "default": "every day at 7:00",
+     "max_length": 200
+    },
+    {
+     "key": "time",
+     "label": "Time of day",
+     "type": "time",
+     "required": false,
+     "default": "07:00"
+    },
+    {
+     "key": "days",
+     "label": "Days",
+     "type": "weekdays",
+     "required": false,
+     "default": "mon,tue,wed,thu,fri,sat,sun",
+     "options": [
+      "mon",
+      "tue",
+      "wed",
+      "thu",
+      "fri",
+      "sat",
+      "sun"
+     ]
+    }
+   ],
+   "slash": "/blueprint morning_brief time=07:00 days=mon,tue,wed,thu,fri,sat,sun",
+   "link": "/v2/jobs#blueprint=morning_brief&time=07:00&days=mon,tue,wed,thu,fri,sat,sun"
+  },
+  {
+   "id": "evening_retro",
+   "title": "Evening retro",
+   "description": "What was delivered today and what is still waiting on you.",
+   "schedule_text": "every day at 20:00",
+   "action": {
+    "type": "brief",
+    "kind": "evening"
+   },
+   "params": [
+    "schedule_text",
+    "time",
+    "days"
+   ],
+   "fields": [
+    {
+     "key": "schedule_text",
+     "label": "Schedule",
+     "type": "text",
+     "required": false,
+     "default": "every day at 20:00",
+     "max_length": 200
+    },
+    {
+     "key": "time",
+     "label": "Time of day",
+     "type": "time",
+     "required": false,
+     "default": "20:00"
+    },
+    {
+     "key": "days",
+     "label": "Days",
+     "type": "weekdays",
+     "required": false,
+     "default": "mon,tue,wed,thu,fri,sat,sun",
+     "options": [
+      "mon",
+      "tue",
+      "wed",
+      "thu",
+      "fri",
+      "sat",
+      "sun"
+     ]
+    }
+   ],
+   "slash": "/blueprint evening_retro time=20:00 days=mon,tue,wed,thu,fri,sat,sun",
+   "link": "/v2/jobs#blueprint=evening_retro&time=20:00&days=mon,tue,wed,thu,fri,sat,sun"
+  },
+  {
+   "id": "reminder",
+   "title": "Reminder",
+   "description": "A fixed message to you, on a schedule. No model is involved.",
+   "schedule_text": "every day at 9:00",
+   "action": {
+    "type": "remind",
+    "message": ""
+   },
+   "params": [
+    "schedule_text",
+    "time",
+    "days",
+    "message"
+   ],
+   "fields": [
+    {
+     "key": "schedule_text",
+     "label": "Schedule",
+     "type": "text",
+     "required": false,
+     "default": "every day at 9:00",
+     "max_length": 200
+    },
+    {
+     "key": "time",
+     "label": "Time of day",
+     "type": "time",
+     "required": false,
+     "default": "09:00"
+    },
+    {
+     "key": "days",
+     "label": "Days",
+     "type": "weekdays",
+     "required": false,
+     "default": "mon,tue,wed,thu,fri,sat,sun",
+     "options": [
+      "mon",
+      "tue",
+      "wed",
+      "thu",
+      "fri",
+      "sat",
+      "sun"
+     ]
+    },
+    {
+     "key": "message",
+     "label": "Message",
+     "type": "text",
+     "required": true,
+     "default": "",
+     "max_length": 500
+    }
+   ],
+   "slash": "/blueprint reminder time=09:00 days=mon,tue,wed,thu,fri,sat,sun message=\"\"",
+   "link": "/v2/jobs#blueprint=reminder&time=09:00&days=mon,tue,wed,thu,fri,sat,sun&message="
+  },
+  {
+   "id": "ask_agent",
+   "title": "Ask an agent on a schedule",
+   "description": "A prompt to one agent, on a schedule. The agent keeps a notepad between runs so it reports what changed, not the same three things every morning.",
+   "schedule_text": "every weekday at 8:00",
+   "action": {
+    "type": "ask",
+    "prompt": "",
+    "agent": "jarvis",
+    "deliver": true
+   },
+   "params": [
+    "schedule_text",
+    "time",
+    "days",
+    "prompt",
+    "agent"
+   ],
+   "fields": [
+    {
+     "key": "schedule_text",
+     "label": "Schedule",
+     "type": "text",
+     "required": false,
+     "default": "every weekday at 8:00",
+     "max_length": 200
+    },
+    {
+     "key": "time",
+     "label": "Time of day",
+     "type": "time",
+     "required": false,
+     "default": "08:00"
+    },
+    {
+     "key": "days",
+     "label": "Days",
+     "type": "weekdays",
+     "required": false,
+     "default": "mon,tue,wed,thu,fri",
+     "options": [
+      "mon",
+      "tue",
+      "wed",
+      "thu",
+      "fri",
+      "sat",
+      "sun"
+     ]
+    },
+    {
+     "key": "prompt",
+     "label": "Prompt",
+     "type": "text",
+     "required": true,
+     "default": "",
+     "max_length": 500
+    },
+    {
+     "key": "agent",
+     "label": "Agent",
+     "type": "text",
+     "required": false,
+     "default": "jarvis",
+     "max_length": 500
+    }
+   ],
+   "slash": "/blueprint ask_agent time=08:00 days=mon,tue,wed,thu,fri prompt=\"\" agent=jarvis",
+   "link": "/v2/jobs#blueprint=ask_agent&time=08:00&days=mon,tue,wed,thu,fri&prompt=&agent=jarvis"
+  },
+  {
+   "id": "inbox_watch",
+   "title": "Important mail watch",
+   "description": "Every two hours Friday checks the inbox for anything that needs you and reports only what is new since her last note.",
+   "schedule_text": "every 2 hours",
+   "action": {
+    "type": "ask",
+    "prompt": "Check my inbox for anything that needs me. Compare with your notes from last time and report only what is new or changed. If nothing needs me, say so in one line.",
+    "agent": "friday",
+    "deliver": true
+   },
+   "params": [
+    "schedule_text"
+   ],
+   "fields": [
+    {
+     "key": "schedule_text",
+     "label": "Schedule",
+     "type": "text",
+     "required": false,
+     "default": "every 2 hours",
+     "max_length": 200
+    }
+   ],
+   "slash": "/blueprint inbox_watch schedule_text=\"every 2 hours\"",
+   "link": "/v2/jobs#blueprint=inbox_watch&schedule_text=every%202%20hours"
+  },
+  {
+   "id": "price_watch",
+   "title": "Price watch",
+   "description": "Uses configured agent capabilities; unavailable sources are reported explicitly.",
+   "schedule_text": "every day at 9:00",
+   "action": {
+    "type": "ask",
+    "agent": "jarvis",
+    "prompt": "Check the current price for {product}. Report only new prices below {threshold}, with source and currency. Never purchase.",
+    "deliver": true
+   },
+   "params": [
+    "schedule_text",
+    "time",
+    "days",
+    "product",
+    "threshold"
+   ],
+   "fields": [
+    {
+     "key": "schedule_text",
+     "label": "Schedule",
+     "type": "text",
+     "required": false,
+     "default": "every day at 9:00",
+     "max_length": 200
+    },
+    {
+     "key": "time",
+     "label": "Time of day",
+     "type": "time",
+     "required": false,
+     "default": "09:00"
+    },
+    {
+     "key": "days",
+     "label": "Days",
+     "type": "weekdays",
+     "required": false,
+     "default": "mon,tue,wed,thu,fri,sat,sun",
+     "options": [
+      "mon",
+      "tue",
+      "wed",
+      "thu",
+      "fri",
+      "sat",
+      "sun"
+     ]
+    },
+    {
+     "key": "product",
+     "label": "Product or URL",
+     "type": "text",
+     "required": true,
+     "default": "",
+     "max_length": 500
+    },
+    {
+     "key": "threshold",
+     "label": "Price threshold",
+     "type": "number",
+     "required": true,
+     "default": 100,
+     "minimum": 0
+    }
+   ],
+   "template": true,
+   "slash": "/blueprint price_watch time=09:00 days=mon,tue,wed,thu,fri,sat,sun product=\"\" threshold=100",
+   "link": "/v2/jobs#blueprint=price_watch&time=09:00&days=mon,tue,wed,thu,fri,sat,sun&product=&threshold=100"
+  },
+  {
+   "id": "competitor_watch",
+   "title": "Competitor watch",
+   "description": "Uses configured agent capabilities; unavailable sources are reported explicitly.",
+   "schedule_text": "every weekday at 9:00",
+   "action": {
+    "type": "ask",
+    "agent": "jarvis",
+    "prompt": "Review public updates for {competitor}. Summarize material changes since the previous run with dated sources.",
+    "deliver": true
+   },
+   "params": [
+    "schedule_text",
+    "time",
+    "days",
+    "competitor"
+   ],
+   "fields": [
+    {
+     "key": "schedule_text",
+     "label": "Schedule",
+     "type": "text",
+     "required": false,
+     "default": "every weekday at 9:00",
+     "max_length": 200
+    },
+    {
+     "key": "time",
+     "label": "Time of day",
+     "type": "time",
+     "required": false,
+     "default": "09:00"
+    },
+    {
+     "key": "days",
+     "label": "Days",
+     "type": "weekdays",
+     "required": false,
+     "default": "mon,tue,wed,thu,fri",
+     "options": [
+      "mon",
+      "tue",
+      "wed",
+      "thu",
+      "fri",
+      "sat",
+      "sun"
+     ]
+    },
+    {
+     "key": "competitor",
+     "label": "Competitor or website",
+     "type": "text",
+     "required": true,
+     "default": "",
+     "max_length": 500
+    }
+   ],
+   "template": true,
+   "slash": "/blueprint competitor_watch time=09:00 days=mon,tue,wed,thu,fri competitor=\"\"",
+   "link": "/v2/jobs#blueprint=competitor_watch&time=09:00&days=mon,tue,wed,thu,fri&competitor="
+  },
+  {
+   "id": "weekly_review",
+   "title": "Weekly review",
+   "description": "Uses configured agent capabilities; unavailable sources are reported explicitly.",
+   "schedule_text": "every friday at 17:00",
+   "action": {
+    "type": "ask",
+    "agent": "jarvis",
+    "prompt": "Prepare a weekly review of {focus}: outcomes, blockers, unfinished commitments and suggested next steps.",
+    "deliver": true
+   },
+   "params": [
+    "schedule_text",
+    "time",
+    "days",
+    "focus"
+   ],
+   "fields": [
+    {
+     "key": "schedule_text",
+     "label": "Schedule",
+     "type": "text",
+     "required": false,
+     "default": "every friday at 17:00",
+     "max_length": 200
+    },
+    {
+     "key": "time",
+     "label": "Time of day",
+     "type": "time",
+     "required": false,
+     "default": "17:00"
+    },
+    {
+     "key": "days",
+     "label": "Days",
+     "type": "weekdays",
+     "required": false,
+     "default": "fri",
+     "options": [
+      "mon",
+      "tue",
+      "wed",
+      "thu",
+      "fri",
+      "sat",
+      "sun"
+     ]
+    },
+    {
+     "key": "focus",
+     "label": "Review focus",
+     "type": "text",
+     "required": true,
+     "default": "completed work and open commitments",
+     "max_length": 500
+    }
+   ],
+   "template": true,
+   "slash": "/blueprint weekly_review time=17:00 days=fri focus=\"completed work and open commitments\"",
+   "link": "/v2/jobs#blueprint=weekly_review&time=17:00&days=fri&focus=completed%20work%20and%20open%20commitments"
+  },
+  {
+   "id": "calendar_preview",
+   "title": "Calendar preview",
+   "description": "Uses configured agent capabilities; unavailable sources are reported explicitly.",
+   "schedule_text": "every weekday at 7:00",
+   "action": {
+    "type": "ask",
+    "agent": "jarvis",
+    "prompt": "Review my configured calendar for {horizon}. Flag conflicts, preparation needs and travel gaps. Do not modify events.",
+    "deliver": true
+   },
+   "params": [
+    "schedule_text",
+    "time",
+    "days",
+    "horizon"
+   ],
+   "fields": [
+    {
+     "key": "schedule_text",
+     "label": "Schedule",
+     "type": "text",
+     "required": false,
+     "default": "every weekday at 7:00",
+     "max_length": 200
+    },
+    {
+     "key": "time",
+     "label": "Time of day",
+     "type": "time",
+     "required": false,
+     "default": "07:00"
+    },
+    {
+     "key": "days",
+     "label": "Days",
+     "type": "weekdays",
+     "required": false,
+     "default": "mon,tue,wed,thu,fri",
+     "options": [
+      "mon",
+      "tue",
+      "wed",
+      "thu",
+      "fri",
+      "sat",
+      "sun"
+     ]
+    },
+    {
+     "key": "horizon",
+     "label": "Planning horizon",
+     "type": "text",
+     "required": true,
+     "default": "today",
+     "max_length": 500
+    }
+   ],
+   "template": true,
+   "slash": "/blueprint calendar_preview time=07:00 days=mon,tue,wed,thu,fri horizon=today",
+   "link": "/v2/jobs#blueprint=calendar_preview&time=07:00&days=mon,tue,wed,thu,fri&horizon=today"
+  },
+  {
+   "id": "research_digest",
+   "title": "Research digest",
+   "description": "Uses configured agent capabilities; unavailable sources are reported explicitly.",
+   "schedule_text": "every weekday at 8:00",
+   "action": {
+    "type": "ask",
+    "agent": "jarvis",
+    "prompt": "Find new research about {topic}. Compare with prior notes, include primary sources and uncertainty; distinguish evidence from opinion.",
+    "deliver": true
+   },
+   "params": [
+    "schedule_text",
+    "time",
+    "days",
+    "topic"
+   ],
+   "fields": [
+    {
+     "key": "schedule_text",
+     "label": "Schedule",
+     "type": "text",
+     "required": false,
+     "default": "every weekday at 8:00",
+     "max_length": 200
+    },
+    {
+     "key": "time",
+     "label": "Time of day",
+     "type": "time",
+     "required": false,
+     "default": "08:00"
+    },
+    {
+     "key": "days",
+     "label": "Days",
+     "type": "weekdays",
+     "required": false,
+     "default": "mon,tue,wed,thu,fri",
+     "options": [
+      "mon",
+      "tue",
+      "wed",
+      "thu",
+      "fri",
+      "sat",
+      "sun"
+     ]
+    },
+    {
+     "key": "topic",
+     "label": "Research topic",
+     "type": "text",
+     "required": true,
+     "default": "",
+     "max_length": 500
+    }
+   ],
+   "template": true,
+   "slash": "/blueprint research_digest time=08:00 days=mon,tue,wed,thu,fri topic=\"\"",
+   "link": "/v2/jobs#blueprint=research_digest&time=08:00&days=mon,tue,wed,thu,fri&topic="
+  },
+  {
+   "id": "project_checkin",
+   "title": "Project check-in",
+   "description": "Uses configured agent capabilities; unavailable sources are reported explicitly.",
+   "schedule_text": "every weekday at 16:00",
+   "action": {
+    "type": "ask",
+    "agent": "jarvis",
+    "prompt": "Review {project} using available project context. Report changed blockers, milestone progress and the next decision needed.",
+    "deliver": true
+   },
+   "params": [
+    "schedule_text",
+    "time",
+    "days",
+    "project"
+   ],
+   "fields": [
+    {
+     "key": "schedule_text",
+     "label": "Schedule",
+     "type": "text",
+     "required": false,
+     "default": "every weekday at 16:00",
+     "max_length": 200
+    },
+    {
+     "key": "time",
+     "label": "Time of day",
+     "type": "time",
+     "required": false,
+     "default": "16:00"
+    },
+    {
+     "key": "days",
+     "label": "Days",
+     "type": "weekdays",
+     "required": false,
+     "default": "mon,tue,wed,thu,fri",
+     "options": [
+      "mon",
+      "tue",
+      "wed",
+      "thu",
+      "fri",
+      "sat",
+      "sun"
+     ]
+    },
+    {
+     "key": "project",
+     "label": "Project",
+     "type": "text",
+     "required": true,
+     "default": "",
+     "max_length": 500
+    }
+   ],
+   "template": true,
+   "slash": "/blueprint project_checkin time=16:00 days=mon,tue,wed,thu,fri project=\"\"",
+   "link": "/v2/jobs#blueprint=project_checkin&time=16:00&days=mon,tue,wed,thu,fri&project="
+  },
+  {
+   "id": "meeting_prep",
+   "title": "Meeting preparation",
+   "description": "Uses configured agent capabilities; unavailable sources are reported explicitly.",
+   "schedule_text": "every weekday at 8:00",
+   "action": {
+    "type": "ask",
+    "agent": "jarvis",
+    "prompt": "Prepare for {meeting} using configured calendar and existing notes: objectives, unresolved questions and relevant context. Do not contact anyone.",
+    "deliver": true
+   },
+   "params": [
+    "schedule_text",
+    "time",
+    "days",
+    "meeting"
+   ],
+   "fields": [
+    {
+     "key": "schedule_text",
+     "label": "Schedule",
+     "type": "text",
+     "required": false,
+     "default": "every weekday at 8:00",
+     "max_length": 200
+    },
+    {
+     "key": "time",
+     "label": "Time of day",
+     "type": "time",
+     "required": false,
+     "default": "08:00"
+    },
+    {
+     "key": "days",
+     "label": "Days",
+     "type": "weekdays",
+     "required": false,
+     "default": "mon,tue,wed,thu,fri",
+     "options": [
+      "mon",
+      "tue",
+      "wed",
+      "thu",
+      "fri",
+      "sat",
+      "sun"
+     ]
+    },
+    {
+     "key": "meeting",
+     "label": "Meeting or participant",
+     "type": "text",
+     "required": true,
+     "default": "",
+     "max_length": 500
+    }
+   ],
+   "template": true,
+   "slash": "/blueprint meeting_prep time=08:00 days=mon,tue,wed,thu,fri meeting=\"\"",
+   "link": "/v2/jobs#blueprint=meeting_prep&time=08:00&days=mon,tue,wed,thu,fri&meeting="
+  },
+  {
+   "id": "learning_review",
+   "title": "Learning review",
+   "description": "Uses configured agent capabilities; unavailable sources are reported explicitly.",
+   "schedule_text": "every day at 18:00",
+   "action": {
+    "type": "ask",
+    "agent": "jarvis",
+    "prompt": "Prepare a short active-recall exercise for {subject} at {level} level, adapting to prior notes, then include an answer key.",
+    "deliver": true
+   },
+   "params": [
+    "schedule_text",
+    "time",
+    "days",
+    "subject",
+    "level"
+   ],
+   "fields": [
+    {
+     "key": "schedule_text",
+     "label": "Schedule",
+     "type": "text",
+     "required": false,
+     "default": "every day at 18:00",
+     "max_length": 200
+    },
+    {
+     "key": "time",
+     "label": "Time of day",
+     "type": "time",
+     "required": false,
+     "default": "18:00"
+    },
+    {
+     "key": "days",
+     "label": "Days",
+     "type": "weekdays",
+     "required": false,
+     "default": "mon,tue,wed,thu,fri,sat,sun",
+     "options": [
+      "mon",
+      "tue",
+      "wed",
+      "thu",
+      "fri",
+      "sat",
+      "sun"
+     ]
+    },
+    {
+     "key": "subject",
+     "label": "Learning subject",
+     "type": "text",
+     "required": true,
+     "default": "",
+     "max_length": 500
+    },
+    {
+     "key": "level",
+     "label": "Level",
+     "type": "enum",
+     "required": false,
+     "default": "intermediate",
+     "options": [
+      "beginner",
+      "intermediate",
+      "advanced"
+     ]
+    }
+   ],
+   "template": true,
+   "slash": "/blueprint learning_review time=18:00 days=mon,tue,wed,thu,fri,sat,sun subject=\"\" level=intermediate",
+   "link": "/v2/jobs#blueprint=learning_review&time=18:00&days=mon,tue,wed,thu,fri,sat,sun&subject=&level=intermediate"
+  },
+  {
+   "id": "habit_reminder",
+   "title": "Habit reminder",
+   "description": "A fixed reminder. No model.",
+   "schedule_text": "every day at 12:00",
+   "action": {
+    "type": "remind",
+    "message": "{habit}"
+   },
+   "params": [
+    "schedule_text",
+    "time",
+    "days",
+    "habit"
+   ],
+   "fields": [
+    {
+     "key": "schedule_text",
+     "label": "Schedule",
+     "type": "text",
+     "required": false,
+     "default": "every day at 12:00",
+     "max_length": 200
+    },
+    {
+     "key": "time",
+     "label": "Time of day",
+     "type": "time",
+     "required": false,
+     "default": "12:00"
+    },
+    {
+     "key": "days",
+     "label": "Days",
+     "type": "weekdays",
+     "required": false,
+     "default": "mon,tue,wed,thu,fri,sat,sun",
+     "options": [
+      "mon",
+      "tue",
+      "wed",
+      "thu",
+      "fri",
+      "sat",
+      "sun"
+     ]
+    },
+    {
+     "key": "habit",
+     "label": "Habit",
+     "type": "text",
+     "required": true,
+     "default": "Take a short walk",
+     "max_length": 500
+    }
+   ],
+   "template": true,
+   "slash": "/blueprint habit_reminder time=12:00 days=mon,tue,wed,thu,fri,sat,sun habit=\"Take a short walk\"",
+   "link": "/v2/jobs#blueprint=habit_reminder&time=12:00&days=mon,tue,wed,thu,fri,sat,sun&habit=Take%20a%20short%20walk"
+  },
+  {
+   "id": "subscription_review",
+   "title": "Subscription review",
+   "description": "Uses configured agent capabilities; unavailable sources are reported explicitly.",
+   "schedule_text": "0 9 1 * *",
+   "action": {
+    "type": "ask",
+    "agent": "jarvis",
+    "prompt": "Review {scope} from existing records. Highlight upcoming renewals and missing cost information. Never cancel or buy anything.",
+    "deliver": true
+   },
+   "params": [
+    "schedule_text",
+    "scope"
+   ],
+   "fields": [
+    {
+     "key": "schedule_text",
+     "label": "Schedule",
+     "type": "text",
+     "required": false,
+     "default": "0 9 1 * *",
+     "max_length": 200
+    },
+    {
+     "key": "scope",
+     "label": "Subscriptions to review",
+     "type": "text",
+     "required": true,
+     "default": "my recorded subscriptions",
+     "max_length": 500
+    }
+   ],
+   "template": true,
+   "slash": "/blueprint subscription_review schedule_text=\"0 9 1 * *\" scope=\"my recorded subscriptions\"",
+   "link": "/v2/jobs#blueprint=subscription_review&schedule_text=0%209%201%20%2A%20%2A&scope=my%20recorded%20subscriptions"
+  },
+  {
+   "id": "backup_review",
+   "title": "Backup review",
+   "description": "Uses configured agent capabilities; unavailable sources are reported explicitly.",
+   "schedule_text": "every monday at 9:00",
+   "action": {
+    "type": "ask",
+    "agent": "jarvis",
+    "prompt": "Review available status evidence for {scope}. Report last verified backup, failures and evidence gaps. Do not run commands or alter backups.",
+    "deliver": true
+   },
+   "params": [
+    "schedule_text",
+    "time",
+    "days",
+    "scope"
+   ],
+   "fields": [
+    {
+     "key": "schedule_text",
+     "label": "Schedule",
+     "type": "text",
+     "required": false,
+     "default": "every monday at 9:00",
+     "max_length": 200
+    },
+    {
+     "key": "time",
+     "label": "Time of day",
+     "type": "time",
+     "required": false,
+     "default": "09:00"
+    },
+    {
+     "key": "days",
+     "label": "Days",
+     "type": "weekdays",
+     "required": false,
+     "default": "mon",
+     "options": [
+      "mon",
+      "tue",
+      "wed",
+      "thu",
+      "fri",
+      "sat",
+      "sun"
+     ]
+    },
+    {
+     "key": "scope",
+     "label": "Backup system",
+     "type": "text",
+     "required": true,
+     "default": "configured local backups",
+     "max_length": 500
+    }
+   ],
+   "template": true,
+   "slash": "/blueprint backup_review time=09:00 days=mon scope=\"configured local backups\"",
+   "link": "/v2/jobs#blueprint=backup_review&time=09:00&days=mon&scope=configured%20local%20backups"
+  }
+ ]
+}

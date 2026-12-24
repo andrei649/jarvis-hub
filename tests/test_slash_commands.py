@@ -311,6 +311,7 @@ def test_the_default_registry_names_the_first_wave(monkeypatch, tmp_path):
         "pet", "hatch", "skin",        # H214/H238/H590/H052/H591: Petdex, Hatch-a-Pet & CLI skins (owner)
         "commands",                    # H079: paginated, caller-filtered discovery
         "steer",                       # H395: mid-turn owner guidance
+        "blueprint", "suggestions",    # H458: ready-made automations, owner commands
         "sethome", "channels",         # H062: the home channel and channel names, owner commands
         "model", "reasoning",          # H076: the model and effort of a message or conversation
     }

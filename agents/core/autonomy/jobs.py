@@ -829,14 +829,21 @@ BLUEPRINTS: dict[str, dict] = {
 }
 
 
-from .jobs_blueprints import extend_catalog, validate_params
+from .jobs_blueprints import (
+    deep_link,
+    extend_catalog,
+    schedule_for,
+    slash_form,
+    validate_params,
+)
 
 extend_catalog(BLUEPRINTS)
 
 
 def blueprint_catalog() -> list[dict]:
     return [
-        {"id": bid, **{key: (dict(value) if isinstance(value, dict) else value) for key, value in spec.items()}}
+        {"id": bid, **{key: (dict(value) if isinstance(value, dict) else value) for key, value in spec.items()},
+         "slash": slash_form(bid, spec), "link": deep_link(bid, spec)}
         for bid, spec in BLUEPRINTS.items()
     ]
 
@@ -851,18 +858,17 @@ def instantiate_blueprint(blueprint_id: str, params: Mapping[str, Any] | None = 
     if unknown:
         raise ValueError(f"blueprint {blueprint_id} takes {', '.join(spec['params'])}; not {', '.join(unknown)}")
     values = validate_params(spec, params)
-    schedule_text = str(params.get("schedule_text") or spec["schedule_text"])
+    schedule_text = schedule_for(spec, params, values)
     action = dict(spec["action"])
     if spec.get("template"):
         key = "message" if action["type"] == "remind" else "prompt"
         action[key] = action[key].format_map(values)
         return str(spec["title"]), schedule_text, action
     for key in spec["params"]:
-        if key == "schedule_text":
+        if key in ("schedule_text", "time", "days"):
             continue
-        value = params.get(key)
-        if value is not None and value != "":
-            action[key] = value
+        if values[key] is not None:
+            action[key] = values[key]
     for key in ("message", "prompt"):
         if key in action and not str(action.get(key) or "").strip():
             raise ValueError(f"blueprint {blueprint_id} needs a {key}")
@@ -974,6 +980,8 @@ class JobStore:
         self.notepad_kv = JobNotepadKV(self)
         self.outputs = JobOutputs(self)
         self.proposals = JobProposals(self)
+        from .jobs_suggestions import JobSuggestions
+        self.suggestions = JobSuggestions(self)
         with self._lock, self._conn:
             self._conn.execute("BEGIN IMMEDIATE")
             self._conn.execute("""CREATE TABLE IF NOT EXISTS job_direct_attempts (
@@ -1049,6 +1057,7 @@ class JobStore:
         create_key: str | None = None,
         payload_hash: str | None = None,
         proposal: dict | None = None,
+        suggestion: dict | None = None,
     ) -> Job:
         options = validate_options(options if options is not None else {}, url_screen=getattr(self, 'url_screen', None))
         name = " ".join(str(name or "").split())
@@ -1078,6 +1087,10 @@ class JobStore:
                     # A dismissal and a creation race for the same row. Rollback restores it.
                     if not self.proposals.consume_locked(proposal["id"]):
                         raise KeyError(proposal["id"])
+                if suggestion is not None:
+                    if cron != suggestion["cron"]:
+                        raise ValueError("the reviewed schedule changed; review the suggestion again")
+                    self.suggestions.claim_locked(suggestion["key"])
                 count = conn.execute("SELECT COUNT(*) FROM jobs").fetchone()[0]
                 if count >= MAX_JOBS:
                     raise ValueError(f"the store holds {MAX_JOBS} jobs; delete one first")
@@ -1089,6 +1102,8 @@ class JobStore:
                     (job_id, name, str(schedule_text).strip(), cron, json.dumps(dict(action), ensure_ascii=False),
                      blueprint, now, now, json.dumps(options)),
                 )
+                self.suggestions.settle_locked(job_id, blueprint=blueprint,
+                                               key=suggestion["key"] if suggestion is not None else None)
                 if key_hash:
                     conn.execute("INSERT INTO job_create_keys VALUES (?, ?, ?, ?, 'pending', NULL)",
                                  (self.profile, key_hash, payload_hash, job_id))
@@ -2098,8 +2113,18 @@ class JobRunner:
         # stay with the agent the owner selected.
         agents = getattr(self._orch, "agents", None)
         if agents is not None and agent not in agents:
-            raise ValueError(f"scheduled agent {agent!r} is unavailable")
+            raise ValueError(f"scheduled agent {agent[:60]!r} is unavailable; this hub has {', '.join(sorted(agents))}")
         return agent
+
+    def _check_chosen_agent(self, action, options, before: Job | None = None) -> None:
+        """A job is saved only for an agent this hub has. An edit that keeps the agent passes:
+        a job whose agent has gone can still be renamed or reworded."""
+        if not isinstance(action, Mapping) or action.get("type") != "ask" or (options or {}).get("no_agent"):
+            return
+        if before is not None and before.action.get("type") == "ask" and not before.options.get("no_agent") \
+                and (before.action.get("agent") or "jarvis") == (action.get("agent") or "jarvis"):
+            return
+        self._scheduled_agent(action)
 
     def accept_proposal(self, proposal_id: str):
         if not re.fullmatch(r"[a-f0-9]{32}", proposal_id):
@@ -2122,6 +2147,45 @@ class JobRunner:
                         action=proposal["action"], blueprint=proposal["blueprint"], options={"deliver": []},
                         first_run=False, create_key=key, payload_hash=proposal_id, proposal=proposal)
 
+    def suggestions(self) -> list[dict]:
+        """The suggested automations waiting for the owner, each with where its result goes."""
+        from .jobs_text import text_targets
+
+        targets = {row["id"]: row for row in self.text_delivery.targets()}
+        return [{**row, "delivery": [targets[name] for name in text_targets({}, None) if name in targets]}
+                for row in self.store.suggestions.list()]
+
+    def accept_suggestion(self, key: str, revision: str) -> tuple[Job, bool, str]:
+        """Schedule a suggestion the owner has read, once: (job, already scheduled, confirmation).
+
+        *revision* names the content that was shown. KeyError for an unknown key,
+        SuggestionConflict when it was dismissed, has changed or its job is gone.
+        """
+        from .jobs_suggestions import SuggestionConflict, SuggestionSettled
+
+        shown = self.store.suggestions.view(key)
+        if self.store.suggestions.row(key)["state"] == "pending":
+            if shown is None or shown["revision"] != revision:
+                raise SuggestionConflict("The suggestion changed since it was shown. Review it again.")
+            try:
+                job, _receipt, confirmation = self.arm(
+                    name=shown["name"], schedule_text=shown["schedule_text"], action=shown["action"],
+                    blueprint=shown["blueprint"], first_run=False, suggestion=shown)
+                return job, False, confirmation
+            except SuggestionSettled:
+                pass   # another window decided between the two reads; answer with its decision
+        row = self.store.suggestions.row(key)
+        if row["state"] == "dismissed":
+            raise SuggestionConflict("You dismissed this suggestion; nothing was scheduled. "
+                                     f"Send /blueprint {row['blueprint']} to set it up yourself.")
+        job = self.store.get(row["job_id"])
+        if job is None:
+            raise SuggestionConflict("You accepted this before and its job was deleted. "
+                                     f"Send /blueprint {row['blueprint']} to set it up again.")
+        if job.runnable and job.id not in self.registered_ids():
+            self.register(job)   # a hub that stopped between the save and the schedule
+        return job, True, f"already scheduled: {job.schedule_text} ({job.cron}); nothing new was created"
+
     def arm(self, *, first_run: bool | None = None, **kwargs: Any) -> tuple[Job, dict | None, str]:
         """Create and schedule a job and, when first_run_decision agrees, queue a first run now.
 
@@ -2137,6 +2201,7 @@ class JobRunner:
         create_key = kwargs.pop('create_key', None)
         payload_hash = kwargs.pop('payload_hash', None)
         self._toolset_names(kwargs.get('options'))
+        self._check_chosen_agent(kwargs.get("action"), kwargs.get("options"))
         binding = self.media.prepare(kwargs.get("action") or {}, kwargs.get("options"))
         job = self.store.create(**kwargs, create_key=create_key, payload_hash=payload_hash)
         self.media.bind(job, binding)
@@ -2210,6 +2275,8 @@ class JobRunner:
             raise KeyError(job_id)
         before = identity(current)
         self._toolset_names(fields["options"] if fields.get("options") is not None else current.options)
+        self._check_chosen_agent(fields["action"] if fields.get("action") is not None else current.action,
+                                 fields["options"] if fields.get("options") is not None else current.options, current)
         binding = None
         if fields.get("action") is not None:
             options = fields["options"] if fields.get("options") is not None else current.options

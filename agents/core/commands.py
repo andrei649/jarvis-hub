@@ -271,6 +271,9 @@ def _oversized(name: str, text: str) -> CommandOutcome | None:
         return CommandOutcome(name, "refused", "Checkpoint command is too long; nothing changed.")
     if name == "kanban":
         return CommandOutcome(name, "refused", "Kanban command is too long; nothing changed.")
+    if name == "blueprint":
+        # H458: the end of a cut line is the instruction the owner did not see dropped.
+        return CommandOutcome(name, "refused", f"/{name} is longer than {_MAX_ARGS} characters; nothing was scheduled.")
     if name in {"goal", "subgoal"}:
         # H462: a goal cut short is a different goal — a dropped "must not" line
         # would reach the approval card looking complete.
@@ -720,7 +723,8 @@ def _jobs(ctx: CommandContext) -> str:
         return "Scheduled jobs are not available on this hub."
     jobs = runner.store.list()
     if not jobs:
-        return "No scheduled jobs. The owner can arm one with /remind <when> | <message>."
+        return ("No scheduled jobs. The owner can arm one with /remind <when> | <message>, "
+                "or pick a ready-made one with /suggestions or /blueprint.")
     lines = []
     for job in jobs:
         state = "paused" if job.paused_reason else ("on" if job.enabled else "off")
@@ -1527,6 +1531,7 @@ async def _memory(ctx: CommandContext) -> str:
 
 def build_default_registry() -> CommandRegistry:
     from .agent_commands import agents_command
+    from .blueprint_commands import blueprint_command, suggestions_command
     from .channel_directory_commands import channels_command, sethome_command
     from .checkpoint_commands import checkpoint_command
     from .diagnostic_commands import debug_command
@@ -1598,6 +1603,10 @@ def build_default_registry() -> CommandRegistry:
                                    tier=ADMIN))
     registry.register(SlashCommand("jobs", "your scheduled jobs and whether the scheduler is alive", _jobs))
     registry.register(SlashCommand("remind", "arm a reminder: /remind <when> | <message>", _remind, tier=ADMIN, usage="<when> | <message>"))
+    registry.register(SlashCommand("blueprint", "schedule a ready-made automation; a name alone shows the line to send",
+                                   blueprint_command, tier=ADMIN, usage="[<name> [field=value …]]"))
+    registry.register(SlashCommand("suggestions", "automations Nerva suggests; accept one or dismiss it for good",
+                                   suggestions_command, tier=ADMIN, usage="[accept <name> | dismiss <name>]"))
     registry.register(SlashCommand("voice", "spoken replies in this chat: off, voice-for-voice, or always", _voice, usage="[off|voice|always]"))
     registry.register(SlashCommand("personality", "switch this conversation's personality preset", _personality,
                                    tier=ADMIN, usage="[<name>|none [--once]|default|global <name|none>]"))

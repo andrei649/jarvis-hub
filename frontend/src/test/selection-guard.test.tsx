@@ -111,7 +111,8 @@ describe('selection guards — H378', () => {
     expect(confirm.disabled).toBe(false);
     await act(async () => { fireEvent.click(confirm); });
     const posts = () => calls.filter((c) => c.method === 'POST' && c.url === '/api/jobs');
-    expect(posts()).toHaveLength(2);
+    // The creation is hashed first, off the main thread, so one flush may end before it is sent.
+    await waitFor(() => expect(posts()).toHaveLength(2));
     expect(posts()[1].body.confirm_expensive).toBe(true);
     expect(posts()[1].body.options).toEqual({ model: FABLE });
     expect(posts()[1].body.blueprint).toBe('digest');

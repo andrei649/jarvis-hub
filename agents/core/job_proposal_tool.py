@@ -26,6 +26,12 @@ def _schema(catalog: list[dict]) -> dict:
                  "description": field["label"]}
         if field["type"] == "number":
             value["minimum"] = field.get("minimum", 0)
+        elif field["type"] == "enum":
+            value["enum"] = list(field["options"])
+        elif field["type"] == "time":
+            value["description"] += ", HH:MM on the 24-hour clock"
+        elif field["type"] == "weekdays":
+            value["description"] += f", from {','.join(field['options'])}, daily, weekdays or weekends"
         else:
             value["maxLength"] = field.get("max_length", 500)
         properties[key] = value
@@ -36,7 +42,8 @@ def _schema(catalog: list[dict]) -> dict:
                           "description": "For a new job, choose an existing Scheduled jobs blueprint."},
             "params": {"type": "object", "properties": properties,
                        "additionalProperties": False,
-                       "description": "For a new job, use only fields supported by the selected blueprint; supply its required fields."},
+                       "description": "For a new job, use only fields supported by the selected blueprint; supply its required fields. "
+                                      "Give schedule_text, or time and days, never both."},
             "operation": {"type": "string", "enum": ["edit", "pause"],
                           "description": "For an existing job, request an edit or pause for owner review."},
             "job": {"type": "string", "description": "Exact existing job name or ID; required with operation."},

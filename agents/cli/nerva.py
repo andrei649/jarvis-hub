@@ -985,6 +985,10 @@ def build_parser() -> argparse.ArgumentParser:
     jobs_list = jobs_verbs.add_parser("list", help="every job and whether the scheduler is alive")
     jobs_list.add_argument("--json", action="store_true")
     jobs_verbs.add_parser("blueprints", help="one-tap job templates")
+    jobs_suggestions = jobs_verbs.add_parser(
+        "suggestions", help="automations Nerva suggests: list them, accept one or dismiss it for good")
+    jobs_suggestions.add_argument("decision", nargs="?", choices=("accept", "dismiss"))
+    jobs_suggestions.add_argument("key", nargs="?", metavar="NAME")
     jobs_create = jobs_verbs.add_parser("create", help="arm a job from a blueprint or from parts")
     jobs_create.add_argument("--blueprint", help="blueprint id (see `nerva jobs blueprints`)")
     jobs_create.add_argument("--param", action="append", default=[], metavar="KEY=VALUE", help="blueprint parameter")
@@ -6789,8 +6793,49 @@ def _params(pairs: list[str]) -> dict[str, str]:
         key, sep, value = pair.partition("=")
         if not sep or not key.strip():
             raise ValueError(f"--param takes KEY=VALUE, got {pair!r}")
+        if key.strip() in out:
+            raise ValueError(f"{key.strip()} is given twice")
         out[key.strip()] = value
     return out
+
+
+def _suggested_work(action: dict) -> str:
+    if action.get("type") == "ask":
+        return f"asks {action.get('agent') or 'jarvis'}: {action.get('prompt', '')}"
+    if action.get("type") == "remind":
+        return f"sends you: {action.get('message', '')}"
+    return f"prepares the {action.get('kind') or 'daily'} brief"
+
+
+def _jobs_suggestions(ns: argparse.Namespace, ctx: Context, client: Any) -> int:
+    """List the suggested automations, or accept or dismiss one (H458)."""
+    if ns.decision and not ns.key:
+        ctx.err.write(f"name the suggestion: nerva jobs suggestions {ns.decision} NAME\n")
+        return EXIT_USAGE
+    key = (ns.key or "").strip().lower().replace("-", "_")
+    path = f"/api/jobs/suggestions/{quote(key, safe='')}"
+    if ns.decision == "dismiss":
+        client.post(path, {"decision": "dismiss"})
+        ctx.say(f"dismissed {key}; it will not be suggested again")
+        return EXIT_OK
+    rows = (client.get("/api/jobs/suggestions") or {}).get("suggestions") or []
+    if ns.decision == "accept":
+        row = next((item for item in rows if item["key"] == key), None)
+        # Not listed: decided before, or never there. The hub says which.
+        reply = client.post(path, {"decision": "accept", "revision": row["revision"] if row else "not listed"})
+        job = reply.get("job") or {}
+        ctx.say(f"{'kept' if reply.get('replayed') else 'armed'} {job.get('id')}  {job.get('name')}  "
+                f"{reply.get('confirmation')}")
+        ctx.say(f"  {_suggested_work(job.get('action') or {})}")
+        return EXIT_OK
+    for row in rows:
+        ctx.say(f"{row['key']:16s} {row['name']} — {row['schedule_text']} ({row['timezone']})")
+        ctx.say(f"{'':16s} {_suggested_work(row['action'])}")
+        for place in row.get("delivery") or []:
+            ctx.say(f"{'':16s} result: {place['label']}"
+                    + ("" if place.get("ready") else f" (not ready: {place.get('reason')})"))
+    ctx.say("accept or dismiss one: nerva jobs suggestions accept NAME" if rows else "no suggestions are waiting")
+    return EXIT_OK
 
 
 def _job_cli_deliver(options: dict, choice: str) -> None:
@@ -7093,7 +7138,13 @@ def cmd_jobs(ns: argparse.Namespace, ctx: Context) -> int:
         for blueprint in (client.get("/api/jobs/blueprints") or {}).get("blueprints") or []:
             ctx.say(f"{blueprint['id']:14s} {blueprint['title']} — {blueprint['description']}")
             ctx.say(f"{'':14s} default: {blueprint['schedule_text']}; params: {', '.join(blueprint.get('params') or [])}")
+            if blueprint.get("slash"):
+                ctx.say(f"{'':14s} in chat: {blueprint['slash']}")
+            if blueprint.get("link"):
+                ctx.say(f"{'':14s} as a form: {getattr(client, 'base_url', '')}{blueprint['link']}")
         return EXIT_OK
+    if ns.action == "suggestions":
+        return _jobs_suggestions(ns, ctx, client)
     if ns.action == "create":
         body: dict[str, Any] = {}
         try:
@@ -7119,7 +7170,7 @@ def cmd_jobs(ns: argparse.Namespace, ctx: Context) -> int:
                     body["action"]["media_ids"] = ns.media_id
             if ns.name:
                 body["name"] = ns.name
-            if ns.when:
+            if ns.when is not None:
                 body["schedule_text"] = ns.when
             if ns.first_run is not None:
                 body["first_run"] = ns.first_run

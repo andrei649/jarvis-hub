@@ -182,6 +182,7 @@ python scripts/nerva.py kernel evidence        # days that count towards making 
 python scripts/nerva.py estop engage --reason "guests over"
 python scripts/nerva.py chat "what's on today?"
 python scripts/nerva.py jobs blueprints       # one-tap jobs: brief, reminder, ask an agent, inbox watch
+python scripts/nerva.py jobs suggestions      # what Nerva offers to schedule; accept or dismiss by name
 python scripts/nerva.py jobs create --blueprint reminder --param "message=stand up" --when "every weekday at 9"
 python scripts/nerva.py jobs list             # and whether the scheduler is alive
 eval "$(python scripts/nerva.py completion bash)"
@@ -193,7 +194,7 @@ for the rest (`python scripts/token_recover.py issue admin` mints one, in the st
 verbs (`doctor`, `config`, `logs`, `kernel`) read the same data root as the hub
 (`JARVIS_HOME`) and never need it running. Exit codes: 0 ok · 1 the verb failed · 3 no hub
 reachable · 4 a credential is required. In chat, `/help`, `/status`, `/sessions`, `/jobs`, and
-for the owner `/pause`, `/stop`, `/resume` and `/remind <when> | <message>`, work on every channel.
+for the owner `/pause`, `/stop`, `/resume`, `/remind <when> | <message>`, `/blueprint` and `/suggestions`, work on every channel.
 
 ## Settings an administrator pins (managed configuration)
 

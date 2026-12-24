@@ -187,9 +187,13 @@ async def jobs_create(body: JobCreateBody, request: Request):
         return _replay_creation(runner, bound, payload_hash)
     try:
         if body.blueprint:
-            name, schedule_text, action = instantiate_blueprint(body.blueprint, body.params)
+            params = dict(body.params or {})
+            if body.schedule_text is not None:
+                if params.get("schedule_text") is not None:
+                    return _refused("schedule_text is given twice: beside params and inside them")
+                params["schedule_text"] = body.schedule_text
+            name, schedule_text, action = instantiate_blueprint(body.blueprint, params)
             name = body.name or name
-            schedule_text = body.schedule_text or schedule_text
         else:
             if not body.name or not body.schedule_text or body.action is None:
                 return _refused("name, schedule_text and action are required (or a blueprint)")
@@ -245,6 +249,48 @@ async def decide_job_proposal(proposal_id: str, body: ProposalDecision):
     except ValueError as exc:
         return _refused(str(exc))
     return JSONResponse({"error": "proposal is no longer pending"}, status_code=404)
+
+
+class SuggestionDecision(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    decision: Literal["accept", "dismiss"]
+    #: The ``revision`` of the suggestion on screen; required to accept it.
+    revision: str | None = Field(default=None, max_length=64)
+
+
+@router.get("/api/jobs/suggestions", dependencies=[Depends(admin_guard)])
+async def jobs_suggestions():
+    """Filled-in blueprints Nerva offers. Reading them schedules nothing."""
+    runner = _runner()
+    return nocache_json({"suggestions": runner.suggestions()}) if runner else _unavailable()
+
+
+@router.post("/api/jobs/suggestions/{key}", dependencies=[Depends(admin_guard)])
+async def decide_job_suggestion(key: str, body: SuggestionDecision):
+    """Accept once, or dismiss for good. The caller cannot change what is scheduled."""
+    from agents.core.autonomy.jobs_suggestions import SuggestionConflict
+
+    runner = _runner()
+    if runner is None:
+        return _unavailable()
+    try:
+        if body.decision == "dismiss":
+            runner.store.suggestions.dismiss(key)
+            return nocache_json({"ok": True, "dismissed": True})
+        if not body.revision:
+            return _refused("send the revision of the suggestion you reviewed")
+        job, replayed, confirmation = runner.accept_suggestion(key, body.revision)
+    except KeyError:
+        return JSONResponse({"error": "no such suggestion"}, status_code=404)
+    except SuggestionConflict as exc:
+        return JSONResponse({"error": "suggestion_conflict", "detail": str(exc)}, status_code=409)
+    except ValueError as exc:
+        return _refused(str(exc))
+    if not replayed:
+        return _created(runner, job, None, confirmation)
+    return nocache_json({"ok": True, "replayed": True, "job": _job_view(runner, job), "first_run": None,
+                         "confirmation": confirmation})
 
 
 @router.get("/api/jobs/doctor", dependencies=[Depends(admin_guard)])

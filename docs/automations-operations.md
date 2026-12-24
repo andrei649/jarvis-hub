@@ -61,9 +61,30 @@ The instruction survives a normal restart. Archiving pauses it. Reopening requir
 
 In desktop Chat, open **Options → Scheduled jobs** (Romanian **Opțiuni → Sarcini programate**). This opens the active profile’s jobs. Your draft stays in the composer. Opening the panel does not submit the message or schedule anything.
 
-1. Choose **Habit reminder**, fill in the habit and check the schedule before pressing **arm**. This creates a recurring reminder. Use **custom job** for a different action.
+1. Choose **Habit reminder**, fill in the habit, the time and the days before pressing **arm**. This creates a recurring reminder. Every [ready-made automation](automation-blueprints.md) also has a chat line and a link that fill in the same form. Use **custom job** for a different action.
 2. Pause it before changing the time. Select **edit**, save, check the next run and resume when ready. Check the scheduler status and time zone before relying on delivery.
 3. To remove it, select the delete button and check the name and ID in the confirmation. Close the panel to return to the draft.
+
+## Accept or dismiss a suggested automation
+
+A new profile is offered four [ready-made automations](automation-blueprints.md): a morning brief,
+an important mail watch, a weekly review and a habit reminder. Each works as it is.
+
+- **In the app:** open **Scheduled jobs**. **Suggested automations** shows the schedule, the time zone, the
+  full instruction and where the result goes. **Accept** schedules exactly that, with one tap.
+  **Change … first** opens it in the form instead. **Dismiss** removes it for good.
+- **In a chat, Telegram included:** `/suggestions` lists them. Answer with `/suggestions accept morning_brief`
+  or `/suggestions dismiss morning_brief`.
+- **In a terminal:** `nerva jobs suggestions`, then `nerva jobs suggestions accept NAME` or `dismiss NAME`.
+
+A suggestion never schedules itself, and accepting one does not start a run at once: the first run is the
+next time on its schedule. One suggestion makes one job, however many windows accept it. A suggestion you
+accepted or dismissed is not offered again, even after you delete its job, and scheduling the same ready-made
+automation yourself answers its suggestion. If the content or time zone changed since you read it in the app,
+accepting is refused and you review it again. You can still set up a dismissed automation from its form or
+with `/blueprint`. Results go to your owner channel. If Telegram is not set up yet, the suggestion says so.
+
+The suggestions come from this fixed list. Nerva does not add suggestions of its own from what you do.
 
 ## Review a suggestion from Chat
 
@@ -316,6 +337,8 @@ Open **Chat → Options → Scheduled jobs → Recheck job readiness**. In Roman
 | Model unavailable | A missing scheduled agent, unusable model path or known provider conflict pauses the job before the turn. | Restore the intended provider or correct the job's model selection. Keep private work on a permitted local model. |
 | Delivery unavailable | Outside quiet hours, a direct ask or brief needs every requested destination. A model-backed script can still deliver to working targets and pauses only if all targets are unavailable. | Connect the channel, configure the owner chat or edit the delivery list. An empty list keeps results local. Preserve other options when replacing the list. |
 | Channel unavailable | A fixed reminder can still save a receipt. A script can still reach a working destination. Quiet hours can hold delivery. | Check each receipt separately. Repair the destination before retrying confirmed non-delivery. |
+
+Creating a model job for an agent the hub does not have is refused, and so is an edit that moves a job to one. The answer lists the agents the hub has. A job whose agent goes away later is kept and paused by this check.
 
 A failed configuration check records a failure and an incident together with the pause. It spends no one-time or repeat allowance. The same check applies to manual runs and to new model-backed script submissions. An existing approval stays attached to its original attempt. Queue-only tasks, scripts that explicitly skip the model and media reminders retain their own execution paths.
 
