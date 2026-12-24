@@ -124,8 +124,8 @@ export function ChannelDeliveriesPanel() {
           A reply to a chat that did not arrive goes out again by itself: when the channel works again if it surely
           never left, otherwise after the next restart, marked as a possible duplicate. Until then its text is kept
           encrypted on this hub, for {duration(view.resend.keep_seconds)} and {view.resend.max_attempts} tries at
-          most. {view.resend.kept_count} kept now. Approved replies, cards, scheduled jobs and messages sent from the
-          terminal, the API or a webhook are never repeated by themselves.
+          most. {view.resend.kept_count} kept now. Approved replies, cards, scheduled jobs, background tasks and
+          messages sent from the terminal, the API or a webhook are never repeated by themselves.
         </p>}
         {/* A state reads the same here as in the receipts below: a word in the interface face,
             at the note size so it leads its line (the label voice would uppercase it in Classic). */}

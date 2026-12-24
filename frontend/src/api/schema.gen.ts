@@ -13454,8 +13454,9 @@ export interface paths {
          * Channels Deliveries
          * @description H081 — delivery receipts: what happened to each outbound reply (sent, failed,
          *     partial, unknown, skipped), the counts per state, the chats registered as gone, and
-         *     each channel's connection health (H100). No message text is stored or returned:
-         *     a row carries the channel, the chat it went to, its length and the failure kind.
+         *     each channel's connection health (H100). No message text is returned:
+         *     a row carries the channel, the chat it went to, its length and the failure kind,
+         *     and ``kept`` when its reply still waits, encrypted, to be sent again (``resend`` has the limits).
          *     ``state`` filters to one state (``unknown``, ``failed`` …).
          */
         get: operations["channels_deliveries_api_channels_deliveries_get"];

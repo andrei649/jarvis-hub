@@ -106,6 +106,26 @@ def test_nonlock_wal_errors_are_not_retried_and_connection_closes(tmp_path, monk
     assert made[0].closed
 
 
+def test_two_programs_that_open_an_older_ledger_at_once_both_get_it(tmp_path, monkeypatch):
+    path, connect, looked = tmp_path / "delivery.sqlite", sqlite3.connect, []
+
+    class Beside(_StartupConnection):
+        def execute(self, sql, *args):
+            if not sql.startswith("PRAGMA table_info") or looked:
+                return super().execute(sql, *args)
+            looked.append(sql)
+            rows = super().execute(sql, *args).fetchall()
+            other = connect(path)       # the other program is quicker with the new column
+            other.execute("ALTER TABLE deliveries ADD COLUMN auto INTEGER NOT NULL DEFAULT 0")
+            other.close()
+            return rows
+
+    monkeypatch.setattr(delivery_ledger.sqlite3, "connect", lambda *a, **kw: Beside(connect(*a, **kw)))
+    store = ReliabilityStore(path)
+    assert looked and store.open_delivery("telegram", "123", "words", key="k", auto=True).send
+    store.close()
+
+
 def test_schema_initialization_error_closes_connection(tmp_path, monkeypatch):
     connect = sqlite3.connect
     made = []

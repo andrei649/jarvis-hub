@@ -15,6 +15,7 @@ import pytest
 from agents.core import safe_mode
 from agents.core import session_background as bg
 from agents.core import session_background_store as store
+from agents.core.channels import delivery_ledger
 from agents.core.checkpoint import CheckpointManager
 from agents.core.commands import MESSAGE_ARRIVED, side_question_command_name
 from agents.core.session_continuation import current_instance
@@ -272,6 +273,27 @@ async def test_an_unconfirmed_send_leaves_a_review_and_is_never_replayed(chat):
     assert sum(ANSWER in text for _, text in chat.adapter.sent) == 1
     assert chat.task()["status"] == "failed" and "not confirmed" in chat.task()["reason"]
     assert chat.tasks()[0]["notice"]["kind"] == "review"
+
+
+async def test_an_unconfirmed_answer_does_not_wait_to_be_sent_again_after_a_restart(chat, tmp_path):
+    """The task's review tells the owner; H081 keeps the text of a reply only where nobody is told."""
+    before = delivery_ledger._STORE
+    delivery_ledger.set_store(delivery_ledger.ReliabilityStore(tmp_path / "receipts.db"))
+    try:
+        await chat.say("/bg List the decisions")
+
+        async def gateway_error(text, **_kwargs):
+            delivery_ledger.note_send_failure(status=502)
+            return False
+
+        chat.adapter.send = gateway_error
+        await bg.scan(chat.orch)
+        receipts = delivery_ledger.store().receipt_snapshot()
+        assert receipts["deliveries"][0]["state"] == "unknown" and receipts["resend"]["kept_count"] == 0
+        assert "not confirmed" in chat.task()["reason"]
+    finally:
+        delivery_ledger._STORE.close()
+        delivery_ledger.set_store(before)
 
 
 async def test_queued_work_waits_for_telegram_after_a_restart(chat):

@@ -14,7 +14,7 @@ its own: ``send:<random>``. Nothing here is derived from the text.
 
 Only a message of a turn is a *reply*: ``ChannelManager`` keeps its text until it is delivered
 and sends it again after a restart. A caller that is told whether its message went out (the
-send route, a webhook, an approved task) decides about a retry itself, and uses :func:`outside`.
+send route, a webhook, an approved task, a background task) decides about a retry itself, and uses :func:`outside`.
 """
 
 from __future__ import annotations
@@ -67,13 +67,13 @@ def of_chat(channel: str, chat: Any) -> Turn | None:
 
 @contextmanager
 def turn(channel: str, chat: Any, *, sender: Any = None, topic: int | None = None,
-         inbound: Any = None, scope: str = ""):
+         inbound: Any = None, scope: str = "", session: str | None = None):
     """What is sent in here to *chat* answers one message of it. *inbound* is the platform's id of
     that message, with whatever makes it unique (the bot, the topic); None when it has none.
     *scope* keeps two stages of one message apart (reading it, answering it)."""
     ident = uuid.uuid4().hex if inbound is None else inbound
     digest = hashlib.sha256(json.dumps([channel, str(chat), ident, scope], default=str).encode()).hexdigest()[:32]
-    token = _TURN.set(Turn(channel, str(chat), None if sender is None else str(sender), digest, topic))
+    token = _TURN.set(Turn(channel, str(chat), None if sender is None else str(sender), digest, topic, session))
     try:
         yield
     finally:

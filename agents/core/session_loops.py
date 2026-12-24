@@ -325,10 +325,12 @@ async def _judge(orch: Any, until: str, reply: str) -> tuple[str, str]:
 _SESSION_SURFACES = frozenset({"", "web", "cli", "loop", "voice"})
 
 
-async def _deliver(orch: Any, route: dict, text: str) -> bool:
+async def _deliver(orch: Any, route: dict, text: str, *, session: str | None = None) -> bool:
     """Push *text* to the chat, and topic, the loop was set from (Telegram) through the channel
     manager's own send contract, which refuses any channel it does not list. The HUD
-    and the CLI read the session instead."""
+    and the CLI read the session instead. H081: *session*, the conversation *text* belongs to,
+    lets a restart in the middle send it again. Without it the send is made once, for a
+    caller whose own record in Background work says how it ended."""
     channel = str((route or {}).get("channel") or "")
     if not text or channel in _SESSION_SURFACES:
         return False
@@ -340,9 +342,9 @@ async def _deliver(orch: Any, route: dict, text: str) -> bool:
 
     try:
         place = _address(route)
-        # H081: a message of its own to this chat, so a restart in the middle does not lose it.
-        with turn_key.turn(channel, place.get("chat_id"), sender=route.get("sender"),
-                           topic=place.get("message_thread_id")):
+        with (turn_key.turn(channel, place.get("chat_id"), sender=route.get("sender"),
+                            topic=place.get("message_thread_id"), session=session)
+              if session else turn_key.outside()):
             return bool(await send(channel, text, **place, voice=False, plain=True))
     except Exception:  # noqa: BLE001 — a failed push never stops the loop
         logger.warning("loop reply could not be delivered on %s", channel, exc_info=True)
@@ -379,7 +381,7 @@ async def _notify(orch: Any, session_id: str, message: str, route: dict | None =
             await memory.add_turn(session_id, "assistant", message, agent_id="commands")
         except Exception:  # noqa: BLE001
             logger.debug("loop notice not stored", exc_info=True)
-    return await _deliver(orch, route or {}, message)
+    return await _deliver(orch, route or {}, message, session=session_id)
 
 
 async def _pause(orch: Any, session_id: str, manager: Any, reason: str, *, to_chat: bool = True) -> None:
@@ -488,7 +490,7 @@ async def _run_tick_held(orch: Any, session_id: str, *, now: float | None = None
         await _pause(orch, session_id, manager, local_turn.NOT_SHOWN_REASON.rstrip("."))
         return {"ran": True, "status": "paused", "stopped": False, "reason": local_turn.NOT_SHOWN_REASON,
                 "message": "", "delivered": False}
-    delivered = await _deliver(orch, route, reply) if not failed else False
+    delivered = await _deliver(orch, route, reply, session=session_id) if not failed else False
     _touch_route(orch, route)
     if not delivered and not is_silence(reply):
         # The page and the terminal read the conversation; a chat that did not get the answer

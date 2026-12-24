@@ -367,7 +367,9 @@ class ReliabilityStore:
                 self._conn.execute("CREATE INDEX IF NOT EXISTS deliveries_key ON deliveries(key)")
                 columns = {row[1] for row in self._conn.execute("PRAGMA table_info(deliveries)")}
                 if "auto" not in columns:     # 1: the key is the hub's own, not a caller's claim
-                    self._conn.execute("ALTER TABLE deliveries ADD COLUMN auto INTEGER NOT NULL DEFAULT 0")
+                    self._conn.execute("BEGIN IMMEDIATE")    # another program may be adding it just now
+                    if "auto" not in {row[1] for row in self._conn.execute("PRAGMA table_info(deliveries)")}:
+                        self._conn.execute("ALTER TABLE deliveries ADD COLUMN auto INTEGER NOT NULL DEFAULT 0")
                 # ready: may be sent again (from retry_at on). uncertain: an earlier try may have
                 # arrived; once set it stays, so every later copy says so.
                 self._conn.execute(

@@ -1013,7 +1013,7 @@ async def test_the_whole_wakeup_holds_the_session_lease(_isolated, monkeypatch):
 
     orch = _LoopOrch(["report"], _isolated, turn_lease=turn_lease)
 
-    async def deliver(_orch, route, text):
+    async def deliver(_orch, route, text, *, session):
         seen.append(("deliver", lock.locked()))
         return False
 

@@ -347,7 +347,7 @@ async def _tell_origin(orch, sid, route, take):
             if not telegram:
                 await asyncio.to_thread(store.notify, cp, sid, instance, kind)
         if telegram:
-            await _deliver(orch, route, text)
+            await _deliver(orch, route, text, session=sid)
 
 
 async def _tell_programs(orch):

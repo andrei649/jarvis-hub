@@ -371,6 +371,18 @@ async def test_deleting_the_conversation_deletes_the_reply_that_waits(root, api,
     assert not waits_with("answer to ping")
 
 
+async def test_deleting_the_conversation_of_a_loop_deletes_its_answer_that_waits(root, api):
+    from agents.core.session_loops import _notify
+
+    async with Hub(root, api.port) as hub:
+        api.answer, hub.orch.memory = (502, {"ok": False}), None
+        chat = {"channel": "telegram", "chat": str(OWNER), "sender": str(OWNER)}
+        await _notify(hub.orch, "the-conversation-of-the-loop", "wakeup", chat)
+        assert waits_with("wakeup")
+        hub.orch.forget_channel_session("the-conversation-of-the-loop")
+        assert kept() == []
+
+
 async def test_a_backup_holds_the_receipt_and_not_the_waiting_text(root, api, monkeypatch, tmp_path):
     from agents.core import backup
 

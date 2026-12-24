@@ -148,7 +148,7 @@ async def apply_approved(task, orch) -> dict:
     if done["status"] == "ok":
         done["sent"] = principal is not None and bool(await _attach(orch, principal, raw, done))
     if principal is not None and not done.get("sent"):
-        await _deliver(orch, route, _not_attached(task.id, done))
+        await _deliver(orch, route, _not_attached(task.id, done), session=payload["session_id"])
     return done
 
 
