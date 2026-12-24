@@ -917,6 +917,13 @@ class HybridRouter(LLMRouter):
     def select_backend(self, agent_id: str, prompt: str) -> tuple[LLMBackend, str, str]:
         """Select backend + model + route, then enforce the agent's approved-model
         allowlist (H23.2). Returns: (backend, model_name, route_name)."""
+        backend, model, route = self._select_backend_for_turn(agent_id, prompt)
+        if agent_id == "howard":            # after every refusal: the note says who answers
+            self._say_howard_note(model)
+        return backend, model, route
+
+    def _select_backend_for_turn(self, agent_id: str, prompt: str) -> tuple[LLMBackend, str, str]:
+        """The checked choice; a turn that holds bank figures also stays on this computer."""
         if not local_turn.held():
             return self._select_backend_checked(agent_id, prompt)
         try:
@@ -948,8 +955,6 @@ class HybridRouter(LLMRouter):
 
         if private_context_active() and not strict_loopback_backend(agent_id, backend, route):
             raise LocalBackendUnavailableError("Private memory requires a loopback local model")
-        if agent_id == "howard":
-            self._say_howard_note(model)
         return backend, model, route
 
     def _chosen_or_policy(self, agent_id: str, prompt: str) -> tuple[LLMBackend, str, str]:

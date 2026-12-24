@@ -4881,6 +4881,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/skills/install-scans": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Skill Install Scans
+         * @description H332 — what the package scan said of each skill package and what was decided, newest
+         *     first, with the signature it carried: what was known at install time. Read-only.
+         */
+        get: operations["skill_install_scans_api_skills_install_scans_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/skills/marketplace/{name}/rollback": {
         parameters: {
             query?: never;
@@ -5195,6 +5216,10 @@ export interface paths {
          *     deleted skill is no longer what the dry run listed. ``dry_run`` answers the diffs
          *     without changing anything. A refusal is 422 with the failing operation, hints and a
          *     preview of the file as the batch had it.
+         *
+         *     H332: every folder the batch would leave goes through the package check first, whole:
+         *     ``skills[].scan`` is what it found, and a dangerous one is 422
+         *     ``skill_batch_scan_dangerous`` with its ``scan``, in a dry run too.
          *
          *     H330: a delete may share the batch with edits to other skills and name the skill that
          *     absorbs it (``absorbed_into``); the answer's ``references`` say what was migrated to it
@@ -20156,6 +20181,8 @@ export interface components {
             route?: string | null;
             /** Reason */
             reason?: string | null;
+            /** Note */
+            note?: string | null;
         };
         /** AgentOpinionsBody */
         AgentOpinionsBody: {
@@ -33025,6 +33052,38 @@ export interface operations {
             path: {
                 name: string;
             };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    skill_install_scans_api_skills_install_scans_get: {
+        parameters: {
+            query?: {
+                name?: string | null;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
             cookie?: never;
         };
         requestBody?: never;

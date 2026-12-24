@@ -15,6 +15,8 @@ from agents.core import settings_db
 from agents.core.agent import Agent
 from agents.core.agent_opinions import run_opinions
 from agents.core.autonomy.jobs import JobRunner, JobStore
+from agents.core.llm import local_turn
+from agents.core.llm.hybrid_router import LocalBackendUnavailableError
 from agents.core.llm.local_model_inventory import invalidate_local_model_inventory_cache
 from agents.core.llm.model_config import DEFAULT_LOCAL_MODEL, HOWARD_OLLAMA_MODEL
 from tests.test_h276_endpoint_switch import hub  # noqa: F401
@@ -203,6 +205,23 @@ async def test_a_comparison_and_a_scheduled_job_say_it_too(rig, tmp_path):
     message, = sent
     assert message.startswith("answer from gemma3:12b") and HOWARD_OLLAMA_MODEL in message
     assert HOWARD_OLLAMA_MODEL not in kept             # the saved output is the answer alone
+
+
+async def test_with_bank_figures_howard_stays_on_this_computer_and_no_note_names_a_model_that_did_not_answer(
+        rig, monkeypatch):
+    noted = []
+    monkeypatch.setattr("agents.core.turn_notices.record_turn_notice", lambda kind, text, *_a: noted.append(text))
+    with local_turn.scope():
+        local_turn.hold()
+        backend, model, route = rig.router.select_backend("howard", "Boats?")
+        assert (backend, model, route) == (rig.router._ollama_backend, "gemma3:12b", "ollama-howard")
+        note, = noted
+        assert "The local model gemma3:12b was used" in note
+        noted.clear()
+        monkeypatch.setattr(rig.router._ollama_backend, "base_url", "http://192.168.1.20:11434")
+        with pytest.raises(LocalBackendUnavailableError, match="not on this computer"):
+            rig.router.select_backend("howard", "Boats?")
+    assert noted == []
 
 
 @pytest.mark.parametrize("main_server", ["ollama", "lm-studio"])
