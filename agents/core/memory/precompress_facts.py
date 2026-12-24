@@ -56,7 +56,8 @@ NO_LEDGER = "the list of memory writes waiting for approval is not available"
 NO_MODEL = "no local model is available to read the older messages"
 NOT_SAVING = "conversations are not saved (memory.persist is off)"
 PAUSED = "the emergency stop is on"
-NOT_FACTS = "the local model did not answer with a list of facts, or its answer was cut off"
+NOT_FACTS = ("the local model did not answer with a list of facts, or its answer was cut off "
+             "(then raise learning.review_max_tokens)")
 MODEL_FAILED = "the local model failed or did not answer"
 NOT_SAVED = "the facts could not be saved and read back"
 GONE = "the conversation was deleted or forgotten while it was read"
@@ -287,6 +288,7 @@ class FactCheckpoint:
     async def _read(self, session_id: str, turns: list[dict]) -> None:
         """Read *turns* and land what they hold, one group at a time, so a reading that stops half
         way is not begun again from the start. Raises :class:`CheckpointProblem` with the reason."""
+        from .. import estop
         from ..learning.review_policy import replay_budget
         from ..settings_db import DEFAULT_REVIEW_MAX_TOKENS, bounded_learning_int
         from ..turn_usage import turn_usage_scope
@@ -302,6 +304,8 @@ class FactCheckpoint:
             for group, prompts in await asyncio.to_thread(plan, turns, budget):
                 facts: list[tuple[str, str]] = []
                 for prompt in prompts:
+                    if await asyncio.to_thread(estop.check_paused, "precompress_facts", logger):
+                        raise CheckpointProblem(PAUSED)     # also between two requests of one reading
                     with turn_usage_scope() as collector:
                         try:
                             answer = await self._ask(prompt, max_tokens)

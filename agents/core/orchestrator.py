@@ -740,6 +740,14 @@ def _fact_checkpoint(orch, archive):
     return provider
 
 
+def _teaches_nothing(orch, sid: str) -> bool:
+    """H427 — whether *sid* is a conversation that is not read for facts: only guests spoke in
+    it, it was imported, or it holds an image (as in the review and ``_spawn_fact_extraction``).
+    Blocking."""
+    return (session_access.strangers_only(getattr(orch, "checkpoints", None), sid)
+            or session_commands.imported(orch, sid) or Orchestrator._session_has_media(orch, sid))
+
+
 def _checkpoint_comes_first(orch) -> bool:
     """H427 — whether no message may leave the prompt before its checkpoint: the rolling view of
     older replies (``memory.compression_micro_compact``) has none, so it is neither made nor used."""
@@ -760,9 +768,9 @@ def _precompress_checkpoint(orch, sid: str):
 
     ``memory.compression_extract_facts`` (off by default) adds the provider that has the
     strict-local model read the turns for facts and holds them for the owner. It reads no
-    conversation in which only guests spoke (nothing is learned from those), and writes nothing
-    with ``memory.persist`` off: when required, that is a refusal like any other. A checkpoint that kept a required summary out says so beside the
-    reply."""
+    conversation that teaches nothing (:func:`_teaches_nothing`; there the copy alone counts), and
+    writes nothing with ``memory.persist`` off: when required, that is a refusal like any other.
+    A required checkpoint that kept a summary out says so beside the reply."""
     from .memory import precompress, precompress_facts
 
     registered = getattr(orch, "precompress_providers", None)
@@ -777,8 +785,7 @@ def _precompress_checkpoint(orch, sid: str):
 
     async def _checkpoint(evicted, transcript):
         asked = providers
-        if extract and not await asyncio.to_thread(
-                session_access.strangers_only, getattr(orch, "checkpoints", None), sid):
+        if extract and not await asyncio.to_thread(_teaches_nothing, orch, sid):
             archive = next((p for p in providers if isinstance(p, precompress.TranscriptArchive)), None)
             asked = [*providers, _fact_checkpoint(orch, archive or precompress.TranscriptArchive())]
         try:

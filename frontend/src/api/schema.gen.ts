@@ -1524,6 +1524,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/.well-known/agent-card.json": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * A2A Agent Card V1
+         * @description The same card in the shape of A2A v1.0, which other agents' ``discover`` reads (H246). It names no JSON-RPC
+         *     address: this hub takes signed tasks at ``/api/a2a/task``.
+         */
+        get: operations["a2a_agent_card_v1__well_known_agent_card_json_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/a2a/task": {
         parameters: {
             query?: never;
@@ -1539,6 +1560,67 @@ export interface paths {
          *     token); off unless enabled; verified tasks land in the inbox for approval.
          */
         post: operations["a2a_receive_task_api_a2a_task_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/a2a/task/state": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * A2A Task State
+         * @description What became of a peer's own tasks (H246). Signed like a task, always with timestamp and nonce.
+         */
+        post: operations["a2a_task_state_api_a2a_task_state_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/a2a/task/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * A2A Task Cancel
+         * @description A peer takes its own tasks back (H121): the card is withdrawn, or the agent stops. The answer says what
+         *     became of each, so one that was answered already is still answered.
+         */
+        post: operations["a2a_task_cancel_api_a2a_task_cancel_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/a2a/task/answer": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * A2A Task Answer
+         * @description Another Nerva tells what became of a task this hub gave it (H121), signed with the secret of that peer.
+         */
+        post: operations["a2a_task_answer_api_a2a_task_answer_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1606,6 +1688,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/a2a/peers/{peer_id}/callback": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * A2A Set Peer Callback
+         * @description Tell a peer by itself what became of its tasks, at the address its owner asked for (H121).
+         */
+        put: operations["a2a_set_peer_callback_api_a2a_peers__peer_id__callback_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/a2a/peers/{peer_id}/outbound": {
         parameters: {
             query?: never;
@@ -1657,7 +1759,7 @@ export interface paths {
         /**
          * A2A Inbox
          * @description The inbox with each task's cleaned, framed ``view``; the peer's raw ``task`` only
-         *     with ``?raw=true`` (H563 review m6).
+         *     with ``?raw=true`` (H563 review m6). ``outcome`` says what became of it (H246).
          */
         get: operations["a2a_inbox_api_a2a_inbox_get"];
         put?: never;
@@ -1679,10 +1781,131 @@ export interface paths {
         put?: never;
         /**
          * A2A Decide
-         * @description Approve or reject a pending inbound task. Approval does NOT execute it.
+         * @description Yes or no to a peer's task. A yes lets an agent answer it as a guest (H246); a yes to one that failed
+         *     lets it try again; a no to one the owner took ends it.
          */
         post: operations["a2a_decide_api_a2a_inbox__task_id__decide_post"];
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/a2a/inbox/{task_id}/take": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * A2A Take
+         * @description Put a peer's task into a chat of the owner's; nothing goes to the peer until the owner answers (H246).
+         */
+        post: operations["a2a_take_api_a2a_inbox__task_id__take_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/a2a/inbox/{task_id}/answer": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * A2A Answer
+         * @description Send the owner's answer to a task they took (H246).
+         */
+        post: operations["a2a_answer_api_a2a_inbox__task_id__answer_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/a2a/inbox/{task_id}/stop": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * A2A Stop
+         * @description End the answer an agent is writing to a peer's task (H246).
+         */
+        post: operations["a2a_stop_api_a2a_inbox__task_id__stop_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/a2a/sent": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * A2A Sent
+         * @description The tasks this hub gave to other Nervas, and what came back (H246).
+         */
+        get: operations["a2a_sent_api_a2a_sent_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/a2a/peers/{peer_id}/ask": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * A2A Ask
+         * @description The owner's own message to a peer (H478): what it has become; ``GET /api/a2a/sent`` has the answer later.
+         */
+        post: operations["a2a_ask_api_a2a_peers__peer_id__ask_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/a2a/sent/{key}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * A2A Withdraw
+         * @description Cancel a task that is not over, at the peer too; take one that is over off the list (H562).
+         */
+        delete: operations["a2a_withdraw_api_a2a_sent__key__delete"];
         options?: never;
         head?: never;
         patch?: never;
@@ -13993,6 +14216,10 @@ export interface paths {
          *     channel does not queue for approval, so the IntentLog record is its only trace and
          *     `audited` is reported back rather than assumed. A reply into a live conversation is
          *     a different action (`channel.reply`, KERNEL) and does not come through here.
+         *
+         *     ``receipt`` says how it ended, on a 422 too: ``state`` (``sent``, ``already_sent``, ``silent``,
+         *     ``failed``, ``partial``, ``held``, or ``unknown``: it may have arrived), the platform's ids of
+         *     the messages it confirmed, and the end of the chat's number.
          */
         post: operations["channels_send_api_channels_send_post"];
         delete?: never;
@@ -19776,6 +20003,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/admin/channels/{channel_id}/trial": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Channel Trial */
+        post: operations["channel_trial_api_admin_channels__channel_id__trial_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/admin/channels/{channel_id}/activate": {
         parameters: {
             query?: never;
@@ -22153,6 +22397,42 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** A2AAnswerBody */
+        A2AAnswerBody: {
+            /** Text */
+            text: string;
+        };
+        /** A2AAskBody */
+        A2AAskBody: {
+            /** Text */
+            text: string;
+            /**
+             * Agent
+             * @default
+             */
+            agent: string;
+            /**
+             * Context Id
+             * @default
+             */
+            context_id: string;
+        };
+        /**
+         * A2ACallbackBody
+         * @description Where a peer is told by itself what became of its tasks (H121); an empty address ends it.
+         */
+        A2ACallbackBody: {
+            /**
+             * Url
+             * @default
+             */
+            url: string;
+            /**
+             * Allow Lan
+             * @default false
+             */
+            allow_lan: boolean;
+        };
         /** A2ACardBody */
         A2ACardBody: {
             /**
@@ -22170,7 +22450,9 @@ export interface components {
         };
         /**
          * A2AOutboundBody
-         * @description Where and how this hub calls a peer (G14). The token is stored in the secret store.
+         * @description Where and how this hub calls a peer (G14). The token is stored in the secret store. With
+         *     ``known_as`` the peer is another Nerva: the id this hub has there, and the token is the
+         *     shared secret that signs each task (H246).
          */
         A2AOutboundBody: {
             /** Url */
@@ -22199,6 +22481,11 @@ export interface components {
              * @default
              */
             tenant: string;
+            /**
+             * Known As
+             * @default
+             */
+            known_as: string;
         };
         /** A2APeerBody */
         A2APeerBody: {
@@ -23001,6 +23288,11 @@ export interface components {
              * @default api
              */
             source: string;
+            /**
+             * Key
+             * @default
+             */
+            key: string;
         };
         /** ChatAttachment */
         ChatAttachment: {
@@ -27629,6 +27921,11 @@ export interface components {
              */
             source: "meeting" | "document";
         };
+        /** TrialBody */
+        TrialBody: {
+            /** Steps */
+            steps?: ("addressed-send" | "media")[] | null;
+        };
         /** TryBody */
         TryBody: {
             /** Model */
@@ -31131,7 +31428,87 @@ export interface operations {
             };
         };
     };
+    a2a_agent_card_v1__well_known_agent_card_json_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
     a2a_receive_task_api_a2a_task_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    a2a_task_state_api_a2a_task_state_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    a2a_task_cancel_api_a2a_task_cancel_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    a2a_task_answer_api_a2a_task_answer_post: {
         parameters: {
             query?: never;
             header?: never;
@@ -31247,6 +31624,41 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["A2APeerPolicyBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    a2a_set_peer_callback_api_a2a_peers__peer_id__callback_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                peer_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["A2ACallbackBody"];
             };
         };
         responses: {
@@ -31415,6 +31827,189 @@ export interface operations {
                 "application/json": components["schemas"]["A2ADecisionBody"];
             };
         };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    a2a_take_api_a2a_inbox__task_id__take_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                task_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    a2a_answer_api_a2a_inbox__task_id__answer_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                task_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["A2AAnswerBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    a2a_stop_api_a2a_inbox__task_id__stop_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                task_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    a2a_sent_api_a2a_sent_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    a2a_ask_api_a2a_peers__peer_id__ask_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                peer_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["A2AAskBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    a2a_withdraw_api_a2a_sent__key__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
         responses: {
             /** @description Successful Response */
             200: {
@@ -59104,6 +59699,41 @@ export interface operations {
         requestBody?: {
             content: {
                 "application/json": components["schemas"]["agents__core__routers__channel_config__TestBody"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    channel_trial_api_admin_channels__channel_id__trial_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                channel_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["TrialBody"] | null;
             };
         };
         responses: {

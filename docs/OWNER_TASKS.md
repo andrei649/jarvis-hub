@@ -2427,6 +2427,8 @@ your own computer reads the older messages of a long conversation before they ar
 The facts it finds wait for you in **Long-Term Memory**. With
 `memory.compression_checkpoint_required` on as well, nothing is summarised until those facts are
 saved and read back ([how it works](SESSION_COMMANDS.md#take-the-facts-out-of-them-first)).
+A conversation of guests only, an imported one and one that holds an image are not read for
+facts and need only the private copy.
 No message text goes into episodes or LivingMemory by itself, so the rules there did not change.
 
 Answer with one of these:

@@ -340,7 +340,9 @@ saved and read back from disk depends on `memory.compression_checkpoint_required
 
 While either setting is on, older replies are not rolled into the durable summary of
 `memory.compression_micro_compact`, and one made earlier is not used. A conversation in which
-only guests wrote is copied and never read for facts. When memory is forgotten, or the
+only guests wrote, one you imported and one that holds an image are copied and never read for
+facts, as the review after a turn skips them too. There the copy alone is required.
+The emergency stop ends a reading before its next request. When memory is forgotten, or the
 conversation deleted, while the model reads, what it finds from then on is not kept. Facts that
 already wait for you stay in the list when you delete their conversation, until you decide them.
 If the list is lost, or a decision is no longer among the 200 it keeps, messages that are still
