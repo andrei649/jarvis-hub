@@ -28,6 +28,7 @@ import re
 import secrets
 import stat
 import time
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Optional
 
@@ -88,6 +89,18 @@ def _identity(path: Path) -> tuple[int, int, int] | None:
         if stat.S_ISREG(info.st_mode):
             return info.st_ino, info.st_size, stat.S_IMODE(info.st_mode)
     return None
+
+
+def sign_with_key(key: bytes, payload: bytes) -> str:
+    """The tag that ``sign_detached`` puts under *payload* with *key*."""
+    return hmac.new(key, payload, hashlib.sha256).hexdigest()
+
+
+def signing_key_paths(log_path: Path, environ: Mapping[str, str]) -> tuple[Path, Path]:
+    """Where the key of the log at *log_path* is kept when ``JARVIS_AUDIT_KEY`` is not set:
+    the file in the key folder, then the older place beside the log."""
+    folder = Path(environ.get("JARVIS_KEY_DIR") or (Path.home() / ".config" / "jarvis"))
+    return folder / f"{log_path.stem}.key", log_path.with_suffix(".key")  # 'intent_log.key'
 
 
 class IntentLog(JsonStore):
@@ -174,10 +187,8 @@ class IntentLog(JsonStore):
         #      with a warning to migrate
         #   3. a fresh key in the secure dir; only if that dir is unwritable do we
         #      fall back to co-locating it (so the chain always stays verifiable)
-        name = self.path.stem  # e.g. 'intent_log'
-        secure_dir = Path(os.environ.get("JARVIS_KEY_DIR") or (Path.home() / ".config" / "jarvis"))
-        secure_path = secure_dir / f"{name}.key"
-        legacy_path = self.path.with_suffix(".key")
+        secure_path, legacy_path = signing_key_paths(self.path, os.environ)
+        secure_dir = secure_path.parent
         try:
             if secure_path.exists():
                 return secure_path.read_text(encoding="utf-8").strip().encode("utf-8")
@@ -236,7 +247,7 @@ class IntentLog(JsonStore):
         try:
             if not isinstance(payload, bytes) or not payload or len(payload) > 65_536:
                 return None
-            return hmac.new(self._key, payload, hashlib.sha256).hexdigest()
+            return sign_with_key(self._key, payload)
         except Exception:
             return None
 

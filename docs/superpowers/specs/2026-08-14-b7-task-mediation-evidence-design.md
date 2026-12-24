@@ -224,6 +224,11 @@ source and fails when one can propose a kind without a classification. The kinds
 still refused are listed there by name (`STILL_REFUSED`). It does not see a proposal built
 from a stored partial or written to the table by hand.
 
+Whether an install is ready for `enforce` is one read-only row of `nerva doctor`,
+`task_mediation` (`agents/core/autonomy/mediation_preflight.py`). It runs the queue's own
+start-up on a copy of `autonomy.db` in memory, so it names the rows the hub would quarantine,
+and it checks the kinds in `PRODUCER_KINDS`, which the test above holds to the source.
+
 Honest limit: this defends against whole-file and signed-prefix rollback of the
 queue database — the threat this design names — but not against an attacker who
 can rewrite the entire runtime data directory. A genuinely external transparency

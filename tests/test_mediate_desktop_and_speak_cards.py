@@ -333,6 +333,7 @@ def _unclassified(sites):
 def test_every_kind_the_program_can_queue_is_classified():
     """The kinds are read from the source, so a new producer shows up here by itself."""
     from agents.core.autonomy import goal_contract, irreversible
+    from agents.core.autonomy.mediation_preflight import PRODUCER_KINDS
     from agents.core.autonomy_coordinator import _TRUSTED_TOOL_RPC_KINDS, NOTICE_KINDS
     from agents.core.permission_ledger import KIND as PERMISSION_KIND
 
@@ -349,6 +350,9 @@ def test_every_kind_the_program_can_queue_is_classified():
     assert set(unclassified) - set(STILL_REFUSED) == set(), (
         f"enforce refuses these; classify them in kernel/registry.py: {unclassified}")
     assert set(STILL_REFUSED) - set(unclassified) == set(), "classified by now: take these lines out"
+    # ``nerva doctor`` checks the same kinds on an install, which has no source to scan.
+    assert set(kinds) - set(STILL_REFUSED) == PRODUCER_KINDS, (
+        f"bring mediation_preflight.PRODUCER_KINDS up to date: {(set(kinds) - set(STILL_REFUSED)) ^ PRODUCER_KINDS}")
 
 
 def test_no_part_of_the_hub_asks_for_an_identity_change_yet():

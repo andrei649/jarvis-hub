@@ -55,6 +55,47 @@ whatever legacy direct paths exist. ON, reversible actions that policy scores
 ACT/NOTIFY execute autonomously on a GRANT — you find out from logs, not cards.
 Money caps, taint, kill-switch, and the permanent floors above still hold.
 
+## `JARVIS_TASK_MEDIATION`
+
+**Default: `off`.** It decides whether a queued task needs a signed record before it may
+run: what was asked, that the Action Kernel allowed it, and when it ran. With `enforce`, a
+task that was put in the database by another way, or changed after it was signed, never runs.
+
+| Value | New tasks | Tasks already waiting |
+|---|---|---|
+| `off` | run as the policy and your approvals decide, without a signed record | the same |
+| `enforce` | get a signed record, valid for 24 hours, when the Action Kernel allows them; refused otherwise | those without a valid record never run: a task is quarantined at the start, a card for your decision once you approve it |
+| `hold` | refused, if they need a signed record | the same quarantine; no signed task runs, and the records are kept |
+
+`enforce` needs `JARVIS_ACTION_KERNEL=1`. Without it the hub refuses every new task that
+needs a signed record: approval cards, tasks from scheduled jobs and its own alerts. A hub
+that starts in `enforce` or `hold` with the kernel off says this in its log. Read what the
+kernel switch changes above before you set it: it also lets granted reversible actions run
+without a card. Any other value of `JARVIS_TASK_MEDIATION` stops the start.
+
+**Check first.** `nerva doctor` answers in its row `task_mediation` whether `enforce` would
+work, while the mode is still `off`:
+
+- the mode, and whether the Action Kernel is on. Both are read from this shell and from the
+  `.env` files the hub reads. A value that only the hub's service has is pointed out when the
+  hub runs, and then the doctor has to be run with the same values;
+- the signing key (`JARVIS_AUDIT_KEY`, or `intent_log.key` in `JARVIS_KEY_DIR`) and the head
+  file `security/task_mediation_head.json`, which has to match the queue database. On a new
+  install neither exists yet, and the hub makes both;
+- the waiting tasks that would be quarantined, and the cards that could not run after you
+  approve them. Let them finish, or answer them, before you change the mode;
+- the kinds of request that would be refused because the hub cannot sign them: its own, those
+  in your enabled scheduled jobs, and those queued in the last 30 days. A tool of a connected
+  MCP server is accepted only while that server is connected.
+
+The row is `ok` while the mode is `off`, with one `before enforce:` line for each thing to
+settle, and `warn` when the mode is on and something is missing. It works on copies in memory
+and changes none of your data. It cannot tell whether the kernel will allow a given request: the
+emergency stop, a budget or the loop breaker can still refuse one.
+
+To stop on an install with real tasks, set `hold`, not `off`: it keeps the signed records and
+runs nothing.
+
 ## `JARVIS_UNIFIED_ACTION_API`
 
 **Default: OFF.** Constant: `UNIFIED_ACTION_ENV`
@@ -2239,6 +2280,7 @@ failed query to a second configured provider. **Revert:** unset the variable.
 | Flag | Default | Effect ON | Cost / risk | Revert story |
 |---|---|---|---|---|
 | `JARVIS_ACTION_KERNEL` | off (`kernel/flags.py:14`) | Broker GRANTs enqueue as `act` (auto-run) instead of inbox-blocked; DENY blocks early | Autonomous execution of reversible actions; money/taint/owner floors remain | Unset + restart: hooks no-op structurally (`http_client.py:48`), tasks return to ask-floor |
+| `JARVIS_TASK_MEDIATION` | `off` (`autonomy/mediation_head_store.py`) | `enforce`: a task runs only with a signed record of the kernel's decision; `hold`: none does | Without `JARVIS_ACTION_KERNEL=1` every task that needs a record is refused, and older waiting tasks are quarantined at the start: run `nerva doctor` first (row `task_mediation`) | `hold` + restart stops new and signed tasks and keeps the records; `off` runs tasks without one again |
 | `JARVIS_UNIFIED_ACTION_API` | off (`capability_actions.py:17`) | Arms house/media/desktop facade; without it those routes refuse forever | Real-world side effects (lights, playback, desktop input) on GRANT | Unset + restart: `perform()` returns `disabled` (`capability_actions.py:129`) |
 | `JARVIS_TERMINAL_TARGETS` | off (checked in the `terminal_run` tool handler) | Arms the gated `terminal_run` ToolRPC tool: post-approval shell commands on named targets through the audit-chained policy plane (`environments/execution.py`) | Approved commands actually execute: docker targets in the containment sandbox, the local host only with `JARVIS_TERMINAL_LOCAL_HOST`, and an SSH target only with `JARVIS_TERMINAL_SSH_HOST`; those two also need `JARVIS_ACTION_KERNEL` and a durable approval (rows below), and refuse without them | Unset + restart: the tool refuses `terminal_targets_disabled`; policy plane and audit chain stay inert |
 
@@ -2688,8 +2730,7 @@ The tools section shows:
   - `speak` without a speech engine, a media folder, an announce speaker, its driver or the
     action API. Everything missing is named at once.
   - `image_generate` with a local backend, or `speak`, when the hub's approval queue would refuse
-    the request. `JARVIS_TASK_MEDIATION=hold` refuses both. `enforce`, which paid images and
-    videos need, refuses `speak`: a speech request cannot be signed yet.
+    the request. `JARVIS_TASK_MEDIATION=hold` refuses both.
   - an MCP server this turn could use that is not on the hub, not loaded, not connected (with
     the last attempt's code, or the sign-in it waits for) or connected with no tool it can
     offer here. A channel's list decides which servers count: `mcp__github__*` asks about

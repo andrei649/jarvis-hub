@@ -5,7 +5,7 @@ still healthy, in the same vocabulary, without changing anything on disk. It is 
 first thing to run when "Nerva does not start", and the thing a bug report pastes.
 
 Checks (``DoctorReport.checks``; each row is ``{name, status, reason, detail}``, plus
-``data`` when a check has rows to show — only ``config_sources`` does):
+``data`` when a check has rows to show, as ``config_sources`` does):
 
 ==================  =========  ==========================================================
 name                severity   what a red row means
@@ -65,6 +65,15 @@ model_roles         advisory   informational: the H277 model roles (main, deep, 
                                (``role_provider_unknown`` / ``role_provider_unsupported``), a
                                legacy variable a ``JARVIS_ROLE_*`` name shadows, or an ignored
                                ``JARVIS_ROLE_MAIN_*`` / deep provider variable. Never a key
+task_mediation      advisory   DRA-59: would signed task mediation (``JARVIS_TASK_MEDIATION``)
+                               work here? The mode, the Action Kernel, the signing key, the head
+                               file, waiting tasks and cards that would be refused, and request
+                               kinds that cannot be signed; one line per fix. Read from this
+                               shell, the .env files and copies in memory of the task and job
+                               databases. ``ok`` while the mode is ``off`` (the line still says
+                               what ``enforce`` would meet); ``warn`` (``not_ready:…``) in
+                               ``hold`` or ``enforce``; ``fail`` (``mode_unreadable``) when the
+                               hub would refuse to start on the value
 smoke               advisory   the install smoke (only with ``--smoke``; ~30s) failed
 data_root_private   advisory   on Windows, the runtime-data root DACL grants access beyond
                                this user, SYSTEM and Administrators (``--fix-acl`` repairs it)
@@ -169,7 +178,8 @@ WILDCARD_HOSTS = frozenset({"0.0.0.0", "::", "[::]"})  # nosec B104 — compared
 LOOPBACK_HOSTS = frozenset({"", "127.0.0.1", "::1", "localhost", "::ffff:127.0.0.1"})
 
 REQUIRED = ("python", "venv", "locks_in_sync", "bind_is_loopback", "data_root_writable")
-ADVISORY = ("runtimes", "readyz", "running_hub", "runtime_resolves", "provider_keys", "voice", "config_sources", "model_roles", "smoke",
+ADVISORY = ("runtimes", "readyz", "running_hub", "runtime_resolves", "provider_keys", "voice", "config_sources", "model_roles",
+            "task_mediation", "smoke",
             "data_root_private", "host_resources", "ocr", "ai_graph", "no_compromised_pkg",
             "host_not_root", "sshd_no_passwords", "container_storage")
 
@@ -197,6 +207,7 @@ HELP_SECTIONS = {
     "voice": "symptom-cause-fix",
     "config_sources": "symptom-cause-fix",
     "model_roles": "my-agent-feels-dumber",
+    "task_mediation": "symptom-cause-fix",
     "smoke": "recovery-sequence",
     "data_root_private": "symptom-cause-fix",
     "host_resources": "symptom-cause-fix",
@@ -1765,6 +1776,83 @@ def check_model_roles(env=None) -> Check:
     return _result("model_roles", True, "roles_ok", detail)
 
 
+def _hub_environ(root: Path, env) -> dict:
+    """*env* as the hub has it after its start: each ``.env`` file it reads laid under it,
+    and the administrator's pins over it. Holds values: only names and verdicts are shown."""
+    from agents.core import env_provenance as ep
+    from agents.core import managed_scope
+
+    env = os.environ if env is None else env
+    own = ep.profile_env_file(env)
+    if own is not None:
+        merged = ep.after_repo_layer(own, env)
+    else:
+        merged = ep.after_repo_layer(Path(root) / ".env", env)
+        merged = ep.after_repo_layer(_home_env(merged), merged)
+    pins = managed_scope.env_pins(env, strict=False)
+    merged.update({name: value for name, value in pins.items() if name not in ep.FROM_PROCESS_ONLY})
+    return merged
+
+
+def _set_only_in_the_hub(config: Check | None, env) -> list:
+    """The names this row depends on that the running hub has from its own process
+    environment and this shell does not (a service unit sets them, for example)."""
+    env = os.environ if env is None else env
+    rows = (config.data or {}).get("sources", []) if config else []
+    return [row["key"] for row in rows if row["layer"] == "process" and row["key"] not in env
+            and row["key"] in ("JARVIS_TASK_MEDIATION", "JARVIS_ACTION_KERNEL", "JARVIS_AUDIT_KEY", "JARVIS_KEY_DIR")]
+
+
+def check_task_mediation(root: Path, env=None, *, config: Check | None = None) -> Check:
+    """DRA-59 — would ``JARVIS_TASK_MEDIATION=enforce`` work on this install, before it is
+    turned on, and does the mode that is on admit anything? See
+    ``agents/core/autonomy/mediation_preflight.py``; it changes nothing on disk."""
+    try:
+        from agents.core.autonomy.mediation_preflight import preflight
+
+        merged = _hub_environ(root, env)
+        found = preflight(merged, resolve_data_root(root, merged))
+    except Exception as exc:  # noqa: BLE001 — the doctor must run in a broken install
+        return Check("task_mediation", SKIP, "mediation_check_unavailable", type(exc).__name__)
+    if not found.mode:
+        return Check("task_mediation", FAIL, "mode_unreadable",
+                     "JARVIS_TASK_MEDIATION is not one of off, hold or enforce: the hub refuses to start")
+    waiting = f"{len(found.set_aside)} older tasks and {len(found.waiting)} waiting cards would be refused"
+    if any(problem.code in ("queue_not_checked", "record_broken", "head_unreadable") for problem in found.problems):
+        waiting = "older tasks not judged"
+    facts = [
+        {"off": "JARVIS_TASK_MEDIATION is off, so nothing is refused today; this is what enforce would meet",
+         "hold": "JARVIS_TASK_MEDIATION=hold refuses every new task that needs a signed record, and runs none",
+         "enforce": "JARVIS_TASK_MEDIATION=enforce"}[found.mode],
+        f"Action Kernel (JARVIS_ACTION_KERNEL) {'on' if found.kernel_on else 'off'}",
+        "signing key " + {"present": f"in {found.key_source}", "none_yet": "not made yet (the hub makes it at its first "
+                          f"start, in {found.key_source})"}.get(found.key, f"{found.key}: {found.key_source}"),
+        "head file " + {"present": "readable", "none_yet": "not made yet (the first start in hold or enforce makes "
+                        "it)"}.get(found.head, found.head),
+        waiting,
+        f"request kinds that cannot be signed: {len(found.refused_kinds)}",
+    ]
+    if found.server_tools:
+        facts.append("tools from connected servers, admitted only while their server is connected: "
+                     + ", ".join(found.server_tools[:6])
+                     + (f" and {len(found.server_tools) - 6} more" if len(found.server_tools) > 6 else ""))
+    unseen = _set_only_in_the_hub(config, env)
+    if unseen:
+        facts.append(f"the running hub gets {', '.join(unseen)} from its own environment, which this shell does not "
+                     "have: run the doctor with the same values")
+    before = "before enforce: " if found.mode == "off" else ""
+    data = {"mode": found.mode, "checked_for": found.target, "problems": [problem.code for problem in found.problems],
+            "steps": [f"{before}{problem.text}: {problem.fix}" for problem in found.problems]}
+    detail = "; ".join(facts)
+    if not found.problems:
+        return Check("task_mediation", OK, "off:enforce_would_work" if found.mode == "off" else f"{found.mode}_ready",
+                     detail, data)
+    codes = ",".join(data["problems"])
+    if found.mode == "off":
+        return Check("task_mediation", OK, f"off:enforce_not_ready:{codes}", detail, data)
+    return Check("task_mediation", WARN, f"not_ready:{codes}", detail, data)
+
+
 def check_smoke(root: Path, *, enabled: bool, run=None) -> Check:
     if not enabled:
         return Check("smoke", SKIP, "skipped", "pass --smoke to run it (~30s)")
@@ -1852,6 +1940,7 @@ def run_doctor(root: Path = REPO_ROOT, *, env=None, opener=None,
     env = _canonical_env(env)
     to_hub = opener or hub_open
     readyz = check_readyz(to_hub, env=env)
+    config = check_config_sources(root, env, opener=to_hub, readyz=readyz)
     checks = [
         check_python(version_info),
         check_venv(root),
@@ -1864,8 +1953,9 @@ def run_doctor(root: Path = REPO_ROOT, *, env=None, opener=None,
         check_runtime_resolves(to_hub, readyz=readyz, env=env),
         check_provider_keys(to_hub, readyz=readyz, env=env, enabled=providers),
         check_voice(to_hub, readyz=readyz, env=env),
-        check_config_sources(root, env, opener=to_hub, readyz=readyz),
+        config,
         check_model_roles(env),
+        check_task_mediation(root, env, config=config),
         check_smoke(root, enabled=smoke, run=run),
         check_data_root_private(root, env),
         check_host_resources(root, env),

@@ -445,10 +445,13 @@ class TaskQueue:
                     self._conn = None
                 raise
 
-    def _initialize_locked(self) -> "TaskQueue":
+    def _connect(self) -> sqlite3.Connection:
         # check_same_thread=False: queue is accessed from asyncio.to_thread
         # helpers; the threading.Lock above serialises every operation.
-        self._conn = sqlite3.connect(self.db_path, check_same_thread=False, timeout=30.0)
+        return sqlite3.connect(self.db_path, check_same_thread=False, timeout=30.0)
+
+    def _initialize_locked(self) -> "TaskQueue":
+        self._conn = self._connect()
         self._conn.row_factory = sqlite3.Row
         self._conn.execute("PRAGMA busy_timeout=30000")
         # WAL + synchronous=NORMAL: the autonomy worker commits on every task

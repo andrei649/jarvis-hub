@@ -645,8 +645,9 @@ def test_report_serialises(healthy_root):
     assert all(set(c) - {"data", "help"} == {"name", "status", "reason", "detail"} for c in payload["checks"])
     assert all(("help" in c) == (c["status"] in (doctor.FAIL, doctor.WARN) and c["name"] in doctor.HELP_SECTIONS)
                for c in payload["checks"])
-    # H273: only the configuration table carries data, and it is names and layers
-    assert [c["name"] for c in payload["checks"] if "data" in c] == ["config_sources"]
+    # H273: the configuration table carries data (names and layers), and so does the task
+    # mediation row (DRA-59: what is missing before it can be turned on)
+    assert [c["name"] for c in payload["checks"] if "data" in c] == ["config_sources", "task_mediation"]
     buf = io.StringIO()
     print(doctor.format_report(report), file=buf)
     assert "Nerva doctor" in buf.getvalue()

@@ -521,6 +521,8 @@ Why this is yours: your September 1 decision keeps the mode off and leaves gate 
 
 It worked if both tasks ran once, the delete ran only after your decision, and the evidence stayed valid after the restart. Any refusal of an ordinary request is a defect. Note the task kind and the message.
 
+Before you turn the mode on for daily use, run `nerva doctor` on your real profile. Its row `task_mediation` says what is missing and which waiting tasks would be set aside.
+
 To undo: close the window and delete the folder `NervaMediationCheck`. If you ever need to stop the mode on a profile with real tasks, set `hold`, not `off`. `hold` keeps the receipts and stops execution.
 
 Record: date, revision, the four counters before and after the restart, and "B7 accepted for opt-in use" or "not accepted", in a dated file under `docs/decisions/` and on issue #818.

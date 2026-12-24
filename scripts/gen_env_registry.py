@@ -187,7 +187,8 @@ PURPOSES = {
     "SUBAGENT_SPAWN_LOG": "Persist structured audit records of spawned sub-agent runs.",
     "SYSTEM_PROFILE": "Active usage profile ('personal', 'developer', 'family', or 'enterprise').",
     "TASK_MAX_SECONDS": "Hard wall-clock timeout in seconds for a single queued autonomy task.",
-    "TASK_MEDIATION": "Persistence mode ('off', 'shadow', 'hold', 'enforce') for Ultron task mediation receipts.",
+    "TASK_MEDIATION": "Whether a queued task needs a signed record to run: 'off' (default), 'hold' or 'enforce'; "
+                      "'enforce' needs NERVA_ACTION_KERNEL=1. `nerva doctor` says whether it would work.",
     "TERMINAL_CHECKPOINTS": "Capture H011 file checkpoints around governed local terminal commands.",
     "TERMINAL_TARGETS": "Arms the gated terminal_run tool: after an approval, a command runs on a docker target, on "
                         "the local host when NERVA_TERMINAL_LOCAL_HOST is on, or on an SSH target when "

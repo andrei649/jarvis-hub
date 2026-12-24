@@ -1192,6 +1192,7 @@ class Orchestrator:
         from .autonomy.mediation_head_store import (
             make_task_mediation_anchor,
             resolve_task_mediation_mode,
+            warn_if_starting_mode_refuses,
         )
         from .autonomy.consent_head_store import make_consent_head_anchor
         from .autonomy.terminal_consent_categories import terminal_consent_catalog
@@ -1213,6 +1214,7 @@ class Orchestrator:
             consent_categories=terminal_consent_catalog(),
             consent_head_anchor=make_consent_head_anchor(),
         )
+        warn_if_starting_mode_refuses(self.autonomy_queue.mediation_mode)
         self.autonomy_prefs = PreferenceStore()
         # Mission Workspaces (0.32): persistent long-horizon workspaces — goal,
         # plan, budget, pause/resume, on-disk artifacts + an append-only event
