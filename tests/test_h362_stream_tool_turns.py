@@ -225,7 +225,7 @@ async def chat(hub, monkeypatch):  # noqa: F811
             SimpleNamespace(content=json.dumps(got.body).encode(), stream=got.stream)))
         return row
 
-    async def ask(message="How many stamps are there?", gated=False, path="/chat/stream"):
+    async def ask(message="How many stamps are there?", gated=False, path="/chat/stream", required=("note",)):
         async def stamp(args):
             rig.stamped.append(args)
             return {"receipt": "one-stamp"}
@@ -236,7 +236,7 @@ async def chat(hub, monkeypatch):  # noqa: F811
 
         rpc = ToolRPCServer(enqueue=enqueue)
         rpc.register_tool("stamp", stamp, description="Make one stamp.", gated=gated, input_schema={
-            "type": "object", "properties": {"note": {"type": "string"}}, "required": ["note"],
+            "type": "object", "properties": {"note": {"type": "string"}}, "required": list(required),
             "additionalProperties": False})
         for agent in hub.orch.agents.values():
             agent.tool_runtime = AgentToolRuntime(rpc, enabled=lambda: True)
@@ -357,6 +357,30 @@ async def test_a_call_that_broke_off_is_never_run(chat, name):
     assert chat.text().rstrip().endswith(end["text"].strip())
 
 
+def bare_call(finish):
+    """A call whose name arrived and whose arguments did not."""
+    yield {"choices": [{"index": 0, "delta": {"tool_calls": [
+        {"index": 0, "id": "call-1", "function": {"name": "stamp", "arguments": ""}}]}}]}
+    if finish:
+        yield {"choices": [{"index": 0, "delta": {}, "finish_reason": finish}]}
+    yield "[DONE]"
+
+
+@pytest.mark.parametrize(("name", "frames", "runs"), [
+    ("openrouter", lambda: bare_call("length"), False),
+    ("openrouter", lambda: bare_call(None), False),
+    ("openrouter", lambda: bare_call("tool_calls"), True),
+    ("anthropic", lambda: [frame | {"delta": {"stop_reason": "max_tokens"}} if frame["type"] == "message_delta"
+                           else frame for frame in claude_frames((), [("call-1", "stamp", "")])], False),
+    ("anthropic", lambda: claude_frames((), [("call-1", "stamp", "")]), True),
+])
+async def test_a_call_cut_off_before_its_arguments_is_not_a_call_without_any(chat, name, frames, runs):
+    """The reply's length limit may fall right after the tool's name, and the tool needs no argument."""
+    chat.on(name, lambda request: sse(frames()), (ANSWER,))
+    assert (await chat.ask(required=()))["text"] == FINAL
+    assert chat.stamped == ([{}] if runs else [])
+
+
 @pytest.mark.parametrize("name", ["anthropic", "openrouter"])
 async def test_a_connection_lost_in_the_middle_is_a_failed_call(chat, name):
     chat.on(name, lambda request: sse(CUT[name](), after=httpx.ReadError("cut")))
@@ -368,6 +392,8 @@ OVERLOADED = {
     "anthropic": {"type": "error", "error": {"type": "overloaded_error", "message": "Overloaded"}},
     "gemini": {"error": {"code": 503, "message": "The model is overloaded.", "status": "UNAVAILABLE"}},
     "openrouter": {"error": {"code": 502, "message": "Provider returned error"}, "choices": []},
+    "openai-responses": {"type": "error", "code": "rate_limit_exceeded", "message": "slow down"},
+    "xai": {"type": "response.failed", "response": {"status": "failed", "error": {"code": "server_error"}}},
 }
 
 
@@ -375,8 +401,9 @@ OVERLOADED = {
 @pytest.mark.parametrize("name", OVERLOADED)
 async def test_an_overload_inside_the_answer_moves_on_to_the_next_model(chat, name, written):
     from tests.test_h374_provider_chain import CLAUDE, GEMINI, claude_row, gemini_row
-    start = {"anthropic": claude_frames, "gemini": gemini_frames, "openrouter": chat_frames}[name]
-    begun = list(start(NARRATION))[:4] if written else []
+    begun = [frame for frame in WIRES[name][1](NARRATION) if _word(frame)] if written else []
+    if name == "anthropic" and written:
+        begun = list(claude_frames(NARRATION))[:4]
     second = "gemini" if name == "anthropic" else "anthropic"
     chat.on(name, lambda request: sse([*begun, OVERLOADED[name]]))
     order(gemini_row() if second == "gemini" else claude_row())
@@ -563,6 +590,20 @@ def built(frames):
         partial = block.pop("partial")
         body["content"].append({**block, "input": json.loads(partial)} if partial else block)
     return body
+
+
+async def test_thinking_goes_back_to_its_own_call_and_never_into_another_reply(chat):
+    """Some servers with Claude's interface count their call ids from zero in every answer."""
+    again = ("call-1", "stamp", json.dumps({"note": "again"}))
+    chat.on("anthropic-compatible", lambda request: sse(claude_frames(NARRATION, [STAMP], thinking="first plan")),
+            lambda request: sse(claude_frames((), [again], thinking="second plan")), (ANSWER,),
+            (NARRATION, [STAMP]), (ANSWER,))
+    await chat.ask()
+    asked = [json.dumps(row["content"]) for row in chat.sent[2]["messages"] if row["role"] == "assistant"]
+    assert "first plan" in asked[0] and "second plan" not in asked[0] and "first plan" not in asked[1]
+    # The next reply's model wrote no thinking under the same id.
+    await chat.ask()
+    assert len(chat.sent) == 5 and "plan" not in json.dumps(chat.sent[4]["messages"][-2:])
 
 
 async def test_claude_continues_another_models_call_without_a_thinking_budget(chat, monkeypatch):

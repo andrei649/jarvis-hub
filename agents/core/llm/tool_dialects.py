@@ -953,7 +953,7 @@ def gemini_tool_calls(
     return raw_calls, signatures
 
 
-def remember_thought_signatures(store: dict[str, Any], signatures: Mapping[str, Any]) -> None:
+def remember_thought_signatures(store: dict[Any, Any], signatures: Mapping[Any, Any]) -> None:
     """Keep the most recent signatures only; the loop is bounded, the store must be too."""
     store.update(signatures)
     while len(store) > _GEMINI_THOUGHT_SIGNATURE_LIMIT:

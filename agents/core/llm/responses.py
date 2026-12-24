@@ -35,7 +35,7 @@ from .responses_dialect import (
     parse_response,
 )
 from .tool_protocol import ToolTurn
-from .tool_stream import LiveText
+from .tool_stream import LiveText, StreamBroken
 from .usage_context import report_text_usage
 
 ENDPOINT = "https://api.openai.com/v1/responses"
@@ -48,6 +48,19 @@ MAX_EVENTS = 10000
 MAX_TOOL_STREAM = 32 * 1024 * 1024
 MAX_TOOL_EVENTS = 200_000
 TIMEOUT = 120
+#: H374: the HTTP status an error inside a stream stands for, by its code; any other is a broken answer.
+STREAM_ERROR_STATUS = {"rate_limit_exceeded": 429, "insufficient_quota": 429, "server_error": 500,
+                       "server_is_overloaded": 503, "overloaded": 503}
+
+
+def _stream_error(event):
+    """The provider's own error event as an exception."""
+    response = event.get("response")
+    for error in (event.get("error"), response.get("error") if isinstance(response, dict) else None, event):
+        code = error.get("code") if isinstance(error, dict) else None
+        if isinstance(code, str) and code in STREAM_ERROR_STATUS:
+            return StreamBroken("the provider ended its answer with an error", status=STREAM_ERROR_STATUS[code])
+    return ResponsesRefused()
 
 
 class ResponsesBackend(AdmittedClientMixin, LLMBackend):
@@ -286,7 +299,7 @@ class ResponsesBackend(AdmittedClientMixin, LLMBackend):
                             if terminal.content != "".join(full):
                                 raise ResponsesRefused()
                         elif kind in {"error", "response.failed", "response.incomplete"}:
-                            raise ResponsesRefused()
+                            raise _stream_error(event)
                     if len(buffer) > max_event:
                         raise ResponsesRefused()
         return "".join(full), terminal, bool(buffer.strip())

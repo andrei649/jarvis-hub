@@ -140,8 +140,9 @@ keeps the answer alone, as before.
   same. If the connection breaks in the middle of a call, nothing runs and the chat says so.
 - When `security.guardrails_mode` is `REDACT` or `BLOCK`, a reply is read whole before
   any of it is shown, so it does not stream.
-- A compatible server that refuses to stream a request with tools is asked again for the
-  whole answer. Until the hub restarts or changes provider, it is then asked that way.
+- OpenRouter, or a server with its interface (your own too), that refuses to stream a
+  request with tools is asked again for the whole answer. Until the hub restarts or
+  changes provider, it is then asked that way.
 
 ## Order the fallback models
 

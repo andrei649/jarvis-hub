@@ -20,7 +20,7 @@ import httpx
 
 from .base import ThinkingStreamFilter, _emit
 from .provider_errors import read_error_head
-from .repetition_guard import RepetitionStreamGuard
+from .repetition_guard import RepetitionStreamGuard, is_truncated_finish
 
 #: More than any model's output with its framing: a call's arguments come a token per frame.
 MAX_STREAM_BYTES = 32 * 1024 * 1024
@@ -219,6 +219,10 @@ class AnthropicTurn:
                     self._blocks[at]["input"] = json.loads(text)
                 except ValueError:
                     self._blocks[at]["input"] = text      # no object: the call boundary refuses it
+        last = max(self._blocks, default=None)
+        if (last is not None and is_truncated_finish(self._stop) and self._blocks[last].get("type") == "tool_use"
+                and not self._arguments.get(last, "").strip()):
+            self._blocks[last]["input"] = ""                  # cut off before its arguments: no call either
         if not self._counted:
             self._usage.pop("output_tokens", None)
         return {"content": [self._blocks[at] for at in sorted(self._blocks)],
@@ -348,8 +352,11 @@ class ChatTurn:
         return self._finish is not None or self.done and self.began
 
     def body(self) -> dict:
+        cut = self._finish in (None, "content_filter") or is_truncated_finish(self._finish)
         for call in self._calls:
-            call["function"]["arguments"] = call["function"]["arguments"] or "{}"
+            # A call without arguments; the last one of an answer that was cut off may only lack them yet.
+            if not call["function"]["arguments"] and not (cut and call is self._calls[-1]):
+                call["function"]["arguments"] = "{}"
         body: dict[str, Any] = {"choices": [{"finish_reason": self._finish, "message": {
             "content": "".join(self._content), "tool_calls": self._calls}}]}
         if self._usage is not None:

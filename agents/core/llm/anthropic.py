@@ -149,8 +149,9 @@ class ClaudeBackend(AdmittedClientMixin, LLMBackend):
     # tool_dialects (Hermes absorption, wave 0.1).
     supports_tools = True
     streams_tool_turns = True
-    #: H362 — per model, the thinking of the latest tool turns, sent back with their results.
-    _thought_turns: dict[str, dict[str, Any]] | None = None
+    #: H362 — per model, the thinking of the latest tool turns, by the run of the tool loop and
+    #: the id of the first call: some servers use the same ids again in every answer.
+    _thought_turns: dict[str, dict[Any, Any]] | None = None
     # H297: a tool_result block carries image blocks, so a multimodal tool result
     # reaches the model as images (tool_dialects.anthropic_messages).
     supports_tool_result_images = True
@@ -317,7 +318,7 @@ class ClaudeBackend(AdmittedClientMixin, LLMBackend):
         rows = HOOK_PROFILE_MESSAGE_ROWS if hooked else BUILTIN_PROFILE_MESSAGE_ROWS
         system, converted = anthropic_messages(
             prepare_profile_messages(profile, messages, maximum=maximum, rows=rows),
-            thinking=(self._thought_turns or {}).get(model))
+            thinking=self._own_thinking(model))
         payload: dict[str, Any] = {
             "model": model,
             "max_tokens": cloud_cap(max_tokens),
@@ -336,6 +337,22 @@ class ClaudeBackend(AdmittedClientMixin, LLMBackend):
             # The API refuses a thinking budget over a call that shows no thinking.
             payload.pop("thinking")
         return payload, profile
+
+    def _own_thinking(self, model: str) -> dict[str, Any]:
+        """What this run of the tool loop kept of *model*'s thinking; never another chat's."""
+        from ..tool_rpc import current_tool_turn
+
+        run, kept = current_tool_turn(), (self._thought_turns or {}).get(model, {})
+        return {call: blocks for (owner, call), blocks in kept.items() if owner == run}
+
+    def _keep_thinking(self, model: str, thought: dict[str, Any]) -> None:
+        from ..tool_rpc import current_tool_turn
+
+        self._thought_turns = self._thought_turns or {}
+        kept, run = self._thought_turns.setdefault(model, {}), current_tool_turn()
+        # An id used again in the run stays with its first call: the loop gives the later one a new id.
+        remember_thought_signatures(
+            kept, {(run, call): blocks for call, blocks in thought.items() if (run, call) not in kept})
 
     def _after_held(self, lease: AuthLease, tried: dict, exc: ProviderRateLimited) -> AuthLease | None:
         """Cool a key the shared 429 guard holds for its whole hold, and answer the next usable
@@ -482,8 +499,7 @@ class ClaudeBackend(AdmittedClientMixin, LLMBackend):
             return ToolTurn(content=error)
         blocks = data.get("content") or []
         if thought := anthropic_thought_turn(blocks):
-            self._thought_turns = self._thought_turns or {}
-            remember_thought_signatures(self._thought_turns.setdefault(model, {}), thought)
+            self._keep_thinking(model, thought)
         content = self._finalize_cloud(anthropic_text(blocks), data.get("stop_reason"), model)
         if live is not None:
             await live.settle(content)
