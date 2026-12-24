@@ -95,6 +95,56 @@ async def test_profile_restart_search_and_dormant_session_removal(profile, monke
 
 
 @pytest.mark.asyncio
+async def test_the_relevant_passage_ranks_first_as_in_a_documented_embedding_lookup(profile, monkeypatch):
+    """Three synthetic passages and one question in other words. The documented lookup (Chroma's
+    ``collection.query``: embed the question, sort the passages by squared distance) and Nerva's
+    search give the same order, before and after the store is opened again."""
+    import json
+
+    from agents.core.routers import memory_kg
+
+    question = "Where do I leave the spare keys?"
+    meaning = {                                     # unit vectors: what a model would say each is about
+        "Leave the car in the garage before the snow.": (0.28, 0.96),          # shares words, not meaning
+        "A second set for the front door hangs by the boiler.": (0.96, 0.28),
+        "The ferry timetable changes in spring.": (0.0, 1.0),
+        question: (1.0, 0.0),
+    }
+    passages = [text for text in meaning if text != question]
+    relevant = passages[1]                          # neither the oldest nor the newest one stored
+
+    def embed(request):
+        text = json.loads(request.content)["input"]
+        return httpx.Response(200, json={"data": [
+            {"embedding": [*meaning[text], *([0.0] * (EMBEDDING_DIM - 2))]}]})
+
+    monkeypatch.setenv("EMBED_BACKEND", "lmstudio")
+    with httpx.Client(base_url="http://127.0.0.1:1234", transport=httpx.MockTransport(embed)) as client:
+        embedder = Embedder(backend="lmstudio", model="trial", http_client=client, max_retries=0)
+        monkeypatch.setattr(Embedder, "from_env", lambda: embedder)
+        asked = embedder.embed(question)
+        documented = sorted(passages, key=lambda text: sum(
+            (a - b) ** 2 for a, b in zip(embedder.embed(text), asked, strict=True)))
+        assert documented[0] == relevant
+
+        first = manager()
+        ids = {text: await first.remember(text, metadata={"source": "fixture"}) for text in passages}
+        assert all(ids.values()) and len(set(ids.values())) == 3
+        for memory in (first, manager()):           # the second one opens the file again
+            assert memory.vector_backend == "sqlite" and len(memory.vectors) == 3
+            hits = await memory.recall(question)
+            assert [hit.id for hit in hits] == [ids[text] for text in documented]
+            assert [hit.payload["metadata"]["text"] for hit in hits] == documented
+            assert all(hit.sources == ["vector"] for hit in hits)
+            assert hits[0].score > hits[1].score > hits[2].score
+            assert [hit.id for hit in await memory.recall(question, top_k=1)] == [ids[relevant]]
+            # The same search as the owner's memory page asks for it.
+            monkeypatch.setattr(memory_kg, "get_orch", lambda memory=memory: SimpleNamespace(memory=memory))
+            shown = json.loads((await memory_kg.memory_search(q=question, top_k=3)).body)["results"]
+            assert [(row["id"], row["sources"]) for row in shown] == [(ids[text], ["vector"]) for text in documented]
+
+
+@pytest.mark.asyncio
 async def test_persistent_store_rejects_hash_fallback_and_changed_endpoint(profile, monkeypatch):
     monkeypatch.setenv("EMBED_BACKEND", "lmstudio")
     sent = []
