@@ -80,7 +80,9 @@ def run_helper(runner: Runner, argv: list[str], *, credential: str,
         env["OP_CACHE"] = "false"
     if extra_env:
         env.update(extra_env)
-    return runner(argv, env=env, capture_output=True, text=True, encoding="utf-8",
+    from agents.core.security import program_door
+
+    return runner(argv, env=program_door.environment(env, "secret-source"), capture_output=True, text=True, encoding="utf-8",
                   errors="replace", timeout=min(max(float(timeout), 0.1), 30.0),
                   stdin=subprocess.DEVNULL)
 

@@ -7,7 +7,7 @@ from dataclasses import dataclass
 
 import httpx
 
-from agents.core import chatgpt_connection
+from agents.core import chatgpt_connection, outbound
 from agents.core.action_origin import DEFAULT_ACTION_ORIGIN, current_action_origin
 from agents.core.chat_cloud_history import (
     check_cloud_call,
@@ -108,7 +108,7 @@ class ChatGPTPlanBackend(ResponsesBackend):
             trust = verify_for(_PROVIDER, ENDPOINT)
             if trust is False:
                 raise DataHandlingRefused("ChatGPT plan requires verified TLS")
-            transport = httpx.AsyncHTTPTransport(verify=trust, trust_env=False, retries=0)
+            transport = outbound.transport(verify=trust, public=True)
         elif type(transport) is not httpx.MockTransport:
             raise ResponsesRefused()
         self.model = model

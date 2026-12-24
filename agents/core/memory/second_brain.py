@@ -23,7 +23,7 @@ from pathlib import Path
 
 from agents.core.env_config import env_flag, env_str
 from agents.core.mcp.client import stdio_env_baseline
-from agents.core.security import child_network
+from agents.core.security import child_network, program_door
 from agents.core.security.rag_guard import MemorySnippet, wrap_memory
 from agents.core.tool_rpc import ToolRPCValidationError
 
@@ -245,7 +245,7 @@ def start_memory_copilot() -> bool:
     try:
         # Fixed owner-configured local script and interpreter argv; never a shell.
         _COPILOT_PROCESS = subprocess.Popen(  # nosec B603
-            [str(python), str(sibling)], cwd=str(sibling.parent), env=_child_env(),
+            [str(python), str(sibling)], cwd=str(sibling.parent), env=program_door.environment(_child_env(), "second-brain"),
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             creationflags=flags,
         )

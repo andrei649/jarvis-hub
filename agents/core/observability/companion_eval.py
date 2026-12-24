@@ -439,10 +439,10 @@ def _arg_value(argv: list[str], name: str, default: str | None = None) -> str | 
 def _openai_chat_runner(base_url: str, model: str,
                         timeout: float = 60.0) -> Callable[[str], Awaitable[str]]:
     import urllib.parse
-    import urllib.request
 
-    # The urlopen blacklist concern is file:// / custom schemes reaching the
-    # opener; the lane only ever talks to an operator-configured HTTP endpoint
+    from agents.core.llm.egress import llm_sync_client
+
+    # The lane only ever talks to an operator-configured HTTP endpoint
     # (Ollama / LM Studio), so anything else is rejected before a request exists.
     scheme = urllib.parse.urlsplit(base_url).scheme
     if scheme not in ("http", "https"):
@@ -455,11 +455,8 @@ def _openai_chat_runner(base_url: str, model: str,
             "messages": [{"role": "user", "content": prompt}],
             "temperature": 0.2,
         }).encode()
-        req = urllib.request.Request(
-            url, data=body, headers={"Content-Type": "application/json"})
-        with urllib.request.urlopen(  # noqa: S310  # nosec B310  # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected — scheme allow-listed to http(s) above; operator-configured local endpoint
-                req, timeout=timeout) as resp:
-            data = json.loads(resp.read().decode("utf-8", "replace"))
+        with llm_sync_client("openai-compatible", base_url=base_url, timeout=timeout) as client:
+            data = client.post(url, content=body, headers={"Content-Type": "application/json"}).raise_for_status().json()
         choices = data.get("choices") or []
         message = (choices[0].get("message") or {}) if choices else {}
         return str(message.get("content") or "")

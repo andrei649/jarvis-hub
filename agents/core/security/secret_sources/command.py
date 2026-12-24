@@ -426,7 +426,9 @@ def _environment(adapter: Adapter, token: str | None) -> dict[str, str]:
     env["NO_COLOR"] = "1"
     if token and adapter.token and adapter.token != STDIN:
         env[adapter.token] = token
-    return env
+    from agents.core.security import program_door
+
+    return program_door.environment(env, "secret-source")
 
 
 def adapter_for(cfg: dict, ident: object) -> tuple[Adapter, str]:

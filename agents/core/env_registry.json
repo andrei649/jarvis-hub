@@ -814,7 +814,7 @@
     "takes_effect": "after a restart of the hub",
     "set_in": "a .env file or the process environment"
    },
-   "section": "TLS trust (only needed behind a proxy that inspects HTTPS)",
+   "section": "The way out (only needed behind a proxy; docs/PROXY.md)",
    "purpose": "A PEM of extra CA roots for plugin and model egress. Without it, behind a corporate MITM or an inspecting VPN, every outbound call fails and web_search answers \"0 results\" instead of saying why. It only ADDS trust.",
    "required_when": "",
    "doc": ".env.example, docs/FLAGS.md"
@@ -3171,6 +3171,27 @@
    "required_when": "",
    "doc": ".env.example"
   },
+  "NERVA_NO_PROXY": {
+   "aliases": [
+    "JARVIS_NO_PROXY"
+   ],
+   "namespace": "hub",
+   "type": "list",
+   "default": null,
+   "default_rule": "none: this computer, the home network and what NO_PROXY names go past the proxy",
+   "default_varies": false,
+   "applies": {
+    "feature": "The way out",
+    "when": "a proxy is declared",
+    "platform": "any",
+    "takes_effect": "after a restart of the hub",
+    "set_in": "a .env file or the process environment"
+   },
+   "section": "The way out (only needed behind a proxy; docs/PROXY.md)",
+   "purpose": "More that goes past the proxy: names, addresses or networks, separated by commas (NO_PROXY counts too).",
+   "required_when": "",
+   "doc": ".env.example"
+  },
   "NERVA_OIDC_CLIENT_ID": {
    "aliases": [
     "JARVIS_OIDC_CLIENT_ID"
@@ -3905,6 +3926,48 @@
    "purpose": "Signed model-provider package installation (default off): on, the owner may stage, review, promote or revoke a signed provider package (promotion also needs the Action Kernel); off, every lifecycle call is refused.",
    "required_when": "",
    "doc": "docs/FLAGS.md"
+  },
+  "NERVA_PROXY": {
+   "aliases": [
+    "JARVIS_PROXY"
+   ],
+   "namespace": "hub",
+   "type": "credential",
+   "default": null,
+   "default_rule": "computed: HTTPS_PROXY, HTTP_PROXY and ALL_PROXY of this computer, else no proxy",
+   "default_varies": false,
+   "applies": {
+    "feature": "The way out",
+    "when": "always",
+    "platform": "any",
+    "takes_effect": "after a restart of the hub",
+    "set_in": "a .env file or the process environment"
+   },
+   "section": "The way out (only needed behind a proxy; docs/PROXY.md)",
+   "purpose": "One proxy for everything Nerva opens to the internet, programs and the browser included: http://host:port or https://host:port, with user:password@ before the host when it asks for one.",
+   "required_when": "",
+   "doc": ".env.example, docs/FLAGS.md"
+  },
+  "NERVA_PROXY_RESOLVES": {
+   "aliases": [
+    "JARVIS_PROXY_RESOLVES"
+   ],
+   "namespace": "hub",
+   "type": "flag",
+   "default": false,
+   "default_rule": "",
+   "default_varies": false,
+   "applies": {
+    "feature": "The way out",
+    "when": "a proxy is declared",
+    "platform": "any",
+    "takes_effect": "after a restart of the hub",
+    "set_in": "a .env file or the process environment"
+   },
+   "section": "The way out (only needed behind a proxy; docs/PROXY.md)",
+   "purpose": "1: this computer cannot look up names of the internet, only the proxy can.",
+   "required_when": "",
+   "doc": ".env.example, docs/FLAGS.md"
   },
   "NERVA_RATE_LIMIT": {
    "aliases": [
@@ -4993,7 +5056,7 @@
     "takes_effect": "after a restart of the hub",
     "set_in": "a .env file or the process environment"
    },
-   "section": "TLS trust (only needed behind a proxy that inspects HTTPS)",
+   "section": "The way out (only needed behind a proxy; docs/PROXY.md)",
    "purpose": "Model provider ids or hosts (comma-separated) whose clients skip certificate checking — only for a LAN model server on a self-signed certificate. Each such client logs a WARNING; NERVA_HARDENED=1 ignores the list.",
    "required_when": "",
    "doc": ".env.example, docs/FLAGS.md"
@@ -9601,7 +9664,7 @@
    "namespace": "other",
    "type": "credential",
    "default": null,
-   "default_rule": "none: the hub's HTTPS_PROXY if set, else a direct connection",
+   "default_rule": "none: the bot goes out like the rest of the hub (NERVA_PROXY)",
    "default_varies": false,
    "applies": {
     "feature": "Telegram",

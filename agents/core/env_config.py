@@ -563,6 +563,8 @@ HUB_ENV_SUFFIXES = frozenset({
     "WORKFLOW_PERSIST", "WRITEBACK_LIVE",
     # G16: channel media delivery (H070).
     "MEDIA_DELIVERY_DIRS", "MEDIA_DELIVERY_MAX_BYTES",
+    # H281: the declared way out.
+    "PROXY", "NO_PROXY", "PROXY_RESOLVES",
     # G21: the owner's HUD file browser (H142).
     "FILE_BROWSER_DIRS", "FILE_BROWSER_MAX_BYTES",
     # G17: owner event hooks (H163/H021/H514/H408).

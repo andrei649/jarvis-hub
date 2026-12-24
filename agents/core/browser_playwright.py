@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
+from agents.core import outbound
 from agents.core.browser_profile import create_owned_profile, remove_owned_profile
 from agents.core.browser_transport import (
     ALLOWED_SCHEMES,
@@ -37,6 +38,7 @@ from agents.core.browser_transport import (
     is_private_host_literal,
 )
 from agents.core.env_config import env_str
+from agents.core.security import program_door
 
 logger = logging.getLogger("jarvis.browser.playwright")
 
@@ -195,6 +197,7 @@ class PlaywrightBrowserDriver:
         self._ownership_observer = None
         self._transport: PinnedResolver | None = None
         self._launched_hosts: frozenset[str] = frozenset()
+        self._door_ticket = ''
         self._profile_dir: Path | None = None
         self._profile_identity: dict | None = None
         self.blocked_requests: deque[dict] = deque(maxlen=_BLOCK_LOG_SIZE)
@@ -511,8 +514,13 @@ class PlaywrightBrowserDriver:
                     self._owned_child = child
                 browser_type = getattr(self._playwright, self.browser_name)
                 launch_args: list[str] = []
+                proxy: dict[str, Any] = {}
                 if self._transport is not None:
-                    launch_args = list(self._transport.launch_args(self.browser_name))
+                    if outbound.policy().declared:      # H281: through the hub's door, for the hosts of this run only
+                        way = await asyncio.to_thread(program_door.browser_way, self._transport.snapshot()['pins'])
+                        if way is not None:
+                            proxy['proxy'], self._door_ticket = way
+                    launch_args = list(self._transport.launch_args(self.browser_name, **({'door': True} if proxy else {})))
                     self._launched_hosts = frozenset(self._transport.pinned_hosts())
                 # A fresh, dedicated profile per run: cookies, storage, and history
                 # never touch (or leak from) the owner's own browser profile.
@@ -522,8 +530,9 @@ class PlaywrightBrowserDriver:
                 self._context = await browser_type.launch_persistent_context(
                     str(self._profile_dir),
                     headless=self.headless,
-                    args=[*launch_args, '--no-proxy-server', '--disable-background-networking',
+                    args=[*launch_args, *([] if proxy else ['--no-proxy-server']), '--disable-background-networking',
                           '--disable-features=WebRTC'],
+                    **proxy,
                     **({'channel': self.channel} if self.channel else {}),
                     **({'executable_path': self.executable_path}
                        if self.executable_path else {}),
@@ -686,6 +695,9 @@ class PlaywrightBrowserDriver:
             self._console_page = None
         self._clear_console()
         self._page = None
+        if self._door_ticket:
+            program_door.DOOR.forget(self._door_ticket)
+            self._door_ticket = ''
         failures = []
         for attr, method_name in (('_context', 'close'), ('_browser', 'close'),
                                   ('_playwright', 'stop')):

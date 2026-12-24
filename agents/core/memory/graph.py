@@ -8,6 +8,7 @@ from typing import Optional
 import httpx
 
 from agents.core.env_config import env_plain, env_str
+from agents.core.outbound import sync_client_options
 from agents.core.secret_refs import reference_in_env
 from agents.core.validation import (
     coerce_kg_label,
@@ -278,7 +279,7 @@ class Neo4jGraph(KnowledgeGraph):
         # database and a listener that isn't Neo4j all fail it, because only a 200
         # whose body carries no `errors` counts as connected.
         try:
-            with httpx.Client(timeout=httpx.Timeout(5.0)) as client:
+            with httpx.Client(timeout=httpx.Timeout(5.0), **sync_client_options(base_url=self._tx_url)) as client:
                 resp = client.post(
                     self._tx_url,
                     json={"statements": [{"statement": "RETURN 1"}]},
@@ -305,7 +306,7 @@ class Neo4jGraph(KnowledgeGraph):
             self._tls.error = "unreachable"
             return []
         try:
-            with httpx.Client(timeout=httpx.Timeout(10.0)) as client:
+            with httpx.Client(timeout=httpx.Timeout(10.0), **sync_client_options(base_url=self._tx_url)) as client:
                 resp = client.post(
                     self._tx_url,
                     json={"statements": statements},
@@ -586,7 +587,7 @@ class Neo4jGraph(KnowledgeGraph):
                 "graph still holds your data — do not report this forget as complete."
             )
         try:
-            with httpx.Client(timeout=httpx.Timeout(30.0)) as client:
+            with httpx.Client(timeout=httpx.Timeout(30.0), **sync_client_options(base_url=self._tx_url)) as client:
                 resp = client.post(
                     self._tx_url,
                     json={"statements": [{"statement": "MATCH (n) DETACH DELETE n"}]},

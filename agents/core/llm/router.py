@@ -10,6 +10,8 @@ from typing import Optional
 
 import httpx
 
+from agents.core.outbound import client_options
+
 from . import local_keys
 from .base import LLMBackend, OllamaBackend
 from .moe_routing import is_reasoning_model
@@ -175,8 +177,8 @@ class LLMRouter:
         origin = local_keys.origin_of(url)
         try:
             plain = url.lower().startswith("http://")
-            async with httpx.AsyncClient(timeout=3.0, verify=_TRUSTS_NOBODY if plain else True,
-                                         event_hooks={"request": [local_keys.authorize]}) as c:
+            async with httpx.AsyncClient(timeout=3.0, event_hooks={"request": [local_keys.authorize]}, **client_options(
+                    verify=_TRUSTS_NOBODY if plain else None, base_url=url)) as c:
                 resp = await c.get(url)
             if resp.status_code in (401, 403):
                 if origin not in self.key_refused:
@@ -210,7 +212,8 @@ class LLMRouter:
         """
         backend = self._backend
         try:
-            async with httpx.AsyncClient(timeout=3.0, event_hooks={"request": [local_keys.authorize]}) as c:
+            async with httpx.AsyncClient(timeout=3.0, event_hooks={"request": [local_keys.authorize]},
+                                         **client_options(base_url=url)) as c:
                 resp = await c.get(url)
                 if resp.status_code != 200:
                     return None

@@ -39,6 +39,7 @@ BUILTIN_SAMPLES = {
     "github_token": "ghp_" + "a" * 36,
     "password_assignment": 'pwd:"abcd"',
     "db_connection_string": "redis://u:p@h",
+    "url_login": "http://ana:hunter22@h",
     "private_key": "-----BEGIN RSA PRIVATE KEY-----",
     "slack_token": "xoxb-0123456789",
     "stripe_key": "sk_test_" + "a" * 20,

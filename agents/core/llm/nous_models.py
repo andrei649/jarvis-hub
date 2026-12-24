@@ -20,6 +20,7 @@ from typing import Any
 
 import httpx
 
+from agents.core import outbound
 from agents.core.paths import data_path
 
 from .nous_auth import NousAuthError, NousCredentials, _url
@@ -71,9 +72,7 @@ def wire_mode(model: str, configured: str = "chat") -> str:
 
 
 def _transport_factory() -> httpx.AsyncBaseTransport:
-    from agents.core.tls_trust import tls_verify
-
-    return httpx.AsyncHTTPTransport(verify=tls_verify(), trust_env=False, retries=0)
+    return outbound.transport(public=True)
 
 
 class _GuardedTransport(httpx.AsyncBaseTransport):

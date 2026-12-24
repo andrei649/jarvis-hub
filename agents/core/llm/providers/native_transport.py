@@ -16,6 +16,7 @@ from dataclasses import dataclass
 import httpcore
 import httpx
 
+from agents.core import outbound
 from agents.core.turn_usage import physical_transport_entry, record_dispatch
 
 from .. import cloud_ledger
@@ -312,8 +313,7 @@ class AdmittedNativeTransport(httpx.AsyncBaseTransport):
                 if type(self.inner) is httpx.MockTransport:
                     attempt_inner = self.inner
                 else:
-                    attempt_inner = httpx.AsyncHTTPTransport(
-                        verify=trust, trust_env=False)
+                    attempt_inner = outbound.transport(verify=trust)
                 entered = True
                 entry = physical_transport_entry(request)
                 show_wire_request(wire)
@@ -510,7 +510,7 @@ def native_admitted_client(profile, credential, model, *, timeout=120.0, inner=N
         trust = verify_for(profile.id, profile.default_base_url)
         if trust is False:
             raise ProviderHookRuntimeError('native_egress_unavailable')
-        inner = httpx.AsyncHTTPTransport(verify=trust, trust_env=False)
+        inner = outbound.transport(verify=trust)
     guard = AdmittedNativeTransport(profile, credential, model, inner, selected=selected)
     async def mark(request):
         mark_admitted_request(request)

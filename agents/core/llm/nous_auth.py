@@ -20,6 +20,7 @@ from urllib.parse import parse_qs, parse_qsl, unquote, urlsplit
 
 import httpx
 
+from agents.core import outbound
 from agents.core.env_config import process_env
 
 from .nous_credentials import NousAuthStore, usable_inference_token
@@ -200,9 +201,7 @@ def _nonempty(value: Any, *, limit: int = 4096) -> str | None:
 
 def _transport_factory() -> httpx.AsyncBaseTransport:
     """Native default; tests may replace this with a synthetic MockTransport."""
-    from agents.core.tls_trust import tls_verify
-
-    return httpx.AsyncHTTPTransport(verify=tls_verify(), trust_env=False, retries=0)
+    return outbound.transport(public=True)
 
 
 class _GuardedTransport(httpx.AsyncBaseTransport):

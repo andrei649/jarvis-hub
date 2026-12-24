@@ -72,9 +72,21 @@ def instrument_native_proxies(monkeypatch):
     return direct, proxied
 
 
-@pytest.mark.parametrize('provider', ['lm-studio','ollama','openai-compatible'])
+def test_a_judge_elsewhere_is_reached_by_the_declared_way(monkeypatch):
+    """H281: what is not at home goes through the one declared proxy, which is no proxy that somebody slipped in."""
+    from agents.core.llm.direct_transport import require_direct_async_transport
+    from agents.core.outbound import is_the_owners_way
+
+    endpoint = configure(monkeypatch, 'openai-compatible', remote=True)
+    monkeypatch.setenv('HTTPS_PROXY','http://proxy.invalid:8080')
+    adapter = aj._backend_for(aj.approval_judge_status())
+    assert is_the_owners_way(adapter.client._transport) and adapter.client.trust_env is False
+    require_direct_async_transport(adapter.client, endpoint)
+
+
+@pytest.mark.parametrize('provider', ['lm-studio','ollama'])
 async def test_owned_clients_disable_ambient_proxy_at_construction(dh, monkeypatch, provider):
-    configure(monkeypatch, provider, remote=provider == 'openai-compatible')
+    configure(monkeypatch, provider)
     monkeypatch.setenv('HTTP_PROXY','http://proxy.invalid:8080')
     monkeypatch.setenv('HTTPS_PROXY','http://proxy.invalid:8080')
     monkeypatch.setenv('ALL_PROXY','http://proxy.invalid:8080')
@@ -95,18 +107,13 @@ async def test_owned_clients_disable_ambient_proxy_at_construction(dh, monkeypat
     assert direct[0].headers['Authorization'] == 'Bearer synthetic-private-key'
 
 
-@pytest.mark.parametrize('kind', ['ambient','explicit'])
-async def test_active_proxy_route_refuses_without_mutating_or_closing_client(dh, monkeypatch, kind):
+async def test_active_proxy_route_refuses_without_mutating_or_closing_client(dh, monkeypatch):
     configure(monkeypatch, model='active')
-    if kind == 'ambient':
-        monkeypatch.setenv('HTTP_PROXY','http://proxy.invalid:8080')
-        monkeypatch.setenv('NO_PROXY','')
     direct, proxied = instrument_native_proxies(monkeypatch)
     backend = LMStudioBackend('http://localhost:1234')
-    if kind == 'explicit':
-        await backend.client.aclose()
-        backend.client = llm_async_client('lm-studio', base_url=backend.base_url,
-                                          proxy='http://proxy.invalid:8080')
+    await backend.client.aclose()
+    backend.client = llm_async_client('lm-studio', base_url=backend.base_url,
+                                      proxy='http://proxy.invalid:8080')
     router = SimpleNamespace(local_backend=backend, local_backend_name='lm-studio', active_model='loaded-model')
     client = backend.client
     mounts = dict(client._mounts)
@@ -120,10 +127,12 @@ async def test_active_proxy_route_refuses_without_mutating_or_closing_client(dh,
         await backend.aclose()
 
 
-async def test_active_effective_no_proxy_bypass_preserves_shared_defaults(dh, monkeypatch):
+@pytest.mark.parametrize('no_proxy', ['', 'localhost'])
+async def test_the_computers_proxy_is_not_asked_for_a_local_judge(dh, monkeypatch, no_proxy):
+    """H281: with or without an exception for this computer in NO_PROXY."""
     configure(monkeypatch, model='active')
     monkeypatch.setenv('HTTP_PROXY','http://proxy.invalid:8080')
-    monkeypatch.setenv('NO_PROXY','localhost')
+    monkeypatch.setenv('NO_PROXY', no_proxy)
     direct, proxied = instrument_native_proxies(monkeypatch)
     backend = LMStudioBackend('http://localhost:1234')
     client = backend.client
@@ -131,7 +140,7 @@ async def test_active_effective_no_proxy_bypass_preserves_shared_defaults(dh, mo
     try:
         judge = aj.ApprovalJudge(router=router)
         assert (await judge.score(SNAPSHOT, judge.status()))['score'] == 4
-        assert client.trust_env is True and not client.is_closed and backend.client is client
+        assert client.trust_env is False and not client.is_closed and backend.client is client
         assert len(direct) == 1 and proxied == []
     finally:
         await backend.aclose()
@@ -208,7 +217,7 @@ async def test_generic_local_constructor_defaults_and_positional_arguments_are_p
     lm = LMStudioBackend('http://localhost:1234')
     ol = OllamaBackend('http://localhost:11434', 4096)
     try:
-        assert lm.client.trust_env is True and ol.client.trust_env is True and ol.num_ctx == 4096
+        assert lm.client.trust_env is False and ol.client.trust_env is False and ol.num_ctx == 4096
     finally:
         await lm.aclose()
         await ol.aclose()

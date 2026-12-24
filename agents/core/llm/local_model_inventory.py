@@ -17,6 +17,7 @@ from typing import Any
 import httpx
 
 from agents.core.app_state import get_orch
+from agents.core.outbound import client_options
 from agents.model_details import clean_details
 
 from .effective_window import declare_loaded, forget_loaded
@@ -161,7 +162,7 @@ def loaded_sizes(path: str, answer: Any) -> dict[str, int]:
 
 async def _probe_providers(lm_url: str, ollama_url: str) -> dict[str, dict[str, Any]]:
     try:
-        async with httpx.AsyncClient(timeout=5.0, event_hooks={"request": [authorize]}) as client:
+        async with httpx.AsyncClient(timeout=5.0, event_hooks={"request": [authorize]}, **client_options()) as client:
             lm, runtime, native, tags, running = await asyncio.gather(
                 _probe(client, f"{lm_url}/v1/models", "data"),
                 _probe(client, f"{lm_url}/api/v0/models", "data"),

@@ -209,7 +209,7 @@ async def test_reused_prepared_request_and_delete_are_not_image_grants():
 
 
 @pytest.mark.asyncio
-async def test_owned_composer_ignores_environment_proxy_without_changing_legacy_default(monkeypatch):
+async def test_neither_the_composer_nor_the_plain_client_hands_a_local_picture_to_the_computers_proxy(monkeypatch):
     import httpcore
     for name in ('NO_PROXY', 'no_proxy'):
         monkeypatch.delenv(name, raising=False)
@@ -231,7 +231,7 @@ async def test_owned_composer_ignores_environment_proxy_without_changing_legacy_
         assert backend.client.timeout.read == legacy.client.timeout.read == 180
         assert backend.api_key == legacy.api_key == 'same-key'
         selected = legacy.client._transport_for_url(httpx.URL(vp.describe(config).request_url))
-        assert type(selected._pool) is httpcore.AsyncHTTPProxy
+        assert type(selected._pool) is httpcore.AsyncConnectionPool             # H281
     finally:
         await backend.aclose()
         await legacy.aclose()

@@ -29,6 +29,7 @@ import ssl
 from base64 import b64decode
 from binascii import Error as Base64Error
 from collections.abc import Callable, Mapping
+from functools import lru_cache
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -134,6 +135,46 @@ def trust_context() -> ssl.SSLContext:
     import certifi
 
     return ssl.create_default_context(cafile=certifi.where())
+
+
+# ── what a program the hub starts verifies against ───────────────────────────
+
+BUNDLE_FILE = "ca-bundle.pem"
+
+
+def owners_file() -> Path | None:
+    """The owner's extra certificates, or None without any that load."""
+    _name, extra = _source()
+    return Path(extra) if extra and isinstance(tls_verify(), ssl.SSLContext) else None
+
+
+def program_bundle() -> Path | None:
+    """One file with the public roots and the owner's, or None while the owner adds none: most programs
+    read the file they are given in place of their own (H281). It holds certificates, no key."""
+    own = owners_file()
+    if own is None:
+        return None
+    import certifi
+
+    from agents.core.paths import data_path
+
+    public, target = Path(certifi.where()), data_path(BUNDLE_FILE)
+    try:
+        return _joined(target, *((path, path.stat().st_mtime_ns, path.stat().st_size) for path in (public, own)))
+    except OSError as exc:
+        logger.warning("the certificates for programs could not be written (type=%s)", type(exc).__name__)
+        return None
+
+
+@lru_cache(maxsize=4)
+def _joined(target: Path, *parts: tuple[Path, int, int]) -> Path:
+    from agents.core.persistence.private_file import atomic_private_write
+
+    whole = b"\n".join(path.read_bytes().rstrip() for path, _at, _size in parts) + b"\n"
+    if not target.is_file() or target.read_bytes() != whole:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        atomic_private_write(target, lambda stage: stage.write_bytes(whole))
+    return target
 
 
 # ── boot validation ──────────────────────────────────────────────────────────

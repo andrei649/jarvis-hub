@@ -1621,12 +1621,22 @@ messages ignore the list. Empty means every admitted sender.
 may answer anyone. Prints a `[SECURITY]` line at boot. Applies to every listed inbound channel
 at once — there is no per-channel form; set it only on a box that talks to nobody but you.
 
+### `JARVIS_PROXY`
+
+**Default: unset** (`agents/core/outbound.py`, H281). The declared way out: one `http://` or `https://`
+proxy for every connection the hub opens to the internet, its programs and its browser included. Unset,
+what this computer declares for every program applies (`HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY`, or the
+system's settings on macOS and Windows); `direct` is no proxy at all. This computer and the home network
+always go straight, and `JARVIS_NO_PROXY` (with `NO_PROXY`) adds to that. `JARVIS_PROXY_RESOLVES=1` is for
+a computer that cannot look up names of the internet itself. The address can hold a user name and a
+password; they are shown nowhere. The guide, with what each kind of connection does: [`PROXY.md`](PROXY.md).
+
 ### `JARVIS_CA_BUNDLE`
 
 **Default: unset** (`agents/core/tls_trust.py`, re-exported by `agents/core/http_client.py`).
-A PEM file of extra certificate authorities to trust for plugin **and model** egress. Every
-plugin client is built `trust_env=False` — so a hostile environment cannot silently redirect
-egress through a proxy nobody chose — and therefore verified against certifi alone. Behind a
+A PEM file of extra certificate authorities to trust for plugin **and model** egress, and for the
+programs the hub starts. No client reads a proxy or a certificate file from the environment on its own
+(`trust_env=False`), so without this each verifies against certifi alone. Behind a
 TLS-inspecting proxy or a private CA that meant every outbound call failed, the search backend
 swallowed the error, and `web_search` answered `count: 0`: indistinguishable from "nothing
 found". Point this at the inspecting proxy's root and it works and stays verified. Since H504
@@ -2391,6 +2401,7 @@ failed query to a second configured provider. **Revert:** unset the variable.
 | `JARVIS_EVAL_LIVE` (+ `JARVIS_EVAL_LIVE_URL`, `JARVIS_EVAL_LIVE_MODEL`, `JARVIS_EVAL_LIVE_MIN_SCORE`) | off · LM Studio · none · `0.5` (`observability/companion_eval.py`) | The companion eval gate also runs the golden dialogues through that model, and fails when the run fails or cannot run | Model time; a remote URL receives the made-up dialogues | Unset: the gate checks the golden replies alone |
 | `JARVIS_CHANNEL_PAIRING` | **on** (`channels/pairing.py`) | `0` admits every sender; the boot guard then demands an allowlist or `JARVIS_CHANNEL_OPEN=1` | Off = anyone who finds the bot talks to it | Set back to `1` (or unset) + restart: strangers are held again |
 | `JARVIS_CHANNEL_OPEN` | off (`channels/pairing.py`) | Acknowledges an open chat bot (no allowlist, pairing off) so boot proceeds with a `[SECURITY]` line | Every listed channel answers anyone | Unset + restart: boot refuses until an allowlist or pairing guards the channel |
+| `JARVIS_PROXY` | unset (`outbound.py`): what this computer declares (`HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY`), else none | With `JARVIS_NO_PROXY` and `JARVIS_PROXY_RESOLVES`: the one way out for models, plugins, web search, MCP, the Telegram bot, the browser and the programs Nerva starts ([`PROXY.md`](PROXY.md)). This computer and the home network never go through it | The proxy sees each site that is asked for, and all of the traffic when it opens the encryption; one that cannot be used stops what would go through it, never a straight connection instead | `direct` + restart: no proxy, whatever the computer declares |
 | `JARVIS_CA_BUNDLE` | unset (`tls_trust.py`) | Extra CA roots for plugin and model egress (adds only; verification stays on); every set CA variable and certifi validated at start | A root you add is trusted for every plugin fetch and model call — point it at your own proxy's CA, nothing else; a broken CA variable refuses boot with its repair | Unset + restart: back to certifi alone |
 | `JARVIS_TLS_INSECURE_TARGETS` | unset (`tls_trust.py` `verify_for`) | Named model provider ids or hosts get clients with certificate verification **off**, each announced by a WARNING naming the URL | A listed target can be impersonated by anyone on the path — list only a LAN server you cannot anchor; ignored (ERROR) under `JARVIS_HARDENED=1` | Unset + restart: every client verifies again |
 | `JARVIS_TRUSTED_PROXIES` | unset (`proxy_trust.py`) | Forwarding headers (`X-Forwarded-For`, `X-Real-IP`, `X-Forwarded-Proto`) believed only from these networks; XFF walked right-to-left; uvicorn's own proxy-header layer is off under `serve.py` | A listed peer can name any client address — list only proxies you run; a malformed list, or a `FORWARDED_ALLOW_IPS` wider than it, refuses boot | Unset + restart: headers ignored, fail closed |
@@ -3254,6 +3265,7 @@ unreadable value whichever way it points.
 | `JARVIS_DESKTOP_ISOLATED` | On declares the desktop isolated, the second key for host desktop control | off | off | stays off |
 | `JARVIS_PLAYWRIGHT_HOST` | On runs the browser operator on this machine | off | off | stays off |
 | `JARVIS_BROWSER_ALLOW_PRIVATE_URLS` | On lets governed browsing reach LAN and loopback addresses | off | off | stays off |
+| `JARVIS_PROXY_RESOLVES` | On lets a name through to the proxy that this computer cannot look up, wherever it leads | off | off | stays off |
 | `JARVIS_VOICE_COMMANDS` | On runs owner-approved voice command programs | off | off | stays off |
 | `JARVIS_MEDIA_DIRECTOR` | On gives the model gated tools that play media or speak on house devices | off | off | stays off |
 | `JARVIS_MCP_AUTOCONNECT` | On starts every saved MCP server, at boot or at its first use | off | off | stays off |
@@ -3326,6 +3338,8 @@ value Nerva cannot read does:
 | **`JARVIS_TRUSTED_PROXIES`** | A listed peer decides which client address Nerva believes | No proxy | refuses to start |
 | **`JARVIS_ALLOWED_HOSTS`** | A listed name is reachable from any page that resolves it to this machine | Loopback, IP addresses and the bind host | refuses to start |
 | **`JARVIS_CA_BUNDLE`** | Every authority in the file can vouch for any server Nerva talks to | The system's certificates | refuses to start |
+| **`JARVIS_PROXY`** | This proxy sees each site Nerva asks for, and all of the traffic when it signs with an authority of JARVIS_CA_BUNDLE | The proxy this computer declares, else none | allows less |
+| **`JARVIS_NO_PROXY`** | What is listed here goes past the proxy | This computer and the home network | allows less |
 | **`JARVIS_HOST`** | An address other than loopback puts the hub on the network | 127.0.0.1 | refuses to start |
 | **`JARVIS_A2A_HOST`** | With an allowed peer, other computers can reach the agent-to-agent endpoint at this address | This computer only | allows less |
 | **`JARVIS_A2A_PORT`** | Without a port of its own, a peer let in from the network connects to the port of the whole hub | The hub's own port | allows less |

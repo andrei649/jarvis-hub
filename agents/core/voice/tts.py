@@ -33,6 +33,7 @@ import uuid
 from pathlib import Path
 from typing import AsyncIterator, Callable, Iterator, Optional
 
+from agents.core.outbound import client_options
 from agents.core.voice import kokoro_local          # one name: it holds the loaded model
 
 from . import local_providers
@@ -519,7 +520,7 @@ class TTSEngine:
         speaker_wav = os.environ.get("XTTS_SPEAKER_WAV", "data/voice_clone/andrei.wav")
         
         try:
-            async with httpx.AsyncClient(timeout=30.0) as client:
+            async with httpx.AsyncClient(timeout=30.0, **client_options(base_url=url)) as client:
                 resp = await client.post(url, json={
                     "text": text,
                     "speaker_wav": speaker_wav,
@@ -551,7 +552,7 @@ class TTSEngine:
         url = f"https://api.elevenlabs.io/v1/text-to-speech/{voice_id}"
         
         try:
-            async with httpx.AsyncClient(timeout=30.0) as client:
+            async with httpx.AsyncClient(timeout=30.0, **client_options(base_url=url)) as client:
                 resp = await client.post(url, json={
                     "text": text,
                     "model_id": "eleven_monolingual_v1",
@@ -602,7 +603,7 @@ class TTSEngine:
             payload["reference_id"] = reference_id
 
         try:
-            async with httpx.AsyncClient(timeout=30.0) as client:
+            async with httpx.AsyncClient(timeout=30.0, **client_options(base_url=url)) as client:
                 resp = await client.post(url, json=payload, headers={
                     "Authorization": f"Bearer {api_key}",
                     "Content-Type": "application/json",

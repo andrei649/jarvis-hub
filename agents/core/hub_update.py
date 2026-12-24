@@ -173,10 +173,11 @@ def _git_argv(*args: str) -> list[str]:
 
 def _git_env() -> dict[str, str]:
     from agents.core.env_config import env_str
+    from agents.core.security import program_door
 
     env = {k: v for k in _GIT_ENV_KEEP if (v := env_str(k))}
     env.update({"GIT_TERMINAL_PROMPT": "0", "GIT_ASKPASS": "", "SSH_ASKPASS": "", "LC_ALL": "C"})
-    return env
+    return program_door.environment(env, "update")          # H281: the declared way out
 
 
 def _git(*args: str, timeout: float = GIT_TIMEOUT_S) -> tuple[int, str, str]:

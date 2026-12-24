@@ -1124,7 +1124,7 @@ _WRITES_NO_TEXT = {
         mcp/token_registry.py observability/benchmark.py observability/evidence_receipt.py
         observability/local_live_reality.py observability/operator_benchmark.py observability/reality_evidence.py
         profile_endpoint.py resource_pressure.py security/command_content_scanner.py security/credential_scope.py
-        security/dep_audit.py skills/approval.py skills/pinned_update.py skills/taps.py skins.py verify/config.py
+        security/dep_audit.py skills/approval.py skills/pinned_update.py skills/taps.py skins.py tls_trust.py verify/config.py
         channels/live_trial.py autonomy/log_scanner.py file_checkpoint_history.py exec_cache.py storage_failure.py""",
     "encrypted whole, or each credential of it": """acquisition/audit.py acquisition/managed_signing.py
         acquisition/package_store.py acquisition/promotion.py acquisition/quarantine.py acquisition/resolver.py

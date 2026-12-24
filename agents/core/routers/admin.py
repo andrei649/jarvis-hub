@@ -1738,9 +1738,13 @@ async def admin_network_calls(plugin: str = Query(None), limit: int = Query(100)
         snapshot = {**snapshot, "credential_boundary": await asyncio.to_thread(
             boundary.status, servers=servers)}
     # H645 — whether the programs the hub starts are held to the owner's network lists.
+    from agents.core import outbound
     from agents.core.security import child_network
 
-    snapshot = {**snapshot, "child_network": await asyncio.to_thread(child_network.status)}
+    # H281 — ``way_out``: the declared proxy (no user name, no password), what goes straight past
+    # it, and whether it was seen to open the encrypted traffic.
+    snapshot = {**snapshot, "child_network": await asyncio.to_thread(child_network.status),
+                "way_out": await asyncio.to_thread(outbound.status)}
     return nocache_json(snapshot)
 
 
@@ -2006,6 +2010,7 @@ async def admin_llm_test():
 
     from agents.core.llm.local_keys import authorize
     from agents.core.llm.local_model_inventory import hub_server_urls
+    from agents.core.outbound import client_options
 
     urls = hub_server_urls()
     configs = [
@@ -2015,7 +2020,8 @@ async def admin_llm_test():
     results = []
     for name, url in configs:
         try:
-            async with httpx.AsyncClient(timeout=5, event_hooks={"request": [authorize]}) as client:
+            async with httpx.AsyncClient(timeout=5, event_hooks={"request": [authorize]},
+                                         **client_options(base_url=url)) as client:
                 r = await client.get(url)
                 results.append({"name": name, "url": url, "ok": r.is_success, "status": r.status_code})
         except Exception as e:

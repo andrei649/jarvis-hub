@@ -3,10 +3,11 @@
 A channel's connection goes one of three ways, and :func:`route` says which:
 
 * ``proxy`` — the owner named one for this channel (``TELEGRAM_PROXY``: the Channels panel,
-  ``nerva channels setup telegram`` or ``.env``). It is the only way then: the environment's
-  ``HTTPS_PROXY`` and ``NO_PROXY`` do not apply, and an address that cannot be used stops the
-  channel. Nothing falls back to a direct connection.
-* ``environment`` — no proxy for the channel, and the host's own ``HTTPS_PROXY`` applies.
+  ``nerva channels setup telegram`` or ``.env``). It is the only way then: the hub's own way out
+  does not apply, and an address that cannot be used stops the channel. Nothing falls back to a
+  direct connection.
+* ``environment`` — no proxy for the channel: the hub's way out (``agents/core/outbound.py``,
+  H281), which is ``NERVA_PROXY`` or what this computer declares.
 * ``direct`` — neither.
 
 An ``http://`` proxy is asked to open a tunnel (CONNECT) to the platform's host; TLS runs inside
@@ -19,11 +20,12 @@ from __future__ import annotations
 
 import ssl
 from typing import Any
-from urllib.parse import urlsplit
 
 import httpx
 
+from agents.core import outbound
 from agents.core.env_config import env_str
+from agents.core.outbound import MAX_PROXY, InvalidProxy, check_proxy
 
 from .reconnect import Failure, classify_exception
 
@@ -31,42 +33,10 @@ from .reconnect import Failure, classify_exception
 PROXY_NAMES = {"telegram": "TELEGRAM_PROXY"}
 #: channel id -> the one host its Bot API client may dial.
 HOSTS = {"telegram": "api.telegram.org"}
-MAX_PROXY = 1024
 
 PROXY = "proxy"
 ENVIRONMENT = "environment"
 DIRECT = "direct"
-
-
-class InvalidProxy(ValueError):
-    """The proxy address cannot be used. The text says why and holds no part of the address."""
-
-
-def check_proxy(value: str) -> str:
-    """*value* as a proxy address, or :class:`InvalidProxy`."""
-    text = str(value or "").strip()
-    if not text or len(text) > MAX_PROXY or not all(32 < ord(ch) < 127 for ch in text):
-        raise InvalidProxy("a proxy is one address such as http://proxy.example:3128, without spaces")
-    scheme, _, rest = text.partition("://")
-    if scheme.lower().startswith("socks"):
-        raise InvalidProxy("a SOCKS proxy needs a package Nerva does not ship; use an http:// or https:// proxy")
-    if scheme.lower() not in ("http", "https"):
-        raise InvalidProxy("a proxy address starts with http:// or https://")
-    if any(mark in rest.removesuffix("/") for mark in "/?#"):
-        raise InvalidProxy("a proxy address ends after the port; write /, ?, # and @ in its password "
-                           "as %2F, %3F, %23 and %40")
-    try:
-        parts = urlsplit(text)
-        host, port = parts.hostname, parts.port
-    except ValueError:
-        raise InvalidProxy("the proxy address has no usable host and port") from None
-    if not host or not port:
-        raise InvalidProxy("a proxy address needs a host and a port, such as http://proxy.example:3128")
-    try:
-        httpx.URL(text)
-    except (httpx.InvalidURL, ValueError):
-        raise InvalidProxy("the proxy address has no usable host and port") from None
-    return text
 
 
 def chosen_proxy(channel: str) -> str | None:
@@ -90,12 +60,10 @@ def client_options(channel: str, *, proxy: str | None = None) -> dict[str, Any]:
         address = chosen_proxy(channel) if proxy is None else (check_proxy(proxy) if proxy.strip() else None)
     except InvalidProxy:
         return {"transport": _Refused(), "trust_env": False}
-    from agents.core.tls_trust import tls_verify, trust_context
+    from agents.core.tls_trust import trust_context
 
     if address is None:
-        # httpx reads SSL_CERT_FILE and SSL_CERT_DIR on its own, but not the owner's NERVA_CA_BUNDLE.
-        anchor = tls_verify()
-        return {"verify": anchor} if isinstance(anchor, ssl.SSLContext) else {}
+        return outbound.client_options(public=True)
     trust = trust_context()
     return {"proxy": httpx.Proxy(address, ssl_context=trust if address.lower().startswith("https:") else None),
             "trust_env": False, "verify": trust}
@@ -114,13 +82,10 @@ def route(channel: str, *, proxy: str | None = None) -> str:
     """Which way *channel*'s connection goes (the module's three words)."""
     if (proxy or "").strip() or (proxy is None and env_str(PROXY_NAMES.get(channel, "")).strip()):
         return PROXY
-    from urllib.request import getproxies, proxy_bypass
-
-    found = getproxies()
-    host = HOSTS.get(channel, "")
-    if (found.get("https") or found.get("all")) and not proxy_bypass(host):
+    try:
+        return ENVIRONMENT if outbound.policy().way(HOSTS.get(channel, ""), 443, look_up=False) else DIRECT
+    except InvalidProxy:
         return ENVIRONMENT
-    return DIRECT
 
 
 def classify(exc: BaseException, *, via: str = DIRECT) -> Failure:
@@ -136,8 +101,9 @@ def classify(exc: BaseException, *, via: str = DIRECT) -> Failure:
         if isinstance(cause, ssl.SSLError):
             return Failure("tls_error")
         cause = cause.__cause__ or cause.__context__
-    return Failure("proxy_error") if via == PROXY and isinstance(exc, httpx.ConnectError) else failure
+    proxied = via == PROXY and isinstance(exc, httpx.ConnectError)
+    return Failure("proxy_error") if proxied or isinstance(exc, outbound.ProxyProblem) else failure
 
 
-__all__ = ["DIRECT", "ENVIRONMENT", "HOSTS", "InvalidProxy", "PROXY", "PROXY_NAMES", "check_proxy", "chosen_proxy",
-           "classify", "client_options", "problem", "route"]
+__all__ = ["DIRECT", "ENVIRONMENT", "HOSTS", "InvalidProxy", "MAX_PROXY", "PROXY", "PROXY_NAMES", "check_proxy",
+           "chosen_proxy", "classify", "client_options", "problem", "route"]

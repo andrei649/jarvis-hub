@@ -69,6 +69,7 @@ from agents.core.llm.data_handling import DataHandlingRefused, physical_request_
 from agents.core.llm.hybrid_router import ModelNotApprovedError
 from agents.core.llm.provider_errors import provider_failure_scope
 from agents.core.llm.request_context import primary_ollama_no_think
+from agents.core.outbound import client_options
 from agents.core.security.guardrails import SecurityBlockError, bind_guardrails
 from agents.core.web_helpers import BackendTimeout, bounded
 from agents.core.workspace import config
@@ -331,8 +332,8 @@ async def _server_answers(backend: Any) -> bool | None:
     # TLS only matters for https; verify_for also announces an insecure target each time.
     verify = verify_for(provider, url) if url.startswith("https:") else True
     try:
-        async with httpx.AsyncClient(timeout=LIVENESS_TIMEOUT_SECONDS, verify=verify,
-                                     event_hooks={"request": [local_keys.authorize]}) as client:
+        async with httpx.AsyncClient(timeout=LIVENESS_TIMEOUT_SECONDS, event_hooks={"request": [local_keys.authorize]},
+                                     **client_options(verify=verify, base_url=url)) as client:
             await client.get(url)
         alive = True
     except (httpx.HTTPError, OSError):

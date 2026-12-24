@@ -11,9 +11,9 @@ import os
 import platform
 import sys
 import tempfile
-import urllib.request
 from pathlib import Path
 
+from agents.core import outbound
 from agents.core.archive_safe import ArchiveLimits, ArchiveRejected, extract_zip_bytes
 from agents.core.paths import data_path
 
@@ -49,10 +49,8 @@ def install_bws(*, destination: Path | None = None) -> Path:
         total = 0
         # The URL is a fixed HTTPS GitHub release plus a closed-table filename;
         # the downloaded bytes must also match the table's SHA-256 pin.
-        with urllib.request.urlopen(  # nosec B310  # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected
-            _BASE + filename, timeout=30
-        ) as response, archive.open("wb") as output:
-            while chunk := response.read(1024 * 1024):
+        with outbound.download(_BASE + filename, "download:bws") as body, archive.open("wb") as output:
+            for chunk in body:
                 total += len(chunk)
                 if total > _MAX_ARCHIVE_BYTES:
                     raise RuntimeError("bws archive exceeded size limit")

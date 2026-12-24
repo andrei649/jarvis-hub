@@ -14,7 +14,7 @@ from contextvars import ContextVar
 import httpcore
 import httpx
 
-from agents.core import settings_db
+from agents.core import outbound, settings_db
 from agents.core.security.ssrf import _safe_for_mode, resolve_and_validate
 from agents.core.turn_usage import physical_transport_entry, record_dispatch
 
@@ -169,6 +169,8 @@ class CustomEndpointRuntime:
         kind = endpoint.destination_class
         addresses, error = await asyncio.to_thread(
             resolve_and_validate, host, mode='public' if kind == 'public' else 'lan')
+        if error and kind == 'public' and outbound.by_name(endpoint.base_url, error):
+            return host
         if error or not addresses:
             raise ProviderPackageError('custom endpoint DNS refused')
         for address in addresses:
@@ -437,8 +439,8 @@ class CustomEndpointTransport(httpx.AsyncBaseTransport):
                 trust = verify_for(runtime.profile.id, runtime.endpoint.base_url)
                 if trust is False:
                     raise ProviderPackageError('custom TLS trust unavailable')
-                pool = httpx.AsyncHTTPTransport(verify=trust, trust_env=False)
-                if type(pool._pool) is not httpcore.AsyncConnectionPool:
+                pool = outbound.transport(verify=trust)
+                if not outbound.is_the_owners_way(pool) and type(pool._pool) is not httpcore.AsyncConnectionPool:
                     raise ProviderPackageError('custom direct transport unavailable')
             entered = True
             entry = physical_transport_entry(wire)

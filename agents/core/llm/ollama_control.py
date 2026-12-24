@@ -342,13 +342,16 @@ class OllamaController:
         if self._owns_client and (self._client is None or self._client_url != self.server_url):
             import httpx
 
+            from agents.core.outbound import client_options
+
             from .local_keys import authorize
 
             if self._client is not None:                # the owner gave Ollama another address
                 self._retired = [*self._retired, self._client]
             self._client_url = self.server_url
             self._client = httpx.AsyncClient(base_url=self._server_url or self.server_url, timeout=self.timeout,
-                                             event_hooks={"request": [authorize]})
+                                             event_hooks={"request": [authorize]},
+                                             **client_options(base_url=self._server_url or self.server_url))
         return self._client
 
     async def _refresh_router(self) -> None:

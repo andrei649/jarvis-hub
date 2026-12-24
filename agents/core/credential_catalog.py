@@ -102,7 +102,10 @@ _REST: tuple[Credential, ...] = (
                ("channel_send",), plugin="telegram"),
     Credential("channel.telegram.proxy", "channel", "Proxy for the Telegram bot", ("TELEGRAM_PROXY",),
                ("reaching Telegram from a network that blocks it",), plugin="telegram",
-               unset="the bot connects through the hub's HTTPS_PROXY if one is set, else directly"),
+               unset="the bot goes out like the rest of the hub"),
+    Credential("network.proxy", "network", "Proxy for everything Nerva opens to the internet", ("JARVIS_PROXY",),
+               ("reaching the internet from a network that lets nothing out by itself",),
+               unset="what this computer declares applies (HTTPS_PROXY), else Nerva goes out directly"),
     *(Credential(f"local.{server}", "model", f"{label} on this computer or network", (name,),
                  (f"replies from {label}, when that server asks for a key",),
                  unset=f"only needed when {label} asks for one; it is sent to that server's address only")

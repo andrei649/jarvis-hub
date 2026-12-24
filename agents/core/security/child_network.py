@@ -55,7 +55,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-from agents.core import settings_db
+from agents.core import outbound, settings_db
 
 from . import website_policy
 
@@ -296,11 +296,20 @@ class ChildNetwork:
         if reason is not None:
             await self._refuse(writer, method, host, port, reason)
             return
-        upstream = await _dial(addresses, port)
+        from . import program_door
+
+        try:
+            if not addresses and not outbound.takes_unknown(host, port, "https" if method == "CONNECT" else "http"):
+                upstream = None
+            else:
+                upstream = await program_door.connect(method, host, port, first, addresses)
+        except program_door.ProxyRefused as exc:
+            await _reply(writer, 502, "proxy_refused", f"No connection to {host}: {exc}.")
+            return
         if upstream is None:
             await _reply(writer, 502, "unreachable", f"No connection to {host}:{port}.")
             return
-        up_reader, up_writer = upstream
+        up_reader, up_writer, first = upstream
         async with _closing(up_writer):
             if method == "CONNECT":
                 writer.write(b"HTTP/1.1 200 Connection established\r\n\r\n")
@@ -403,7 +412,7 @@ def popen(label: str, argv: Sequence[str], *, env: Mapping[str, str] | None = No
           **kwargs: Any) -> tuple[subprocess.Popen, ChildNetwork | None]:
     """:func:`start` for a caller outside an event loop: a ``subprocess.Popen`` and its gate."""
     if not must_hold(label):
-        return subprocess.Popen(argv, env=env, **kwargs), None  # nosec B603 - the caller's argv, no shell
+        return subprocess.Popen(argv, env=_way_out(env, label), **kwargs), None  # nosec B603 - the caller's argv, no shell
     _holdable(label)
     ours, theirs = socket.socketpair()
     with ours:
@@ -437,6 +446,7 @@ def run(label: str, argv: Sequence[str], *, input: Any = None, timeout: float | 
     """``subprocess.run`` for the arguments its callers use (not ``check``), held when the owner
     restricts. Raises as :func:`start` does."""
     if not must_hold(label):
+        kwargs["env"] = _way_out(kwargs.get("env"), label)
         return subprocess.run(argv, input=input, timeout=timeout,  # nosec B603 - the caller's argv, no shell
                               capture_output=capture_output, **kwargs)
     if capture_output:
@@ -465,7 +475,7 @@ async def start(label: str, argv: Sequence[str], *, spawn: Callable[..., Any] | 
     on this machine's loopback, that the program finds at the same address."""
     spawn = spawn or asyncio.create_subprocess_exec
     if not await asyncio.to_thread(must_hold, label):
-        return await spawn(*argv, env=None if env is None else dict(env), **kwargs), None
+        return await spawn(*argv, env=await asyncio.to_thread(_way_out, env, label), **kwargs), None
     _holdable(label)
     ports = [_PORT, *sorted(set(forward))]
     ours, theirs = socket.socketpair()
@@ -544,9 +554,18 @@ def _gate_loop() -> asyncio.AbstractEventLoop:
         return _loop
 
 
+def _way_out(env: Mapping[str, str] | None, label: str) -> dict[str, str] | None:
+    """H281: *env* of a program that is not held, with the way out and the certificates the owner declared."""
+    from . import program_door
+
+    return program_door.environment(env, label)
+
+
 def _proxy_env(env: Mapping[str, str]) -> dict[str, str]:
     """*env* with every proxy variable replaced by the gate, for this machine's addresses too."""
-    kept = {name: value for name, value in env.items() if not name.lower().endswith("_proxy")}
+    from . import program_door
+
+    kept = {name: value for name, value in program_door.certificates(env).items() if not name.lower().endswith("_proxy")}
     for name in ("http_proxy", "https_proxy", "all_proxy"):
         kept[name] = kept[name.upper()] = _ADDRESS
     kept["no_proxy"] = kept["NO_PROXY"] = ""

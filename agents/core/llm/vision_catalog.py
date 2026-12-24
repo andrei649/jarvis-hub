@@ -14,6 +14,8 @@ import time
 
 import httpx
 
+from agents.core import outbound
+
 from .data_handling import DataHandlingRefused, physical_request_scope
 from .direct_transport import require_direct_async_transport
 from .egress import llm_async_client
@@ -104,9 +106,7 @@ def cached_vision_eligibility(config: object) -> bool | None:
 def _metadata_transport_factory() -> httpx.AsyncBaseTransport:
     from agents.core.tls_trust import verify_for
 
-    return httpx.AsyncHTTPTransport(
-        trust_env=False, retries=0, verify=verify_for("models-dev", CATALOG_URL),
-    )
+    return outbound.transport(verify=verify_for("models-dev", CATALOG_URL), public=True)
 
 
 async def fetch_payload(*, timeout: float = TIMEOUT_SECONDS) -> object | None:

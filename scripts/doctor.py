@@ -186,7 +186,7 @@ REQUIRED = ("python", "venv", "locks_in_sync", "bind_is_loopback", "data_root_wr
 ADVISORY = ("runtimes", "readyz", "running_hub", "runtime_resolves", "provider_keys", "voice", "config_sources", "model_roles",
             "task_mediation", "smoke",
             "data_root_private", "host_resources", "ocr", "search_indexes", "ai_graph", "no_compromised_pkg",
-            "host_not_root", "sshd_no_passwords", "container_storage")
+            "way_out", "host_not_root", "sshd_no_passwords", "container_storage")
 
 OK, FAIL, WARN, SKIP = "ok", "fail", "warn", "skip"
 
@@ -220,6 +220,7 @@ HELP_SECTIONS = {
     "ai_graph": "symptom-cause-fix",
     "search_indexes": "symptom-cause-fix",
     "no_compromised_pkg": "symptom-cause-fix",
+    "way_out": "symptom-cause-fix",
     # `--local-pilot` rows (#1254)
     "hub": "local-pilot-check",
     "local_model": "local-pilot-check",
@@ -521,6 +522,29 @@ def fix_data_root_acl(root: Path = REPO_ROOT, env=None, *, runner=None) -> dict:
         "reason": verify.reason,
         "detail": verify.detail,
     }
+
+
+def check_way_out(env=None, *, dial=None) -> Check:
+    """H281 — the declared way out: whether the proxy's address can be used and the proxy answers. Its
+    address is not printed (it can hold a password), only the setting that names it."""
+    try:
+        from agents.core import outbound
+
+        now = outbound.policy(env)
+        said = outbound.describe(now)
+    except Exception as exc:  # noqa: BLE001  (a broken install must still get its report)
+        return Check("way_out", SKIP, "outbound_unavailable", type(exc).__name__)
+    if now.problem:
+        return Check("way_out", WARN, "proxy_unusable", f"{said}. The local model still works; see docs/PROXY.md")
+    if not now.declared:
+        return Check("way_out", OK, "straight", "no proxy is declared")
+    parts = urllib.parse.urlsplit(now.https or now.http)
+    try:
+        (dial or socket.create_connection)((parts.hostname, parts.port), 3).close()
+    except OSError:
+        return Check("way_out", WARN, "proxy_silent", f"{said}, and it does not answer. The local model still "
+                     "works; check that the proxy runs, or see docs/PROXY.md")
+    return Check("way_out", OK, "through_proxy", said)
 
 
 #: H501 — the host checks (agents/core/host_posture.py), under the doctor's own names.
@@ -947,16 +971,24 @@ def is_loopback_url(url: str) -> bool:
 
 def hub_open(request, timeout: float = 10.0):
     """Open a request to the hub over http or https: never follows a redirect, and never
-    goes through a proxy to a hub on this machine (an ``http_proxy`` with no ``no_proxy``
-    entry would otherwise answer ``/readyz`` itself and receive the credential in clear
-    text). Any other scheme (``file:``, ``data:``) is a ``ValueError``, which the checks
+    goes through a proxy to a hub on this machine or in the home network (an ``http_proxy``
+    with no ``no_proxy`` entry would otherwise answer ``/readyz`` itself and receive the credential
+    in clear text). Any other scheme (``file:``, ``data:``) is a ``ValueError``, which the checks
     name ``hub_url_invalid``; there is always a timeout."""
     url = str(getattr(request, "full_url", request))
     scheme = urllib.parse.urlsplit(url).scheme.lower()
     if scheme not in ("http", "https"):
         raise ValueError(f"the hub address is not http or https ({scheme or 'no scheme'})")
     handlers = [_RefuseRedirects()]
-    if is_loopback_url(url):
+    home = is_loopback_url(url)
+    if not home:
+        try:
+            from agents.core.outbound import at_home
+
+            home = at_home(urllib.parse.urlsplit(url).hostname or "")
+        except Exception:  # noqa: BLE001  (a broken install must still get its report)
+            home = False
+    if home:
         handlers.append(urllib.request.ProxyHandler({}))
     return urllib.request.build_opener(*handlers).open(request, timeout=timeout)
 
@@ -2025,6 +2057,7 @@ def run_doctor(root: Path = REPO_ROOT, *, env=None, opener=None,
         check_search_indexes(root, env),
         check_ai_graph(root),
         check_installed_advisories(root, env),   # H500: advisory, never a FAIL
+        check_way_out(env),
         *check_host_posture(root, env),   # H501: advisory, never a FAIL
     ]
     ok = all(c.status != FAIL for c in checks)

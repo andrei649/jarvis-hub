@@ -39,6 +39,7 @@ import logging
 import httpx
 
 from agents.core.observability.egress_monitor import EGRESS_MONITOR, request_port
+from agents.core.outbound import client_options, sync_client_options
 
 from . import cloud_ledger
 from .host_protocol import HostProtocolRefused, protocol_refusal
@@ -182,14 +183,12 @@ def llm_async_client(backend: str, *, own_pool: bool = False, **kwargs) -> httpx
                               _recorder(backend, client_ref=client_ref)]
     event_hooks["response"] = [*event_hooks.get("response", []), _answered,
                                response_hook(backend, own_pool=own_pool)]
-    # H504: every model client verifies against the one trust anchor (JARVIS_CA_BUNDLE
-    # included). An explicit SSLContext also means httpx never reads SSL_CERT_FILE on its
-    # own, so a client that keeps trust_env for the owner's proxy cannot fail on an
-    # unnamed file. A test's own transport, or a caller's own verify, is left alone.
-    if "verify" not in kwargs and kwargs.get("transport") is None:
-        from agents.core.tls_trust import verify_for
-
-        kwargs["verify"] = verify_for(backend, kwargs.get("base_url"))
+    # H504, H281: every model client verifies against the one trust anchor and takes the
+    # owner's way out. httpx reads neither a proxy nor SSL_CERT_FILE on its own: with
+    # HTTP_PROXY set and no NO_PROXY it would send the local model's prompts to the proxy.
+    # A test's own transport, or a caller's own verify, is left alone.
+    if kwargs.get("transport") is None:
+        _owners_way(backend, kwargs, client_options)
     client = httpx.AsyncClient(event_hooks=event_hooks, **kwargs)
     client_ref[0] = client
     return client
@@ -227,8 +226,25 @@ def llm_sync_client(backend, **kwargs):
     """Owned synchronous model client with the same trust anchor and egress ledger."""
     hooks = dict(kwargs.pop("event_hooks", None) or {})
     hooks["request"] = [*hooks.get("request", []), llm_sync_request_hook(backend)]
-    if "verify" not in kwargs and kwargs.get("transport") is None:
-        from agents.core.tls_trust import verify_for
-
-        kwargs["verify"] = verify_for(backend, kwargs.get("base_url"))
+    if kwargs.get("transport") is None:
+        _owners_way(backend, kwargs, sync_client_options)
     return httpx.Client(event_hooks=hooks, **kwargs)
+
+
+def _owners_way(backend, kwargs, options) -> None:
+    from agents.core.tls_trust import verify_for
+
+    base_url = kwargs.get("base_url")
+    trust = kwargs.pop("verify") if "verify" in kwargs else verify_for(backend, base_url)
+    kwargs.update(options(verify=trust, base_url=base_url, public=not base_url or _its_own_address(backend, base_url)))
+
+
+def _its_own_address(backend: str, base_url: object) -> bool:
+    """The address of this provider that Nerva ships, not one the owner wrote."""
+    from .providers import get_profile
+
+    try:
+        shipped = get_profile(backend).default_base_url or ""
+    except KeyError:
+        return False
+    return str(base_url).rstrip("/") == shipped.rstrip("/") != ""

@@ -163,8 +163,9 @@ SECRET_HINTS = ("key", "token", "secret", "password", "passwd", "pass", "client_
 HUB_PREFIXES = ("JARVIS_", "NERVA_")
 
 
-#: Holds a credential although its name does not say so: a proxy address with a password (H101).
-_MASKED_NAMES = frozenset({"telegram_proxy"})
+#: Holds a credential although its name does not say so: a proxy address with a password (H101, H281).
+_MASKED_NAMES = frozenset({"telegram_proxy", "jarvis_proxy", "nerva_proxy", "http_proxy", "https_proxy", "all_proxy",
+                           "ftp_proxy", "ws_proxy", "wss_proxy"})
 
 
 def masked(key: str) -> bool:

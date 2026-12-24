@@ -42,6 +42,8 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from agents.core import outbound
+
 from .hermes_provider_table import ADOPTED_MODEL_PROVIDERS
 from .host_protocol import HostProtocolRefused
 from .providers import OMIT_TEMPERATURE, ProviderProfile
@@ -390,6 +392,8 @@ def _pin_hook(profile: ProviderProfile, url: str | None = None):
             reason = f"llm:{profile.id} may only reach https://{host} — refused before the request or its key left"
         else:
             ips, error = await asyncio.to_thread(_resolve, target, mode="public")
+            if error and outbound.by_name(str(request.url), error):
+                return
             if error and error.startswith("DNS resolution failed"):
                 # Fail closed: the transport would resolve again on its own.
                 raise httpx.ConnectError(f"{host}: DNS resolution failed", request=request)

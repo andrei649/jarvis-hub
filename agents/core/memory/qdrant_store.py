@@ -9,6 +9,8 @@ from typing import Any
 
 import httpx
 
+from agents.core.outbound import sync_client_options
+
 from .store import VectorRecord, VectorStore
 
 logger = logging.getLogger("jarvis.memory.qdrant")
@@ -33,7 +35,8 @@ class QdrantVectorStore(VectorStore):
         self.collection = collection
         self.dimension = dimension
         # Every request is in the record of what leaves the hub, like a plugin's or a model's.
-        self._client = httpx.Client(timeout=10.0, event_hooks={"request": [_recorded]})
+        self._client = httpx.Client(timeout=10.0, event_hooks={"request": [_recorded]},
+                                    **sync_client_options(base_url=self.url))
         self._collection_ready = False
         self.problem: str | None = None      # why nothing is stored or found, for the memory page
         logger.info(f"QdrantVectorStore initialized (url={url}, collection={collection}, dim={dimension})")

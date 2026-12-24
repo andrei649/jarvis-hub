@@ -14,6 +14,8 @@ from dataclasses import dataclass
 
 import httpx
 
+from agents.core.outbound import client_options
+
 #: The longest name the strict-local wire selector takes (``physical_local.ollama_local_selector``).
 MAX_NAME = 113
 SETTING = "llm.howard_model"
@@ -94,8 +96,8 @@ async def read_installed(url: str) -> Installed | None:
 
     try:
         plain = url.lower().startswith("http://")
-        async with httpx.AsyncClient(timeout=3.0, verify=_TRUSTS_NOBODY if plain else True,
-                                     event_hooks={"request": [authorize]}) as client:
+        async with httpx.AsyncClient(timeout=3.0, event_hooks={"request": [authorize]}, **client_options(
+                verify=_TRUSTS_NOBODY if plain else None, base_url=url)) as client:
             response = await client.get(f"{url.rstrip('/')}/api/tags")
             rows = response.json().get("models") if response.status_code == 200 else None
     except Exception:  # noqa: BLE001 — unknown is an answer here: the caller keeps what it knew

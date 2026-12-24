@@ -28,6 +28,7 @@ from urllib.parse import urljoin, urlparse
 
 import httpx
 
+from . import outbound
 from .observability.egress_monitor import EGRESS_MONITOR, request_port
 from .resilience import CircuitBreaker, get_circuit_breaker
 
@@ -201,8 +202,8 @@ def _record_egress(plugin: str, host: str, method: str, *, allowed: bool, local:
 
 
 #: The owner's extra TLS trust anchor. Every client below is built ``trust_env=False``
-#: (so a hostile environment cannot silently redirect egress through a proxy nobody
-#: chose), and therefore verifies against certifi alone — which means that behind a
+#: (httpx reads no proxy and no certificate file on its own; the way out is ``outbound.py``'s,
+#: H281), and therefore verifies against certifi alone — which means that behind a
 #: TLS-inspecting proxy or a private CA every outbound call fails, the search backend
 #: swallows the error, and ``web_search`` answers ``count: 0``: indistinguishable from
 #: "nothing found". ``tls_verify`` names the missing root instead; it lives in
@@ -490,6 +491,14 @@ class PluginHTTPClient:
 
             resolver = self._resolver or resolve_and_validate
             ips, error = await asyncio.to_thread(resolver, host, mode=mode)
+            port = parsed.port or (443 if parsed.scheme == "https" else 80)
+            if error and mode == "public" and name_lookup_failed(PluginEgressError(error)) and outbound.takes_unknown(
+                    host, port, parsed.scheme):
+                # H281: only the owner's proxy knows this name, and it is what connects to it.
+                self._enforce_kernel(method, url, host)
+                _record_egress(self.plugin_name, host, method, allowed=True, local=False, url=url)
+                return PinnedTarget(logical_url=url, dial_url=url, host_header=parsed.netloc.rpartition("@")[2],
+                                    sni_hostname=host, pool_key=(parsed.scheme, "", port, host))
             if error or not ips:
                 raise PluginEgressError(f"egress blocked: {error or 'empty DNS answer'}")
             normalized_ips = []
@@ -501,7 +510,6 @@ class PluginHTTPClient:
                     )
                 normalized_ips.append(validated[0])
             literal_ip = normalized_ips[0]
-            port = parsed.port or (443 if parsed.scheme == "https" else 80)
             ip_host = f"[{literal_ip}]" if ":" in literal_ip else literal_ip
             netloc = f"{ip_host}:{port}" if parsed.port else ip_host
             dial_url = parsed._replace(netloc=netloc).geturl()
@@ -536,6 +544,9 @@ class PluginHTTPClient:
         client = self._pinned_clients.get(target.pool_key)
         if client is None or client.is_closed:
             transport = self._transport_factory(target) if self._transport_factory else None
+            trust = self._verify_override
+            if transport is None and outbound.policy().declared:
+                transport = outbound.transport(verify=trust)
             client = httpx.AsyncClient(
                 timeout=self.timeouts.to_httpx_timeout(),
                 follow_redirects=False,
@@ -548,9 +559,7 @@ class PluginHTTPClient:
                              "response": [self._note_key_outcome]},
                 # An injected transport decides its own TLS (that is what makes the
                 # SSRF tests hermetic); only a real dial consults the trust store.
-                **({} if transport is not None else {
-                    "verify": self._verify_override if self._verify_override is not None
-                    else tls_verify()}),
+                **({} if transport is not None else {"verify": tls_verify() if trust is None else trust}),
                 transport=transport,
             )
             self._pinned_clients[target.pool_key] = client

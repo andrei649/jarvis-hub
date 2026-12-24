@@ -270,6 +270,16 @@ NOT_A_MODEL_PROVIDER: dict[str, tuple[str, frozenset[str]]] = {
         "verify ownership and exit. Browser requests remain behind the pinned resolver and "
         "per-request URL and route guards; no model prompt is sent here",
         frozenset({"PlaywrightBrowserDriver._ensure_started"})),
+    "agents/core/outbound.py": (
+        "H281's download of one fixed https address for an installer: a GET without a body, recorded in the "
+        "ledger under its label; no prompt",
+        frozenset({"download"})),
+    "agents/core/security/secret_sources/install.py": (
+        "downloads the pinned bws release through outbound.download; no prompt",
+        frozenset({"install_bws"})),
+    "agents/core/hermes_runtime/distribution.py": (
+        "downloads the pinned source archive through outbound.download; no prompt",
+        frozenset({"prepare_source"})),
     "agents/core/http_client.py": (
         "the plugin egress choke point itself; every request it sends is recorded in the "
         "same ledger under the plugin's row (cloud image providers dial through it)",

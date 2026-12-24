@@ -18,6 +18,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from .. import outbound
 from ..env_config import env_str
 from .egress import llm_async_client
 from .vision_openrouter import _validated_base, pool_key
@@ -169,9 +170,9 @@ def _select_model(data: object) -> str:
 
 
 def _metadata_transport_factory() -> httpx.AsyncBaseTransport:
-    # Explicit native transport prevents environment proxy, cookie, and redirect
-    # settings from changing where the credential-bearing request goes.
-    return httpx.AsyncHTTPTransport(trust_env=False, retries=0)
+    # Explicit native transport prevents cookie and redirect settings from changing where
+    # the credential-bearing request goes; the way out is the owner's (H281).
+    return outbound.transport()
 
 
 class _CatalogRefused(Exception):

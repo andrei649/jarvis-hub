@@ -187,14 +187,16 @@ def is_loopback_url(url: str) -> bool:
 
 def hub_open(request, timeout: float = 30.0):
     """Open a request to the hub over http or https (H273 third review, the doctor's A1
-    for the CLI): a redirect is refused, and a hub on this machine is never reached
-    through a proxy (an ``http_proxy`` with no ``no_proxy`` entry would otherwise receive
-    the tokens in clear text). Any other scheme is a ``ValueError``."""
+    for the CLI): a redirect is refused, and a hub on this machine or in the home network is
+    never reached through a proxy (an ``http_proxy`` with no ``no_proxy`` entry would otherwise
+    receive the tokens in clear text). Any other scheme is a ``ValueError``."""
     url = str(getattr(request, "full_url", request))
     if urllib.parse.urlsplit(url).scheme.lower() not in ("http", "https"):
         raise ValueError("the hub address is not http or https")
     handlers: list = [_RefuseRedirects()]
-    if is_loopback_url(url):
+    from agents.core.outbound import at_home
+
+    if is_loopback_url(url) or at_home(urllib.parse.urlsplit(url).hostname or ""):
         handlers.append(urllib.request.ProxyHandler({}))
     return urllib.request.build_opener(*handlers).open(request, timeout=timeout)
 

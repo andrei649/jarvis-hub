@@ -19,6 +19,10 @@ number of starts beside it. A start written in a way the search does not know is
 | `browser-each-request` | The browser checks each request it routes, redirects and subresources included. | `agents/core/browser_playwright.py` | `tests/test_browser_transport.py::test_route_layer_revalidates_redirects_subresources_and_private_ranges` |
 | `plugin-hosts` | A plugin with a host list reaches no other host while strict egress is on (the default). | `agents/core/http_client.py` | `tests/test_plugin_egress.py::test_restricted_blocks_unlisted_and_lookalike_under_strict` |
 | `container-no-network` | Code in the Docker sandbox has no network. | `agents/core/sandbox.py` | `tests/test_sandbox_isolation.py::test_network_is_blocked` |
+| `home-never-proxied` | This computer and the home network never go through a declared proxy, whatever the computer's own variables say. | `agents/core/outbound.py` | `tests/test_h281_one_way_out.py::test_the_conversation_with_the_local_model_does_not_pass_the_proxy_a_computer_declares` |
+| `one-way-out` | Every other connection takes the one declared proxy; when that cannot be used nothing goes out in its place. | `agents/core/outbound.py` | `tests/test_h281_one_way_out.py::test_an_address_that_cannot_be_used_stops_what_would_go_through_it_and_is_repeated_nowhere` |
+| `refused-before-proxy` | A refused site or an address of the home network is refused before the proxy hears of it. | `agents/core/http_client.py` | `tests/test_h281_one_way_out.py::test_a_refused_destination_is_refused_before_the_proxy_hears_of_it` |
+| `proxy-password-stays` | No program gets the proxy's address with its password: it gets a door of the hub's own. | `agents/core/security/program_door.py` | `tests/test_h281_one_way_out.py::test_a_program_goes_the_same_way_and_never_sees_the_proxys_password` |
 | `command-held` | While you restrict where Nerva may connect, a command on this machine reaches a refused address neither directly, nor by redirect, nor with its own socket, nor through a program it starts. | `agents/core/security/child_network.py` | `tests/test_h645_child_network.py::test_a_command_reaches_what_is_allowed_and_never_what_the_owner_refused` |
 | `code-held` | The same for code the agent wrote, where it runs on this machine instead of in a container. | `agents/core/sandbox.py` | `tests/test_h645_child_network.py::test_code_the_agent_wrote_is_held_to_the_same_list` |
 | `server-held` | The same for a local MCP server. One that was already running is restarted within a minute, and before its next call. | `agents/core/mcp/client.py` | `tests/test_h645_child_network.py::test_a_running_local_server_is_held_from_its_next_call_and_keeps_its_bound_key` |
@@ -77,8 +81,8 @@ variables finds no route and no name lookup.
 - Both lists are read for every connection, so a change applies to a program that is already held.
 
 **What stops working for a held program.** Anything that is not a proxied connection: `git` over
-SSH, `ping`, a database driver, an old library that ignores the proxy variables, `sudo`. A
-configured company proxy is not used. What a command leaves running in the background loses its
+SSH, `ping`, a database driver, an old library that ignores the proxy variables, `sudo`. With a
+declared proxy ([PROXY.md](PROXY.md)) the gate goes on through it, after its own checks. What a command leaves running in the background loses its
 network when the command ends. Name the program in `security.child_network_open` if it needs
 that; neither list applies to it from its next start.
 

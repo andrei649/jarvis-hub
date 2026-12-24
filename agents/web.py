@@ -818,6 +818,8 @@ async def lifespan(application: FastAPI):
     # here, named with its repair — not as an unnamed FileNotFoundError on a model call.
     from agents.core.tls_trust import enforce_ca_environment
     enforce_ca_environment()
+    from agents.core import outbound
+    outbound.say_at_start()     # H281: which way out, or why nothing gets out
     # H689: one hub per data root whatever the entry (serve.py has already taken it; a bare
     # `uvicorn agents.web:app` from docker-compose or CI takes it here).
     from agents.core import install_identity

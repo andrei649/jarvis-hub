@@ -200,3 +200,29 @@ describe('NetworkMonitorPanel (H381) — persisted + live egress rows', () => {
     expect(screen.queryByText(/memory only/)).toBeNull();
   });
 });
+
+/* H281 — the declared proxy: which one, whether it can read the traffic, and why nothing goes out. */
+describe('NetworkMonitorPanel (H281) — the way out', () => {
+  const base = { plugins: {}, recent: [], external_egress_total: 0, local_only_violations: [], clean: true, events_kept: 0 };
+
+  it('names the proxy, says when it can read the traffic, and marks the requests it carried', async () => {
+    mockFetch({ ...base, way_out: { declared: true, source: 'NERVA_PROXY', proxy: ['proxy.example:3128'], problem: '', opens: 'yes' },
+      recent: [{ ts: '2026-12-24T21:00:00', plugin: 'llm:openai', host: 'api.example.com', port: 443, method: 'POST', allowed: true, local: false, reason: '', via: 'proxy.example:3128', origin: 'live' }] });
+    render(<NetworkMonitorPanel />);
+    await waitFor(() => expect(screen.getByText('through proxy.example:3128')).toBeTruthy());
+    expect(screen.getByText('the proxy can read the traffic')).toBeTruthy();
+    expect(screen.getByText('via proxy')).toBeTruthy();
+  });
+
+  it('says why nothing goes out, and says nothing of a proxy where none is declared', async () => {
+    mockFetch({ ...base, way_out: { declared: true, source: 'NERVA_PROXY', proxy: [], problem: 'a proxy address starts with http:// or https://', opens: 'unknown' } });
+    const { unmount } = render(<NetworkMonitorPanel />);
+    await waitFor(() => expect(screen.getByText('nothing goes out')).toBeTruthy());
+    expect(screen.getByText('NERVA_PROXY: a proxy address starts with http:// or https://. The local model still answers')).toBeTruthy();
+    unmount();
+    mockFetch({ ...base, way_out: { declared: false, source: '', proxy: [], problem: '', opens: 'unknown' } });
+    render(<NetworkMonitorPanel />);
+    await waitFor(() => expect(screen.getByText('0 external')).toBeTruthy());
+    expect(screen.queryByText('way out')).toBeNull();
+  });
+});

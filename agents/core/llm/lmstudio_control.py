@@ -64,9 +64,12 @@ async def _default_models(server_url: str, timeout: float) -> list[str]:
     using the literal name the caller asked for."""
     import httpx
 
+    from agents.core.outbound import client_options
+
     from .local_keys import authorize
     try:
-        async with httpx.AsyncClient(timeout=timeout, event_hooks={"request": [authorize]}) as client:
+        async with httpx.AsyncClient(timeout=timeout, event_hooks={"request": [authorize]},
+                                     **client_options(base_url=server_url)) as client:
             resp = await client.get(f"{server_url}/v1/models")
             if resp.status_code != 200:
                 return []

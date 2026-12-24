@@ -200,4 +200,13 @@ def check_ssrf(url: str) -> Optional[str]:
         # The one refusal that never reaches resolve_and_validate.
         return _refuse("No hostname in URL")[1]
     _ips, err = resolve_and_validate(hostname)
+    if err and err.startswith("DNS resolution failed"):
+        from agents.core import outbound
+
+        try:
+            port = parsed.port
+        except ValueError:
+            return err
+        if outbound.takes_unknown(hostname, port, parsed.scheme):     # H281: only the owner's proxy knows the name
+            return None
     return err

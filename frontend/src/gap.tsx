@@ -4353,6 +4353,8 @@ export function NetworkMonitorPanel() {
   const boundary = d && d.credential_boundary ? d.credential_boundary : null;
   /* H645 — whether the programs the hub starts are held to the owner's network lists. */
   const programs = d && d.child_network ? d.child_network : null;
+  /* H281 — the declared way out: the proxy, and whether it was seen to open the encrypted traffic. */
+  const way = d && d.way_out && d.way_out.declared ? d.way_out : null;
   const prompts = ((d && d.recent) || []).filter((r) => String(r.plugin || '').startsWith('llm:')).slice(0, 6);
   const headline = !d ? null
     : !clean ? 'VIOLATION'
@@ -4392,6 +4394,19 @@ export function NetworkMonitorPanel() {
       )}
       {ledger && ledger.error && (
         <Row><span style={{ ...noteS, fontSize: 'var(--n-fs-meta)', color: 'var(--amber)' }}>ledger store: {String(ledger.error)}</span></Row>
+      )}
+      {way && (
+        <Row>
+          <span style={{ ...LABEL, fontSize: 'var(--n-fs-meta)' }}>way out</span>
+          <span style={{ marginLeft: 'auto', display: 'flex', gap: 5, alignItems: 'center', flexWrap: 'wrap' }}>
+            {way.problem ? <Tag c="var(--red)">nothing goes out</Tag> : <Tag c="var(--ink-2)">{`through ${(way.proxy || []).join(', ')}`}</Tag>}
+            {way.opens === 'yes' && <Tag c="var(--amber)">the proxy can read the traffic</Tag>}
+            {way.opens === 'no' && <Tag c="var(--green)">it passes the traffic unopened</Tag>}
+          </span>
+        </Row>
+      )}
+      {way && way.problem && (
+        <Row><span style={{ ...noteS, color: 'var(--red)' }}>{`${way.source}: ${way.problem}. The local model still answers`}</span></Row>
       )}
       {boundary && (
         <Row>
@@ -4458,6 +4473,7 @@ export function NetworkMonitorPanel() {
           {typeof r.task === 'string' && r.task && <Tag c="var(--ink-2)">{r.task}</Tag>}
           <span style={{ marginLeft: 'auto', display: 'flex', gap: 5, alignItems: 'center' }}>
             {!r.allowed && <Tag c="var(--red)">refused</Tag>}
+            {r.via && <Tag c="var(--ink-2)">via proxy</Tag>}
             {r.origin && <Tag c={EGRESS_ORIGIN_COLOR[r.origin] || 'var(--ink-2)'}>{r.origin}</Tag>}
             <span style={{ ...mono, fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>{String(r.ts || '').slice(5, 16).replace('T', ' ')}</span>
           </span>

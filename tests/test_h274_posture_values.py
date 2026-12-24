@@ -267,6 +267,7 @@ def _narrow_probes(tmp_path, folder_policy):
         proxy_trust,
         tls_trust,
     )
+    from agents.core import outbound as way_out
     from agents.core.autonomy.smart_approvals import smart_policy
     from agents.core.channels import media_delivery, outbound, pairing
     from agents.core.cors_policy import normalize_cors_origins
@@ -300,6 +301,10 @@ def _narrow_probes(tmp_path, folder_policy):
             env_config.env_list("JARVIS_CORS_ORIGINS"), allow_credentials=True)[0] == []),
         "JARVIS_TLS_INSECURE_TARGETS": ("*", lambda: tls_trust.verify_for(
             "lmstudio", "https://192.0.2.7:1234/v1") is not False),
+        "JARVIS_PROXY": ("qzxyv", lambda: _raises(
+            lambda: way_out.policy().way("api.example.com", look_up=False), way_out.InvalidProxy)),     # nothing goes out
+        "JARVIS_NO_PROXY": ("ht!p://qzxyv", lambda: way_out.policy(
+            {**os.environ, "JARVIS_PROXY": "http://p.example:3128"}).way("api.example.com", look_up=False) != ""),
         "JARVIS_FILE_ROOTS": ("qzxyv", lambda: _raises(FileScope.from_env, ValueError)),
         "JARVIS_FILE_BROWSER_DIRS": ("qzxyv", lambda: file_browser.roots() == []),
         "JARVIS_TERMINAL_SSH_HOSTS": ('{"box": "qzxyv"}', lambda: targets.operator_ssh_targets() == ()),
