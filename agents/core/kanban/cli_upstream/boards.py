@@ -60,7 +60,7 @@ def _cmd_boards_list(args: argparse.Namespace) -> int:
     for b in boards:
         b["is_current"] = (b["slug"] == current)
         b["counts"] = _board_task_counts(b["slug"])
-        b["dispatch_paused"] = wakes.board_is_paused(b["slug"])
+        b["dispatch_paused"] = wakes.pause_shown(b["slug"])
         b["total"] = sum(b["counts"].values())
     if _json_out(args, boards):
         return 0
@@ -155,7 +155,7 @@ def _cmd_boards_show(args: argparse.Namespace) -> int:
         "db_path": meta["db_path"],
         "default_workdir": meta.get("default_workdir"),
         "project_id": meta.get("project_id"),
-        "dispatch_paused": wakes.board_is_paused(current),
+        "dispatch_paused": wakes.pause_shown(current),
         "counts": counts,
         "total": total,
     }
@@ -178,7 +178,7 @@ def _cmd_boards_show(args: argparse.Namespace) -> int:
 def _cmd_boards_pause(args: argparse.Namespace) -> int:
     """``pause`` and ``resume``: whether the dispatcher may start work on a board."""
     pause = args.boards_action == "pause"
-    args.slug = args.slug or kb.get_current_board()
+    args.slug = args.slug or args.board or kb.get_current_board()
     normed, rc = _board_slug_arg(args, args.boards_action, must_exist=True)
     if rc:
         return rc
@@ -226,7 +226,7 @@ def _cmd_boards_set_default_workdir(args: argparse.Namespace) -> int:
 
 
 def _cmd_boards_export(args: argparse.Namespace) -> int:
-    slug = args.slug or kb.get_current_board()
+    slug = args.slug or args.board or kb.get_current_board()
     try:
         res = kanban_transfer.export_board_archive(
             slug,

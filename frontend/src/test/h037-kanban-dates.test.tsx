@@ -3,6 +3,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { resetClock, setOwnerZone } from '../clock';
+import { BoardSwitcher } from '../panels/kanban/board-switcher';
 import { KanbanView } from '../panels/kanban/KanbanView';
 
 class QuietSocket { onmessage = null; onclose = null; close() {} }
@@ -68,4 +69,17 @@ it('pauses a board from its menu, says so on the page, and resumes it', async ()
   fireEvent.click(screen.getByRole('button', { name: 'Resume dispatch' }));
   await waitFor(() => expect(screen.queryByRole('note')).toBeNull());
   expect(sent[sent.length - 1]?.body).toEqual({ dispatch_paused: false });
+});
+
+it('offers what the board list says about a paused board until the board itself has loaded', () => {
+  const boards = [{ slug: 'alpha', dispatch_paused: true }, { slug: 'broken', dispatch_paused: null }];
+  const switcher = (current: string, paused?: boolean) =>
+    <BoardSwitcher boards={boards} current={current} projects={[]} paused={paused} onSwitch={vi.fn()} onRefresh={async () => {}} onError={vi.fn()} />;
+  const { rerender } = render(switcher('alpha'));
+  fireEvent.click(screen.getByRole('button', { name: 'More board actions' }));
+  expect(screen.getByRole('button', { name: 'Resume dispatch' })).toBeTruthy();
+  rerender(switcher('alpha', false));                              // the board is read more often than the list
+  expect(screen.getByRole('button', { name: 'Pause dispatch' })).toBeTruthy();
+  rerender(switcher('broken'));
+  expect(screen.getByRole('button', { name: 'Pause dispatch' })).toBeTruthy();
 });

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import sqlite3
 from pathlib import Path
 
 from agents.core.paths import data_path
@@ -348,5 +349,6 @@ async def execute_command(orch, argv, principal, session_id=None, profile="owner
                         return _refused("unknown_action", code=2)
                     code = int(handler(args) or 0)
                 return _result(code, out.getvalue(), err.getvalue(), "command_failed" if code else None)
-            except (ValueError, PermissionError, RuntimeError, NotImplementedError, OSError) as exc:
+            except (ValueError, PermissionError, RuntimeError, NotImplementedError, OSError,
+                    sqlite3.Error) as exc:                       # the board's file is damaged, or locked for too long
                 return _refused("command_failed", f"kanban: {exc}")

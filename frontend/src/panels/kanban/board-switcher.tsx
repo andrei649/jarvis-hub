@@ -6,13 +6,16 @@ import { errText } from './KanbanView';
 
 type DialogKind = 'new' | 'settings' | 'rename' | 'archive' | 'export' | 'import' | null;
 
-export function BoardSwitcher({ boards, current, projects, paused, onSwitch, onRefresh, onError, onNotice }: {
-  boards: BoardMeta[]; current: string; projects: KanbanProject[]; paused: boolean; onSwitch: (slug: string) => void;
+export function BoardSwitcher({ boards, current, projects, paused: boardPaused, onSwitch, onRefresh, onError, onNotice }: {
+  boards: BoardMeta[]; current: string; projects: KanbanProject[]; onSwitch: (slug: string) => void;
+  /** From the board itself, once it has loaded; the list of boards is read less often. */
+  paused?: boolean;
   onRefresh: () => Promise<void>; onError: (value: string) => void; onNotice?: (value: string) => void;
 }) {
   const k = useKanban();
   const [dialog, setDialog] = useState<DialogKind>(null);
   const currentBoard = boards.find(b => b.slug === current);
+  const paused = boardPaused ?? currentBoard?.dispatch_paused === true;
   const [name, setName] = useState(''); const [description, setDescription] = useState(''); const [project, setProject] = useState(''); const [workdir, setWorkdir] = useState('');
   const [exportOutput, setExportOutput] = useState(''); const [exportAttachments, setExportAttachments] = useState(true); const [exportLogs, setExportLogs] = useState(false);
   const [importArchive, setImportArchive] = useState(''); const [importSlug, setImportSlug] = useState(''); const [importSwitch, setImportSwitch] = useState(false);

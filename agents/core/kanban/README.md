@@ -91,6 +91,7 @@ card, so it survives a restart and a board archive, and the newest event replace
 `boards pause` (PATCH `dispatch_paused`) is kept in `nerva_board_state` in the board's database, not in
 `board.json`, which an approval covers. A paused board proposes nothing; its approved rows stay approved
 (`AutonomyWorker.hold_kind`) and take no capacity from other boards. The archive carries the pause.
+A board that cannot be read counts as paused; lists show `dispatch_paused: null` for it.
 
 Reclaim lets go of
 every card whose worker is provably gone: the OS lock of its receipt is free, or,

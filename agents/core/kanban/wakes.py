@@ -95,3 +95,12 @@ def board_is_paused(board: str) -> bool:
         return False
     with kb.connect_closing(board=board) as conn:
         return is_paused(conn)
+
+
+def pause_shown(board: str) -> bool | None:
+    """:func:`board_is_paused` for a page or a list: None for a board that cannot be read, which
+    must not take the others off the page. What decides whether work starts asks the other one."""
+    try:
+        return board_is_paused(board)
+    except Exception:                    # a damaged file is refused in several ways; none of them says "goes on"
+        return None

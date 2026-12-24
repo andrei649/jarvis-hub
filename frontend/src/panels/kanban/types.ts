@@ -155,7 +155,9 @@ export interface BoardMeta {
   name?: null | string
   description?: null | string
   is_current?: boolean
-  total?: number
+  /** null for a board that cannot be read. */
+  total?: null | number
+  dispatch_paused?: null | boolean
   /** Board-level project directory new tasks inherit (empty = none). */
   default_workdir?: null | string
   /** Recommended workspace kind derived from default_workdir by the backend

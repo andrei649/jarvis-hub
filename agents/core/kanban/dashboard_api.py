@@ -909,9 +909,12 @@ def list_boards(include_archived: bool = False):
     boards = []
     for meta in kb.list_boards(include_archived=include_archived):
         slug = _managed_board(meta["slug"])
-        counts = _board_counts(slug)
-        meta.update(is_current=(slug == _board(None)), counts=counts, dispatch_paused=wakes.board_is_paused(slug),
-                    total=sum(n for status, n in counts.items() if status != "archived"))
+        try:
+            counts, paused = _board_counts(slug), wakes.board_is_paused(slug)
+            total = sum(n for status, n in counts.items() if status != "archived")
+        except (sqlite3.Error, RuntimeError, OSError):       # one damaged board leaves the others on the page
+            counts, paused, total = {}, None, None
+        meta.update(is_current=(slug == _board(None)), counts=counts, dispatch_paused=paused, total=total)
         boards.append(_annotate_board(meta))
     return {"boards": boards, "current": _board(None)}
 
@@ -951,7 +954,7 @@ def rename_board(slug: str, payload: RenameBoardBody):
         raise _error(400, str(exc)) from None
     meta = kb.write_board_metadata(slug, name=name, description=description,
                                    icon=payload.icon, color=payload.color, **updates)
-    return {"board": {**_annotate_board(meta), "dispatch_paused": wakes.board_is_paused(slug)}}
+    return {"board": {**_annotate_board(meta), "dispatch_paused": wakes.pause_shown(slug)}}
 
 
 @router.delete("/boards/{slug}")
@@ -1090,7 +1093,7 @@ def get_config():
         "board": _board(None),
         "profile": context.profile,
         "dispatch_enabled": enabled,
-        "dispatch_paused": wakes.board_is_paused(_board(None)),
+        "dispatch_paused": wakes.pause_shown(_board(None)),
         "max_workers": max(0, min(max_w, 16)),
         "max_workers_per_agent": max(0, min(max_per, 16)),
         "failure_limit": failure_limit(orch),

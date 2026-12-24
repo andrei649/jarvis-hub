@@ -119,9 +119,9 @@ _BOARD_SPECS = [
     _cmd("show", [_json_flag()], aliases=["current"], help="Print the currently-active board slug"),
     _cmd("rename", [_SLUG, _arg("name", help="New display name")],
          help="Change a board's human-readable display name (slug is immutable)"),
-    _cmd("pause", [_arg("slug", nargs="?", help="Board slug (default: the current board)")],
+    _cmd("pause", [_arg("slug", nargs="?", help="Board slug (default: the one --board names, else the current board)")],
          help="Propose and start nothing on a board until you resume it"),
-    _cmd("resume", [_arg("slug", nargs="?", help="Board slug (default: the current board)")],
+    _cmd("resume", [_arg("slug", nargs="?", help="Board slug (default: the one --board names, else the current board)")],
          help="Let work start on a paused board again"),
     _cmd("set-default-workdir", [
         _SLUG,
@@ -129,7 +129,7 @@ _BOARD_SPECS = [
         _json_flag(),
     ], help="Set the default workspace path for tasks on a board"),
     _cmd("export", [
-        _arg("slug", nargs="?", help="Board to export (default: the current board)"),
+        _arg("slug", nargs="?", help="Board to export (default: the one --board names, else the current board)"),
         _arg("-o", "--output", help="A new .tar.gz inside Nerva's kanban folder (default: kanban/exports/<slug>-<time>.tar.gz)"),
         _arg("--no-attachments", action="store_true", help="Skip attachment files, keeping the archive small"),
         _arg("--include-logs", action="store_true", help="Include per-task worker logs"),

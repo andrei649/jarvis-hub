@@ -323,7 +323,7 @@ export function KanbanView({ onDiscussResult }: { onDiscussResult?: (ref: { boar
   return <section className="nerva-kanban" aria-label={k.title}>
     <div className="kb-header">
       <div><span className="kb-eyebrow">NERVA · KANBAN</span><h2>{k.title}</h2></div>
-      <BoardSwitcher boards={boards?.boards || []} current={activeSlug} projects={projects} paused={board?.dispatch_paused === true} onSwitch={setSlug} onRefresh={refresh} onError={setError} onNotice={setNotice} />
+      <BoardSwitcher boards={boards?.boards || []} current={activeSlug} projects={projects} paused={board?.dispatch_paused} onSwitch={setSlug} onRefresh={refresh} onError={setError} onNotice={setNotice} />
       <button type="button" onClick={() => setShowOps(v => !v)}>{k.ui.statsAndDiagnostics}{boardDiagnostics?.count ? ` · ⚠ ${boardDiagnostics.count}` : ''}</button>
       <button type="button" onClick={() => setAddStatus('triage')}>{k.newTask}</button>
     </div>

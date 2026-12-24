@@ -514,7 +514,7 @@ def read_board_metadata(board: str | None = None) -> dict:
                 # its directory — trust the filesystem.
                 raw["slug"] = slug
                 meta.update(raw)
-    except (OSError, json.JSONDecodeError):
+    except (OSError, ValueError, RecursionError):  # not text, not JSON, or JSON no parser takes
         pass
     meta["db_path"] = str(kanban_db_path(slug))
     return meta

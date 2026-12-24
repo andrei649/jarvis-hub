@@ -100,6 +100,14 @@ class House(Hub):
         return [json.loads(row["payload"]) for row in self.rows(
             "SELECT payload FROM task_events WHERE task_id = ? AND kind = 'deadline_woken'", tid, board=board)]
 
+    def damage(self, board, left=b"not a database" * 100):
+        """Leave *left* in the place of the board's database."""
+        folder = self.controller.home / "kanban" / "boards" / board
+        for file in folder.glob("kanban.db*"):
+            file.unlink()
+        (folder / "kanban.db").write_bytes(left)
+        kb._INITIALIZED_PATHS.discard(str((folder / "kanban.db").resolve()))
+
     def approve(self, qid):
         self.queue.transition(qid, TaskStatus.APPROVED, decided_by="owner", decision="approve")
 
@@ -291,11 +299,7 @@ async def test_the_watcher_recovers_every_board_though_one_cannot_be_read(house,
     lost, run_id = _claim_left_behind(house, "alpha", "lost", expires_in=-60)
     parked = await house.add("later", board="zeta")
     await house.says("--board", "zeta", "schedule", parked, "--at", "+1h")
-    folder = house.controller.home / "kanban" / "boards" / "broken"
-    for file in folder.glob("kanban.db*"):
-        file.unlink()
-    (folder / "kanban.db").write_bytes(b"not a database" * 100)
-    kb._INITIALIZED_PATHS.discard(str((folder / "kanban.db").resolve()))
+    house.damage("broken")
     house.restart()
     house.ahead = 3700
     await house.look()
@@ -304,6 +308,42 @@ async def test_the_watcher_recovers_every_board_though_one_cannot_be_read(house,
     assert house.rows("SELECT outcome FROM task_runs WHERE id = ?", run_id, board="alpha") == [{"outcome": "blocked"}]
     assert house.status(parked, "zeta") == "ready"
     assert len([r for r in caplog.records if "broken could not be read" in r.getMessage()]) == 1, "said once, not each minute"
+
+
+@pytest.mark.parametrize("damage", [b"\xff\xfe{[", b"[" * 200_000, b'{"created_at": ' + b"9" * 6000 + b"}"],
+                         ids=["not text", "nested without end", "a number no program reads"])
+async def test_a_board_description_that_cannot_be_read_keeps_no_other_board_waiting(house, damage):
+    await house.says("boards", "create", "alpha")
+    parked = await house.add("later")
+    await house.says("schedule", parked, "--at", "+1h")
+    (house.controller.home / "kanban" / "boards" / "alpha" / "board.json").write_bytes(damage)
+    house.ahead = 3700
+    await house.look(until=lambda: house.woken(parked))
+    assert house.status(parked) == "ready"
+
+
+async def test_a_damaged_board_is_still_listed_and_shown(house):
+    for slug in ("broken", "torn"):
+        await house.says("boards", "create", slug)
+    await house.says("boards", "switch", "broken")
+    await house.says("boards", "pause", "default")
+    whole = (house.controller.home / "kanban" / "boards" / "torn" / "kanban.db").read_bytes()
+    house.damage("broken")
+    house.damage("torn", whole[:100] + b"\xff" * (len(whole) - 100))       # its head still says what it was
+    listed = json.loads(await house.says("boards", "list", "--json"))
+    assert {board["slug"]: board["dispatch_paused"] for board in listed} == {
+        "default": True, "broken": None, "torn": None}
+    assert (await house.says("boards", "list")).count("[paused]") == 1
+    assert "Current board: broken" in await house.says("boards", "show")
+    config = await house.client.get("/api/kanban/config")
+    assert config.is_success and config.json()["dispatch_paused"] is None
+    page = await house.client.get("/api/kanban/boards")
+    assert page.is_success and {b["slug"]: (b["dispatch_paused"], b["total"]) for b in page.json()["boards"]} == {
+        "default": (True, 0), "broken": (None, None), "torn": (None, None)}, "no number for the cards nobody can count"
+    for verb, board, why in (("pause", "broken", "not a database"), ("export", "broken", "not a database"),
+                             ("pause", "torn", "corrupt kanban DB")):
+        said = await house.terminal("boards", verb, board)
+        assert not said["ok"] and why in said["output"], said
 
 
 # ── a paused board ──────────────────────────────────────────────────────────
@@ -340,6 +380,19 @@ async def test_owner_chat_parks_moves_and_wakes_a_card_and_its_board_stays_pause
     row, = house.queue.list()
     assert (row.payload["board"], row.payload["task_id"], row.status) == ("default", tid, "blocked"), "it waits for a yes"
     assert "--board" not in row.payload and house.seen == []
+
+
+async def test_a_pause_and_an_export_are_for_the_board_that_is_named_either_way(house):
+    for slug in ("alpha", "beta"):
+        await house.says("boards", "create", slug)
+    await house.says("boards", "switch", "alpha")
+    await house.says("--board", "beta", "boards", "pause")
+    listed = json.loads(await house.says("boards", "list", "--json"))
+    assert {board["slug"] for board in listed if board["dispatch_paused"]} == {"beta"}
+    assert "'beta' goes on" in await house.says("--board", "beta", "boards", "resume")
+    for argv, board in ((("--board", "beta", "boards", "export"), "beta"), (("boards", "export"), "alpha"),
+                        (("--board", "beta", "boards", "export", "default"), "default")):
+        assert json.loads(await house.says(*argv, "--json"))["board"] == board, argv
 
 
 async def test_what_the_owner_approved_waits_while_its_board_is_paused_and_holds_nobody_up(house):
