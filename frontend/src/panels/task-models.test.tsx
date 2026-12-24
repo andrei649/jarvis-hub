@@ -182,7 +182,7 @@ describe('local task models', () => {
     expect(screen.getByRole('combobox', { name: 'Server' })).toHaveProperty('value', 'ollama');
   });
 
-  it('moves a saved model to another server without typing it again, and back to the chat’s', async () => {
+  it('moves a saved model to another server without typing it again', async () => {
     hub(() => ({ ...VIEW, servers: SERVERS }));
     render(<TaskModels />);
     fireEvent.change(await screen.findByRole('combobox', { name: 'Server' }), { target: { value: 'ollama' } });

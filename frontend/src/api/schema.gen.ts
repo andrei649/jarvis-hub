@@ -25792,6 +25792,8 @@ export interface components {
              * @default false
              */
             reclaim_first: boolean;
+            /** Expected Run Id */
+            expected_run_id?: number | null;
             /** Reason */
             reason?: string | null;
         };
@@ -48488,6 +48490,8 @@ export interface operations {
                     task: string;
                     /** Model */
                     model: string | null;
+                    /** Provider */
+                    provider?: ("lm-studio" | "ollama") | null;
                 };
             };
         };

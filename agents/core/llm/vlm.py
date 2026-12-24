@@ -465,8 +465,24 @@ class VLMBackend(LLMBackend):
 
         route = "local" if self.is_local else ROUTE_PREFIX + (self._provider_id or "vlm")
         with metered(VISION, model, route, provider="" if self.is_local else self._provider_id or "") as meter:
-            return await self._answer_vision(meter, model, prompt, images, system,
-                                             max_tokens, temperature, history)
+            try:
+                return await self._answer_vision(meter, model, prompt, images, system,
+                                                 max_tokens, temperature, history)
+            except (Exception, asyncio.CancelledError) as exc:
+                if meter.dispatched:        # what was never sent failed at no server
+                    self._note_failed(model, exc)
+                raise
+
+    def _note_failed(self, model, exc) -> None:
+        """H261: the owner sees which server failed to read an image, as for the text tasks."""
+        from .auxiliary_chain import failure_words
+        from .auxiliary_routes import VISION, note_failed, public_origin
+        from .provider_errors import ProviderFailure, classify_failure
+
+        provider = self._provider_id or ("" if self.is_local else "vlm")
+        status, kind = classify_failure(exc)
+        seen = [ProviderFailure(provider, model, status, kind)] if status or kind == "unreachable" else []
+        note_failed(VISION, provider, str(model or ""), public_origin(self.base_url), failure_words(seen, exc))
 
     def _vision_usage(self, data):
         """What the server reported for one answer, in the shape of its own protocol."""

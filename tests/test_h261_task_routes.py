@@ -23,7 +23,7 @@ from agents.core.llm.base import LMStudioBackend, OllamaBackend, is_backend_fail
 from agents.core.llm.hybrid_router import HybridRouter
 from agents.core.observability.egress_monitor import EgressMonitor
 from agents.core.orchestrator import Orchestrator
-from agents.core.routers import admin
+from agents.core.routers import admin, multimodal
 
 URL = "/api/admin/task-models"
 ROUTES = "/api/model/auxiliary"
@@ -285,6 +285,44 @@ async def test_no_local_server_at_all_is_said_as_such(desk):
         await desk.review("private")
     failed = (await desk.row("review"))["failures"][0]
     assert failed["place"] == "" and failed["reason"] == "no local model server is connected"
+
+
+async def test_image_reading_that_fails_names_its_endpoint_beside_the_text_tasks(desk, monkeypatch):
+    for name in ("JARVIS_ROLE_VISION_PROVIDER", "JARVIS_ROLE_VISION_MODEL", "JARVIS_ROLE_VISION_BASE_URL",
+                 "JARVIS_VLM_PRESET", "JARVIS_VLM_KEY"):
+        monkeypatch.setenv(name, "")
+    monkeypatch.setenv("JARVIS_VLM_BACKEND", "lmstudio")
+    monkeypatch.setenv("JARVIS_VLM_MODEL", "sees")
+    monkeypatch.setenv("JARVIS_VLM_URL", f"{desk.studio.origin}/v1")
+    app = FastAPI()
+    app.dependency_overrides[multimodal.user_guard] = lambda: None
+    app.include_router(multimodal.router)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as http:
+        async def look():
+            return await http.post("/api/vlm/describe", json={"prompt": "private picture"})
+
+        assert (await look()).status_code == 200
+        assert (await desk.row("vision", ROUTES))["failures"] == []
+        desk.studio.status = 503
+        assert (await look()).status_code == 502
+        desk.studio.stop()
+        assert (await look()).status_code == 502
+    shown = (await desk.row("vision", ROUTES))["failures"]
+    assert [(row["model"], row["place"], row["reason"]) for row in shown] == [
+        ("sees", desk.studio.origin, "connection failed")]
+    assert "private picture" not in json.dumps(shown) and desk.ollama.seen == []
+
+
+async def test_a_server_the_hub_has_not_connected_to_is_named_with_its_address(desk):
+    await desk.choose("review", SHARED, "ollama")
+    held, desk.router._ollama_backend = desk.router._ollama_backend, None     # as while the hub looks for its servers
+    try:
+        with pytest.raises(RuntimeError, match="no connection to Ollama"):
+            await desk.review("private")
+    finally:
+        desk.router._ollama_backend = held
+    assert (await desk.row("review"))["failures"][0]["place"] == desk.ollama.origin
+    assert desk.studio.seen == []
 
 
 async def test_a_repeated_failure_is_one_row_and_one_warning(desk, caplog):

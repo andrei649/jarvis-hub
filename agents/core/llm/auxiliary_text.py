@@ -292,7 +292,8 @@ def server_backend(router, provider: str | None):
     name, find = TASK_SERVERS[provider], getattr(router, "task_backend", None)
     backend = find(provider) if callable(find) else None
     if backend is None:
-        raise TaskServerUnavailable(provider, "", f"this hub has no connection to {name}")
+        raise TaskServerUnavailable(provider, public_origin(server_url(router, provider)),
+                                    f"this hub has no connection to {name}")
     if not public_local_origin(str(backend.base_url)):
         raise TaskServerUnavailable(provider, public_origin(backend.base_url),
                                     f"{name} was chosen for this task and its address is not on this machine")

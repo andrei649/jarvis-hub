@@ -193,19 +193,23 @@ async def ask_alone(task: str, step: Step, on_token=None) -> str:
 
 
 def _note_failed(task: str, step: Step, failures, error) -> None:
-    from ..compaction_hold import SummaryStalled
     from .auxiliary_routes import note_failed
+
+    note_failed(task, step.provider, step.model, step.origin or step.place, failure_words(failures, error))
+
+
+def failure_words(failures, error) -> str:
+    """Why a request gave no answer, in the hub's own words and never the server's."""
+    from ..compaction_hold import SummaryStalled
     from .data_handling import DataHandlingRefused
 
     if isinstance(error, DataHandlingRefused):
-        why = f"refused by the hub: {error}"
-    elif failures:
-        why = reason_of(failures[-1])
-    elif isinstance(error, asyncio.CancelledError):
-        why = "stopped before it answered"
-    else:
-        why = "stopped answering" if isinstance(error, SummaryStalled) else "no usable answer"
-    note_failed(task, step.provider, step.model, step.origin or step.place, why)
+        return f"refused by the hub: {error}"
+    if failures:
+        return reason_of(failures[-1])
+    if isinstance(error, asyncio.CancelledError):
+        return "stopped before it answered"
+    return "stopped answering" if isinstance(error, SummaryStalled) else "no usable answer"
 
 
 # ── the order ─────────────────────────────────────────────────────────────────────
