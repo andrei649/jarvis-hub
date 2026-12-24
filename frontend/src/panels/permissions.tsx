@@ -22,6 +22,7 @@ import React, { useState } from 'react';
 // The panel keeps its last answer in a `note` state, so the kit's note style is noteS here.
 import { useApi, arr, mono, note as noteS, asLive, Card, State, Row, Tag, act } from '../panel-kit';
 import { LABEL } from '../theme/type';
+import { CommandRules } from './command-rules';
 
 const LEDGER_PATH = '/api/permissions';
 
@@ -81,7 +82,7 @@ export function PermissionsPanel() {
       {d && !enabled && (
         <div role="status" style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--amber)', marginTop: 6 }}>
           ledger off ({d.flag || 'JARVIS_PERMISSION_LEDGER'}) — legacy callers are allowed and nothing is recorded
-          {grants.some((g) => g.terms) && ', except the timed file permissions below'}
+          {grants.some((g) => g.terms) && ', except the permissions below that carry their own terms'}
         </div>
       )}
       {d && (
@@ -103,7 +104,12 @@ export function PermissionsPanel() {
       {visible.slice(0, 40).map((g) => (
         <Row key={g.id}>
           <Tag>{g.surface}</Tag>
-          {g.terms ? (
+          {g.terms && g.terms.pattern ? (
+            // A command rule (H482): the command, who may run it and where.
+            <span title={g.key} style={{ color: 'var(--accent-light)', flex: 1, overflowWrap: 'anywhere', ...mono }}>
+              {`${g.terms.pattern} · ${g.terms.agent} on ${g.terms.target} · ${g.terms.folder || 'its default folder'}`}
+            </span>
+          ) : g.terms && g.terms.folder ? (
             // A timed permission (H066): the folder, the chat and the end, not the ledger's own key.
             <span title={g.key} style={{ color: 'var(--accent-light)', flex: 1, overflowWrap: 'anywhere', ...mono }}>
               {g.terms.folder} · chat “{g.terms.chat || g.terms.session_id}” · ends {stamp(g.expires_at)}
@@ -131,6 +137,7 @@ export function PermissionsPanel() {
           {note}
         </div>
       )}
+      <CommandRules onChange={reload} />
     </Card>
   );
 }

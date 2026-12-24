@@ -186,6 +186,11 @@ h approvals reject 1 --payload {}
 h approvals defer 1 --payload {}
 h approvals edit 1 --payload {}
 h approvals consent 1 --choice session --revision @sha --reason why
+h approvals suggest
+h approvals suggest --apply 1
+h approvals rules
+h approvals allow "cargo test *" --target local-host --agent jarvis --folder /srv/work
+h approvals revoke abcd1234
 w backup cancel
 w backup create --quick
 w backup create --plain --label x

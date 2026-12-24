@@ -15,6 +15,12 @@ wait, and whether the open chat may ask. ``POST`` files the ``permission.grant``
 grants nothing. ``POST …/{task_id}/decision`` is the owner's answer to that card, the same
 decision the inbox records, and applies it at once instead of at the next tick. Ending one
 is the ordinary revoke.
+
+``/api/permissions/command-rules`` (H482) is for terminal commands that run without asking,
+one narrow class at a time, until the owner revokes them. ``GET`` (admin: it shows commands)
+reports the rules, the cards that wait and what the signed history of the owner's approvals
+suggests. ``POST`` files a ``permission.grant`` card and grants nothing: the owner answers it
+in the decision inbox like any other.
 """
 
 from __future__ import annotations
@@ -28,7 +34,7 @@ from pydantic import BaseModel, Field
 
 from agents.core.app_state import get_orch
 from agents.core.permission_ledger import PermissionLedger, PermissionRequestError
-from agents.core.routers._deps import owner_web_principal, user_guard
+from agents.core.routers._deps import admin_guard, owner_web_principal, user_guard
 from agents.core.web_helpers import error_json, nocache_json
 
 router = APIRouter(tags=["permissions"])
@@ -59,9 +65,12 @@ async def _get_ledger() -> PermissionLedger:
 
 @router.get("/api/permissions", dependencies=[Depends(user_guard)])
 async def permissions_snapshot():
-    """The consent ledger: grants, default-deny list, audit tail."""
+    """The consent ledger: grants, default-deny list, audit tail. A guest reads that a
+    permission exists, not the owner's folders and commands in it (H435)."""
+    from agents.core.session_access import without_words
+
     ledger = await _get_ledger()
-    return nocache_json(await asyncio.to_thread(ledger.snapshot))
+    return nocache_json(without_words(await asyncio.to_thread(ledger.snapshot), "terms", "detail"))
 
 
 class ChatEditsBody(BaseModel):
@@ -78,7 +87,7 @@ def _chat_edits():
     return getattr(getattr(get_orch(), "autonomy", None), "chat_edits", None)
 
 
-def _chat_edits_refused(reason: str, message: str, status: int = 409):
+def _refused(reason: str, message: str, status: int = 409):
     return nocache_json({"ok": False, "reason": reason, "message": message}, status_code=status)
 
 
@@ -92,7 +101,7 @@ async def chat_edits_state(session_id: str = ""):
 
     edits = _chat_edits()
     if edits is None or len(session_id) > 256:
-        return _chat_edits_refused("unavailable", REFUSALS["unavailable"], 503)
+        return _refused("unavailable", REFUSALS["unavailable"], 503)
     await edits.load(session_id)
     return nocache_json({"ok": True, **without_words(
         await asyncio.to_thread(edits.state, session_id), "session_id", "chat", "folder", "folders", "title")})
@@ -105,13 +114,13 @@ async def chat_edits_request(body: ChatEditsBody):
 
     edits = _chat_edits()
     if edits is None:
-        return _chat_edits_refused("unavailable", REFUSALS["unavailable"], 503)
+        return _refused("unavailable", REFUSALS["unavailable"], 503)
     await edits.load(body.session_id)
     try:
         # On the loop: the intake schedules the card's notification there.
         task_id = edits.request(body.session_id, body.folder, body.minutes)
     except ChatEditRefused as exc:
-        return _chat_edits_refused(exc.reason, str(exc))
+        return _refused(exc.reason, str(exc))
     return nocache_json({"ok": True, "task_id": task_id})
 
 
@@ -122,7 +131,7 @@ async def chat_edits_decide(task_id: int, body: ChatEditsDecisionBody):
 
     edits, orch = _chat_edits(), get_orch()
     if edits is None or not any(task.id == task_id for task in edits.waiting()):
-        return _chat_edits_refused("not_waiting", "This request is no longer waiting for an answer.", 404)
+        return _refused("not_waiting", "This request is no longer waiting for an answer.", 404)
     try:
         await orch.autonomy.apply_decision(task_id, body.action, decided_by="admin")
     except TaskQueueError as exc:
@@ -134,6 +143,48 @@ async def chat_edits_decide(task_id: int, body: ChatEditsDecisionBody):
     return nocache_json({"ok": True, "status": task.status,
                          "applied": task.status == "done" and result.get("status") == "ok",
                          "expires_at": result.get("expires_at")})
+
+
+class CommandRuleBody(BaseModel):
+    pattern: str = Field(max_length=4000)
+    target: str = Field(default="local-host", max_length=64)
+    agent: str = Field(default="jarvis", max_length=64)
+    folder: str = Field(default="", max_length=1024)
+
+
+def _command_rules():
+    return getattr(getattr(get_orch(), "autonomy", None), "command_rules", None)
+
+
+@router.get("/api/permissions/command-rules", dependencies=[Depends(admin_guard)])
+async def command_rules_state():
+    """The command rules in force, the ones waiting for the owner, and the suggested ones."""
+    from agents.core.autonomy.command_rules import REFUSALS, CommandRuleRefused
+
+    rules = _command_rules()
+    if rules is None:
+        return _refused("unavailable", REFUSALS["unavailable"], 503)
+    try:
+        return nocache_json({"ok": True, **await asyncio.to_thread(rules.state)})
+    except CommandRuleRefused as exc:
+        return _refused(exc.reason, str(exc), 503)
+
+
+@router.post("/api/permissions/command-rules", dependencies=[Depends(owner_web_principal)])
+async def command_rules_request(body: CommandRuleBody):
+    """File the card that asks for one rule. Nothing runs without asking until it is approved."""
+    from agents.core.autonomy.command_rules import REFUSALS, CommandRuleRefused
+
+    rules = _command_rules()
+    if rules is None:
+        return _refused("unavailable", REFUSALS["unavailable"], 503)
+    try:
+        # On the loop: the intake schedules the card's notification there.
+        task_id = rules.request(body.pattern, body.target, body.agent, body.folder)
+    except CommandRuleRefused as exc:
+        return _refused(exc.reason, str(exc))
+    return nocache_json({"ok": True, "task_id": task_id,
+                         "title": get_orch().autonomy_queue.get(task_id).title})
 
 
 @router.post("/api/permissions/{grant_id}/revoke", dependencies=[Depends(user_guard)])

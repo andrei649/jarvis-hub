@@ -149,6 +149,30 @@ def _hidden(parts: tuple[str, ...]) -> bool:
     return any(part.startswith(".") or ":" in part for part in parts)
 
 
+async def run_permitted(worker: Any, tool: str, task_id: int, decision: str,
+                        wait: float = _RUN_WAIT_SECONDS) -> dict | None:
+    """Run a call that *decision* let through inside the turn that asked for it, so the
+    answer has the result. ``None``: it is waiting for the owner like any other."""
+    queue = worker.queue
+    task = queue.get(task_id)
+    if task is None or task.decision != decision:
+        return None
+    await worker.tick(limit=1, task_id=task_id)
+    end = time.monotonic() + wait
+    task = queue.get(task_id)
+    while task is not None and task.status == "running" and time.monotonic() < end:
+        await asyncio.sleep(0.01)
+        task = queue.get(task_id)
+    if task is None or task.status in {"blocked", "deferred"}:
+        return None
+    ran = task.result if isinstance(task.result, Mapping) else {}
+    if task.status == "done" and ran.get("status") == "ok":
+        return {"ok": True, "tool": tool, "task_id": task_id, "result": ran.get("result")}
+    reason = {"approved": "execution_held", "running": "execution_pending"}.get(task.status)
+    return {"ok": False, "tool": tool, "task_id": task_id,
+            "reason": reason or str(ran.get("reason") or "execution_failed")}
+
+
 class ChatEdits:
     """Asks for, checks and reports the permission. Holds no state: the ledger does."""
 
@@ -468,26 +492,8 @@ class ChatEdits:
             return False
 
     async def run_now(self, worker: Any, tool: str, task_id: int) -> dict | None:
-        """Run an edit this permission let through inside the turn that asked for it, so the
-        answer has the result. ``None``: it is waiting for the owner like any other."""
-        queue = worker.queue
-        task = queue.get(task_id)
-        if task is None or task.decision != DECISION:
-            return None
-        await worker.tick(limit=1, task_id=task_id)
-        end = time.monotonic() + _RUN_WAIT_SECONDS
-        task = queue.get(task_id)
-        while task is not None and task.status == "running" and time.monotonic() < end:
-            await asyncio.sleep(0.01)
-            task = queue.get(task_id)
-        if task is None or task.status in {"blocked", "deferred"}:
-            return None
-        ran = task.result if isinstance(task.result, Mapping) else {}
-        if task.status == "done" and ran.get("status") == "ok":
-            return {"ok": True, "tool": tool, "task_id": task_id, "result": ran.get("result")}
-        reason = {"approved": "execution_held", "running": "execution_pending"}.get(task.status)
-        return {"ok": False, "tool": tool, "task_id": task_id,
-                "reason": reason or str(ran.get("reason") or "execution_failed")}
+        """Run an edit this permission let through inside the turn that asked for it."""
+        return await run_permitted(worker, tool, task_id, DECISION)
 
     # ── showing it ───────────────────────────────────────────────────────
 
@@ -525,4 +531,4 @@ class ChatEdits:
         }
 
 
-__all__ = ["DECIDER", "DECISION", "REFUSALS", "ChatEditRefused", "ChatEdits"]
+__all__ = ["DECIDER", "DECISION", "REFUSALS", "ChatEditRefused", "ChatEdits", "run_permitted"]

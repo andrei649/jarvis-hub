@@ -556,6 +556,27 @@ def build_parser() -> argparse.ArgumentParser:
         "mode", help="show or set how much runs without asking: auto|ask|off (owner)")
     approvals_mode.add_argument("value", nargs="?", metavar="auto|ask|off")
     approvals_mode.add_argument("--json", action="store_true")
+    # H482 — terminal commands that run without asking, one narrow class at a time.
+    approvals_suggest = approvals_verbs.add_parser(
+        "suggest", help="command rules your own approvals suggest; --apply files cards for you to answer (owner)")
+    approvals_suggest.add_argument("--apply", metavar="N[,M]", help="file a card for these suggestions; nothing is "
+                                                                    "allowed until you accept the card")
+    approvals_suggest.add_argument("--json", action="store_true")
+    approvals_rules = approvals_verbs.add_parser(
+        "rules", help="terminal commands that run without asking, and the ones waiting for your answer (owner)")
+    approvals_rules.add_argument("--json", action="store_true")
+    approvals_allow = approvals_verbs.add_parser(
+        "allow", help="file a card for one command rule, for example 'cargo test *' (owner)")
+    approvals_allow.add_argument("pattern", metavar="COMMAND", help="one plain command; a last * stands for further "
+                                                                    "words that are not options")
+    approvals_allow.add_argument("--target", default="local-host", metavar="NAME")
+    approvals_allow.add_argument("--agent", default="jarvis", metavar="NAME")
+    approvals_allow.add_argument("--folder", default="", metavar="PATH", help="on that target; without it, the "
+                                                                              "terminal's first folder")
+    approvals_allow.add_argument("--json", action="store_true")
+    approvals_revoke = approvals_verbs.add_parser("revoke", help="end a command rule now (owner)")
+    approvals_revoke.add_argument("rule_id", metavar="RULE_ID", help="from approvals rules; its first characters do")
+    approvals_revoke.add_argument("--json", action="store_true")
 
     curator = verbs.add_parser("curator", help="review and request owner-governed skill curation")
     curator_verbs = curator.add_subparsers(dest="action", required=True, metavar="action")
@@ -4479,9 +4500,136 @@ def _decide_tool_card(ns: argparse.Namespace, ctx: Context, reason: str | None, 
     return EXIT_OK
 
 
+_COMMAND_RULES = "/api/permissions/command-rules"
+
+
+def _rule_place(item: Mapping[str, Any]) -> str:
+    from .chat_prompts import card_safe
+
+    where = card_safe(item.get("folder")) or "its default folder"
+    return f"for {card_safe(item.get('agent'))} on {card_safe(item.get('target'))}, in {where}"
+
+
+def _file_command_rule(ctx: Context, item: Mapping[str, Any]) -> tuple[int, dict[str, Any]]:
+    """Ask the hub to file one card. ``(exit code, reply)``; the refusal is said here."""
+    from .chat_prompts import card_safe
+
+    try:
+        reply = ctx.client().post(_COMMAND_RULES, {
+            name: str(item.get(name) or "") for name in ("pattern", "target", "agent", "folder")})
+    except HubError as exc:
+        if exc.status != 409:
+            raise
+        said = card_safe(exc.message) or "refused by the hub"
+        ctx.err.write(f"not asked for: {card_safe(item.get('pattern'))}: {said}\n")
+        return EXIT_FAILED, {"ok": False, "pattern": item.get("pattern"), "message": said}
+    task_id = reply.get("task_id") if isinstance(reply, Mapping) else None
+    if type(task_id) is not int:
+        ctx.err.write("the hub did not say which card it filed; look at `nerva approvals list`\n")
+        return EXIT_FAILED, {"ok": False, "pattern": item.get("pattern")}
+    return EXIT_OK, dict(reply)
+
+
+def _say_filed_rule(ctx: Context, reply: Mapping[str, Any]) -> None:
+    from .chat_prompts import card_safe
+
+    ctx.say(f"#{reply['task_id']}  {card_safe(reply.get('title'))}")
+    ctx.say(f"  Waiting for you. Until you accept it, the command asks: nerva approvals accept {reply['task_id']}")
+
+
+def _cmd_approvals_suggest(ns: argparse.Namespace, ctx: Context) -> int:
+    from .chat_prompts import card_safe
+
+    reply = ctx.client().get(_COMMAND_RULES)
+    found = reply.get("suggestions") if isinstance(reply, Mapping) else None
+    if not isinstance(found, Mapping) or not isinstance(found.get("items"), list):
+        ctx.err.write("the hub did not report any suggestions\n")
+        return EXIT_FAILED
+    items = [item for item in found["items"] if isinstance(item, Mapping)]
+    if ns.apply is not None:
+        numbers = [int(part) for part in ns.apply.split(",") if part.strip().isdecimal()]
+        if (not numbers or len(numbers) != len(ns.apply.split(","))
+                or not all(1 <= number <= len(items) for number in numbers)):
+            ctx.err.write(f"--apply takes numbers from the list, 1 to {len(items)}, separated by commas\n" if items
+                          else "there is nothing to apply: no rule is suggested now\n")
+            return EXIT_USAGE
+        done = [_file_command_rule(ctx, items[number - 1]) for number in dict.fromkeys(numbers)]
+        if ns.json:
+            ctx.dump({"filed": [said for _code, said in done]})
+        else:
+            for code, said in done:
+                if code == EXIT_OK:
+                    _say_filed_rule(ctx, said)
+        return max(code for code, _said in done)
+    if ns.json:
+        ctx.dump(found)
+        return EXIT_OK
+    if found.get("audited") is not True:
+        ctx.err.write("the audit log is missing or does not verify, so nothing is suggested from it\n")
+        return EXIT_FAILED
+    if not items:
+        ctx.say("no command rule is suggested: no safe terminal command was approved often enough")
+        return EXIT_OK
+    for number, item in enumerate(items, start=1):
+        ctx.say(f"{number}. {card_safe(item.get('pattern'))}  (you approved it {item.get('times')} times)")
+        ctx.say(f"   {_rule_place(item)}")
+        for example in item.get("examples") or []:
+            ctx.say(f"   e.g. {card_safe(example)[:200]}")
+    ctx.say("Nothing has changed. `nerva approvals suggest --apply 1` files a card for number 1; "
+            "it takes effect when you accept the card.")
+    return EXIT_OK
+
+
+def _cmd_approvals_rules(ns: argparse.Namespace, ctx: Context) -> int:
+    from .chat_prompts import card_safe
+
+    reply = ctx.client().get(_COMMAND_RULES)
+    rules, waiting = (reply.get("rules"), reply.get("waiting")) if isinstance(reply, Mapping) else (None, None)
+    if not isinstance(rules, list) or not isinstance(waiting, list):
+        ctx.err.write("the hub did not report its command rules\n")
+        return EXIT_FAILED
+    if ns.action == "revoke":
+        named = [rule for rule in rules if len(ns.rule_id) >= 4 and str(rule.get("id", "")).startswith(ns.rule_id)]
+        if len(named) != 1:
+            ctx.err.write("more than one rule starts with that; give more of it\n" if named else
+                          "no rule in force has that id; see `nerva approvals rules`\n")
+            return EXIT_USAGE
+        ended = ctx.client().post(f"/api/permissions/{named[0]['id']}/revoke", {})
+        if ns.json:
+            ctx.dump(ended)
+        else:
+            ctx.say(f"ended: {card_safe(named[0].get('pattern'))}. It asks again from now on.")
+        return EXIT_OK
+    if ns.json:
+        ctx.dump({"rules": rules, "waiting": waiting})
+        return EXIT_OK
+    if not rules and not waiting:
+        ctx.say("no command rules: every terminal command asks")
+    for rule in rules:
+        ctx.say(f"{card_safe(rule.get('id'))[:8]}  {card_safe(rule.get('pattern'))}")
+        ctx.say(f"  runs without asking {_rule_place(rule)}")
+        if rule.get("paused"):
+            ctx.say(f"  not used now, so it asks: {card_safe(rule['paused'])}")
+    for card in waiting:
+        ctx.say(f"#{card.get('task_id')}  {card_safe(card.get('pattern'))}")
+        ctx.say(f"  {card_safe(card.get('status'))}, not in force: {_rule_place(card)}")
+    return EXIT_OK
+
+
 def cmd_approvals(ns: argparse.Namespace, ctx: Context) -> int:
     if ns.action == "mode":
         return _cmd_approvals_mode(ns, ctx)
+    if ns.action == "suggest":
+        return _cmd_approvals_suggest(ns, ctx)
+    if ns.action in {"rules", "revoke"}:
+        return _cmd_approvals_rules(ns, ctx)
+    if ns.action == "allow":
+        code, reply = _file_command_rule(ctx, vars(ns))
+        if ns.json:
+            ctx.dump(reply)
+        elif code == EXIT_OK:
+            _say_filed_rule(ctx, reply)
+        return code
     if ns.action == "list":
         reply = ctx.client().get("/autonomy/approvals")
         if ns.json:

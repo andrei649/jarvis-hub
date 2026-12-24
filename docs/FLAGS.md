@@ -216,6 +216,48 @@ and that one folder without a card, and the model gets the result in the same tu
   request, the approval, each use with its file, and the end.
 - Your home folder as a whole, a whole disk and the folders of the hub itself are refused.
 
+**Terminal commands without asking, one narrow class at a time (H482).** Every `terminal_run`
+asks. When you have approved the same kind of command several times, Nerva can propose a rule for
+it. A rule starts only with your approval of its card, and it ends when you revoke it.
+
+```
+nerva approvals suggest              # what your own approvals speak for; changes nothing
+nerva approvals suggest --apply 1    # files a card for number 1
+nerva approvals accept 42            # your answer; from now on the command runs
+nerva approvals rules                # what runs without asking, and what waits
+nerva approvals revoke 1a2b3c4d      # it asks again at once
+nerva approvals allow 'cargo test *' --folder /srv/work    # the same card, without a suggestion
+```
+
+The desktop shows the same lists in **Console → Permissions**; the card is answered in the
+Decision Inbox.
+
+- **What is proposed.** A command you approved three times or more, with approvals that the signed
+  audit log records too. When the log does not verify, nothing is proposed. It is the exact command
+  if it was always the same, else the program, its subcommand and options and a last `*`. One
+  command of the class that you refused keeps the class out, and a proposal you declined or a rule
+  you revoked is not proposed again for the same place. Only the last 1000 terminal requests are read.
+- **What a rule covers.** One agent, one target, one folder, one pattern. `*` stands for further
+  words that are not options and that name nothing outside the folder: `cargo test *` covers
+  `cargo test parser` and still asks for `cargo test --config x`, `cargo test ../other` and
+  `cargo test x; ls`. Write an option into the rule to include it. In a rule for another computer
+  or for the sandbox, links inside the folder cannot be checked.
+- **What cannot be a rule**, however often you approved it: shells, wrappers such as `sudo` and
+  `xargs`, containers, programs that administer the computer, remove files or move data, editors,
+  database clients, other agents and `nerva` itself; options that run code or force something (`-c`,
+  `--eval`, `--force`); words such as `clean`, `delete`, `reset`, `checkout`, `publish` and
+  `config`; and whatever the terminal warnings, the hardline list
+  or `JARVIS_SMART_APPROVAL_DENY` name. The lists cannot know every program, so read the card: a rule
+  for a program that runs what a project tells it (`npm run`, `make`, `cargo test`) runs that project's
+  code.
+- **When it is used.** Only in a turn your own message started on the desktop, the web or the CLI,
+  in a conversation the hub followed from its first message and that read no text from outside, with the approval mode on `auto` and the Action
+  Kernel on. Telegram, sub-agents, scheduled jobs, loops and board tasks ask as before, and so does
+  the ninth action in one minute (file edits without asking count in the same eight).
+- A rule pauses, and says why, while the target leads somewhere else than when you approved it.
+- Each command is still a task that crosses every terminal check. The audit log records which rule
+  let it through, never as your decision.
+
 `JARVIS_FILE_ROOTS` is a comma list of **absolute** roots; `JARVIS_FILE_MAX_BYTES`
 (minimum 1) caps both read and write. A configured root that is, contains or lies inside the
 Nerva Workspace's company data (`<data root>/business`, compared by real path: `~`, `..` and

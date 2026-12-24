@@ -84,7 +84,7 @@ describe('PermissionsPanel — the consent ledger is live', () => {
     render(<PermissionsPanel />);
     const row = await waitFor(() => screen.getByText(/\/srv\/files\/notes/));
     expect(row.textContent).toBe(`/srv/files/notes · chat “Garden plan” · ends ${new Date(1_700_000_900_000).toLocaleString()}`);
-    expect(screen.getByRole('status').textContent).toContain('except the timed file permissions below');
+    expect(screen.getByRole('status').textContent).toContain('except the permissions below that carry their own terms');
     expect(screen.getByText('revoke')).toBeTruthy();
   });
 

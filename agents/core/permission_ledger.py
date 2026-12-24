@@ -28,6 +28,9 @@ Governance (MOONSHOT §5 — capability growth only through approval):
   owner's approval. The row carries those terms and its expiry; its key is the digest of
   the terms. Whether a given edit is covered is decided in ``autonomy/chat_edits.py``;
   ``check()`` never answers ``allow`` for it, because the key alone does not name an edit.
+* ``command_rule`` (H482) lets one agent run one class of terminal command without asking, on
+  one target, in one folder, until the owner revokes it. Its key is the digest of those terms
+  too, and whether a given command is covered is decided in ``autonomy/command_rules.py``.
 * ``once`` grants are consumed by exactly one required check that answers ``allow``.
 * ``os_input`` grants mint a *restore token* kept in the SecretStore (never in the
   SQLite row), so an input driver can re-arm consent after a restart only with the
@@ -75,7 +78,7 @@ KIND = "permission.grant"
 FLAG = "JARVIS_PERMISSION_LEDGER"
 
 SURFACES = ("app", "site", "os_input", "file_root", "terminal_target", "session_command", "skill_switch",
-            "chat_file_edits")
+            "chat_file_edits", "command_rule")
 SCOPES = ("once", "session", "always", "never")
 REQUESTABLE_SCOPES = ("once", "session", "always")
 
@@ -88,6 +91,11 @@ CHAT_EDIT_TOOLS = ("file_write", "file_patch")
 #: Edits a minute; the next one asks. Below the ten at which the hub-wide loop breaker
 #: (``kernel/budget.py``) stops every action until the owner resets it.
 CHAT_EDITS_PER_MINUTE = 8
+
+#: One class of terminal command that runs without asking until it is revoked (H482).
+COMMAND_RULE = "command_rule"
+#: The surfaces whose grant is described by terms. The key is their digest and names no thing.
+TERMS_SURFACES = frozenset({CHAT_EDITS, COMMAND_RULE})
 
 GRANT_STATUSES = ("active", "consumed", "revoked", "expired", "never")
 # Strict transition table: a row may only move along these edges.
@@ -102,7 +110,7 @@ _TRANSITIONS: dict[str, frozenset[str]] = {
 # Deciders that are machines, never humans. A task carrying one of these in
 # ``decided_by`` was auto-decided by policy and must not widen a grant.
 MACHINE_DECIDERS = frozenset({"policy", "system", "kernel", "auto", "worker", "scheduler", "",
-                              "session_grant"})
+                              "session_grant", "command_rule"})
 HUMAN_DECISIONS = frozenset({"accept", "approve", "edit"})
 
 _MAX_KEY = 512
@@ -240,7 +248,7 @@ def normalize_key(surface: str, key: Any) -> str:
     for sites, lowercase basename without ``.exe/.app`` for apps, ``~``/slash
     normalised path for file roots, exact lowercase SHA-256 hex for session
     commands, stripped lowercase text otherwise. Invalid keys return ``""``."""
-    if surface in ("session_command", "skill_switch", CHAT_EDITS):
+    if surface in ("session_command", "skill_switch", *TERMS_SURFACES):
         return key if isinstance(key, str) and re.fullmatch(r"[0-9a-f]{64}", key) else ""
     text = str(key or "").strip()
     if not text or len(text) > _MAX_KEY:
@@ -327,9 +335,33 @@ def valid_chat_edit_terms(terms: Any) -> bool:
             and isinstance(terms["tools"], (list, tuple)) and tuple(terms["tools"]) == CHAT_EDIT_TOOLS)
 
 
-def chat_edit_key(terms: Mapping[str, Any]) -> str:
+def terms_key(terms: Mapping[str, Any]) -> str:
     """The grant key: a digest of every term, so none can change after the owner read it."""
     return _fingerprint(terms)
+
+
+chat_edit_key = terms_key
+
+
+#: Every term of a command rule and its longest value; the card says them in full.
+_COMMAND_RULE_TEXT = {"pattern": 160, "target": 64, "agent": 64, "folder": 300, "target_digest": 64}
+
+
+def valid_command_rule_terms(terms: Any) -> bool:
+    """Whether *terms* are exactly one command pattern, one agent, one target and one folder."""
+    return (isinstance(terms, Mapping) and set(terms) == set(_COMMAND_RULE_TEXT)
+            and all(isinstance(terms[name], str) and len(terms[name]) <= limit and terms[name].isprintable()
+                    and (terms[name] or name == "folder")
+                    for name, limit in _COMMAND_RULE_TEXT.items())
+            and re.fullmatch(r"[0-9a-f]{64}", terms["target_digest"]) is not None)
+
+
+def _terms_bound(view: Mapping[str, Any]) -> bool:
+    """The terms fit the surface, and the key is their digest. Other surfaces have none."""
+    valid = {CHAT_EDITS: valid_chat_edit_terms, COMMAND_RULE: valid_command_rule_terms}.get(view.get("surface"))
+    if valid is None:
+        return view.get("terms") is None
+    return valid(view.get("terms")) and view.get("key") == terms_key(view["terms"])
 
 
 def _time_left(minutes: int, human_decision: Mapping[str, Any], now: float) -> float:
@@ -374,15 +406,13 @@ def _permission_grant_contract() -> ContractTemplate:
                 lambda view, _now: view.get("scope") in REQUESTABLE_SCOPES
                 and (view.get("surface") != "session_command" or view.get("scope") == "always")
                 and (view.get("surface") != "skill_switch" or view.get("scope") == "once")
-                and (view.get("surface") != CHAT_EDITS or view.get("scope") == "session"),
+                and (view.get("surface") != CHAT_EDITS or view.get("scope") == "session")
+                and (view.get("surface") != COMMAND_RULE or view.get("scope") == "always"),
                 reason="scope_not_requestable",
             ),
             predicate(
                 "terms-bound",
-                lambda view, _now: (
-                    valid_chat_edit_terms(view.get("terms"))
-                    and view.get("key") == chat_edit_key(view["terms"])
-                    if view.get("surface") == CHAT_EDITS else view.get("terms") is None),
+                lambda view, _now: _terms_bound(view),
                 reason="invalid_terms",
             ),
             predicate(
@@ -439,7 +469,7 @@ class Grant:
     updated_at: float
     reason: str = ""
     fingerprint: str = ""
-    #: Only a timed grant has these two; both are part of the fingerprint.
+    #: Only a timed grant has an end; it and a command rule have terms. Both are fingerprinted.
     expires_at: float | None = None
     terms: str = ""
 
@@ -454,8 +484,10 @@ class Grant:
             raise ValueError("never scope and never status go together")
         if not self.key:
             raise ValueError("grant key is required")
-        if (self.surface == CHAT_EDITS) != (self.expires_at is not None and bool(self.terms)):
-            raise ValueError("a timed grant needs its expiry and terms, no other grant has them")
+        if (self.surface == CHAT_EDITS) != (self.expires_at is not None):
+            raise ValueError("a timed grant needs its expiry, no other grant has one")
+        if (self.surface in TERMS_SURFACES) != bool(self.terms):
+            raise ValueError("this grant needs its terms, or may have none")
         expected = _fingerprint(self.identity())
         if self.fingerprint and self.fingerprint != expected:
             raise ValueError("grant fingerprint mismatch")
@@ -728,7 +760,7 @@ class PermissionLedger:
         grant of this boot, or an unconsumed ``once`` grant (consumed here,
         exactly once) allow; otherwise ``ask``.
         """
-        if not self.enabled and surface != CHAT_EDITS:
+        if not self.enabled and surface not in TERMS_SURFACES:
             return "allow"
         return self.check_required(surface, key, now=now)
 
@@ -746,8 +778,8 @@ class PermissionLedger:
             return "deny"
         if default_denied(surface, norm) is not None:
             return "deny"
-        if surface == CHAT_EDITS:
-            return "ask"   # the key does not name an edit; see chat_edits.py
+        if surface in TERMS_SURFACES:
+            return "ask"   # the key does not name an action; see chat_edits.py, command_rules.py
         with self._lock:
             if self._never_row(surface, norm) is not None:
                 return "deny"
@@ -843,29 +875,71 @@ class PermissionLedger:
         """Write down that *task_id* runs under *grant_id*, if the grant still runs and
         the last minute has room for one more edit."""
         with self._lock:
-            grant = next((g for g in self._expire_timed() if g.id == grant_id), None)
-            if grant is None or self._conn.execute(
-                    "SELECT COUNT(*) FROM grant_uses WHERE used_at > ?",
-                    (self._now() - 60,)).fetchone()[0] >= CHAT_EDITS_PER_MINUTE:
-                return False
-            added = self._conn.execute(
-                "INSERT OR IGNORE INTO grant_uses (task_id, task_birth, grant_id, used_at)"
-                " VALUES (?, ?, ?, ?)", (task_id, task_birth, grant_id, self._now()))
-            if added.rowcount == 1:
-                self._audit("grant.used", grant_id=grant.id, surface=grant.surface, key=grant.key,
-                            scope=grant.scope, actor=CHAT_EDITS, task_id=task_id, detail=target)
-            self._conn.commit()
-            return added.rowcount == 1
+            return self._record_use(self._expire_timed(), grant_id, task_id, task_birth, target)
+
+    def _record_use(self, live: list[Grant], grant_id: str, task_id: int, task_birth: str,
+                    detail: str) -> bool:
+        """One more action under a grant of *live*, unless the last minute is full. Edits and
+        commands share that minute: the hub-wide loop breaker counts them together too.
+        Caller holds ``self._lock``."""
+        grant = next((g for g in live if g.id == grant_id), None)
+        if grant is None or self._conn.execute(
+                "SELECT COUNT(*) FROM grant_uses WHERE used_at > ?",
+                (self._now() - 60,)).fetchone()[0] >= CHAT_EDITS_PER_MINUTE:
+            return False
+        added = self._conn.execute(
+            "INSERT OR IGNORE INTO grant_uses (task_id, task_birth, grant_id, used_at)"
+            " VALUES (?, ?, ?, ?)", (task_id, task_birth, grant_id, self._now()))
+        if added.rowcount == 1:
+            self._audit("grant.used", grant_id=grant.id, surface=grant.surface, key=grant.key,
+                        scope=grant.scope, actor=grant.surface, task_id=task_id, detail=detail)
+        self._conn.commit()
+        return added.rowcount == 1
+
+    def _used_by(self, live: list[Grant], task_id: int, task_birth: str) -> Grant | None:
+        """The grant of *live* that *task_id* was let through by. Caller holds ``self._lock``."""
+        row = self._conn.execute(
+            "SELECT grant_id FROM grant_uses WHERE task_id=? AND task_birth=?",
+            (task_id, task_birth)).fetchone()
+        return next((g for g in live if row is not None and g.id == row["grant_id"]), None)
 
     def chat_edit_used(self, task_id: int, task_birth: str) -> Grant | None:
         """The running grant *task_id* was let through by, or ``None`` once it ended."""
         with self._lock:
-            row = self._conn.execute(
-                "SELECT grant_id FROM grant_uses WHERE task_id=? AND task_birth=?",
-                (task_id, task_birth)).fetchone()
-            if row is None:
-                return None
-            return next((g for g in self._expire_timed() if g.id == row["grant_id"]), None)
+            return self._used_by(self._expire_timed(), task_id, task_birth)
+
+    # ── command rules (H482) ──────────────────────────────────────────────
+
+    def _command_rules(self) -> list[Grant]:
+        """The rules in force, oldest first. A row that does not read back as it was written
+        is not a rule. Caller holds ``self._lock``."""
+        found = []
+        for row in self._conn.execute(
+                "SELECT * FROM grants WHERE surface=? AND status='active' ORDER BY created_at ASC",
+                (COMMAND_RULE,)).fetchall():
+            try:
+                grant = self._row_to_grant(row)
+                if valid_command_rule_terms(grant.terms_dict()):
+                    found.append(grant)
+            except ValueError:
+                logger.warning("a command rule does not match its fingerprint; it is not used")
+        return found
+
+    def command_rules(self) -> list[Grant]:
+        """The rules in force, oldest first."""
+        with self._lock:
+            return self._command_rules()
+
+    def record_command(self, grant_id: str, *, task_id: int, task_birth: str, command: str) -> bool:
+        """Write down that *task_id* runs under the rule *grant_id*, if it is still in force
+        and the last minute has room."""
+        with self._lock:
+            return self._record_use(self._command_rules(), grant_id, task_id, task_birth, command)
+
+    def command_rule_used(self, task_id: int, task_birth: str) -> Grant | None:
+        """The rule *task_id* was let through by, or ``None`` once it was revoked."""
+        with self._lock:
+            return self._used_by(self._command_rules(), task_id, task_birth)
 
     def denied_path(self, path: Path) -> bool:
         """Whether a file root rule, built in or the owner's, forbids *path* or a folder above it."""
@@ -1022,7 +1096,7 @@ class PermissionLedger:
         authority = {
             "surface": str(surface), "key": norm, "scope": scope,
             "requested_by": requested_by, "granted_by": decided_by, "reason": reason,
-            "terms": _canonical(payload["terms"]) if surface == CHAT_EDITS else "",
+            "terms": _canonical(payload["terms"]) if surface in TERMS_SURFACES else "",
         }
         authority_hash = _fingerprint(authority)
         payload_hash = _fingerprint(view)
@@ -1084,6 +1158,10 @@ class PermissionLedger:
                         if grant.surface == CHAT_EDITS:
                             self._supersede_chat_edits(payload["terms"]["session_id"], decided_by)
                             self._deadlines[grant.id] = self._monotonic() + left
+                        for older in self._command_rules() if grant.surface == COMMAND_RULE else ():
+                            if older.key == grant.key:   # one revoke must end the rule
+                                self._transition(older, "revoked", actor=decided_by,
+                                                 detail="replaced by a newer one")
                         self._insert(grant)
                         self._audit(
                             "grant.applied",
@@ -1185,7 +1263,7 @@ class PermissionLedger:
         norm = normalize_key(surface, key)
         if not norm:
             raise PermissionRequestError("invalid_key")
-        if surface == CHAT_EDITS:   # it names a moment, not a thing: revoke it instead
+        if surface in TERMS_SURFACES:   # its key names no thing: revoke it instead
             raise PermissionRequestError("invalid_surface")
         now = self._now()
         with self._lock:
@@ -1225,6 +1303,7 @@ __all__ = [
     "CHAT_EDITS_PER_MINUTE",
     "CHAT_EDIT_MINUTES",
     "CHAT_EDIT_TOOLS",
+    "COMMAND_RULE",
     "DEFAULT_DENY",
     "DenyRule",
     "FLAG",

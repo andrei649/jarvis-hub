@@ -638,7 +638,7 @@ Notifier = Callable[[Task], Awaitable[bool]]
 #: The checkpoint controller's set, plus the auxiliary model and the runtime.
 MACHINE_DECIDERS = frozenset({"", "policy", "system", "kernel", "auto", "worker", "scheduler",
                               "smart_approval", "owner_once", "consent", "aux_llm", "runtime",
-                              "session_grant"})
+                              "session_grant", "command_rule"})
 #: The decisions that are a person's approval.
 HUMAN_APPROVALS = frozenset({"accept", "approve", "edit"})
 
@@ -833,6 +833,7 @@ class AutonomyWorker:
         self.work_run_ledger = None
         self.approval_judge = None
         self.chat_edits = None   # H066: the owner's timed file-edit permission, bound at boot
+        self.command_rules = None   # H482: the owner's command rules, bound at boot
         self._mediation_kernel = kernel
         self._mediation_signer = mediation_signer or DetachedHMACSigner(None)
         self._mediation_clock_ms = mediation_clock_ms or (lambda: int(time.time() * 1000))
@@ -1535,6 +1536,46 @@ class AutonomyWorker:
         self._audit("autonomy.chat_edits.allowed", approved, "the owner's timed permission for this chat")
         return True
 
+    def _allowed_by_command_rule(self, task: Task) -> bool:
+        """H482 — approve *task* when a command rule of the owner's covers it
+        (``command_rules.py``). Any doubt or failure leaves it waiting."""
+        if self.command_rules is None or self._halted() or self._halted(task.agent):
+            return False
+        try:
+            rule = self.command_rules.allow(task)
+            if rule is None:
+                return False
+            approved = self.queue.transition(
+                task.id, TaskStatus.APPROVED, decided_by="command_rule", decision="command-rule",
+                expected_status=TaskStatus.BLOCKED,
+            )
+        except Exception:
+            logger.warning("a command rule could not be used; the command asks", exc_info=True)
+            return False
+        self._audit("autonomy.command_rule.allowed", approved, f"the owner's command rule {rule}")
+        return True
+
+    def _recalled_from_command_rule(self, task: Task) -> bool:
+        """H482 — True when *task* was let through by a command rule that no longer covers
+        it. The command goes back to the owner's inbox and does not run."""
+        if task.decided_by != "command_rule" and task.decision != "command-rule":
+            return False
+        if self.command_rules is not None and self.command_rules.still_allowed(task):
+            return False
+        try:
+            blocked = self.queue.transition(
+                task.id, TaskStatus.BLOCKED, decided_by="policy", decision="needs-approval",
+                expected_status=TaskStatus.APPROVED,
+            )
+        except Exception as exc:  # noqa: BLE001 — whatever refused it, the command does not run
+            logger.warning("task %s is held: its command rule ended (%s)", task.id, type(exc).__name__)
+            return True
+        self._audit("autonomy.command_rule.recalled", blocked,
+                    "the command rule no longer covers it — returned to the owner")
+        if blocked.attention_mode == "interrupt":
+            self._schedule_push(blocked)
+        return True
+
     def _recalled_from_chat_edits(self, task: Task) -> bool:
         """H066 — True when *task* was let through by the timed permission and that no longer
         holds: it ended, was revoked, or the file, the chat or the mode changed since. The
@@ -1706,7 +1747,7 @@ class AutonomyWorker:
         )
         self._record_ask_context(task, decision, delegated=delegated)
         if (unattended is None and not tainted and not must_ask and not delegated
-                and self._allowed_by_chat_edits(task)):
+                and (self._allowed_by_chat_edits(task) or self._allowed_by_command_rule(task))):
             return task_id
         # Metadata cannot turn a successfully persisted ask into enqueue_failed.
         try:
@@ -2379,7 +2420,8 @@ class AutonomyWorker:
             # H484: in OFF, or under a floor raised since, nothing the policy approved on its
             # own runs — the task goes back to waiting for the owner. What a human approved
             # still runs.
-            if self._recalled_by_mode(task) or self._recalled_from_chat_edits(task):
+            if (self._recalled_by_mode(task) or self._recalled_from_chat_edits(task)
+                    or self._recalled_from_command_rule(task)):
                 held += 1
                 continue
             if self.queue.consent_task_marker(task.id):

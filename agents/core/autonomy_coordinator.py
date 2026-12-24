@@ -901,6 +901,12 @@ class AutonomyCoordinator:
 
             return _consent_terminal_marker(task_id) and consent_current(task_id)
 
+        def _rule_terminal_approval(task):
+            # H482: a command rule's approval counts only while the rule still covers the
+            # exact command, read again each time this is asked.
+            rules = getattr(getattr(self._orch, 'autonomy', None), 'command_rules', None)
+            return rules is not None and rules.still_allowed(task) is True
+
         def _chat_edit_allowed(task):
             # H066: read again at the last moment, so a permission revoked or ended while the
             # edit was on its way does not run it.
@@ -991,6 +997,10 @@ class AutonomyCoordinator:
                          and _consent_terminal_marker(task_id)
                          and queue.execution_fingerprint(persisted) == queue.execution_fingerprint(task)
                          and _consent_terminal_approved(task_id))
+                     or (persisted.kind == 'toolrpc.terminal_run'
+                         and persisted.decision == 'command-rule'
+                         and queue.execution_fingerprint(persisted) == queue.execution_fingerprint(task)
+                         and _rule_terminal_approval(persisted))
                      or (persisted.kind in {'toolrpc.file_write', 'toolrpc.file_patch'}
                          and persisted.decision == 'session-grant'
                          and queue.execution_fingerprint(persisted) == queue.execution_fingerprint(task)
@@ -1271,7 +1281,7 @@ class AutonomyCoordinator:
                 persisted.status == "running"
                 and persisted.kind == "toolrpc.terminal_run"
                 and persisted.autonomy_level == "ask"
-                and (_human_terminal_approval(persisted)
+                and (_human_terminal_approval(persisted) or _rule_terminal_approval(persisted)
                      or (persisted.decision == 'smart-approve' and _smart_terminal_approved(task_id))
                      or (_owner_terminal_marker(task_id) and _owner_terminal_approved(task_id))
                      or (_consent_terminal_marker(task_id) and _consent_terminal_approved(task_id)))
@@ -1292,7 +1302,8 @@ class AutonomyCoordinator:
             from .tool_rpc import current_tool_actor
 
             if task is not None and (_smart_terminal_marker(task_id) or _owner_terminal_marker(task_id)
-                                     or _consent_terminal_marker(task_id)):
+                                     or _consent_terminal_marker(task_id)
+                                     or task.decision == 'command-rule'):
                 from .autonomy.approval_judge import action_is_tainted
 
                 if (not kernel_enabled()
@@ -1326,7 +1337,8 @@ class AutonomyCoordinator:
             registration_snapshot = (trusted_registration_key('terminal_run', terminal_spec)
                                      if terminal_spec is not None else None)
             manual_task = (approved if approved is not None
-                           and _human_terminal_approval(approved) else None)
+                           and (_human_terminal_approval(approved)
+                                or _rule_terminal_approval(approved)) else None)
             manual_queue = getattr(self._orch, 'autonomy_queue', None)
             manual_mode = getattr(manual_queue, 'mediation_mode', None)
             manual_fingerprint = (manual_queue.execution_fingerprint(manual_task)
@@ -1553,6 +1565,12 @@ class AutonomyCoordinator:
             worker = getattr(self._orch, 'autonomy', None)
             spec = server._tools.get('terminal_run')
             try:
+                from .autonomy.chat_edits import run_permitted
+                from .autonomy.command_rules import DECISION, RUN_WAIT_SECONDS
+
+                ran = await run_permitted(worker, 'terminal_run', task_id, DECISION, RUN_WAIT_SECONDS)
+                if ran is not None:
+                    return ran
                 return await review_terminal_task(
                     worker, actor=actor, args=args, task_id=task_id,
                     registration_is_live=lambda: (server._tools.get('terminal_run') is spec
@@ -1810,6 +1828,10 @@ class AutonomyCoordinator:
 
             worker.chat_edits = ChatEdits(self._orch, file_tools,
                                           enabled=lambda: server.allows("file_write"))
+            # H482: the owner's command rules, and the ones the audited history suggests.
+            from .autonomy.command_rules import CommandRules
+
+            worker.command_rules = CommandRules(self._orch, self._target_registry)
 
         async def _file_mutation_review(name, task_id):
             current = getattr(self._orch, 'autonomy', None)
