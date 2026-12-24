@@ -100,7 +100,8 @@ _POLICY = re.compile(
 _OVERLOADED = re.compile(r"\boverloaded(?:_error)?\b|\bmodel is overloaded\b|\bat capacity\b", re.IGNORECASE)
 #: A proxy (or the provider's own edge) that stopped waiting for the model behind it.
 _GAVE_UP_WAITING: Final = frozenset({408, 504, 524})
-#: What a slip in Nerva's own code raises. A provider cannot cause these over the wire.
+#: What a slip in Nerva's own code raises. An answer of a strange shape must not end as one of
+#: these (:func:`first_choice`).
 _OWN_FAULTS: Final = (NameError, TypeError, AttributeError, AssertionError, NotImplementedError)
 _FAILURES: ContextVar[list | None] = ContextVar("provider_failures", default=None)
 
@@ -200,6 +201,30 @@ def raise_if_reported(data: object) -> None:
         named = {str(error.get(name)) for name in ("code", "type")}
         status = next((number for word, number in _NAMED_ERRORS.items() if word in named), None)
     raise ProviderSaidNo(status, json.dumps(error, ensure_ascii=False, default=str)[:4000])
+
+
+def first_choice(data: object) -> dict:
+    """The first choice of a whole chat-completions answer. An answer of another shape is the
+    provider's failure, and not a slip in the code that would have read it."""
+    raise_if_reported(data)
+    choices = data.get("choices") if isinstance(data, dict) else None
+    choice = choices[0] if isinstance(choices, list) and choices else None
+    if not isinstance(choice, dict) or not isinstance(choice.get("message"), dict):
+        raise ProviderSaidNo()
+    return choice
+
+
+def raise_for_stream_end(completed: bool, finish: object) -> None:
+    """Name the end of a chat-completions stream that was cut off, or declined for its content."""
+    if finish == "content_filter":
+        raise ProviderSaidNo(kind="content_policy")
+    if not completed and not finish:
+        raise ProviderSaidNo(kind="idle_timeout")
+
+
+def declined(exc: BaseException) -> bool:
+    """Whether the answer itself was a refusal of what the message says."""
+    return isinstance(exc, ProviderSaidNo) and exc.kind == "content_policy"
 
 
 _NAMED_ERRORS: Final = {"rate_limit_exceeded": 429, "rate_limit_error": 429, "insufficient_quota": 429,

@@ -29,6 +29,7 @@ from .physical_local import ollama_wire_model, physical_local_ollama
 from .provider_errors import (
     ProviderSaidNo,
     classify_failure,
+    first_choice,
     note_provider_failure,
     raise_if_reported,
 )
@@ -865,7 +866,7 @@ class LMStudioBackend(LLMBackend):
         pinned = required_job_reasoning()
         chosen = selected_reasoning(None)
         value, reason = lmstudio_effort(self.base_url, model, pinned or chosen or self.reasoning_effort)
-        if value is None and (pinned is not None or (chosen is not None and reason == "below-minimum")):
+        if value is None and (pinned is not None or (chosen is not None and reason in ("below-minimum", "unsupported"))):
             raise ReasoningEffortRefused()
         return {LMSTUDIO_EFFORT_FIELD: value} if value is not None else {}
 
@@ -957,8 +958,7 @@ class LMStudioBackend(LLMBackend):
         try:
             resp = await self._post_chat(payload)
             data = resp.json()
-            raise_if_reported(data)
-            choice = data["choices"][0]
+            choice = first_choice(data)
             msg = choice.get("message", {})
             finish = choice.get("finish_reason")
             answer = _finalize_lmstudio_message(msg, finish, model)
@@ -995,8 +995,7 @@ class LMStudioBackend(LLMBackend):
         try:
             resp = await self._post_chat(payload)
             data = resp.json()
-            raise_if_reported(data)
-            choice = data["choices"][0]
+            choice = first_choice(data)
             message = choice.get("message", {})
             finish = choice.get("finish_reason")
             tool_calls = parse_openai_tool_calls(message.get("tool_calls", []) or [])
@@ -1144,9 +1143,9 @@ class LMStudioBackend(LLMBackend):
                 response_cleanup_ok = True
                 if pending_status_error is not None:
                     raise pending_status_error
-                if not (completed or finish) and not emitted.strip() and reasoning_full.strip():
+                if not (completed or finish) and not emitted.strip() and (reasoning_full + content_full).strip():
                     # H415: the stream ended while the model was still thinking (a proxy closes
-                    # a quiet connection this way). The thinking is not the answer.
+                    # a quiet connection this way), in a field of its own or inside its text.
                     raise ProviderSaidNo(kind="idle_timeout")
             except Exception as e:
                 # Scoped auxiliary streams cannot replay any received frame,
@@ -1561,7 +1560,7 @@ class OllamaBackend(LLMBackend):
                         except json.JSONDecodeError:
                             usage_failed = True
                             continue
-            if usage is None and not emitted.strip() and (thinking_full or reasoning_full).strip():
+            if usage is None and not emitted.strip() and (thinking_full + reasoning_full + content_full).strip():
                 raise ProviderSaidNo(kind="idle_timeout")      # H415, as for LM Studio
         except Exception as e:
             err = local_backend_degraded_reply("Ollama", f"Ollama ({self.base_url})", e, model=model,

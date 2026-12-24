@@ -337,6 +337,69 @@ async def test_a_claude_stream_that_reports_overload_before_any_text_is_asked_ag
     assert payload["said"] == "the answer" and len(rig.sent) == 2 and why(payload) is None
 
 
+def frames(*rows, done=True):
+    body = "".join(f"data: {json.dumps(row)}\n\n" for row in rows) + "data: [DONE]\n\n" * done
+    return httpx.Response(200, headers={"content-type": "text/event-stream"}, text=body)
+
+
+@pytest.mark.parametrize(("answer", "code", "said_so"), [
+    (frames({"choices": [{"delta": {}, "finish_reason": "content_filter"}]}), "content_policy", True),
+    (frames({"choices": [{"delta": {"refusal": "I cannot " + MARKER}}]}), "content_policy", True),
+    (frames({"choices": [{"delta": {"content": "<think>first"}}]}, done=False), "idle_timeout", False),
+    (frames({"error": {"code": 402, "message": MARKER}}), "billing", False)],
+    ids=["filter", "refusal", "cut-off", "no-credit"])
+async def test_a_deepinfra_stream_names_how_it_ended(rig, answer, code, said_so):
+    """The one built-in provider of this dialect whose /chat/stream turns are really streamed."""
+    from agents.core.llm.deepinfra import DeepInfraBackend
+
+    sent = []
+    backend = DeepInfraBackend("synthetic", client=llm_async_client(
+        "deepinfra", base_url="https://api.deepinfra.com/v1/openai",
+        transport=httpx.MockTransport(lambda request: sent.append(request) or answer)))
+    backend.supports_tools = False
+    rig.use(None)
+    llm = rig.orch.llm_router
+    llm._compatible_backend, llm._compatible_provider_id, llm._compatible_model = backend, "deepinfra", "vendor/one"
+    try:
+        payload = await rig.ask(path="/chat/stream")
+    finally:
+        await backend.aclose()
+    assert (why(payload)["code"], why(payload)["provider"], len(sent)) == (code, "deepinfra", 1)
+    assert (payload["said"] == CONTENT_REFUSED_REPLY) is said_so and MARKER not in json.dumps(payload)
+
+
+async def test_a_responses_stream_that_is_cut_off_is_named():
+    from agents.core.llm.responses import ResponsesBackend
+
+    backend = ResponsesBackend("synthetic", transport=httpx.MockTransport(
+        lambda request: frames({"type": "response.output_text.delta", "delta": "The first"}, done=False)))
+    try:
+        with provider_errors.provider_failure_scope() as failures:
+            await backend.generate_stream("gpt-4.1", "hello")
+    finally:
+        await backend.aclose()
+    assert [failure.kind for failure in failures] == ["idle_timeout"]
+
+
+async def test_the_merge_of_several_answers_is_asked_again_too(rig, monkeypatch):
+    """Jarvis restates steve's answer in a call of its own; its provider is overloaded once."""
+    from tests.test_h374_shared_turns import ASK, ask_telegram
+
+    llm = rig.orch.llm_router
+    monkeypatch.setattr(llm, "select_backend", lambda *a, **kw: (llm._claude_backend, CLAUDE, "cloud-claude"))
+    rig.answers = {"anthropic": in_turn(claude_reply("four"), said(529), claude_reply("It is four."))}
+    payload = await ask_telegram(rig, ASK)
+    assert payload["said"] == "It is four." and len(rig.sent) == 3 and len(rig.waits) == 1
+
+
+@pytest.mark.parametrize("body", [{"choices": [{"message": None}]}, {"choices": [None]}, []])
+async def test_an_answer_of_a_strange_shape_is_the_providers_failure(rig, body):
+    rig.use("openrouter")
+    rig.answers = {"openrouter": lambda row: httpx.Response(200, json=body)}
+    failure = why(await rig.ask())
+    assert (failure["code"], failure["source"], failure["provider"]) == ("error", "provider", "openrouter")
+
+
 async def test_a_fault_in_nerva_is_not_blamed_on_the_provider(rig, monkeypatch):
     rig.use("openrouter")
     rig.answers = {"openrouter": GOOD["openrouter"]}

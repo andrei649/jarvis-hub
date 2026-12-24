@@ -22,7 +22,7 @@ from agents.core.llm.request_context import job_reasoning_scope
 from tests.test_h374_provider_chain import booted, hub  # noqa: F401 - the booted hub
 
 MODELS = {"two-levels": ["low", "high"], "switch": ["off", "on"], "always-on": ["on"],
-          "all": ["off", "low", "medium", "high"], "plain": None}
+          "all": ["off", "low", "medium", "high"], "plain": None, "never": ["off"]}
 WIRE = {"off": "none", "on": "medium"}
 MARKER = "SERVER-WORDS"
 DOORS = pytest.mark.parametrize("path", ["/chat", "/chat/stream"])
@@ -156,6 +156,9 @@ async def test_an_effort_chosen_for_a_message_is_kept_to_or_refused(rig, path):
     refused = await rig.say(path, reasoning="none")
     assert "cannot keep to the reasoning effort" in refused["said"]
     assert rig.server.efforts() == ["low"]                         # nothing was sent for the second
+    await rig.run_on("never")
+    refused = await rig.say(path, reasoning="high")                # a model that cannot think at all
+    assert "cannot keep to the reasoning effort" in refused["said"] and len(rig.server.asked) == 1
 
 
 @pytest.mark.parametrize("call", ["generate", "generate_stream", "generate_tool_turn"])
@@ -218,6 +221,13 @@ def cut_off(handler, body):
         handler.wfile.write(b'data: {"choices":[{"delta":{"reasoning_content":"PRIVATE THINKING"}}]}\n\n')
 
 
+def cut_off_in_tags(handler, body):
+    """The same, from a model whose thinking stands inside its text."""
+    handler.send_response(200)
+    handler.end_headers()
+    handler.wfile.write(b'data: {"choices":[{"delta":{"content":"<think>PRIVATE THINKING"}}]}\n\n')
+
+
 def silent(handler, body):
     handler.send_response(200)
     handler.end_headers()
@@ -238,11 +248,12 @@ def full_window_in_the_stream(handler, body):
 
 
 @pytest.mark.parametrize(("path", "answer", "code"), [
-    ("/chat/stream", cut_off, "idle_timeout"), ("/chat/stream", silent, "idle_timeout"),
+    ("/chat/stream", cut_off, "idle_timeout"), ("/chat/stream", cut_off_in_tags, "idle_timeout"),
+    ("/chat/stream", silent, "idle_timeout"),
     ("/chat", lambda handler, body: handler.send({"error": "gateway timeout"}, 504), "idle_timeout"),
     ("/chat", full_window, "context_overflow"), ("/chat/stream", full_window, "context_overflow"),
     ("/chat/stream", full_window_in_the_stream, "context_overflow")],
-    ids=["cut-off", "silent", "proxy-504", "full", "full-stream", "full-in-stream"])
+    ids=["cut-off", "cut-off-in-tags", "silent", "proxy-504", "full", "full-stream", "full-in-stream"])
 async def test_a_silent_model_and_a_full_window_are_two_different_failures(rig, path, answer, code):
     backend = await rig.run_on("plain", agents={"agent_timeout_seconds": 1})
     backend.client.timeout = httpx.Timeout(5, read=0.2)
@@ -297,10 +308,12 @@ async def test_an_ollama_round_with_tools_gets_the_same_time_and_the_same_names(
             assert (await ask()).content == "the answer"
         with provider_failure_scope() as failures:
             assert "stopped answering before it finished" in (await ask()).content
+            rig.server.answer = lambda handler, body: handler.send(b'{"response": "<think>PRIVATE"}\n')
+            assert "stopped answering before it finished" in await backend.generate_stream("plain", "hi")
         rig.server.answer = lambda handler, body: handler.send(
             {"error": "input length exceeds the context length"}, 500)
         with provider_failure_scope(failures):
             assert "/compress" in (await ask()).content
     finally:
         await backend.aclose()
-    assert [failure.kind for failure in failures] == ["idle_timeout", "context_overflow"]
+    assert [failure.kind for failure in failures] == ["idle_timeout", "idle_timeout", "context_overflow"]

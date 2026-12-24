@@ -341,6 +341,7 @@ class ResponsesBackend(AdmittedClientMixin, LLMBackend):
             note_provider_failure(self.profile.id, model, exc)
             return self.error
         if terminal is None or rest:
+            note_provider_failure(self.profile.id, model, kind="idle_timeout" if terminal is None else "error")
             return self.error
         # Accept only a bounded, fully closed stream; contradictory trailers and
         # close failures cannot publish usage for a rejected attempt.

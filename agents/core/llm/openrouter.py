@@ -45,9 +45,24 @@ from typing import Any, Optional
 import httpx
 
 from ..log_safe import log_safe
-from .base import ENDPOINT_FAILURE_PREFIX, LLMBackend, ThinkingStreamFilter, _emit, cloud_cap
+from .base import (
+    CONTENT_REFUSED_REPLY,
+    ENDPOINT_FAILURE_PREFIX,
+    LLMBackend,
+    ThinkingStreamFilter,
+    _emit,
+    cloud_cap,
+)
 from .egress import llm_async_client
-from .provider_errors import note_provider_failure, raise_if_reported, read_error_head
+from .provider_errors import (
+    ProviderSaidNo,
+    declined,
+    first_choice,
+    note_provider_failure,
+    raise_for_stream_end,
+    raise_if_reported,
+    read_error_head,
+)
 from .provider_routing import (
     SETTINGS_KEYS,
     ProviderRoutingInvalid,
@@ -345,8 +360,7 @@ class OpenRouterBackend(LLMBackend):
             self._explain_routing_refusal(resp, block)
             resp.raise_for_status()
             data = resp.json()
-            raise_if_reported(data)
-            choice = data["choices"][0]
+            choice = first_choice(data)
             content = (choice["message"].get("content", "") or "")
             answer = self._or_refused(
                 self._finalize_cloud(content, choice.get("finish_reason"), model), choice.get("finish_reason"),
@@ -439,8 +453,10 @@ class OpenRouterBackend(LLMBackend):
                             if choice.get("finish_reason"):
                                 finish = choice["finish_reason"]
                             delta = choice.get("delta") or {}
-                            if not isinstance(delta, dict) or delta.get("refusal"):
+                            if not isinstance(delta, dict):
                                 raise ValueError("invalid compatible stream delta")
+                            if delta.get("refusal"):
+                                raise ProviderSaidNo(kind="content_policy")
                             part = delta.get("content") or ""
                             if not isinstance(part, str):
                                 raise ValueError("invalid compatible stream content")
@@ -451,6 +467,7 @@ class OpenRouterBackend(LLMBackend):
                                     await _emit(on_token, repeat.feed(safe))
                         if completed:
                             break
+                    raise_for_stream_end(completed, finish)
                     if not completed or finish not in {"stop", "length"}:
                         raise ValueError("incomplete compatible stream")
             remainder = filter_.flush()
@@ -469,7 +486,7 @@ class OpenRouterBackend(LLMBackend):
         except Exception as exc:
             logger.warning("%s stream failed: %s", self._shown_name, log_safe(exc, 200))
             note_provider_failure(self.profile.id, model, exc)
-            return self._failure_reply
+            return CONTENT_REFUSED_REPLY if declined(exc) and not emitted else self._failure_reply
 
     async def generate_tool_turn(
         self,
@@ -516,9 +533,9 @@ class OpenRouterBackend(LLMBackend):
                         logger.info("%s does not stream tool turns of %s; it is asked for them whole",
                                     self._shown_name, log_safe(model, 200))
                         self._whole_tool_turns.add(model)
+                    first_choice(data)
                     await live.feed(ChatTurn.words_of(data))
-            raise_if_reported(data)
-            choice = data["choices"][0]
+            choice = first_choice(data)
             message = choice.get("message") or {}
             calls = parse_openai_tool_calls(message.get("tool_calls") or [])
             content = self._finalize_cloud(message.get("content", "") or "", choice.get("finish_reason"), model)

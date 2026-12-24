@@ -13,11 +13,18 @@ from urllib.parse import urlsplit
 import httpx
 
 from ..log_safe import log_safe
-from .base import LLMBackend, ThinkingStreamFilter, _emit, cloud_cap
+from .base import CONTENT_REFUSED_REPLY, LLMBackend, ThinkingStreamFilter, _emit, cloud_cap
 from .data_handling import DataHandlingRefused
 from .direct_transport import require_direct_async_transport
 from .egress import llm_async_client
-from .provider_errors import note_provider_failure, raise_if_reported, read_error_head
+from .provider_errors import (
+    ProviderSaidNo,
+    declined,
+    note_provider_failure,
+    raise_for_stream_end,
+    raise_if_reported,
+    read_error_head,
+)
 from .provider_request import (
     apply_profile_request,
     compatible_parameters,
@@ -325,8 +332,10 @@ class DeepInfraBackend(AdmittedClientMixin, LLMBackend):
                                 if choice.get("finish_reason"):
                                     finish = choice["finish_reason"]
                                 delta = choice.get("delta") or {}
-                                if not isinstance(delta, dict) or delta.get("refusal"):
+                                if not isinstance(delta, dict):
                                     raise ValueError("invalid DeepInfra stream delta")
+                                if delta.get("refusal"):
+                                    raise ProviderSaidNo(kind="content_policy")
                                 part = delta.get("content") or ""
                                 if not isinstance(part, str):
                                     raise ValueError("invalid DeepInfra stream content")
@@ -337,6 +346,7 @@ class DeepInfraBackend(AdmittedClientMixin, LLMBackend):
                                         await _emit(on_token, rg.feed(safe))
                             if completed:
                                 break
+                        raise_for_stream_end(completed, finish)
                         if not completed or finish not in {"stop", "length"}:
                             raise ValueError("incomplete DeepInfra stream")
             finally:
@@ -355,7 +365,7 @@ class DeepInfraBackend(AdmittedClientMixin, LLMBackend):
         except Exception as exc:
             logger.warning("DeepInfra stream failed: %s", log_safe(exc, 200))
             note_provider_failure("deepinfra", model, exc)
-            return _FAILURE
+            return CONTENT_REFUSED_REPLY if declined(exc) and not emitted else _FAILURE
 
     async def generate_tool_turn(
         self, model: str, messages: list[dict[str, Any]], tools: list[ToolSpec],
