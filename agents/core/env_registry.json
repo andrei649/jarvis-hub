@@ -1339,7 +1339,7 @@
    ],
    "namespace": "hub",
    "type": "text",
-   "default": null,
+   "default": "",
    "default_varies": false,
    "section": "",
    "purpose": "Base URL of the local LM Studio OpenAI-compatible inference server.",
@@ -2863,9 +2863,9 @@
    "default": null,
    "default_varies": false,
    "section": "",
-   "purpose": "Persistence mode ('off', 'shadow', 'hold', 'enforce') for Ultron task mediation receipts.",
+   "purpose": "Whether a queued task needs a signed record to run: 'off' (default), 'hold' or 'enforce'; 'enforce' needs NERVA_ACTION_KERNEL=1. `nerva doctor` says whether it would work.",
    "required_when": "",
-   "doc": "scripts/gen_env_registry.py"
+   "doc": "docs/FLAGS.md"
   },
   "NERVA_TERMINAL_CHECKPOINTS": {
    "aliases": [
@@ -3528,7 +3528,7 @@
    "default": null,
    "default_varies": false,
    "section": "Google APIs",
-   "purpose": "OAuth 2.0 access token for Gmail (refreshed automatically when GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET are set).",
+   "purpose": "OAuth 2.0 access token for Gmail, used at start instead of the Google sign-in; it is not renewed, so leave it empty and sign in from the Integrations page.",
    "required_when": "",
    "doc": ".env.example"
   },
@@ -3550,7 +3550,7 @@
    "default": null,
    "default_varies": false,
    "section": "Google APIs",
-   "purpose": "OAuth 2.0 access token for Google Calendar (refreshed automatically when GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET are set).",
+   "purpose": "OAuth 2.0 access token for Google Calendar, used at start instead of the Google sign-in; it is not renewed, so leave it empty and sign in from the Integrations page.",
    "required_when": "",
    "doc": ".env.example"
   },
