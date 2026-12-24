@@ -720,6 +720,35 @@ def _scrubbed_error(exc: BaseException, secrets: tuple) -> str:
     return scrub(str(exc), secrets)
 
 
+#: A longer message is never offered to a skill as a plain request.
+PLAIN_REQUEST_CHARS = 200
+
+
+def _plain_request(skill: "Skill", written: str) -> Optional[tuple[str, str]]:
+    """What the module of an approved *skill* makes of a short message in plain words: its
+    ``plain_request(text)`` answers ``(command, args)``, or None when the message is not for it.
+    Only a command its page declares counts. A switched-off skill leaves plain words to the
+    model; its own command words still reach it, and it says that it is off."""
+    ask = getattr(skill.module, "plain_request", None)
+    if not callable(ask) or len(written) > PLAIN_REQUEST_CHARS:
+        return None
+    try:
+        asked = ask(written)
+    except Exception as exc:  # noqa: BLE001 - the message goes to the model, as for no skill
+        logger.warning("Skill '%s' could not read a plain request (type=%s)", skill.name, type(exc).__name__)
+        return None
+    if not (isinstance(asked, tuple) and len(asked) == 2 and all(isinstance(part, str) for part in asked)):
+        return None
+    command = asked[0]
+    if command not in {m.get("command") for m in skill.commands_meta if isinstance(m, dict)}:
+        return None
+    from . import switches
+
+    if written.lower().split(None, 1)[:1] != [command] and switches.off_reason(skill):
+        return None
+    return asked
+
+
 class Skill:
     def __init__(self, name: str, path: Path, manifest: dict):
         self.name = name
@@ -1648,10 +1677,14 @@ class SkillLoader:
 
         A bare command word is matched only against skills that run on this host (H328),
         so one for another OS never takes a word a supported skill also declares; named
-        as ``skill:<name>``, it is still found, and ``Skill.execute`` says why it refuses."""
+        as ``skill:<name>``, it is still found, and ``Skill.execute`` says why it refuses.
+
+        A skill whose command words are ordinary words (pause, play) decides itself what is
+        meant for it: see :func:`_plain_request`. Only a bare command word runs without asking."""
         from .visibility import host_platforms, readiness
 
-        text = text.strip().lower()
+        written = text.strip()
+        text = written.lower()
 
         skill_match = re.match(r"skill:(\w+)\s+(.+)$", text)
         if skill_match:
@@ -1661,6 +1694,8 @@ class SkillLoader:
         runnable = [(name, skill) for name, skill in self.skills.items()
                     if readiness(skill, host=host)[0] == "ready"]
         for name, skill in runnable:
+            if hasattr(skill.module, "plain_request"):
+                continue
             for cmd_meta in skill.commands_meta:
                 cmd_name = cmd_meta.get("command") if isinstance(cmd_meta, dict) else None
                 if not isinstance(cmd_name, str) or not cmd_name:
@@ -1678,6 +1713,10 @@ class SkillLoader:
                 if text.strip() == cmd_name:
                     return (name, cmd_name, "")
 
+        for name, skill in runnable:
+            asked = _plain_request(skill, written)
+            if asked is not None:
+                return (name, *asked)
         return None
 
     def generate_skill(self, *args, procedure_agents: Sequence[str] | None = None,

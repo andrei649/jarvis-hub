@@ -221,10 +221,10 @@ def load_token(service: str) -> Optional[dict]:
     return data
 
 
-def _sign_in_mark() -> Optional[tuple]:
-    """What changes when the stored Google sign-in is saved again or removed; None without one."""
+def _sign_in_mark(service: str) -> Optional[tuple]:
+    """What changes when the stored sign-in of *service* is saved again or removed; None without one."""
     try:
-        now = _token_path("google").stat()
+        now = _token_path(service).stat()
     except OSError:
         return None
     return now.st_mtime_ns, now.st_size, _saves
@@ -235,11 +235,25 @@ def follow_google_sign_in(plugin, permission: str) -> bool:
     one. Each running copy asks before a request (the skills keep their own), so a later sign-in,
     a renewal and a disconnect all count from the next request. A token the plugin was given from
     elsewhere (``.env``) is left alone."""
-    mark, held = _sign_in_mark(), plugin.access_token
+    return _follow_sign_in(plugin, "google", lambda data: google_grants(data, permission))
+
+
+def follow_spotify_sign_in(plugin) -> bool:
+    """:func:`follow_google_sign_in` for Spotify. After a disconnect the copy also forgets what
+    ``.env`` gave it, which can renew itself: that comes back at the next start, as the panel says."""
+    signed_in = plugin.sign_in_mark is not None
+    took = _follow_sign_in(plugin, "spotify", bool)
+    if signed_in and plugin.sign_in_mark is None:
+        plugin.access_token = plugin.refresh_token = ""
+    return took
+
+
+def _follow_sign_in(plugin, service: str, usable_for) -> bool:
+    mark, held = _sign_in_mark(service), plugin.access_token
     if held and mark == plugin.sign_in_mark:
         return False
-    data = load_token("google")
-    usable = bool(data) and not data.get("_unreadable") and google_grants(data, permission)
+    data = load_token(service)
+    usable = bool(data) and not data.get("_unreadable") and usable_for(data)
     stored = (data.get("access_token") or "") if usable else ""
     plugin.sign_in_mark = mark
     if held and held not in (stored, plugin.from_sign_in):
@@ -517,28 +531,43 @@ async def refresh_google_token(*, asked_by: str = "") -> Optional[str]:
     return None
 
 
-async def refresh_spotify_token() -> Optional[str]:
-    token_data = load_token("spotify")
-    if not token_data or "refresh_token" not in token_data:
-        logger.warning("No Spotify refresh token available")
-        return None
-    auth = httpx.BasicAuth(_app("SPOTIFY_CLIENT_ID"), _app("SPOTIFY_CLIENT_SECRET"))
-    resp = await PluginHTTPClient.for_plugin("spotify").post(
-        "https://accounts.spotify.com/api/token",
-        data={
-            "refresh_token": token_data["refresh_token"],
-            "grant_type": "refresh_token",
-        },
-        auth=auth,
-        timeout=15.0,
-        follow_redirects=False,
-    )
+SPOTIFY_RENEWAL = "In Connect, Integrations, disconnect Spotify if it shows as connected, then connect it again."
+
+
+async def renew_spotify(refresh: str) -> Optional[dict]:
+    """The sign-in Spotify gives for the renewal value *refresh*, not stored; None when Spotify
+    refuses it. A Spotify that is down or cannot be asked raises a :class:`ConnectorFailure`."""
+    try:
+        resp = await PluginHTTPClient.for_plugin("spotify").post(
+            "https://accounts.spotify.com/api/token",
+            data={"refresh_token": refresh, "grant_type": "refresh_token"},
+            auth=httpx.BasicAuth(_app("SPOTIFY_CLIENT_ID"), _app("SPOTIFY_CLIENT_SECRET")),
+            timeout=15.0,
+            follow_redirects=False,
+        )
+    except Exception as exc:  # noqa: BLE001 - said as a class; the request holds the renewal value
+        raise describe(exc, service="spotify", renew=SPOTIFY_RENEWAL, writes=False) from None
     data = _sign_in_of(resp)
     if data:
-        if not _token_path("spotify").exists():
-            return None
-        merged = {**token_data, **data}
-        save_token("spotify", merged)
-        return data["access_token"]
-    logger.error("Spotify sign-in refresh failed (HTTP %s)", getattr(resp, "status_code", "?"))
+        return data
+    status = getattr(resp, "status_code", None)
+    logger.warning("Spotify sign-in refresh failed (HTTP %s)", status or "?")
+    if isinstance(status, int) and (status == 429 or status >= 500):
+        # Spotify's sign-in service is down: the sign-in may well be good (D24).
+        raise ConnectorFailure(TEMPORARY_FAULT, service="spotify", status=status,
+                               next_step=next_step(TEMPORARY_FAULT, "spotify", SPOTIFY_RENEWAL))
     return None
+
+
+async def refresh_spotify_token() -> Optional[str]:
+    """Renew the stored sign-in; its new access token, or None when Spotify does not renew it.
+    Raises as :func:`renew_spotify` does."""
+    token_data = load_token("spotify")
+    if not token_data or token_data.get("_unreadable") or not token_data.get("refresh_token"):
+        logger.warning("The stored Spotify sign-in cannot be renewed")
+        return None
+    data = await renew_spotify(token_data["refresh_token"])
+    if not data or not _token_path("spotify").exists():
+        return None              # refused, or disconnected while Spotify was answering
+    save_token("spotify", {**token_data, **data})
+    return data["access_token"]

@@ -532,18 +532,18 @@ Unblocks: DRA-59, risk SEC-01 in [RISKS.md](nerva2/RISKS.md) and one of the thre
 <a id="step-spotify"></a>
 ### Spotify sign-in - you can control playback from chat
 
-20 minutes, with a Spotify Premium account only, after the fix that lets the Spotify skill use the sign-in from the HUD.
+20 minutes, with a Spotify Premium account only.
 
 Why this is yours: it needs your Spotify account and a device that makes sound.
 
 1. In https://developer.spotify.com/dashboard create an app. Tick **Web API** and set the redirect URI to exactly `http://127.0.0.1:8080/api/oauth/callback`. Spotify refuses `localhost`. If the app is in development mode, add your own account under its user management.
-2. Leave `SPOTIFY_ACCESS_TOKEN` and `SPOTIFY_REFRESH_TOKEN` empty in `.env`, because a value there is used instead of the sign-in.
+2. Leave `SPOTIFY_ACCESS_TOKEN` and `SPOTIFY_REFRESH_TOKEN` empty in `.env`, because a value there is used before the sign-in.
 3. Run the hub on port 8080. On the computer that runs it open **Connect**, then **Integrations**. Under **Accounts you sign in to** find **Spotify**. Type the client id and the client secret and press **save the app**. Then press **connect** and approve.
-4. Open **Build**, then **Import skills**, find `spotify` under SHIPPED OPTIONAL SKILLS and press **install for review**. Then open **Build**, **Pending skills**, read it and approve it. It does not run before that.
+4. Open **Build**, then **Import skills**, find `spotify` under SHIPPED OPTIONAL SKILLS and press **install for review**. Then open **Build**, **Pending skills**, read it and approve it. It does not run before that. If an older copy of it is installed, uninstall that one first in **Build**, **Skills**: it does not use the sign-in.
 5. Open Spotify on a computer or phone and play something for a second, so that the device counts as active.
-6. In chat send these messages one at a time, exactly as written: `play_focus <track name>`, `now_playing`, `skip`, `pause`.
+6. In chat send these messages one at a time: `play <track name>`, `what is playing`, `skip`, `pause`.
 
-It worked if each command changed the sound on that device and `now_playing` named the right track. If you see no active device, repeat step 5.
+It worked if each message changed the sound on that device and `what is playing` named the right track. If you see no active device, repeat step 5.
 
 To undo: press **disconnect** beside Spotify and remove the app at https://www.spotify.com/account/apps.
 

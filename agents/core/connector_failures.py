@@ -37,6 +37,7 @@ LABELS = {
     "github_pr": "GitHub", "linear": "Linear", "asana": "Asana", "trello": "Trello",
     "todoist": "Todoist", "clickup": "ClickUp", "gsheets": "Google Sheets", "m365": "Microsoft 365",
     "x": "X", "postiz": "Postiz", "twilio": "Twilio", "telnyx": "Telnyx",
+    "spotify": "Spotify",
 }
 
 _BODY_CAP = 65_536

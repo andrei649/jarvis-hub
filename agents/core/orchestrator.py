@@ -4492,7 +4492,7 @@ class Orchestrator:
             skill_name, command, args = skill_cmd
             skill = skills.get_skill(skill_name)
             if skill:
-                result = await skill.execute(command, args, {"channel": channel})
+                result = await skill.execute(command, args, {"channel": channel, "agent": agent_override})
                 if result:
                     await Orchestrator._store_command_reply(self, result, skill_name)
                     self.last_cognition = {

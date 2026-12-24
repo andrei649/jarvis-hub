@@ -2,20 +2,41 @@
 
 > Jerome's Spotify playback control — search, play, pause, skip, now playing
 
-**Version:** 0.1.0
+**Version:** 0.2.0
 **Author:** claude
 **Agents:** jerome
 
 ## Usage
-Wraps the existing `SpotifyPlugin`. Requires Spotify OAuth tokens in `.env`
-(`SPOTIFY_ACCESS_TOKEN` / `SPOTIFY_REFRESH_TOKEN`). Degrades gracefully with a
-clear message when no token or no active device is present.
+Uses the Spotify sign-in you make in the Console (Connect, OAuth sign-ins); a new
+sign-in or a disconnect counts from the next message. Spotify plays on the device
+where you last used it, and needs a Premium account for that. Without a sign-in, an
+active device or Premium, the answer says which one is missing.
+
+Ask in plain words, in English or Romanian:
+
+- `play <track>`, `play the album <name>`, `play the <name> playlist`, `pune piesa <nume>`
+- `play` or `resume the music`, `pause` or `oprește muzica`
+- `skip this song`, `următoarea piesă`
+- `what is playing`, `ce cântă`
+
+A message that is not about music goes to the assistant as usual: `play chess with me`,
+`pause the backup`. What follows `play` is a title unless it is one of the other things
+people play, like a game, a video or a part. When a title is taken for one of those, say
+`play the song <title>`. The command words below always work.
+
+A guest (another person who writes to the assistant) can use it only after you share
+the skill `Spotify` with guests. What you write to an agent that works only on this
+computer (Frigga, Ultron, Howard) is not sent to Spotify.
+
+`SPOTIFY_REFRESH_TOKEN` in `.env` is only an override: it goes before the sign-in and
+renews itself. Leave it and `SPOTIFY_ACCESS_TOKEN`, which lasts an hour, empty.
 
 ## Commands
-- `play_focus <input>` — search the library and play the best match for `<input>`
-- `pause <input>` — pause current playback
-- `skip <input>` — skip to the next track
-- `now_playing <input>` — show the currently playing track
+- `play_focus <input>` — play the best match for `<input>`: a track, `album <name>` or `playlist <name>`
+- `resume_playback` — go on with what was playing
+- `pause` — pause current playback
+- `skip` — skip to the next track
+- `now_playing` — show the currently playing track
 
 ## Example Output
 ```
