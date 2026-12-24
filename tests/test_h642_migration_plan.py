@@ -357,6 +357,18 @@ def test_a_key_one_assistant_holds_is_not_shown_from_the_files_of_another_nor_in
     assert len(lines) == 4 and not any(row["selectable"] for row in lines), lines
 
 
+def test_a_key_in_the_name_of_a_skill_or_of_a_memory_file_is_not_shown_nor_kept_in_the_record(hub):
+    root = claude_code(hub.home)
+    put(root / "skills" / "labelled" / "SKILL.md", SKILL.format(name=SECRETS["env"]))
+    put(root / "projects" / SECRETS["env"] / "memory" / "MEMORY.md", "- Likes short answers\n- " + "long " * 500 + "\n")
+    answer = hub.client.post(f"{BASE}/plan", headers=OWNER, json={})
+    assert SECRETS["env"] not in answer.text
+    assert {row["name"] for row in answer.json()["items"] if row["section"] == "skills" and row["selectable"]} == {"tidy-notes"}
+    run = hub.bring()
+    assert "Likes short answers" in {item["name"] for item in run["items"]}
+    assert SECRETS["env"] not in (hub.data / "imports" / "runs" / f"{run['id']}.jsonl").read_text(encoding="utf-8")
+
+
 def test_a_codex_rule_that_allows_more_commands_than_are_read_is_one_line_that_stays(hub):
     many = [f"a{number}" for number in range(30)]
     put(codex(hub.home) / "rules" / "default.rules", f'prefix_rule(pattern={json.dumps(["cargo", many, many])})\n'

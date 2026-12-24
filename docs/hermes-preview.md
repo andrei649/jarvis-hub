@@ -49,7 +49,7 @@ The commands above connect to nothing outside this computer. Keys, Hermes' own p
 
 **Console → Connect → Move in** (`/v2/console/migration`) does this while the hub runs, for Hermes, OpenClaw, Claude Code and Codex. It reads the installations in the home folder of the account the hub runs as (`~/.hermes`, `~/.openclaw`, `~/.claude` with `~/.claude.json`, `~/.codex`). It is for the administrator, and no path is sent from the page. Conversations move separately, as described below.
 
-1. **Read the plan.** It lists everything found, what would stay behind and why. A permission or memory line that looks like it holds a key stays behind. Reading writes nothing, there or here, and shows no value of a key.
+1. **Read the plan.** It lists everything found, what would stay behind and why. A permission or memory line that looks like it holds a key stays behind, and so does a skill with a key in its name. Reading writes nothing, there or here, and shows no value of a key.
 2. **Tick what you want** and press **Bring over**. New lines are ticked for you, except keys and text that looks like an order to an assistant. If anything in the plan changed since you read it, here or there, nothing is brought over and you read it again.
 3. **Approve it again here.** Each part waits in the page that already decides such things:
 

@@ -249,6 +249,9 @@ class _Reader:
     def _said(self, text: Any, otherwise: str, limit: int = _SHOWN) -> str:
         return self.keys.label(text, limit) or otherwise
 
+    def _file(self, path: str) -> str:
+        return self._said(path, "a file whose name looks like it holds a key")
+
     def _holds_key(self, command: str) -> bool:
         """Also when a shell's quotes stand inside the key."""
         return self.keys.in_text(command) or self.keys.in_text(self.files.words_of(command))
@@ -284,6 +287,8 @@ class _Reader:
                     details.append("More lines changed than are shown here.")
             elif status == SAME:
                 reason = _SKILL_WORDS.get(state, "it was imported before")
+            if status in SELECTABLE and self.keys.in_text(str(row.get("slug") or "")):    # the record would keep it
+                status, reason = STAYS, HOLDS_KEY
             yield self._item("skills", f"{row.get('source_dir') or ''}:{row.get('slug') or place}", name, status, reason,
                              details=tuple(details), flags=_flags(row.get("injection_flags")),
                              left_behind=tuple(self._said(name, "a file") for name in _other_files(folder)),
@@ -326,14 +331,14 @@ class _Reader:
                 status, reason = STAYS, HOLDS_KEY
             yield self._item("memory", fact.fingerprint,
                              self._said(fact.line, "a line that looks like it holds a key, so it is not shown"), status, reason,
-                             details=tuple(fact.origin_file.split("\n")), flags=_flags(fact.injection_flags),
+                             details=tuple(map(self._file, fact.origin_file.split("\n"))), flags=_flags(fact.injection_flags),
                              content=fact.fingerprint, payload=(runner, fact))
         for left in runner.memory_left_out:
             count = left["lines"]
-            yield self._item("memory", f"left:{left['file']}", Path(left["file"]).name, STAYS,
+            yield self._item("memory", f"left:{left['file']}", self._file(Path(left["file"]).name), STAYS,
                              "it could not be read" if count is None else
                              f"{count} line{' is' if count == 1 else 's are'} too long or too many to bring over",
-                             details=(left["file"],))
+                             details=(self._file(left["file"]),))
 
     def _mcp(self) -> Iterator[Item]:
         from agents.core.mcp.catalog import staging
