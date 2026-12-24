@@ -119,7 +119,8 @@ async def test_a_hub_that_ended_uncleanly_leaves_no_barrier_and_no_program(runs,
     next_hub = Processes(runs.held.folder)
     assert await asyncio.to_thread(next_hub.recover) == 1
     assert not alive(pid) and not alive(child)
-    assert next_hub.get(record["id"])["said"].endswith("the hub had ended without stopping it.")
+    assert next_hub.get(record["id"])["said"].endswith(
+        "so its exit code is not known." if os.name == "nt" else "the hub had ended without stopping it.")
     assert world.runtime.parts.barriers.active(world.run_id) is False and not world.run.barrier
 
 

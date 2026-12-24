@@ -253,7 +253,7 @@ def _move(root: Path, name: str, *, anew: bool = False) -> dict:
             _put_file(path, f"nerva-keychain:v1:{name}:{item}".encode() if path == main else _wrapped(name, item, keys[path].decode()))
             _checked(path, keys[path])
         _drop(_made_for(root, old))
-    logger.info("the key of the stored secrets is kept in %s now", os_keychain.label(name))
+    logger.info("the key that opens the store is kept in %s now", os_keychain.label(name))
     return status(root)
 
 

@@ -285,7 +285,7 @@ describe('CoachPanel — question cards and moving the deck', () => {
       await waitFor(() => expect(screen.getByText(new RegExp(`${step.response.verdict} · grade ${step.response.quality}`))).toBeTruthy());
       expect(bodyOf(fn, '/api/coach/answer')).toEqual({ card: held, answer: step.typed, now_day: step.now_day });
       held = step.response.card;
-      expect(deck()).toEqual([held]);
+      await waitFor(() => expect(deck()).toEqual([held]));      // saved right after the verdict is shown
     }
     return held;
   }

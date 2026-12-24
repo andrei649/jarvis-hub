@@ -7,6 +7,7 @@ machine: ``.github/workflows/h459-timer-native.yml``.
 from __future__ import annotations
 
 import os
+import subprocess
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -51,5 +52,18 @@ def test_the_operating_systems_timer_starts_the_hub_for_its_job(tmp_path):
             hub.start()
             choose(hub, "off")
             until(lambda: record(hub) is None, 40)
+        except BaseException:
+            said(timer, hub)
+            raise
         finally:
             timer.disarm()
+
+
+def said(timer, hub) -> None:
+    """What the timer service and the hub it started say, for whoever reads the failure."""
+    ask = {"SystemdTimer": lambda: ["systemctl", "--user", "status", "--no-pager", "-n", "60", f"{timer.name}.service", f"{timer.name}.timer"],
+           "LaunchdTimer": lambda: ["launchctl", "print", f"{timer._domain()}/{timer._path().stem}"],
+           "WindowsTask": lambda: ["schtasks", "/Query", "/V", "/FO", "LIST", "/TN", timer.name]}[type(timer).__name__]()
+    print(subprocess.run(ask, capture_output=True, text=True, errors="replace", timeout=60, check=False))
+    for log in sorted(hub.data.rglob("*.log")):
+        print(f"── {log.name}\n" + log.read_text(encoding="utf-8", errors="replace")[-6000:])

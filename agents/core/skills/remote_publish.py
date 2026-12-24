@@ -73,6 +73,7 @@ _BUSY_HERE: set[str] = set()
 
 def blob_id(data: bytes) -> str:
     """The id git gives these bytes."""
+    # nosemgrep: python.lang.security.insecure-hash-algorithms.insecure-hash-algorithm-sha1 - git names its objects so
     return hashlib.sha1(b"blob %d\0" % len(data) + data, usedforsecurity=False).hexdigest()
 
 
@@ -89,6 +90,7 @@ def tree_id(files: Mapping[str, str]) -> str:
     entries = [(name.encode(), b"100644", blob) for name, blob in here.items()]
     entries += [(name.encode() + b"/", b"40000", tree_id(inner)) for name, inner in below.items()]
     body = b"".join(mode + b" " + name.rstrip(b"/") + b"\0" + bytes.fromhex(oid) for name, mode, oid in sorted(entries))
+    # nosemgrep: python.lang.security.insecure-hash-algorithms.insecure-hash-algorithm-sha1 - git names its objects so
     return hashlib.sha1(b"tree %d\0" % len(body) + body, usedforsecurity=False).hexdigest()
 
 

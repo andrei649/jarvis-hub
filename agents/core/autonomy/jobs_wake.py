@@ -202,7 +202,7 @@ class LaunchdTimer(_Files):
             local += timedelta(minutes=1)                        # and in full minutes: one that has begun comes back next year
         self.write(path, plistlib.dumps({
             "Label": path.stem, "Comment": _MARKER, "ProgramArguments": list(command), "WorkingDirectory": str(_repo()),
-            "RunAtLoad": True, "ProcessType": "Background",
+            "RunAtLoad": True,          # no ProcessType: a "Background" one is slowed down, and the job has a time
             "StartCalendarInterval": {"Month": local.month, "Day": local.day, "Hour": local.hour, "Minute": local.minute},
         }, sort_keys=False))
         _run([LAUNCHCTL, "bootout", f"{self._domain()}/{path.stem}"], may_fail=True)
