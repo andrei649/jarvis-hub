@@ -101,6 +101,19 @@ READABLE = {
         [("12-01", -254.5, "RON"), ("12-02", 1000.0, "")]),
     "a rate above the header is not the currency": (
         "Curs BNR EUR\nLimita card;1.000 EUR\nData;Suma\n2026-12-01;-45,90\n", [("12-01", -45.9, "")]),
+    "a description in the column of the days is not a section": (
+        "Cont RON\nData;Suma;Descriere\n2026-12-01;-254,50;Hotel\nSuma: 50,00 EUR;;\n2026-12-02;1.000,00;Sal\n",
+        [("12-01", -254.5, "RON"), ("12-02", 1000.0, "")]),
+    "a purchase in euros in the column of the days is not a section": (
+        "Cont RON\nData;Suma;Descriere\n2026-12-01;-254,50;Hotel\nDecontare valuta EUR;;\n2026-12-02;1.000,00;Sal\n"
+        "50,00 EUR;;\n2026-12-03;1,00;Sal\n", [("12-01", -254.5, "RON"), ("12-02", 1000.0, ""), ("12-03", 1.0, "")]),
+    "a section with its account number": (
+        "Data;Descriere;Suma\nCont curent RON;;\n2026-12-01;A;-5,00\nExtras cont RO49 AAAA 1B31 0075 9384 0000 EUR;;\n2026-12-02;Z;9,00\n",
+        [("12-01", -5.0, "RON"), ("12-02", 9.0, "EUR")]),
+    "a fee in euros above the header is not the currency": (
+        "Comision transfer extern: 10,00 EUR\nData;Suma\n2026-12-01;-45,90\n", [("12-01", -45.9, "")]),
+    "an opening balance in euros above the header is the currency": (
+        "Sold initial;1.000,00 EUR\nData;Suma\n2026-12-01;-45,90\n", [("12-01", -45.9, "EUR")]),
     "an amount in the currency of the account beside it": (
         "Data;Suma;Moneda;Suma in lei\n2026-12-01;-100,00;EUR;-509,00\n2026-12-02;-45,90;RON;-45,90\n",
         [("12-01", -100.0, "EUR"), ("12-02", -45.9, "RON")]),
@@ -168,6 +181,8 @@ REFUSED = {
         'may be the currency of the "Local amount" column and not of the "Amount" column',
     "Data;Suma;Zorb;Moneda\n2026-12-01;-509,00;-100,00;EUR\n2026-12-02;1.000,00;1.000,00;RON\n":
         'may be the currency of the "Zorb" column and not of the "Suma" column',
+    "Data;Suma;Echivalent;Moneda\n2026-12-01;-509,00;-100,00;EUR\n2026-12-02;1.018,00;200,00;EUR\n":
+        'may be the currency of the "Echivalent" column and not of the "Suma" column',
     # a closing line under a word that is on no list
     "Datum;Text;Betrag\n01.12.2026;A;-45,90\n02.12.2026;B;-4,10\n03.12.2026;C;-1,00\n31.12.2026;Zwischensumme;-51,00\n":
         "line 5 holds the sum of all the other lines",
@@ -200,6 +215,8 @@ BALANCES_REFUSED = {
     "Cont;Sold;D/C;Semn sold\nA1;1.250,00;C;-\n": 'can be read two ways, by the "Sold" column with the sign from the "D/C" column',
     "Cont;Sold;Sold valuta;Valuta\nA1;509,00;100,00;EUR\nA2;5,00;5,00;RON\n":
         'the "Valuta" column may be the currency of the "Sold valuta" column and not of the "Sold" column',
+    "Cont;Sold;Echivalent;Valuta\nA1;509,00;100,00;EUR\n":
+        'may be the currency of the "Echivalent" column and not of the "Sold" column',
     "Cont;Sold\nA1;5,00\nA2;7,00\nSumme;12,00\n": "line 4 holds the sum of the other accounts",
     "Konto;Saldo\nA1;5,00\n": 'has no line with the column names "account" and "balance"; give its columns these names',
 }

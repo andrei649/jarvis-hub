@@ -131,6 +131,7 @@ _OWED = re.compile(r"\b(?:credit cards?|carduri de credit|card(?:ul)? de credit|
 _CODE = r"RON|LEI|EUR|USD|GBP|CHF|HUF|BGN|PLN|CZK|SEK|NOK|DKK|MDL|RSD|TRY|CAD|AUD|JPY"
 _CODE_RE = re.compile(rf"(?<![A-Z])(?:{_CODE})(?![A-Z])")
 _SYMBOLS = {"€": "EUR", "$": "USD", "£": "GBP"}
+_AMOUNT_OF_MONEY = re.compile(rf"(?<![\w.,])(?:(?:\d{{1,6}}|\d[\d., ]*[.,]\d{{1,2}})\s*(?:{_CODE})(?![A-Z])|(?:{_CODE})\s*\d[\d., ]*[.,]\d{{1,2}}(?!\d))")
 _CURRENCY_NAMES = {"euro": "EUR", "euros": "EUR", "leu": "RON", "dollar": "USD", "dollars": "USD",
                    "us dollar": "USD", "pound": "GBP", "pounds": "GBP", "pound sterling": "GBP"}
 #: A currency column holds one of these or a name above; any other word there means the
@@ -162,6 +163,8 @@ _BALANCE_KINDS = frozenset({"opening", "beginning", "closing", "initial", "final
 #: What an accounts export says beside a balance without saying that it is owed.
 _PLAIN_WORDS = _ACCOUNT_WORDS | _BALANCE_NAME | _BALANCE_KINDS | {
     "economii", "savings", "checking", "depozit", "activ", "active", "personal", "de", "in"}
+#: A line between payments that has only these beside a currency starts the part of another account.
+_CAPTION_WORDS = _PLAIN_WORDS | _CURRENCY_WORDS | {"extras", "iban", "statement", "nr", "of", "no", "number"}
 _SUMMARY_WORDS = _TOTAL_WORDS | _BALANCE_WORDS | _BALANCE_KINDS | _CARD_WORDS | {
     "general", "generala", "grand", "overall", "net", "all", "toate", "account", "accounts", "cont", "conturi",
     "transactions", "tranzactii", "debit", "credit", "debitor", "creditor", "amount", "suma", "sume", "brought",
@@ -566,10 +569,13 @@ def _currency_at(name: str, line: int, header: list[str], cells: list[str], at: 
     return stated
 
 
-def _whose_currency(name: str, header: list[str], currency_at: int | None, used: list[int], amounts: list, others: dict) -> None:
+def _whose_currency(name: str, header: list[str], currency_at: int | None, used: list[int], amounts: list, others: dict,
+                    rows: list) -> None:
     """Refuse a file whose currency column may be about another column of amounts than the *used*
     ones (``Suma;Suma valuta;Valuta``), because 509 lei would be shown as 509 euros. *others* holds
-    the values of the columns that are not used, and *amounts* has ``(amount, currency)`` for each line."""
+    the values of the columns that are not used, and *amounts* has ``(amount, currency)`` for each line.
+    The column nearer to the currency owns it unless a line shows otherwise; whole numbers beside
+    amounts with decimals are references."""
     if currency_at is None:
         return
     named = set(fold(header[currency_at]).split()) - {w for at in used for w in fold(header[at]).split()} - {"de", "in", "of", "the"}
@@ -577,8 +583,9 @@ def _whose_currency(name: str, header: list[str], currency_at: int | None, used:
         same = {code for v, (a, code) in zip(values, amounts, strict=True) if v and a and abs(abs(v) - abs(a)) < 0.005}
         differ = {code for v, (a, code) in zip(values, amounts, strict=True) if v and a and abs(abs(v) - abs(a)) >= 0.005}
         nearer = abs(at - currency_at) < min(abs(c - currency_at) for c in used)
+        reference = _whole([cells[at] for _, cells in rows]) and not all(_whole([cells[c] for _, cells in rows]) for c in used)
         if differ and not currency_of(header[at]) and (
-                named & set(fold(header[at]).split()) or nearer and same and not same & differ):
+                named & set(fold(header[at]).split()) or nearer and not same & differ and (same or not reference)):
             raise BankFileError(f"{name}: the {_named(header, currency_at)} may be the currency of the {_named(header, at)} and not "
                                 f"of the {_named(header, used[0])}; export the file with only one of these amounts and its currency")
 
@@ -592,6 +599,8 @@ def _stated_above(lines: list[list[str]]) -> str:
         if words & _RATE_OR_LIMIT:
             continue
         about = words & _CURRENCY_WORDS
+        if not about and not words & _BALANCE_NAME and any(_AMOUNT_OF_MONEY.search(cell.upper()) for cell in cells):
+            continue                        # a fee or one purchase, which can be in another currency
         for cell in (re.sub(r"\blei\b", "LEI", cell) for cell in cells):
             found = set(_CODE_RE.findall(cell.upper() if about else cell))
             if about:
@@ -1374,13 +1383,21 @@ def _nothing_in(header: list[str], numbers: list[int], cells: list[str], called:
 
 
 def _section_currency(cells: list[str], caption: bool, stated: str) -> str:
-    """The currency of the lines after a line of text. A *caption* stands where the days are.
-    Text in another place is mostly the rest of a payment's description (``Suma: 50,00 EUR``); one
-    that could still be a caption leaves the currency not stated."""
-    code = _stated_above([cells])
-    if not code or caption:
-        return code or stated
-    may_be = cells[0].strip() or set(fold(" ".join(cells)).split()) & (_ACCOUNT_WORDS | _CURRENCY_WORDS)
+    """The currency of the lines after a line of text. A *caption* stands where the days are and
+    says nothing but the account and its currency (``Cont curent EUR``). Other text is mostly the
+    rest of a payment's description (``Suma: 50,00 EUR``); one that could still be a caption leaves
+    the currency not stated."""
+    text = " ".join(cells)
+    upper = text.upper() if caption or set(fold(text).split()) & _CURRENCY_WORDS else re.sub(r"\blei\b", "LEI", text)
+    codes = {"RON" if code == "LEI" else code for code in _CODE_RE.findall(upper)}
+    if len(codes) != 1:
+        return "" if caption and codes - {stated} else stated
+    code = codes.pop()
+    rest = _CODE_RE.sub(" ", re.sub(r"\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){2,}[A-Z0-9 ]{0,4}(?![A-Z0-9])", " ", text.upper()))
+    if caption and not any(_number_cell(cell) for cell in cells) and all(
+            fold(word) in _CAPTION_WORDS for word in re.findall(r"[^\W\d]+", rest)):
+        return code
+    may_be = caption or cells[0].strip() or set(fold(text).split()) & (_ACCOUNT_WORDS | _CURRENCY_WORDS)
     return "" if may_be and code != stated else stated
 
 
@@ -1478,7 +1495,8 @@ def read_transactions(raw_path: object) -> tuple[list[dict], list[str]]:
         r["category"] = (label(r["cells"][category_at]).lower() if category_at is not None else "") or "other"
     _whose_currency(name, header, currency_at, [at for at in chosen.columns if at in numbers],
                     list(zip(chosen.values, (r["currency"] for r in kept), strict=True)),
-                    {at: payments.values[at] for at in payments.maybe if at not in {*chosen.columns, *follow.balances, follow.fee}})
+                    {at: payments.values[at] for at in payments.maybe if at not in {*chosen.columns, *follow.balances, follow.fee}},
+                    [(r["line"], r["cells"]) for r in kept])
     notes += unstated_currency(kept)
     undated = sum(t["date"] is None for t in kept)
     if undated:
@@ -1596,7 +1614,7 @@ def read_balances(raw_path: object) -> tuple[list[dict], list[str]]:
         accounts.append({"account": account, "balance": balance, "currency": currency})
     _whose_currency(name, header, currency_at, [chosen.columns[0]], [(a["balance"], a["currency"]) for a in accounts], {
         at: [_plain(cells[at], decimal_convention(c[at] for _, c in rows) or ",") for _, cells in rows]
-        for at in _numbers(header, rows, taken) if not set(fold(header[at]).split()) & _NOT_AMOUNT})
+        for at in _numbers(header, rows, taken) if not set(fold(header[at]).split()) & _NOT_AMOUNT}, rows)
     _account_totals(accounts, [line for line, _ in rows], name)
     notes = unstated_currency(accounts)
     if len(table.rows) > len(rows):
