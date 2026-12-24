@@ -267,6 +267,13 @@ async def test_consent_ends_with_its_conversation_and_with_the_servers_access(hu
     # A mistyped conversation is refused instead of reported as allowed.
     answer = await hub.allow("chat-typo", "session")
     assert answer.status_code == 404 and answer.json()["error"] == "session_not_found"
+    # Naming an instance does not get around that, nor does the instance of an ended conversation.
+    digest = next(tool.definition_digest for tool in hub.server.tools if tool.name == "mutate")
+    for chat in ("chat-typo", "chat-a"):
+        answer = await hub.http.post(CONSENT, json={
+            "tool": "mutate", "definition_digest": digest, "duration": "session",
+            "session_id": chat, "session_instance": "not-this-one"})
+        assert answer.status_code == 404 and answer.json()["error"] == "session_not_found"
     assert hub.server._session_grants == set() and hub.server._once_grants == {}
 
     # The conversation is deleted and another starts under its id: the old consent is over,

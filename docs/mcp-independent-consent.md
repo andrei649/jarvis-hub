@@ -33,7 +33,8 @@ change. A grant has no time limit of its own. The budget uses configured synthet
 write-capable tool, the hub queues a card, the owner answers through the HTTP route, and the
 worker runs what was approved. The server needs both the card's approval and the owner's
 runtime consent, and each conversation may spend $0.50. It runs against the same SDK server on
-all three transports, and against a small standard-library server that needs no SDK.
+all three transports, and against a small standard-library server that needs no SDK. The last
+three rows of the table run over HTTP with JSON replies and against the standard-library server.
 
 | The owner | Nerva result | Receipt |
 | --- | --- | --- |
@@ -51,13 +52,14 @@ The conversation's next turn is told that a refused call failed, and that the re
 without a reply is unknown.
 
 An approved card counts for the conversation that asked for it: its consent is looked up there
-and its cost is added there. The hub reads that conversation from the signed record made when
-the card was queued. A card has no conversation if it came from elsewhere than the owner's web or
+and its cost is added there. The hub reads that conversation from its own record of the turn that
+queued the card. The card's link to that turn is signed. A card has no conversation if it came from elsewhere than the owner's web or
 Telegram chat, such as a scheduled job, or if the hub was already tracking 256 cards of that
 chat, or 64 of that turn. It never uses the consent or the budget of the chat the worker happens to run in: it can use only an **Allow once** given without a conversation id, and its
 cost counts toward one shared total with the same ceiling. **Allow once** without a conversation
 id covers one call from any conversation. Allowing a tool for an id that no conversation has
-is refused with `session_not_found`. Grants and spend totals are held in memory: a hub restart
+is refused with `session_not_found`, and so is a `session_instance` that is not the conversation's
+current one. Grants and spend totals are held in memory: a hub restart
 ends every grant and starts every total at zero.
 
 ## Run it

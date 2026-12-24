@@ -2915,7 +2915,8 @@ class TaskQueue:
     def execution_conversation(self, task: Task) -> tuple[str, str] | None:
         """``(session_id, session_instance)`` of the chat turn that queued a running task.
 
-        Read from the signed record made when the card was queued, never from the payload.
+        Read from what was recorded when the card was queued, never from the payload. The
+        signature ties the card to its turn; it does not cover the turn's conversation id.
         It says whose conversation a call counts for; it is not an approval.
         """
         if not isinstance(task, Task):

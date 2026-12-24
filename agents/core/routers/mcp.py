@@ -1177,16 +1177,21 @@ async def admin_mcp_grant_consent(name: str, body: MCPConsentGrantBody):
     srv = orch.mcp.servers[name]
     instance = body.session_instance or None
     checkpoints = getattr(orch, "checkpoints", None)
-    if body.session_id and instance is None and checkpoints is not None:
+    if not body.session_id:
+        instance = None  # an instance of no conversation names nothing
+    elif checkpoints is not None:
         # Tied to this conversation as it is now: one started later under the same id is another.
         from agents.core.session_continuation import current_instance
 
-        instance = current_instance(checkpoints, body.session_id)
-        if instance is None:
+        current = current_instance(checkpoints, body.session_id)
+        if current is None or instance not in (None, current):
+            gone = (f"No conversation has the id '{body.session_id}'" if current is None else
+                    f"The conversation '{body.session_id}' is not the one this request names")
             return JSONResponse(
                 {"error": "session_not_found", "server": name,
-                 "message": f"No conversation has the id '{body.session_id}', so nothing was allowed."},
+                 "message": f"{gone}, so nothing was allowed."},
                 status_code=404)
+        instance = current
     try:
         return srv.grant_consent(
             body.tool.strip(),
