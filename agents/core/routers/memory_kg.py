@@ -716,19 +716,16 @@ _KG_CLOCK_SLACK_S = 60     # another user's clock may be a little ahead of ours
 _KG_FACT_TEXT_MAX = 1000   # subject / predicate / object of a bi-temporal fact
 
 
-@router.get("/api/kg/map", dependencies=[Depends(user_guard)])
-async def kg_map(limit: int = 500):
-    """H206 — bounded whole-map read for the memory explorer's canvas.
+def _listed(g, limit: int):
+    """``(entities, why the graph could not be asked)``, both from one worker thread."""
+    listed = g.list_entities(limit)
+    return listed, (None if listed else g.last_error() if hasattr(g, "last_error") else None)
 
-    Names, types, relation edges and the time each name first appeared in the
-    bi-temporal store. Never property values: the map carries structure, so a map
-    code or a screenshot cannot leak what an entity's properties hold.
-    """
-    g = _kg()
-    if g is None:
-        return JSONResponse({"error": "graph not available"}, status_code=503)
-    limit = max(1, min(int(limit), _KG_MAP_MAX))
-    listed = await _kg_call(g.list_entities, limit + 1)
+
+async def read_kg_map(orch, limit: int) -> dict:
+    """The bounded whole-map read behind the knowledge-graph map and the learning graph."""
+    g = orch.memory.graph
+    listed, error = await _kg_call(_listed, g, limit + 1)
     clipped = len(listed) > limit
     listed = [e for e in listed[:limit] if e.get("name")]
     names = {e["name"] for e in listed}
@@ -736,16 +733,32 @@ async def kg_map(limit: int = 500):
     # Only relations among the listed entities: a global LIMIT on a big graph samples edges
     # whose ends are mostly not on the map, and the map would draw almost none.
     rels = await _kg_call(g.list_relations, rel_cap + 1, names=sorted(names))
-    bt = getattr(get_orch(), "bitemporal", None)
+    bt = getattr(orch, "bitemporal", None)
     first_seen = await _kg_call(bt.first_seen) if bt is not None else {}
-    return nocache_json({
+    return {
         "entities": [{"name": e["name"], "type": e.get("type") or "unknown",
                       "first_seen": first_seen.get(e["name"])} for e in listed],
         "relations": [{"source": r["source"], "relation": r["relation"], "target": r["target"]}
                       for r in rels[:rel_cap] if r.get("source") in names and r.get("target") in names],
         "clipped": clipped,
         "relations_clipped": len(rels) > rel_cap,
-    })
+        "error": error,
+    }
+
+
+@router.get("/api/kg/map", dependencies=[Depends(user_guard)])
+async def kg_map(limit: int = 500):
+    """H206 — bounded whole-map read of the knowledge graph alone.
+
+    Names, types, relation edges and the time each name first appeared in the
+    bi-temporal store. Never property values: the map carries structure, so a map
+    code or a screenshot cannot leak what an entity's properties hold.
+    """
+    if _kg() is None:
+        return JSONResponse({"error": "graph not available"}, status_code=503)
+    body = await read_kg_map(get_orch(), max(1, min(int(limit), _KG_MAP_MAX)))
+    body.pop("error")
+    return nocache_json(body)
 
 
 @router.post("/api/kg/entities", dependencies=[Depends(user_guard)])

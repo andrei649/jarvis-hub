@@ -542,17 +542,44 @@ def _read_learned(orch, *, include_source: bool = False) -> tuple[list[dict], st
     return items, drift
 
 
-async def _store_rows() -> list[dict]:
+async def _fact_rows() -> list[dict]:
     # Read the persistent fact store the same way memory_kg/data_spaces do — a fresh
     # handle on the shared SQLite DB under JARVIS_HOME (no orch coupling).
-    rows: list[dict] = []
+    allmem = await (await _memory_store()).get_all()
+    return [row for entries in (allmem or {}).values() for row in entries]
+
+
+async def _store_rows() -> list[dict]:
     try:
-        allmem = await (await _memory_store()).get_all()
-        for entries in (allmem or {}).values():
-            rows.extend(entries)
+        return await _fact_rows()
     except Exception:
-        rows = []
-    return rows
+        return []
+
+
+async def read_journey(orch, *, include_source: bool = False) -> tuple[list[dict], str | None, list[str]]:
+    """``(every learned entry oldest first, a ring's drift, the stores not read)``: the one
+    read behind ``journey list`` and the memory map (H445), so both show the same entries,
+    ids and order. A store that fails is named (``rings`` | ``skills`` | ``facts``) and the
+    others are still answered."""
+    from agents.core.memory.timeline import journey_entries
+
+    drift, missing, learned, rows = None, [], [], []
+    try:
+        learned, drift = await asyncio.to_thread(_read_rings_items, orch, include_source=include_source)
+    except Exception:
+        logger.warning("journey: the curated rings could not be read", exc_info=True)
+        missing.append("rings")
+    try:
+        learned = learned + await asyncio.to_thread(_skill_items, orch)
+    except Exception:
+        logger.warning("journey: the learned skills could not be read", exc_info=True)
+        missing.append("skills")
+    try:
+        rows = await _fact_rows()
+    except Exception:
+        logger.warning("journey: the fact store could not be read", exc_info=True)
+        missing.append("facts")
+    return journey_entries(rows, learned), drift, missing
 
 
 @router.get("/api/dashboard/today/entries", dependencies=[Depends(user_guard)])
@@ -564,22 +591,24 @@ async def dashboard_today_entries(store: Literal["facts", "memory", "user", "ski
     facts of both curated rings (``memory``: the agent's notes, ``user``: the user
     profile), the skills it learned (``skill``) and the fact store's rows (``facts``).
     ``store`` keeps one store; past ``limit`` the newest are kept. ``total`` and
-    ``counts`` cover every entry; ``drift`` says a ring could not be read back."""
+    ``counts`` cover every entry; ``drift`` says a ring could not be read back and
+    ``missing`` names a store that could not be read at all."""
     if references:
         await admin_guard(req)
     orch = get_orch()
     if not orch:
         return nocache_json({"error": "not initialized"}, status_code=503)
-    from agents.core.memory.timeline import LEARNED_STORES, journey_entries
+    from agents.core.memory.timeline import LEARNED_STORES
 
-    learned, drift = await asyncio.to_thread(_read_learned, orch, include_source=references)
-    entries = journey_entries(await _store_rows(), learned)
+    entries, drift, missing = await read_journey(orch, include_source=references)
     counts = {name: sum(1 for it in entries if it.get("store") == name) for name in LEARNED_STORES}
     if store is not None:
         entries = [it for it in entries if it.get("store") == store]
     body = {"entries": entries[-limit:], "total": len(entries), "counts": counts}
     if drift:
         body["drift"] = drift
+    if missing:
+        body["missing"] = missing
     return nocache_json(body)
 
 

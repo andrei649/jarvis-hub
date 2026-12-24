@@ -7,8 +7,9 @@ import { encodeMapCode } from '../api/memory-map-code';
 
 vi.mock('../api/memory-graph', async importOriginal => ({
   ...(await importOriginal<typeof import('../api/memory-graph')>()),
-  loadMemoryMap: vi.fn(), loadFacts: vi.fn(), loadSkills: vi.fn(), loadEntity: vi.fn(),
+  loadMemoryMap: vi.fn(), loadFacts: vi.fn(), loadEntity: vi.fn(),
   saveEntity: vi.fn(), removeEntity: vi.fn(), switchSkill: vi.fn(),
+  loadEntry: vi.fn(), updateEntry: vi.fn(), removeEntry: vi.fn(),
 }));
 
 const bounds = { count: 2, firstIngested: 100, lastIngested: 300, firstValid: 100, lastChange: 400 };
@@ -20,17 +21,17 @@ const map = (over: Partial<api.MemoryMapData> = {}): api.MemoryMapData => ({
     { name: 'BMW', type: 'car', firstSeen: 300 }, { name: 'Mystery', type: 'unknown', firstSeen: null },
   ],
   relations: [{ source: 'Andrei', relation: 'lives_in', target: 'Cluj' }, { source: 'Andrei', relation: 'drives', target: 'BMW' }],
-  clipped: false, relationsClipped: false, skipped: 0, ...over,
+  notes: [],
+  skills: [
+    { name: 'core', category: '', essential: true, disabled: false },
+    { name: 'web-search', category: 'research', essential: false, disabled: false },
+  ],
+  missing: [], drift: '', clipped: false, relationsClipped: false, notesClipped: false, skillsClipped: false, skipped: 0, ...over,
 });
-const skills: api.SkillInfo[] = [
-  { name: 'core', category: '', essential: true, disabled: false },
-  { name: 'web-search', category: 'research', essential: false, disabled: false },
-];
 
 beforeEach(() => {
   vi.resetAllMocks();
   vi.mocked(api.loadMemoryMap).mockImplementation(async () => map());
-  vi.mocked(api.loadSkills).mockResolvedValue(skills);
   vi.mocked(api.loadFacts).mockImplementation(async (axis, at) => (at === null ? emptyFacts(axis) : { axis, facts: [fact], bounds, clipped: false, skipped: 0 }));
   vi.mocked(api.loadEntity).mockResolvedValue({ name: 'Andrei', type: 'person', properties: { city: 'Cluj', age: 30, nested: { a: 1 } } });
 });
@@ -86,14 +87,13 @@ describe('canvas of the real stored graph', () => {
   });
 
   it('shows "Nothing learned yet" for a real empty graph', async () => {
-    vi.mocked(api.loadMemoryMap).mockResolvedValue(map({ entities: [], relations: [] }));
-    vi.mocked(api.loadSkills).mockResolvedValue([]);
+    vi.mocked(api.loadMemoryMap).mockResolvedValue(map({ entities: [], relations: [], skills: [] }));
     render(<MemoryGraphExplorer />);
     await screen.findByText('Nothing learned yet');
   });
 
   it('keeps drawing entities when only the skills read fails, and says so', async () => {
-    vi.mocked(api.loadSkills).mockRejectedValue({ code: 'unavailable' });
+    vi.mocked(api.loadMemoryMap).mockResolvedValue(map({ skills: [], missing: ['skills'] }));
     const { container } = await ready();
     expect(container.querySelectorAll('.kg-node.kg-skill')).toHaveLength(0);
     expect(screen.getByText(/Skills could not be read/)).toBeTruthy();
@@ -436,7 +436,7 @@ describe('skills on the map', () => {
     fireEvent.click(within(openMenu('web-search')).getByRole('menuitem', { name: 'Disable skill' }));
     await waitFor(() => expect(api.switchSkill).toHaveBeenCalledWith('web-search', false));
     hasText(await screen.findByText(/Disabled skill web-search/), /stays installed/);
-    expect(vi.mocked(api.loadSkills).mock.calls.length).toBeGreaterThan(1);
+    expect(vi.mocked(api.loadMemoryMap).mock.calls.length).toBeGreaterThan(1);
   });
 
   it('offers nothing to disable on an essential skill or an entity', async () => {
@@ -454,7 +454,7 @@ describe('skills on the map', () => {
   });
 
   it('says re-enabling needs the owner when the hub answers pending', async () => {
-    vi.mocked(api.loadSkills).mockResolvedValue([{ name: 'web-search', category: 'research', essential: false, disabled: true }]);
+    vi.mocked(api.loadMemoryMap).mockResolvedValue(map({ skills: [{ name: 'web-search', category: 'research', essential: false, disabled: true }] }));
     vi.mocked(api.switchSkill).mockResolvedValue({ changed: [], essential: [], pending: true, taskId: 'T-9' });
     await ready();
     fireEvent.click(within(openMenu('web-search')).getByRole('menuitem', { name: 'Enable skill' }));
@@ -812,8 +812,7 @@ describe('mutation hardening: scrubber, editor and share edge cases', () => {
   });
 
   it('puts a single-instant map at position zero in its code', async () => {
-    vi.mocked(api.loadMemoryMap).mockResolvedValue(map({ entities: [{ name: 'Only', type: 'thing', firstSeen: 500 }], relations: [] }));
-    vi.mocked(api.loadSkills).mockResolvedValue([]);
+    vi.mocked(api.loadMemoryMap).mockResolvedValue(map({ entities: [{ name: 'Only', type: 'thing', firstSeen: 500 }], relations: [], skills: [] }));
     await ready();
     fireEvent.click(screen.getByRole('button', { name: 'Share / import map' }));
     const { decodeMapCode } = await import('../api/memory-map-code');
@@ -821,8 +820,7 @@ describe('mutation hardening: scrubber, editor and share edge cases', () => {
   });
 
   it('says there is nothing to copy for an empty map, and copies no code for it', async () => {
-    vi.mocked(api.loadMemoryMap).mockResolvedValue(map({ entities: [], relations: [] }));
-    vi.mocked(api.loadSkills).mockResolvedValue([]);
+    vi.mocked(api.loadMemoryMap).mockResolvedValue(map({ entities: [], relations: [], skills: [] }));
     render(<MemoryGraphExplorer />);
     await screen.findByText('Nothing learned yet');
     fireEvent.click(screen.getByRole('button', { name: 'Share / import map' }));
@@ -911,5 +909,130 @@ describe('mutation hardening: a superseded read never overwrites a newer one', (
     await act(async () => late(map({ entities: [{ name: 'Stale', type: 't', firstSeen: 1 }], relations: [] })));
     expect(container.querySelectorAll('.kg-node:not(.kg-skill)')).toHaveLength(3);
     expect(screen.queryByRole('button', { name: /^Stale,/ })).toBeNull();
+  });
+});
+
+/* ── H445 ─────────────────────────────────────────────────────────────────── */
+describe('what it learned on the map (H445)', () => {
+  const FACT = 'learning:7', RING = 'memory:memory:00112233aabbccdd', SKILL = 'skill:tidy notes';
+  const learnt = (over: Partial<api.MemoryMapData> = {}) => map({
+    entities: [{ name: 'Andrei', type: 'person', firstSeen: 100, seq: 1 }], relations: [],
+    notes: [
+      { id: FACT, store: 'facts', label: 'preference/tone', text: 'concise', cut: false, ts: 150, seq: 2 },
+      { id: RING, store: 'memory', label: 'agent notes', text: 'the repo uses uv', cut: false, ts: 350, seq: 4 },
+    ],
+    skills: [
+      { name: 'core', category: '', essential: true, disabled: false, seq: 0 },
+      { name: 'tidy notes', category: 'office', essential: false, disabled: false, seq: 3, learned: true, id: SKILL, text: 'Tidies the notes.', ts: 250, learnedTs: 200, pinned: false, pending: false },
+    ], ...over,
+  });
+  const at = (id: string) => document.querySelector(`[data-node-id="${id}"]`) as Element;
+  const menuOf = (id: string) => { fireEvent.contextMenu(at(id)); return screen.getByRole('menu'); };
+  const open = async (over: Partial<api.MemoryMapData> = {}) => {
+    vi.mocked(api.loadMemoryMap).mockResolvedValue(learnt(over));
+    render(<MemoryGraphExplorer />);
+    await waitFor(() => expect(at('n:' + FACT)).toBeTruthy());
+  };
+  const radius = (id: string) => { const [x, y] = /translate\(([-\d.]+)[ ,]+([-\d.]+)\)/.exec(at(id).getAttribute('transform') || '')!.slice(1).map(Number); return Math.hypot(x, y); };
+
+  it('lists entities, facts and learned skills in one order, oldest first, undated ones apart', async () => {
+    await open();
+    fireEvent.click(screen.getByRole('button', { name: 'Oldest to newest' }));
+    const list = screen.getByRole('region', { name: 'Learned, oldest first' });
+    const rows = (tag: string) => [...list.querySelectorAll(`${tag} button[aria-pressed]`)].map(b => b.textContent);
+    expect(rows('ol')).toEqual(['Andrei', 'preference/tone: concise', 'tidy notes', 'the repo uses uv']);
+    expect(rows('ul')).toEqual(['core']);
+    fireEvent.click(within(list).getByRole('button', { name: 'tidy notes' }));
+    hasText(screen.getByRole('region', { name: 'Selected node' }), SKILL);      // the exact id, on the panel
+    expect(radius('s:core')).toBeGreaterThan(radius('s:tidy notes'));           // what it did not learn is outermost
+  });
+
+  it('shows a learned fact and skill on the scrubber from the moment it learned them', async () => {
+    await open();
+    const slider = await screen.findByRole('slider', { name: 'Timeline scrubber' });
+    await waitFor(() => expect((slider as HTMLInputElement).max).toBe('400'));
+    fireEvent.change(slider, { target: { value: '199' } });
+    await waitFor(() => expect(at('s:tidy notes')).toBeNull());
+    expect(at('n:' + FACT)).toBeTruthy();
+    expect(at('n:' + RING)).toBeNull();
+    expect(screen.getByText(/skills it learned from the date each carries now/)).toBeTruthy();
+    fireEvent.change(slider, { target: { value: '200' } });
+    await waitFor(() => expect(at('s:tidy notes')).toBeTruthy());
+    fireEvent.contextMenu(at('s:tidy notes'));                                  // the past is looked at, not changed
+    expect(screen.queryByRole('menuitem', { name: 'Archive…' })).toBeNull();
+  });
+
+  it('edits a fact by its exact id with the whole stored text, not the shortened one', async () => {
+    vi.mocked(api.loadEntry).mockResolvedValue({ text: 'the repo uses uv, always', withheld: '' });
+    vi.mocked(api.updateEntry).mockResolvedValue(true);
+    await open();
+    fireEvent.click(within(menuOf('n:' + RING)).getByRole('menuitem', { name: 'Edit…' }));
+    const box = await screen.findByRole('textbox', { name: 'Learned text' }) as HTMLTextAreaElement;
+    expect(box.value).toBe('the repo uses uv, always');
+    expect(vi.mocked(api.loadEntry).mock.calls[0][0]).toBe(RING);
+    fireEvent.change(box, { target: { value: 'the repo uses poetry' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(api.updateEntry).toHaveBeenCalledWith(RING, 'the repo uses poetry'));
+    await waitFor(() => expect(vi.mocked(api.loadMemoryMap).mock.calls.length).toBeGreaterThan(1));
+  });
+
+  it('erases a stored fact only after FORGET is typed, by its exact id', async () => {
+    vi.mocked(api.removeEntry).mockResolvedValue({ archivedTo: '', references: [] });
+    await open();
+    fireEvent.click(within(menuOf('n:' + FACT)).getByRole('menuitem', { name: 'Forget…' }));
+    const dialog = screen.getByRole('alertdialog');
+    hasText(dialog, /There is no undo/);
+    const go = within(dialog).getByRole('button', { name: 'Forget' }) as HTMLButtonElement;
+    expect(go.disabled).toBe(true);
+    fireEvent.change(within(dialog).getByLabelText('Type FORGET to confirm'), { target: { value: 'FORGET' } });
+    fireEvent.click(go);
+    await waitFor(() => expect(api.removeEntry).toHaveBeenCalledWith(FACT));
+    expect(api.removeEntity).not.toHaveBeenCalled();
+  });
+
+  it('archives a learned skill, says where its folder went and what still names it', async () => {
+    vi.mocked(api.removeEntry).mockResolvedValue({ archivedTo: '/archive/tidy', references: [{ skill: 'tidy notes', left: [{ holder: 'job', name: 'evening tidy' }] }] });
+    await open();
+    fireEvent.click(within(menuOf('s:tidy notes')).getByRole('menuitem', { name: 'Archive…' }));
+    fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Archive' }));
+    expect(await screen.findByText(/Archived tidy notes\. Its folder is in \/archive\/tidy\./)).toBeTruthy();
+    expect(api.removeEntry).toHaveBeenCalledWith(SKILL);
+    hasText(screen.getByTestId('memory-archive-references'), /evening tidy/);
+  });
+
+  it('keeps a pinned skill when the hub refuses, and says how to unpin it', async () => {
+    vi.mocked(api.removeEntry).mockRejectedValue({ code: 'invalid', detail: "'tidy notes' is pinned: unpin it first" });
+    await open({ skills: [{ ...learnt().skills[1], pinned: true }] });
+    fireEvent.click(within(menuOf('s:tidy notes')).getByRole('menuitem', { name: 'Archive…' }));
+    const dialog = screen.getByRole('alertdialog');
+    hasText(dialog, /nerva skills unpin/);
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Archive' }));
+    hasText(await within(dialog).findByRole('alert'), /unpin it first/);
+    expect(at('s:tidy notes')).toBeTruthy();
+  });
+
+  it('offers a skill awaiting review only its discard, and a shipped one neither edit nor archive', async () => {
+    await open({ skills: [learnt().skills[0], { ...learnt().skills[1], pending: true }] });
+    const items = (id: string) => within(menuOf(id)).getAllByRole('menuitem').map(i => i.textContent);
+    expect(items('s:tidy notes')).toContain('Discard…');
+    expect(items('s:tidy notes')).not.toContain('Edit SKILL.md…');
+    fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' });
+    expect(items('s:core').filter(i => /Edit|Archive|Discard|Forget/.test(i || ''))).toEqual([]);
+  });
+
+  it('names each store it could not read instead of calling the memory empty', async () => {
+    vi.mocked(api.loadMemoryMap).mockResolvedValue(map({ entities: [], relations: [], skills: [], missing: ['graph', 'facts'] }));
+    render(<MemoryGraphExplorer />);
+    expect(await screen.findByText(/knowledge graph could not be read/)).toBeTruthy();
+    expect(screen.getByText(/stored facts could not be read/)).toBeTruthy();
+    expect(screen.queryByText('Nothing learned yet')).toBeNull();
+  });
+
+  it('leaves the facts it keeps out of a map code', async () => {
+    await open();
+    fireEvent.click(screen.getByRole('button', { name: 'Share / import map' }));
+    const { decodeMapCode } = await import('../api/memory-map-code');
+    const code = (screen.getByRole('textbox', { name: 'Map code' }) as HTMLTextAreaElement).value;
+    expect(decodeMapCode(code).nodes.map(n => n.label).sort()).toEqual(['Andrei', 'core', 'tidy notes']);
   });
 });

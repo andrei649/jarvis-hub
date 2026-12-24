@@ -954,3 +954,4 @@ Native mobile ⬜ has none of this structure and keeps its own tabs. What it lac
 2026-12-23 H332 skill package check: desktop Marketplace, Marketplace Admin and Pending skills show what the install-time scan found in a skill package, and whether it is refused or held for review; the Decision Inbox shows the same beside a proposed skill batch or change (`GET /api/skills/install-scans`, `scan` in the install and preview answers). Mobile: frozen, 2026-11-25.
 
 **2026-12-24 (Howard's model):** `/admin` and the desktop settings choose the Ollama model that answers as Howard (`llm.howard_model`); when it is not installed another local model answers and a note under the reply says so. mobile: frozen, 2026-11-25.
+2026-12-24 H445 memory map: `GET /api/learning/graph` gives entities, the facts it keeps and the skills in one payload, oldest first; the desktop map edits, forgets and archives a learned entry by its id. mobile: frozen, 2026-11-25.

@@ -1,31 +1,34 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-  isAddressable, isEditable, loadEntity, loadFacts, loadMemoryMap, loadSkills, removeEntity, saveEntity, switchSkill,
+  isAddressable, isEditable, loadEntity, loadFacts, loadEntry, loadMemoryMap, removeEntity, removeEntry, saveEntity, switchSkill, updateEntry,
 } from '../api/memory-graph';
 
 const json = (value: unknown, status = 200) =>
   new Response(JSON.stringify(value), { status, headers: { 'Content-Type': 'application/json' } });
+const entity = (name: unknown, type: unknown = 'thing', epoch: unknown = null) => ({ id: 'entity:' + name, kind: 'entity', label: name, type, epoch });
+const edge = (source: string, relation: string, target: string) => ({ source: 'entity:' + source, relation, target: 'entity:' + target });
 const bounds = { count: 2, first_ingested: 100, last_ingested: 300, first_valid: 100, last_change: 400 };
 beforeEach(() => { localStorage.clear(); vi.stubGlobal('fetch', vi.fn()); vi.spyOn(window, 'prompt').mockReturnValue(null); });
 
 describe('memory graph reads', () => {
   it('reads the bounded whole-map and keeps names, types, edges and first-seen only', async () => {
     vi.mocked(fetch).mockResolvedValue(json({
-      entities: [{ name: 'A', type: 'person', first_seen: 120, properties: { secret: 'PRIVATE' } }, { name: 'B', type: 'city', first_seen: null }],
-      relations: [{ source: 'A', relation: 'lives_in', target: 'B', properties: { x: 1 } }], clipped: false, relations_clipped: true,
+      nodes: [{ ...entity('A', 'person', 120), properties: { secret: 'PRIVATE' } }, entity('B', 'city')],
+      edges: [{ ...edge('A', 'lives_in', 'B'), properties: { x: 1 } }], clipped: { entity: false, relation: true, memory: false, skill: false },
     }));
     const map = await loadMemoryMap();
-    expect(vi.mocked(fetch).mock.calls[0][0]).toBe('/api/kg/map?limit=500');
+    expect(vi.mocked(fetch).mock.calls[0][0]).toBe('/api/learning/graph?limit=500');
     expect(map).toEqual({
-      entities: [{ name: 'A', type: 'person', firstSeen: 120 }, { name: 'B', type: 'city', firstSeen: null }],
-      relations: [{ source: 'A', relation: 'lives_in', target: 'B' }], clipped: false, relationsClipped: true, skipped: 0,
+      entities: [{ name: 'A', type: 'person', firstSeen: 120, seq: 0 }, { name: 'B', type: 'city', firstSeen: null, seq: 1 }],
+      relations: [{ source: 'A', relation: 'lives_in', target: 'B' }], notes: [], skills: [], missing: [], drift: '',
+      clipped: false, relationsClipped: true, notesClipped: false, skillsClipped: false, skipped: 0,
     });
     expect(JSON.stringify(map)).not.toContain('PRIVATE');
   });
 
   it.each([
-    { entities: 'no', relations: [] },
-    { error: 'graph not available', entities: [], relations: [] },
+    { nodes: 'no', edges: [] },
+    { error: 'graph not available', nodes: [], edges: [] },
   ])('rejects a malformed map %#', async value => {
     vi.mocked(fetch).mockResolvedValue(json(value));
     await expect(loadMemoryMap()).rejects.toMatchObject({ code: 'unavailable' });
@@ -33,19 +36,14 @@ describe('memory graph reads', () => {
 
   it('leaves one odd entry out and counts it, instead of failing the whole map', async () => {
     vi.mocked(fetch).mockResolvedValue(json({
-      entities: [
-        { name: 'Andrei', type: 'person', first_seen: 1 },
-        { name: 'Berlin\nParis', type: 'city', first_seen: 2 },      // a line break the ingester can produce
-        { name: 'x'.repeat(300), type: 'city' },
-        { name: 'Odd', type: 'T'.repeat(90) },                          // over-long type: drawn as unknown
+      nodes: [
+        entity('Andrei', 'person', 1),
+        entity('Berlin\nParis', 'city', 2),      // a line break the ingester can produce
+        entity('x'.repeat(300), 'city'),
+        entity('Odd', 'T'.repeat(90)),            // over-long type: drawn as unknown
         {},
       ],
-      relations: [
-        { source: 'Andrei', relation: 'knows', target: 'Odd' },
-        { source: 'Andrei', relation: 'knows', target: 'Berlin\nParis' },   // endpoint left out
-        { source: 'Andrei', relation: 'knows', target: 'GHOST' },
-      ],
-      clipped: false,
+      edges: [edge('Andrei', 'knows', 'Odd'), edge('Andrei', 'knows', 'Berlin\nParis') /* endpoint left out */, edge('Andrei', 'knows', 'GHOST')],
     }));
     const map = await loadMemoryMap();
     expect(map.entities.map(e => [e.name, e.type])).toEqual([['Andrei', 'person'], ['Odd', 'unknown']]);
@@ -83,17 +81,54 @@ describe('memory graph reads', () => {
     await expect(loadFacts('known', 1)).rejects.toMatchObject({ code: 'unavailable' });
   });
 
-  it('lists installed skills from GET /skills', async () => {
-    vi.mocked(fetch).mockResolvedValue(json({ skills: {
-      'web-search': { name: 'web-search', category: 'research', essential: false, disabled: false, disabled_channels: [], description: 'long text' },
-      core: { name: 'core', category: '', essential: true, disabled: false, disabled_channels: [] },
-    } }));
-    const skills = await loadSkills();
-    expect(vi.mocked(fetch).mock.calls[0][0]).toBe('/skills');
-    expect(skills).toEqual([
-      { name: 'core', category: '', essential: true, disabled: false },
-      { name: 'web-search', category: 'research', essential: false, disabled: false },
+  it('reads notes and skills of the same payload with the exact ids their edit and delete take', async () => {
+    vi.mocked(fetch).mockResolvedValue(json({ edges: [], missing: ['facts', 'nonsense'], nodes: [
+      { id: 'skill:core', kind: 'skill', label: 'core', type: 'skill', learned: false, essential: true, disabled: false, epoch: null },
+      { id: 'memory:user:00112233aabbccdd', kind: 'memory', label: 'user profile', type: 'user', text: 'lives in\u202e Osgiliath\nnow', text_cut: true, epoch: 50 },
+      { id: 'skill:tidy notes', kind: 'skill', label: 'tidy notes', type: 'office', text: 'Tidies.', learned: true, pinned: true, pending_review: false, epoch: 90, learned_epoch: 60 },
+      { id: 'learning:4', kind: 'memory', label: 'x', type: 'elsewhere', text: 'y', epoch: 1 },
+      { id: 'learning:5', kind: 'memory', label: 'preference/tone', type: 'facts', text: 'concise', epoch: 1e13 },
+    ] }));
+    const map = await loadMemoryMap();
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(map.skills).toEqual([
+      { name: 'core', category: '', essential: true, disabled: false, seq: 0 },
+      { name: 'tidy notes', category: 'office', essential: false, disabled: false, seq: 2, learned: true, id: 'skill:tidy notes', text: 'Tidies.', ts: 90, learnedTs: 60, pinned: true, pending: false },
     ]);
+    expect(map.notes).toEqual([{ id: 'memory:user:00112233aabbccdd', store: 'user', label: 'user profile', text: 'lives in Osgiliath now', cut: true, ts: 50, seq: 1 }]);
+    expect(map.missing).toEqual(['facts']);
+    expect(map.skipped).toBe(2);
+  });
+
+  it('reads, writes and removes one learned entry by its exact id, as the admin', async () => {
+    localStorage.setItem('hud.admin_token', 'adm');
+    const path = '/api/dashboard/today/entries/skill%3Atidy%20notes';
+    vi.mocked(fetch).mockResolvedValueOnce(json({ entry: { entry_id: 'skill:tidy notes', store: 'skill', value: 'Tidies.', content: '---\nname: tidy notes\n---\n' } }));
+    expect(await loadEntry('skill:tidy notes')).toEqual({ text: '---\nname: tidy notes\n---\n', withheld: '' });
+    vi.mocked(fetch).mockResolvedValueOnce(json({ entry: { entry_id: 'learning:9', store: 'facts', value: 'v' } }));
+    await expect(loadEntry('learning:8')).rejects.toMatchObject({ code: 'unavailable' });        // another entry's answer
+    vi.mocked(fetch).mockResolvedValueOnce(json({ entry: { entry_id: 'skill:p', store: 'skill', value: 'd', content: null, content_withheld: 'awaits review' } }));
+    expect(await loadEntry('skill:p')).toEqual({ text: null, withheld: 'awaits review' });
+
+    vi.mocked(fetch).mockResolvedValueOnce(json({ ok: true, changed: false }));
+    expect(await updateEntry('skill:tidy notes', 'new')).toBe(false);
+    const [patched, patch] = vi.mocked(fetch).mock.calls.slice(-1)[0] as [string, RequestInit];
+    expect([patched, patch.method, JSON.parse(patch.body as string)]).toEqual([path, 'PATCH', { value: 'new' }]);
+    expect(JSON.stringify(patch.headers)).toContain('adm');
+
+    vi.mocked(fetch).mockResolvedValueOnce(json({ ok: true, archived_to: '/a', references: [{ skill: 'tidy notes', left: [{ holder: 'job' }] }, { skill: 'tidy notes', left: [] }] }));
+    expect(await removeEntry('skill:tidy notes')).toEqual({ archivedTo: '/a', references: [{ skill: 'tidy notes', left: [{ holder: 'job' }] }] });
+    const [removed, del] = vi.mocked(fetch).mock.calls.slice(-1)[0] as [string, RequestInit];
+    expect([removed, del.method]).toEqual([path, 'DELETE']);
+    expect(JSON.stringify(del.headers)).toContain('adm');
+
+    vi.mocked(fetch).mockResolvedValueOnce(json({ error: "'tidy notes' is pinned: unpin it first", reason: 'skill_pinned' }, 409));
+    await expect(removeEntry('skill:tidy notes')).rejects.toMatchObject({ code: 'invalid', detail: expect.stringContaining('unpin it first') });
+    // After a 401 on an owner's call the client asks whether the person's own sign-in still holds, and here it does.
+    vi.mocked(fetch).mockResolvedValueOnce(json({ detail: 'admin token required' }, 401)).mockResolvedValueOnce(json({ agents: [] }));
+    await expect(removeEntry('skill:tidy notes')).rejects.toMatchObject({ code: 'admin' });
+    vi.mocked(fetch).mockResolvedValueOnce(json({ error: 'kernel denied: halted' }, 403));
+    await expect(updateEntry('skill:tidy notes', 'x')).rejects.toMatchObject({ code: 'denied' });
   });
 
   it('tells a kernel/contract denial from an authentication failure on 403', async () => {
@@ -202,7 +237,7 @@ describe('memory graph writes use only the mediated routes', () => {
   });
 
   it('leaves out a name that the map code would clean to nothing', async () => {
-    vi.mocked(fetch).mockResolvedValue(json({ entities: [{ name: '\u202e', type: 'x', first_seen: 1 }, { name: '\u0085', type: 'x', first_seen: 1 }, { name: 'Ok', type: 'x', first_seen: 1 }], relations: [] }));
+    vi.mocked(fetch).mockResolvedValue(json({ nodes: [entity('\u202e', 'x', 1), entity('\u0085', 'x', 1), entity('Ok', 'x', 1)], edges: [] }));
     const data = await loadMemoryMap();
     expect(data.entities.map(e => e.name)).toEqual(['Ok']);
     expect(data.skipped).toBe(2);
@@ -235,7 +270,7 @@ describe('memory graph writes use only the mediated routes', () => {
 describe('fix round 2: times a calendar cannot hold', () => {
   it('leaves out an entity or fact whose time Date cannot show, and counts it', async () => {
     vi.mocked(fetch).mockResolvedValueOnce(json({
-      entities: [{ name: 'Ok', type: 'x', first_seen: 100 }, { name: 'Huge', type: 'x', first_seen: 1e13 }], relations: [], clipped: false,
+      nodes: [entity('Ok', 'x', 100), entity('Huge', 'x', 1e13)], edges: [],
     }));
     const map = await loadMemoryMap();
     expect(map.entities.map(e => e.name)).toEqual(['Ok']);
@@ -272,7 +307,7 @@ describe('fix round 2: times a calendar cannot hold', () => {
 });
 
 describe('mutation hardening: bounds and gates of the client', () => {
-  const hugeBody = (bytes: number) => ({ entities: [], relations: [], pad: 'x'.repeat(bytes) });
+  const hugeBody = (bytes: number) => ({ nodes: [], edges: [], pad: 'x'.repeat(bytes) });
 
   it('maps a 401 on the admin-guarded skill switch to the admin code, not auth', async () => {
     vi.mocked(fetch).mockResolvedValue(json({ detail: 'nope' }, 401));
@@ -280,27 +315,25 @@ describe('mutation hardening: bounds and gates of the client', () => {
   });
 
   it('refuses a reply that declares or streams more than the read limit', async () => {
-    const tooLongDeclared = new Response(JSON.stringify({ entities: [], relations: [] }),
-      { status: 200, headers: { 'Content-Type': 'application/json', 'Content-Length': String(3 * 1024 * 1024) } });
+    const tooLongDeclared = new Response(JSON.stringify({ nodes: [], edges: [] }),
+      { status: 200, headers: { 'Content-Type': 'application/json', 'Content-Length': String(5 * 1024 * 1024) } });
     vi.mocked(fetch).mockResolvedValueOnce(tooLongDeclared);
     await expect(loadMemoryMap()).rejects.toMatchObject({ code: 'unavailable' });
-    const badLength = new Response(JSON.stringify({ entities: [], relations: [] }),
+    const badLength = new Response(JSON.stringify({ nodes: [], edges: [] }),
       { status: 200, headers: { 'Content-Type': 'application/json', 'Content-Length': 'abc' } });
     vi.mocked(fetch).mockResolvedValueOnce(badLength);
     await expect(loadMemoryMap()).rejects.toMatchObject({ code: 'unavailable' });
-    // No Content-Length: the streamed size is what is bounded (2 MiB for the map).
-    vi.mocked(fetch).mockResolvedValueOnce(json(hugeBody(2.5 * 1024 * 1024)));
+    // No Content-Length: the streamed size is what is bounded (4 MiB for the map).
+    vi.mocked(fetch).mockResolvedValueOnce(json(hugeBody(4.5 * 1024 * 1024)));
     await expect(loadMemoryMap()).rejects.toMatchObject({ code: 'unavailable' });
     vi.mocked(fetch).mockResolvedValueOnce(json(hugeBody(1024)));
     await expect(loadMemoryMap()).resolves.toMatchObject({ entities: [] });
   });
 
-  it('refuses a map with more than 1000 entities or 4000 relations', async () => {
-    const entities = Array.from({ length: 1001 }, (_, i) => ({ name: 'E' + i, type: 't' }));
-    vi.mocked(fetch).mockResolvedValueOnce(json({ entities, relations: [] }));
+  it('refuses a map with more than 3000 nodes or 4000 edges', async () => {
+    vi.mocked(fetch).mockResolvedValueOnce(json({ nodes: Array.from({ length: 3001 }, (_, i) => entity('E' + i)), edges: [] }));
     await expect(loadMemoryMap()).rejects.toMatchObject({ code: 'unavailable' });
-    const relations = Array.from({ length: 4001 }, () => ({ source: 'E0', relation: 'r', target: 'E0' }));
-    vi.mocked(fetch).mockResolvedValueOnce(json({ entities: [{ name: 'E0', type: 't' }], relations }));
+    vi.mocked(fetch).mockResolvedValueOnce(json({ nodes: [entity('E0')], edges: Array.from({ length: 4001 }, () => edge('E0', 'r', 'E0')) }));
     await expect(loadMemoryMap()).rejects.toMatchObject({ code: 'unavailable' });
   });
 

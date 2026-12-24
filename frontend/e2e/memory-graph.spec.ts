@@ -1,5 +1,6 @@
-/* H206 — the memory map in a real browser over the real hub: move around the canvas, edit and
-   delete entities on it, and see a refused, failed or unanswered delete for what it is.
+/* H206, H445 — the memory map in a real browser over the real hub: move around the canvas, edit and
+   delete entities on it, and see a refused, failed or unanswered delete for what it is; read
+   what it learned oldest first, and edit, forget and archive it by the exact id of its node.
    The hub runs on a disposable home with the action kernel on, and is really restarted. */
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { PORT } from '../playwright.memory-graph.config';
@@ -196,4 +197,91 @@ test('a delete that did not happen, was refused or was not answered is never sho
   expect(await entity('Gondor')).toBeNull();
   await dialog.getByRole('button', { name: 'Cancel' }).click();
   await expect(node(page, 'Gondor')).toHaveCount(0);
+});
+
+/* ── H445 ─────────────────────────────────────────────────────────────────── */
+type Learned = { id: string; kind: string; label: string; text?: string; learned?: boolean; epoch: number | null };
+const learned = async () => ((await (await api('/api/learning/graph')).json()).nodes as Learned[]).filter(n => n.kind === 'memory' || n.learned);
+const entry = (page: Page, id: string) => page.locator(`[data-node-id="${id.startsWith('skill:') ? 's:' + id.slice(6) : 'n:' + id}"]`);
+const selected = (page: Page) => page.getByRole('region', { name: 'Selected node' });
+const asAdmin = (page: Page) => page.addInitScript(() => localStorage.setItem('hud.admin_token', 'memory-map-admin'));
+async function act(page: Page, id: string, action: string) {
+  await entry(page, id).focus();                       // nodes may lie close together: the keyboard names one exactly
+  await page.keyboard.press('Shift+F10');
+  await page.getByRole('menu', { name: /^Actions for/ }).getByRole('menuitem', { name: action }).click();
+}
+
+test('what it learned is on the map, entities, facts and skills in one order, oldest first', async ({ page }) => {
+  await asAdmin(page);
+  // Curated memory ships switched off: the owner turns it on, as Settings does.
+  const on = await api('/api/admin/settings/cognition', { method: 'PUT', body: JSON.stringify({ values: { enabled: true, memory_enabled: true } }) });
+  expect(on.status, await on.clone().text()).toBe(200);
+  for (const value of ['the tower keeps a red lantern', 'the west gate sticks in winter'])
+    await post('/api/dashboard/today/entries', { store: 'memory', value });
+  const nodes = await learned();
+  expect(nodes.filter(n => n.id.startsWith('skill:'))).toHaveLength(2);
+  await open(page);
+  for (const n of nodes) await expect(entry(page, n.id)).toBeVisible();
+
+  await page.getByRole('button', { name: 'Oldest to newest' }).click();
+  const list = page.getByRole('region', { name: 'Learned, oldest first' });
+  const rows = (await list.locator('ol button[aria-pressed]').allTextContents());
+  const dated = ((await (await api('/api/learning/graph')).json()).nodes as Learned[]).filter(n => n.epoch !== null).map(n => n.text && n.kind === 'memory' ? n.text : n.label);
+  expect(rows).toEqual(dated);
+  expect(rows.indexOf('the tower keeps a red lantern')).toBeLessThan(rows.indexOf('the west gate sticks in winter'));
+  await list.getByRole('button', { name: 'the west gate sticks in winter', exact: true }).click();
+  await expect(selected(page)).toContainText(nodes.find(n => n.text === 'the west gate sticks in winter')!.id);
+});
+
+test('a fact and a skill are edited, forgotten and archived by the exact id of their node', async ({ page }) => {
+  test.setTimeout(180_000);
+  await asAdmin(page);
+  const before = await learned();
+  const lantern = before.find(n => n.text?.includes('lantern'))!, gate = before.find(n => n.text?.includes('gate'))!;
+  const garden = before.find(n => n.id.startsWith('skill:Water'))!, notes = before.find(n => n.id.startsWith('skill:Tidy'))!;
+  await open(page);
+
+  await act(page, lantern.id, 'Edit…');
+  await page.getByRole('textbox', { name: 'Learned text' }).fill('the tower keeps a green lantern');
+  await page.getByRole('dialog').getByRole('button', { name: 'Save' }).click();
+  await expect(note(page)).toContainText('Saved');
+  await expect(entry(page, lantern.id)).toHaveCount(0);            // a fact's id is the digest of its text
+  expect((await learned()).map(n => n.text)).toContain('the tower keeps a green lantern');
+
+  await act(page, gate.id, 'Forget…');
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Forget' }).click();
+  await expect(entry(page, gate.id)).toHaveCount(0);
+
+  await act(page, notes.id, 'Edit SKILL.md…');
+  const file = page.getByRole('textbox', { name: 'SKILL.md' });
+  await expect(file).not.toHaveValue('');
+  await file.fill((await file.inputValue()) + '\nClose the notes when they are tidy.\n');
+  await page.getByRole('dialog').getByRole('button', { name: 'Save' }).click();
+  await expect(note(page)).toContainText('Saved');
+  const stored = (await (await api('/api/dashboard/today/entries/' + encodeURIComponent(notes.id))).json()).entry;
+  expect(stored.content).toContain('Close the notes when they are tidy.');
+
+  // A pinned skill stays, and the dialog says how to let it go; unpinned, its folder is kept in the archive.
+  const pin = (pinned: boolean) => post('/api/skills/pin', { skill: garden.label, pinned });
+  await pin(true);
+  await open(page);
+  await act(page, garden.id, 'Archive…');
+  const dialog = page.getByRole('alertdialog');
+  await dialog.getByRole('button', { name: 'Archive' }).click();
+  await expect(dialog.getByRole('alert')).toContainText('unpin it first');
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  await expect(entry(page, garden.id)).toBeVisible();
+  await pin(false);
+  await act(page, garden.id, 'Archive…');
+  await dialog.getByRole('button', { name: 'Archive' }).click();
+  await expect(note(page)).toContainText(/Archived .+ Its folder is in /);
+  await expect(entry(page, garden.id)).toHaveCount(0);
+
+  await hub.restart();
+  const left = await learned();
+  expect(left.map(n => n.id)).toContain(notes.id);
+  expect(left.map(n => n.id)).not.toContain(garden.id);
+  const said = left.filter(n => n.kind === 'memory').map(n => n.text);
+  expect(said).toContain('the tower keeps a green lantern');
+  expect(said.join()).not.toMatch(/red lantern|west gate/);
 });

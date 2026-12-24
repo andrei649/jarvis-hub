@@ -187,8 +187,8 @@ jobs:
         env:
           E2E_PYTHON: python
 
-      # The memory map on the real hub (H206): camera, menu, edit, delete, a refused, failed or
-      # unanswered delete, and two restarts of the hub on the same home
+      # The memory map on the real hub (H206, H445): camera, menu, edit, delete, a refused, failed or
+      # unanswered delete, what it learned by its exact id, and restarts of the hub on the same home
       # (playwright.memory-graph.config.ts). Chromium only, once per run.
       - name: Memory map E2E (real hub, restarted)
         if: ${{ !cancelled() && matrix.project == 'chromium' }}

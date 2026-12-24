@@ -224,6 +224,20 @@ async def list_skills():
     return {"skills": result, "load_set": load_set.status("skills"), "switches": switched}
 
 
+def skill_switch_view(orch) -> dict:
+    """``{registered name: {category, essential, disabled}}`` for the memory map (H445).
+    Raises when the switches cannot be read: whether a skill is off is then not known."""
+    from agents.core.skills import switches
+
+    off = {n.casefold() for n in switches.state()[switches.GLOBAL_KEY]}
+    view = {}
+    for name, skill in list(orch.skills.skills.items()):
+        essential = switches.is_essential(skill)
+        view[name] = {"category": _skill_category(skill), "essential": essential,
+                      "disabled": not essential and skill.name.casefold() in off}
+    return view
+
+
 def _skill_category(skill) -> str:
     """The category a SKILL.md declared (``metadata.hermes.category``), or ``""``."""
     value = (getattr(skill, "hermes_meta", None) or {}).get("category")

@@ -1,7 +1,8 @@
 /* H206 — the memory graph explorer: a star-map of what Nerva has stored.
 
-   Canvas of the real graph (entities as diamonds, skills as circles, relations as
-   lines) with camera controls, a legend, a timeline scrubber that answers "what did
+   Canvas of the real graph (entities as diamonds, the facts it keeps as squares, skills as
+   circles, relations as lines), drawn from the hub's one learning payload oldest to newest,
+   with camera controls, a legend, a timeline scrubber that answers "what did
    Nerva know at T", a node context menu, an editor and delete that go only through
    the kernel-mediated knowledge-graph routes, skills sourced from GET /skills (the
    governed off-switch is the existing skill switch), and a share/import map code.
@@ -9,8 +10,8 @@
    "Could not load memory graph". Demo mode keeps its own sample star-map elsewhere. */
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
-  MAX_TIME, isAddressable, isEditable, loadFacts, loadMemoryMap, loadSkills, switchSkill,
-  type FactsPage, type MemoryMapData, type SkillInfo, type TimelineAxis, type TimelineBounds,
+  MAX_TIME, isAddressable, isEditable, loadFacts, loadMemoryMap, switchSkill,
+  type FactsPage, type MapNote, type MapSkill, type MemoryMapData, type MissingStore, type TimelineAxis, type TimelineBounds,
 } from '../api/memory-graph';
 import { MAP_CODE_LIMITS, decodeMapCode, encodeMapCode, type MapContent } from '../api/memory-map-code';
 import { DeleteEntityDialog, EditEntityDialog, describeError } from './memory-graph-dialogs';
@@ -18,6 +19,9 @@ import {
   VIEW, fit, layout, neighbourhood, typeColour, viewBox, zoomBy,
   type Camera, type GEdge, type GNode,
 } from './memory-graph-layout';
+import { EditLearnedDialog, LEARNED_WHERE, RemoveLearnedDialog, removalVerb, type LearnedTarget } from './memory-learned-dialogs';
+import { LearnedList } from './memory-learned-list';
+import { BatchReferences } from './skill-batches';
 import { inpS } from '../panel-kit';
 
 const PAN_STEP = 40;
@@ -34,7 +38,23 @@ const shorten = (text: string, max = 18) => (Array.from(text).length > max ? Arr
 
 type MenuState = { id: string; x: number; y: number };
 type Imported = { nodes: GNode[]; edges: GEdge[] };
-type Dialog = { kind: 'edit' | 'delete'; name: string } | null;
+type Dialog = { kind: 'edit' | 'delete'; name: string } | { kind: 'edit-learned' | 'remove-learned'; target: LearnedTarget } | null;
+
+const NOT_READ: Record<MissingStore, string> = {
+  graph: 'The knowledge graph could not be read, so its entities are not on the map.',
+  rings: 'The agent notes and the user profile could not be read, so they are not on the map.',
+  facts: 'The stored facts could not be read, so they are not on the map.',
+  skills: 'Skills could not be read, so they are not on the map.',
+};
+const NOTE_COLOUR = 'var(--accent-light)';
+
+const noteNode = (n: MapNote): GNode => ({ id: 'n:' + n.id, kind: 'note', label: n.store === 'facts' && n.label ? `${n.label}: ${n.text}` : n.text || n.label, type: LEARNED_WHERE[n.store],
+  ts: n.ts, rel: null, state: 'active', seq: n.seq, entryId: n.id, store: n.store, text: n.text, cut: n.cut, learned: true, learnedTs: n.ts });
+const skillNode = (s: MapSkill): GNode => ({ id: 's:' + s.name, kind: 'skill', label: s.name, type: s.category || 'skill', ts: s.ts ?? null, rel: null, seq: s.seq,
+  state: s.disabled ? 'disabled' : 'active', essential: s.essential,
+  ...(s.learned ? { entryId: s.id, store: 'skill' as const, text: s.text, learned: true, learnedTs: s.learnedTs ?? null, pinned: s.pinned, pending: s.pending } : {}) });
+const targetOf = (n: GNode): LearnedTarget => ({ id: n.entryId as string, store: n.store as LearnedTarget['store'],
+  name: n.kind === 'skill' ? n.label : `“${shorten(n.label, 60)}”`, pinned: n.pinned, pending: n.pending });
 
 function loadErrorText(error: any): string {
   if (error?.code === 'auth') return 'Memory access requires your current user credentials.';
@@ -48,7 +68,7 @@ function toContent(nodes: GNode[], edges: GEdge[]): MapContent {
   const index = new Map(nodes.map((n, i) => [n.id, i]));
   return {
     nodes: nodes.map(n => ({
-      kind: n.kind, label: n.label, category: n.type === 'unknown' ? '' : n.type, state: n.state,
+      kind: n.kind === 'skill' ? 'skill' as const : 'memory' as const, label: n.label, category: n.type === 'unknown' ? '' : n.type, state: n.state,
       t: n.ts !== null ? (span > 0 ? Math.round(((n.ts - lo) / span) * MAP_CODE_LIMITS.timeSteps) : 0) : n.rel,
     })),
     edges: edges.filter(e => index.has(e.from) && index.has(e.to)).map(e => ({ from: index.get(e.from) as number, to: index.get(e.to) as number, label: e.label })),
@@ -60,8 +80,8 @@ export function MemoryGraphExplorer() {
   const [phase, setPhase] = useState<'loading' | 'error' | 'ready'>('loading');
   const [loadError, setLoadError] = useState('');
   const [map, setMap] = useState<MemoryMapData | null>(null);
-  const [skills, setSkills] = useState<SkillInfo[]>([]);
-  const [skillsFailed, setSkillsFailed] = useState(false);
+  const [references, setReferences] = useState<unknown[]>([]);
+  const [listOpen, setListOpen] = useState(false);
   const [reloadKey, setReloadKey] = useState(0);
   const [note, setNote] = useState('');
   const hasData = useRef(false);
@@ -69,13 +89,10 @@ export function MemoryGraphExplorer() {
   useEffect(() => {
     const controller = new AbortController();
     if (!hasData.current) { setPhase('loading'); setLoadError(''); }
-    Promise.all([
-      loadMemoryMap(controller.signal),
-      loadSkills(controller.signal).then(list => ({ list }), () => ({ list: null })),
-    ]).then(([data, skillResult]) => {
+    loadMemoryMap(controller.signal).then(data => {
       if (controller.signal.aborted) return;
       hasData.current = true;
-      setMap(data); setSkills(skillResult.list || []); setSkillsFailed(skillResult.list === null); setPhase('ready');
+      setMap(data); setPhase('ready');
     }).catch(error => {
       if (controller.signal.aborted) return;
       if (hasData.current) { setNote('Could not refresh the memory graph. ' + loadErrorText(error)); return; }
@@ -116,11 +133,19 @@ export function MemoryGraphExplorer() {
     return () => { clearTimeout(timer); controller.abort(); };
   }, [axis, at, imported, reloadKey]);
 
-  const first = bounds ? (axis === 'valid' ? bounds.firstValid : bounds.firstIngested) ?? bounds.firstIngested : null;
-  const last = bounds ? Math.max(bounds.lastChange ?? 0, bounds.lastIngested ?? 0) : null;
+  const learnedNodes = useMemo(() => [...(map?.notes || []).map(noteNode), ...(map?.skills || []).filter(s => s.learned).map(skillNode)], [map]);
+  /* "What it knew" also covers what it learned outside the timeline store: those nodes stretch the scrubber and appear from their own date. */
+  const learnedSpan = useMemo(() => {
+    const times = learnedNodes.map(n => n.learnedTs).filter((t): t is number => typeof t === 'number');
+    return times.length ? { first: times.reduce((a, b) => Math.min(a, b)), last: times.reduce((a, b) => Math.max(a, b)) } : null;
+  }, [learnedNodes]);
+  const span = axis === 'known' ? learnedSpan : null;
+  const factsFirst = bounds ? (axis === 'valid' ? bounds.firstValid : bounds.firstIngested) ?? bounds.firstIngested : null;
+  const first = !bounds ? null : span && factsFirst !== null ? Math.min(span.first, factsFirst) : factsFirst ?? span?.first ?? null;
+  const last = bounds ? Math.max(bounds.lastChange ?? 0, bounds.lastIngested ?? 0, span?.last ?? 0) : null;
   const lo = first !== null ? Math.floor(first) : 0;
   const hi = last !== null && first !== null ? Math.max(Math.ceil(last), lo + 1) : 1;
-  const timelineOff = !imported && (!bounds || bounds.count === 0);
+  const timelineOff = !imported && (!bounds || (bounds.count === 0 && !span));
   const tl = imported ? { lo: 0, hi: MAP_CODE_LIMITS.timeSteps, value: importPos } : { lo, hi, value: at ?? hi };
   const setPosition = (value: number) => { if (imported) setImportPos(value); else setAt(value >= hi ? null : value); };
   const posRef = useRef(tl);
@@ -158,15 +183,16 @@ export function MemoryGraphExplorer() {
       for (const f of facts?.facts || []) { names.add(f.subject); names.add(f.object); }
       const nodes: GNode[] = [...names].map(name => ({ id: 'm:' + name, kind: 'memory', label: name, type: types.get(name) || 'unknown', ts: null, rel: null, state: 'active' }));
       const edges: GEdge[] = (facts?.facts || []).map(f => ({ id: 'f:' + f.id, from: 'm:' + f.subject, to: 'm:' + f.object, label: f.predicate, fact: true }));
+      if (axis === 'known') nodes.push(...learnedNodes.filter(n => typeof n.learnedTs === 'number' && n.learnedTs <= at).map(n => ({ ...n, ts: n.learnedTs as number })));
       return { mode: 'timeline' as const, nodes, edges };
     }
     const nodes: GNode[] = [
-      ...(map?.entities || []).map((e): GNode => ({ id: 'm:' + e.name, kind: 'memory', label: e.name, type: e.type, ts: e.firstSeen, rel: null, state: 'active' })),
-      ...skills.map((s): GNode => ({ id: 's:' + s.name, kind: 'skill', label: s.name, type: s.category || 'skill', ts: null, rel: null, state: s.disabled ? 'disabled' : 'active', essential: s.essential })),
+      ...(map?.entities || []).map((e): GNode => ({ id: 'm:' + e.name, kind: 'memory', label: e.name, type: e.type, ts: e.firstSeen, rel: null, state: 'active', seq: e.seq })),
+      ...learnedNodes, ...(map?.skills || []).filter(s => !s.learned).map(skillNode),
     ];
     const edges: GEdge[] = (map?.relations || []).map((r, i) => ({ id: 'r:' + i, from: 'm:' + r.source, to: 'm:' + r.target, label: r.relation, fact: false }));
     return { mode: 'live' as const, nodes, edges };
-  }, [imported, importPos, at, facts, map, skills]);
+  }, [imported, importPos, at, axis, facts, map, learnedNodes]);
 
   /* ── selection, focus, camera ─────────────────────────────────────────── */
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -268,9 +294,11 @@ export function MemoryGraphExplorer() {
   const [shareError, setShareError] = useState('');
   const dirty = useRef(false);
   /* `error` says why there is no code (a map over the code's limits); never swallowed into an empty string. */
+  /* A map code is made to be given away: the facts it keeps (kind `note`) never go into one. */
   const own = useMemo((): { code: string; error: string } => {
-    if (view.nodes.length === 0) return { code: '', error: '' };
-    try { return { code: encodeMapCode(toContent(view.nodes, view.edges)), error: '' }; }
+    const shared = view.nodes.filter(n => n.kind !== 'note');
+    if (shared.length === 0) return { code: '', error: '' };
+    try { return { code: encodeMapCode(toContent(shared, view.edges)), error: '' }; }
     catch (error: any) { return { code: '', error: String(error?.message || 'This map cannot be turned into a map code.') + ' Nothing was copied.' }; }
   }, [view]);
   const ownCode = own.code;
@@ -310,6 +338,7 @@ export function MemoryGraphExplorer() {
   };
   const act = (action: string, node: GNode) => {
     setMenu(null);
+    if (action === 'edit-learned' || action === 'remove-learned') { setDialog({ kind: action, target: targetOf(node) }); return; }
     if (action === 'explore') { setSelectedId(node.id); setFocusId(node.id); }
     else if (action === 'edit') setDialog({ kind: 'edit', name: node.label });
     else if (action === 'delete') setDialog({ kind: 'delete', name: node.label });
@@ -331,8 +360,13 @@ export function MemoryGraphExplorer() {
         if (canWrite || view.mode === 'timeline') items.push(['delete', 'Delete…']);
       }
     } else if (canWrite) {
-      if (node.state === 'disabled') items.push(['enable', 'Enable skill']);
-      else if (!node.essential) items.push(['disable', 'Disable skill']);
+      if (node.entryId && node.store) {
+        /* A skill awaiting review is read only in the review itself, so there is nothing to edit here. */
+        if (!node.pending) items.push(['edit-learned', node.kind === 'skill' ? 'Edit SKILL.md…' : 'Edit…']);
+        items.push(['remove-learned', removalVerb(targetOf(node)) + '…']);
+      }
+      if (node.kind === 'skill' && node.state === 'disabled') items.push(['enable', 'Enable skill']);
+      else if (node.kind === 'skill' && !node.essential) items.push(['disable', 'Disable skill']);
     }
     items.push(['copy', 'Copy map code']);
     return items;
@@ -342,7 +376,7 @@ export function MemoryGraphExplorer() {
     : `Closed ${n} timeline fact${n === 1 ? '' : 's'} of ${name}. It was not in the live graph (the default graph forgets at restart); facts before now stay readable on the scrubber.`)
     + (kept > 0 ? ` ${kept} fact${kept === 1 ? '' : 's'} the owner said or confirmed stay${kept === 1 ? 's' : ''}.` : '');
   const notKept = ' It could not be written down, so it lasts only until the hub restarts.';
-  const afterWrite = (message: string) => { setDialog(null); setNote(message); setReloadKey(k => k + 1); };
+  const afterWrite = (message: string, left: unknown[] = []) => { setDialog(null); setNote(message); setReferences(left); setReloadKey(k => k + 1); };
 
   /* ── render ───────────────────────────────────────────────────────────── */
   const selected = selectedId ? nodeById.get(selectedId) : undefined;
@@ -356,8 +390,11 @@ export function MemoryGraphExplorer() {
     return [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
   }, [view]);
   const skillCount = view.nodes.filter(n => n.kind === 'skill').length;
-  /* Skill circles are not memory: an empty graph on an install with skills is still "nothing learned yet". */
-  const isEmptyLive = phase === 'ready' && view.mode === 'live' && !view.nodes.some(n => n.kind === 'memory');
+  const noteCount = view.nodes.filter(n => n.kind === 'note').length;
+  const learnedCount = view.nodes.filter(n => n.learned).length;
+  const listed = useMemo(() => [...view.nodes].sort((a, b) => (a.ts ?? 0) - (b.ts ?? 0) || (a.seq ?? 0) - (b.seq ?? 0)), [view]);
+  /* Skills it did not learn are not memory: an install with only those is still "nothing learned yet". A store that could not be read is not an empty one. */
+  const isEmptyLive = phase === 'ready' && view.mode === 'live' && map?.missing.length === 0 && !view.nodes.some(n => n.kind === 'memory' || n.learned);
   const noun = axis === 'known' ? 'believed' : 'true';
 
   let timelineText: string;
@@ -366,8 +403,9 @@ export function MemoryGraphExplorer() {
   else if (timelineOff) timelineText = bounds ? 'No timeline facts yet. Facts appear as Nerva learns from conversations.' : 'Reading the timeline…';
   else if (at === null) timelineText = 'live · now';
   else if (factsFor !== `${axis}:${at}`) timelineText = `Reading what the store ${axis === 'known' ? 'believed' : 'held as true'} at ${fmt(at)}…`;
+  else if ((!facts || facts.facts.length === 0) && learnedCount > 0) timelineText = `${learnedCount} learned by ${fmt(at)}`;
   else if (!facts || facts.facts.length === 0) timelineText = axis === 'known' ? `Nothing was known by ${fmt(at)}.` : `Nothing was true at ${fmt(at)}.`;
-  else timelineText = `${facts.facts.length} fact${facts.facts.length === 1 ? '' : 's'} ${noun} at ${fmt(at)}${facts.clipped ? ' · newest only, older ones clipped' : ''}${facts.skipped ? ` · ${facts.skipped} could not be shown` : ''}`;
+  else timelineText = `${facts.facts.length} fact${facts.facts.length === 1 ? '' : 's'} ${noun} at ${fmt(at)}${learnedCount > 0 ? ` · ${learnedCount} learned by then` : ''}${facts.clipped ? ' · newest only, older ones clipped' : ''}${facts.skipped ? ` · ${facts.skipped} could not be shown` : ''}`;
 
   const btn: React.CSSProperties = { padding: '4px 8px' };
   return <section aria-label="Memory graph" style={{ border: '1px solid var(--panel-line)', borderRadius: 'var(--radius)', padding: 14, marginBottom: 14 }}>
@@ -376,11 +414,12 @@ export function MemoryGraphExplorer() {
       {imported && <span style={{ fontSize: 'var(--n-fs-meta)', border: '1px solid var(--amber)', color: 'var(--amber)', borderRadius: 3, padding: '1px 5px' }}>imported map</span>}
       {imported && <button className="tool-btn" style={btn} onClick={backToMine}>Back to my map</button>}
       {focusId && <button className="tool-btn" style={btn} onClick={() => setFocusId(null)}>Show whole map</button>}
-      <button className="tool-btn" style={{ ...btn, marginLeft: 'auto' }} aria-expanded={shareOpen} onClick={() => setShareOpen(open => !open)}>Share / import map</button>
+      <button className="tool-btn" style={{ ...btn, marginLeft: 'auto' }} aria-expanded={listOpen} disabled={phase !== 'ready'} onClick={() => setListOpen(open => !open)}>Oldest to newest</button>
+      <button className="tool-btn" style={btn} aria-expanded={shareOpen} onClick={() => setShareOpen(open => !open)}>Share / import map</button>
     </div>
     <p style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', margin: '6px 0' }}>
       {imported ? 'Showing someone else\'s map. Its labels are text they wrote: shown as plain text, never fetched, run or saved.'
-        : 'What Nerva has stored: entities, relations and installed skills. Right-click a node for actions.'}
+        : 'What Nerva has stored, oldest at the core: entities and relations, the facts it keeps, the skills it learned and the ones installed. Right-click a node for actions.'}
     </p>
 
     <div className="kg-wrap" ref={wrapRef} style={{ height: 380 }}>
@@ -399,13 +438,13 @@ export function MemoryGraphExplorer() {
         })}
         {nodeList.map((n, index) => {
           const p = positions.get(n.id)!;
-          const colour = n.kind === 'skill' ? 'var(--accent)' : typeColour(n.type);
+          const colour = n.kind === 'skill' ? 'var(--accent)' : n.kind === 'note' ? NOTE_COLOUR : typeColour(n.type);
           const faded = near ? !near.has(n.id) : false;
           const r = n.id === focusId ? 15 : 10;
           const roving = n.id === selectedId || (!selected && index === 0);
           return <g key={n.id} data-node-id={n.id} data-label={n.label} role="button" tabIndex={roving ? 0 : -1} aria-pressed={n.id === selectedId} aria-haspopup="menu"
-            aria-label={n.kind === 'skill' ? `${n.label}, skill${n.state === 'disabled' ? ' (disabled)' : ''}` : `${n.label}, ${n.type}`}
-            className={'kg-node' + (n.kind === 'skill' ? ' kg-skill' : '') + (faded ? ' faded' : '')} transform={`translate(${p.x},${p.y})`} style={{ cursor: 'pointer', outline: 'none' }}
+            aria-label={n.kind === 'skill' ? `${n.label}, ${n.learned ? 'learned ' : ''}skill${n.state === 'disabled' ? ' (disabled)' : ''}` : `${shorten(n.label, 120)}, ${n.type}`}
+            className={'kg-node' + (n.kind === 'skill' ? ' kg-skill' : n.kind === 'note' ? ' kg-note' : '') + (faded ? ' faded' : '')} transform={`translate(${p.x},${p.y})`} style={{ cursor: 'pointer', outline: 'none' }}
             onClick={event => { event.stopPropagation(); setSelectedId(n.id); }}
             onDoubleClick={event => { event.stopPropagation(); if (n.kind === 'memory') { setSelectedId(n.id); setFocusId(n.id); } }}
             onContextMenu={event => { event.preventDefault(); const q = relativeTo(event.clientX, event.clientY); openMenu(n.id, q.x, q.y); }}
@@ -422,6 +461,8 @@ export function MemoryGraphExplorer() {
             }}>
             {n.kind === 'skill'
               ? <circle r={r} style={{ fill: 'var(--surface-2)', stroke: colour, strokeDasharray: n.state === 'disabled' ? '3 2' : undefined, opacity: n.state === 'disabled' ? 0.55 : 1 }} />
+              : n.kind === 'note'
+              ? <rect x={-r + 1} y={-r + 1} width={2 * r - 2} height={2 * r - 2} rx={2} style={{ fill: colour, fillOpacity: 0.18, stroke: colour, strokeWidth: n.id === selectedId ? 2.6 : 1.4 }} />
               : <polygon points={`0,${-r - 2} ${r + 2},0 0,${r + 2} ${-r - 2},0`} style={{ fill: colour, fillOpacity: 0.22, stroke: colour, strokeWidth: n.id === selectedId ? 2.6 : 1.4 }} />}
             <text y={r + 13} textAnchor="middle">{shorten(n.label)}</text>
           </g>;
@@ -445,11 +486,13 @@ export function MemoryGraphExplorer() {
         <ul aria-label="Legend" style={{ position: 'absolute', left: 8, bottom: 8, margin: 0, padding: '6px 8px', listStyle: 'none', fontSize: 'var(--n-fs-meta)', background: 'color-mix(in srgb, var(--n-bg) 60%, transparent)', borderRadius: 4, maxWidth: '55%', maxHeight: '60%', overflowY: 'auto', pointerEvents: 'none' }}>
           {types.map(([type, count]) => <li key={type} style={{ display: 'flex', gap: 5, alignItems: 'center' }}>
             <i style={{ width: 8, height: 8, transform: 'rotate(45deg)', background: typeColour(type), display: 'inline-block' }} /><span>{type}</span> <b>{count}</b></li>)}
+          {noteCount > 0 && <li style={{ display: 'flex', gap: 5, alignItems: 'center' }}>
+            <i style={{ width: 8, height: 8, background: NOTE_COLOUR, display: 'inline-block' }} /><span>facts it keeps</span> <b>{noteCount}</b></li>}
           {skillCount > 0 && <li style={{ display: 'flex', gap: 5, alignItems: 'center' }}>
             <i style={{ width: 8, height: 8, borderRadius: '50%', background: 'var(--accent)', display: 'inline-block' }} /><span>skills</span> <b>{skillCount}</b></li>}
           {edgeList.some(e => e.fact) && <li style={{ color: 'var(--ink-2)' }}>dashed line = fact the store held at that time</li>}
           {edgeList.some(e => !e.fact) && <li style={{ color: 'var(--ink-2)' }}>solid line = stored relation</li>}
-          {view.mode === 'live' && <li style={{ color: 'var(--ink-2)' }}>core = oldest · outer = newer · skills outermost</li>}
+          {view.mode === 'live' && <li style={{ color: 'var(--ink-2)' }}>core = oldest · outer = newer · skills it did not learn outermost</li>}
         </ul>
         {menu && nodeById.get(menu.id) && <div role="menu" aria-label={`Actions for ${nodeById.get(menu.id)!.label}`} ref={menuRef}
           onKeyDown={event => {
@@ -464,6 +507,9 @@ export function MemoryGraphExplorer() {
           {menuItems(nodeById.get(menu.id)!).map(([action, text]) => <button key={action} role="menuitem" className="tool-btn" style={{ border: 0, justifyContent: 'flex-start', background: 'transparent' }}
             onClick={() => act(action, nodeById.get(menu.id)!)}>{text}</button>)}
         </div>}
+        {dialog?.kind === 'edit-learned' && <EditLearnedDialog target={dialog.target} onClose={() => setDialog(null)} onRefresh={() => setReloadKey(k => k + 1)} onSaved={message => afterWrite(message)} />}
+        {dialog?.kind === 'remove-learned' && <RemoveLearnedDialog target={dialog.target} onClose={() => setDialog(null)} onRefresh={() => setReloadKey(k => k + 1)}
+          onRemoved={(message, left) => { setSelectedId(null); afterWrite(message, left); }} />}
         {dialog?.kind === 'edit' && <EditEntityDialog name={dialog.name} onClose={() => setDialog(null)} onRefresh={() => setReloadKey(k => k + 1)} onSaved={(name, durable) => afterWrite(`Saved ${name}.` + (durable ? '' : notKept))} />}
         {dialog?.kind === 'delete' && <DeleteEntityDialog name={dialog.name} onClose={() => setDialog(null)} onRefresh={() => setReloadKey(k => k + 1)}
           onDeleted={(name, n, graphDeleted, durable, kept) => { setSelectedId(id => (id === 'm:' + name ? null : id)); setFocusId(id => (id === 'm:' + name ? null : id));
@@ -482,23 +528,33 @@ export function MemoryGraphExplorer() {
       <span className="asof" style={{ fontSize: 'var(--n-fs-meta)', whiteSpace: 'normal' }}>{timelineText}</span>
       {at !== null && !imported && <button className="tool-btn" style={btn} onClick={() => { setPlaying(false); setAt(null); }}>Back to now</button>}
       {at !== null && !imported && <span style={{ flexBasis: '100%', fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>
-        The past view draws ingested facts only. Entities and relations written directly (starter entities, edits in this editor) have no fact, so they are not on the scrubber.</span>}
+        The past view draws ingested facts{axis === 'known' && learnedNodes.length > 0 ? ', and the facts it keeps and the skills it learned from the date each carries now (one changed later appears from its change)' : ' only'}. Entities and relations written directly (starter entities, edits in this editor) have no fact, so they are not on the scrubber.</span>}
     </div>}
 
     <div role="status" aria-live="polite" style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--accent-light)', minHeight: 14, marginTop: 6, overflowWrap: 'anywhere' }}>{note}</div>
     {phase === 'ready' && map?.clipped && !imported && <p style={{ fontSize: 'var(--n-fs-meta)', margin: '4px 0' }}>Showing the first {500} entities. More are stored.</p>}
     {phase === 'ready' && map?.relationsClipped && !imported && <p style={{ fontSize: 'var(--n-fs-meta)', margin: '4px 0' }}>Some relations are not drawn: the relation read is capped.</p>}
     {phase === 'ready' && map && map.skipped > 0 && !imported && <p style={{ fontSize: 'var(--n-fs-meta)', margin: '4px 0' }}>{map.skipped} stored entr{map.skipped === 1 ? 'y' : 'ies'} could not be shown (names with control characters or over 256 characters).</p>}
-    {skillsFailed && !imported && <p style={{ fontSize: 'var(--n-fs-meta)', margin: '4px 0' }}>Skills could not be read, so they are not on the map.</p>}
+    {references.length > 0 && <div data-testid="memory-archive-references"><BatchReferences refs={references} /></div>}
+    {phase === 'ready' && map?.notesClipped && !imported && <p style={{ fontSize: 'var(--n-fs-meta)', margin: '4px 0' }}>Showing the newest {500} facts it keeps. More are stored.</p>}
+    {phase === 'ready' && map?.skillsClipped && !imported && <p style={{ fontSize: 'var(--n-fs-meta)', margin: '4px 0' }}>Showing the newest {500} skills. More are installed.</p>}
+    {phase === 'ready' && map && !imported && map.missing.map(name => <p key={name} style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--amber)', margin: '4px 0' }}>{NOT_READ[name]}</p>)}
+    {phase === 'ready' && map?.drift && !imported && <p style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--amber)', margin: '4px 0' }}>{map.drift}</p>}
+    {phase === 'ready' && listOpen && <LearnedList nodes={listed} selectedId={selectedId} when={fmt} onSelect={setSelectedId}
+      onActions={(id, from) => { const rect = from.getBoundingClientRect(); const q = relativeTo(rect.left, rect.top); openMenu(id, q.x, q.y); }} />}
 
     {selected && <div role="region" aria-label="Selected node" style={{ fontSize: 'var(--n-fs-label)', borderTop: '1px solid var(--panel-line)', paddingTop: 8, marginTop: 6 }}>
       <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-        <strong style={{ color: 'var(--accent-light)', overflowWrap: 'anywhere' }}>{selected.label}</strong>
-        <span style={{ color: 'var(--ink-2)' }}>{selected.kind === 'skill' ? `skill${selected.type !== 'skill' ? ' · ' + selected.type : ''}${selected.state === 'disabled' ? ' · disabled' : ''}${selected.essential ? ' · essential' : ''}` : selected.type}</span>
-        {selected.ts !== null && <span style={{ color: 'var(--ink-2)' }}>first seen {fmt(selected.ts)}</span>}
+        <strong style={{ color: 'var(--accent-light)', overflowWrap: 'anywhere' }}>{selected.label}{selected.cut ? '…' : ''}</strong>
+        <span style={{ color: 'var(--ink-2)' }}>{selected.kind === 'skill' ? `${selected.learned ? 'learned ' : ''}skill${selected.type !== 'skill' ? ' · ' + selected.type : ''}${selected.state === 'disabled' ? ' · disabled' : ''}${selected.essential ? ' · essential' : ''}${selected.pinned ? ' · pinned' : ''}${selected.pending ? ' · awaits your review' : ''}` : selected.type}</span>
+        {selected.kind === 'memory' && selected.ts !== null && <span style={{ color: 'var(--ink-2)' }}>first seen {fmt(selected.ts)}</span>}
+        {selected.learned && typeof selected.learnedTs === 'number' && <span style={{ color: 'var(--ink-2)' }}>learned or changed {fmt(selected.learnedTs)}</span>}
+        {selected.kind === 'skill' && selected.ts !== null && selected.ts !== selected.learnedTs && <span style={{ color: 'var(--ink-2)' }}>last active {fmt(selected.ts)}</span>}
         <button className="tool-btn" style={{ ...btn, marginLeft: 'auto' }} aria-label={`Actions for ${selected.label}`} aria-haspopup="menu"
           onClick={event => { const rect = event.currentTarget.getBoundingClientRect(); const q = relativeTo(rect.left, rect.top); openMenu(selected.id, q.x, q.y); }}>⋯</button>
       </div>
+      {selected.kind === 'skill' && selected.text && <p style={{ margin: '6px 0 0', overflowWrap: 'anywhere' }}>{selected.text}</p>}
+      {selected.entryId && <p style={{ margin: '6px 0 0', color: 'var(--ink-2)' }}>id <code style={{ overflowWrap: 'anywhere' }}>{selected.entryId}</code></p>}
       {selected.kind === 'memory' && view.mode !== 'imported' && !isAddressable(selected.label) && <p style={{ margin: '6px 0 0', color: 'var(--ink-2)' }}>
         This name is a dot segment (. or ..), so it cannot be edited or deleted here: a URL path cannot carry it (MEM-098).</p>}
       {selected.kind === 'memory' && view.mode !== 'imported' && isAddressable(selected.label) && !isEditable(selected.label) && <p style={{ margin: '6px 0 0', color: 'var(--ink-2)' }}>
@@ -513,7 +569,7 @@ export function MemoryGraphExplorer() {
 
     {shareOpen && <div style={{ borderTop: '1px solid var(--panel-line)', marginTop: 8, paddingTop: 8 }}>
       <p style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', margin: '0 0 6px' }}>
-        Copy the code to share this map, or paste one to load. It holds entity names, relation names, skill names and rough timing, not property values or memory text.
+        Copy the code to share this map, or paste one to load. It holds entity names, relation names, skill names and rough timing, not property values and none of the facts it keeps.
         A map you load is shown read-only and replaces the view until you go back.</p>
       <textarea aria-label="Map code" value={codeText} spellCheck={false} placeholder="Paste a map code…" rows={4}
         onChange={event => { dirty.current = true; setCodeText(event.target.value); }} style={{ ...inpS, width: '100%', boxSizing: 'border-box', resize: 'vertical', wordBreak: 'break-all' }} />

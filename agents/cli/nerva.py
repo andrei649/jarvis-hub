@@ -6854,8 +6854,12 @@ def _journey_list(ns: argparse.Namespace, ctx: Context, client: HubClient, as_js
                                       for name in _JOURNEY_STORES))
     if reply.get("drift"):
         ctx.say(f"note: {_plain(reply['drift'], 300)}")
+    missing = reply.get("missing") if isinstance(reply.get("missing"), list) else []
+    if missing:
+        ctx.say("could not be read, so not listed: " + ", ".join(_plain(name, 40) for name in missing))
     if not entries:
-        ctx.say("No learning yet.")
+        if not missing:
+            ctx.say("No learning yet.")
         return EXIT_OK
     for item in entries:
         if not isinstance(item, Mapping):

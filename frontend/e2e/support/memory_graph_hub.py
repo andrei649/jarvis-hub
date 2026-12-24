@@ -46,6 +46,24 @@ def environment(port: int, home: Path) -> dict[str, str]:
     return env
 
 
+def learn_two_skills() -> None:
+    """What the agent leaves behind after two tasks the owner approved, by the loader's own
+    path: generated into quarantine, recorded as the agent's, then approved. No model runs
+    in this lane, so none could write them later."""
+    from agents.core.paths import data_path
+    from agents.core.skills.loader import SkillLoader
+    from agents.core.skills.usage import SkillUsageStore
+
+    loader = SkillLoader()
+    loader.attach_usage(SkillUsageStore(path=data_path("learning", "skill_usage.json")))
+    loader.discover()
+    for task in ("tidy the meeting notes", "water the garden"):
+        loader.generate_skill("jarvis", task, ["open it", "do it"])
+        name = next(n for n in loader.skills if n.lower().startswith(task.split()[0]))
+        if not loader.approve_generated_skill(name, loader.pending_skill_fingerprint(name)):
+            raise SystemExit("the lane's skills could not be approved")
+
+
 def main() -> None:
     port, home = int(sys.argv[1]), Path(sys.argv[2]).resolve()
     if not 1024 < port < 65536 or port == 8080:
@@ -63,6 +81,8 @@ def main() -> None:
 
     if paths.data_root().resolve() != home / "profile":
         raise SystemExit("the hub's data must stay in the disposable home")
+    if not (home / "user" / "skills").exists():
+        learn_two_skills()
     uvicorn.run(web.app, host="127.0.0.1", port=port, log_level="warning")
 
 

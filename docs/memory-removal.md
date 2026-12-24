@@ -12,6 +12,10 @@ This desktop preview covers decay tracking and matching living memory records in
 
 Original conversations, saved facts, separate indexes, graph entries, summaries, external stores, backups and the read-only vault remain. Information in those sources can appear again. Nerva follows explicit tracking links and matches living records by ID. Similar wording alone has no effect. To correct or retract one fact Nerva learned about a person or thing, see [facts and trust](memory-facts.md). If no tier store exists, the review says it covers tracking alone. If a persisted tier store cannot be loaded, removal stops.
 
+## Forget one thing it learned
+
+The **Memory** map shows what Nerva learned beside the graph: its own notes, your profile, the stored facts and the skills it learned. **Oldest to newest** lists them in order. Select one to see its exact ID, then use its menu to edit it, forget it or, for a learned skill, archive it. This needs the admin token. `nerva journey list`, `edit` and `delete` work on the same IDs. A forgotten note or profile fact can be brought back with Undo in Long-Term Memory, and an archived skill from the skill archive. A forgotten stored fact cannot.
+
 ## If a request cannot finish
 
 The hub checks the records again when queuing and applying. A changed dependent, a new access to a reviewed record, a restart or another completed removal can invalidate the review. Reject any obsolete pending card and start again. An edited card cannot apply. A policy refusal leaves records in place.

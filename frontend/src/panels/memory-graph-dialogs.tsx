@@ -28,9 +28,9 @@ const PERSIST_NOTE = 'What you change here is kept when the hub restarts, and a 
   + 'If the change could not be written down, the map says so.';
 const TYPE_RULE = 'Type must start with a letter and use only letters, digits and underscores (max 64).';
 
-function Modal({ title, role, children, onClose, busy }: { title: string; role: 'dialog' | 'alertdialog'; children: React.ReactNode; onClose: () => void; busy: boolean }) {
+export function Modal({ title, role, children, onClose, busy }: { title: string; role: 'dialog' | 'alertdialog'; children: React.ReactNode; onClose: () => void; busy: boolean }) {
   const ref = useRef<HTMLDivElement>(null);
-  useEffect(() => { ref.current?.querySelector<HTMLElement>('input, button')?.focus(); }, []);
+  useEffect(() => { ref.current?.querySelector<HTMLElement>('input, textarea, button')?.focus(); }, []);
   return <div role={role} aria-modal="true" aria-label={title} ref={ref}
     onKeyDown={event => { if (event.key === 'Escape' && !busy) { event.stopPropagation(); onClose(); } }}
     style={{ position: 'absolute', inset: 0, zIndex: 30, background: 'var(--n-scrim)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 12 }}>
