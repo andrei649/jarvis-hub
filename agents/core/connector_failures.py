@@ -155,7 +155,7 @@ def _classify(exc: BaseException) -> tuple[str, int | None, bool]:
         return OTHER, None, False
     if isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)):
         return TEMPORARY_FAULT, None, False
-    if isinstance(exc, (httpx.TransportError, asyncio.TimeoutError, TimeoutError)):
+    if isinstance(exc, (httpx.TransportError, httpx.DecodingError, asyncio.TimeoutError, TimeoutError)):
         return TEMPORARY_FAULT, None, True
     if isinstance(exc, EndedKeyRefused):
         return SIGN_IN_EXPIRED, None, False

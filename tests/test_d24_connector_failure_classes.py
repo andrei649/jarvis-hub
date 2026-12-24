@@ -355,7 +355,7 @@ async def test_a_sign_in_that_cannot_be_renewed_now_keeps_its_reason_and_made_no
 
 
 @pytest.mark.parametrize("cut", [httpx.ReadTimeout("slow"), TimeoutError(), httpx.RemoteProtocolError("gone"),
-                                 httpx.Response(502)])
+                                 httpx.Response(502), httpx.DecodingError("half an answer")])
 async def test_a_write_that_may_have_been_made_is_sent_once_and_says_so(wire, google, cut):
     """Sent again, it could make a second event or mail; and the breaker that opens on the way
     would hide that the first one may have arrived."""
@@ -377,6 +377,17 @@ async def test_a_write_that_may_have_been_made_is_sent_once_and_says_so(wire, go
         assert failed.value.failure_class == "temporary_fault"
         assert f"It may have been carried out: look in {label}" in failed.value.next_step
         assert len(asked) == 1
+
+
+@pytest.mark.parametrize("body", ["", "<html>", "[]"])
+async def test_an_event_that_google_took_is_made_even_when_its_answer_cannot_be_read(
+        monkeypatch, wire, google, body):
+    google()
+    asked = wire("google-calendar", httpx.Response(200, text=body))
+    agenda = _skill("calendar")
+    monkeypatch.setattr(agenda, "_plugin", GoogleCalendarPlugin())
+    assert (await agenda.add_event("a|b|c")).endswith("(b – c). [?]")
+    assert len(asked) == 1
 
 
 async def test_a_write_that_did_not_arrive_is_still_tried_again(wire, google):

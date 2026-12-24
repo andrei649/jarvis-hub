@@ -110,7 +110,7 @@ async def add_event(args: str, context: dict = None) -> str:
         logger.warning("Calendar create failed (type=%s)", type(e).__name__)
         return "Nu am putut crea evenimentul. " + _why(failure)
     if result:
-        eid = result.get("id", result.get("event_id", "?")) if isinstance(result, dict) else "?"
+        eid = (result.get("id") or result.get("event_id") or "?") if isinstance(result, dict) else "?"
         return f"Eveniment creat: „{title}” ({start} – {end}). [{eid}]"
     return "Nu am putut crea evenimentul."
 

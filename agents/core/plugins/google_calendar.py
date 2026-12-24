@@ -187,7 +187,11 @@ class GoogleCalendarPlugin:
                 "POST", f"/calendars/{self.calendar_id}/events",
                 json=body,
             )
-            ev = resp.json()
+            try:
+                ev = resp.json()
+            except ValueError:
+                ev = None
+            ev = ev if isinstance(ev, dict) else {}      # Google took it: an unreadable answer is no refusal
             logger.info("Google Calendar: event created")
             return {"id": ev.get("id"), "htmlLink": ev.get("htmlLink")}
         except NotAuthenticated:
