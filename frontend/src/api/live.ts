@@ -76,6 +76,24 @@ export function healthSource(plugin: any): { live: boolean; note: string } {
   return { live: true, note: '' };
 }
 
+/** The Finance page's accounts from GET /api/finance/accounts, or none and why. */
+export function bankToFinance(bank: any): { accounts: any[]; note: string } {
+  if (!bank) return { accounts: [], note: 'Bank accounts could not be loaded from the hub.' };
+  if (bank.read !== true) {
+    const reason = text(bank.reason, 'no reason was given');
+    return { accounts: [], note: bank.configured ? `Bank balances could not be read: ${reason}.` : `Bank balances are not connected: ${reason}.` };
+  }
+  return {
+    accounts: firstArr(bank, 'accounts').map((a: any) => ({
+      name: text(a.account, '—'),
+      delta: String(a.source || '').toUpperCase(),
+      bal: `${Number(a.balance).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${text(a.currency)}`.trim(),
+      kind: 'cash',
+    })),
+    note: text(bank.note),
+  };
+}
+
 function pluginById(plugins: any[] | null | undefined, id: string) {
   return (plugins || []).find((p) => (p && (p.id === id || p.name === id)));
 }
@@ -599,15 +617,24 @@ export function useLiveModes(): LiveModes {
       await Promise.all([
         apiGet('/api/market/watchlist/saved').catch(() => null),
         apiGet('/api/payments').catch(() => null),
-      ]).then(([saved, payments]: any[]) => {
+        apiGet('/api/finance/accounts', { admin: true }).catch(() => null),
+      ]).then(([saved, payments, bankReply]: any[]) => {
         const watches = firstArr(saved, 'watches');
         const pay = firstArr(payments, 'payments');
-        if (!watches.length && !pay.length && !pluginReady(pluginList, 'balance')) return;
+        const bank = bankToFinance(bankReply);
+        const isLive = !!(watches.length || pay.length || bank.accounts.length);
+        note('finance', isLive ? '' : bank.note);
+        if (!isLive) clearMark('FINANCE');
+        // Nothing connected: the demo sample stays what it is, and is never called live.
+        if (!isLive && !bankReply?.configured && !(V2.FINANCE as any).owner) return;
         set('FINANCE', {
-          ...(watches.length ? watchesToFinance(watches) : { ...V2.FINANCE, accounts: [], budgets: [], watches: [] }),
+          ...watchesToFinance(watches),
+          accounts: bank.accounts,
+          note: bank.note,
           pending: paymentsToFinancePending(pay),
+          owner: true,
         });
-        if (watches.length || pay.length) mark('FINANCE');
+        if (isLive) mark('FINANCE');
       }).catch(() => {});
       if (!current(loadId)) return;
 

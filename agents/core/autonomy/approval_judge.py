@@ -65,6 +65,7 @@ from dataclasses import asdict, dataclass, field
 from ..env_config import env_flag, env_float, env_str
 from ..llm import model_roles
 from ..llm.hybrid_router import LOCAL_ONLY_AGENTS
+from ..llm.local_turn import strict_local
 from ..security import quarantine, taint
 
 logger = logging.getLogger("jarvis.autonomy.approval_judge")
@@ -220,7 +221,7 @@ def approval_judge_status(env: Mapping[str, str] | None = None, *, settings: Cal
     if not local:
         if not env_flag(ENV_ALLOW_REMOTE):
             return _off("judge_remote_not_allowed", **ident)
-        if env_flag("JARVIS_STRICT_LOCAL"):
+        if strict_local():
             return _off("judge_strict_local", **ident)
         # safe_mode.get_value: the stricter of the owner's value and the shipped one (H490);
         # ``settings`` stands in for it in tests.

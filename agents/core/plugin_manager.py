@@ -352,6 +352,7 @@ class PluginManager:
             libra_token=orch.get_setting("plugins.gecko_libra_token", ""),
             csv_path=orch.get_setting("plugins.gecko_csv_path", ""),
             tx_csv_path=orch.get_setting("plugins.gecko_tx_csv_path", ""),
+            get_setting=orch.get_setting,
         ))
         put("analytics", lambda: _plugin_class("AnalyticsPlugin")(
             ga4_service_account=orch.get_setting("plugins.stark_ga4_service_account", ""),

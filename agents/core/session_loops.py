@@ -36,6 +36,8 @@ import logging
 import time
 from typing import Any
 
+from .llm import local_turn
+
 logger = logging.getLogger("jarvis.session_loops")
 
 TICK_KIND = "session.loop_tick"
@@ -361,6 +363,7 @@ async def run_tick(orch: Any, session_id: str, *, now: float | None = None) -> d
         return await _run_tick_held(orch, session_id, now=now)
 
 
+@local_turn.scoped                      # a wakeup that read bank figures holds the judge after it
 async def _run_tick_held(orch: Any, session_id: str, *, now: float | None = None) -> dict:
     from agents.core import estop
     from agents.vendor.hermes_compat import goals as compat_goals
@@ -414,6 +417,12 @@ async def _run_tick_held(orch: Any, session_id: str, *, now: float | None = None
     from .orchestrator import is_failed_turn_reply
 
     failed = is_failed_turn_reply(None, reply)
+    if not failed and local_turn.held() and route["channel"] in _SESSION_SURFACES:
+        # The chat this loop talks in keeps no bank figures, so nobody would see an answer.
+        await asyncio.to_thread(_release_tick, manager)
+        await _pause(orch, session_id, manager, local_turn.NOT_SHOWN_REASON.rstrip("."))
+        return {"ran": True, "status": "paused", "stopped": False, "reason": local_turn.NOT_SHOWN_REASON,
+                "message": "", "delivered": False}
     delivered = await _deliver(orch, route, reply) if not failed else False
     _touch_route(orch, route)
     until = str(getattr(manager.state, "until", "") or "")

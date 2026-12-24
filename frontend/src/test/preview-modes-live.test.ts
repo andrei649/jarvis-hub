@@ -97,6 +97,34 @@ describe('Finance and Health pages from the hub', () => {
   };
   const health = (row: object) => ({ plugins: [{ id: 'apple-health', enabled: true, ...row }] });
 
+  it('lists the masked accounts and balances of a readable export', async () => {
+    answers['/api/finance/accounts'] = { configured: true, read: true, reason: '', note: '',
+      accounts: [{ source: 'csv', account: '…0000', balance: 12450.32, currency: 'RON' }] };
+    await show('finance');
+    expect(await screen.findByText('…0000')).toBeTruthy();
+    expect(screen.getByText('12,450.32 RON')).toBeTruthy();
+    expect(screen.queryByText('Savings ladder')).toBeNull();
+    expect(screen.queryByText('€312,480')).toBeNull();
+    expect(screen.getByText('Live')).toBeTruthy();
+  });
+
+  it('says why the export cannot be read, with no accounts and no live label', async () => {
+    answers['/api/finance/accounts'] = { configured: true, read: false, reason: 'bal.csv has no "balance" column', note: '', accounts: [] };
+    await show('finance');
+    expect(await screen.findByText(/could not be read: bal\.csv has no "balance" column/)).toBeTruthy();
+    expect(screen.queryByText('Savings ladder')).toBeNull();
+    expect(screen.queryByText('Live')).toBeNull();
+  });
+
+  it('shows the reason beside what else is live', async () => {
+    answers['/api/market/watchlist/saved'] = { watches: [{ symbol: 'AAPL', low: 1, high: 2 }] };
+    answers['/api/finance/accounts'] = { configured: true, read: false, reason: 'the file bal.csv was not found', note: '', accounts: [] };
+    await show('finance');
+    expect(await screen.findByText('AAPL')).toBeTruthy();
+    expect(screen.getByText(/the file bal\.csv was not found/)).toBeTruthy();
+    expect(screen.queryByText('Savings ladder')).toBeNull();
+  });
+
   it('does not call the health page live while the bridge is silent', async () => {
     answers['/plugins'] = health({ configured: true, degraded: true, degraded_reason: 'did not answer' });
     await show('health');

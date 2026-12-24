@@ -39,6 +39,7 @@ from typing import Any
 from agents.core.env_config import env_flag, env_str
 from agents.core.paths import data_root
 
+from . import local_turn
 from .base import LLMBackend, is_degraded_reply
 from .physical_local import hard_local_moa_call
 from .tokenizer import estimate_tokens
@@ -355,7 +356,7 @@ def resolve_member_spec(router: Any, spec: str) -> tuple[LLMBackend, str, str]:
     if low == "claude" or low.startswith(("claude:", "anthropic:")):
         explicit = s.split(":", 1)[1].strip() if ":" in s else ""
         claude = getattr(router, "_claude_backend", None)
-        if env_flag("JARVIS_STRICT_LOCAL", False) or not getattr(router, "_claude_available", False) or claude is None:
+        if local_turn.strict_local() or not getattr(router, "_claude_available", False) or claude is None:
             raise LocalBackendUnavailableError(f"Claude backend is unavailable or disallowed for '{s}'")
         if reason := refusal(router):
             raise LocalBackendUnavailableError(reason)
@@ -364,7 +365,7 @@ def resolve_member_spec(router: Any, spec: str) -> tuple[LLMBackend, str, str]:
     if low == "compatible" or low.startswith("compatible:"):
         explicit = s.split(":", 1)[1].strip() if ":" in s else ""
         comp = getattr(router, "_compatible_backend", None)
-        if env_flag("JARVIS_STRICT_LOCAL", False) or comp is None:
+        if local_turn.strict_local() or comp is None:
             raise LocalBackendUnavailableError(f"compatible cloud backend is unavailable for '{s}'")
         model = explicit or getattr(router, "_compatible_model", "")
         if reason := refusal(router):
@@ -469,7 +470,7 @@ class MoACommitteeBackend(LLMBackend):
         from .hybrid_router import LOCAL_ONLY_AGENTS, POLICY_LOCAL, LocalBackendUnavailableError
 
         strict_local = (
-            env_flag("JARVIS_STRICT_LOCAL", False)
+            local_turn.strict_local()
             or self._agent_id in LOCAL_ONLY_AGENTS
             or self._router.get_agent_policy(self._agent_id) == POLICY_LOCAL
         )
@@ -733,7 +734,7 @@ def build_moa_backend(router: Any, agent_id: str, name_or_model: str) -> tuple[M
     all_routes = [r for _, _, _, r in [*proposer_bindings, agg_binding]]
     pure_local = all(r.startswith("local") for r in all_routes)
     strict_local = (
-        env_flag("JARVIS_STRICT_LOCAL", False)
+        local_turn.strict_local()
         or agent_id in LOCAL_ONLY_AGENTS
         or router.get_agent_policy(agent_id) == POLICY_LOCAL
     )

@@ -13,6 +13,8 @@ from typing import Optional
 
 from .conversation_clock import CLOCK_UNSET, CompactionClockRefused
 from .env_config import env_int
+from .llm import local_turn
+from .llm.base import BANK_FIGURES_REPLIES
 from .llm.hybrid_router import HybridRouter, LocalBackendUnavailableError
 from .llm.physical_local import hard_local_agent_call, hard_local_synthesis
 from .reply_language import append_reply_language
@@ -1461,7 +1463,9 @@ class Agent:
                 snapshot = None
             self._check_prepared_budget(prepared, prompt, render_snapshot(system_prompt, snapshot))
 
-        if self._checkpoint_manager and prepared is None:
+        # A checkpoint is read back into a later turn's prompt, on any route.
+        keep_checkpoint = self._checkpoint_manager and not local_turn.held()
+        if keep_checkpoint and prepared is None:
             self._checkpoint_manager.save_agent_execution(self.id, context.get("session_id", "unknown"), prompt)
 
         # H22.5 — best-effort local model residency (LRU swap fast↔deep). Default
@@ -1493,7 +1497,7 @@ class Agent:
                     # The final guard and backend must see the same clock that
                     # passed this last post-residency preflight.
                     clock_snapshot = snapshot
-                    if self._checkpoint_manager:
+                    if keep_checkpoint:
                         self._checkpoint_manager.save_agent_execution(self.id, context.get("session_id", "unknown"), prompt)
                 from .turn_usage import model_usage_scope
                 with model_usage_scope(model=model, route=route_name, agent_id=self.id,
@@ -1606,6 +1610,10 @@ class Agent:
         if jarvis_only:
             return responses.get("jarvis", "Done, sir.")
 
+        said = {resp for resp in responses.values() if resp}
+        if len(said) == 1 and said <= set(BANK_FIGURES_REPLIES):
+            return said.pop()               # every agent was refused: nothing to merge
+
         agent_reports = ""
         for agent_id, resp in responses.items():
             if agent_id != "jarvis" and resp:
@@ -1654,6 +1662,8 @@ class Agent:
         # reason — no local backend raises, and the except clauses below fall back to the
         # deterministic join, which never leaves the machine.
         strict_local = self._strict_local_contributors(responses)
+        if local_turn.held():
+            strict_local = strict_local | {"bank figures"}
         try:
             if strict_local:
                 # AttributeError is deliberately in scope here alongside the router's own

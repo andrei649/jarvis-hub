@@ -23,10 +23,24 @@ from pydantic import BaseModel, Field
 
 from agents.core.app_state import get_orch
 from agents.core.plugins.degradation import is_degraded
-from agents.core.routers._deps import user_guard
+from agents.core.routers._deps import admin_guard, user_guard
 from agents.core.web_helpers import logger, nocache_json
 
 router = APIRouter(tags=["market"])
+
+
+@router.get("/api/finance/accounts", dependencies=[Depends(admin_guard)])
+async def finance_accounts():
+    """The owner's bank accounts for the Finance page: masked numbers with balances, or no
+    accounts and the reason they could not be read. Never example data."""
+    orch = get_orch()
+    if orch is None:
+        return nocache_json({"error": "hub not initialized"}, 503)
+    plugin = orch.plugins.get("balance")
+    if plugin is None or not orch.permission_gate.check_call("balance", "gecko"):
+        return nocache_json({"configured": False, "read": False, "note": "", "accounts": [],
+                             "reason": "the bank balances plugin is off or did not start"})
+    return nocache_json(await plugin.finance_view())
 
 
 class Watch(BaseModel):

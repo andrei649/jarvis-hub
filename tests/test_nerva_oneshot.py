@@ -638,6 +638,7 @@ def test_the_sentinel_table_matches_every_reply_the_hub_can_send():
     )
     from agents.core.conversation_clock import CONTEXT_REFUSED_REPLY
     from agents.core.llm.base import (
+        BANK_FIGURES_REPLIES,
         CLOUD_SELECTION_UNAVAILABLE_REPLY,
         LOCAL_SELECTION_UNAVAILABLE_REPLY,
         THINKING_EXHAUSTED_REPLY,
@@ -647,7 +648,7 @@ def test_the_sentinel_table_matches_every_reply_the_hub_can_send():
 
     for constant in (_APPROVAL_REPLY, TURN_BUSY_REPLY, CONTEXT_REFUSED_REPLY,
                      CONTINUATION_REFUSED_REPLY, LOCAL_SELECTION_UNAVAILABLE_REPLY,
-                     CLOUD_SELECTION_UNAVAILABLE_REPLY, THINKING_EXHAUSTED_REPLY,
+                     CLOUD_SELECTION_UNAVAILABLE_REPLY, *BANK_FIGURES_REPLIES, THINKING_EXHAUSTED_REPLY,
                      _DEADLINE_REPLY, _CONTEXT_REPLY, _WINDOW_REPLY, _REPEAT_REPLY,
                      _FAILURE_REPLY):
         assert _not_an_answer(constant), (

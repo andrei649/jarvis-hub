@@ -130,6 +130,7 @@ RULES = [
     ("/api/coach/", "knowledge"),  # 0.43 Learning Coach pack — spaced repetition + curriculum
     # finance / market intel
     ("/api/market/", "finance"),  # P3 Market Intel pack — the Finance surface (modes4 "Gecko")
+    ("/api/finance/", "finance"),  # the owner's bank accounts from the CSV export, masked
     # trust / security / payments
     (
         "/api/security-skills/",

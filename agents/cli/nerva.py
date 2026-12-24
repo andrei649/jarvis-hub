@@ -8101,6 +8101,17 @@ _NOT_AN_ANSWER: dict[str, str] = {
     # agents.core.llm.base.LOCAL_SELECTION_UNAVAILABLE_REPLY
     "\u26a0\ufe0f No local language model is available. Start LM Studio or Ollama and try again.":
         "no local model is available",
+    # agents.core.llm.base.BANK_FIGURES_LOCAL_REPLY
+    "\u26a0\ufe0f Bank figures are answered by a model on this computer only, and none can take this turn. "
+    "Start LM Studio or Ollama and ask Gecko, or turn on "
+    "\"Let a cloud model read bank balances and spending\" in Settings, LLM.":
+        "no local model could take the turn that read bank figures",
+    # agents.core.llm.base.BANK_FIGURES_ELSEWHERE_REPLY
+    "\u26a0\ufe0f Bank figures are answered by a model on this computer only, and your model server is on another "
+    "computer or behind a proxy. Start LM Studio or Ollama here, set its address in Settings, LLM, and restart "
+    "Nerva, or turn on \"Let a cloud model read bank balances and spending\" there, which also lets the other "
+    "computer answer.":
+        "the model server that would read bank figures is not on this computer",
     # agents.core.llm.base.CLOUD_SELECTION_UNAVAILABLE_REPLY
     "\u26a0\ufe0f Athena requires a cloud route. "
     "Choose an available cloud provider or switch to Frigga for a local answer.":

@@ -588,6 +588,46 @@ async def test_a_loop_set_on_telegram_pushes_each_wakeup_to_that_chat(_isolated)
     assert principal.channel == "telegram" and principal.chat == "123" and principal.admin
 
 
+async def test_a_loop_that_read_bank_figures_keeps_its_judge_local_and_says_why_a_page_shows_nothing(
+        _isolated, monkeypatch):
+    from agents.core import session_loops
+    from agents.core.llm import local_turn
+
+    async def reads_the_bank(text, **kwargs):
+        local_turn.hold()
+        return "You have 12,450.32 RON."
+
+    judged, sent = [], []
+
+    async def judge(_orch, until, reply):
+        judged.append(local_turn.held())
+        return "continue", ""
+
+    async def send(channel, text, **kwargs):
+        sent.append(str(text))
+        return True
+
+    monkeypatch.setattr(session_loops, "_judge", judge)
+    orch = _LoopOrch([], _isolated, channel_manager=SimpleNamespace(send=send),
+                     _channel_principal=_owner_judge({"42"}))
+    orch.handle_input = reads_the_bank
+    owner = Principal(channel="telegram", sender="42", admin=True, chat="123")
+    await orch.commands.dispatch("/loop 1m my balance --until it is over 20000", orch=orch, principal=owner)
+    _due()
+    assert (await session_loops.run_tick(orch, "s-loop"))["delivered"] is True
+    assert judged == [True] and "12,450.32" in sent[0]
+    assert local_turn.held() is False
+
+    # On the page the conversation is all there is, and it does not keep the answer.
+    await orch.commands.dispatch("/loop stop", orch=orch, principal=owner)
+    await _set(orch, "/loop 1m my balance")
+    _due()
+    result = await session_loops.run_tick(orch, "s-loop")
+    assert result["status"] == "paused" and "not kept in a conversation" in result["reason"]
+    assert _due().state.status == "paused"
+    assert "12,450.32" not in repr(orch.written)
+
+
 # ── review round: owner authority, budgets, migration, plan-mode reads, meter, fork ──
 
 

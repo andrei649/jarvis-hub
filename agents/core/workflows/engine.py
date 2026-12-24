@@ -14,6 +14,7 @@ import time
 from collections import deque
 from typing import TYPE_CHECKING
 
+from ..llm import local_turn
 from ..memory import local_hold
 from ..turn_runtime import TURN_CAPACITY_REPLY, not_answered, place
 from .pipeline import Pipeline, WorkflowStep
@@ -90,6 +91,7 @@ class WorkflowEngine:
             except Exception:
                 logger.warning("workflow run-store seed failed", exc_info=True)
 
+    @local_turn.scoped                  # a step that read bank figures holds the steps after it
     async def run(self, pipeline: Pipeline, initial_input: str, _depth: int = 0) -> dict:
         """Execute *pipeline* and return {step_id: response, ..., _elapsed, _ok}.
 
@@ -234,12 +236,15 @@ class WorkflowEngine:
         except _NoPlace as exc:
             ctx["_hub_full"] = True
             out = f"[error:{exc}]"
+        output_preview = (out or "")[:160]
+        if local_turn.held():
+            input_preview = output_preview = "(bank figures, not kept)"
         entry = {
             "step": step.id,
             "kind": step.kind,
             "agent": step.agent_id,
             "input_preview": input_preview,
-            "output_preview": (out or "")[:160],
+            "output_preview": output_preview,
             "elapsed_ms": round((time.monotonic() - t) * 1000, 1),
             "ok": not _step_failed(step, out, ctx),
         }

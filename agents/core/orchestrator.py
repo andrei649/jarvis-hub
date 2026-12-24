@@ -27,9 +27,10 @@ from .reply_language import append_reply_language, requested_reply_language
 from .session_titles import own_words
 from .config import JarvisConfig
 from .llm.base import (
-    CLOUD_SELECTION_UNAVAILABLE_REPLY, LOCAL_SELECTION_UNAVAILABLE_REPLY,
+    BANK_FIGURES_REPLIES, CLOUD_SELECTION_UNAVAILABLE_REPLY, LOCAL_SELECTION_UNAVAILABLE_REPLY,
     is_backend_failure_reply, is_degraded_reply,
 )
+from .llm import local_turn
 from .llm.auth_rotation import AuthLease
 from .llm.custom_endpoint_options import endpoint_meter
 from .llm.gemini import GeminiBackend
@@ -4087,6 +4088,7 @@ class Orchestrator:
 
     @_takes_a_place
     @measure_turn_latency
+    @local_turn.scoped
     async def handle_input(self, text: str, channel: str = "voice", agent_override: str = None,
                            session_id: str = None, preload_skills: tuple[str, ...] = ()) -> str:
         retry = (await Orchestrator._change_direct_session(self, text, channel, session_id)
@@ -4257,11 +4259,12 @@ class Orchestrator:
         await prepare_continuation_turn(self, self.session_id)
         self._last_channel = channel  # captured for H9.2 tracer
         await Orchestrator._note_turn_message(self, text, channel)   # H379
-        await self.memory.add_turn(self.session_id, "user", text, channel=channel,
+        await self.memory.add_turn(self.session_id, "user", local_turn.storable(text), channel=channel,
                                    **Orchestrator._exchange_mark(self, local_hold.ask))
-        self._note_own_message(text)
+        if not local_turn.held():               # /retry sends a message again, to any model
+            self._note_own_message(text)
         self._begin_chat_outcomes()
-        self._title_session(text, channel)   # H413: a first message names the session
+        self._title_session(local_turn.storable(text), channel)   # H413: a first message names the session
         turn_tools.begin()          # H441: the reply records the tools this turn calls
         await _begin_project_context(self)   # H594: the project's convention files
 
@@ -4468,6 +4471,7 @@ class Orchestrator:
 
     @_takes_a_place
     @measure_turn_latency
+    @local_turn.scoped
     async def handle_input_stream(self, text: str, channel: str = "voice", on_token: Callable = None,
                                   agent_override: str = None, session_id: str = None,
                                   preload_skills: tuple[str, ...] = ()) -> str:
@@ -4643,11 +4647,12 @@ class Orchestrator:
         await prepare_continuation_turn(self, self.session_id)
         self._last_channel = channel  # captured for H9.2 tracer
         await Orchestrator._note_turn_message(self, text, channel)   # H379
-        await self.memory.add_turn(self.session_id, "user", text, channel=channel,
+        await self.memory.add_turn(self.session_id, "user", local_turn.storable(text), channel=channel,
                                    **Orchestrator._exchange_mark(self, local_hold.ask))
-        self._note_own_message(text)
+        if not local_turn.held():               # /retry sends a message again, to any model
+            self._note_own_message(text)
         self._begin_chat_outcomes()
-        self._title_session(text, channel)   # H413: a first message names the session
+        self._title_session(local_turn.storable(text), channel)   # H413: a first message names the session
         turn_tools.begin()          # H441: the reply records the tools this turn calls
         await _begin_project_context(self)   # H594: the project's convention files
 
@@ -4757,8 +4762,21 @@ class Orchestrator:
         plugin_block = self._format_plugin_data(plugin_data)
         recall_block = await self._recall_block(text)
         runtime_block = self._runtime_state_block() + self._language_block() + self._data_grounding_block(plugin_data)
-        plan = await self._shared_route_plan([aid for aid in target if aid in self.agents], text,
-            intent.context, plugin_block, recall_block, runtime_block, stream=True) if managed else None
+        try:
+            plan = await self._shared_route_plan([aid for aid in target if aid in self.agents], text,
+                intent.context, plugin_block, recall_block, runtime_block, stream=True) if managed else None
+        except LocalBackendUnavailableError as exc:
+            # The plan picks a model for every agent before any runs: the same refusal, and
+            # the same words, as the selection below.
+            record_runtime_stop("generation_failed")
+            for aid in target:
+                record_agent_observation(aid, "unavailable")
+            log_error(logger, E_LLM_BACKEND_MISSING, backend="stream-plan")
+            if on_token:
+                emitted = on_token(exc.public_reply)
+                if inspect.isawaitable(emitted):
+                    await emitted
+            return exc.public_reply
         if plan is not None:
             history, history_parts = plan.history, self._split_prompt_history(plan.history)
         synthesized = ""
@@ -7014,6 +7032,11 @@ class Orchestrator:
             # A raw-derived answer is shown only in this owner turn; it cannot enter
             # chat history, embeddings, checkpoints, logs, reviews or later cloud prompts.
             return
+        if local_turn.held():
+            # The same for bank figures, with a line that says a reply was here.
+            await self.memory.add_turn(
+                self.session_id, "assistant", local_turn.kept_reply(synthesized), agent_id=responder_id)
+            return
         untrusted = _turn_is_untrusted()
         if untrusted:
             # H443: the conversation leaves the clean list before this reply is stored in
@@ -7893,7 +7916,17 @@ class Orchestrator:
         valid_ids = [aid for aid in agent_ids if aid in self.agents]
         plan = prepared_plan
         if plan is None and managed and valid_ids:
-            plan = await self._shared_route_plan(valid_ids, text, context, plugin_block, recall_block, runtime_block)
+            try:
+                plan = await self._shared_route_plan(valid_ids, text, context, plugin_block, recall_block,
+                                                     runtime_block)
+            except LocalBackendUnavailableError as exc:
+                record_runtime_stop("generation_failed")
+                self._last_timeout_floor, self._last_models = {}, {}
+                self._last_routes, self._last_latencies = {}, {}
+                for aid in valid_ids:
+                    record_agent_observation(aid, "unavailable")
+                log_error(logger, E_LLM_BACKEND_MISSING, backend="route-plan")
+                return dict.fromkeys(valid_ids, exc.public_reply)
         if plan is not None:
             history = plan.history
         clock_snapshot = prompt_clock.get()
@@ -7991,7 +8024,8 @@ class Orchestrator:
                             reported_usage.get(agent_id), resp,
                             endpoint=endpoint_meter(timeout_backend) if route_name else None)
                 if isinstance(resp, str) and resp.strip():
-                    if (resp in (LOCAL_SELECTION_UNAVAILABLE_REPLY, CLOUD_SELECTION_UNAVAILABLE_REPLY)
+                    if (resp in (LOCAL_SELECTION_UNAVAILABLE_REPLY, CLOUD_SELECTION_UNAVAILABLE_REPLY,
+                                 *BANK_FIGURES_REPLIES)
                             or resp.startswith(f"[{agent_id} no LLM backend]")):
                         record_agent_observation(agent_id, "unavailable")
                     elif is_backend_failure_reply(resp.lstrip()):

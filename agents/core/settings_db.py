@@ -295,6 +295,8 @@ DEFAULTS: list[dict[str, Any]] = [
     dict(category="llm", key="openrouter_only", value=[], label="OpenRouter: only these upstream providers (slugs; empty = any)", kind="tags"),
     dict(category="llm", key="openrouter_ignore", value=[], label="OpenRouter: never these upstream providers (slugs)", kind="tags"),
     dict(category="llm", key="openrouter_order", value=[], label="OpenRouter: try these upstream providers first, the rest as fallbacks (slugs)", kind="tags"),
+    # Off: a turn that reads bank figures is answered by a local model or not at all (llm/local_turn.py).
+    dict(category="llm", key="bank_figures_cloud_ok", value=False, label="Let a cloud model read bank balances and spending (off = local model only)", kind="toggle"),
     dict(category="llm", key="openrouter_require_parameters", value=False, label="OpenRouter: refuse upstream providers that would drop a request parameter (tools, temperature)", kind="toggle"),
     dict(category="llm", key="openrouter_data_collection", value=_routing.DEFAULT_DATA_COLLECTION, label="OpenRouter: upstream providers that store or train on prompts (deny = never used)", kind="select", opts=list(_routing.DATA_COLLECTION)),
     dict(category="llm", key="responses_cache_retention", value="in_memory", label="OpenAI Responses GPT-4.1 cache retention", kind="select", opts=["in_memory", "24h"]),

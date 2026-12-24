@@ -58,18 +58,18 @@ def model_problem(router, agent_id, options) -> str | None:
     if isinstance(model, str) and model.startswith('moa:') and provider:
         return 'Remove the provider pin from the MoA job.'
 
-    from ..env_config import env_flag
     from .hybrid_router import (
         CLOUD_ONLY_AGENTS,
         HOWARD_OLLAMA_MODEL,
         LOCAL_ONLY_AGENTS,
         HybridRouter,
     )
+    from .local_turn import strict_local
 
     if not isinstance(router, HybridRouter) or not hasattr(router, '_backend_name'):
         return None
     local_providers = {'lm-studio', 'ollama'}
-    strict = env_flag('JARVIS_STRICT_LOCAL', False)
+    strict = strict_local()
     local = getattr(router, '_local_available', False) or getattr(router, '_ollama_available', False)
     cloud = any(getattr(router, name, None) is not None
                 for name in ('_gemini_backend', '_claude_backend', '_compatible_backend'))

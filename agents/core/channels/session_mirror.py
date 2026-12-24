@@ -18,7 +18,7 @@ What holds for every copy:
   own. Anything else is quoted line by line inside the untrusted fence, and never enters the
   shared conversation the owner's HUD acts from, where a one-line note stands for it.
 * **A strictly local agent's answer is not repeated**, because the conversation it would join
-  may be answered by a cloud model later.
+  may be answered by a cloud model later. Nor are bank figures, unless the owner agreed to that.
 """
 
 from __future__ import annotations
@@ -108,6 +108,20 @@ def _is_shared(orch: Any, source: SessionSource) -> bool:
         source.thread_id or source.sender or source.client_id)
 
 
+def _without_bank_figures(orch: Any, text: str) -> str:
+    """*text* with its balance alerts taken out, unless the owner lets a cloud model read them."""
+    from ..autonomy.watchers import BANK_ALERT
+    from ..llm.local_turn import CLOUD_OK_SETTING
+
+    if not BANK_ALERT.search(str(text)):
+        return text
+    get_setting = getattr(orch, "get_setting", None)
+    if callable(get_setting) and get_setting(CLOUD_OK_SETTING, False) is True:
+        return text
+    return "\n".join("(A bank alert. Its figures are not repeated here.)" if BANK_ALERT.search(line) else line
+                     for line in str(text).splitlines())
+
+
 def _withheld(author: str, *, shared: bool, private: bool) -> bool:
     """Whether the conversation keeps a fixed note instead of the words."""
     return private or (shared and author == OUTSIDE_TEXT)
@@ -171,6 +185,7 @@ def mirror_delivery(orch: Any, channel: str, kwargs: dict, text: str, *, source:
         from ..action_origin import DEFAULT_ACTION_ORIGIN, INBOUND_ACTION_ORIGIN, origin_for_channel
         from .session_lifecycle import lifecycle
 
+        text = _without_bank_figures(orch, text)
         copies = lifecycle(orch).copies
         for route in _sources(orch, channel, kwargs):
             shared = _is_shared(orch, route)

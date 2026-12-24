@@ -30,8 +30,10 @@ from pathlib import Path
 from typing import Optional
 
 from ..env_config import env_flag, env_str
-from . import cloud_spend, model_config
+from . import cloud_spend, local_turn, model_config
 from .base import (
+    BANK_FIGURES_ELSEWHERE_REPLY,
+    BANK_FIGURES_LOCAL_REPLY,
     CLOUD_SELECTION_UNAVAILABLE_REPLY,
     LOCAL_SELECTION_UNAVAILABLE_REPLY,
     LLMBackend,
@@ -202,6 +204,49 @@ class LocalBackendUnavailableError(RuntimeError):
     """A strict-local agent could not select an available local backend."""
 
     public_reply = LOCAL_SELECTION_UNAVAILABLE_REPLY
+
+
+class BankFiguresStayLocalError(LocalBackendUnavailableError):
+    """This turn holds the owner's bank figures and no local model can answer it."""
+
+    public_reply = BANK_FIGURES_LOCAL_REPLY
+
+
+class BankFiguresModelElsewhereError(BankFiguresStayLocalError):
+    """This turn holds the owner's bank figures and the model server is not on this computer."""
+
+    public_reply = BANK_FIGURES_ELSEWHERE_REPLY
+
+
+def _bank_refusal(agent_id: str, detail: str, *, elsewhere: bool = False) -> LocalBackendUnavailableError:
+    """Why a held turn gets no model. An agent, or an owner, that allows no cloud at all is
+    not sent to the setting that would allow one."""
+    if agent_id in LOCAL_ONLY_AGENTS or env_flag("JARVIS_STRICT_LOCAL", False):
+        return LocalBackendUnavailableError(detail)
+    return (BankFiguresModelElsewhereError if elsewhere else BankFiguresStayLocalError)(detail)
+
+
+def _on_this_computer(backend) -> bool:
+    """Whether a selected local backend, or every member of a committee, is at a loopback
+    address and reached without a proxy. The last word is ``physical_local``'s, on the
+    request itself; asked here so the person is told before anything is sent."""
+    from .data_handling import DataHandlingRefused
+    from .direct_transport import require_direct_async_transport
+    from .model_roles import public_local_origin
+
+    members = getattr(backend, "_proposers", None)
+    if isinstance(members, list | tuple):
+        return all(_on_this_computer(b) for b in [*(m[1] for m in members), getattr(backend, "_agg_backend", None)])
+    backend = getattr(backend, "_backend", backend)
+    url, client = getattr(backend, "base_url", None), getattr(backend, "client", None)
+    if isinstance(url, str) and not public_local_origin(url):
+        return False
+    if isinstance(url, str) and client is not None:
+        try:
+            require_direct_async_transport(client, url)
+        except DataHandlingRefused:
+            return False
+    return True
 
 
 class CloudBackendUnavailableError(LocalBackendUnavailableError):
@@ -841,9 +886,24 @@ class HybridRouter(LLMRouter):
     def select_backend(self, agent_id: str, prompt: str) -> tuple[LLMBackend, str, str]:
         """Select backend + model + route, then enforce the agent's approved-model
         allowlist (H23.2). Returns: (backend, model_name, route_name)."""
+        if not local_turn.held():
+            return self._select_backend_checked(agent_id, prompt)
+        try:
+            backend, model, route = self._select_backend_checked(agent_id, prompt)
+        except (BankFiguresStayLocalError, CloudBackendUnavailableError):
+            raise
+        except LocalBackendUnavailableError as exc:
+            raise _bank_refusal(agent_id, str(exc)) from exc
+        if not _on_this_computer(backend):
+            raise _bank_refusal(agent_id, f"the model server for {agent_id} is not on this computer", elsewhere=True)
+        return backend, model, route
+
+    def _select_backend_checked(self, agent_id: str, prompt: str) -> tuple[LLMBackend, str, str]:
         backend, model, route = self._chosen_or_policy(agent_id, prompt)
         from .job_selection import apply_selection
         backend, model, route = apply_selection(self, agent_id, backend, model, route)
+        if local_turn.held() and not route.startswith(("local", "ollama")):
+            raise _bank_refusal(agent_id, f"bank figures cannot go to route {route}")
         self._enforce_cloud_only_route(agent_id, backend, route)
         self._check_selected_cloud_route(backend, model, route)
         if (getattr(self, "_compatible_provider_id", "") == "deepinfra"
@@ -989,10 +1049,13 @@ class HybridRouter(LLMRouter):
             model = HOWARD_OLLAMA_MODEL if self._ollama_available else self._local_model
             return backend, model, route
 
+        bank_figures = local_turn.held()
+        if bank_figures and (agent_id in CLOUD_ONLY_AGENTS or not self._local_available):
+            raise _bank_refusal(agent_id, f"no local model can take {agent_id}'s bank figures")
         strict_local = env_flag("JARVIS_STRICT_LOCAL", False)
         if strict_local and agent_id in CLOUD_ONLY_AGENTS:
             raise CloudBackendUnavailableError()
-        policy = POLICY_LOCAL if strict_local else self.get_agent_policy(agent_id)
+        policy = POLICY_LOCAL if strict_local or bank_figures else self.get_agent_policy(agent_id)
 
         if agent_id in CLOUD_ONLY_AGENTS and not self._cloud_permitted():
             raise CloudBackendUnavailableError()

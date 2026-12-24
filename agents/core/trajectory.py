@@ -334,9 +334,10 @@ def capture(*, agent_id: Any, model: Any, system: Any, prompt: Any) -> Iterator[
     :meth:`TrajectoryRecorder.finish` was called; an exception writes nothing and
     propagates unchanged.
     """
+    from .llm.local_turn import held
     from .memory.second_brain import private_context_active
 
-    if not capture_enabled() or private_context_active():
+    if not capture_enabled() or private_context_active() or held():
         yield None
         return
     recorder = TrajectoryRecorder(agent_id=str(agent_id or ""), model=str(model or ""),
@@ -347,7 +348,7 @@ def capture(*, agent_id: Any, model: Any, system: Any, prompt: Any) -> Iterator[
         yield recorder
     finally:
         _active.reset(token)
-    if recorder.reply is None or recorder.suppressed or private_context_active():
+    if recorder.reply is None or recorder.suppressed or private_context_active() or held():
         return
     from .llm.request_context import current_session
 

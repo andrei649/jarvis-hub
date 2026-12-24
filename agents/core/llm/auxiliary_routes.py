@@ -388,11 +388,12 @@ def hub_hold() -> str | None:
     """What keeps every background route on this machine, whatever the task."""
     from agents.core import safe_mode
 
+    from .local_turn import held
     from .physical_local import physical_local_required
 
     if env_flag("JARVIS_STRICT_LOCAL", False):
         return "strict_local"
-    if physical_local_required():
+    if physical_local_required() or held():     # held: this turn read bank figures
         return "local_turn"     # asked before a request is built: a refused one ends the turn
     try:
         mode = safe_mode.get_value("llm", "cloud_fallback", "on-demand")

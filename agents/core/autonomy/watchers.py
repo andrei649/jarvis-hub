@@ -19,6 +19,7 @@ or mock data.
 from __future__ import annotations
 
 import logging
+import re
 from datetime import datetime, timezone, timedelta
 from typing import Callable, Optional
 
@@ -184,6 +185,10 @@ class CalendarProbe:
             return None
 
 
+#: The probe's own words with the owner's figures in them; a brief lists them as titles.
+BANK_ALERT = re.compile(r"\bbalance on [\w-]+ \(|\bLow runway alert: only ", re.IGNORECASE)
+
+
 class FinanceProbe:
     """Monitors financial accounts for low balances or runway issues."""
 
@@ -230,7 +235,9 @@ class FinanceProbe:
                     balance = float(acct.get("balance", 0.0))
                     currency = acct.get("currency", "RON").upper()
                     
-                    threshold = self.min_ron if currency == "RON" else self.min_eur
+                    # A file may not state it; the higher limit, the one in lei, then warns early.
+                    threshold = self.min_ron if currency in {"RON", ""} else self.min_eur
+                    currency = currency or "(currency not stated)"
                     key = f"finance.balance.{acct_id}"
 
                     if balance < threshold:

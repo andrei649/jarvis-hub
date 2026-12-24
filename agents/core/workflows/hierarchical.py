@@ -15,6 +15,7 @@ from __future__ import annotations
 import logging
 import re
 
+from ..llm import local_turn
 from ..memory import local_hold
 from ..turn_runtime import TURN_CAPACITY_REPLY, not_answered
 
@@ -88,6 +89,7 @@ class HierarchicalManager:
                   f"Synthesize these into a single final answer for the goal.")
         return await self._run(self.manager_agent, prompt)
 
+    @local_turn.scoped                  # a member that read bank figures holds the ones after it
     async def run(self, goal: str, crew: list[dict]) -> dict:
         """Coordinate *crew* toward *goal*: run → validate → redistribute → synthesize."""
         with local_hold.hub_run():

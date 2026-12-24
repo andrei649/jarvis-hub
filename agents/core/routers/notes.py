@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
+from agents.core.llm import local_turn
 from agents.core.routers._deps import user_guard
 from agents.core.routers._component import require_component
 
@@ -64,14 +65,17 @@ async def notes_rewrite(req: Request):
     instruction = (body or {}).get("instruction") or "Rewrite these notes to be clearer and well-organized."
     prompt = f"{instruction}\n\n---\n{content}"
     try:
-        rewritten = await orch.handle_input(prompt, channel="notes")
+        with local_turn.scope():
+            rewritten = await orch.handle_input(prompt, channel="notes")
+            private = local_turn.held()
     except Exception:
         logger.exception("notes rewrite failed")
         return JSONResponse({"error": "internal error", "code": 500}, status_code=500)
     if not_answered(rewritten):          # H061: never saved over the note
         return nocache_json({"ok": False, "error": rewritten}, status_code=503)
     saved = False
-    if (body or {}).get("save"):
+    # The note is read into every later turn, on any model: bank figures do not go there.
+    if (body or {}).get("save") and not private:
         notes.set(sid, rewritten)
         saved = True
     return nocache_json({"ok": True, "rewritten": rewritten, "saved": saved})

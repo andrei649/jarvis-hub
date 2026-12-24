@@ -56,6 +56,18 @@ LOCAL_SELECTION_UNAVAILABLE_REPLY = (
     "⚠️ No local language model is available. "
     "Start LM Studio or Ollama and try again."
 )
+BANK_FIGURES_LOCAL_REPLY = (
+    "⚠️ Bank figures are answered by a model on this computer only, and none can take this turn. "
+    "Start LM Studio or Ollama and ask Gecko, or turn on "
+    "\"Let a cloud model read bank balances and spending\" in Settings, LLM."
+)
+BANK_FIGURES_ELSEWHERE_REPLY = (
+    "⚠️ Bank figures are answered by a model on this computer only, and your model server is on another "
+    "computer or behind a proxy. Start LM Studio or Ollama here, set its address in Settings, LLM, and restart "
+    "Nerva, or turn on \"Let a cloud model read bank balances and spending\" there, which also lets the other "
+    "computer answer."
+)
+BANK_FIGURES_REPLIES = (BANK_FIGURES_LOCAL_REPLY, BANK_FIGURES_ELSEWHERE_REPLY)
 CLOUD_SELECTION_UNAVAILABLE_REPLY = (
     "⚠️ Athena requires a cloud route. "
     "Choose an available cloud provider or switch to Frigga for a local answer."
@@ -228,6 +240,7 @@ ENDPOINT_FAILURE_PREFIX = "[Endpoint error: "
 BACKEND_FAILURE_PREFIXES = (
     CLOUD_SELECTION_UNAVAILABLE_REPLY,
     "⚠️ Nothing was sent:",      # H076: the model chosen for the turn cannot answer
+    *BANK_FIGURES_REPLIES,
     "⚠️ No local language model is available.",
     "⚠️ I can't reach the local ",
     "⚠️ The local ",
