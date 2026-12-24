@@ -939,8 +939,16 @@ class SkillMarketplace:
 
     @staticmethod
     def _find_manifest(written: "list[tuple[str, ...]]") -> "tuple[str, ...]":
-        """The first file written whose last path part is ``SKILL.md`` (archive order)."""
-        for parts in written:
+        """The package's own ``SKILL.md``: the one at its top, which is the one Nerva loads, and
+        without it the first in a folder (archive order).
+
+        H647: were a copy in a folder taken before the one at the top, its name, its needs and
+        its signature would speak for files it does not cover. ``skill.md`` at the top is that
+        file too on Windows and macOS, so it is refused instead of passed over."""
+        top = [parts for parts in written if len(parts) == 1 and parts[0].casefold() == "skill.md"]
+        if any(parts != ("SKILL.md",) for parts in top):
+            raise ValueError("The file at the top of the package must be named SKILL.md.")
+        for parts in top or written:
             if parts[-1] == "SKILL.md":
                 return parts
         raise ValueError("SKILL.md manifest file missing in ZIP package.")
