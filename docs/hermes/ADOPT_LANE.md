@@ -467,7 +467,7 @@ license it names in `tests/fixtures/hermes_pin_scan.json` (181 MIT, 9 Apache-2.0
 
 | Kind | Count | What happens |
 |---|---|---|
-| `instruction` | 125 (31 in `skills/`, 94 in `optional-skills/`): 459 files, 3.9 MB | vendored, installable |
+| `instruction` | 125 (31 in `skills/`, 94 in `optional-skills/`): 459 files, 3.9 MB | vendored, installable except the 12 left out by decision |
 | `upstream_only` | 55 (12 + 43) | listed with their code files; `POST` answers 422 `upstream_only` and writes nothing |
 | `excluded` | 5 (1 + 4) | listed with the reason; `POST` answers 422 `excluded` |
 

@@ -102,6 +102,8 @@ def test_the_two_pins_agree_on_what_is_the_same_text_and_the_guide_counts_them()
     assert (tiers["bundled"] + len(OFFICE), tiers["optional"] + len({"blogwatcher"} - PINNED.keys())) == (58, 137)
     assert not PINNED.keys() & {*OFFICE, "blogwatcher"} and hermes_catalog.decision("blogwatcher")[1]
     assert "58 core are the 54" in guide and "137 optional the 136" in guide
+    left = [slug for slug, row in CATALOG.items() if row["kind"] == "instruction" and hermes_catalog.decision(slug)[0] == "excluded"]
+    assert f"installable except the {len(left)} left out by decision" in guide
     for decided, number in count.items():
         assert f"| `{decided}` | {number} |" in guide
 
