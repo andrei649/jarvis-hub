@@ -18,7 +18,10 @@ import agents.web as web
 from agents.core import chat_wire
 from agents.core.acp.server import AcpServer
 from agents.core.llm import local_turn
+from agents.core.llm.base import local_backend_degraded_reply
 from agents.core.memory import interrupted, turn_tools
+from agents.core.openai_api.store import ApiKey
+from agents.core.openai_api.turn import run_turn
 from agents.core.orchestrator import Orchestrator
 from agents.core.session_document import project_transcript
 from agents.core.session_import import import_turns
@@ -249,6 +252,33 @@ async def test_a_turn_that_failed_is_marked_and_a_hub_that_ended_in_the_middle_l
     assert cut(await resumed(chat)) == [*first, (SLOW, "")]
     task.cancel()
     await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.parametrize("shown", ["", "The first words. "])
+async def test_the_line_a_failed_model_server_leaves_is_a_reply_and_not_the_words_of_one(chat, shown):
+    """The server adapters stream that line and return it, so the conversation has it already."""
+    async def fails(model, prompt, system="", max_tokens=0, temperature=0, on_token=None):
+        line = local_backend_degraded_reply("LM Studio", "LM Studio", ConnectionError("refused"), model=model)
+        if shown:
+            await on_token(shown)
+        await on_token(line)
+        return line
+
+    chat.orch.llm_router.select_backend("athena", "")[0].generate_stream = fails
+    assert (await chat.post("/chat/stream", {"message": "hello", "session_id": SID})).status_code == 200
+    turns = await resumed(chat)
+    assert turns[-1]["role"] == "assistant" and turns[-1]["content"].startswith("\u26a0\ufe0f")
+    assert cut(turns) == ([("hello", shown.strip())] if shown else [])
+
+
+async def test_the_first_message_of_a_conversation_that_starts_with_it_is_marked_too(chat):
+    """An API key's conversation has no record before its first message is stored."""
+    key = ApiKey(key_id="k1", name="laptop", owner=True, created_at=0)
+    task = asyncio.create_task(run_turn(chat.orch, key, SLOW, session_id="api_1", agent_override=None, known_session=False))
+    await asyncio.wait_for(chat.running.wait(), 5)
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
+    assert cut(await resumed(chat, "api_1")) == [(SLOW, "")]
 
 
 async def test_a_question_in_a_conversation_imported_from_another_tool_is_marked_too(chat):

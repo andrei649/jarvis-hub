@@ -96,19 +96,21 @@ def turn(orch, session, channel) -> Iterator["Capture"]:
     from ..session_continuation import current_instance
 
     cp, session, instance = getattr(orch, "checkpoints", None), str(session or ""), None
-    if isinstance(cp, CheckpointManager) and cp._conn is not None and session:
+    known = isinstance(cp, CheckpointManager) and cp._conn is not None and bool(session)
+    if known:
         try:
-            instance = current_instance(cp, session)
+            instance = current_instance(cp, session)    # None until a new conversation's first message: writer_for
         except Exception:
+            known = False
             _log.warning("Could not read the conversation of this turn; it is not marked")
     draft = _active.get()
-    if instance is not None and draft is not None and draft.question is None and not draft.closed:
+    if known and draft is not None and draft.question is None and not draft.closed:
         # The door opened it to keep the words. A /retry goes on in another conversation.
         draft.sid, draft.instance, draft.channel = session, instance, channel
         yield draft
         return
     draft = Capture(cp, session, instance, text=False, asked=False)
-    if instance is None:
+    if not known:
         yield draft
         return
     draft.channel = channel
@@ -118,6 +120,8 @@ def turn(orch, session, channel) -> Iterator["Capture"]:
 
 def writer_for(sid, instance, role, channel):
     draft = _active.get()
+    if draft is not None and draft.instance is None and sid == draft.sid and role == "user":
+        draft.instance = instance           # the message that opens a conversation gives it its record
     if draft is None or draft.closed or (sid, instance) != (draft.sid, draft.instance):
         return None
     if role == "user" and channel == draft.channel and draft.writer is None:
@@ -204,9 +208,25 @@ class Capture:
                 with self.io:
                     self._keep_rest()
                     self.closed = True
+                    self._without(row["content"])
         except Exception:
             self.failed = True
             _log.warning("Could not update the local reply fragment")
+
+    def _without(self, line):
+        """A model server that failed streams its fixed *line* too. The conversation has that as the
+        reply, so only the words before it are left of an answer."""
+        key = (self.sid, self.instance, self.question)
+        with self.cp._lock, self.cp._conn as db:
+            kept = "".join(part[0] for part in db.execute(
+                "SELECT body FROM session_reply_fragments WHERE session_id=? AND instance=? AND question=? ORDER BY part", key))
+            start = next((at for at in range(len(kept)) if kept[at] == line[:1] and line.startswith(kept[at:].rstrip())), -1)
+            if start < 0:
+                return
+            db.execute("DELETE FROM session_reply_fragments WHERE part>0 AND session_id=? AND instance=? AND question=?", key)
+            db.execute("UPDATE session_reply_fragments SET body=? WHERE session_id=? AND instance=? AND question=?",
+                       (kept[:start].rstrip(), *key))
+        self.size = len(kept[:start].strip())
 
     def _durable(self, row):
         # A normal snapshot write is best effort. Verify it before binding or retiring text.

@@ -6,8 +6,11 @@ restarted. What was visible is there, the correction went to no model, both mess
 chosen one is sent once however often it is asked for.
 """
 import asyncio
+import time
 
-from tests.test_h060_hold_after_stop import OWNER, SID, hub, texts  # noqa: F401 - hub is a fixture
+from agents.cli import repl
+from agents.cli.client import HubError
+from tests.test_h060_hold_after_stop import OWNER, SID, hub, terminal, texts  # noqa: F401 - hub and terminal are fixtures
 from tests.test_h064_lifecycle_commands import rig, users  # noqa: F401 - rig is a fixture
 from tests.test_h140_reattach_after_reload import send_then_lose_the_page
 from tests.test_h678_incomplete_turns import PART, SLOW, chat, cut, resumed  # noqa: F401 - chat is a fixture
@@ -47,3 +50,33 @@ async def test_a_disconnected_turn_is_stopped_and_only_what_is_resumed_by_hand_r
     assert (await chat.post("/chat/held/resume", {"session_id": SID})).json()["paused"] is False
     assert (await chat.say("a new one"))["reply"].endswith("answer")
     assert texts(await chat.held()) == [(1, "first follow-up", "held")] and len(chat.asked) == 3
+
+
+async def test_what_is_typed_in_the_terminal_while_a_stop_waits_for_the_hub_is_sent_only_by_hand(chat, terminal, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(repl, "STOP_RETRY_EVERY", 0.6)
+    terminal.submit(SLOW)
+    await asyncio.wait_for(chat.running.wait(), 5)
+    terminal.submit("typed before")
+    with monkeypatch.context() as cut_off:
+        def no_answer(path, *args, **kwargs):
+            if path != "/chat/interrupt":
+                return post(path, *args, **kwargs)
+            terminal.wire.loop.call_soon_threadsafe(chat.finish.set)    # the reply ends by itself: a late Stop pauses nothing
+            time.sleep(0.6)
+            raise HubError(502, "bad gateway")                          # what a proxy says for a hub out of reach
+
+        post = terminal.wire.post
+        cut_off.setattr(terminal.wire, "post", no_answer)
+        await asyncio.to_thread(terminal.on_ctrl_c, "")
+    await terminal.shows("beside the blue one")
+    # The hub is back before the Stop is offered again.
+    terminal.submit("typed after")
+    terminal.release_queue()                # the Enter that sent the line
+    await terminal.shows("2 queued message(s) held: Enter sends them")
+    assert chat.asked == [SLOW] and [item.message for item in terminal.queue] == ["typed before", "typed after"]
+    terminal.release_queue()
+    for _ in range(200):
+        if len(chat.asked) == 3:
+            break
+        await asyncio.sleep(0.02)
+    assert chat.asked == [SLOW, "typed before", "typed after"]

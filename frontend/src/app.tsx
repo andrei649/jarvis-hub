@@ -1401,24 +1401,32 @@ function App({ floating = false }: {
       if (result.held) hubHeldNow.current.refresh();
       return result.stopped;
     });
-    void stop(interrupt.signal).catch(error => {
+    const stoppedIn = sessionId.current;
+    const waits = (on: boolean) => {
+      const next = new Map(unansweredStopsNow.current);
+      if (on) next.set(id, stoppedIn); else next.delete(id);
+      setUnansweredStops(unansweredStopsNow.current = next);
+    };
+    waits(true);
+    // What was written before the hub answered joins its own list, still unsent. A message being
+    // sent by hand stays out of that, and none is sent by hand while it moves.
+    const answered = async () => {
+      waits(false);
+      if (releasingHeld.current) return;
+      releasingHeld.current = true;
+      try {
+        for (const item of heldNow.current.filter(entry => entry.forStop && entry.session === sessionId.current
+          && entry.instance === sessionInstance.current && entry.samePrincipal())) {
+          if (await hubHeldNow.current.hold(item.text, item.agent)) updateHeld(items => items.filter(entry => entry !== item));
+        }
+      } finally { releasingHeld.current = false; }
+    };
+    void stop(interrupt.signal).then(stopped => { void answered(); return stopped; }, error => {
         // No answer from the hub. It goes on with a reply nobody reads, so the Stop is offered
         // again until it answers (H060); a page that closes meanwhile gives that up.
-        if (error instanceof HubRefusal || demo) return false;
-        const stoppedIn = sessionId.current;
-        const waits = (on: boolean) => setUnansweredStops(current => {
-          const next = new Map(current);
-          if (on) next.set(id, stoppedIn); else next.delete(id);
-          return next;
-        });
-        waits(true);
+        if (error instanceof HubRefusal || demo) { void answered(); return false; }
         void stopWhenBack(stop).then(async stopped => {
-          waits(false);
-          // What was written meanwhile joins the hub's own list, still unsent.
-          for (const item of heldNow.current.filter(entry => entry.forStop && entry.session === sessionId.current
-            && entry.instance === sessionInstance.current && entry.samePrincipal())) {
-            if (await hubHeldNow.current.hold(item.text, item.agent)) updateHeld(items => items.filter(entry => entry !== item));
-          }
+          await answered();
           if (stopped !== null) setMessages(messages => messages.map(message => message._turnId === id ? { ...message,
             _turnNotice: lang === 'ro'
               ? stopped ? 'Hubul a răspuns din nou și a oprit răspunsul. Un pas deja început se poate totuși încheia.'
@@ -1996,7 +2004,7 @@ function App({ floating = false }: {
     onReconnectChatChange: enabled => { setReconnectChat(enabled); saveReconnect(enabled); }, composerDraft,
     draftInstance: sessionInstance.current, saveInterruptedText, onSaveInterruptedTextChange: enabled => { setSaveInterruptedText(enabled); saveCutOff(enabled); },
     holdFollowups, heldFollowups: heldFollowups.filter(item => item.samePrincipal()),
-    holdAfterStop: holdAfterStop.current, stopUnanswered: [...unansweredStops.values()].includes(activeSessionId),
+    holdAfterStop: holdAfterStop.current, stopUnanswered: !demo && [...unansweredStops.values()].includes(activeSessionId),
     heldBusy: !!thinking || textTurns.current.size > 0 || turnBusy.current || reconnectingTurns.size > 0,
     heldProblem, onHoldFollowupsChange: enabled => { holdEnabledNow.current = enabled; setHoldFollowups(enabled); if (!enabled) holdAfterStop.current = false; setHeldProblem(null); },
     hubHeld, onSendHubHeld: sendHubHeld, onReleaseHeld: releaseHeld, onDiscardHeld: id => { updateHeld(items => items.filter(item => item.id !== id)); setHeldProblem(null); },

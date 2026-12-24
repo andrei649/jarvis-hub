@@ -430,6 +430,8 @@ class Repl:
         self._generation = 0
         #: Ctrl+C stopped a turn: queued messages wait for the next Enter (review m5).
         self.queue_held = False
+        #: A Stop the hub has not answered yet: what is queued waits with it (H395).
+        self.stop_unanswered = False
         #: H697: the open conversation was deleted elsewhere. Messages wait until /switch.
         self.gone = False
         self._refs_down_until = 0.0
@@ -622,8 +624,6 @@ class Repl:
         """Stop the turn on the wire — the one that was sent, in the session it was sent
         to, whatever /switch did since (review M2). Nothing is sent when no turn is, and a
         request always names the turn (its session, or the turn id sent with it)."""
-        from .client import HubError, HubUnavailable
-
         with self._lock:
             turn = dict(self.inflight) if self.inflight else None
         if turn is None:
@@ -637,6 +637,20 @@ class Repl:
             self.say("this turn cannot be stopped yet (the hub has not named its conversation); "
                      "it finishes on its own")
             return
+        later = False
+        self.stop_unanswered = True                  # what is queued waits for the hub's answer (H395)
+        try:
+            later = self._stop_now(turn, body)
+        finally:
+            if not later:
+                with self._wake:
+                    self.stop_unanswered = False
+                    self._wake.notify_all()
+
+    def _stop_now(self, turn: dict[str, Any], body: dict[str, Any]) -> bool:
+        """Offer the Stop once. True when the hub was out of reach and it is offered again."""
+        from .client import HubError, HubUnavailable
+
         try:
             reply = self._post_stop(body)
         except HubError as exc:
@@ -650,13 +664,14 @@ class Repl:
                          + (" and offers the Stop again until the hub answers" if body.get("turn_id") else ""))
                 if body.get("turn_id"):          # a session alone could name a later turn by then
                     threading.Thread(target=self._stop_later, args=(body,), name="nerva-chat-stop", daemon=True).start()
+                    return True
             elif exc.status in (404, 405):
                 self.say("this hub cannot stop a turn; it will finish on its own")
             elif exc.status in (401, 403):
                 self.say("this terminal's credential cannot stop the turn")
             else:
                 self.say(f"the turn was not stopped (HTTP {exc.status})")
-            return
+            return False
         count = reply.get("interrupted") if isinstance(reply, dict) else None
         if type(count) is int and count > 0:
             with self._lock:
@@ -677,20 +692,36 @@ class Repl:
                 self.say(f"({held} queued message(s) held: Enter sends them, /queue clear drops them)")
         else:
             self.say("(nothing to stop: the turn had already finished)")
+        return False
 
     def _post_stop(self, body: dict[str, Any]) -> Any:
         """Stop the turn and hold what comes after it; an older hub knows only the first."""
-        from .client import HubError
+        from .client import HubError, HubUnavailable
 
         client = self.ctx.client()
         try:
             return client.post("/chat/interrupt", {**body, "hold": True})
         except HubError as exc:
+            if exc.status in (502, 503, 504):        # a proxy answers for a hub that is out of reach
+                raise HubUnavailable(client.base_url, f"HTTP {exc.status}") from exc
             if exc.status != 422:
                 raise
             return client.post("/chat/interrupt", body)
 
     def _stop_later(self, body: dict[str, Any]) -> None:
+        """H395: what was typed before the hub answered the Stop is sent by the person, not by its return."""
+        try:
+            self._offer_stop(body)
+        finally:
+            with self._wake:
+                self.stop_unanswered = False
+                self.queue_held = self.queue_held or bool(self.queue)
+                waiting = len(self.queue)
+                self._wake.notify_all()
+            if waiting:
+                self.say(f"({waiting} queued message(s) held: Enter sends them, /queue clear drops them)")
+
+    def _offer_stop(self, body: dict[str, Any]) -> None:
         """H060: the hub was out of reach when the turn was stopped here, and it goes on with a
         reply nobody reads. Offer it the same Stop until it answers."""
         from .client import HubError, HubUnavailable
@@ -1129,18 +1160,20 @@ class Repl:
         self.staged_images, self.staged_clipboard = [], False
         with self._wake:
             busy = self.running or bool(self.queue)
-            gone = self.gone
+            gone, unanswered = self.gone, self.stop_unanswered
             self.queue.append(item)
             self._wake.notify_all()
         if gone:
             self.say(f"({len(self.queue)} waiting: choose a conversation with /switch first)")
+        elif unanswered:
+            self.say(f"({len(self.queue)} waiting here, unsent, until the hub answers the Stop)")
         elif busy:
             self.say(f"(queued: {len(self.queue)} waiting for the running turn)")
 
     def _work(self) -> None:
         while True:
             with self._wake:
-                while (not self.queue or self.queue_held) and not self.stopped:
+                while (not self.queue or self.queue_held or self.stop_unanswered) and not self.stopped:
                     self._wake.wait(0.5)
                 if self.stopped:
                     return

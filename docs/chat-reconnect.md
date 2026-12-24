@@ -452,6 +452,8 @@ A few things to know:
   does so while it stays open, the terminal for up to 5 minutes. Until then the
   hub can go on with the reply. A message you type in that chat meanwhile waits in
   the page, and goes to the list on the hub, still unsent, once the hub answers.
+  In the terminal it waits there, with what was queued before the Stop, until you
+  press Enter after the hub has answered.
 - At most 32 messages wait per conversation, each up to 32 KB. A further one is
   neither sent nor kept, and Nerva says so.
 - `/undo`, `/retry`, `/compress` and `/new` move a chat to another conversation,

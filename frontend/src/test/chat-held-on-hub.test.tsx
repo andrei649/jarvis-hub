@@ -25,7 +25,7 @@ vi.mock('../api/client', async (importOriginal) => {
   return { ...actual, apiGet: () => Promise.resolve({}), postStream, postReconnectStream: postStream };
 });
 
-const hub = { paused: false, items: [] as any[], older: false, down: false, stops: [] as any[], posts: [] as Array<[string, any]> };
+const hub = { paused: false, items: [] as any[], older: false, down: false as boolean | 'gateway' | 'silent', stops: [] as any[], posts: [] as Array<[string, any]> };
 const held = () => ({ ok: true, session_id: 'chat', session_instance: 'one', paused: hub.paused,
   items: hub.items.map(item => ({ surface: 'web', agent: 'jarvis', state: 'held', ...item })) });
 
@@ -35,6 +35,8 @@ beforeEach(() => {
   vi.stubGlobal('fetch', vi.fn(async (url: string, init: any = {}) => {
     const path = String(url).replace(/^https?:\/\/[^/]+/, '');
     const body = init.body ? JSON.parse(init.body) : undefined;
+    if (hub.down === 'gateway') return new Response('', { status: 502 });      // a proxy answers for the hub
+    if (hub.down === 'silent') return new Promise<Response>((_, reject) => init.signal?.addEventListener('abort', () => reject(init.signal.reason)));
     if (hub.down) throw new TypeError('Failed to fetch');
     if (path === '/chat/interrupt') {
       hub.stops.push(body);
@@ -160,18 +162,19 @@ it('offers a Stop again when the hub was out of reach, and says when it arrived'
   expect(hub.stops).toEqual([{ turn_id: streams[0].turn, hold: true }]);
 }, 20_000);
 
-it('keeps what is written while a Stop waits for the hub, and hands it over unsent when the hub answers', async () => {
+it.each([true, 'gateway', 'silent'] as const)('keeps what is written while a Stop waits for the hub (%s), and hands it over unsent when the hub answers', async down => {
   await open();
   send('First');
   await waitFor(() => expect(streams).toHaveLength(1));
-  hub.down = true;
+  hub.down = down;
   fireEvent.click(screen.getByRole('button', { name: 'Stop this reply' }));
-  await waitFor(() => expect(document.body.textContent).toContain('Stop could not be confirmed'));
-  await waitFor(() => expect(document.querySelector('[data-composer-send]')?.textContent).toBe('Hold'));
+  if (down !== 'silent') await waitFor(() => expect(document.body.textContent).toContain('Stop could not be confirmed'));
+  expect(document.querySelector('[data-composer-send]')?.textContent).toBe('Hold');
   send('Later');
   expect(await screen.findByText('1 held follow-up')).toBeTruthy();
   expect(composer().value).toBe('');
   expect(streams).toHaveLength(1);
+  await waitFor(() => expect(document.body.textContent).toContain('Stop could not be confirmed'));
 
   hub.down = false;
   act(() => { window.dispatchEvent(new Event('online')); });

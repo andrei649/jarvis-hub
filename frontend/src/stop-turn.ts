@@ -13,6 +13,7 @@ export async function postStop(turnId: string, admin: boolean, signal?: AbortSig
   const ask = (body: Record<string, unknown>) => apiFetchOnce('/chat/interrupt', { method: 'POST', body, admin, signal });
   let response = await ask({ turn_id: turnId, hold: true });
   if (response.status === 422) response = await ask({ turn_id: turnId });   // a hub from before the hold
+  if ([502, 503, 504].includes(response.status)) throw new Error('unreachable');   // a proxy in front of the hub
   if (!response.ok) throw new HubRefusal(String(response.status));
   const answer = await response.json();
   return { stopped: answer?.ok === true && Number.isInteger(answer.interrupted) && answer.interrupted > 0, held: answer?.held === true };
