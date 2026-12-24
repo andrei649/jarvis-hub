@@ -571,6 +571,9 @@ MACHINE_FACING: dict[str, str] = {
         "enumerates its interpreter, extension declarations and pinned MCP commands. "
         "A mobile/browser inventory would describe a different install."
     ),
+    "/sessions/find":
+        "H438: `nerva sessions list` with a filter (agents/cli/session_list.py); the History page "
+        "filters the list it has loaded",
     "/sessions/{session_id}/trajectories":
         "H652: training-data export read by `nerva sessions export ID --sharegpt` and by "
         "trainers/scripts; JSONL for a fine-tune, not a HUD view",
