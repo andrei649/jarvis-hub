@@ -9,6 +9,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { apiFetchOnce } from '../api/client';
 import { readDemoMode } from '../demo-mode';
+import { hasDesktopBridge } from '../desktop';
 import { decisionsHref } from '../docket/links';
 import { defineStrings, fmt, langOf, pick, type Lang } from '../frame/strings';
 import { validProfiles, type Profile, type Profiles } from '../frame/ProfilePicker';
@@ -43,6 +44,7 @@ export const PROFILES_STRINGS = defineStrings({
     refused: '{name}: {title} · {action} refused: {why}', unknown: '{name}: {title} · {action} was not confirmed. It may have happened: check the refreshed list.',
     noApproval: 'switching a skill on needs your approval, and {name} runs without the Action Kernel that asks for it. Start {name} with JARVIS_ACTION_KERNEL=1',
     unread: '{area} of {name} could not be read: {why}',
+    copy: '{label}: the desktop app does not open other profiles. Copy the address into a browser on this computer:',
   },
   ro: {
     title: 'PROFILURI', demo: 'Profilurile nu sunt disponibile în modul demonstrativ.', loading: 'Se încarcă…',
@@ -69,6 +71,7 @@ export const PROFILES_STRINGS = defineStrings({
     refused: '{name}: {title} · {action}, refuzat: {why}', unknown: '{name}: {title} · {action} nu a fost confirmat. E posibil să se fi făcut: verifică lista actualizată.',
     noApproval: 'activarea unei abilități cere aprobarea ta, iar {name} rulează fără Action Kernel, care o cere. Pornește {name} cu JARVIS_ACTION_KERNEL=1',
     unread: '{area} din {name}: citirea a eșuat: {why}',
+    copy: '{label}: aplicația desktop nu deschide alte profiluri. Copiază adresa într-un browser de pe acest calculator:',
   },
 });
 
@@ -179,7 +182,7 @@ export function ProfilesPanel() {
         <div style={note}>{fmt(profile.name === active ? s.signedIn : s.elsewhere, { name: profile.name, active })}</div>
       </div>}
       {notice && <p role={notice.bad ? 'alert' : 'status'}>{notice.text}{notice.href && <>{' '}
-        <a href={notice.href} target="_blank" rel="noopener noreferrer">{s.approve}</a></>}</p>}
+        <Leave s={s} href={notice.href} label={s.approve} /></>}</p>}
       {profile && (profile.name === active || profile.origin
         ? <Managed key={profile.name} lang={lang} profile={profile} own={profile.name === active} round={round} keys={keys.current} say={setNotice} />
         : <div><p>{fmt(s.notRunning, { name: profile.name })}</p>
@@ -188,6 +191,14 @@ export function ProfilesPanel() {
         </div>)}
     </>}
   </Card>;
+}
+
+/** A link to a page of this or another profile's hub. The desktop app refuses new windows and every
+ *  address but this hub's (desktop/src-tauri/src/policy.rs), so there another profile's is text. */
+function Leave({ s, href, label }: { s: { copy: string }; href: string; label: string }) {
+  if (!hasDesktopBridge()) return <a href={href} target="_blank" rel="noopener noreferrer">{label}</a>;
+  return href.startsWith('/') ? <a href={href}>{label}</a>
+    : <span>{fmt(s.copy, { label })} <code>{href}</code></span>;
 }
 
 function Managed({ lang, profile, own, round, keys, say }: { lang: Lang; profile: Profile; own: boolean; round: number;
@@ -234,7 +245,7 @@ function Managed({ lang, profile, own, round, keys, say }: { lang: Lang; profile
   return <div>
     <Row>
       <button type="button" className="tool-btn" onClick={reload}>{s.refresh}</button>
-      {!own && origin && <a href={`${origin}/v2/chat`} target="_blank" rel="noopener noreferrer">{fmt(s.open, { name })}</a>}
+      {!own && origin && <Leave s={s} href={`${origin}/v2/chat`} label={fmt(s.open, { name })} />}
       {!own && !locked && keys.has(name) && <button type="button" className="tool-btn" onClick={() => setKey('')}>{s.forget}</button>}
     </Row>
     {locked === 'owner' && <p role="alert">{s.denied}</p>}

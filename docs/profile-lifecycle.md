@@ -135,12 +135,13 @@ Choose **Manage jobs, skills and sessions of every profile** in the picker, or o
 To create or edit a job, import a skill, or read, continue or delete a chat, open the profile in its own tab with the link on the screen.
 
 - **The other profile decides.** The hub this screen runs on passes on only the operations in the table. The other profile's hub applies its own sign-in, approvals and audit. Switching a skill on waits for your approval in that profile, and the screen links to it. The approval needs `JARVIS_ACTION_KERNEL=1` in that profile. Without it, a skill can be switched off but not on again.
-- **Each profile keeps its own owner key.** If a profile has one, the screen asks for it. The key goes to that profile only. It stays in the page until you leave it or choose **Forget the key**, and is not stored. This hub's key, cookies and session are not sent to another profile. A profile without an owner key accepts any program on this computer, here as elsewhere.
+- **Each profile keeps its own owner key.** If a profile has one, the screen asks for it. A profile that has only a user key asks for that one in the same field. The key goes to that profile only. It stays in the page until you leave it or choose **Forget the key**, and is not stored. This hub's key, cookies and session are not sent to another profile. A profile without an owner key accepts any program on this computer, here as elsewhere.
 - **A replaced hub does not get the key.** The hub is asked which profile it is first. The check and the request use one connection, and a lost connection is not opened again. This guards against a stopped, restarted or exchanged hub, not against a hostile program on this computer that imitates one.
 - **A stopped profile cannot be managed.** Its data is read by its own hub, so the screen shows the command that starts it. A hub that is too busy to answer in time looks the same; refresh before you start it.
+- **The desktop app** has this screen too, but it opens no address of another profile. There the screen shows the address to copy into a browser, for a chat or an approval.
 - If a profile stops answering during a change, the screen says that the change may have happened. Check the refreshed list before you try again.
 
-The screen works only for the owner, in a browser on the same computer as the hubs. Create, rename, export and delete profiles in the terminal, as described below.
+The screen works only for the owner, in a browser or the desktop app on the same computer as the hubs. Create, rename, export and delete profiles in the terminal, as described below.
 
 ## Rename, move and delete a profile
 

@@ -199,6 +199,25 @@ describe('Profiles screen', () => {
     expect(last(changes())?.[2]).toEqual({ skill: 'weather', enabled: true });
   });
 
+  it('gives the address in the desktop app, which opens no link to another profile', async () => {
+    vi.stubGlobal('__TAURI__', { core: { invoke: vi.fn() } });
+    await open();
+    answer = (call) => (call.path.endsWith('/skills/switch') && call.method === 'POST'
+      ? (call.path.includes('/house/') ? relayed('house', { status: 202, body: { status: 'pending', task_id: 7 } })
+        : { status: 202, body: { status: 'pending', task_id: 9 } }) : standard(call));
+    press('Switch off: weather');                      // any switch: only the pending answer matters
+    const own = await screen.findByRole('link', { name: 'Open the approval' });
+    expect(own.getAttribute('href')).toContain('/v2/console/decision-inbox?card=9');
+    expect(own.getAttribute('target')).toBeNull();     // the app refuses new windows, not its own pages
+    choose('house');
+    await screen.findByText('house weather');
+    expect(screen.getByText(`${originOf('c', 8124)}/v2/chat`)).toBeTruthy();
+    press('Switch on: weather');
+    await screen.findByText(`${originOf('c', 8124)}/v2/console/decision-inbox?card=7`);
+    expect(screen.queryByRole('link')).toBeNull();
+    expect(screen.getAllByText(/copy the address into a browser on this computer/i).length).toBe(2);
+  });
+
   it('names a refused change and one whose answer was lost', async () => {
     await open();
     choose('studio');

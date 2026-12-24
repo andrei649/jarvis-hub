@@ -7,7 +7,7 @@ import re
 import time
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
-from http.client import HTTPConnection, HTTPException
+from http.client import HTTPException
 from pathlib import Path
 
 from agents.core import install_identity
@@ -273,8 +273,8 @@ def _origin(env: Mapping[str, str], root: Path, installation: str, deadline: flo
         if remaining <= 0:
             return None
         # No proxy, redirects, credentials or URLs supplied by a sibling profile.
-        connection = HTTPConnection("127.0.0.1", port, timeout=min(remaining, 0.6))
-        try:
+        seconds = min(remaining, 0.6)
+        with endpoint.connected(port, seconds, connect=seconds) as connection:
             connection.request("GET", "/healthz", headers={
                 "Host": f"{host}:{port}", endpoint.HEADER: "probe",
             })
@@ -282,8 +282,6 @@ def _origin(env: Mapping[str, str], root: Path, installation: str, deadline: flo
             expected = "default" if env[PROFILE_ENV] == "default" else marker
             if response.status == 200 and response.getheader(endpoint.HEADER) == expected:
                 return f"http://{host}:{port}"
-        finally:
-            connection.close()
     except (OSError, RuntimeError, ValueError, HTTPException):
         return None
     return None

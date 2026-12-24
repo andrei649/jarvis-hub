@@ -56,6 +56,8 @@ class Hub:
         store._conn.close()
         self.log = home.parent / f"{profile}.log"
         env.update(JARVIS_PORT=str(self.port), JARVIS_HOST="127.0.0.1", JARVIS_ADMIN_TOKEN=self.key,
+                   # Two keys on one hub: the owner's opens everything the guest's does.
+                   **({"JARVIS_USER_TOKEN": "guest-of-studio"} if profile == "studio" else {}),
                    JARVIS_ACTION_KERNEL="1")      # what switching a skill back on is approved through
         with self.log.open("wb") as log:
             self.proc = subprocess.Popen([sys.executable, str(ROOT / "serve.py")], cwd=ROOT, env=env,
@@ -198,6 +200,29 @@ def test_the_other_profile_decides_with_its_own_key_and_never_with_this_hubs(hub
         assert b.key not in (a if name == "default" else b).log.read_text(encoding="utf-8", errors="replace")
 
 
+def _failed_sign_ins(hub: Hub) -> str:
+    found = hub("GET", "/api/admin/audit?limit=200")
+    assert found[0] == 200, found
+    return json.dumps([row for row in found[1]["rows"] if "auth_failure" in json.dumps(row)], sort_keys=True)
+
+
+def test_managing_with_the_right_owner_key_leaves_no_failed_sign_in(hubs):
+    a, b = hubs
+    before = _failed_sign_ins(b)
+    for area in ("jobs", "skills", "sessions"):
+        assert a.manage("studio", area, key=b.key)[1]["status"] == 200
+    assert a.manage("studio", "jobs", "resume", key=b.key, id=b.job)[1]["status"] == 200
+    time.sleep(0.3)                     # the audit writes its rows in the background
+    assert _failed_sign_ins(b) == before
+    # The same reading does see a wrong key.
+    assert a.manage("studio", "jobs", key="not-the-key")[1]["status"] == 401
+    for _ in range(50):
+        if _failed_sign_ins(b) != before:
+            break
+        time.sleep(0.1)
+    assert _failed_sign_ins(b) != before
+
+
 def test_a_stopped_or_unknown_profile_is_named_and_gets_nothing(hubs):
     a, _ = hubs
     data_root({"JARVIS_HOME": str(a.root), "JARVIS_PROFILE": "asleep"}).mkdir(parents=True)
@@ -216,7 +241,7 @@ class Stub(ThreadingHTTPServer):
     daemon_threads = True
 
     def __init__(self, reply=(200, b'{"jobs": []}'), *, drop_after_probe=False):
-        self.run, self.seen, self.connections = "", [], 0
+        self.run, self.seen, self.connections, self.takes = "", [], 0, "owner"
         self.reply, self.drop = reply, drop_after_probe
         super().__init__(("127.0.0.1", 0), _Stub)
         threading.Thread(target=self.serve_forever, daemon=True).start()
@@ -244,6 +269,8 @@ class _Stub(BaseHTTPRequestHandler):
         self.send_response(status)
         if probe:
             self.send_header(endpoint.HEADER, self.server.run)
+            if self.server.takes:
+                self.send_header(endpoint.KEY_HEADER, self.server.takes)
         if status == 302:
             self.send_header("Location", "http://127.0.0.1:9/elsewhere")
         self.send_header("Content-Length", str(len(raw)))
@@ -299,6 +326,62 @@ def test_the_other_hub_gets_its_own_key_and_name_and_nothing_of_this_browser(scr
     assert headers["x-admin-token"] == "studio-owner"
     assert "this-" not in str(stub.seen)
     assert stub.connections == 1            # the process that proved its identity is the one that got the key
+
+
+KEYS = ("x-admin-token", "x-user-token")
+
+
+@pytest.mark.parametrize("takes, sent_as", [
+    ("owner", ["x-admin-token"]), ("user", ["x-user-token"]), ("none", []),
+    (None, [*KEYS]),                    # a hub started before it could say
+])
+def test_the_key_is_sent_only_as_the_kind_the_other_hub_takes(screen, takes, sent_as):
+    client, behind = screen
+    stub = behind()
+    stub.takes = takes
+    assert client.get(f"{URL}/studio/jobs", headers={TOKEN: "studio-key"}).status_code == 200
+    headers = {k.lower(): v for k, v in stub.seen[1][2].items()}
+    assert [k for k in KEYS if k in headers] == sent_as
+    assert ("studio-key" in str(stub.seen)) is bool(sent_as)
+
+
+@pytest.mark.parametrize("owner, user, takes", [
+    ("own", "use", "owner"), ("own", "", "owner"), ("", "use", "user"), ("", "", "none"),
+])
+def test_a_hub_says_which_kind_of_key_it_takes_and_accepts_that_one(screen, monkeypatch, owner, user, takes):
+    from agents import web
+    from agents.core import profile_relay
+
+    client, _ = screen
+    client.headers.pop("X-Admin-Token")
+    monkeypatch.setattr(web, "ADMIN_TOKEN", owner)
+    monkeypatch.setattr(web, "USER_TOKEN", user)
+    for name in ("JARVIS_ADMIN_TOKEN", "JARVIS_USER_TOKEN"):
+        monkeypatch.setenv(name, "")
+    monkeypatch.setattr(web, "_ever_configured", lambda scope: False)
+    monkeypatch.setattr(web.app.state, "profile_run", "run-1", raising=False)
+    noted = []
+    monkeypatch.setattr(web, "_note_wrong_secret", lambda *a, **k: noted.append(a))
+    monkeypatch.setattr(web, "_refuse_row", lambda *a, **k: noted.append(a))
+    said = client.get("/healthz", headers={endpoint.HEADER: "probe"})
+    assert said.headers[endpoint.KEY_HEADER] == takes
+    sent = profile_relay.key_headers(takes, owner or user or "ignored")
+    # An owner route and a user route of the screen's own list.
+    assert client.get("/api/admin/local-profiles", headers=sent).status_code not in (401, 403)
+    assert client.get("/skills", headers=sent).status_code not in (401, 403)
+    assert noted == []
+
+
+def test_only_this_computer_is_told_which_kind_of_key_a_hub_takes(screen, monkeypatch):
+    from agents import web
+
+    client, _ = screen
+    monkeypatch.setattr(web.app.state, "profile_run", "run-1", raising=False)
+    remote = TestClient(web.app, base_url="http://127.0.0.1", client=("192.0.2.1", 50000))
+    for reply in (remote.get("/healthz", headers={endpoint.HEADER: "probe"}), client.get("/healthz"),
+                  client.get("/healthz", headers={endpoint.HEADER: "probe", "X-Forwarded-For": "127.0.0.1"}),
+                  client.get("/healthz", headers={endpoint.HEADER: "probe", "Host": "evil.test"})):
+        assert endpoint.KEY_HEADER not in reply.headers and endpoint.HEADER not in reply.headers
 
 
 def test_a_replaced_hub_never_receives_the_key_or_the_change(screen):
@@ -439,3 +522,55 @@ def test_another_program_on_the_port_cannot_hold_the_identity_check(screen, monk
     refused = client.get(f"{URL}/studio/jobs", headers={TOKEN: "k"})
     assert (refused.status_code, refused.json()["error"]) == (503, "profile_unavailable")
     assert time.monotonic() - started < 1.5
+
+
+def _drip(handler, identity: str = ""):
+    """Answer with headers that keep coming, each one in time, and never end."""
+    raw = "HTTP/1.1 200 OK\r\n" + (f"{endpoint.HEADER}: {identity}\r\n" if identity else "") + "X-Slow: "
+    try:
+        handler.wfile.write(raw.encode())
+        for _ in range(60):
+            handler.wfile.write(b"x")
+            time.sleep(0.05)
+    except OSError:
+        pass
+    handler.close_connection = True
+
+
+@pytest.mark.parametrize("where", ["identity check", "answer", "change"])
+def test_headers_that_never_end_cannot_outlast_the_time_limit(screen, monkeypatch, where):
+    from agents.core import profile_relay
+
+    client, behind = screen
+    monkeypatch.setattr(profile_relay, "DEADLINE", 0.4)
+    stub = behind()
+    plain = _Stub._answer
+
+    def answer(handler):
+        if where == "identity check":
+            _drip(handler, stub.run)
+        elif handler.path == "/healthz":
+            plain(handler)
+        else:
+            _drip(handler)
+
+    monkeypatch.setattr(_Stub, "do_GET", answer)
+    monkeypatch.setattr(_Stub, "do_POST", answer)
+    started = time.monotonic()
+    if where == "change":
+        refused = client.post(f"{URL}/studio/jobs/pause", json={"id": "a"}, headers={TOKEN: "k"})
+    else:
+        refused = client.get(f"{URL}/studio/jobs", headers={TOKEN: "k"})
+    assert time.monotonic() - started < 1.5
+    expected = (504, "outcome_unknown") if where == "change" else (503, "profile_unavailable")
+    assert (refused.status_code, refused.json()["error"]) == expected
+
+
+def test_headers_that_never_end_do_not_hold_the_profile_list(screen, monkeypatch):
+    client, behind = screen
+    behind()
+    monkeypatch.setattr(_Stub, "do_GET", _drip)
+    started = time.monotonic()
+    listed = client.get(URL)
+    assert time.monotonic() - started < 1.8
+    assert {p["name"]: p["origin"] for p in listed.json()["profiles"]}["studio"] is None

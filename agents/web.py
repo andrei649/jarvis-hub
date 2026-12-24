@@ -1118,6 +1118,8 @@ async def _no_store_for_polling(request: Request, call_next):
             if (current and _real_client_host(request) in _LOCALHOSTS
                     and not getattr(request.state, "untrusted_host", True)):
                 response.headers[profile_endpoint.HEADER] = current
+                response.headers[profile_endpoint.KEY_HEADER] = (
+                    "owner" if _admin_configured() else "user" if _user_credential_required() else "none")
             response.headers["Cache-Control"] = "no-store"
             return response
         # H510: under a Host this box does not answer to, no run ID matches. A match

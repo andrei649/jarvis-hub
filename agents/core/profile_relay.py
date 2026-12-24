@@ -9,7 +9,7 @@ import json
 import re
 import time
 from collections.abc import Mapping
-from http.client import HTTPConnection, HTTPException
+from http.client import HTTPException
 from pathlib import Path
 from urllib.parse import quote, urlencode
 
@@ -55,6 +55,14 @@ def check_key(key: str | None) -> str | None:
     return key or None
 
 
+def key_headers(takes: str | None, key: str) -> dict[str, str]:
+    """*key* as the kind the other hub said it takes. Both kinds at once, or the wrong one, would
+    leave a failed sign-in in that hub's audit log although the key is right."""
+    names = {"owner": ("X-Admin-Token",), "user": ("X-User-Token",), "none": ()}
+    # A hub started before it could say gets both, so its user key still works.
+    return dict.fromkeys(names.get(takes or "", ("X-Admin-Token", "X-User-Token")), key)
+
+
 def read_path(area: str, *, archived: bool = False, cursor: str | None = None) -> str:
     query = {}
     if area == "sessions":
@@ -98,44 +106,39 @@ def call(environ: Mapping[str, str], installation: str, name: str, method: str, 
     host, port, run = _locate(environ, installation, name)
     deadline = time.monotonic() + DEADLINE
     base = {"Host": f"{host}:{port}", "Accept": "application/json"}
-    # No proxy and no redirect: http.client does neither.
-    connection = HTTPConnection("127.0.0.1", port, timeout=min(DEADLINE, 5.0))
+    silent, asked = f"{name} did not answer", False
     try:
-        try:
+        with endpoint.connected(port, DEADLINE, connect=5.0) as connection:
             connection.request("GET", "/healthz", headers={**base, endpoint.HEADER: "probe"})
             probe = connection.getresponse()
-            same = probe.status == 200 and probe.getheader(endpoint.HEADER) == run
-            if same:                         # another program's answer is not waited for
-                probe.read(MAX_ANSWER)
-        except (OSError, HTTPException):
-            raise _unavailable(f"{name} did not answer") from None
-        if not same:
-            raise _unavailable(f"another program or an older hub answers on the port of {name}")
-        # The key goes only to the process that just proved its identity: a connection that
-        # ended is not opened again, so whoever took the port since cannot receive it.
-        connection.auto_open = 0
-        if connection.sock is None:
-            raise _unavailable(f"{name} closed the connection")
-        connection.sock.settimeout(max(0.1, deadline - time.monotonic()))
-        sent = {**base, **(headers or {}), endpoint.HEADER: run}
-        if key:
-            # A hub without an owner key may still ask for its user key: the same field serves both.
-            sent.update({"X-Admin-Token": key, "X-User-Token": key})
-        raw = None
-        if body is not None:
-            raw = json.dumps(body).encode("utf-8")
-            sent["Content-Type"] = "application/json"
-        try:
+            if probe.status != 200 or probe.getheader(endpoint.HEADER) != run:
+                raise _unavailable(f"another program or an older hub answers on the port of {name}")
+            takes = probe.getheader(endpoint.KEY_HEADER)
+            probe.read(MAX_ANSWER)           # another program's answer was not waited for
+            # The key goes only to the process that just proved its identity: a connection that
+            # ended is not opened again, so whoever took the port since cannot receive it.
+            connection.auto_open = 0
+            if connection.sock is None:
+                raise _unavailable(f"{name} closed the connection")
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise TimeoutError
+            connection.sock.settimeout(left)
+            sent = {**base, **(headers or {}), endpoint.HEADER: run, **(key_headers(takes, key) if key else {})}
+            raw = None
+            if body is not None:
+                raw = json.dumps(body).encode("utf-8")
+                sent["Content-Type"] = "application/json"
+            silent = f"{name} did not finish its answer"
+            asked = True
             connection.request(method, path, body=raw, headers=sent)
             reply = connection.getresponse()
             data = _read(reply, deadline)
-        except (OSError, HTTPException):
-            if method == "GET":
-                raise _unavailable(f"{name} did not finish its answer") from None
-            raise RelayRefused(504, "outcome_unknown", f"{name} did not confirm the change. It may have happened: "
-                                                       "refresh the list before you try again") from None
-    finally:
-        connection.close()
+    except (OSError, HTTPException):
+        if not asked or method == "GET":
+            raise _unavailable(silent) from None
+        raise RelayRefused(504, "outcome_unknown", f"{name} did not confirm the change. It may have happened: "
+                                                   "refresh the list before you try again") from None
     try:
         value = json.loads(data) if len(data) <= MAX_ANSWER else None
     except ValueError:                       # not JSON, or not UTF-8
@@ -153,7 +156,8 @@ def _read(reply, deadline: float) -> bytes:
             raise TimeoutError
         part = reply.read1(65536)
         if not part:
-            if reply.length:                 # ended before the length it announced
+            # Ended before the length it announced, or cut off at the time limit.
+            if reply.length or time.monotonic() >= deadline:
                 raise HTTPException("incomplete answer")
             break
         data += part
