@@ -194,6 +194,10 @@
             "items": {
               "type": "object"
             }
+          },
+          "record": {
+            "type": "boolean",
+            "description": "true only when the person asked for a video of a one-shot run; the approval card then shows a privacy note"
           }
         },
         "additionalProperties": false
@@ -494,7 +498,7 @@
         "handler_ref": null,
         "limitations": ""
       },
-      "description": "Plan an allowlisted desktop launch/OS action/recording; never executes it.",
+      "description": "Plan an allowlisted app launch or screenshot as a step for desktop_run; never executes it.",
       "input_schema": {
         "type": "object",
         "properties": {
@@ -1184,7 +1188,7 @@
           },
           "office": {
             "type": "object",
-            "description": "Generate locally: {format:'docx',text:'...'} or {format:'xlsx',rows:[['...']]}. No paths or URLs.",
+            "description": "Generate locally: {format:'docx',text:'...'}, {format:'xlsx',rows:[['...']]} or {format:'xlsx',sheets:[{name:'...',rows:[['...']]}]}. No paths or URLs. Cells are text or numbers; with allow_safe_formulas:true a cell such as =B2*(1+$C$1), =Income!B5 or =RANK(D2,D$2:D$9) is a formula. Allowed: + - * / ^ ( ), cells and ranges of this workbook's own sheets, SUM AVERAGE MEDIAN MIN MAX COUNT COUNTA ROUND ABS RANK LARGE SMALL QUARTILE IRR. Anything else stays text and is listed in formulas_kept_as_text. Write amounts as 1200.50 and rates as 0.1: 1,200, 10% or $5 is text, which SUM skips.",
             "oneOf": [
               {
                 "properties": {
@@ -1220,11 +1224,59 @@
                         "type": "string"
                       }
                     }
+                  },
+                  "allow_safe_formulas": {
+                    "type": "boolean"
                   }
                 },
                 "required": [
                   "format",
                   "rows"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "properties": {
+                  "format": {
+                    "type": "string",
+                    "enum": [
+                      "xlsx"
+                    ]
+                  },
+                  "sheets": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 16,
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "name": {
+                          "type": "string"
+                        },
+                        "rows": {
+                          "type": "array",
+                          "items": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          }
+                        }
+                      },
+                      "required": [
+                        "name",
+                        "rows"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "allow_safe_formulas": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "format",
+                  "sheets"
                 ],
                 "additionalProperties": false
               }
