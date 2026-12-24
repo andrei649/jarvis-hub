@@ -492,8 +492,8 @@ Each needs a real token/account and a live round-trip (send → receive → repl
 ### L4. Cost tracking & budgets (H23.1)
 
 - [ ] **Cost estimation** 🔑🤖 — Send 3–5 prompts with different cloud backends:
-  - [ ] `GET /api/cost` returns `by_agent` (each agent's `calls` and `cost`, USD), `by_day` and
-    `summary` (`{calls, total_cost}`); the cost grows with each prompt.
+  - [ ] `GET /api/cost` returns `by_agent` (each agent's `calls`, `cost` in USD and `unpriced_calls`),
+    `by_day` and `summary` (`{calls, total_cost, unpriced_calls}`); the cost grows with each prompt.
   - [ ] Confirm the cost is non-zero and plausible (Claude: ~$0.01–0.05 per prompt depending on size).
   - [ ] Cross-check against actual API bills (if available) — totals should match ±5%.
 
@@ -597,7 +597,7 @@ Each needs a real token/account and a live round-trip (send → receive → repl
 > `agents/_system/agents.yaml`.
 >
 > There is **no monetary (cents) budget dimension** — the kernel budgets tokens, wall-time and depth.
-> `/api/cost` is *estimated* spend from the trace ring, not a billing gate.
+> `/api/cost` adds up the retained traces, each at the amount the cost meter took; it is not a billing gate.
 
 ### L1. Routing & backend selection
 
@@ -633,7 +633,7 @@ Each needs a real token/account and a live round-trip (send → receive → repl
 ### L4. Cost accounting & kernel budgets
 
 - [ ] **Cost estimation** 🔑🤖 — Send 3–5 prompts across different cloud backends:
-  - [ ] `GET /api/cost` returns `by_agent`, `by_day` and `summary` (`{calls, total_cost}`); confirm `total_cost` is non-zero and plausible, and that local-model calls contribute **$0**.
+  - [ ] `GET /api/cost` returns `by_agent`, `by_day` and `summary` (`{calls, total_cost, unpriced_calls}`); confirm `total_cost` is non-zero and plausible, and that local-model calls contribute **$0**.
   - [ ] Cross-check `summary.total_cost` against the provider's own console for the same window; the price table it estimates from is `agents/core/llm/cost_estimator.py` (see `PRICES_VERIFIED`).
 - [ ] **Token budget** 🔑🤖 — With `JARVIS_ACTION_KERNEL=1` and a low `JARVIS_BUDGET_MAX_TOKENS`:
   - [ ] Drive usage past the ceiling → the kernel returns **DENY** with reason `budget: token budget exceeded (<used> > <limit>)`.

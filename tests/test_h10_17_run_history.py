@@ -41,6 +41,16 @@ def test_agents_rollup(tmp_path):
     assert rollup["b"]["ok_rate"] == 1.0
 
 
+def test_rollup_says_how_many_runs_its_cost_leaves_out(tmp_path):
+    h = RunHistory(path=tmp_path / "rh.json")
+    h.record("a", cost=0.25, priced=True)
+    h.record("a", cost=0.0, priced=True)      # a local model: measured, and free
+    h.record("a")                             # no price is known for the model
+    h._runs["a"].append({"ts": 1.0, "ok": True, "cost": 0.0})   # written before runs kept a price
+    row, = h.agents()
+    assert (row["runs"], row["total_cost"], row["unpriced_runs"]) == (4, 0.25, 2)
+
+
 def test_persistence_and_clear(tmp_path):
     p = tmp_path / "rh.json"
     h = RunHistory(path=p)

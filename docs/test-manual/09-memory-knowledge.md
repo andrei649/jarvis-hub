@@ -634,7 +634,7 @@ The Qdrant cases below retain their original service-specific setup and evidence
 | ID | Check | Do | Expect | Fail | Auto |
 |----|-------|----|--------|------|------|
 | MEM-160 🔑 | A cloud turn does produce cost | With `ANTHROPIC_API_KEY` set and an agent policy that routes to Claude, send one turn, then `GET /api/cost` | A non-zero `cost` on the `claude`-routed trace, priced at $3/$15 per 1M for `claude-sonnet-4-6`. `summary.total_cost` equals the sum of `by_agent` | MAJOR | ✅tests/test_cost_estimator.py |
-| MEM-161 🔑 | Monthly projection under-reports cloud | `GET /api/admin/stats` (**admin**) after a cloud turn; read `cost_estimates` | `estimate_monthly` is fed `model = route_name` (`"claude"`, `"local-fallback"`, `"ollama-howard"`, …) rather than a model id, and only `"local"` matches its table — so cloud turns price at **$0**. Report as **MAJOR (G-09-10)**. §05 owns the Admin page chrome; this is the backend claim | MAJOR | ⚠️tests/test_cost_estimator.py |
+| MEM-161 🔑 | The admin totals agree with the meter | After a cloud turn, compare `cost_estimates` in `GET /api/admin/stats` (**admin**) with `GET /api/admin/apm` | `total` equals `totals.cost_usd` and `total_interactions` equals `totals.runs`; `per_model` names the model that ran (`custom:<key>/<model>` for a named endpoint); `unpriced_calls` counts the calls the dollars leave out; `total_savings` is `null`, because the meter does not keep it. A total of $0 with no unpriced call after a paid cloud turn is **MAJOR**. §05 owns the Admin page chrome; this is the backend claim | MAJOR | tests/test_h276_endpoint_switch.py |
 | MEM-162 | `GET /api/analytics/locality` never guesses | Fresh boot: `curl -s :8080/api/analytics/locality`; then send 3 turns and re-read | Fresh → `{"local_pct":null,"local":0,"cloud":0,"unknown":0,"total":0}` — `null`, so the HUD shows `—` rather than a fabricated `100%`. After turns → `local_pct` matches `local/total` from the run history's `route` field | **BLOCKER** if a fresh box reports `100` | ✅tests/test_analytics_local.py |
 | MEM-163 | `POST /api/analytics/event` is bounded | POST `{"name":"x","props":{<31 keys>}}` and `{"name":"x","props":{"a":"<3 kB string>"}}` and `{"name":"x","zzz":1}` | `422` on all three (`props` >30 keys, >2048 serialized bytes, `extra="forbid"`). It is an **open** beacon by design — confirm it mints nothing and writes only to the local events table | MAJOR | ✅tests/test_analytics.py |
 | MEM-164 | `GET /api/quality` shape (**open**) | `curl -s :8080/api/quality \| python -m json.tool` | `{"stats":{n,avg_score,min,max,threshold,alerting,persona:{n,avg_score,threshold,alerting}},"alert":{alerting,avg_score,threshold,n,persona_alerting,persona_avg_score,persona_threshold}}`. On a fresh box `n:0` and `avg_score:null` — an honest null, not `0.0` | MAJOR | ✅tests/test_h10_23_quality_monitor.py |
@@ -855,9 +855,8 @@ pointer, for the owner to triage.
   permanently zero. Latent hazard: `_price_for` maps an unknown model to the `"default"` row at
   **$3/$15 per 1M**, the opposite of `llm/cost_estimator.estimate_cost`, which returns 0 for unknowns — so the
   day a caller lands, local models start showing invented USD.
-- **G-09-10 — `estimate_monthly` is fed route names, not model ids.** `agents/core/routers/admin.py:542-550`
-  builds `{"model": r.route_name}` (`"claude"`, `"local-fallback"`, `"ollama-howard"`), and only `"local"`
-  exists in `cost_estimator.MODELS` — so cloud spend projects as $0.
+- **G-09-10 — fixed 2026-12-24.** `GET /api/admin/stats` priced route names (`"claude"`,
+  `"local-fallback"`), which no price table holds, so cloud spend read $0. It now returns the cost meter's totals.
 - **G-09-11 — Local-docs indexing buffers everything before writing.** `agents/core/local_docs.py`
   `_collect` reads and chunks **every file** into memory before any `remember` call, and `extract_text` reads
   whole files; a 100 MB document or a large drop folder is an unbounded RSS risk.

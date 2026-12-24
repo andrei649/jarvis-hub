@@ -378,7 +378,9 @@ async def list_traces(limit: int = Query(50, ge=1, le=200)):
 
 @router.get("/api/cost", dependencies=[Depends(user_guard)])
 async def cost_breakdown():
-    """H10.24 — estimated $ cost per agent and per day (local models = $0)."""
+    """H10.24 — $ cost per agent and per day over the retained traces, as the cost meter
+    priced each turn (local models = $0). ``unpriced_calls`` counts the model calls these
+    dollars do not cover, because no price is known for them."""
     orch = get_orch()
     if not orch:
         return nocache_json({"error": "not initialized"}, status_code=503)

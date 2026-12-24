@@ -46,6 +46,7 @@ class RunHistory(JsonStore):
         latency_ms: float = 0.0,
         ok: bool = True,
         cost: float = 0.0,
+        priced: bool = False,
         route: str = "",
         ts: Optional[float] = None,
     ) -> dict:
@@ -59,6 +60,7 @@ class RunHistory(JsonStore):
             "latency_ms": round(float(latency_ms), 1),
             "ok": bool(ok),
             "cost": round(float(cost), 6),
+            "priced": bool(priced),
             "route": route,
         }
         with self._lock:
@@ -97,6 +99,9 @@ class RunHistory(JsonStore):
                 "ok_rate": round(oks / n, 3),
                 "avg_latency_ms": round(sum(r.get("latency_ms", 0) for r in runs) / n, 1),
                 "total_cost": round(sum(r.get("cost", 0.0) for r in runs), 6),
+                # Runs whose cost is unknown: no price for the model, or written before
+                # the recorder kept one. `total_cost` does not cover them.
+                "unpriced_runs": sum(r.get("priced") is not True for r in runs),
             })
         out.sort(key=lambda r: r["last_ts"], reverse=True)
         return out

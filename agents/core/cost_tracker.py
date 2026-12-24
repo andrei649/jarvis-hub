@@ -544,8 +544,11 @@ def _record_unlocked(agent_name: str, input_tokens: int, output_tokens: int,
                      model: str = UNPRICED_MODEL, route: str = "", *,
                      session_id: str = "", purpose: str = "",
                      provider_usage: bool | None = None,
-                     endpoint: tuple[str, dict | None] | None = None):
+                     endpoint: tuple[str, dict | None] | None = None) -> dict:
     """Record token usage for an agent, pricing each call at its own model.
+
+    Returns the call as it was metered, so what a page says about one turn is the amount
+    that is in this ledger.
 
     ``endpoint`` is ``(identity, declared price)`` for a call an owner's named endpoint
     answered. Two of them may serve one model name, so the row names the endpoint, and the
@@ -646,24 +649,28 @@ def _record_unlocked(agent_name: str, input_tokens: int, output_tokens: int,
             row["unpriced_calls"] += 1
         _record_session_unlocked(session_id, purpose, input_tokens, output_tokens, call_cost)
         _save_unlocked()
+        return {"model": model, "locality": locality, "input_tokens": input_tokens,
+                "output_tokens": output_tokens, "cost_usd": call_cost, "priced": price is not None}
 
 
 def record(agent_name: str, input_tokens: int, output_tokens: int,
            model: str = UNPRICED_MODEL, route: str = "", *,
            session_id: str = "", purpose: str = "",
            provider_usage: bool | None = None,
-           endpoint: tuple[str, dict | None] | None = None):
-    """Record one call after refreshing the shared ledger. Failures leave chat usable."""
+           endpoint: tuple[str, dict | None] | None = None) -> dict | None:
+    """Record one call after refreshing the shared ledger, and return it as it was metered;
+    None when the ledger could not take it. Failures leave chat usable."""
     with _lock:
         try:
             with locked_store(_store_path()):
                 _current_unlocked()
-                _record_unlocked(agent_name, input_tokens, output_tokens, model, route,
-                                 session_id=session_id, purpose=purpose,
-                                 provider_usage=provider_usage, endpoint=endpoint)
+                return _record_unlocked(agent_name, input_tokens, output_tokens, model, route,
+                                        session_id=session_id, purpose=purpose,
+                                        provider_usage=provider_usage, endpoint=endpoint)
         except (CostMeterUnavailable, StoreLockError):
             _state["failed"] = True
             logger.warning("cost meter unavailable for recorded call")
+            return None
 
 
 def _session_slot_unlocked(session_id, purpose) -> tuple[dict, dict] | None:

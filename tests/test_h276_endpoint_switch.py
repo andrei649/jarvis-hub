@@ -29,6 +29,7 @@ from agents.core.memory import conversation, persistence
 from agents.core.observability.egress_monitor import EGRESS_MONITOR
 from agents.core.orchestrator import Orchestrator
 from agents.core.routers import _deps
+from agents.core.run_history import RunHistory
 from tests.test_settings_db import temp_db  # noqa: F401
 
 ORIGIN = "http://127.0.0.1:46791"
@@ -390,6 +391,41 @@ async def test_the_declared_price_counts_even_when_the_model_name_is_not_shown(h
     usage = (await turn(hub))["usage"]
     assert (usage["provider"], usage["model"], usage["cost_basis"]) == ("custom:alpha", None, "owner_price")
     assert usage["estimated_cost_usd"] == pytest.approx(usage["api_calls"] * 0.002)
+
+
+async def test_every_page_that_shows_a_cost_shows_what_the_meter_took(hub, providers):
+    orch = hub.orch
+    orch.run_history = RunHistory(path=hub.root / "runs.json")
+    await add(hub, providers["alpha"])
+    await add(hub, providers["beta"], priced=False)
+    await activate(hub, "alpha")
+    await turn(hub)
+    # A message from a channel runs under no receipt; the meter prices it all the same.
+    assert await orch.handle_input("Friday, say hello.", channel="telegram", agent_override=AGENT)
+    await activate(hub, "beta")
+    await turn(hub)
+
+    usage = cost_tracker.get_summary()
+    spent, unpriced = usage["total_cost_usd"], usage["unpriced_calls"]
+    assert spent >= 0.004 and unpriced >= 1
+    page = (await hub.app.get("/api/cost")).json()
+    assert page["summary"] == {"calls": 3, "total_cost": spent, "unpriced_calls": unpriced}
+    assert page["by_agent"] == [{"agent_id": AGENT, "calls": 3, "cost": spent, "unpriced_calls": unpriced}]
+    assert [(row["calls"], row["cost"], row["unpriced_calls"]) for row in page["by_day"]] == [(3, spent, unpriced)]
+    traces = (await hub.app.get("/api/traces")).json()["traces"]
+    assert [row["model"] for row in traces] == [f"custom:{name}/{MODEL}" for name in ("beta", "alpha", "alpha")]
+
+    mesh = (await hub.app.get("/api/brain/summary")).json()
+    assert (mesh["cost_eur"], mesh["unpriced_models"]) == (spent, [f"custom:beta/{MODEL}"])
+    assert [(row["harness"], row["cost_eur"], row["events"]) for row in mesh["by_harness"]] == [
+        ("custom:alpha", spent, 2), ("custom:beta", 0.0, 1)]
+
+    stats = (await hub.app.get("/api/admin/stats")).json()["cost_estimates"]
+    assert (stats["total"], stats["total_interactions"], stats["unpriced_calls"]) == (spent, 3, unpriced)
+    assert stats["per_model"][f"custom:alpha/{MODEL}"] == {"calls": 2, "total": spent, "unpriced_calls": 0}
+
+    history, = (await hub.app.get("/api/agents/history")).json()["agents"]
+    assert (history["runs"], history["total_cost"], history["unpriced_runs"]) == (3, spent, unpriced)
 
 
 async def test_an_endpoint_from_before_that_the_web_chat_cannot_reach_says_so_when_it_is_chosen(

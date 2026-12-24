@@ -22,12 +22,11 @@
       (orchestrator.py:301) — and names which of the three the health read confirms, or
       says plainly that it confirms none of them.
 
-   B. A spend figure from `total_cost`. It is STRUCTURALLY always 0.0: the single
-      production writer is orchestrator.py:2629 `self.run_history.record(agent_id=…,
-      input_text=…, output_text=…, latency_ms=…, ok=…, route=…)` — it never passes `cost`,
-      which defaults to 0.0 (run_history.py:47). "$0.00" would be a fabricated fact, so a
-      zero renders as "cost —" with the reason, and a non-zero (a future writer) renders
-      the number.
+   B. A spend figure that covers less than it seems. `total_cost` is what the cost meter
+      took for the retained runs; `unpriced_runs` counts those it knows no price for, and
+      those written before the recorder kept a cost. When it is every run, "$0.00" would be
+      a fabricated fact, so the row says "cost —" with the reason; otherwise the dollars
+      stand beside the number of runs they leave out.
 
    C. "all-time" / "lifetime" for runs, ok-rate or avg latency. Each agent's deque is
       capped at RUN_HISTORY_MAX_PER_AGENT = 100 (config.py:22), so every number here is
@@ -79,8 +78,10 @@ const VOTE_PATH = '/api/arena/vote';
 const RING = 100;                             // RUN_HISTORY_MAX_PER_AGENT (config.py:22)
 
 const COST_WHY =
-  "the orchestrator's run_history.record() call never passes cost (orchestrator.py:2629), "
-  + 'so 0.0 means NOT RECORDED, not free';
+  'no price is known for these runs: their model is not in the price table, or they were '
+  + 'recorded before runs kept a cost. That is not the same as free';
+
+const usd = (n: number) => '$' + n.toFixed(n > 0 && n < 0.01 ? 6 : 2);
 
 const ink2 = 'var(--ink-2)';
 
@@ -284,6 +285,7 @@ export function AgentsArenaPanel() {
           const ok = typeof r.ok_rate === 'number' ? r.ok_rate : null;
           const okColor = ok == null ? ink2 : ok < 0.5 ? 'var(--red)' : ok < 0.95 ? 'var(--amber)' : 'var(--green)';
           const cost = typeof r.total_cost === 'number' ? r.total_cost : 0;
+          const unpriced = typeof r.unpriced_runs === 'number' ? r.unpriced_runs : r.runs;
           const picked = sel.indexOf(String(r.agent_id)) >= 0;
           return (
             <Row key={r.agent_id ?? i}>
@@ -299,9 +301,11 @@ export function AgentsArenaPanel() {
                 <Tag>{r.runs} runs</Tag>
                 <Tag c={okColor}>{ok == null ? 'ok-rate —' : `${Math.round(ok * 100)}% ok`}</Tag>
                 <Tag>{r.avg_latency_ms} ms avg</Tag>
-                {cost > 0
-                  ? <Tag c="var(--amber)">{cost} cost</Tag>
+                {unpriced < r.runs
+                  ? <Tag c={cost > 0 ? 'var(--amber)' : undefined}>{usd(cost)} cost</Tag>
                   : <span title={COST_WHY}><Tag>cost —</Tag></span>}
+                {unpriced > 0 && unpriced < r.runs
+                  ? <span title={COST_WHY}><Tag>+ {unpriced} without a price</Tag></span> : null}
                 <span style={{ ...mono, color: ink2 }} title={stamp(r.last_ts)}>{ago(r.last_ts)}</span>
               </span>
             </Row>
@@ -311,8 +315,8 @@ export function AgentsArenaPanel() {
         {rows.length > 0 && (
           <div style={{ ...note, color: ink2, marginTop: 6 }}>
             runs · ok-rate · avg latency are computed over the last ≤{RING} retained runs
-            per agent (RUN_HISTORY_MAX_PER_AGENT), never all-time. "cost —" means the
-            recorder does not write a cost field, not that the runs were free.
+            per agent (RUN_HISTORY_MAX_PER_AGENT), never all-time. "cost —" means no price
+            is known for those runs, not that they were free.
           </div>
         )}
 

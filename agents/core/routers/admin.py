@@ -24,7 +24,7 @@ State handling (established CLN-3 unblock policy):
 * `_AGENT_SETTINGS` is a *multi-domain* mutable global (also read by the agents
   surface's `_enrich_agents`), so it STAYS in web.py; `admin_agents_put` reaches
   it at request time via `sys.modules.get("agents.web")._get_agent_settings()`.
-* `apm_summary`, `estimate_monthly`, `get_metrics`/`_circuit_breakers` are leaf
+* `apm_summary`, `get_metrics`/`_circuit_breakers` are leaf
   imports (cost/resilience modules), unchanged from web.py.
 """
 
@@ -1388,10 +1388,9 @@ async def admin_stats():
     # and web.py runs with `agents/` on sys.path so `core.resilience` and
     # `agents.core.resilience` are *distinct* module objects with *distinct*
     # singletons. The resilience tests populate `core.resilience`, so this route
-    # must read the same module to observe them (estimate_monthly is stateless but
-    # kept on the same path for consistency).
-    from core.llm.cost_estimator import estimate_monthly
+    # must read the same module to observe them.
     from core.resilience import _circuit_breakers, get_metrics
+    from agents.core.cost_tracker import apm_summary
     orch = get_orch()
     if not orch:
         return JSONResponse({"error": "not initialized"}, status_code=503)
@@ -1471,16 +1470,16 @@ async def admin_stats():
     # Route usage
     route_usage = orch.learning.get_route_counts() if hasattr(orch.learning, 'get_route_counts') else {}
 
-    # Cost estimates
-    cost_records = []
-    for r in interactions:
-        cost_records.append({
-            "model": r.route_name or "unknown",
-            "input_tokens": (r.metadata or {}).get("input_tokens", 0),
-            "output_tokens": (r.metadata or {}).get("output_tokens", 0),
-            "cached_tokens": (r.metadata or {}).get("cached_tokens", 0),
-        })
-    cost_estimates = estimate_monthly(cost_records)
+    # Cost: the meter's own totals. It keeps no figure for what caching saved.
+    apm = await asyncio.to_thread(apm_summary)
+    cost_estimates = {
+        "total": apm["totals"]["cost_usd"],
+        "total_savings": None,
+        "total_interactions": apm["totals"]["runs"],
+        "unpriced_calls": apm["totals"]["unpriced_calls"],
+        "per_model": {row["model"]: {"calls": row["runs"], "total": row["cost_usd"],
+                                     "unpriced_calls": row["unpriced_calls"]} for row in apm["by_model"]},
+    }
 
     # Resilience metrics
     resilience_metrics = get_metrics().get_stats()

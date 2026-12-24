@@ -33,14 +33,16 @@ _BRAIN_HTML = Path(__file__).resolve().parents[2] / "web" / "brain.html"
 _RANGE_WINDOWS = {"7d": 7 * 86400, "30d": 30 * 86400}
 
 
-def _backend_for(model: str) -> str:
-    """Map a model id to the JARVIS backend ('harness') that served it."""
+def _backend_for(model: str, locality: str = "") -> str:
+    """Map a metered model id to the JARVIS backend ('harness') that served it."""
     m = (model or "").lower()
+    if m.startswith("custom:"):
+        return m.partition("/")[0]  # an owner's named endpoint; its model name says nothing about it
     if "claude" in m:
         return "claude"
     if "gemini" in m:
         return "gemini"
-    return "local"
+    return "cloud" if locality == "cloud" else "local"
 
 
 def _today_start(now: float) -> float:
@@ -87,6 +89,7 @@ def build_summary(orch, rng: str = "all") -> dict:
     tot_cost = today_c = week_c = month_c = 0.0
     t_start, w_start, m_start = _today_start(now), now - 7 * 86400, now - 30 * 86400
     channels: set[str] = set()
+    unpriced: set[str] = set()
     recent: list[dict] = []
 
     for t in traces:
@@ -97,7 +100,9 @@ def build_summary(orch, rng: str = "all") -> dict:
         ti = int(t.get("tokens_in") or 0)
         to = int(t.get("tokens_out") or 0)
         cost = float(t.get("cost") or 0.0)
-        harness = _backend_for(model)
+        harness = _backend_for(model, str(t.get("locality") or ""))
+        if t.get("unpriced_calls"):
+            unpriced.add(model)
 
         a = _node(ag_agg, agent)
         a["tokens_in"] += ti
@@ -164,7 +169,7 @@ def build_summary(orch, rng: str = "all") -> dict:
         "budget_day_eur": None,
         "budget_week_eur": None,
         "budget_month_eur": None,
-        "unpriced_models": [],
+        "unpriced_models": sorted(unpriced),
         "unattributed_token_pct": 0,
         "by_agent": _rows(ag_agg, "agent"),
         "by_model": _rows(md_agg, "model"),

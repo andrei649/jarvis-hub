@@ -10861,7 +10861,9 @@ export interface paths {
         };
         /**
          * Cost Breakdown
-         * @description H10.24 — estimated $ cost per agent and per day (local models = $0).
+         * @description H10.24 — $ cost per agent and per day over the retained traces, as the cost meter
+         *     priced each turn (local models = $0). ``unpriced_calls`` counts the model calls these
+         *     dollars do not cover, because no price is known for them.
          */
         get: operations["cost_breakdown_api_cost_get"];
         put?: never;

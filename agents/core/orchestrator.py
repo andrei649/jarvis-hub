@@ -3642,6 +3642,16 @@ class Orchestrator:
         self._meter_store()["_last_latencies"] = dict(value or {})
 
     @property
+    def _last_metered_calls(self) -> dict:
+        """What each agent's answer cost, as the meter took it. The trace written after the
+        meter reads it, so /api/cost, the neural mesh and the ledger state one amount."""
+        return self._meter_store().setdefault("_last_metered_calls", {})
+
+    @_last_metered_calls.setter
+    def _last_metered_calls(self, value) -> None:
+        self._meter_store()["_last_metered_calls"] = value
+
+    @property
     def _last_endpoints(self) -> dict:
         """Which named owner endpoint answered for each agent, with its declared price.
         Two endpoints may serve one model name, so ``_last_models`` alone cannot tell the
@@ -7555,6 +7565,7 @@ class Orchestrator:
         # still recorded, without the words.
         untrusted = _turn_is_untrusted()
         text_for_memory = "" if untrusted else text
+        self._last_metered_calls = {}
         # H8.1b: index named entities from the user's turn (best-effort, offline).
         if getattr(self, "entities", None) is not None and text_for_memory:
             try:
@@ -7658,10 +7669,11 @@ class Orchestrator:
                 # When the router could not tell us, we say so: UNPRICED_MODEL counts the
                 # tokens and keeps the dollars out, because an honest "unknown" beats a
                 # confident wrong figure. A local route still prices at a measured zero.
+                metered = None
                 try:
                     from agents.core import cost_tracker
                     routed_model = getattr(self, "_last_models", {}).get(agent_id) or ""
-                    cost_tracker.record(
+                    metered = cost_tracker.record(
                         agent_id,
                         metadata["input_tokens"],
                         metadata["output_tokens"],
@@ -7680,6 +7692,10 @@ class Orchestrator:
                     )
                 except Exception:
                     logger.debug("cost record skipped", exc_info=True)
+                # A call the ledger did not take is a call without a known price, not a free one.
+                self._last_metered_calls[agent_id] = metered = metered or {
+                    "model": "", "locality": "unknown", "input_tokens": metadata["input_tokens"],
+                    "output_tokens": metadata["output_tokens"], "cost_usd": 0.0, "priced": False}
                 # H10.17: append to the per-agent run-history timeline.
                 if getattr(self, "run_history", None) is not None:
                     try:
@@ -7689,6 +7705,8 @@ class Orchestrator:
                             output_text=resp,
                             latency_ms=latency * 1000,
                             ok=success,
+                            cost=metered["cost_usd"],
+                            priced=metered["priced"],
                             route=agent_route,
                         )
                     except Exception:
