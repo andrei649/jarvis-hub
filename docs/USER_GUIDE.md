@@ -72,7 +72,7 @@ Howard recalls what you wrote in chats you import. Everything stays on this comp
    zip: unpack each one into a folder of its own there (the folder name becomes the chat's name).
    Exports from Android and iPhone are read, with `/`, `.` or `-` in the date, day, month or year
    first, 12 or 24 hours. When slashes can be read both ways the file itself decides: a day above 12,
-   then the order of the messages, then day first.
+   then the order of the messages, then the United States style (`3/4/26, 2:32 PM` is March 4), else day first.
 2. **Facebook Messenger:** download your messages as **JSON** and put the `inbox` folder into
    `ingestion/facebook/messages/`.
 3. In **Admin → Configurări Globale → Howard: exporturi de mesaje** set the names these exports use

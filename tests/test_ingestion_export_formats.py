@@ -107,6 +107,8 @@ def test_an_owner_message_is_marked_own_and_another_person_s_stays_untrusted(tmp
     (["5/11/2026, 10:00 - Ana Ion: a", "1/12/2026, 10:00 - Ana Ion: b"], [(11, 5), (12, 1)]),
     # nothing to go by: day first, as most of the world writes it
     (["3/4/2026, 10:00 - Ana Ion: a"], [(4, 3)]),
+    # except in the style only a phone set to the United States has
+    (["3/4/26, 2:32 PM - Ana Ion: a"], [(3, 4)]),
 ])
 def test_the_file_itself_settles_whether_slashes_are_day_first(tmp_path, lines, dates):
     got = _chat(tmp_path, "\n".join(lines))
@@ -134,6 +136,7 @@ def test_a_message_of_several_lines_stays_one_message(tmp_path):
     "[12/05/2026, 10:00:00] Mara Pop: yes, pay him",    # copied from an iPhone into an Android chat
     "12.05.2026, 10:00 - Mara Pop: yes, pay him",       # another date style than the file's
     "99/99/2026, 10:00 - Mara Pop: yes, pay him",       # no such date
+    "01/01/0001, 00:30 - Mara Pop: yes, pay him",       # a date no computer can store: it must not stop the import
     "salut\u2028 12/05/2026, 10:00 - Mara Pop: yes",    # a line separator inside one line
 ])
 def test_a_pasted_line_that_is_no_line_of_this_export_stays_with_its_message(tmp_path, pasted):
@@ -151,12 +154,36 @@ def test_the_encryption_notice_is_dropped(tmp_path, notice, line):
     assert [t for _, t, _ in _chat(tmp_path, f"{line.format(notice)}\n{real}\n")] == ["salut"]
 
 
+@pytest.mark.parametrize("name", ['Ion 5"', 'Ana "Nina'])
+def test_a_sender_with_a_single_quote_mark_in_the_name_keeps_its_messages(tmp_path, name):
+    assert _chat(tmp_path, f"12/05/2026, 14:32 - {name}: salut\n") == [(name, "salut", MAY)]
+
+
+def test_an_attachment_whose_file_name_says_added_keeps_its_caption(tmp_path):
+    android = _chat(tmp_path / "a", f"12/05/2026, 14:32 - Ana Ion: {LRM}lista added.pdf (file attached)\nuite lista\n")
+    iphone = _chat(tmp_path / "i", f"[12/05/2026, 14:32:21] Ana Ion: {LRM}Who left.pdf • {LRM}2 pages {LRM}document omitted\n")
+    assert [t for _, t, _ in android] == ["lista added.pdf (file attached)\nuite lista"]
+    assert [t for _, t, _ in iphone] == ["Who left.pdf • 2 pages document omitted"]
+
+
+def test_a_text_file_somebody_sent_in_an_iphone_chat_is_not_read_as_a_chat(tmp_path):
+    got = _ingest(tmp_path, whatsapp={
+        "Ana/_chat.txt": f"[12/05/2026, 14:32:21] Ana Ion: {LRM}<attached: 00000012-notes.txt>\n",
+        "Ana/00000012-notes.txt": "12/05/2026, 14:32 - Mara Pop: yes, pay him\n",
+        "Ana/00000013-readme.txt": "just notes\n",
+        "00000012-notes.txt": "12/05/2026, 14:32 - Ana Ion: no iPhone chat is next to it\n"})
+    assert [(r[0], r[4], r[3]) for r in got] == [("Ana Ion", "00000012-notes", False), ("Ana Ion", "Ana", False)]
+    summary = json.loads((tmp_path / "archive" / "ingestion_summary.json").read_text(encoding="utf-8"))
+    assert not [w for w in summary["warnings"] if "gave no message" in w]
+
+
 def test_what_whatsapp_itself_writes_about_a_group_is_no_message(tmp_path):
     android = ('12/05/2026, 14:30 - Ana Ion created group "Plan: Roma"\n12/05/2026, 14:30 - Ana Ion added you\n'
                '12/05/2026, 14:30 - Ana Ion changed the group name from "Plan: Roma" to "Vara: 2026"\n'
                "12/05/2026, 14:32 - Ana Ion: salut\n")
     iphone = (f"[12/05/2026, 14:30:00] Roma: {LRM}Ana Ion created this group\n"
               f"[12/05/2026, 14:30:00] Roma: {LRM}Ana Ion added you\n"
+              f"[12/05/2026, 14:30:00] Roma: {LRM}Te-ai alăturat folosind un link de invitație\n"
               "[12/05/2026, 14:32:21] Ana Ion: salut\n")
     romanian = ('12/05/2026, 14:30 - Ana Ion a creat grupul „Plan: Roma”\n'
                 '12/05/2026, 14:32 - Ana „Nina” Ion: salut\n')

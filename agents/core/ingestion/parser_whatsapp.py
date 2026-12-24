@@ -48,17 +48,21 @@ _MESSAGE_LINE = (
 _SENDER_AND_TEXT = re.compile(rf"(?P<sender>.+?):(?:\s|(?={_LRM})|$)\s*(?P<text>.*)")
 _QUOTED = re.compile(r'"[^"]*"|“[^“”]*”|„[^„”“]*[”“]|«[^«»]*»')
 _OPEN_QUOTE = re.compile(r'["“„«]')
+_CLOSE_QUOTE = re.compile(r'["”“»]')
+# What an iPhone calls a file somebody sent, next to the "_chat.txt" of an unpacked export.
+_IPHONE_ATTACHMENT = re.compile(r"\d{8}-")
 
 _NOTICE = re.compile(
     r"(?:messages (?:and calls|(?:you send )?to this (?:chat|group)(?: and calls)?) are (?:now )?"
     r"(?:end-to-end encrypted|secured with end-to-end encryption)"
     r"|mesajele și apelurile sunt criptate integral)(?:\.|$)", re.IGNORECASE)
 # Only asked of a text WhatsApp marked as its own (it starts with a direction mark), which a
-# person can still have typed or pasted: hence no "<attached: ...>" and no "I added".
+# person can still have typed or pasted: hence no "<attached: ...>", no "I added", and no
+# file name ("list added.pdf (file attached)"), which has the sender's own words after it.
 _MARKED_NOTE = re.compile(
-    r"(?!<|(?:i|we|he|she|it|they)\b).*?(?:end-to-end|criptat|chiffr|verschlüssel|cifrad|crittograf|versleuteld|szyfrowan"
+    r"(?!<|(?:i|we|he|she|it|they)\b|.*\.\w{2,5}(?:\s[(•]|$)).*?(?:end-to-end|criptat|chiffr|verschlüssel|cifrad|crittograf|versleuteld|szyfrowan"
     r"|\b(?:joined|left|added|removed|created|changed)\b"
-    r"|\b(?:s-a alăturat|a ieșit|a adăugat|a eliminat|a creat|a schimbat|s-a schimbat)\b)", re.IGNORECASE)
+    r"|\b(?:s-a alăturat|te-ai alăturat|a ieșit|a adăugat|a eliminat|a creat|a schimbat|s-a schimbat)\b)", re.IGNORECASE)
 
 
 def _layout(match: re.Match) -> tuple:
@@ -68,7 +72,8 @@ def _layout(match: re.Match) -> tuple:
 
 
 def _when(match: re.Match, day_first: bool) -> Optional[datetime]:
-    """The line's local date and time, or None when there is no such moment."""
+    """The line's local date and time, or None when there is no such moment (or none this
+    computer can store: a pasted year 1 must not stop the whole import)."""
     if len(match["a"]) == 4:
         year, month, day = match["a"], match["b"], match["c"]
     elif day_first:
@@ -85,10 +90,12 @@ def _when(match: re.Match, day_first: bool) -> Optional[datetime]:
         elif not afternoon and hour == 12:
             hour = 0
     try:
-        return datetime(int(year) + (2000 if len(year) == 2 else 0), int(month), int(day),
+        when = datetime(int(year) + (2000 if len(year) == 2 else 0), int(month), int(day),
                         hour, int(match["minute"]), int(match["second"] or 0))
-    except ValueError:
+        when.timestamp()
+    except (ValueError, OverflowError, OSError):
         return None
+    return when
 
 
 def _lines(text: str) -> Iterator[tuple[str, Optional[re.Match]]]:
@@ -138,7 +145,7 @@ def _sender_and_text(rest: str) -> Optional[tuple[str, str]]:
         return None
     sender = match["sender"].replace(_LRM, "").strip()
     # 'Ana created group "Plan: Roma"': that colon is in a quoted name, not after a sender.
-    if not sender or _OPEN_QUOTE.search(_QUOTED.sub("", sender)):
+    if not sender or (_OPEN_QUOTE.search(_QUOTED.sub("", sender)) and _CLOSE_QUOTE.search(match["text"])):
         return None
     text = match["text"].replace(_LRM, "").strip()
     if _NOTICE.match(text) or (match["text"].startswith(_LRM) and _MARKED_NOTE.match(text)):
@@ -226,6 +233,9 @@ class WhatsAppParser:
             return
 
         for f in sorted(directory.rglob("*.txt")):
+            # Its text is the person's who sent it, whatever names it holds.
+            if _IPHONE_ATTACHMENT.match(f.name) and (f.parent / "_chat.txt").is_file():
+                continue
             messages = self.parse_file(f)
             if not messages:
                 self.unread.append(f.relative_to(directory).as_posix())
