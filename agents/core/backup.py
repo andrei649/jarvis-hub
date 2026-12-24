@@ -174,6 +174,7 @@ _DB_SUFFIXES = (".db", ".sqlite", ".sqlite3")
 _SQLITE_MAGIC = b"SQLite format 3\x00"
 # Root-only disposable search state; nested files with the same names are owner data.
 _SESSION_INDEX = "session_index.db"
+_FACTS_DB = "memory.db"          # the facts store, which holds its own word index beside the facts
 _SESSION_INDEX_PENDING = "session_index.forget"
 _SESSION_INDEX_CLAIM = re.compile(r"session_index\.forget\.[0-9]+\.[0-9]+\Z")
 QUICK_KEEP_DEFAULT = 5   # automatic quick rollback points kept (JARVIS_BACKUP_QUICK_KEEP)
@@ -1024,6 +1025,12 @@ def _write_tar(fileobj, src: Path, files: list[Path], tmp: Path, manifest: dict)
                     snap = tmp / "snap" / rel
                     try:
                         _sqlite_consistent_copy(path, snap)
+                        if rel.name == _FACTS_DB:
+                            from agents.core.memory import store  # only here: it loads numpy
+
+                            if store.leave_out_broken_index(snap):
+                                logger.warning("%s: its damaged word index is left out of the backup; the "
+                                               "facts are in it, and the index is made from them", arcname)
                     except sqlite3.Error as exc:       # say which store
                         raise type(exc)(f"{arcname}: {exc}") from exc
                     added = _add_regular(tar, snap, arcname)

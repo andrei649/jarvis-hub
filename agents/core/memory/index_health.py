@@ -75,7 +75,7 @@ def _facts(conn: sqlite3.Connection) -> str:
     if version is None or version[0] != cjk_fts.SEGMENTER_VERSION:
         return STALE
     conn.execute("SELECT count(*) FROM memory_fts WHERE memory_fts MATCH 'x'").fetchone()
-    return CURRENT if cjk_fts.same_rows(conn, "memory", "memory_fts") else STALE
+    return CURRENT if cjk_fts.in_step(conn, "memory", "memory_fts") else STALE
 
 
 def report(root: Path, *, facts: Path | None = None) -> dict[str, str]:

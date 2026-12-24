@@ -277,8 +277,17 @@ def _delete_all_virtual_rows(conn: sqlite3.Connection, table: str, sql: str,
     skipped silently."""
     quoted = '"' + table.replace('"', '""') + '"'
     try:
-        held = conn.execute(" ".join(("SELECT count(*) FROM", quoted))).fetchone()[0]
-        conn.execute(" ".join(("DROP TABLE", quoted)))
+        try:
+            held = conn.execute(" ".join(("SELECT count(*) FROM", quoted))).fetchone()[0]
+            conn.execute(" ".join(("DROP TABLE", quoted)))
+        except sqlite3.DatabaseError:
+            # H693: a damaged word index must not keep the owner's text from being erased.
+            if "using fts5" not in sql.lower():
+                raise
+            from agents.core.memory import cjk_fts  # only here: its package loads the model router
+
+            held = 0                             # what it cannot count is not claimed
+            cjk_fts.drop_index(conn, table)
         # The statement SQLite itself stored for this table (sqlite_master), not input.
         conn.execute(sql)
     except sqlite3.Error as exc:

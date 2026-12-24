@@ -388,7 +388,7 @@ def _search_index(root: Path, terms: list[str], role: str | None,
         ).fetchall()
     except sqlite3.Error as exc:
         logger.warning("session index query failed (%s); scanning instead", type(exc).__name__)
-        if not session_index.is_corrupt_error(exc):
+        if not session_index.is_damage(exc):
             return None, "unavailable"
         session_index.condemn(conn)
         return None, "damaged"

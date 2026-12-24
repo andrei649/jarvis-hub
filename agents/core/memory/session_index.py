@@ -147,6 +147,15 @@ def is_corrupt_error(exc: BaseException) -> bool:
     return any(marker in text for marker in _CORRUPT_TEXT)
 
 
+def is_damage(exc: BaseException) -> bool:
+    """H693 — an error no index in good order gives to this module's fixed statements: a corrupt
+    file, a table that is gone (SQLITE_ERROR) or rows that contradict each other
+    (SQLITE_CONSTRAINT). A full disk, a lock and an SQLite without FTS5 are not damage."""
+    code = getattr(exc, "sqlite_errorcode", None)
+    broken = isinstance(code, int) and (code & 0xFF) in (1, 19) and "no such module" not in str(exc)
+    return is_corrupt_error(exc) or broken
+
+
 _TABLES = (
     "CREATE VIRTUAL TABLE turn_fts USING {module}(seg, tokenize='{tokenize}')",
     "CREATE TABLE sessions (stem TEXT PRIMARY KEY, mtime_ns INTEGER NOT NULL,"
@@ -181,14 +190,15 @@ def is_current(conn: sqlite3.Connection) -> bool:
 
 
 def lost_rows(conn: sqlite3.Connection) -> bool:
-    """H693 — whether the word table no longer holds one row for each indexed message. Then a
-    search over it would miss some messages without saying so."""
-    return not cjk_fts.same_rows(conn, "turns", "turn_fts")
+    """H693 — whether the word table no longer holds one row for each indexed message, or does not
+    find them. Then a search over it would miss some messages without saying so."""
+    return not cjk_fts.in_step(conn, "turns", "turn_fts")
 
 
 def condemn(conn: sqlite3.Connection) -> None:
     """H693 — have the next open drop every table and fill the index again from the saved chats.
     Best effort: an index that cannot even be marked is found out again by the next search."""
+    _rollback(conn)                              # the mark must not go down with a half-made sync
     try:
         conn.execute("UPDATE meta SET value = ? WHERE name = 'schema'", (_CONDEMNED,))
     except sqlite3.Error as exc:
@@ -268,8 +278,8 @@ def open_index(root: Path, *, create: bool = True,
 
     Raises :class:`IndexUnavailable` when this SQLite cannot host it, when another
     connection holds the lock past *timeout* (``busy``; default :data:`OPEN_TIMEOUT`), or
-    on any other error. Only a *corrupt* index (SQLITE_CORRUPT / NOTADB, a wiped FTS5
-    shadow table) is deleted and recreated empty: it is derived, :func:`sync` refills it.
+    on any other error. Only a damaged index (:func:`is_damage`: SQLITE_CORRUPT / NOTADB, a
+    wiped FTS5 shadow table, a table that is gone) is deleted and recreated empty: it is derived, :func:`sync` refills it.
     """
     root = Path(root)
     path = index_path(root)
@@ -286,7 +296,7 @@ def open_index(root: Path, *, create: bool = True,
             raise IndexUnavailable(str(exc)) from exc
         if is_busy_error(exc):
             raise IndexUnavailable(str(exc), busy=True) from exc
-        if not is_corrupt_error(exc):
+        if not is_damage(exc):
             raise IndexUnavailable(str(exc)) from exc
         failure: sqlite3.Error = exc
     logger.warning("session index corrupt (%s); rebuilding it", type(failure).__name__)
@@ -586,10 +596,14 @@ def index_session(root: Path, session_id: str, *, timeout: float | None = None) 
         _index_file(conn, session_id, path)
         _commit(conn)
         return True
-    except sqlite3.OperationalError as exc:
+    except sqlite3.Error as exc:
         _rollback(conn)
         if is_busy_error(exc):
             logger.debug("session index busy; this save is left to the next sync")
+            return False
+        if is_damage(exc):
+            logger.warning("the session index is damaged (%s); it is made again", type(exc).__name__)
+            condemn(conn)
             return False
         raise
     finally:
@@ -621,12 +635,22 @@ def forget_sessions(root: Path, session_ids: Iterable[str]) -> int:
             _drop(conn, stem)
         _commit(conn)
         return removed
-    except sqlite3.OperationalError as exc:
+    except sqlite3.Error as exc:
         _rollback(conn)
         if is_busy_error(exc):
             _record_pending(root, stems)
             return 0
-        raise
+        if not is_damage(exc):
+            raise
+        # H693: what is forgotten must not stay in an index that cannot delete it.
+        logger.warning("the session index is damaged (%s); removing it", type(exc).__name__)
+        conn.close()
+        try:
+            _remove_files(index_path(Path(root)))
+        except IndexUnavailable:                 # Windows: another program has it open
+            _record_pending(root, stems)
+            return 0
+        return len(stems)
     finally:
         conn.close()
 
@@ -648,5 +672,5 @@ __all__ = [
     "BATCH_SECONDS", "FTS5_MODULE", "HOOK_TIMEOUT", "INDEX_NAME", "IndexUnavailable",
     "MAX_INDEX_SNAPSHOT_BYTES", "MAX_TURN_CHARS", "OPEN_TIMEOUT", "PENDING_NAME",
     "SCHEMA_VERSION", "TRACE", "clear", "forget_sessions", "index_path", "index_session",
-    "is_busy_error", "is_corrupt_error", "open_index", "pending_path", "sync",
+    "is_busy_error", "is_corrupt_error", "is_damage", "open_index", "pending_path", "sync",
 ]

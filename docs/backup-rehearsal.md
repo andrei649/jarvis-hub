@@ -76,7 +76,9 @@ Nerva keeps a word index beside the saved conversations and another beside the f
 
 - Each search first compares the index with the text it was made from. When entries are missing, or SQLite cannot read the index, the search reads the saved text itself and says so: in **Search saved messages**, in `nerva sessions search`, and as `index` in the answer of `POST /sessions/search`.
 - The next search makes the chats' index again. On a long history this takes several searches; until it is done they read the rest from the saved conversations and say that the index is still being filled.
-- `nerva doctor` has a row `search_indexes` with the state of both. It only reads. The facts' index is made again when the hub starts.
+- When a damaged facts' index refuses a new, changed or deleted fact, Nerva saves the change without the index and takes the index out of the file, so it keeps no word of what you changed or deleted.
+- `nerva doctor` has a row `search_indexes` with the state of both. It only reads. The facts' index is made again when the hub starts. Damage in a part of an index that no search or save has met yet is not in this row; the check below reads the whole index of the chats.
+- A backup made in the meantime leaves the damaged index out and holds every fact, so it still verifies. Erasing everything Nerva holds works too.
 
 ## Repair chat search offline
 
@@ -113,7 +115,7 @@ Restoring a copy does not stop the jobs of the installation you leave. Follow th
 
 ## What passed in the December 9 preview
 
-For H693, a stopped test profile lost search rows, then saved another conversation. The checker reported stale data. A verified encrypted restore rebuilt all 104 matches. The source remained stale and the conversation file hashes matched. A [separate regression](../tests/test_h693_chat_index.py) reopened a native conversation and an unopened Hermes import after restoring from a profile with an unreadable index.
+For H693, a stopped test profile lost search rows, then saved another conversation. The checker reported stale data. A verified encrypted restore rebuilt all 104 matches. The source remained stale and the conversation file hashes matched. A [later test](../tests/test_h693_cross_store.py) damages both indexes in several ways, saves, changes and deletes through them, and restores both from a verified backup. A [separate regression](../tests/test_h693_chat_index.py) reopened a native conversation and an unopened Hermes import after restoring from a profile with an unreadable index.
 
 For H162, a named test profile created a full encrypted archive. Chromium and Firefox saved it with header authentication and no picker. Chromium also saved it with an owner session. All three files matched the original name and SHA-256. The trial found no archive entry in browser Cache Storage.
 
