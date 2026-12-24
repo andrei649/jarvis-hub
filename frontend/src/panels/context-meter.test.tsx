@@ -83,6 +83,23 @@ describe('ContextMeterPanel', () => {
     expect(off).toMatch(/waits: Compress long context is off/);
   });
 
+  it('says what the last compaction did, and when its record is not the one that was written', async () => {
+    const last = { at: 1766580000, verified: true, method: 'digest', fallback: 'failed',
+      words: '12 older messages replaced by the fixed digest; the summary model failed; recorded in the audit log (1a2b3c4d5e6f).' };
+    const show = async (last_compaction) => {
+      mockRoutes({ '/sessions': { sessions: [{ session_id: 's-1' }] }, '/sessions/s-1/context': { ...METER, last_compaction } });
+      const view = render(<ContextMeterPanel />);
+      await screen.findByTestId('tier');
+      const text = screen.queryByTestId('last-compaction')?.textContent ?? null;
+      view.unmount();
+      return text;
+    };
+    expect(await show(last)).toMatch(/^Last compaction .*\d.*: 12 older messages replaced by the fixed digest; the summary model failed; recorded/);
+    expect(await show(last)).not.toMatch(/not verified/);
+    expect(await show({ ...last, verified: false })).toMatch(/not verified$/);
+    expect(await show(null)).toBeNull();
+  });
+
   it('labels the figures as estimates and sends nothing more while the conversation is idle', async () => {
     vi.useFakeTimers();
     const hub = { ...METER, note: "Estimates from the runtime's own token estimator." };

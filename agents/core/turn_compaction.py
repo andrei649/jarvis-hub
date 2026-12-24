@@ -174,7 +174,7 @@ class TurnCompaction:
         if charged > ceiling:
             if self.enabled:
                 self.warn_blocked("hard_window", tokens=charged, threshold=ceiling)
-            raise CompactionClockRefused(CONTEXT_REFUSED_REPLY)
+            raise CompactionClockRefused(CONTEXT_REFUSED_REPLY, reason="too_long")
 
     def note_sent(self, model: str, tokens: int, window) -> None:
         """Remember how long the request to *model* is, for a provider that refuses it as too long."""

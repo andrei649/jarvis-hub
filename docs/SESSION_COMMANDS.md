@@ -222,8 +222,9 @@ estimates; when the model provider measured the last request, that number is sho
 ```
 
 The conversation goes on in a new session that starts with the summary. The full one stays
-saved. Only a strictly local model writes the summary; when none answers, Nerva uses a fixed
-digest of the older messages and says so. When there is nothing old enough, or the summary
+saved. A local model writes the summary, or the cloud model you chose for summaries where the
+conversation may go there; when none answers, Nerva uses a fixed digest of the older messages and
+says so. When there is nothing old enough, or the summary
 would be no shorter, nothing changes.
 
 Nerva also compacts a long conversation by itself on each turn, inside the request it sends,
@@ -258,8 +259,38 @@ one reads so much less that older messages would leave your next request, the an
 `/model` says what happens to them. With `memory.context_compression` off, it says that the
 next message may be refused.
 
-`memory.compaction_notices` off silences the line that says a summary was late. The lines that
-say a request was refused or an engine did not work always appear.
+`memory.compaction_notices` off silences the line that says a summary was late and the one that
+says a required copy failed. The lines that say a message was refused, that the summary model
+failed, or that an engine did not work always appear.
+
+### What is recorded, and what the chat says
+
+Each time a conversation is compacted, the hash-chained audit log gets one row,
+`context.compacted {...}`: the conversation, how many messages it covers, who wrote the text in their
+place (`model`, `digest`: the fixed one, `reused`: the summary there was already, `left_out`: no
+text, only a count), why a digest stands in for the model, the SHA-256 of the text and of the
+summary it was built on, and the revision and hash of the session store that accepted it. The
+rolling summary (`memory.compression_micro_compact`) and `/compress` write the same row, with
+`kind` `rolling` and `command`. A row holds no text of the conversation. The folding of tool
+results inside one long tool run is not in this log; it is an event of that run.
+
+A summary by a model is off by default: without `memory.compression_summarizer` the fixed digest is
+the rule, and the chat does not mention it. With it on, a line beside the reply says when the
+digest was used instead, and why: the model failed, gave no usable text, stopped before it
+finished, was not ready in time, failed less than a minute ago, or there is no model on this
+computer. The line ends with `Checked and recorded in the audit log (1a2b3c4d5e6f)`, the start of
+the hash in the row. Nerva says that only after it read the row back, found its hash right, found
+in it the hash of the text the model gets, and found that revision in the session store. In every
+other case the line says that the record could not be confirmed. The message is answered either way.
+
+A message whose context cannot be prepared is not sent to a model. The reply says so, the line
+under it gives the reason and what to do (shorten the message, `/new`, `/model`, send it again), and
+the audit log gets a `context.refused {...}` row with the reason. The console, the terminal and your
+own Telegram chat show the line; `nerva chat`, also with `-z`, prints it on stderr. A spoken reply
+does not carry it.
+
+`/context` and the Context Meter show the last compaction of the conversation from that log, also
+after a restart, and say so when its row was changed since.
 
 ### When the summary model does not answer
 

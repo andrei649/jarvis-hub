@@ -555,6 +555,23 @@ def test_a_retry_from_a_script_says_on_stderr_where_the_conversation_is_now():
     assert (code, out, err) == (EXIT_OK, "answer\n", moved + "\n")
 
 
+def test_a_script_reads_on_stderr_what_stood_in_for_a_summary_and_why_its_message_was_refused():
+    from agents.core.conversation_clock import CONTEXT_REFUSED_REPLY
+
+    def hub(reply, code):
+        return _FakeHub({"POST /chat": {"reply": reply, "notices": [
+            {"code": code, "text": "The reason."}, {"code": "other", "text": "not for a script"}]}})
+
+    for argv, reply, code, expected in (
+            (["chat", "hello"], "answer", "context_digest", (EXIT_OK, "answer\n")),
+            (["chat", "-z", "hello"], "answer", "context_digest", (EXIT_OK, "answer\n")),
+            (["chat", "hello"], CONTEXT_REFUSED_REPLY, "context_refused", (EXIT_OK, CONTEXT_REFUSED_REPLY + "\n")),
+            (["chat", "-z", "hello"], CONTEXT_REFUSED_REPLY, "context_refused", (EXIT_FAILED, ""))):
+        exit_code, out, err, _hub = _run(argv, hub(reply, code))
+        assert (exit_code, out) == expected, argv
+        assert err.endswith("The reason.\n") and "not for a script" not in err
+
+
 def test_sessions_show_each_title_after_the_start_time():
     hub = _FakeHub(
         {

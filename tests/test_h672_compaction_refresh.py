@@ -59,6 +59,7 @@ from agents.core import agent_runtime  # noqa: E402
 from agents.core.agent import Agent, _soul_signature  # noqa: E402
 from agents.core.agent_runtime import AgentToolRuntime  # noqa: E402
 from agents.core.conversation_clock import CompactionClockRefused  # noqa: E402
+from agents.core.foreign_history import REFERENCE_ONLY  # noqa: E402
 from agents.core.llm.tool_protocol import ToolCall, ToolTurn  # noqa: E402
 from agents.core.orchestrator import Orchestrator  # noqa: E402
 from agents.core.tool_rpc import ToolRPCServer  # noqa: E402
@@ -178,7 +179,7 @@ async def test_a_soul_edited_mid_session_is_the_prompt_after_the_compaction_comm
 
     out = await o._history_for_prompt(10)
 
-    assert out.startswith("[summary of earlier conversation]"), "no compaction — no boundary"
+    assert out.startswith(f"{REFERENCE_ONLY}\n[summary of earlier conversation]"), "no compaction — no boundary"
     # This is the very dict orchestrator.py reads for `system_prompt` on the turn
     # that follows the history build.
     assert agent.soul["content"] == "You are v2.\n"
@@ -222,7 +223,7 @@ async def test_a_builder_that_throws_at_the_boundary_keeps_the_last_good_prompt(
 
     out = await o._history_for_prompt(10)
 
-    assert out.startswith("[summary of earlier conversation]")
+    assert out.startswith(f"{REFERENCE_ONLY}\n[summary of earlier conversation]")
     assert agent.soul["content"] == "You are v1.\n"
     assert agent.refresh_soul().reason == "failed-open"
 
@@ -281,7 +282,7 @@ async def test_an_unchanged_soul_is_not_re_read_on_every_compacting_turn(tmp_pat
     o = _orch(_over_budget(), {"memory.context_compression": True}, agents)
 
     for _ in range(5):
-        assert (await o._history_for_prompt(10)).startswith("[summary of earlier conversation]")
+        assert (await o._history_for_prompt(10)).startswith(f"{REFERENCE_ONLY}\n[summary of earlier conversation]")
     assert reads["n"] == 0
 
     paths["a3"].write_text("You are agent 3, edited.\n", encoding="utf-8")
@@ -426,7 +427,7 @@ async def test_an_accepted_clock_commit_is_followed_by_the_refresh_in_that_order
               sid="a", checkpoints=manager)
     try:
         out = await o._history_for_prompt(10)
-        assert out.startswith("[summary of earlier conversation]")
+        assert out.startswith(f"{REFERENCE_ONLY}\n[summary of earlier conversation]")
         assert order == ["commit", "refresh"]
         assert agent.soul["content"] == "You are v2.\n"
         assert manager.clock_snapshot("a").revision == 1

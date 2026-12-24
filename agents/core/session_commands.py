@@ -84,6 +84,8 @@ class Prepared:
     #: A branch leaves the original in use: it takes a copy of plan mode and of the model
     #: choices, and no loop.
     continues: bool = True
+    #: H390: how the summary that ``/compress`` puts first was made.
+    lineage: dict | None = None
 
 
 @dataclass(frozen=True)
@@ -392,7 +394,7 @@ def _split_for_compress(users: list[int], keep: int) -> int:
 
 async def _prepare_compress(orch, source: str, turns: list[dict], users: list[int],
                             change: SessionChange) -> Prepared:
-    from .context_compressor import ContextCompressor
+    from .context_compressor import ContextCompressor, lineage_row
 
     cut = _split_for_compress(users, change.count)
     if not cut:
@@ -426,14 +428,21 @@ async def _prepare_compress(orch, source: str, turns: list[dict], users: list[in
                             f"work: {why}. {_UNCHANGED}")
     if not result["compressed"]:
         raise ChangeRefused(f"A summary would be no shorter than the messages it replaces. {_UNCHANGED}")
-    how = "the local model" if answered else "a fixed digest, because no local model answered"
+    tier = str(getattr(make, "tier", "") or "")
+    model = "the cloud model you chose for summaries" if tier == "cloud-auxiliary" else "the local model"
+    how = model if answered else "a fixed digest, because no local model answered"
     text = result["summary"]
     if not text.startswith("[summary of earlier conversation]"):
         text = "[summary of earlier conversation]\n" + text
     summary = {"role": "assistant", "content": text, "agent_id": "summary"}
+    lineage = lineage_row(
+        session_id=source, summary=text, evicted=cut, images_dropped=0, tier="summarize",
+        method="model" if answered else "digest", written_by=tier if answered else "",
+        fallback="" if answered else str(result.get("summary_fallback") or "no_model"))
     return Prepared([summary, *turns[cut:]],
                     f"Summarised the older {_count(messages(orch, turns[:cut]), 'message')} with {how} and kept the last "
-                    f"{_count(change.count, 'exchange')} word for word. The full conversation is still saved.")
+                    f"{_count(change.count, 'exchange')} word for word. The full conversation is still saved.",
+                    lineage=lineage)
 
 
 async def compress_preview(orch, sid: str, keep: int) -> str:
@@ -509,6 +518,11 @@ async def fill(orch, source: str, target: str, prepared: Prepared) -> None:
     if prepared.copied:
         await asyncio.to_thread(carry_identity, checkpoints, source, target, branch_from=prepared.branch_from,
                                 emptied=not messages(orch, prepared.turns))
+    if prepared.lineage is not None:
+        from .compaction_lineage import record_command
+
+        first = next(iter(await orch.memory.get_history(target)), {})
+        prepared.lead += await record_command(orch, target, prepared.lineage, str(first.get("content") or ""))
 
 
 async def discard(orch, sid: str) -> None:

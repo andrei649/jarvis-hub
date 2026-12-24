@@ -115,7 +115,7 @@ class ContextEngine(ContextCompressor):
         if tokens >= total:
             return whole
         return {"compressed": True, "kept": recent, "kept_first": [*first, *staying], "summary": line,
-                "evicted": len(leaving), "tokens": tokens, "covered": 0}
+                "evicted": len(leaving), "tokens": tokens, "covered": 0, "summary_method": "left_out"}
 
 
 class Recent(ContextEngine):

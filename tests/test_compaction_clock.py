@@ -2,6 +2,7 @@ from datetime import UTC, datetime
 
 from agents.core.checkpoint import CheckpointManager
 from agents.core.conversation_clock import with_clock
+from agents.core.foreign_history import REFERENCE_ONLY
 
 
 def store(tmp_path):
@@ -111,7 +112,7 @@ async def test_history_compaction_commits_before_publishing(tmp_path, monkeypatc
     async def compact(*args, **kwargs):
         return {'compressed': True, 'summary': 'digest', 'covered': 1, 'kept': [], 'kept_first': []}
     monkeypatch.setattr(ContextCompressor, 'compact', compact)
-    assert await Orchestrator._history_for_prompt(history_stub(manager), 10) == 'digest'
+    assert await Orchestrator._history_for_prompt(history_stub(manager), 10) == f'{REFERENCE_ONLY}\ndigest'
     assert manager.clock_snapshot('a').revision == 1
     assert prompt_clock.get() == manager.clock_snapshot('a')
     manager.close()
@@ -198,7 +199,7 @@ async def test_racing_history_commits_publish_only_cas_winner(tmp_path, monkeypa
     monkeypatch.setattr(ContextCompressor, 'compact', compact)
     results = await asyncio.gather(*(Orchestrator._history_for_prompt(history_stub(manager), 10) for _ in range(2)), return_exceptions=True)
     from agents.core.conversation_clock import CompactionClockRefused
-    assert results.count('accepted') == 1
+    assert results.count(f'{REFERENCE_ONLY}\naccepted') == 1
     assert sum(isinstance(result, CompactionClockRefused) for result in results) == 1
     assert manager.clock_snapshot('a').revision == 1
     manager.close()
@@ -224,7 +225,7 @@ async def test_unknown_store_preserves_legacy_compaction_without_clock(tmp_path,
     async def compact(*args, **kwargs):
         return {'compressed': True, 'summary': 'digest', 'covered': 1, 'kept': [], 'kept_first': []}
     monkeypatch.setattr(ContextCompressor, 'compact', compact)
-    assert await Orchestrator._history_for_prompt(history_stub(None), 10) == 'digest'
+    assert await Orchestrator._history_for_prompt(history_stub(None), 10) == f'{REFERENCE_ONLY}\ndigest'
     assert prompt_clock.get() is None
 
 
@@ -335,7 +336,8 @@ async def test_failed_commit_stops_actual_text_stream_and_process_callers(tmp_pa
         calls.append(history)  # cannot reach model dispatch
         return 'wrong'
     owner = SimpleNamespace(_handle_input=turn, _handle_input_stream=turn,
-                            _call_agents_parallel=turn, agents={'jarvis': object()})
+                            _call_agents_parallel=turn, agents={'jarvis': object()},
+                            _conversation_elsewhere=lambda *_: '')
     text = await Orchestrator.handle_input(owner, 'hello')
     stream = await Orchestrator.handle_input_stream(owner, 'hello')
     process = await Orchestrator.process(owner, 'hello')

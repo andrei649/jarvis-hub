@@ -132,7 +132,8 @@ class AuditLogger:
             return hmac.new(self._key, data, hashlib.sha256).hexdigest()
         return hashlib.sha256(data).hexdigest()
 
-    def log(self, event: SecurityEvent):
+    def log(self, event: SecurityEvent) -> str:
+        """Append *event*; the hash of its row, for :meth:`holds`."""
         # AUD-12: never persist the raw matched secret. The scanner keeps the real
         # value in-memory for redaction at the call site, but the durable audit row
         # stores only a [REDACTED:<pattern>] marker — so a reader of audit.db (or
@@ -178,6 +179,7 @@ class AuditLogger:
             except Exception:
                 self._conn.rollback()
                 raise
+        return str(row_hash)
 
     def preview(self, text: str, limit: int = 100) -> str:
         """Redact-then-truncate for callers that cap preview length — truncating
@@ -246,6 +248,33 @@ class AuditLogger:
                 "SELECT action_taken FROM security_events WHERE event_type = ? AND substr(action_taken, 1, ?) = ? "
                 "ORDER BY id", (SecurityEventType.AUDIT_LOG.value, len(prefix), prefix)).fetchall()
         return [row[0] for row in rows]
+
+    _ROW = ("SELECT timestamp, event_type, findings_json, content_preview, action_taken, row_hash, prev_hash, "
+            "hash_algo FROM security_events ")
+
+    def _intact(self, row: tuple) -> bool:
+        """Whether one row still has the hash that was computed when it was written. It says
+        nothing about the rows around it; that is :meth:`verify_chain`."""
+        ts, etype, findings, preview, action, stored, previous, algo = row
+        return bool(stored) and self._digest(
+            algo or "sha256", f"{previous}|{ts}|{etype}|{findings}|{preview}|{action}") == stored
+
+    def holds(self, row_hash: str, action: str) -> bool:
+        """Whether the log has the row that :meth:`log` answered *row_hash* for, read again, with
+        exactly *action* in it and its hash right."""
+        with self._lock:
+            row = self._conn.execute(self._ROW + "WHERE row_hash = ? ORDER BY id DESC LIMIT 1",
+                                     (str(row_hash or ""),)).fetchone()
+        return row is not None and row[4] == action and self._intact(row)
+
+    def newest(self, prefix: str) -> tuple[float, str, bool] | None:
+        """The newest audit-log event whose action starts with *prefix*: when it was written, the
+        action, and whether the row is as it was written."""
+        with self._lock:
+            row = self._conn.execute(
+                self._ROW + "WHERE event_type = ? AND substr(action_taken, 1, ?) = ? ORDER BY id DESC LIMIT 1",
+                (SecurityEventType.AUDIT_LOG.value, len(prefix), prefix)).fetchone()
+        return None if row is None else (float(row[0]), row[4], self._intact(row))
 
     def _tail_hash_unlocked(self) -> str:
         """Return the latest row_hash; caller must hold self._lock."""

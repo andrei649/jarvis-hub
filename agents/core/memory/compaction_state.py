@@ -34,7 +34,7 @@ def _snapshot(session_id: str):
 def commit(manager, clock, *, history_revision: int, history_digest: str,
            covered_count: int, summary: str, protected_count: int = 0,
            lifetime=None, tier: str = "local-digest",
-           append_revision: int | None = None) -> bool:
+           append_revision: int | None = None, fallback: str = "", prior_summary: str = "") -> bool:
     """CAS the source and clock, publishing the view in the same SQLite transaction."""
     from ..conversation_clock import ClockSnapshot
 
@@ -80,7 +80,9 @@ def commit(manager, clock, *, history_revision: int, history_digest: str,
                 "lineage": lineage_row(
                     session_id=clock.session_id, summary=summary,
                     evicted=covered_count - protected_count, images_dropped=0,
-                    tier=tier, model="micro-view",
+                    tier=tier, model="micro-view", method="digest" if tier == "local-digest" else "model",
+                    fallback=fallback, prior_summary=prior_summary,
+                    written_by="" if tier == "local-digest" else tier,
                 ),
             }
             encoded = json.dumps(payload, sort_keys=True, ensure_ascii=False,

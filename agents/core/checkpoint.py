@@ -1430,17 +1430,39 @@ class CheckpointManager:
             logger.warning("compaction clock commit refused", exc_info=True)
             return None
 
+    def holds_compaction(self, snapshot, sha256: str) -> bool:
+        """Whether the store has the compaction *sha256* as the one *snapshot* was accepted with. A
+        later one was accepted on top of it, so then the revision alone answers."""
+        if not self._conn or snapshot is None:
+            return False
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT revision, compaction_sha256 FROM session_clock WHERE session_id=? AND instance_id=?",
+                (snapshot.session_id, snapshot.instance_id)).fetchone()
+        return row is not None and (row[0] > snapshot.revision or tuple(row) == (snapshot.revision, sha256))
+
+    def compaction_identity(self, session_id: str) -> tuple[int | None, str]:
+        """The revision and hash of the last compaction the store accepted for *session_id*."""
+        if not self._conn:
+            return None, ""
+        with self._lock:
+            row = self._conn.execute("SELECT revision, compaction_sha256 FROM session_clock WHERE session_id=?",
+                                     (session_id,)).fetchone()
+        return (row[0], row[1]) if row is not None else (None, "")
+
     def commit_micro_view(self, snapshot, *, history_revision: int,
                           history_digest: str, covered_count: int, summary: str,
                           protected_count: int = 0, lifetime=None,
                           tier: str = "local-digest",
-                          append_revision: int | None = None) -> bool:
+                          append_revision: int | None = None,
+                          fallback: str = "", prior_summary: str = "") -> bool:
         from .memory.compaction_state import commit
 
         return commit(self, snapshot, history_revision=history_revision,
                       history_digest=history_digest, covered_count=covered_count,
                       summary=summary, protected_count=protected_count,
-                      lifetime=lifetime, tier=tier, append_revision=append_revision)
+                      lifetime=lifetime, tier=tier, append_revision=append_revision,
+                      fallback=fallback, prior_summary=prior_summary)
 
     def load_micro_view(self, session_id: str) -> dict | None:
         from .memory.compaction_state import load

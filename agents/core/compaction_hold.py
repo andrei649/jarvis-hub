@@ -56,6 +56,10 @@ class SummaryUnusable(RuntimeError):
     """The summarizer answered with a failure (a degraded reply) or with nothing."""
 
 
+class NoSummaryModel(RuntimeError):
+    """No model may write the summary: this computer has no model server the hub can ask."""
+
+
 class SummaryPaused(RuntimeError):
     """The last summary of this conversation failed less than FAILURE_PAUSE ago."""
 
@@ -269,6 +273,6 @@ class SummaryHold:
 
 __all__ = [
     "DEFAULT_HOLD", "DEFAULT_IDLE", "DEFERRED_NOTICE", "FAILURE_PAUSE", "HOLD_SETTING", "IDLE_SETTING",
-    "NOTICE_CODE", "SummaryHold", "SummaryPaused", "SummaryStalled", "SummaryUnusable", "hold_seconds",
+    "NOTICE_CODE", "NoSummaryModel", "SummaryHold", "SummaryPaused", "SummaryStalled", "SummaryUnusable", "hold_seconds",
     "idle_seconds", "reach_back", "stream_summary", "turn_mark",
 ]

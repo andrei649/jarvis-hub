@@ -10,11 +10,13 @@
    window itself comes from; a size the provider did not report carries the word "estimated".
 
    The categories (system, tools, skills, memory, history, attachments) add up to `used`;
-   `free` is the rest of the window. Read-only: nothing here compacts or changes the
+   `free` is the rest of the window. `last_compaction` (H390) is the newest one the audit log has
+   for this conversation, with the hub's own words and whether its row is still as written. Read-only: nothing here compacts or changes the
    conversation — /compress in the chat reports what the next turn's compaction will do. */
 import React, { useState } from 'react';
 import { useApi, arr, mono, note, asLive, Card, State, Row, Tag, inpS } from '../panel-kit';
 import { LABEL } from '../theme/type';
+import { showDateTime } from '../clock';
 
 /* Categories are told apart by hue (with a legend). `system` takes the info role: Classic
    resolves it to --accent-light as before, while a Nerva theme maps --accent-light to its
@@ -107,6 +109,12 @@ export function ContextMeterPanel() {
               Context engine <Tag>{meter.engine.name}</Tag> {meter.engine.on
                 ? `older messages ${meter.engine.does}`
                 : 'waits: Compress long context is off in Settings, Memory'}
+            </div>
+          ) : null}
+          {meter.last_compaction ? (
+            <div style={{ fontSize: 'var(--n-fs-label)', marginTop: 4 }} data-testid="last-compaction">
+              Last compaction {showDateTime(Number(meter.last_compaction.at) * 1000)}: {meter.last_compaction.words}
+              {meter.last_compaction.verified ? null : <Tag c="var(--red)">not verified</Tag>}
             </div>
           ) : null}
           {meter.measured ? (

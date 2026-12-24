@@ -294,12 +294,22 @@ def lineage_row(
     images_dropped: int,
     tier: str,
     model: str | None = None,
+    method: str = "",
+    fallback: str = "",
+    written_by: str = "",
+    prior_summary: str = "",
 ) -> dict[str, Any]:
     """What a compaction leaves behind so it can be explained later.
 
     A summary with no provenance is a claim about a conversation nobody can
     check. The hash is over the summary text, so a stored summary can be matched
     back to the row that recorded it even after the session is gone.
+
+    H390: *method* says where the text comes from (``model``, ``digest``: the fixed one,
+    ``reused``: the summary there was already, ``left_out``: a count of messages, "" when no
+    turn left), *fallback* why the fixed digest stands in for a model
+    (``compaction_lineage.FALLBACKS``, or ``late``), *written_by* on which tier the model ran,
+    and *prior_summary* is the summary this one was built on.
     """
     digest = hashlib.sha256((summary or "").encode("utf-8")).hexdigest()
     return {
@@ -311,6 +321,10 @@ def lineage_row(
         "images_dropped": int(images_dropped),
         "tier": tier,
         "model": str(model or "")[:64],
+        "method": method,
+        "fallback": fallback,
+        "written_by": written_by,
+        "prior_summary_sha256": hashlib.sha256(prior_summary.encode("utf-8")).hexdigest() if prior_summary else "",
     }
 
 
@@ -415,8 +429,8 @@ class ContextCompressor:
         head, recent = list(turns[:protected]), list(turns[covered:])
         asked = [row for row in turns[protected:covered] if row.get("role") == "user"]
         summary = str(micro["summary"])
-        # 24: the summary's label and the line that counts what was left out.
-        taken = self.estimate_tokens(summary) + 24 + sum(self._cost(row) + 4 for row in (*head, *recent))
+        # 56: the summary's label, the line that says what it is and the one that counts what was left out.
+        taken = self.estimate_tokens(summary) + 56 + sum(self._cost(row) + 4 for row in (*head, *recent))
         room = max(budget_tokens // 8, min(budget_tokens // 2, budget_tokens - 1 - taken))
         kept: list[dict] = []
         for row in reversed(asked):
@@ -658,6 +672,11 @@ class ContextCompressor:
             session_id=session_id, summary=result.get("summary", ""),
             evicted=int(result.get("evicted", 0)), images_dropped=dropped,
             tier="summarize", model=model,
+            method=str(result.get("summary_method") or "digest") if result.get("compressed") else "",
+            fallback=str(result.get("summary_fallback") or ""),
+            written_by=(str(getattr(self._summarize, "tier", "") or "")
+                        if result.get("summary_method") == "model" else ""),
+            prior_summary=str(result.get("summary_prior") or ""),
         ) if (dropped or result.get("compressed")) else None
         self._emit(sink, row)
         return {**result, "tier": "summarize", "images_dropped": dropped, "lineage": row}
@@ -719,8 +738,10 @@ class ContextCompressor:
         summary = ""
         raw_summary_tokens = 0
         deferred = failed = False
+        method = fallback = ""          # H390: who wrote the text, and why a digest had to
         if prior_summary and not new_older:
             # The summary at hand already covers every older turn: nothing new to write.
+            method = "reused"
             summary = sanitize_compression_context(prior_summary, max_chars=self.max_context_chars)
         elif self._summarize is not None:
             request = self._summarizer_input(new_older, prior_summary)
@@ -741,12 +762,16 @@ class ContextCompressor:
                     held = await self._gate(_run_sanitized_summary, len(older))
                     deferred = held is None
                     summary = held or ""
+                method, fallback = "model", "late" if deferred else ""
             except Exception as exc:
                 logger.info("no summary for this turn (%s); it uses a digest", type(exc).__name__)
                 summary = ""
                 raw_summary_tokens = 0
                 failed = True
+                from .compaction_lineage import fallback_reason
+                fallback = fallback_reason(exc)
         if not summary:
+            method = "digest"
             # The digest stands beside the last good summary, never in place of it: together
             # they cover ALL older turns, and turns that already left the window as well.
             summary = self._fallback_digest(new_older)
@@ -779,4 +804,6 @@ class ContextCompressor:
             result["summary_deferred"] = True
         if failed:
             result["summary_failed"] = True
+        if self._summarize is not None:         # H390: for the lineage row
+            result.update(summary_method=method, summary_fallback=fallback, summary_prior=prior_summary)
         return result

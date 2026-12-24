@@ -69,6 +69,7 @@ from .turn_outcome import (measure_turn_latency, record_failed_call, record_turn
                            record_agent_observation, record_synthesis_observation,
                            settle_agent_turn, record_accepted_compression,
                            record_recall_status)
+from . import compaction_lineage  # H390: what a compaction or a refusal leaves in the audit log
 from . import llm_control  # CLN-2: NL LLM-control detection + execution
 from .commands import (
     ADMIN,
@@ -4295,7 +4296,8 @@ class Orchestrator:
                 async with Orchestrator._own_bill(self, prompt, channel):
                     responses = await self._call_agents_parallel([agent_id], prompt, {}, {})
             inner_origin = current_action_origin()
-        except CompactionClockRefused:
+        except CompactionClockRefused as exc:
+            await compaction_lineage.refuse(self, exc, getattr(self, "session_id", ""), agent=agent_id)
             return CONTEXT_REFUSED_REPLY, CONTEXT_REFUSED_REPLY
         except DataHandlingRefused as exc:
             return exc.reply(), str(exc)
@@ -4739,7 +4741,8 @@ class Orchestrator:
             record_turn_completion("refused")
             hook_turn["status"] = "refused"
             return await out.finish(exc.reply())
-        except CompactionClockRefused:
+        except CompactionClockRefused as exc:
+            await compaction_lineage.refuse(self, exc, session_id or getattr(self, "session_id", ""))
             record_runtime_stop("context_refused")
             record_turn_completion("refused")
             hook_turn["status"] = "refused"
@@ -7341,7 +7344,9 @@ class Orchestrator:
                 new_turns=turns[folded:covered],
                 defrag_threshold_tokens=threshold, keep_prior=local is not None,
             )
-            summary_tier = "local-digest"
+            summary_tier, fallback = "local-digest", "paused" if local is not None else ""
+            if self.get_setting("memory.compression_summarizer", False) is True and local is None:
+                fallback = "no_model"
             if local is not None:
                 holds = self._summary_holder()
                 if not holds.paused(sid):
@@ -7353,13 +7358,15 @@ class Orchestrator:
                     try:
                         candidate = await asyncio.wait_for(
                             local(prompt), timeout=hold_seconds(self.get_setting(HOLD_SETTING, 10)))
+                        fallback = "unusable"
                         if (isinstance(candidate, str) and candidate.strip()
                                 and len(candidate.encode("utf-8")) <= 8192):
                             summary = candidate
-                            summary_tier = getattr(local, "tier", "local-auxiliary")
+                            summary_tier, fallback = getattr(local, "tier", "local-auxiliary"), ""
                     except asyncio.CancelledError:
                         raise
                     except Exception as exc:
+                        fallback = compaction_lineage.fallback_reason(exc)
                         if not isinstance(exc, TimeoutError):      # slow is not down
                             holds.failed(sid)
                         logger.warning("micro summary used local digest after auxiliary failure")
@@ -7370,7 +7377,8 @@ class Orchestrator:
                 cp.commit_micro_view, clock, history_revision=document["revision"],
                 history_digest=digest, covered_count=covered, summary=summary,
                 protected_count=protected, lifetime=lifetime, tier=summary_tier,
-                append_revision=append_receipt.revision,
+                append_revision=append_receipt.revision, fallback=fallback,
+                prior_summary=previous["summary"] if previous else "",
             ))
             try:
                 committed = await asyncio.shield(worker)
@@ -7387,11 +7395,13 @@ class Orchestrator:
                             continue
                 if worker.result():
                     record_accepted_compression(clock.session_id, clock.instance_id)
+                    compaction_lineage.begin_rolling(self, cp, clock, summary, fallback)
                 raise
             if committed and hasattr(self, "agents"):
                 _refresh_souls_at_boundary(self)
             if committed:
                 record_accepted_compression(clock.session_id, clock.instance_id)
+                await compaction_lineage.settle(compaction_lineage.begin_rolling(self, cp, clock, summary, fallback))
             return bool(committed)
         except asyncio.CancelledError:
             raise
@@ -7799,13 +7809,23 @@ class Orchestrator:
             # degraded reply raises here, so it never becomes the summary.
             from .compaction_hold import IDLE_SETTING, idle_seconds
             _summarize.tier = "local-auxiliary"
-            return await generate_auxiliary(
-                router, "compression", agents=self._conversation_agents_of(session, history=True),
-                session_id=session, prompt=prompt,
-                system="You compress conversation context. Output only the summary.",
-                max_tokens=max_tokens, temperature=0.2,
-                summary_idle=idle_seconds(self.get_setting(IDLE_SETTING, 60)),
-                on_cloud=lambda: setattr(_summarize, "tier", "cloud-auxiliary"))
+            try:
+                return await generate_auxiliary(
+                    router, "compression", agents=self._conversation_agents_of(session, history=True),
+                    session_id=session, prompt=prompt,
+                    system="You compress conversation context. Output only the summary.",
+                    max_tokens=max_tokens, temperature=0.2,
+                    summary_idle=idle_seconds(self.get_setting(IDLE_SETTING, 60)),
+                    on_cloud=lambda: setattr(_summarize, "tier", "cloud-auxiliary"))
+            except RuntimeError as exc:
+                try:
+                    there = router.local_backend is not None
+                except RuntimeError:
+                    there = False
+                if not there:
+                    from .compaction_hold import NoSummaryModel
+                    raise NoSummaryModel("no local model server") from exc
+                raise
 
         return _summarize
 
@@ -8012,7 +8032,7 @@ class Orchestrator:
             return ""        # H435: the owner has written here since this guest's step was let in
         await prepare_continuation_turn(self, sid)
         from .compaction_hold import reach_back, turn_mark
-        from .foreign_history import render_summary, render_turn
+        from .foreign_history import REFERENCE_ONLY, render_summary, render_turn
         tainted_history = sid in getattr(getattr(self.memory, "conversation", None), "foreign_origins", {})
         manager = getattr(self, "checkpoints", None)
         snapshot = capture_clock(manager, sid)
@@ -8059,7 +8079,8 @@ class Orchestrator:
             return ""
         from .context_compressor import ContextCompressor
         summarizer = None
-        if summarises and self.get_setting("memory.compression_summarizer", False):
+        wanted = bool(summarises and self.get_setting("memory.compression_summarizer", False))
+        if wanted:
             summarizer = self._compression_summarizer()
         cache = getattr(self, "_ctx_summary_cache", None)
         if cache is None:
@@ -8217,7 +8238,7 @@ class Orchestrator:
                 if policy.window(model) < room and pressure < room:
                     return {"compressed": False, "kept": rows, "kept_first": [], "summary": "",
                             "tokens": compressor._used(rows)}
-                raise CompactionClockRefused(CONTEXT_REFUSED_REPLY)
+                raise CompactionClockRefused(CONTEXT_REFUSED_REPLY, reason="timeout")
             return task.result()
         if attempt_needed and not turn_state.attempts.take():
             reason = "cooldown" if turn_state.attempts.completed_pending else "attempt_limit"
@@ -8293,27 +8314,45 @@ class Orchestrator:
                 turn_state.current_user_index = index
             elif view and view[-1].get("synthetic_handoff"):
                 turn_state.warn_blocked("handoff", tokens=pressure, threshold=threshold)
-                raise CompactionClockRefused(CONTEXT_REFUSED_REPLY)
+                raise CompactionClockRefused(CONTEXT_REFUSED_REPLY, reason="handoff")
         if result.get("checkpoint_aborted") and int(result.get("tokens") or 0) >= max(
                 int(result.get("window") or 0), room):
             # H427 — a required checkpoint did not land, so no turn was evicted (old images
             # may be); a prompt that cannot fit unsummarised is refused rather than sent over
             # the window.
-            raise CompactionClockRefused(CONTEXT_REFUSED_REPLY)
+            raise CompactionClockRefused(CONTEXT_REFUSED_REPLY, reason="checkpoint")
         original = turns
+        receipt = None
         def publish():
-            nonlocal rows_in_play
+            nonlocal rows_in_play, receipt
+            committed, body = None, ""
             if result["compressed"] and snapshot is not None:
                 # This synchronous CAS and publication have no cancellation point between
                 # them. A stale/failed commit cannot publish an unaccepted summary.
-                committed = manager.commit_clock(snapshot, json.dumps(result, sort_keys=True, default=str))
+                body = json.dumps(result, sort_keys=True, default=str)
+                committed = manager.commit_clock(snapshot, body)
                 if committed is None:
-                    raise CompactionClockRefused(CONTEXT_REFUSED_REPLY)
+                    raise CompactionClockRefused(CONTEXT_REFUSED_REPLY, reason="changed")
                 prompt_clock.set(committed)
                 # Count the accepted publication even when a synthetic clock lacks
                 # durable identity; only attributable IDs invalidate other viewers.
                 record_accepted_compression(getattr(committed, "session_id", None),
                                             getattr(committed, "instance_id", None))
+            lineage = dict(result.get("lineage") or {})
+            if result["compressed"] and lineage:
+                # H390 — the compressor counts rows, a rolling summary among them; here messages are counted.
+                shown = sum(not row.get("synthetic_summary")
+                            for part in ("kept_first", "kept") for row in result.get(part, ()))
+                left = sum(not row.get("synthetic_summary") for row in original) - shown
+                if wanted and summarizer is None and lineage.get("method") == "digest":
+                    lineage["fallback"] = "no_model"
+                sha, stored = compaction_lineage.sha(body), getattr(manager, "holds_compaction", None)
+                receipt = compaction_lineage.begin(self, compaction_lineage.Receipt(
+                    compaction_lineage.row_for(
+                        lineage, kind="turn", session=sid, evicted_turns=max(0, left),
+                        clock_revision=getattr(committed, "revision", None), compaction_sha256=sha if committed else ""),
+                    result["summary"], held=lambda: callable(stored) and stored(committed, sha),
+                    quiet=bool(result.get("summary_deferred"))))
             if result.get("summary_deferred"):
                 # H674 — the turn went on without its summary: say so, and leave the
                 # merge prior to the summary still being written (a digest here would
@@ -8352,19 +8391,24 @@ class Orchestrator:
                 _refresh_souls_at_boundary(self)
                 if turn_state is not None and attempt_needed:
                     turn_state.attempts.mark_completed()
+        async def told():
+            await compaction_lineage.settle(receipt)
+
         def _fmt(ts):
-            return [render_turn(t, tainted=tainted_history) for t in ts]
+            return [(f"{REFERENCE_ONLY}\n" if summarises and not tainted_history and t.get("synthetic_summary") else "")
+                    + render_turn(t, tainted=tainted_history) for t in ts]
 
         if result["compressed"] and result["summary"]:
             rendered = "\n".join(_fmt(result.get("kept_first", []))
-                             + [render_summary(result["summary"], tainted=tainted_history)]
+                             + [render_summary(result["summary"], tainted=tainted_history, reference=summarises)]
                              + _fmt(result["kept"]))
         else:
             rendered = "\n".join(_fmt(result["kept"]))
         if staged:
             from .route_compaction import HistoryStage
-            return HistoryStage(rendered, publish)
+            return HistoryStage(rendered, publish, after=told)
         publish()
+        await told()
         return rendered
 
     async def _shared_route_plan(self, agent_ids, text, context, plugin_block, recall_block, runtime_block, *, stream=False):
@@ -8422,7 +8466,7 @@ class Orchestrator:
                 if current != rows:
                     raise RouteRefused()
                 result.publish()
-            return HistoryStage(prior(result.text), accept)
+            return HistoryStage(prior(result.text), accept, after=result.after)
 
         planned = await plan_shared(history, self.llm_router, build, stage,
             lambda aid, route: self._agent_gen_params(self.agents[aid], route), self.session_id)
@@ -8661,7 +8705,8 @@ class Orchestrator:
                 else:
                     reply = f"[{agent_id} timeout]"
                 return agent_id, reply, 0.0, current_action_origin()
-            except CompactionClockRefused:
+            except CompactionClockRefused as exc:
+                await compaction_lineage.refuse(self, exc, self.session_id, agent=agent_id)
                 record_runtime_stop("context_refused")
                 record_agent_observation(agent_id, "refused")
                 return agent_id, CONTEXT_REFUSED_REPLY, 0.0, current_action_origin()

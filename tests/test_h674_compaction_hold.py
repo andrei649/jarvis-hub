@@ -481,7 +481,9 @@ async def test_the_idle_setting_reaches_the_summarizer():
     finally:
         reset_turn_notices(token)
     assert time.monotonic() - started < 1.5, "cut at 0.1 s quiet, well inside the 5 s hold"
-    assert "[summary of earlier conversation]" in out and notices == [], "a failed summary is the digest, not a deferral"
+    assert "[summary of earlier conversation]" in out
+    assert [n["code"] for n in notices] == ["context_digest"], "a failed summary is the digest, not a deferral"
+    assert notices[0]["text"].startswith("The summary model stopped before it finished"), "and it says why (H390)"
 
 
 @pytest.mark.parametrize("status", [500, 503])

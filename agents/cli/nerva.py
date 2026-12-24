@@ -9344,6 +9344,14 @@ def _failure_lines(reply: Any) -> list[str]:
     return [line] if line else []
 
 
+def _context_lines(reply: Any) -> list[str]:
+    """H390 — why this turn was refused for its context, or what stood in for the model's summary of
+    the older messages. A script reads it on stderr."""
+    notices = reply.get("notices") if isinstance(reply, dict) else None
+    return [_plain(notice.get("text"), 400) for notice in (notices if isinstance(notices, list) else [])
+            if isinstance(notice, Mapping) and notice.get("code") in ("context_refused", "context_digest")]
+
+
 def _no_model_answer(reply: Any) -> str | None:
     """Why no model answered at all (H394), for a script: a failed call's fixed text is not an
     answer. None when some of the turn was answered, and for a hub that does not say."""
@@ -9918,7 +9926,7 @@ def cmd_chat(ns: argparse.Namespace, ctx: Context) -> int:
                 for line in _recall_lines(reply):
                     _write_answer(ctx, line, stream=ctx.err)
                 ctx.say(str(raw))
-                for line in _failure_lines(reply):      # H394: on stderr, like the notices
+                for line in [*_failure_lines(reply), *_context_lines(reply)]:      # H394: on stderr, like the notices
                     _write_answer(ctx, line, stream=ctx.err)
                 # H064: /retry moved the conversation; a script that goes on with the old id would not know.
                 for notice in reply.get("notices") or [] if isinstance(reply, dict) else []:
@@ -9958,10 +9966,14 @@ def cmd_chat(ns: argparse.Namespace, ctx: Context) -> int:
                 ctx.err.write(f"{reason}; this hub did not report the id — run `nerva approvals` to find it\n")
             else:
                 ctx.err.write(f"{reason}\n")
+            for line in _context_lines(reply):
+                ctx.err.write(f"{line}\n")
             status = "queued_for_approval" if queued else "refused"
             return finish(EXIT_FAILED, status=status, reason=reason, pending=pending)
 
         _write_answer(ctx, answer)
+        for line in _context_lines(reply):
+            ctx.err.write(f"{line}\n")
         return finish(EXIT_OK, status="completed", pending=pending)
 
     try:

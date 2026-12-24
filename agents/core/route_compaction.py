@@ -11,8 +11,8 @@ from .llm.effective_window import EffectiveWindow, given_by, read_loaded, resolv
 
 
 class RouteRefused(CompactionClockRefused):
-    def __init__(self):
-        super().__init__("Specialist context route could not be safely prepared")
+    def __init__(self, reason: str = "route"):
+        super().__init__("Specialist context route could not be safely prepared", reason=reason)
 
 
 @dataclass
@@ -145,7 +145,7 @@ class PreparedRoute:
         except (TypeError, ValueError, OverflowError):
             raise RouteRefused() from None
         if needed > ceiling:
-            raise RouteRefused()
+            raise RouteRefused("too_long")
 
 
 async def prepare_route(router, agent_id, prompt, max_tokens, temperature, session):
@@ -199,7 +199,7 @@ async def prepare_route(router, agent_id, prompt, max_tokens, temperature, sessi
     if isinstance(_identity(backend), ResponsesBackend):
         reserve = min(cloud_cap(max_tokens), 32768)
     if capacity - (reserve or 0) <= 0:
-        raise RouteRefused()
+        raise RouteRefused("too_long")
     life.check()
     return PreparedRoute(
         backend,
@@ -227,6 +227,8 @@ class HistoryStage:
     text: str
     accept: object
     accepted: bool = False
+    #: Awaited after :meth:`publish`: the record of what was accepted (H390).
+    after: object = None
 
     def publish(self):
         if self.accepted:
@@ -278,7 +280,7 @@ async def plan_shared(history, router, build, stage, parameters, session):
             # before spending the shared history allowance.
             available = int(0.85 * route.input_budget) - overhead
             if available <= 0:
-                raise RouteRefused()
+                raise RouteRefused("too_long")
             budget = min(budget, available) if budget is not None else available
             reads = route.window.capacity(route.model)
             if turn is not None and (aim is None or reads.tokens < turn.capacity.tokens):
@@ -303,13 +305,20 @@ async def plan_shared(history, router, build, stage, parameters, session):
         routes, prompts, needed, _ = await routes_for(staged.text)
         if needed < floor:
             floor = needed
-            history = staged.text
-            continue
+            moved = any(route.identity is not candidates[aid].identity or route.model != candidates[aid].model
+                        for aid, route in routes.items())
+            # The same models can come out some tokens tighter for another text. When the history
+            # fits there too, it stands: planning again would ask for its summary again.
+            if moved or estimate_tokens(staged.text) > floor:
+                history = staged.text
+                continue
         if estimate_tokens(staged.text) > floor:
-            raise RouteRefused()
+            raise RouteRefused("too_long")
         for aid, route in routes.items():
             route.check(router, aid, route.prompt, session)
         staged.publish()
+        if staged.after is not None:
+            await staged.after()
         return SharedPlan(staged.text, routes, prompts)
     raise RouteRefused()
 

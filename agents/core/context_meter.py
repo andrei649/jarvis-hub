@@ -5,8 +5,9 @@ function, and it reads the **same policy object the compaction loop uses**
 (``Orchestrator._compaction_model`` / ``_compaction_policy``, ``context_compressor``):
 the window, the soft tier (images go first) and the hard tier (older text is
 summarised). A meter that re-derived its own thresholds would report a state the
-compressor does not share. ``capacity`` says where the window comes from: a size nobody
-reported is an estimate and is called one (H673, ``llm.effective_window.Capacity``).
+compressor does not share. ``last_compaction`` is the newest one the audit log has for this
+conversation (H390, ``compaction_lineage``). ``capacity`` says where the window comes from: a
+size nobody reported is an estimate and is called one (H673, ``llm.effective_window.Capacity``).
 
 The next request is split by category, in tokens:
 
@@ -174,6 +175,8 @@ async def breakdown(orch: Any, session_id: str, *, agent: str = "jarvis") -> dic
     categories[CATEGORIES.index("attachments")]["attached_blocks"] = blocks
     # The provider's own count of this conversation's last request (H673), when one
     # reported it and no turn has been dropped from under it since.
+    from . import compaction_lineage
+
     measured = None
     row = (getattr(orch, "__dict__", {}).get("_context_measured_by_session") or {}).get(str(session_id))
     if isinstance(row, tuple) and len(row) == 2 and int(row[1]) <= len(turns):
@@ -190,6 +193,7 @@ async def breakdown(orch: Any, session_id: str, *, agent: str = "jarvis") -> dic
         "thresholds": {"soft": soft, "hard": hard, "soft_ratio": policy.soft,
                        "hard_ratio": min(0.85, policy.hard)},
         "compaction_tier": tier,
+        "last_compaction": await asyncio.to_thread(compaction_lineage.last, getattr(orch, "audit", None), session_id),
         "engine": _engine(orch),
         "grid": grid(tokens, window),
         "measured": measured if isinstance(measured, int) and measured > 0 else None,
@@ -303,6 +307,8 @@ def render(meter: dict, *, expand: bool = False) -> str:
     then = f"from {t['hard']:,} older messages {older}" if older else f"older text is summarised at {t['hard']:,}"
     lines.append(f"Compaction: images go at {t['soft']:,} tokens ({t['soft_ratio']:.0%}), {then} "
                  f"({t['hard_ratio']:.0%}); this conversation is at tier '{meter['compaction_tier']}'.")
+    if meter.get("last_compaction"):
+        lines.append(f"Last compaction: {meter['last_compaction']['words']}")
     if meter.get("measured"):
         lines.append(f"The provider measured the last request at {meter['measured']:,} tokens.")
     if not expand:

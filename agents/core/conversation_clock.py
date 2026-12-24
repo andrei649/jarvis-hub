@@ -188,7 +188,12 @@ CONTEXT_REFUSED_REPLY = "I stopped this turn because its context could not be sa
 
 
 class CompactionClockRefused(RuntimeError):
-    """Context preparation or a prepared-dispatch budget check refused the turn."""
+    """Context preparation or a prepared-dispatch budget check refused the turn.
+    *reason* is a name out of ``compaction_lineage.REFUSALS``: what the owner is told (H390)."""
+
+    def __init__(self, *args, reason: str = "unavailable"):
+        super().__init__(*args)
+        self.reason = reason
 
 
 @dataclass
