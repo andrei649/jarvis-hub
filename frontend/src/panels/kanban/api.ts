@@ -1,5 +1,6 @@
 /** Local Kanban transport. All ordinary mutations pass through the HUD failure sink. */
 import { apiGet, apiPost, apiPatch, apiDelete, getAdminToken, getToken } from '../../api/client';
+import { pageOriginHeaders } from '../../api/page-origin';
 import { appUrl } from '../../base-path';
 import type {
   ActiveWorkersResponse,
@@ -128,7 +129,7 @@ export function createKanbanSocket(slug: string, since: number, onFrame: (frame:
 }
 
 function adminHeaders(): Record<string, string> {
-  const h: Record<string, string> = {};
+  const h: Record<string, string> = pageOriginHeaders();
   if (getAdminToken()) h['X-Admin-Token'] = getAdminToken();
   if (getToken()) h['X-User-Token'] = getToken();
   return h;

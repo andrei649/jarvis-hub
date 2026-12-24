@@ -92,7 +92,7 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
     setExpired(false);
     setSsoError(null);
     accept({
-      enabled: true, setup_required: false, sso_available: session?.sso_available ?? false,
+      enabled: true, setup_required: false, sign_in_available: true, sso_available: session?.sso_available ?? false,
       authenticated: true, user: result.user, org: result.org, csrf_token: result.csrf_token,
     });
   }, [accept, session?.sso_available]);

@@ -2,7 +2,7 @@
 
 Public routes (``/session``, ``/setup``, ``/login``, ``/login/sso``, ``/invites/*``) are
 guarded by the ``ws_enabled`` dependency and, for POSTs, by ``check_public_origin``
-(same-origin + JSON only). Every other route needs a signed-in user (``WsUser``).
+(same-origin + JSON only) and ``check_transport`` (HTTPS, or the hub's own machine). Every other route needs a signed-in user (``WsUser``).
 
 Password hashing and verification run in ``asyncio.to_thread`` and never inside a
 database transaction: a 250 ms scrypt must not hold the write lock. Failed attempts
@@ -106,15 +106,19 @@ def _loaded_user(conn: sqlite3.Connection, user_id: int) -> WorkspaceUser:
 
 @router.get("/session")
 def session_state(request: Request, conn: Db, _on: Enabled) -> JSONResponse:
-    """What the SPA needs on boot: setup state, SSO availability and the signed-in user."""
+    """What the SPA needs on boot: setup state, whether this browser can sign in from where
+    it is (and why not), SSO availability and the signed-in user."""
     org = identity.ensure_org(conn)
     setup_required = org is None
     if setup_required:
         config.setup_code()  # make sure the operator has a code to read (file or env)
+    refusal = auth.sign_in_refusal(request)
     payload: dict = {
-        "enabled": True, "setup_required": setup_required,
-        "sso_available": config.sso_configured(), "authenticated": False,
+        "enabled": True, "setup_required": setup_required, "sign_in_available": not refusal,
+        "sso_available": config.sso_configured() and not refusal, "authenticated": False,
     }
+    if refusal:
+        payload["reason"] = refusal
     resolved = None if setup_required else auth.resolve_session(conn, request)
     if resolved is not None:
         session, user = resolved
@@ -135,6 +139,7 @@ _THROTTLE_LOCK = threading.Lock()
 async def setup(request: Request, conn: Db, _on: Enabled) -> JSONResponse:
     """First-run: create the organisation, the „General" department and the first admin."""
     auth.check_public_origin(request)
+    auth.check_transport(request)
     body = await read_json(request, max_bytes=8192)
 
     def _sync_2():
@@ -203,6 +208,7 @@ async def login(request: Request, conn: Db, _on: Enabled) -> JSONResponse:
     own; the per-IP limit still counts it.
     """
     auth.check_public_origin(request)
+    auth.check_transport(request)
     body = await read_json(request, max_bytes=8192)
     typed = require_str(body, "email", max_len=254, min_len=1)
     password = require_str(body, "password", max_len=MAX_PASSWORD_INPUT, min_len=1, strip=False)
@@ -268,6 +274,7 @@ def _sso_failure(conn: sqlite3.Connection, request: Request, *, email: str, reas
 async def login_sso(request: Request, conn: Db, _on: Enabled) -> JSONResponse:
     """Sign in with the email a trusted reverse proxy asserts (header + shared secret)."""
     auth.check_public_origin(request)
+    auth.check_transport(request)
     header, secret = config.sso_header(), config.sso_secret()
     if not (header and secret):
         raise WorkspaceError("sso_disabled", "single sign-on is not configured", 404)
@@ -313,6 +320,7 @@ async def login_sso(request: Request, conn: Db, _on: Enabled) -> JSONResponse:
 async def invite_lookup(request: Request, conn: Db, _on: Enabled) -> JSONResponse:
     """Who an invite or reset link is for, so the accept page can greet them."""
     auth.check_public_origin(request)
+    auth.check_transport(request)
     body = await read_json(request, max_bytes=4096)
     ip = auth.client_ip(request)
 
@@ -359,6 +367,7 @@ def _consume_invite(conn: sqlite3.Connection, invite: sqlite3.Row, *, password_h
 async def invite_accept(request: Request, conn: Db, _on: Enabled) -> JSONResponse:
     """Set a password through an invite (activates the account) or a reset link."""
     auth.check_public_origin(request)
+    auth.check_transport(request)
     body = await read_json(request, max_bytes=8192)
     ip = auth.client_ip(request)
 

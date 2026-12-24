@@ -150,6 +150,70 @@ describe('owner browser sign-in (H509)', () => {
     session.requireSignIn();
     render(<ui.OwnerSignIn />);
     expect((await screen.findByText(/needs HTTPS/)).textContent).toContain('JARVIS_ALLOW_INSECURE_SIGNIN');
+    // The hub would refuse the owner secret here, so the screen does not ask for it.
+    expect(screen.queryByLabelText('Owner secret')).toBeNull();
+    expect(screen.queryByText('SIGN IN')).toBeNull();
+    fireEvent.click(screen.getByText('I have a guest token'));
+    expect(screen.getByLabelText('Guest token')).toBeTruthy();
+  });
+
+  it('a proxy that changes the address is named instead of a form that would fail', async () => {
+    setHost('192.168.1.20');
+    global.fetch = vi.fn().mockResolvedValue(ok({ signed_in: false, sign_in_available: false,
+      capabilities: { password: false, token: true, session: false }, reason: 'origin_mismatch' }));
+    const { ui, session } = await fresh();
+    session.requireSignIn();
+    render(<ui.OwnerSignIn />);
+    const said = (await screen.findByText(/original Host header/)).textContent;
+    // Without the last one the hub answers 400 to every page once the proxy passes the name on.
+    for (const step of ['X-Forwarded-Proto', 'JARVIS_TRUSTED_PROXIES', 'JARVIS_ALLOWED_HOSTS']) expect(said).toContain(step);
+    expect(screen.queryByLabelText('Owner secret')).toBeNull();
+  });
+
+  it('a hub where no owner secret works says so and offers only what works', async () => {
+    setHost('nerva.lan');
+    const answer = { signed_in: false, sign_in_available: false, reason: 'no_owner_credential',
+      capabilities: { password: false, token: true, session: false }, guest_token_available: true };
+    global.fetch = vi.fn().mockResolvedValue(ok(answer));
+    const { ui, session } = await fresh();
+    session.requireSignIn();
+    render(<ui.OwnerSignIn />);
+    expect((await screen.findByText(/No owner secret works/)).textContent).toMatch(/expired.*token_recover\.py rotate admin.*JARVIS_ADMIN_TOKEN/);
+    expect(screen.queryByLabelText('Owner secret')).toBeNull();
+    fireEvent.click(screen.getByText('I have a guest token'));
+    expect(screen.getByLabelText('Guest token')).toBeTruthy();
+  });
+
+  it.each(['https_required', 'origin_mismatch', undefined])(
+    'offers no guest token where the hub accepts none (%s)', async (reason) => {
+      setHost('192.168.1.20');
+      global.fetch = vi.fn().mockResolvedValue(ok({ signed_in: false, sign_in_available: !reason, reason,
+        guest_token_available: false }));
+      const { ui, session } = await fresh();
+      session.requireSignIn();
+      const { container } = render(<ui.OwnerSignIn />);
+      await screen.findByTestId('owner-sign-in');
+      expect(container.textContent).not.toMatch(/guest token/i);
+    });
+
+  it('states the page address on reads from every networked page, never on loopback', async () => {
+    const sent = async (hostname, protocol, origin) => {
+      setHost(hostname);
+      Object.assign(window.location, { protocol, origin });
+      const fetchMock = vi.fn().mockResolvedValue(ok({ signed_in: false }));
+      global.fetch = fetchMock;
+      const { client, session } = await fresh();
+      await session.loadOwnerSession();
+      await client.apiGet('/api/notes');
+      const { downloadAttachment } = await import('../panels/kanban/api');
+      await downloadAttachment('main', 1).catch(() => undefined);   // the mock has no blob
+      return fetchMock.mock.calls.map(([, init]) => init.headers['X-Nerva-Page-Origin']);
+    };
+    const lan = 'http://192.168.1.20:8080';
+    expect(await sent('192.168.1.20', 'http:', lan)).toEqual([lan, lan, lan]);
+    const tls = 'https://nerva.lan';
+    expect(await sent('nerva.lan', 'https:', tls)).toEqual([tls, tls, tls]);
+    expect(await sent('localhost', 'http:', 'http://localhost:8080')).toEqual([undefined, undefined, undefined]);
   });
 
   it('a cookie-signed-in owner counts as the owner for admin-only controls', async () => {

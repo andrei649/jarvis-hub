@@ -1,5 +1,6 @@
 import { appUrl } from '../base-path';
 import { backupSaveWorker, saveBackup } from './backup-save';
+import { pageOriginHeaders } from './page-origin';
 import { csrfToken, isNetworkedOrigin, loadOwnerSession, ownerSession, requireSignIn } from './owner-session';
 /* HUD v2 · API client — same-origin fetch with an optional user token and graceful
    errors. The guarded endpoints (/api/agents, /dashboard, /tasks, /ticker) are
@@ -24,7 +25,7 @@ export function getAdminToken(): string {
 const WRITES = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 
 function buildHeaders(admin?: boolean, method = 'GET'): Record<string, string> {
-  const h: Record<string, string> = { Accept: 'application/json' };
+  const h: Record<string, string> = { Accept: 'application/json', ...pageOriginHeaders() };
   const u = getToken();
   if (u) h['X-User-Token'] = u;
   if (admin) { const a = getAdminToken(); if (a) h['X-Admin-Token'] = a; }

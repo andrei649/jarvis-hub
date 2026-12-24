@@ -1,12 +1,13 @@
 import { appUrl } from '../base-path';
 import React, { useEffect, useRef, useState } from 'react';
 import { getToken } from '../api/client';
+import { pageOriginHeaders } from '../api/page-origin';
 
 type BinaryItem = { id: string; mime: string; size: number; agent: string; pinned: boolean; validation?: 'on_download' };
 const LIMIT = 16 * 1024 * 1024;
 async function request(path: string, init: RequestInit = {}) {
   const token = getToken();
-  const response = await fetch(appUrl(path), { ...init, headers: token ? { 'X-User-Token': token } : {},
+  const response = await fetch(appUrl(path), { ...init, headers: token ? { 'X-User-Token': token } : pageOriginHeaders(),
     credentials: 'same-origin', redirect: 'error', cache: 'no-store' });
   if (!response.ok) throw new Error(`Attachment request failed (${response.status})`);
   return response;

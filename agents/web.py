@@ -110,6 +110,25 @@ def _env_admin_active() -> bool:
     return bool(_admin_env_token()) and not get_token_store().env_revoked("admin")
 
 
+def _same_secret(supplied: str, expected: str) -> bool:
+    """Constant-time equality for any text. ``compare_digest`` raises on a non-ASCII string,
+    so a wrong secret with such a letter would end as a 500 instead of a refusal; half a
+    surrogate pair (a JSON escape can send one) must not raise here either."""
+    return secrets.compare_digest(supplied.encode("utf-8", "surrogatepass"),
+                                  expected.encode("utf-8", "surrogatepass"))
+
+
+def _live_credential(scope: str) -> tuple[bool, bool]:
+    """Whether a *scope* credential that works now exists, and whether one can be sent as a
+    header by a page (``fetch`` refuses a value outside Latin-1). Unlike ``_ever_configured``,
+    which keeps a hub locked, this is false once every credential expired or was revoked."""
+    if get_token_store().has_scope(scope):
+        return True, True
+    env, active = ((_admin_env_token(), _env_admin_active()) if scope == "admin"
+                   else (_user_env_token(), _env_user_active()))
+    return active, active and all(ord(char) < 256 for char in env)
+
+
 def _ever_configured(scope: str) -> bool:
     """Whether the token store shows a *scope* credential was ever configured: a
     rotation or a revoke with ``--revoke-env`` left its persistent ``revoked:<scope>``
@@ -245,7 +264,7 @@ def _admin_credential_ok(supplied: str) -> bool:
         return False
     if get_token_store().verify(supplied) == "admin":
         return True
-    return _env_admin_active() and secrets.compare_digest(supplied, _admin_env_token())
+    return _env_admin_active() and _same_secret(supplied, _admin_env_token())
 
 
 def _owner_credential_hash_valid(cred_hash: str) -> bool:
@@ -387,7 +406,7 @@ def _user_credential_ok(user_supplied: str = "", admin_supplied: str = "") -> bo
     posture applies and no credential is needed."""
     if user_supplied and get_token_store().verify(user_supplied) == "user":
         return True
-    if _env_user_active() and user_supplied and secrets.compare_digest(user_supplied, _user_env_token()):
+    if _env_user_active() and user_supplied and _same_secret(user_supplied, _user_env_token()):
         return True
     # An admin credential is a superset of user access — accept it too.
     if _admin_credential_ok(admin_supplied):

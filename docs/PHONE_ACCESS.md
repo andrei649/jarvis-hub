@@ -88,7 +88,10 @@ a loopback bind it is simply not required from localhost.
   browser always puts the name it opened. A script sent through the forward can put
   `localhost` there instead and is then treated like a browser on the hub's machine
   (sign-in over plain HTTP, wrong secrets not counted), so against it only the admin
-  token's strength protects sign-in. A token typed into the HUD works either way.
+  token's strength protects sign-in. A proxy that rewrites the name to `localhost` does
+  not make a phone local either: the page states the address it was opened by, and that
+  has to be a loopback one too. A guest's user token typed into the HUD works either way. Nerva
+  Workspace sign-in follows the same rule.
 - **Not the public internet.** Nothing here opens a port on your router. If you want
   Nerva off-LAN, use a private overlay (Tailscale/WireGuard) so the bind stays inside
   your network; port-forwarding `:8080` is not a supported topology.

@@ -24,7 +24,7 @@ test('a finished report stays within the 320 px phone viewport', async ({ page }
   const department = { id: 1, slug: 'general', name: 'General', description: '' };
   const reads: Record<string, unknown> = {
     '/api/workspace/session': {
-      enabled: true, setup_required: false, sso_available: false, authenticated: true,
+      enabled: true, setup_required: false, sign_in_available: true, sso_available: false, authenticated: true,
       user: { id: 1, email: 'member@example.test', name: 'Mihai Test', role: 'member', status: 'active', locale: 'ro', theme: 'light', department_ids: [1] },
       org: { name: 'Atelier sintetic', default_locale: 'ro', model_policy: 'local_only' },
       csrf_token: 'layout-only', departments: [department],

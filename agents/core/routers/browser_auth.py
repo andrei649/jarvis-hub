@@ -32,6 +32,22 @@ from ._deps import _web, admin_guard
 router = APIRouter(tags=["auth"])
 
 _LOGIN_BODY_LIMIT = 8192
+#: What a sign-in answers for each ``bs.sign_in_refusal``: status, error, message.
+_REFUSALS = {
+    "origin_mismatch": (403, "csrf_failed", "cross-origin sign-in refused"),
+    "no_owner_credential": (
+        409, "no_owner_credential",
+        "no owner secret works on this hub: none was set up, or the last one expired or was "
+        "revoked. On the machine it runs on, mint one with scripts/token_recover.py rotate admin; "
+        "a hub that never had one also takes JARVIS_ADMIN_TOKEN and a restart, and a browser on "
+        "that machine is already its owner"),
+    "https_required": (
+        403, "https_required",
+        "browser sign-in from another device needs HTTPS: over plain HTTP the session cookie "
+        "would be sent to every service on this host. Put the hub behind HTTPS (and the name you "
+        "open in JARVIS_ALLOWED_HOSTS), or set JARVIS_ALLOW_INSECURE_SIGNIN=1 to accept "
+        "the risk on a trusted network"),
+}
 
 
 def _refuse(status: int, error: str, message: str, **extra: Any) -> JSONResponse:
@@ -54,6 +70,13 @@ def _loopback(request: Request) -> bool:
     return web._real_client_host(request) in web._LOCALHOSTS
 
 
+def _refusal(request: Request) -> str:
+    """Why no session can be opened or used from here, ``""`` when one can. The session read
+    shows it and the sign-in enforces it, so the two cannot disagree."""
+    return bs.sign_in_refusal(request, loopback=_loopback(request),
+                              configured=_web()._live_credential("admin")[0])
+
+
 def _session_payload(session: dict | None) -> dict:
     if not session:
         return {"signed_in": False}
@@ -66,22 +89,34 @@ def _session_payload(session: dict | None) -> dict:
 async def auth_session(request: Request):
     """Whether this browser holds a live owner session (and its CSRF token if so).
 
-    Open by design: an anonymous caller learns only ``signed_in: false``, whether the hub
-    has an owner credential to sign in with, and whether this transport allows browser
-    sign-in. The CSRF token comes back solely for a valid session cookie sent with
-    positive same-origin evidence. Reading it counts as use (the HUD reads it on load),
-    so it refreshes the idle clock."""
+    Open by design: an anonymous caller learns only ``signed_in: false`` and what this
+    browser can do from where it is. ``capabilities`` says so per way of authenticating:
+    ``password`` (the owner secret opens a session here), ``session`` (a session cookie
+    counts here) and ``token`` (a page can use a header token: the hub has an owner
+    credential, a guest one, or both; ``guest_token_available`` says whether there is a
+    guest one). A credential that expired or was revoked counts for none of them, and one
+    set in the environment with characters outside Latin-1 not for ``token``: a page cannot
+    send it as a header.
+    ``sign_in_available`` repeats ``password``; ``reason`` says why a session is ruled out
+    (``origin_mismatch``, ``no_owner_credential`` or ``https_required``), and is the refusal
+    a sign-in from here would get. The CSRF token comes back solely for a valid session cookie
+    sent with positive same-origin evidence.
+    Reading it counts as use (the HUD reads it on load), so it refreshes the idle clock."""
     web = _web()
-    transport_ok = bs.transport_ok(request, loopback=_loopback(request))
+    refusal = _refusal(request)
+    guest = web._live_credential("user")[1]
     session = None
-    if transport_ok and bs.cookie_present(request):
+    if not refusal and bs.cookie_present(request):
         state, found = await asyncio.to_thread(
             bs.session_state, request, web._owner_credential_hash_valid, touch=True)
         session = found if state != bs.NONE else None
     payload = _session_payload(session)
-    payload["sign_in_available"] = bool(web._admin_configured()) and transport_ok
-    if not transport_ok:
-        payload["reason"] = "https_required"
+    payload["capabilities"] = {"password": not refusal, "session": not refusal,
+                               "token": guest or web._live_credential("admin")[1]}
+    payload["sign_in_available"] = not refusal
+    payload["guest_token_available"] = guest
+    if refusal:
+        payload["reason"] = refusal
     return nocache_json(payload)
 
 
@@ -90,7 +125,8 @@ async def auth_login(request: Request):
     """Exchange the owner secret for a browser session cookie.
 
     Same-origin and ``application/json`` only (a cross-site form cannot send either);
-    over plain HTTP from another device only with ``JARVIS_ALLOW_INSECURE_SIGNIN=1``.
+    over plain HTTP from another device only with ``JARVIS_ALLOW_INSECURE_SIGNIN=1``, which
+    is settled before the body is read.
     Throttled per address before the secret is checked; the hub-wide failure count
     never refuses a correct secret (anyone could otherwise lock the owner out), it only
     slows and refuses wrong ones. Loopback is exempt from both. The secret is compared
@@ -98,8 +134,9 @@ async def auth_login(request: Request):
     is revoked."""
     web = _web()
     client = _client(request)
-    if not bs.same_origin(request):
-        return _refuse(403, "csrf_failed", "cross-origin sign-in refused")
+    refusal = _refusal(request)
+    if refusal:
+        return _refuse(*_REFUSALS[refusal])
     if not bs.is_json(request):
         return _refuse(415, "unsupported_media_type", "send application/json")
     raw = await request.body()
@@ -107,24 +144,13 @@ async def auth_login(request: Request):
         return _refuse(413, "too_large", "sign-in body too large")
     try:
         body = json.loads(raw or b"{}")
-    except ValueError:
+    except (ValueError, RecursionError):   # nested past the parser's stack, within the cap
         return _refuse(422, "invalid_request", "body must be JSON")
     secret = body.get("secret") if isinstance(body, dict) else None
     if not isinstance(secret, str) or not secret.strip() or len(secret) > bs.MAX_SECRET_LENGTH:
         return _refuse(422, "invalid_request", "secret is required")
     secret = secret.strip()
-    if not web._admin_configured():
-        return _refuse(409, "no_owner_credential",
-                       "this hub has no owner credential yet; a direct loopback browser is "
-                       "already the owner. Set JARVIS_ADMIN_TOKEN (or mint one with "
-                       "scripts/token_recover.py rotate admin) to sign in from the network")
     loopback = _loopback(request)
-    if not bs.transport_ok(request, loopback=loopback):
-        return _refuse(403, "https_required",
-                       "browser sign-in from another device needs HTTPS: over plain HTTP the "
-                       "session cookie would be sent to every service on this host. Put the "
-                       "hub behind HTTPS, or set JARVIS_ALLOW_INSECURE_SIGNIN=1 to accept the "
-                       "risk on a trusted network")
     store = bs.get_session_store()
     ip = web._client_ip(request) or client
     attempt, global_wait = None, None
@@ -143,14 +169,14 @@ async def auth_login(request: Request):
     # or anything else is a wrong secret (and counted as one).
     ok = await asyncio.to_thread(web._admin_credential_ok, secret)
     if not ok:
+        # Compared and wrong, whatever the answer says: one row a guess (H512).
+        submit_auth_event("auth_failure", tier="admin", reason="invalid", client=client)
         if global_wait:
             # Many failures hub-wide: slow every further wrong guess and say so, but
             # never refuse the right secret (that would be a lockout anyone can cause).
             await asyncio.sleep(bs.GLOBAL_BACKOFF_SECONDS)
-            submit_auth_event("auth_failure", tier="admin", reason="throttled", client=client)
             return _refuse(429, "too_many_attempts", "too many failed sign-ins; try again later",
                            retry_after_seconds=global_wait)
-        submit_auth_event("auth_failure", tier="admin", reason="invalid", client=client)
         return _refuse(401, "invalid_secret", "that is not this hub's owner secret")
     if attempt is not None:
         await asyncio.to_thread(store.settle_success, attempt)

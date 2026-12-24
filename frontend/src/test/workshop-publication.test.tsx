@@ -2,6 +2,7 @@ import React from 'react';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { WorkshopPublicationOwner } from '../workshop-studio/WorkshopPublication';
+import { uploadDocument } from '../workspace/api/documents';
 import { I18nProvider } from '../workspace/i18n';
 import { WorkshopPublicationsPage } from '../workspace/pages/WorkshopPublications';
 
@@ -11,6 +12,50 @@ const json = (body: unknown, status = 200) => new Response(JSON.stringify(body),
   { status, headers: { 'Content-Type': 'application/json' } });
 
 afterEach(() => vi.unstubAllGlobals());
+
+/* H509: over plain HTTP the hub accepts a cookie on a read only from a page that states its
+   address, so a request that leaves it out reads as a signed-out browser. */
+const PAGE = 'http://192.168.1.20:8080';
+const openedFromTheNetwork = () => vi.stubGlobal('location', { hostname: '192.168.1.20', origin: PAGE, protocol: 'http:' });
+const statedPages = (calls: [unknown, RequestInit?][]) => calls.map(([, init]) => new Headers(init?.headers).get('X-Nerva-Page-Origin'));
+
+it('states the page address on every Workspace request a networked HUD makes', async () => {
+  openedFromTheNetwork();
+  const fetcher = vi.fn(async (input: RequestInfo | URL, _init?: RequestInit) => {
+    const path = url(input);
+    if (path.endsWith('/api/workspace/session')) return json({ authenticated: true, csrf_token: 'c' });
+    if (path.endsWith('/recipients')) return json({ users: [{ id: 8, name: 'Ana', email: 'ana@example.test' }] });
+    return json({ items: [] });
+  });
+  vi.stubGlobal('fetch', fetcher);
+  render(<WorkshopPublicationOwner boardId="board-1" lang="en" frozen={null} />);
+  await screen.findByLabelText('Ana (ana@example.test)');
+  expect(fetcher.mock.calls.length).toBeGreaterThan(2);
+  expect(new Set(statedPages(fetcher.mock.calls))).toEqual(new Set([PAGE]));
+});
+
+it('states the page address when a publication or a file moves without the shared client', async () => {
+  openedFromTheNetwork();
+  const fetcher = vi.fn(async (input: RequestInfo | URL, _init?: RequestInit) => (url(input).endsWith('/download')
+    ? json({ error: 'not_found' }, 404)
+    : json({ items: [{ id: 3, title: 'Reviewed board', current_revision_id: 5, sha256: digest,
+      preview: { card_count: 2, version_count: 3, source_manifest: [] } }] })));
+  vi.stubGlobal('fetch', fetcher);
+  render(<I18nProvider initialLocale="en"><WorkshopPublicationsPage /></I18nProvider>);
+  fireEvent.click(await screen.findByRole('button', { name: 'Download approved copy' }));
+  await waitFor(() => expect(fetcher.mock.calls.length).toBe(2));
+  expect(statedPages(fetcher.mock.calls)).toEqual([PAGE, PAGE]);
+
+  const sent: Record<string, string> = {};
+  vi.stubGlobal('XMLHttpRequest', class {
+    upload = {};
+    open() {}
+    setRequestHeader(name: string, value: string) { sent[name] = value; }
+    send() {}
+  });
+  void uploadDocument(new File(['x'], 'a.txt', { type: 'text/plain' }), 'company');
+  expect(sent['X-Nerva-Page-Origin']).toBe(PAGE);
+});
 
 it('chooses a real recipient, freezes a reviewed digest, then separately requests approval', async () => {
   const calls: { path: string; method: string; body: Record<string, unknown> | null; csrf: string | null }[] = [];

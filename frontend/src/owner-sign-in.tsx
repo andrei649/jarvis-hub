@@ -22,10 +22,16 @@ function needsSignIn(s: OwnerSession | null, wanted: boolean): boolean {
   return wanted || s.sign_in_available === true;
 }
 
-/* Over plain HTTP from another device the hub refuses browser sign-in unless the owner
-   opted in (JARVIS_ALLOW_INSECURE_SIGNIN): a browser sends the cookie to every port of
-   the host. The screen then says why and offers the token instead. */
-const HTTPS_REQUIRED = 'Owner sign-in from another device needs HTTPS: over plain HTTP your browser would send the session to every service on this machine. Use the hub over HTTPS, or ask the owner to allow it (JARVIS_ALLOW_INSECURE_SIGNIN=1). You can still use a token below.';
+/* Where the hub would refuse the owner secret, the screen says why and what to change, asks
+   for no secret, and offers the guest token when the hub has one. Over plain HTTP from another
+   device that is so unless the owner opted in (JARVIS_ALLOW_INSECURE_SIGNIN): a browser sends
+   the cookie to every port of the host. Each text names every setting its fix needs: a name
+   that is not in JARVIS_ALLOWED_HOSTS is refused before any page is served. */
+const NO_SIGN_IN: Record<string, string> = {
+  https_required: 'Owner sign-in from another device needs HTTPS: over plain HTTP your browser would send the session to every service on this machine. Use the hub over HTTPS (a new name for it also goes in JARVIS_ALLOWED_HOSTS), or ask the owner to allow it (JARVIS_ALLOW_INSECURE_SIGNIN=1).',
+  origin_mismatch: 'A proxy in front of the hub changes the address you opened, so the hub cannot tell that this page is its own. Make the proxy pass the original Host header and, over HTTPS, X-Forwarded-Proto. List the proxy in JARVIS_TRUSTED_PROXIES and the name you open in JARVIS_ALLOWED_HOSTS, then restart the hub.',
+  no_owner_credential: 'No owner secret works on this hub, so nobody can sign in as the owner from another device: none was set up, or the last one expired or was revoked. On the machine it runs on, run scripts/token_recover.py rotate admin. A hub that never had one also takes JARVIS_ADMIN_TOKEN and a restart.',
+};
 
 export function OwnerSignIn() {
   const networked = isNetworkedOrigin();
@@ -65,7 +71,9 @@ export function OwnerSignIn() {
   }
 
   if (!needsSignIn(session, wanted)) return null;
-  const httpsRequired = session?.reason === 'https_required';
+  const guestToken = session?.guest_token_available !== false;
+  const refusal = guest ? undefined : NO_SIGN_IN[session?.reason || ''];
+  const refused = refusal && (guestToken ? `${refusal} You can still use a guest token.` : refusal);
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -96,24 +104,24 @@ export function OwnerSignIn() {
           {guest ? 'USE A GUEST TOKEN' : 'SIGN IN TO NERVA'}
         </div>
         <div style={{ fontSize: 'var(--n-fs-label)', lineHeight: 1.45, color: 'var(--ink-2)' }}>
-          {httpsRequired && !guest ? HTTPS_REQUIRED : guest
+          {refused || (guest
             ? 'Paste the user token the owner gave you. It is kept in this browser only.'
-            : 'This hub is reached over the network. Enter the owner secret (the admin token) to open a session in this browser.'}
+            : 'This hub is reached over the network. Enter the owner secret (the admin token) to open a session in this browser.')}
         </div>
-        <input type="password" autoFocus autoComplete="current-password" value={secret}
+        {refused ? null : <input type="password" autoFocus autoComplete="current-password" value={secret}
           aria-label={guest ? 'Guest token' : 'Owner secret'}
           placeholder={guest ? 'guest token' : 'owner secret'}
           onChange={(e) => setSecret(e.target.value)}
           style={{ padding: '9px 10px', background: 'var(--void-2)', color: 'inherit',
-            border: '1px solid var(--panel-line)', borderRadius: 4, fontFamily: 'var(--font-mono)' }} />
+            border: '1px solid var(--panel-line)', borderRadius: 4, fontFamily: 'var(--font-mono)' }} />}
         {error ? <div role="alert" style={{ fontSize: 'var(--n-fs-label)', color: 'var(--red)' }}>{error}</div> : null}
-        <button className="tool-btn" type="submit" disabled={busy || !secret.trim()}
-          style={{ justifyContent: 'center' }}>{busy ? 'SIGNING IN…' : guest ? 'USE TOKEN' : 'SIGN IN'}</button>
-        <button type="button" onClick={() => { setGuest(!guest); setError(''); setSecret(''); }}
+        {refused ? null : <button className="tool-btn" type="submit" disabled={busy || !secret.trim()}
+          style={{ justifyContent: 'center' }}>{busy ? 'SIGNING IN…' : guest ? 'USE TOKEN' : 'SIGN IN'}</button>}
+        {guestToken || guest ? <button type="button" onClick={() => { setGuest(!guest); setError(''); setSecret(''); }}
           style={{ background: 'none', border: 0, color: 'var(--ink-2)', fontSize: 'var(--n-fs-meta)', cursor: 'pointer',
             textDecoration: 'underline' }}>
           {guest ? 'Sign in as the owner instead' : 'I have a guest token'}
-        </button>
+        </button> : null}
       </form>
     </div>
   );

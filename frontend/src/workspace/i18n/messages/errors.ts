@@ -20,6 +20,7 @@ export const errors = defineMessages({
 
     'error.auth_required': 'Sesiunea ta s-a încheiat. Conectează-te din nou.',
     'error.csrf_failed': 'Cererea a fost refuzată din motive de securitate. Reîncarcă pagina și încearcă din nou.',
+    'error.https_required': 'De pe alt dispozitiv te poți conecta doar prin HTTPS. Deschide adresa care începe cu https://.',
     'error.forbidden': 'Nu ai drepturi pentru această acțiune.',
     'error.not_found': 'Elementul nu mai există sau nu îți este disponibil.',
     'error.invalid_request': 'Unele date nu sunt valide. Verifică formularul.',
@@ -120,6 +121,7 @@ export const errors = defineMessages({
 
     'error.auth_required': 'Your session has ended. Please sign in again.',
     'error.csrf_failed': 'The request was refused for security reasons. Reload the page and try again.',
+    'error.https_required': 'From another device you can sign in only over HTTPS. Open the address that starts with https://.',
     'error.forbidden': 'You do not have permission for this action.',
     'error.not_found': 'This item no longer exists or is not available to you.',
     'error.invalid_request': 'Some details are not valid. Check the form.',

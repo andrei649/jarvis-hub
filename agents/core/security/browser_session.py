@@ -18,12 +18,16 @@ Workspace session (``agents/core/workspace/auth.py``) cut down to the single own
   the store keeps the credential's hash and the hub re-checks it on every use.
 * **CSRF.** Cookie authentication needs *positive* browser evidence of the same origin:
   ``Sec-Fetch-Site: same-origin`` (with any ``Origin`` matching), or, from a browser that
-  sends no ``Sec-Fetch-Site``, an ``Origin`` equal to the hub's own. A request with
-  neither header (curl, a replayed cookie) is not cookie-authenticated, and the CSRF
-  token is never handed out without that evidence. A mutating request must also echo
-  the session's synchronizer token in ``X-CSRF-Token``. A request that authenticates
-  with a header token never consults the cookie, so the existing token routes do not
-  become CSRF-able because a cookie exists.
+  sends no ``Sec-Fetch-Site``, an ``Origin`` equal to the hub's own. A browser sends no
+  ``Origin`` on a read, so a networked HUD page states its own address on the guarded
+  reads its scripts make, in :data:`PAGE_ORIGIN_HEADER` (another site cannot add that
+  header without a preflight the hub refuses). An address that is not the hub's rules the
+  cookie out everywhere; one that is counts as evidence only on a plain-HTTP read, where
+  browsers send no ``Sec-Fetch-Site`` either. A request with none of these (curl, a
+  replayed cookie) is not cookie-authenticated, and the CSRF token is never handed out
+  without that evidence. A mutating request must also echo the session's synchronizer token
+  in ``X-CSRF-Token``. A request that authenticates with a header token never consults the
+  cookie, so the existing token routes do not become CSRF-able because a cookie exists.
 * **Transport.** Over plain HTTP a browser sends a cookie to every port of the host, so
   any other service there could read and replay it. Browser sign-in from another
   device is therefore refused over plain HTTP unless the owner sets
@@ -32,8 +36,11 @@ Workspace session (``agents/core/workspace/auth.py``) cut down to the single own
   own machine is a loopback client that opened a loopback name (:func:`on_this_machine`):
   a local forwarder that adds no forwarding headers (an SSH or ``socat`` port forward,
   Windows ``netsh interface portproxy``) relays network browsers from loopback too, and
-  only the name they opened — the LAN address, a listed name — tells them apart. The same
-  rule decides whether a cookie counts on each request.
+  only the name they opened — the LAN address, a listed name — tells them apart. A proxy
+  that rewrites ``Host`` to loopback hides that name, so the page's own address (its
+  ``Origin``, or :data:`PAGE_ORIGIN_HEADER`) must be a loopback one too. The same
+  rule decides whether a cookie counts on each request, and Nerva Workspace sign-in
+  (``agents/core/workspace/auth.py``) follows it.
 * **Throttling.** Failed sign-ins are counted per client address: the 6th within 15
   minutes from one address is refused before its secret is checked. Failures from all
   addresses together (30 per 15 minutes) never refuse a *correct* secret — that would
@@ -67,6 +74,7 @@ import time
 from ipaddress import ip_address
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from agents.core.host_policy import LOOPBACK_NAMES, normalize_host
 from agents.core.paths import data_path
@@ -75,6 +83,10 @@ SESSION_COOKIE = "nerva_session"
 HOST_SESSION_COOKIE = "__Host-nerva_session"
 COOKIE_NAMES = (HOST_SESSION_COOKIE, SESSION_COOKIE)
 CSRF_HEADER = "x-csrf-token"
+#: The page's own ``location.origin``, sent by the scripts of a networked page (see the
+#: docstring). An ``EventSource`` and a download or image the browser fetches itself cannot
+#: carry it, so over plain HTTP those reads have no evidence and no cookie counts for them.
+PAGE_ORIGIN_HEADER = "x-nerva-page-origin"
 MUTATING_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 
 ABSOLUTE_SECONDS = 7 * 86400
@@ -95,7 +107,7 @@ MAX_USER_AGENT = 300
 
 def token_hash(token: str) -> str:
     """SHA-256 hex of a session token or an owner secret (what the store keeps)."""
-    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+    return hashlib.sha256(token.encode("utf-8", "surrogatepass")).hexdigest()
 
 
 class Throttled(Exception):
@@ -356,22 +368,34 @@ def _expected_origin(request) -> str:
     return f"{scheme}://{base.netloc}".lower()
 
 
+def _is_own_origin(request, origin: str) -> bool:
+    expected = _expected_origin(request)
+    return bool(expected) and origin.strip().rstrip("/").lower() == expected
+
+
+def page_origin_matches(request) -> bool:
+    """False when the page states an address (:data:`PAGE_ORIGIN_HEADER`) that is not this
+    hub's own: a proxy on the way changed the name the browser opened."""
+    stated = _headers(request).get(PAGE_ORIGIN_HEADER)
+    return stated is None or _is_own_origin(request, stated)
+
+
 def same_origin(request) -> bool:
     """Browser evidence says same-origin, or there is no browser evidence at all.
 
     The lenient check for sign-in and sign-out only (they need no session): a
     ``same-site``/``cross-site`` ``Sec-Fetch-Site`` is refused, and an ``Origin``, when
-    sent, must equal this hub's own. A request with neither header is not from a browser
-    page (curl, the CLI). Cookie *use* needs :func:`positive_same_origin` instead."""
+    sent, must equal this hub's own, as must the address the page states. A request with
+    none of these is not from a browser page (curl, the CLI). Cookie *use* needs
+    :func:`positive_same_origin` instead."""
     headers = _headers(request)
     site = (headers.get("sec-fetch-site") or "").strip().lower()
     if site and site not in ("same-origin", "none"):
         return False
     origin = headers.get("origin")
-    if origin is not None:
-        expected = _expected_origin(request)
-        return bool(expected) and origin.strip().rstrip("/").lower() == expected
-    return True
+    if origin is not None and not _is_own_origin(request, origin):
+        return False
+    return page_origin_matches(request)
 
 
 def positive_same_origin(request) -> bool:
@@ -379,23 +403,42 @@ def positive_same_origin(request) -> bool:
 
     ``Sec-Fetch-Site: same-origin`` (and any ``Origin`` sent with it matching), or — from
     a browser that sends no ``Sec-Fetch-Site`` — an ``Origin`` equal to this hub's own.
-    ``none`` (a typed URL, a bookmark) and a request with neither header are not
-    evidence: cookie authentication and the CSRF token need this to be true."""
+    A page that states another address is refused whatever else it sends: its writes
+    could never pass, so its reads do not either.
+    On a plain-HTTP read, where browsers send neither, the address the HUD states
+    (:data:`PAGE_ORIGIN_HEADER`) equal to this hub's own: a browser lets only this
+    origin's pages add that header. ``none`` (a typed URL, a bookmark) and a request with
+    no such header are not evidence: cookie authentication and the CSRF token need this
+    to be true."""
+    if not page_origin_matches(request):
+        return False
     headers = _headers(request)
     site = (headers.get("sec-fetch-site") or "").strip().lower()
     origin = headers.get("origin")
-    expected = _expected_origin(request)
-    origin_ok = origin is not None and bool(expected) \
-        and origin.strip().rstrip("/").lower() == expected
+    origin_ok = origin is not None and _is_own_origin(request, origin)
     if site:
         return site == "same-origin" and (origin is None or origin_ok)
-    return origin_ok
+    if origin is not None:
+        return origin_ok
+    return not is_https(request) and _method(request) not in MUTATING_METHODS \
+        and PAGE_ORIGIN_HEADER in headers
 
 
 def insecure_signin_allowed() -> bool:
     """The owner's explicit opt-in to browser sign-in over plain HTTP from the network."""
     from agents.core.env_config import env_flag
     return env_flag(INSECURE_SIGNIN_ENV, False)
+
+
+def _loopback_name(host: str) -> bool:
+    if not host:
+        return False
+    if host in LOOPBACK_NAMES or host.endswith(".localhost"):
+        return True
+    try:
+        return ip_address(host).is_loopback
+    except ValueError:
+        return False
 
 
 def loopback_origin(request) -> bool:
@@ -405,16 +448,25 @@ def loopback_origin(request) -> bool:
     which only the same machine can open), any other loopback IP literal, and every
     ``*.localhost`` name (browsers resolve those to their own loopback, RFC 6761; the
     per-profile ``nerva-<id>.localhost`` origin is one). An empty or unreadable ``Host``
-    is not."""
-    host = normalize_host(str(_headers(request).get("host") or ""))
-    if not host:
+    is not. When the request also carries the page's address (``Origin`` or
+    :data:`PAGE_ORIGIN_HEADER`), that must name loopback too: a proxy that rewrites
+    ``Host`` leaves those alone."""
+    headers = _headers(request)
+    if not _loopback_name(normalize_host(str(headers.get("host") or ""))):
         return False
-    if host in LOOPBACK_NAMES or host.endswith(".localhost"):
-        return True
+    for name in ("origin", PAGE_ORIGIN_HEADER):
+        page = headers.get(name)
+        if page is not None and not _loopback_name(_page_host(page)):
+            return False
+    return True
+
+
+def _page_host(origin: str) -> str:
+    """The host of a page address, ``""`` when it is not one (``null``, garbage)."""
     try:
-        return ip_address(host).is_loopback
+        return normalize_host(urlsplit(origin.strip()).netloc)
     except ValueError:
-        return False
+        return ""
 
 
 def on_this_machine(request, *, loopback: bool) -> bool:
@@ -440,6 +492,23 @@ def transport_ok(request, *, loopback: bool) -> bool:
     (:data:`INSECURE_SIGNIN_ENV`)."""
     return is_https(request) or on_this_machine(request, loopback=loopback) \
         or insecure_signin_allowed()
+
+
+def sign_in_refusal(request, *, loopback: bool, configured: bool) -> str:
+    """Why this browser cannot open or use an owner session here, ``""`` when it can.
+
+    ``POST /api/auth/login`` refuses with it before it reads the body, and the session read
+    shows it, so the reason shown is the one sign-in gives. ``origin_mismatch``: the page's
+    address is not the one the hub is reached by (a proxy rewrites ``Host``, or does not say
+    the page is HTTPS), so every write from it is refused as cross-origin.
+    ``no_owner_credential``: no owner secret works now (*configured* false: none was set up,
+    or the last one expired or was revoked), so nothing opens a session and no cookie counts.
+    ``https_required``: the transport rule (:func:`transport_ok`)."""
+    if not same_origin(request):
+        return "origin_mismatch"
+    if not configured:
+        return "no_owner_credential"
+    return "" if transport_ok(request, loopback=loopback) else "https_required"
 
 
 def is_json(request) -> bool:

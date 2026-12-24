@@ -1843,8 +1843,8 @@ per hour per IP and 50 per hour overall → `429 too_many_attempts`.
 arrived as `https` (behind a proxy that needs `JARVIS_TRUSTED_PROXIES`, so the hub believes
 `X-Forwarded-Proto`). A recognized boolean forces it (`1` → always `Secure`, `0` → never);
 anything else falls back to `auto` with one warning naming the variable. **Set it to `1`
-on every proxied pilot install**; on plain http a browser then refuses the cookie, so
-sign-in loops instead of silently working without TLS.
+on every proxied pilot install**. Sign-in over plain http from another device is refused
+(`https_required`) whatever this says, unless `JARVIS_ALLOW_INSECURE_SIGNIN=1`.
 
 ### `NERVA_WORKSPACE_SSO_HEADER` · `NERVA_WORKSPACE_SSO_SECRET`
 
@@ -2679,7 +2679,7 @@ unreadable value whichever way it points.
 | `JARVIS_BROWSER_BROKER_ALLOW_LOOPBACK_HTTP` | On accepts browser artifact transfers over plain HTTP from loopback | on | off | refuses to start |
 | `DEV_MODE` | On serves developer-only routes | off | off | stays off |
 | `JARVIS_ALLOW_INSECURE_BIND` | On accepts a network bind with no token | off | off | stays off |
-| `JARVIS_ALLOW_INSECURE_SIGNIN` | On allows browser sign-in over plain HTTP from the network | off | off | stays off |
+| `JARVIS_ALLOW_INSECURE_SIGNIN` | On allows browser sign-in over plain HTTP from the network, for the owner and for Nerva Workspace | off | off | stays off |
 | `JARVIS_DISABLE_CSP` | On serves the HUD without its Content-Security-Policy | off | off | stays off |
 | `JARVIS_METRICS_ALLOW_ANY_HOST` | On answers `/metrics` under any Host name | off | off | stays off |
 | `JARVIS_CHANNEL_OPEN` | On lets a chat bot with no allowlist and pairing off answer anyone | off | off | refuses to start |

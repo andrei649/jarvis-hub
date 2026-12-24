@@ -69,7 +69,8 @@ class TokenStore:
     def _hash(token: str) -> str:
         # Tokens carry 256 bits of entropy, so a hash lookup is a safe verification
         # primitive: an attacker can't produce a raw token whose SHA-256 collides.
-        return hashlib.sha256(token.encode()).hexdigest()
+        # Any text is hashed, half a surrogate pair included: a wrong token never raises.
+        return hashlib.sha256(token.encode("utf-8", "surrogatepass")).hexdigest()
 
     def issue(self, scope: str, ttl_days: Optional[float] = None, label: str = "") -> str:
         """Mint a token of *scope*; store only its hash; return the raw token ONCE."""

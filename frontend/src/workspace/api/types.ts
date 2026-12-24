@@ -89,6 +89,9 @@ export interface AdminDepartment extends Department {
 export interface SessionInfo {
   enabled: true;
   setup_required: boolean;
+  /** Whether this browser may sign in from where it is; `reason` says why not. */
+  sign_in_available: boolean;
+  reason?: 'https_required' | 'origin_mismatch';
   sso_available: boolean;
   authenticated: boolean;
   user?: WorkspaceUser;

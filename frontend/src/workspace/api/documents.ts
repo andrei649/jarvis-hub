@@ -5,7 +5,7 @@
    reflects bytes actually sent. The server extracts and indexes before it answers, so once the
    last byte is out the caller is told (`onSent`) and can say "processing" truthfully. */
 import { appUrl } from '../../base-path';
-import { api, getCsrfToken, query, reportSessionFailure, toApiError, WorkspaceApiError } from './client';
+import { api, baseHeaders, query, reportSessionFailure, toApiError, WorkspaceApiError } from './client';
 import { unwrapOne } from './shape';
 import type { DocumentDetail, DocumentStatus, DocumentsResponse, WorkspaceDocument } from './types';
 
@@ -75,10 +75,8 @@ export function uploadDocument(file: File, target: UploadTarget, opts: UploadOpt
     if (opts.signal?.aborted) { reject(abortError()); return; }
     const xhr = new XMLHttpRequest();
     xhr.open('POST', appUrl(`/api/workspace/documents${query({ department_id: target, filename: file.name })}`));
-    xhr.setRequestHeader('Accept', 'application/json');
-    xhr.setRequestHeader('Content-Type', file.type || 'application/octet-stream');
-    const csrf = getCsrfToken();
-    if (csrf) xhr.setRequestHeader('X-CSRF-Token', csrf);
+    const headers = baseHeaders('POST', { Accept: 'application/json', 'Content-Type': file.type || 'application/octet-stream' });
+    for (const [name, value] of Object.entries(headers)) xhr.setRequestHeader(name, value);
     xhr.upload.onprogress = (event) => { if (event.lengthComputable) opts.onProgress?.(event.loaded, event.total); };
     xhr.upload.onload = () => opts.onSent?.();
     xhr.onload = () => {

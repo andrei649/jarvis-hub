@@ -444,6 +444,9 @@ WsAdmin = Annotated[WorkspaceUser, Depends(ws_admin_guard)]
 Enabled = Annotated[None, Depends(ws_enabled)]
 def client_ip(request) -> str               # see Appendix A (trusted proxies)
 def check_public_origin(request) -> None    # public POSTs: same-origin rule + JSON content type
+def transport_ok(request) -> bool           # the owner sign-in's transport rule (§6 Transport)
+def check_transport(request) -> None        # 403 https_required where transport_ok is false
+def sign_in_refusal(request) -> str         # "" | "https_required" | "origin_mismatch"
 def reserve_login_attempt(conn, *, email: str, ip: str) -> int
     # in ONE BEGIN IMMEDIATE: the throttle check (429 too_many_attempts) and a failure row stored up
     # front, so a parallel burst cannot outrun the limit while scrypt runs; returns the row id
@@ -685,6 +688,22 @@ headers; `FakeEngine(reply=..., *, stream=True, fail=None, delay=0, …)` (keywo
   covered by the token and the Origin rule.) Idle and absolute expiry per §3. A new session on every
   login, accept and setup; password change revokes all other sessions; disabling a user or changing
   their role revokes all of theirs.
+- **Transport (H509).** A session is opened and honoured only over HTTPS (directly or through a
+  proxy listed in `JARVIS_TRUSTED_PROXIES`), for a browser on the hub's own machine (a loopback
+  client whose `Host`, and `Origin` when sent, name loopback), or anywhere once the owner sets
+  `JARVIS_ALLOW_INSECURE_SIGNIN=1`: the rule of the hub's own sign-in,
+  `browser_session.transport_ok`, not a second one. Elsewhere `/setup`, `/login`, `/login/sso`,
+  `/invites/lookup` and `/invites/accept` answer `403 https_required` before the body is read (no
+  attempt row, no audit row, the link and the setup code stay usable), and `resolve_session`
+  ignores a cookie without touching the database. `GET /session` says so up front:
+  `sign_in_available` false with a `reason`, from the checks a sign-in runs, in its order:
+  `origin_mismatch` when a proxy changes the address the page was opened by and the browser sends
+  no `Sec-Fetch-Site` (the sign-in would answer `csrf_failed`), else `https_required`;
+  `sso_available` is false there too. The SPA then shows what to change in place of a form, and on
+  an `https://` page names the proxy. The SPA states
+  `location.origin` in `X-Nerva-Page-Origin` on every request it makes from a networked page,
+  because a read carries no `Origin`; without it a proxy that rewrites `Host` to loopback, or does
+  not say the page is HTTPS, would show a form that always fails.
 - **CSRF.** Synchronizer token: each session row holds `csrf_token`, returned in the JSON of
   `GET /session`, `/login`, `/setup`, `/invites/accept`, `/login/sso`. Every authenticated mutating
   request must send `X-CSRF-Token` equal to it (compare_digest) → `403 csrf_failed`. In addition, every
@@ -917,7 +936,7 @@ hub's generic handler defers to it there). Ids in paths are bounded `1..MAX_ID`.
 **S1 — `routers/workspace_auth.py`**
 | Method & path | G | Body → Response |
 |---|---|---|
-| GET `/session` | P | → `{enabled:true, setup_required, sso_available, authenticated, user?, org?, csrf_token?, departments?}` |
+| GET `/session` | P | → `{enabled:true, setup_required, sign_in_available, reason?, sso_available, authenticated, user?, org?, csrf_token?, departments?}` |
 | POST `/setup` | P | `{setup_code, org_name, name, email, password, locale}` → 201 `{user, org, csrf_token}` + cookie; creates dept „General" with the admin in it; 409 `already_setup`, 403 `invalid_setup_code` |
 | POST `/login` | P | `{email, password}` → `{user, org, csrf_token}` + cookie |
 | POST `/login/sso` | P | — → as login; 404 `sso_disabled`, 401 `sso_no_identity`, 401 `invalid_credentials` |
@@ -1647,7 +1666,9 @@ traceback.
   is `https://host/nerva/`. Redirects must prefix root_path; cookie Path = `root_path + '/api/workspace'`.
 - `X-Forwarded-Proto` is applied by `_ForwardedProtoMiddleware` only from `JARVIS_TRUSTED_PROXIES`
   peers; minimal test apps lack it → use `TestClient(app, base_url='https://testserver')` to test
-  Secure (httpx drops Secure cookies over http, so keep `auto` in http tests).
+  Secure (httpx drops Secure cookies over http, so keep `auto` in http tests). The `ws` fixture sets
+  `JARVIS_ALLOW_INSECURE_SIGNIN=1` because the test client is a network peer on plain HTTP;
+  `tests/test_h509_signin_capabilities.py` proves the default without it.
   `TestClient(app, client=('127.0.0.1', 50000))` + `monkeypatch.setenv('JARVIS_TRUSTED_PROXIES',
   '127.0.0.1')` tests SSO; the default client host `testclient` is never trusted.
 - `client_ip(request)`: `peer = request.client.host if request.client else ''`; only if one of

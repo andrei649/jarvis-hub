@@ -394,7 +394,8 @@ Ce asigură fișierul (varianta A, conturi locale):
   `X-Forwarded-Proto`, ignorând valorile trimise de client. Cu `JARVIS_TRUSTED_PROXIES=127.0.0.1`
   hub-ul crede aceste antete doar de la Caddy: vede adresa reală a clientului (folosită la
   limitarea încercărilor și în audit) și schema `https` (linkurile de invitație încep cu
-  `https://`, cookie-ul primește `Secure`).
+  `https://`, cookie-ul primește `Secure`). Fără această variabilă hub-ul nu poate ști că
+  utilizatorul a venit prin HTTPS și refuză autentificarea (`403 https_required`).
 - **`JARVIS_ALLOWED_HOSTS=nerva.firma.ro`:** fără el, garda anti-DNS-rebinding a hub-ului răspunde
   `400 host not allowed` pentru orice nume care nu e loopback sau IP.
 - **Răspunsurile în flux (SSE)** ale asistentului sunt transmise imediat; Caddy nu le tamponează.
@@ -1037,6 +1038,7 @@ sunt câmpurile `status`, `error_code`, `error_reason` și `delivery_state` din
 | `429 too_many_attempts` la autentificare | 5 eșecuri pentru acel email (sau 20 de la acea adresă) în 15 min. Blocarea se ridică singură pe măsură ce fereastra avansează (`retry_after_seconds`); un succes resetează contorul emailului. O parolă uitată: `reset-link` (§16). |
 | Toți utilizatorii par să vină de la `127.0.0.1` și se blochează unii pe alții | `JARVIS_TRUSTED_PROXIES` lipsește: hub-ul nu crede antetele Caddy. Setați-l la `127.0.0.1` și reporniți. |
 | Linkurile de invitație încep cu `http://` | La fel: `X-Forwarded-Proto` nu e crezut fără `JARVIS_TRUSTED_PROXIES`. |
+| `403 https_required`, ecranul „Conexiunea nu este securizată” sau „Conectarea nu este posibilă de la această adresă” | Primul ecran: pagina e deschisă prin `http://` de pe alt dispozitiv. Al doilea: pagina e pe HTTPS, dar proxy-ul nu trimite `X-Forwarded-Proto` (sau, cu un browser vechi, schimbă `Host`), ori `JARVIS_TRUSTED_PROXIES` lipsește și hub-ul nu îl crede. Folosiți adresa `https://`, setați proxy-ul să transmită `Host` și `X-Forwarded-Proto`, puneți adresa lui în `JARVIS_TRUSTED_PROXIES` și numele site-ului în `JARVIS_ALLOWED_HOSTS` (altfel, odată ce `Host` ajunge la hub, fiecare pagină răspunde `400 host not allowed`), apoi reporniți. Pe serverul însuși, `http://127.0.0.1:8080` funcționează. `JARVIS_ALLOW_INSECURE_SIGNIN=1` permite HTTP simplu, dar parolele și sesiunile circulă atunci necriptat: nu îl folosiți într-un pilot. |
 | `400 host not allowed` | Numele nu e în `JARVIS_ALLOWED_HOSTS`. |
 | `403 csrf_failed` | Pagina e servită de pe alt nume decât API-ul, sau o extensie/proxy modifică `Origin`. Folosiți un singur nume pentru tot. |
 | Cookie-ul nu „ține” (autentificare în buclă) | `NERVA_WORKSPACE_COOKIE_SECURE=1` pe HTTP simplu: browserul refuză un cookie `Secure`. Accesați prin HTTPS. |

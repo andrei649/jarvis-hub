@@ -14,6 +14,13 @@ on every mutating request. Independently, a mutating request that a browser mark
 cross-origin (``Origin`` / ``Sec-Fetch-Site``) is refused before anything else, which
 also protects the public login/setup routes that have no session yet.
 
+Transport. A browser sends a cookie to every port of the host over plain HTTP, so a
+session is opened and honoured only where the owner's own sign-in allows one
+(:func:`browser_session.transport_ok`): HTTPS, directly or through a proxy listed in
+``JARVIS_TRUSTED_PROXIES``, a browser on the hub's own machine, or anywhere once the owner
+sets ``JARVIS_ALLOW_INSECURE_SIGNIN=1``. :func:`check_transport` runs before a password,
+setup code or invite token is read; :func:`resolve_session` ignores a cookie elsewhere.
+
 Throttling. Failed logins are counted per lower-cased email (existing or not, so the
 answer never tells which accounts exist) and per IP. Each attempt is counted *before*
 its password is verified (:func:`reserve_login_attempt`), so a burst of parallel
@@ -34,6 +41,7 @@ from typing import Annotated
 from fastapi import Depends, Request, Response
 
 from agents.core import proxy_trust
+from agents.core.security import browser_session
 from agents.core.workspace import audit, config, db, identity
 from agents.core.workspace.db import Db
 from agents.core.workspace.errors import WorkspaceError
@@ -47,6 +55,7 @@ PROXY_KEY_HEADER = "X-Nerva-Proxy-Secret"
 MUTATING_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 TOUCH_INTERVAL_SECONDS = 60
 MAX_USER_AGENT = 300
+_LOOPBACK_CLIENTS = frozenset({"127.0.0.1", "::1", "localhost"})
 
 LOGIN_WINDOW_SECONDS = 15 * 60
 LOGIN_EMAIL_LIMIT = 5
@@ -105,12 +114,15 @@ def _same_origin(request: Request) -> bool:
     ``Sec-Fetch-Site`` is computed by the browser and cannot be set by page script, so
     ``same-origin``/``none`` is trusted even when a misconfigured proxy makes ``Origin``
     look different from ``base_url``. Without either header the caller is not a
-    browser (curl, the CLI, tests) and CSRF does not apply.
+    browser (curl, the CLI, tests) and CSRF does not apply. On a read, which carries no
+    ``Origin``, the address the page states stands in for the one its writes will send.
     """
     site = request.headers.get("sec-fetch-site", "").strip().lower()
     if site in ("same-origin", "none"):
         return True
     origin = request.headers.get("origin")
+    if origin is None and not site:
+        origin = request.headers.get(browser_session.PAGE_ORIGIN_HEADER)
     if origin is not None:
         return origin.strip().rstrip("/").lower() == _expected_origin(request)
     return not site
@@ -132,6 +144,41 @@ def check_public_origin(request: Request) -> None:
     content_type = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
     if content_type != "application/json":
         raise WorkspaceError("unsupported_media_type", "send application/json", 415)
+
+
+def _from_loopback(request: Request) -> bool:
+    """The real client address is this machine's loopback. Forwarding headers from a peer
+    that is not a listed proxy, or an unreadable list, name nobody (fails closed, HF-7)."""
+    peer = request.client.host if request.client else ""
+    headers = request.headers
+    if not any(name in headers for name in ("x-forwarded-for", "x-real-ip", "forwarded")):
+        return peer in _LOOPBACK_CLIENTS
+    try:
+        origin = proxy_trust.forwarded_client(
+            peer, xff=headers.get("x-forwarded-for", ""), x_real_ip=headers.get("x-real-ip", ""))
+    except ValueError:
+        return False
+    return origin in _LOOPBACK_CLIENTS
+
+
+def transport_ok(request: Request) -> bool:
+    """Whether a session may be opened or used on this transport (the owner sign-in's rule)."""
+    return browser_session.transport_ok(request, loopback=_from_loopback(request))
+
+
+def sign_in_refusal(request: Request) -> str:
+    """Why this browser cannot sign in from here (``GET /session``), ``""`` when it can: the
+    checks a sign-in runs, in its order (:func:`check_public_origin`, :func:`check_transport`)."""
+    if not _same_origin(request):
+        return "origin_mismatch"
+    return "" if transport_ok(request) else "https_required"
+
+
+def check_transport(request: Request) -> None:
+    """``403 https_required`` where a session cookie would cross the network in the clear."""
+    if not transport_ok(request):
+        raise WorkspaceError(
+            "https_required", "sign-in from another device needs HTTPS", 403)
 
 
 # ── cookies and sessions ─────────────────────────────────────────────────────────────
@@ -237,11 +284,12 @@ def resolve_session(conn: sqlite3.Connection,
                     request: Request) -> tuple[sqlite3.Row, WorkspaceUser] | None:
     """The live session and active user behind the request's cookie, or ``None``.
 
+    A cookie that arrived where :func:`transport_ok` says no does not count.
     Side effects, each in its own short transaction: ``last_seen_at`` is refreshed at
     most every 60 s, and an SSO session whose proxy-asserted email changed is revoked.
     """
     id_hash = current_session_hash(request)
-    if id_hash is None:
+    if id_hash is None or not transport_ok(request):
         return None
     row = conn.execute("SELECT * FROM sessions WHERE id_hash = ?", (id_hash,)).fetchone()
     stamp = db.now()
