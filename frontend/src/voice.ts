@@ -283,7 +283,11 @@ export function useVoice({ lang = 'ro', mode = 'hands-free', ttsSource = 'server
   async function transcribe(blob) {
     if (!blob || blob.size < 1400) return '';   // too short to be real speech
     const res = await fetch(appUrl(`/api/voice/stt?lang=${encodeURIComponent(langRef.current)}`), { method: 'POST', headers: tok({ 'Content-Type': blob.type || 'audio/webm' }), body: blob });
-    if (res.status === 503) { setCaps((c) => ({ ...(c || {}), stt: false })); throw new Error('local STT not installed (pip install faster-whisper)'); }
+    if (res.status === 503) {
+      const why = await res.json().then((b) => b && b.stt_error, () => null);     // installed, and its model did not load
+      setCaps((c) => ({ ...(c || {}), stt: false, stt_error: why || null }));
+      throw new Error(why || 'local STT not installed (pip install faster-whisper)');
+    }
     if (!res.ok) throw new Error('stt ' + res.status);
     const d = await res.json();
     const t = (d && d.text || '').trim();
@@ -555,7 +559,7 @@ export function useVoice({ lang = 'ro', mode = 'hands-free', ttsSource = 'server
     const restart = activeRef.current && hold && !busyRef.current;
     if (activeRef.current && !restart) return;
     if (micMutedRef.current) { setError('Mic is muted — unmute Nerva to use voice'); setStat('error'); return; }
-    if (caps && caps.stt === false) { setError('Local speech-to-text not installed on the server (pip install faster-whisper)'); setStat('error'); return; }
+    if (caps && caps.stt === false) { setError(caps.stt_error || 'Local speech-to-text not installed on the server (pip install faster-whisper)'); setStat('error'); return; }
     if (restart) stopRef.current();
     setError(null); setMicHolder(null);
     const gen = ++startGenRef.current;

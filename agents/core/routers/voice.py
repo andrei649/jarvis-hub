@@ -51,7 +51,8 @@ NOTHING_TO_SAY = "nothing_to_say"
 #: What ``/tts`` answers when no server-side TTS path exists at all.
 NO_TTS = ("no TTS engine: edge-tts not installed. Run: pip install edge-tts — or, for Piper, pip install "
           "piper-tts and put a voice's <name>.onnx with its <name>.onnx.json in <data>/voice/piper (or the "
-          "directory voice.piper_model_dir names). With voice.local_only on, only Piper, Kokoro or XTTS speak.")
+          "directory voice.piper_model_dir names); or, for Kokoro (English), pip install kokoro-onnx and put "
+          "kokoro-v1.0.onnx with voices-v1.0.bin in <data>/voice/kokoro. With voice.local_only on, only Piper, Kokoro or XTTS speak.")
 _MEDIA_TYPES = {".wav": "audio/wav", ".ogg": "audio/ogg", ".flac": "audio/flac", ".mp3": "audio/mpeg"}
 
 
@@ -91,6 +92,10 @@ async def tts_endpoint(req: TTSRequest):
                 ready = await asyncio.to_thread(command_ready, "tts", provider_id=provider_id)
                 if not ready.ok:
                     return JSONResponse({"error": "named TTS provider unavailable"}, status_code=503)
+            if engine.last_refusal:
+                # No engine here speaks the reply's language: a setup answer, not a crash.
+                return JSONResponse({"error": engine.last_refusal, "reason": "language_not_supported"},
+                                    status_code=503)
             return JSONResponse({"error": "TTS synthesis failed"}, status_code=500)
         # Read whole and deleted before the answer starts, so a client that leaves
         # mid-download cannot leave the clip behind.
@@ -158,10 +163,13 @@ async def tts_stream_endpoint(req: TTSRequest):
                     except Exception:
                         logger.warning("tts/stream: cannot read chunk %s", path)
                         audio = b""
-                header = _json.dumps({
+                head = {
                     "idx": idx, "text": sentence, "lang": req.lang,
                     "bytes": len(audio), "done": False,
-                })
+                }
+                if not audio and engine.last_refusal:
+                    head["error"] = engine.last_refusal
+                header = _json.dumps(head)
                 yield header.encode("utf-8") + b"\n" + audio
         except Exception:
             logger.exception("tts/stream error")
@@ -219,6 +227,18 @@ def _stt_engine():
     return _STT_ENGINE
 
 
+def whisper_load_error() -> Optional[str]:
+    """Why Whisper did not load, or None (it did, or nobody has spoken yet). The engine of these routes
+    answers for itself; before it is built, the last attempt of another one (the hub's own microphone,
+    `VoicePipeline`) or a package that does not import answers."""
+    if _STT_ENGINE is None:
+        from agents.core.voice import local_providers
+
+        return local_providers.whisper_load_error()
+    error = getattr(_STT_ENGINE, "load_error", None)
+    return error if isinstance(error, str) else None
+
+
 @router.post("/api/voice/stt", dependencies=[Depends(user_guard)])
 async def stt_endpoint(request: Request, lang: Optional[str] = Query(None)):
     """Transcribe a raw audio body (browser MediaRecorder blob) via local Whisper.
@@ -235,11 +255,11 @@ async def stt_endpoint(request: Request, lang: Optional[str] = Query(None)):
     from agents.core.voice import local_providers
     # H613: the approved STT command transcribes when Whisper is absent — as
     # voice.stt_engine allows (whisper: only Whisper; command: only the command).
-    if not await asyncio.to_thread(local_providers.stt_available, bool(HAS_WHISPER)):
-        return JSONResponse(
-            {"error": "faster-whisper not installed. Run: pip install faster-whisper", "stt": False},
-            status_code=503,
-        )
+    # A model that did not load is retried only by a restart; a failure of the hub's own microphone is
+    # not this engine's, so this one still tries.
+    failed = whisper_load_error() if _STT_ENGINE is not None or not HAS_WHISPER else None
+    if not await asyncio.to_thread(local_providers.stt_available, bool(HAS_WHISPER) and not failed):
+        return _no_stt(failed)
     from agents.core.settings_db import get_value
     lang = lang or get_value("voice", "stt_language", "ro")
     tmp = None
@@ -257,6 +277,10 @@ async def stt_endpoint(request: Request, lang: Optional[str] = Query(None)):
                 f.write(data)
                 tmp = f.name
             text = await engine.transcribe_async(tmp, language=lang)
+            # The first recording is what loads the model (and what opens the CUDA libraries).
+            failed = getattr(engine, "load_error", None)
+            if isinstance(failed, str) and text != "[silence]" and local_providers.is_stt_sentinel(text):
+                return _no_stt(failed)
         # 0.24 — opt-in dictation cleanup: strip fillers/stutters + apply spoken
         # punctuation. Sentinel transcripts ([silence], [STT unavailable]) pass
         # through untouched, and the removal counts stay inspectable.
@@ -275,6 +299,14 @@ async def stt_endpoint(request: Request, lang: Optional[str] = Query(None)):
                 os.unlink(tmp)
             except Exception:
                 pass
+
+
+def _no_stt(failed: Optional[str]) -> JSONResponse:
+    """503: nothing here can transcribe, because the model did not load or nothing is installed."""
+    body: dict = {"error": failed or "faster-whisper not installed. Run: pip install faster-whisper", "stt": False}
+    if failed:
+        body["stt_error"] = failed
+    return JSONResponse(body, status_code=503)
 
 
 # Which server-side voice engines this process has. Derived purely from module
@@ -340,9 +372,11 @@ async def voice_capabilities():
     HUD knows about; this reports only the server-side engines.)
     """
     engines = await _voice_engines()
-    has_whisper = engines["has_whisper"]
+    stt_error = whisper_load_error()
+    has_whisper = engines["has_whisper"] and not stt_error
     has_edge = engines["has_edge"]
-    has_kokoro = engines["has_kokoro"]
+    kokoro = await asyncio.to_thread(_kokoro_status, engines["has_kokoro"])        # its files, read per request
+    has_kokoro = kokoro["available"]
     consent_fn = engines["consent_fn"]
     last_consent_fn = engines.get("last_consent_fn")
     xtts = bool(os.getenv("XTTS_SERVER_URL"))
@@ -361,6 +395,8 @@ async def voice_capabilities():
            else bool(has_edge or has_kokoro or xtts or eleven or fish or piper["available"] or tts_command or named_tts))
     return nocache_json({
         "stt": local["stt"],                           # as voice.stt_engine allows: Whisper and/or the command
+        # why Whisper is not used although it is installed: its model did not load (known after the first try)
+        "stt_error": stt_error if local["stt_mode"] != "command" else None,
         "tts": tts,
         # an on-device TTS path exists (the command is not counted: its locality is not checked)
         "tts_local": bool(xtts or has_kokoro or piper["available"]),
@@ -376,12 +412,19 @@ async def voice_capabilities():
                     else (stt_selector if stt_command and local["stt_mode"] != "whisper" else None)),
             "xtts": xtts, "elevenlabs": eleven, "fish_audio": fish,
             "edge_tts": has_edge, "kokoro": has_kokoro,
+            "kokoro_status": {key: kokoro[key] for key in ("available", "reason", "message")},
             "piper": piper, "command": command, "named": local["named"],
             "named_error": local["provider_store_error"],
         },
-        # the voice picker: the Piper models, and the command provider when it is ready
-        "voices": piper["voices"] + (["command"] if tts_command else []) + named_tts,
+        # the voice picker: the Piper models, Kokoro's English voices, and the command provider when it is ready
+        "voices": piper["voices"] + kokoro["voices"] + (["command"] if tts_command else []) + named_tts,
     })
+
+
+def _kokoro_status(has_package: bool) -> dict:
+    from agents.core.voice import kokoro_local
+
+    return kokoro_local.status(bool(has_package))
 
 
 def _local_providers_state(has_whisper: bool = False) -> dict:

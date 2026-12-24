@@ -48,6 +48,8 @@ REASON_NO_STT = "stt_not_installed"
 REASON_EMPTY = "empty_audio"
 REASON_TOO_LARGE = "audio_too_large"
 REASON_FAILED = "stt_failed"
+#: The engine is installed and its model did not load.
+REASON_NOT_LOADED = "stt_not_loaded"
 REASON_SILENCE = "silence_or_hallucination"
 #: Not raised here: the caller fetches the bytes, so it owns this failure and
 #: builds the refusal. The reason lives here so one table explains every outcome.
@@ -147,7 +149,7 @@ class InboundVoiceReader:
         try:
             from agents.core.voice import local_providers
 
-            return local_providers.stt_available(bool(HAS_WHISPER))
+            return local_providers.stt_available(bool(HAS_WHISPER) and not _whisper_load_error())
         except Exception:  # noqa: BLE001 — a probe that fails reports no engine
             return False
 
@@ -159,7 +161,7 @@ class InboundVoiceReader:
         :meth:`__call__` consults the same method, so the two cannot disagree.
         """
         if not self.is_available:
-            return Transcript(False, reason=REASON_NO_STT)
+            return Transcript(False, reason=_no_engine_reason())
         return None
 
     async def __call__(self, audio_bytes: bytes, *, language: str = "ro") -> Transcript:
@@ -192,7 +194,7 @@ class InboundVoiceReader:
             # honest answer. Anything else bracketed is the engine failing.
             reason = REASON_SILENCE if text == SENTINEL_SILENCE else REASON_FAILED
             if text == SENTINEL_UNAVAILABLE:
-                reason = REASON_NO_STT
+                reason = _no_engine_reason()
             return Transcript(False, sha256=digest, reason=reason)
         return Transcript(True, text=text[: self.max_chars], sha256=digest)
 
@@ -213,10 +215,26 @@ class InboundVoiceReader:
         return await engine.transcribe_async(audio_bytes, language=language)
 
 
+def _whisper_load_error() -> str | None:
+    """Why the hub's Whisper model did not load, or None (it did, or nobody has tried)."""
+    from agents.core.routers.voice import whisper_load_error
+
+    return whisper_load_error()
+
+
+def _no_engine_reason() -> str:
+    """Not installed and not loading are two answers: the owner fixes them in different places."""
+    try:
+        return REASON_NOT_LOADED if _whisper_load_error() else REASON_NO_STT
+    except Exception:  # noqa: BLE001 — a probe that fails names the plain reason
+        return REASON_NO_STT
+
+
 #: One plain clause per refusal, for the sender. No handles, no host names, no
 #: exception text — the discipline `inbound_media._NOTES` set.
 NOTES: dict[str, str] = {
     REASON_NO_STT: "there is no speech engine installed here yet",
+    REASON_NOT_LOADED: "the speech engine installed here could not load its model",
     REASON_EMPTY: "the download came back empty",
     REASON_TOO_LARGE: "it is longer than I will hand to the local transcriber",
     REASON_FAILED: "the local transcriber did not manage to read it",
@@ -275,6 +293,7 @@ __all__ = [
     "REASON_EMPTY",
     "REASON_FAILED",
     "REASON_NO_STT",
+    "REASON_NOT_LOADED",
     "REASON_SILENCE",
     "REASON_TOO_LARGE",
     "SENTINEL_SILENCE",

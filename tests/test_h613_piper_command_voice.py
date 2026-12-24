@@ -437,9 +437,10 @@ async def test_local_only_tries_piper_before_edge_and_never_calls_edge(env, monk
         kokoro.append(voice)
         return "kokoro"
 
-    monkeypatch.setattr(tts_module, "HAS_KOKORO", True)
+    monkeypatch.setattr(tts_module, "kokoro_ready", lambda: True)      # the package and its model files
     monkeypatch.setattr(engine, "_speak_kokoro", fake_kokoro)
-    assert await engine.speak("Salut", lang="ro") == "kokoro"
+    assert await engine.speak("Hello", lang="en") == "kokoro"
+    assert await engine.speak("Salut", lang="ro") is None and len(kokoro) == 1     # it has no Romanian voice
     assert edge == []
 
 

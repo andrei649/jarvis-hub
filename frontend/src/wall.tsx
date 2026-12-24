@@ -368,7 +368,7 @@ export function BriefingWall({
     { k: 'local model', v: model ? 'loaded' : (llm && llm.state === 'unknown' ? null : 'none'), tone: model ? 'live' : 'off' },
     { k: 'cloud lane', v: cloud, tone: cloud === 'reported' ? 'work' : 'off' },
     { k: 'mic', v: trustEvidence && (micState === 'on' || micState === 'off') ? (micState === 'off' ? 'muted' : 'on') : null, tone: micState === 'off' ? 'bad' : 'live' },
-    { k: 'speech-to-text', v: caps ? (caps.stt ? 'ready' : 'not installed') : null, tone: caps && caps.stt ? 'live' : 'off' },
+    { k: 'speech-to-text', v: caps ? (caps.stt ? 'ready' : caps.stt_error ? 'did not load' : 'not installed') : null, tone: caps && caps.stt ? 'live' : 'off' },
     { k: 'text-to-speech', v: caps ? (caps.tts ? 'ready' : 'not installed') : null, tone: caps && caps.tts ? 'live' : 'off' },
     { k: 'strict-local', v: trustEvidence && trust ? (trust.strict_local ? 'enforced' : 'off') : null, tone: trust && trust.strict_local ? 'live' : 'off' },
     { k: 'task feed', v: sources ? (sources.tasks ? 'live' : 'no data') : null, tone: sources && sources.tasks ? 'live' : 'off' },

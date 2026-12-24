@@ -338,4 +338,21 @@ describe('VOICE PERSONA & CONSENT', () => {
       );
     });
   });
+
+  it('says why an installed speech package cannot be used', async () => {
+    serve(bundle(), wyoming(), {
+      stt: false, stt_error: 'faster-whisper is installed but its model did not load (OSError).', tts: false,
+      providers: { kokoro_status: { available: false, reason: 'model_files_missing', message: 'put voices-v1.0.bin in <data>/voice/kokoro' } },
+    });
+    render(<SupportVoicePanel />);
+    await screen.findByText('faster-whisper is installed but its model did not load (OSError).');
+    screen.getByText('Kokoro is not usable: put voices-v1.0.bin in <data>/voice/kokoro');
+  });
+
+  it('says nothing about a Kokoro nobody installed', async () => {
+    serve(bundle(), wyoming(), { stt: true, stt_error: null, tts: true, providers: { kokoro_status: { available: false, reason: 'not_installed', message: 'not installed' } } });
+    render(<SupportVoicePanel />);
+    await screen.findByText('last synthesis consent check');
+    expect(screen.queryByText(/Kokoro is not usable/)).toBeNull();
+  });
 });

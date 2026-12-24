@@ -1248,7 +1248,7 @@ function InputBar({ chatWindow, composerDraft, onReconnectNow, missingChat, onSu
                 {cfg.wake==='on' && (voice && voice.wakeSupported===false
                   ? <div style={{marginTop:4,color:'var(--amber)',fontSize:'var(--n-fs-meta)'}}>browser SpeechRecognition not available in this browser</div>
                   : <div style={{marginTop:4,color:'var(--ink-2)',fontSize:'var(--n-fs-meta)'}}>opt-in standby for "hey jarvis" / "hey nerva" via browser SpeechRecognition</div>)}
-                {voice && voice.caps && voice.caps.stt===false && <div style={{marginTop:6,color:'var(--amber)',fontSize:'var(--n-fs-meta)'}}>local STT not installed — pip install faster-whisper</div>}
+                {voice && voice.caps && voice.caps.stt===false && <div style={{marginTop:6,color:'var(--amber)',fontSize:'var(--n-fs-meta)'}}>{voice.caps.stt_error || 'local STT not installed — pip install faster-whisper'}</div>}
                 <MicLeases />
               </div>}
             </div>}

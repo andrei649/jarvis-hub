@@ -323,9 +323,11 @@ def _clean_transcript_text(text: str) -> str:
 
 
 def _transcribe_whisper_segments(model, wav_path: Path, *, beam_size: int = 1) -> str:
+    from .voice import whisper_audio
     from .voice.hallucination import is_hallucination
 
-    segments_iter, info = model.transcribe(
+    segments_iter, info = whisper_audio.transcribe(
+        model,
         str(wav_path),
         beam_size=max(1, int(beam_size)),
         vad_filter=True,

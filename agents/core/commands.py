@@ -997,7 +997,7 @@ def _voice(ctx: CommandContext) -> str:
         if speaker.is_available
         else "No text-to-speech engine is installed on this host yet, so replies stay text "
         "until one is (pip install edge-tts, or pip install piper-tts for a fully local voice "
-        "with its .onnx models in <data>/voice/piper)."
+        "with its .onnx models in <data>/voice/piper, or pip install kokoro-onnx for English; docs/VOICE.md)."
     )
     usage = "Usage: /voice off | voice | always."
     store = voice_mode.default_store()

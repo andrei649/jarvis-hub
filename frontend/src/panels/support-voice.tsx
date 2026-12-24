@@ -457,6 +457,7 @@ function VoicePersonaCard() {
   const pv = d && typeof d.persona_voice === 'object' && d.persona_voice ? d.persona_voice : null;
   const last = d && typeof d.last_consent_status === 'object' && d.last_consent_status ? d.last_consent_status : null;
   const granted = pv ? pv.granted === true : null;
+  const kokoro = d && d.providers && typeof d.providers.kokoro_status === 'object' ? d.providers.kokoro_status : null;
 
   async function toggleConsent() {
     if (granted === null) return;
@@ -513,6 +514,14 @@ function VoicePersonaCard() {
               </Tag>
             </span>
           </Row>
+          {typeof d.stt_error === 'string' && d.stt_error && (
+            <div style={{ ...note, fontSize: 'var(--n-fs-meta)', color: 'var(--amber)', marginTop: 4 }}>{d.stt_error}</div>
+          )}
+          {kokoro && kokoro.available === false && kokoro.reason !== 'not_installed' && (
+            <div style={{ ...note, fontSize: 'var(--n-fs-meta)', color: 'var(--amber)', marginTop: 4 }}>
+              Kokoro is not usable: {String(kokoro.message || kokoro.reason)}
+            </div>
+          )}
           <Row>
             <span style={note}>last synthesis consent check</span>
             <span style={RIGHT}>

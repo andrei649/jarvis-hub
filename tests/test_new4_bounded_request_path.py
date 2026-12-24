@@ -272,7 +272,7 @@ _HEAVY_ROOTS = frozenset({
     "faster_whisper", "torch", "ctranslate2", "transformers", "sentence_transformers",
     "cv2", "numpy", "scipy", "pandas", "sklearn", "onnxruntime", "llama_cpp",
     "whisper", "matplotlib", "PIL", "tensorflow", "chromadb", "qdrant_client",
-    "neo4j", "spacy", "edge_tts", "kokoro", "librosa", "soundfile", "ultralytics",
+    "neo4j", "spacy", "edge_tts", "kokoro", "kokoro_onnx", "av", "librosa", "soundfile", "ultralytics",
 })
 # Local modules that import one of the above at module scope, so importing THEM
 # costs the same.

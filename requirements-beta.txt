@@ -52,13 +52,13 @@ beautifulsoup4>=4.15.0
 # Wake word detection
 # pip install openwakeword pyaudio
 
-# Speech-to-text (GPU-accelerated)
-# pip install faster-whisper torch
+# Speech-to-text (CPU; on an NVIDIA card also install torch with CUDA, see docs/VOICE.md)
+# pip install faster-whisper
 
 # Text-to-speech (online, high quality)
 # pip install edge-tts
-# OR offline:
-# pip install kokoro
+# OR offline (English; its model and voices files are a separate download: docs/VOICE.md):
+# pip install kokoro-onnx
 
 # Audio playback
 # pip install pygame

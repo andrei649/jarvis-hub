@@ -320,7 +320,7 @@ Why this is yours: the engines download large files to your machine and need you
 
 Stop the hub first.
 
-1. Speech to text: `python -m pip install faster-whisper torch`. The default Windows build of torch uses the processor. For the graphics card use the command that the selector at https://pytorch.org shows.
+1. Speech to text: `python -m pip install faster-whisper`. It uses the processor. To use the graphics card, also install torch with the command that the selector at https://pytorch.org shows.
 2. Spoken replies, choose one.
    - On your machine: `python -m pip install piper-tts`. Put a Romanian voice's two files, `<name>.onnx` and `<name>.onnx.json`, in `memory_logs\voice\piper` (or `voice\piper` under `JARVIS_HOME`). Then:
      ```powershell
@@ -328,11 +328,11 @@ Stop the hub first.
      python scripts/nerva.py config set voice.tts_voice piper:<name>
      ```
    - Online: `python -m pip install edge-tts`. It sends the text of the reply to a Microsoft service.
-   - Do not install Kokoro until the fix that makes Nerva use the real Kokoro package.
+   - On your machine, English only: `python -m pip install kokoro-onnx`, and the two files that [VOICE.md](VOICE.md) section 5 names in `memory_logs\voice\kokoro` (or `voice\kokoro` under `JARVIS_HOME`). Romanian replies still need Piper.
 3. Start the hub and run `python scripts/doctor.py`. The `voice` row must list `stt faster-whisper` and your engine.
 4. Open the HUD on the same computer. In the chat open **Options**, then **Voice settings…**, and set **LANG** to **RO**. On **AUTO** the page tells the engine to expect the language of the page, which starts as English. Then press the microphone and say one Romanian sentence. The first try downloads the speech model and is slow.
 
-It worked if your words appear as text and the engine you chose speaks the reply. If nothing appears although the doctor says `stt faster-whisper`, look for `Whisper init failed` in the hub log.
+It worked if your words appear as text and the engine you chose speaks the reply. If the speech model did not load, the HUD and the doctor's `voice` row name the error after the first try; the hub log has the details under `Whisper init failed`.
 
 To undo: `python scripts/nerva.py config set voice.local_only off`, `python scripts/nerva.py config set voice.tts_voice en-GB-RyanNeural`, then `python -m pip uninstall` with the names you installed. Set **LANG** back to **AUTO**.
 

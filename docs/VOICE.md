@@ -65,9 +65,9 @@ What a press does during a reply:
 
 | Endpoint | Purpose | Honest degradation |
 |----------|---------|--------------------|
-| `POST /api/voice/stt?lang=ro` | Raw audio body (browser `MediaRecorder` blob) → local Whisper transcript `{text, lang}`. Engine cached via `_stt_engine()`. | `503 {stt:false, error:"…pip install faster-whisper"}` when Whisper absent — **never a fabricated transcript**. |
-| `GET /api/voice/capabilities` | What this host can actually do: `{stt, tts, tts_local, providers}`. Drives the HUD's honest state. | Always returns real booleans; browser knows it always has a local `speechSynthesis` fallback. |
-| `POST /tts` | Text → audio (cloned voice). `TTSEngine.speak` fallback chain. | `503` when `edge-tts` absent (and no other provider). |
+| `POST /api/voice/stt?lang=ro` | Raw audio body (browser `MediaRecorder` blob) → local Whisper transcript `{text, lang}`. Engine cached via `_stt_engine()`. | `503 {stt:false, error:"…pip install faster-whisper"}` when Whisper absent, `503 {stt:false, stt_error:"… did not load (<the error's name>)…"}` when it is installed and its model did not load — **never a fabricated transcript**. |
+| `GET /api/voice/capabilities` | What this host can actually do: `{stt, stt_error, tts, tts_local, providers}`; `providers.kokoro_status` says why an installed Kokoro cannot speak. Drives the HUD's honest state. | Always returns real booleans; browser knows it always has a local `speechSynthesis` fallback. |
+| `POST /tts` | Text → audio (cloned voice). `TTSEngine.speak` fallback chain. | `503` when `edge-tts` absent (and no other provider), and when the only engine here does not speak the reply's language (`reason: "language_not_supported"`). |
 | `POST /tts/stream` | **Sentence-level streaming (H5.16, opt-in).** Splits the reply into sentences (`core/voice/sentence_stream.py:split_sentences`) and streams each sentence's audio as soon as it's synthesized, so playback can start after sentence #1 instead of the whole reply. | `409 {enabled:false}` when the `voice.sentence_streaming` setting is off (**default**); `503` when `edge-tts` absent. |
 
 > **Sentence-level streaming wire framing.** `/tts/stream` returns a single
@@ -156,8 +156,8 @@ so a headless deploy is unaffected.
 |------|---------|--------------|
 | `agents/core/voice/pipeline.py` (`VoicePipeline`) | wake → record → STT → orchestrator → TTS → play (`pygame`) | `pyaudio`, `pygame` |
 | `agents/core/voice/wake_word.py` (`WakeWordDetector`) | always-on "jarvis"/"hub" detection | `openwakeword`, `pyaudio` |
-| `agents/core/voice/stt.py` (`STTEngine`) | faster-whisper (CUDA/CPU), RO default | `faster-whisper`, `torch` |
-| `agents/core/voice/tts.py` (`TTSEngine.speak`) | fallback chain **XTTS → ElevenLabs → Fish Audio → edge-tts → Kokoro** | `edge-tts` (+ XTTS server / `ELEVENLABS_API_KEY` / `FISH_AUDIO_API_KEY` for cloning) |
+| `agents/core/voice/stt.py` (`STTEngine`) | faster-whisper (CUDA/CPU), RO default | `faster-whisper` (`torch` only to use an NVIDIA card) |
+| `agents/core/voice/tts.py` (`TTSEngine.speak`) | fallback chain **XTTS → ElevenLabs → Fish Audio → edge-tts → Kokoro → Piper**; an engine that fails leaves the reply to the next one | `edge-tts`, `kokoro-onnx`, `piper-tts` (+ XTTS server / `ELEVENLABS_API_KEY` / `FISH_AUDIO_API_KEY` for cloning) |
 | `agents/core/channels/voice.py` (`VoiceChannel`) | wraps the pipeline as an orchestrator channel | — |
 | `agents/core/voice/wyoming.py` (`WyomingServer`) | Wyoming protocol (Home Assistant satellites); **not auto-started**, gated by setting `voice.wyoming_enabled` (port 10700) | — |
 
@@ -199,6 +199,7 @@ behavior must be confirmed on a real device.
 ```bash
 pip install faster-whisper          # local STT (required for Path B mic input)
 pip install edge-tts                # online TTS (optional; or run an XTTS server for the clone)
+pip install kokoro-onnx             # offline English TTS (optional; needs two files, see below)
 # launch the hub, then open the HUD:
 #   /v2  →  click the 🎤  →  speak.
 #   ⚙ (next to the mic): MODE / SPEAK / LANG / BARGE-IN
@@ -206,6 +207,49 @@ pip install edge-tts                # online TTS (optional; or run an XTTS serve
 
 If `faster-whisper` isn't installed, the HUD says so (amber note in the ⚙ popover) instead of
 pretending to listen.
+
+### Speech to text: `faster-whisper`
+
+`pip install faster-whisper` is enough. The first recording downloads the model (`voice.stt_model_size`)
+from Hugging Face, so that one needs the network and is slow; later ones run on this machine.
+
+- **Processor or graphics card.** Nerva uses the card only when `torch` is installed and sees CUDA.
+  Without torch it uses the processor, also on a machine with an NVIDIA card: the CUDA maths library that
+  Whisper needs usually comes with torch. When the card turns out to be unusable (at the load or at the first
+  recording), Nerva switches to the processor until the next restart and logs
+  `Whisper cannot use the graphics card`. A compute type that only a card has (`float16`, `int8_float16`)
+  is ignored on the processor.
+- **When the model does not load** (no network at the first download, too little memory, a damaged file), the
+  first recording gets the reason, and from then on the HUD, `GET /api/voice/capabilities` (`stt_error`) and
+  the `voice` row of `python scripts/doctor.py` name it instead of `ready`. Before the first recording nobody
+  has tried, so the row says `stt faster-whisper`. Read the hub log, fix the cause and restart the hub.
+- **PyAV.** faster-whisper 1.2.1 cannot open a recording with the PyAV that pip installs beside it
+  (19.1.0, December 2026). Nerva then decodes the recording itself; nothing to pin.
+
+### An English voice offline: `kokoro-onnx`
+
+1. `pip install kokoro-onnx`. The packages `kokoro` and `kokoro-tts` are others; Nerva does not use them.
+2. Put two files in `<data>/voice/kokoro`, where `<data>` is `JARVIS_HOME`, or `memory_logs` in the checkout.
+   They are on the package's
+   [release page](https://github.com/thewh1teagle/kokoro-onnx/releases/tag/model-files-v1.0):
+   - `voices-v1.0.bin`;
+   - one model: `kokoro-v1.0.onnx` (the best), `kokoro-v1.0.fp16.onnx` or `kokoro-v1.0.int8.onnx` (the
+     smallest). With more than one, the first in this order is used.
+3. Restart the hub after installing the package. The files alone need no restart.
+
+Kokoro then speaks when `edge-tts` is not installed or fails, for example offline. To hear it first, choose
+a voice such as `kokoro:bm_george` in the settings (`voice.tts_voice`). With `voice.local_only` on and no such
+choice, Piper is tried first. A voice name Kokoro does not have,
+such as an edge voice, becomes `bm_george`, or `am_michael` for an `en-US` voice.
+
+**Kokoro speaks English only.** Romanian text goes to Piper, or to edge-tts (a Microsoft service) when that is
+installed and either comes first or Piper cannot answer; `voice.local_only` rules edge-tts out. Without either
+the hub does not speak the reply, `/tts` says why, and the HUD uses the browser's voice. The words of the reply decide the
+language; when they do not tell, the language of the request does.
+
+A long reply is slow on a weak processor: after 120 seconds (or `NERVA_VOICE_COMMAND_TIMEOUT_S`) it is given up
+and the next engine answers. If a file is missing or the model does not load, `providers.kokoro_status` in the capabilities, the voice card
+in the HUD and the doctor's `voice` row say which.
 
 **Dictation cleanup (0.24, opt-in).** Setting `voice.dictation_cleanup` (default off) runs
 `core/voice/dictation.py:clean_dictation` on every `/api/voice/stt` transcript — strips

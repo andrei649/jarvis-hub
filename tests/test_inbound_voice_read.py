@@ -34,6 +34,7 @@ from agents.core.channels.inbound_voice import (
     REASON_EMPTY,
     REASON_FAILED,
     REASON_NO_STT,
+    REASON_NOT_LOADED,
     REASON_SILENCE,
     REASON_TOO_LARGE,
     InboundVoiceReader,
@@ -230,7 +231,7 @@ async def test_the_digest_ties_a_transcript_to_the_bytes_without_keeping_them():
 
 
 def test_every_reason_has_a_sentence_for_the_sender():
-    reasons = {REASON_NO_STT, REASON_EMPTY, REASON_TOO_LARGE,
+    reasons = {REASON_NO_STT, REASON_NOT_LOADED, REASON_EMPTY, REASON_TOO_LARGE,
                REASON_FAILED, REASON_SILENCE, REASON_DOWNLOAD}
     assert set(NOTES) == reasons
     for reason in reasons:

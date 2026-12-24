@@ -1,6 +1,6 @@
 """
 tts.py — Text-to-speech via edge-tts (Microsoft Edge, online, high quality).
-Falls back to Kokoro or pyttsx3 if available.
+Falls back to Kokoro (English only, ``kokoro_local``), then Piper, when they are installed.
 
 H613 — two local paths (``local_providers``): ``piper:<model>`` (and bare ``piper``)
 voices run Piper, and ``command`` voices run the owner's approved TTS command provider.
@@ -14,6 +14,9 @@ When ``voice.tts_voice`` is a Piper or command voice, it is the voice a request 
 a language gets too (the HUD, spoken replies, the voice channel); bare ``piper`` picks the
 model for that language. A failed synthesis can use the built-in safe default for the
 language. A changed approval for the selected named provider stops the send.
+
+A Kokoro voice (``kokoro``, ``kokoro:<name>`` or a name such as ``bm_george``) is a local voice too:
+it speaks before edge. Kokoro never gets Romanian text; a reply it refuses or fails goes to Piper.
 
 ``voice.local_only`` keeps speech on this machine: Piper, Kokoro or XTTS. Edge,
 ElevenLabs, Fish and the TTS command are never called then (the hub cannot check where
@@ -30,6 +33,8 @@ import uuid
 from pathlib import Path
 from typing import AsyncIterator, Callable, Iterator, Optional
 
+from agents.core.voice import kokoro_local          # one name: it holds the loaded model
+
 from . import local_providers
 from .sentence_stream import split_sentences
 from .speech_text import for_speech, speech_lang
@@ -42,11 +47,9 @@ try:
 except ImportError:
     HAS_EDGE = False
 
-try:
-    import kokoro_tts
-    HAS_KOKORO = True
-except ImportError:
-    HAS_KOKORO = False
+#: Whether the ``kokoro-onnx`` package is installed. It can speak only with its model files as well:
+#: that is :func:`kokoro_ready`. (The unrelated ``kokoro_tts`` module does not count.)
+HAS_KOKORO = kokoro_local.installed()
 
 TEMP_DIR = Path(tempfile.gettempdir()) / "cabinet_tts"
 
@@ -107,14 +110,20 @@ CLONED_ENGINE_MARKERS = PERSONA_VOICE_MARKERS + (
 
 def local_voice_kind(voice: object) -> str | None:
     """``"piper"`` for ``piper`` / ``piper:<model>``, ``"command"`` for ``command`` /
-    ``command:…`` (the part after the colon is ignored), else None (H613)."""
+    ``command:…`` (the part after the colon is ignored), ``"kokoro"`` for a Kokoro voice, else None
+    (H613)."""
     if not isinstance(voice, str):
         return None
     lowered = voice.strip().lower()
     for kind in ("piper", "command", "provider"):
         if lowered == kind or lowered.startswith(kind + ":"):
             return kind
-    return None
+    return "kokoro" if kokoro_local.names_a_voice(voice) else None
+
+
+def kokoro_ready() -> bool:
+    """Whether Kokoro can speak now: the package and its model files are here."""
+    return kokoro_local.ready(HAS_KOKORO)
 
 
 def tts_available() -> bool:
@@ -124,8 +133,8 @@ def tts_available() -> bool:
     from agents.core.env_config import env_str
 
     if local_providers.local_only():
-        return bool(HAS_KOKORO or env_str("XTTS_SERVER_URL") or local_providers.piper_status()["available"])
-    if HAS_EDGE or HAS_KOKORO:
+        return bool(kokoro_ready() or env_str("XTTS_SERVER_URL") or local_providers.piper_status()["available"])
+    if HAS_EDGE or kokoro_ready():
         return True
     if any(env_str(name) for name in ("XTTS_SERVER_URL", "ELEVENLABS_API_KEY", "FISH_AUDIO_API_KEY")):
         return True
@@ -265,6 +274,8 @@ class TTSEngine:
             "allowed": True,
             "message": None,
         }
+        #: Why the last reply was not spoken, when the reason is the text's language: a sentence, or None.
+        self.last_refusal: Optional[str] = None
         TEMP_DIR.mkdir(parents=True, exist_ok=True)
         logger.info(f"TTS Engine ready (edge={HAS_EDGE}, kokoro={HAS_KOKORO})")
 
@@ -326,6 +337,7 @@ class TTSEngine:
         Every caller's text is normalised first (H526, :func:`speech_text.for_speech`:
         no reasoning, code, markup, emoji or unread symbols); nothing left to say is no
         synthesis at all."""
+        self.last_refusal = None
         v = self._voice_for(voice, lang)
         named = None
         if local_voice_kind(v) == "provider":
@@ -358,6 +370,7 @@ class TTSEngine:
         # H613 — read now: the owner can flip it at any time.
         local_only = local_providers.local_only()
         tried_piper = None
+        tried_kokoro = False
         # H613 — Piper and command voices, after the consent gate and before Fish.
         kind = local_voice_kind(v)
         if kind in {"command", "provider"} and local_only:
@@ -373,6 +386,9 @@ class TTSEngine:
                     res = await named.synthesize(spoken, lang, temp_dir=TEMP_DIR, default_lang=self.default_lang)
                 except local_providers.SpeechApprovalChanged:
                     return None
+            elif kind == "kokoro":
+                tried_kokoro = True
+                res = await self._try_kokoro(spoken, v, lang)
             else:
                 res = await (self._speak_piper(spoken, v, lang) if kind == "piper" else self._speak_command(spoken, lang))
             if res:
@@ -405,24 +421,27 @@ class TTSEngine:
                 return res
             v = self._safe_default_voice(lang)
 
-        if local_only:                  # H613: Piper, then Kokoro; never a cloud voice
+        async def piper() -> Optional[str]:
             # The Piper model that already failed above is not run again (verify round, N3).
             again = tried_piper is None or not await asyncio.to_thread(self._same_piper_pick, tried_piper, lang)
-            res = await self._speak_piper(text, "piper", lang) if again else None
+            return await self._speak_piper(text, "piper", lang) if again else None
+
+        async def kokoro() -> Optional[str]:
+            return None if tried_kokoro else await self._try_kokoro(text, v, lang)
+
+        async def edge() -> Optional[str]:
+            return await self._speak_edge(text, v) if HAS_EDGE else None
+
+        # Each engine that fails leaves the reply to the next one. local_only (H613): never a cloud voice.
+        # An owner who chose Kokoro chose a voice on this machine: Piper answers for it before edge.
+        order = (piper, kokoro) if local_only else (piper, edge) if tried_kokoro else (edge, kokoro, piper)
+        for engine in order:
+            res = await engine()
             if res:
+                self.last_refusal = None
                 return res
-            if HAS_KOKORO:
-                return await self._speak_kokoro(text, v)
-            logger.warning("voice.local_only: no local TTS engine answered (install piper-tts or kokoro)")
-            return None
-        if HAS_EDGE:
-            return await self._speak_edge(text, v)
-        elif HAS_KOKORO:
-            return await self._speak_kokoro(text, v)
-        res = await self._speak_piper(text, "piper", lang)
-        if res:
-            return res
-        logger.warning("No TTS backend available. Install: pip install edge-tts (or piper-tts)")
+        logger.warning("No TTS engine spoke the reply%s. Install one: docs/VOICE.md",
+                       " (voice.local_only: only Piper, Kokoro or XTTS may)" if local_only else "")
         return None
 
     async def speak_stream(
@@ -598,12 +617,23 @@ class TTSEngine:
             logger.error(f"Edge TTS error: {e}")
             return None
 
-    async def _speak_kokoro(self, text: str, voice: str) -> str:
+    async def _try_kokoro(self, text: str, voice: str, lang: str = None) -> Optional[str]:
+        """Kokoro, when it can speak and the text is English; else None, and the next engine answers."""
+        if not await asyncio.to_thread(kokoro_ready):
+            return None
+        if not kokoro_local.speaks(text, lang, voice, default=self.default_lang):
+            logger.info("Kokoro speaks English only: this reply is left to another engine")
+            self.last_refusal = kokoro_local.ENGLISH_ONLY_TEXT
+            return None
+        return await self._speak_kokoro(text, voice)
+
+    async def _speak_kokoro(self, text: str, voice: str) -> Optional[str]:
         try:
-            import kokoro_tts as kokoro
+            clip = await kokoro_local.synthesize(text, voice)
             with _new_clip("kokoro", ".wav") as out_path:
-                kokoro.tts(text, voice=voice, output=out_path)
+                out_path.write_bytes(clip)
             return str(out_path)
         except Exception as e:
-            logger.error(f"Kokoro TTS error: {e}")
+            # The name only: the package quotes the reply in its messages.
+            logger.error("Kokoro TTS error: %s", type(e).__name__)
             return None

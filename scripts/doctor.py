@@ -1309,9 +1309,10 @@ def check_voice(opener=None, *, readyz: Check | None = None, env=None, url: str 
                 timeout: float = 10.0) -> Check:
     """H613 — which voice engines the running hub has, in one row: ``tts edge, piper(binary,
     3 voices), command(ready); stt faster-whisper``. An absent optional engine is
-    information, not a problem; the row warns only when a TTS/STT command provider is
+    information, not a problem; the row warns when a TTS/STT command provider is
     configured but will not run (``changed_since_approval``, ``not_armed``, ``exe_missing``,
-    ``safe_mode``), naming why. Skipped while the hub is down, like ``runtime_resolves``."""
+    ``safe_mode``) and when faster-whisper is installed but its model did not load, naming why.
+    An installed Kokoro that cannot speak is named with what it misses. Skipped while the hub is down, like ``runtime_resolves``."""
     name = "voice"
     if readyz is not None and readyz.status != OK:
         return Check(name, SKIP, "skipped:hub_not_ready", "read from the running hub — start it, then re-run")
@@ -1351,10 +1352,18 @@ def check_voice(opener=None, *, readyz: Check | None = None, env=None, url: str 
             (tts if side == "tts" else []).append("command(ready)")
         else:
             broken.append(f"{side} command: {_text(state.get('reason')) or 'not ready'}")
+    kokoro = providers.get("kokoro_status") if isinstance(providers.get("kokoro_status"), dict) else {}
+    unusable = kokoro.get("available") is False and _text(kokoro.get("reason")) not in (None, "not_installed")
     stt = _text(providers.get("stt")) or "none"
+    stt_error = _text(payload.get("stt_error"))
     detail = f"tts {', '.join(tts) or 'none (the browser speaks)'}; stt {stt}"
+    if unusable:
+        detail += f"; kokoro not usable: {_text(kokoro.get('message')) or _text(kokoro.get('reason'))}"
     if broken:
+        broken += [stt_error] if stt_error else []
         return _result(name, False, "voice_command_not_ready", f"{detail} — {'; '.join(broken)}")
+    if stt_error:
+        return _result(name, False, "whisper_not_loaded", f"{detail} — {stt_error}")
     return _result(name, True, "voice_ok", detail)
 
 

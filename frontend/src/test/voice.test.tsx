@@ -183,6 +183,38 @@ describe('useVoice state machine', () => {
     expect(media.getUserMedia).not.toHaveBeenCalled();
   });
 
+  it('names the load failure instead of "not installed" when the model did not load', async () => {
+    const media = installMediaMocks();
+    const why = 'faster-whisper is installed but its model did not load (ConnectionError).';
+    installFetch({ stt: false, stt_error: why, tts: true });
+    render(<VoiceHarness />);
+
+    await waitFor(() => expect(global.fetch).toHaveBeenCalledWith('/api/voice/capabilities'));
+    fireEvent.click(screen.getByText('start'));
+
+    await waitFor(() => expect(screen.getByTestId('error').textContent).toBe(why));
+    expect(media.getUserMedia).not.toHaveBeenCalled();
+  });
+
+  it('keeps the reason of the first recording that found the model not loading', async () => {
+    installMediaMocks();
+    const why = 'faster-whisper is installed but its model did not load (MemoryError).';
+    const states: any[] = [];
+    global.fetch = vi.fn(async (url: string) => {
+      const path = String(url);
+      if (path === '/api/voice/capabilities') return jsonResponse({ stt: true, tts: true });
+      if (path.startsWith('/api/voice/stt')) return jsonResponse({ stt: false, error: why, stt_error: why }, { status: 503 });
+      throw new Error('unexpected fetch ' + path);
+    }) as any;
+    render(<VoiceHarness opts={{ mode: 'ptt', ttsSource: 'off', lang: 'en' }} onState={(s) => states.push(s)} />);
+
+    await waitFor(() => expect(states.at(-1).caps).toMatchObject({ stt: true }));
+    fireEvent.click(screen.getByText('start'));
+
+    await waitFor(() => expect(states.at(-1).caps).toMatchObject({ stt: false, stt_error: why }));
+    await waitFor(() => expect(screen.getByTestId('error').textContent).toContain(why));
+  });
+
   it('drives one push-to-talk turn through listen, transcribe, onTurn, and back off', async () => {
     const media = installMediaMocks();
     const onTurn = vi.fn(async () => 'reply ignored because tts is off');

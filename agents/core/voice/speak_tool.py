@@ -97,8 +97,8 @@ STALE_PART_SECONDS = 300
 TITLE = f"Tool '{SPEAK_TOOL}' via RPC"
 #: The ask tier every ToolRPC card carries (``tool_rpc._RISK_TIER``).
 RISK_TIER = 2
-#: Speech backends :mod:`agents.core.voice.tts` can drive, probed without importing.
-_TTS_MODULES = ("edge_tts", "kokoro_tts")
+#: The cloud speech backend :mod:`agents.core.voice.tts` can drive, probed without importing.
+_EDGE_MODULE = "edge_tts"
 
 REASON_DISABLED = "media_director_disabled"
 REASON_UNAVAILABLE = "media_director_unavailable"
@@ -115,6 +115,7 @@ REASON_EXTRA_ARG = "unexpected_argument"
 REASON_APPROVAL = "approval_required"
 REASON_NO_ROOT = "media_root_unconfigured"
 REASON_TTS_UNAVAILABLE = "tts_unavailable"
+REASON_TTS_LANGUAGE = "tts_language_not_supported"
 REASON_AUDIO_FORMAT = "unsupported_audio_format"
 REASON_SPOOL = "speak_spool_unwritable"
 REASON_KERNEL_DENIED = "kernel_denied"
@@ -196,20 +197,49 @@ def tts_installed() -> bool:
     is present but broken still refuses by name at synthesis (``tts_unavailable``).
     """
     local_only = _local_only()
+    if not local_only and _edge_installed():                # voice.local_only never calls edge
+        return True
+    return _kokoro_ready() or _local_tts_ready(local_only)
+
+
+def _edge_installed() -> bool:
     engine = sys.modules.get("agents.core.voice.tts")
     if engine is not None:
-        if (getattr(engine, "HAS_EDGE", False) and not local_only) or getattr(engine, "HAS_KOKORO", False):
-            return True
-    else:
-        for name in _TTS_MODULES:
-            if local_only and name == "edge_tts":           # voice.local_only never calls edge
-                continue
-            try:
-                if importlib.util.find_spec(name) is not None:
-                    return True
-            except (ImportError, ValueError):
-                continue
-    return _local_tts_ready(local_only)
+        return bool(getattr(engine, "HAS_EDGE", False))
+    try:
+        return importlib.util.find_spec(_EDGE_MODULE) is not None
+    except (ImportError, ValueError):
+        return False
+
+
+def _kokoro_ready() -> bool:
+    """The package and its model files, looked up and not loaded."""
+    try:
+        from agents.core.voice import kokoro_local
+
+        engine = sys.modules.get("agents.core.voice.tts")
+        return kokoro_local.ready(kokoro_local.installed() if engine is None else getattr(engine, "HAS_KOKORO", False))
+    except Exception:  # noqa: BLE001 — a probe that fails reports no engine
+        return False
+
+
+def _no_voice_for(text: str, lang: Any) -> bool:
+    """Whether Kokoro is the only engine here and *text* is not English: the one language refusal that
+    is known before the owner is asked."""
+    from agents.core.env_config import env_str
+
+    local_only = _local_only()
+    if not _kokoro_ready() or (not local_only and _edge_installed()) or _local_tts_ready(local_only):
+        return False
+    if env_str("XTTS_SERVER_URL") or (not local_only and (env_str("ELEVENLABS_API_KEY")
+                                                          or env_str("FISH_AUDIO_API_KEY"))):
+        return False
+    from agents.core.settings_db import get_value
+    from agents.core.voice import kokoro_local
+
+    if str(get_value("voice", "tts_voice", "") or "").strip().lower().startswith("provider"):
+        return False                                        # a named TTS command speaks first
+    return not kokoro_local.speaks(speakable(text), lang)
 
 
 def _local_only() -> bool:
@@ -457,6 +487,8 @@ class SpeakTool:
             clean["lang"] = args["lang"]
         director = self._get_director()
         self._presentable(director)
+        if self._speaker is None and self._tts_ready is None and _no_voice_for(text, clean.get("lang")):
+            raise ToolRPCValidationError(REASON_TTS_LANGUAGE)
         device = _announce_device(director, target)
         if isinstance(director.driver_for(device), NullMediaDriver):
             raise ToolRPCValidationError(REASON_NO_DRIVER)
