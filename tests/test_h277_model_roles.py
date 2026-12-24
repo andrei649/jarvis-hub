@@ -314,6 +314,11 @@ def test_video_configuration_is_confined_to_policy_and_pure_route_parser():
     note = (REPO / "agents/core/tool_setup.py").read_text(encoding="utf-8")
     assert re.findall(r"env_\w+\(\s*[\"'](JARVIS_ROLE_VIDEO\w*)", note) == ["JARVIS_ROLE_VIDEO_ALLOW_REMOTE"]
     assert not re.search(r"resolve\(\s*[\"']video[\"']", note) and "environ" not in note
+    # H296: what the model is told about video_analyze says whether the owner allowed a remote video
+    # model. It reads only that switch, and takes the routes from the policy.
+    tool = (REPO / "agents/core/video_analysis.py").read_text(encoding="utf-8")
+    assert re.findall(r"JARVIS_ROLE_VIDEO\w*", tool) == ["JARVIS_ROLE_VIDEO_ALLOW_REMOTE"]
+    assert not re.search(r"resolve\(\s*[\"']video[\"']", tool)
     # H269: the list of every credential names the keys of the video role, and reads no value.
     catalog = (REPO / "agents/core/credential_catalog.py").read_text(encoding="utf-8")
     named = re.findall(r"JARVIS_ROLE_VIDEO[\w{}]*", catalog)
@@ -323,6 +328,7 @@ def test_video_configuration_is_confined_to_policy_and_pure_route_parser():
         "agents/core/llm/video_policy.py", "agents/core/llm/video_retry.py",
         "agents/core/llm/video_routes.py",
         "agents/core/tool_setup.py",
+        "agents/core/video_analysis.py",
     ]
 
 

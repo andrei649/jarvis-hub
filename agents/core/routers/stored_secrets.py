@@ -72,7 +72,7 @@ async def stored_secrets_key_place(body: PlaceBody):
         await asyncio.to_thread(key_places.to_keychain, root, body.keychain) if body.place == "keychain" else (
             await asyncio.to_thread(key_places.to_files, root))
     except ManagedRefused as exc:
-        return await _refused(exc, "NERVA_SECRET_KEY")
+        return await _refused(exc, "the key of the stored secrets")
     except (KeychainError, SecretStoreError, OSError) as exc:
         return nocache_json({"error": "keychain", "detail": f"not changed: {exc}"}, status_code=409)
     await asyncio.to_thread(settings_audit.record, _audit_log(), "secrets: the key of the stored secrets is "
