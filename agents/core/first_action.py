@@ -7,6 +7,9 @@ each definition below is chosen against a specific way of flattering it.
 * **The clock starts at install, not at first launch.** Someone who installed on
   Monday and opened it on Friday took five days. Starting at launch would report
   ninety seconds and describe nothing about the product's actual friction.
+  ``scripts/bootstrap.py`` starts it (:func:`start_at_install`). An install made another
+  way (a container, a packaged app) or before that step existed gets its clock at the
+  hub's next start (:func:`infer_install_at_boot`), marked as inferred.
 * **"First governed action" means one the owner ACCEPTED**, not one Nerva
   proposed. A product that proposes quickly and gets rejected has activated
   nobody; counting proposals would reward volume over usefulness.
@@ -37,6 +40,7 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
 import time
 from collections.abc import Mapping
 from pathlib import Path
@@ -52,7 +56,17 @@ _DEFAULT_FILE = "activation.json"
 # Same rule, same words, as permission_ledger and goal_contract: an action decided
 # by one of these had no human behind it.
 MACHINE_DECIDERS = frozenset({"policy", "system", "kernel", "auto", "worker", "scheduler", ""})
-HUMAN_DECISIONS = frozenset({"accept", "approve", "edit"})
+# ``consent-*`` and ``owner-once`` are a person's yes on a card that offers more than yes and
+# no; what a standing permission lets through afterwards is ``auto-consent-*``, not a person.
+HUMAN_DECISIONS = frozenset({"accept", "approve", "edit",
+                             "consent-session", "consent-always", "owner-once"})
+
+# Any of these in a data folder: a hub has already lived there, so a clock started now
+# would not be counting from the installation.
+_USED_BEFORE = ("hub.lock", "install_id", "settings.db", "autonomy.db")
+
+#: Reading the clock and writing it back is one step: two people can accept at once.
+_lock = threading.RLock()
 
 # The buckets the roadmap talks in. Reported alongside the raw seconds so a
 # conversation about "under ten minutes" does not need a calculator, and so the
@@ -165,16 +179,20 @@ def _reported(record: dict[str, Any]) -> dict[str, Any]:
 
 
 def mark_installed(
-    path: str | Path | None = None, *, now: float | None = None
+    path: str | Path | None = None, *, now: float | None = None, inferred: bool = False
 ) -> dict[str, Any]:
     """Start the clock. Idempotent — a second call never restarts it.
 
-    Called from the bootstrap and, defensively, at first boot: an install that
-    somehow reached first launch without a start time gets one now, which reports
-    a *shorter* elapsed time than the truth. That direction is the honest one to
+    ``inferred``: this is not the installation, only the first moment there was a clock.
+    It reports a *shorter* elapsed time than the truth. That direction is the honest one to
     fail in — it never invents friction that did not happen — and the record says
     ``inferred_at_boot`` so a reader knows the start was reconstructed.
     """
+    with _lock:
+        return _mark_installed(path, now, inferred)
+
+
+def _mark_installed(path: str | Path | None, now: float | None, inferred: bool) -> dict[str, Any]:
     target = store_path(path)
     existing = _read(target)
     if existing is not None:
@@ -194,7 +212,7 @@ def mark_installed(
         "schema": SCHEMA,
         "install_id": install_id(),   # H689: the durable install id (None when unavailable)
         "installed_at": moment,
-        "inferred_at_boot": False,
+        "inferred_at_boot": inferred,
         "activated": None,
     }
     _write(target, record)
@@ -206,18 +224,26 @@ def infer_install_at_boot(
     path: str | Path | None = None, *, now: float | None = None
 ) -> dict[str, Any]:
     """Start the clock at boot when the bootstrap did not. Marks it as inferred."""
+    return mark_installed(path, now=now, inferred=True)
+
+
+def start_at_install(
+    path: str | Path | None = None, *, now: float | None = None
+) -> tuple[str, dict[str, Any]]:
+    """The installer's step: ``(what happened, the record)``.
+
+    ``started`` · ``started_late`` (a hub has already used this folder, so this is an update
+    of an install that had no clock: inferred) · ``kept`` (it has one, which no update
+    resets) · ``unreadable`` (left as it is).
+    """
     target = store_path(path)
-    existing = _read(target)
-    if existing is not None:
-        if _adopt_install_id(existing, target):
-            _write(target, existing)
-        return _reported(existing)
-    record = mark_installed(target, now=now)
+    if _read(target) is not None:
+        return "kept", mark_installed(path, now=now)
+    late = any((target.parent / name).exists() for name in _USED_BEFORE)
+    record = mark_installed(path, now=now, inferred=late)
     if record.get("unreadable"):
-        return record
-    record["inferred_at_boot"] = True
-    _write(target, record)
-    return record
+        return "unreadable", record
+    return ("started_late" if late else "started"), record
 
 
 def record_first_action(
@@ -238,7 +264,12 @@ def record_first_action(
     if decided_by in MACHINE_DECIDERS or decision not in HUMAN_DECISIONS:
         # Auto-approved by policy is not the owner choosing to trust the product.
         return None
+    with _lock:
+        return _record_first_action(task, path, now, decided_by, decision)
 
+
+def _record_first_action(task: Any, path: str | Path | None, now: float | None,
+                         decided_by: str, decision: str) -> dict[str, Any] | None:
     target = store_path(path)
     record = _read(target)
     if record is None:
@@ -274,6 +305,15 @@ def record_first_action(
     return record
 
 
+def note_decision(task: Any) -> None:
+    """:func:`record_first_action` for the places a person's answer lands: the answer has
+    already been given, so a clock that cannot be written never fails it."""
+    try:
+        record_first_action(task)
+    except Exception:  # noqa: BLE001 - a metric, not the decision
+        logger.debug("activation record skipped", exc_info=True)
+
+
 def activation_state(
     path: str | Path | None = None, *, now: float | None = None
 ) -> dict[str, Any]:
@@ -283,8 +323,13 @@ def activation_state(
     absent field: "nobody has activated, and it has been three days" is the
     finding, and a blank is that same fact with the urgency taken out.
     """
-    moment = time.time() if now is None else float(now)
     record = _read(store_path(path))
+    return _state(record, now, migration_required=record is not None and _migration_required(record))
+
+
+def _state(record: Mapping[str, Any] | None, now: float | None, *,
+           migration_required: bool) -> dict[str, Any]:
+    moment = time.time() if now is None else float(now)
     if record is None:
         return {
             "schema": SCHEMA,
@@ -298,7 +343,6 @@ def activation_state(
         }
     installed_at = _epoch(record.get("installed_at"), moment)
     activated = record.get("activated")
-    migration_required = _migration_required(record)
     identity_fields = ({"install_id": None, "migration_required": True,
                         "migration_reason": "activation identity differs from this install; reconcile the profile and re-pair"}
                        if migration_required else {"install_id": record.get("install_id")})
@@ -349,6 +393,8 @@ __all__ = [
     "activation_state",
     "infer_install_at_boot",
     "mark_installed",
+    "note_decision",
     "record_first_action",
+    "start_at_install",
     "store_path",
 ]

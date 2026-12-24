@@ -108,6 +108,7 @@ Stdlib-only, so it runs before any dependency exists, and tested with fakes
 | `python` | floor check `>= 3.12` | `python_too_old:<have><<want>` |
 | `venv` | `python -m venv .venv` once; re-runs reuse it | `venv_create_failed` |
 | `deps` | `pip install --require-hashes -r requirements-beta.lock` (`--unlocked` → `requirements-beta.txt`) | `pip_install_failed`, `requirements_missing`, `requirements_lock_unreadable` |
+| `clock` | starts the activation clock in the data folder the hub will use: the time to your first accepted action counts from here. Stays on this computer; a re-run or an update never resets it | never fails the install: `not_started:<why>` is a note, and the hub's first start makes a clock marked as inferred |
 | `runtimes` | loopback probes for Ollama / LM Studio + an accelerator hint; report only | never fails (`no_local_runtime` is a note) |
 | `smoke` | `scripts/install_smoke.py --json` in the venv, with `JARVIS_HOST=127.0.0.1` pinned and cloud keys scrubbed from the child environment | `smoke_failed`, `smoke_output_unparseable` |
 

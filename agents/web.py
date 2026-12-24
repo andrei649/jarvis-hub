@@ -717,6 +717,18 @@ def _log_known_compromised_releases() -> None:
             "security advisory: the known-compromised release check could not run (%s)", type(exc).__name__)
 
 
+async def _start_activation_clock() -> None:
+    """GAP-0: an install the bootstrap did not make (a container, a packaged app, an older
+    one) counts from this start, marked as inferred. An existing clock is kept. A measure
+    never stops the hub."""
+    from agents.core import first_action
+
+    try:
+        await asyncio.to_thread(first_action.infer_install_at_boot)
+    except Exception as exc:
+        logger.warning("the activation clock could not be started (%s)", type(exc).__name__)
+
+
 @asynccontextmanager
 async def lifespan(application: FastAPI):
     global orch, gateway
@@ -784,6 +796,7 @@ async def lifespan(application: FastAPI):
         )
     if scaffolded_home is not None:
         logger.info("User data home: %s", scaffolded_home)
+    await _start_activation_clock()
     # SEC-4 / audit F-08: warn when private runtime state lives inside the git
     # checkout (accidental commit/zip/share risk). Set JARVIS_HOME to relocate it.
     from core.paths import data_root, is_inside_repo

@@ -35,6 +35,8 @@ export interface NorthStarMetrics {
                       pending: number; surface_rate: number | null; accept_rate: number | null } | null;
   interrupt_budget?: { per_day: number; remaining: number } | null;
   guardian?: { approved: number; denied: number };
+  activation?: { installed: boolean; activated: boolean; seconds: number | null; waiting_seconds?: number | null;
+                 inferred_start?: boolean; migration_required?: boolean };
   raw?: Record<string, number>;
 }
 

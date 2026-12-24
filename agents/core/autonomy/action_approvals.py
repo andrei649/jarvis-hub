@@ -40,8 +40,10 @@ import uuid
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Optional
 
+from ..first_action import note_decision
 from ..persistence import JsonStore
 from .advisory_judgements import (
     JUDGE_MAX_CONCURRENT as JUDGE_MAX_CONCURRENT,
@@ -304,6 +306,9 @@ class ActionApprovalQueue(AdvisoryJudgements, JsonStore):
                                         "approved": bool(approved), "by": by,
                                         "judge": (decided.get("judge") or {}).get("judge"),
                                         **({"human_reason": human_reason} if human_reason is not None else {})})
+            if approved:   # a yes to a tool call is an accepted action like a yes to a queued task
+                note_decision(SimpleNamespace(id=item["id"], kind=f"tool:{decided.get('tool', '')}",
+                                              decided_by=by, decision="accept"))
         return decided
 
     async def await_decision(self, action_id: str, timeout: Optional[float] = None) -> str:

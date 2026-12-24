@@ -33,6 +33,7 @@ from typing import Awaitable, Callable, Optional
 
 from ..action_origin import current_action_origin
 from ..ambient.policy import AttentionDeliveryBroker, AttentionLedger
+from ..first_action import note_decision
 from ..security import store_seal, taint
 from . import irreversible
 from .mediation import (
@@ -3076,6 +3077,7 @@ class AutonomyWorker:
                                       decided_by=actor.decided_by)
                 except Exception:
                     logger.warning('Preference record failed for #%s', task.id, exc_info=True)
+            note_decision(task)
             self._reconcile_waiting_run(task)
         for group_id in result.group_ids:
             await self._push_promoted_group(group_id)
@@ -3226,12 +3228,7 @@ class AutonomyWorker:
         # first_action owns the rules (owner-decided, accepted, once only), so
         # there is one place to read them and no chance of two callers disagreeing.
         # A metric write must never be able to fail a decision that already landed.
-        try:
-            from agents.core.first_action import record_first_action
-
-            record_first_action(task)
-        except Exception:
-            logger.debug("activation record skipped", exc_info=True)
+        note_decision(task)
         # E5.0 — a company-mode run blocked on this task learns the answer now,
         # rather than on the scheduler's next sweep. Reconciling reads the task's
         # own record, so this hook cannot smuggle in a decision the queue did not

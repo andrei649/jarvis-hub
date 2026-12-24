@@ -229,6 +229,23 @@ function BuildMode({ t }){
    never a fabricated 0; the interrupt counter flags when it breaches the ≤4/day
    budget. This was the missing HUD consumer — the endpoint existed, nothing
    surfaced it. */
+// GAP-0: installation to the first action a person accepted, or how long it has been without one.
+function howLong(seconds: number): string {
+  if (seconds < 60) return `${Math.round(seconds)} s`;
+  if (seconds < 3600) return `${Math.floor(seconds / 60)} min`;
+  if (seconds < 86_400) return `${(seconds / 3600).toFixed(1)} h`;
+  return `${(seconds / 86_400).toFixed(1)} days`;
+}
+function ActivationLine({ a }: { a: any }){
+  if (!a || a.installed !== true || a.migration_required) return null;
+  const seconds = a.activated ? a.seconds : a.waiting_seconds;
+  if (typeof seconds !== 'number') return null;
+  const since = a.inferred_start ? 'the first start on record (the installation may have been earlier)' : 'installation';
+  return <div className="pol-note">{a.activated
+    ? `The first action you accepted came ${howLong(seconds)} after ${since}.`
+    : `No action accepted yet, ${howLong(seconds)} after ${since}.`}</div>;
+}
+
 function NorthStarMeter(){
   const [d,setD] = uS2(null);
   const [st,setSt] = uS2('loading');
@@ -275,6 +292,7 @@ function NorthStarMeter(){
         <div className="stat-card"><div className="sv">{p100(pf.surface_rate)}</div><div className="sl">surfaced / proposed</div></div>
         <div className="stat-card"><div className="sv">{p100(pf.accept_rate)}</div><div className="sl">accept rate</div></div>
       </div>
+      <ActivationLine a={d && d.activation} />
       {has(d?.guardian) && (d.guardian.approved > 0 || d.guardian.denied > 0) && <div className="pol-note">
         The guardian model, not you, approved {n(d.guardian.approved)} of these actions and denied {n(d.guardian.denied)} more. Its denials are not in the reject rate.
       </div>}

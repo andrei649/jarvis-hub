@@ -121,6 +121,23 @@ describe('ObserveMode — north-star meter is live', () => {
     expect(screen.queryByText(/guardian model/)).toBeNull();
   });
 
+  it.each([
+    [{ activated: true, seconds: 7200, inferred_start: false }, /first action you accepted came 2\.0 h after installation\./],
+    [{ activated: false, seconds: null, waiting_seconds: 3 * 86400, inferred_start: false }, /No action accepted yet, 3\.0 days after installation\./],
+    [{ activated: false, seconds: null, waiting_seconds: 90, inferred_start: true }, /1 min after the first start on record \(the installation may have been earlier\)/],
+  ])('says how long the first accepted action took, or has been awaited (GAP-0)', async (clock, words) => {
+    mockJson({ '/api/metrics/north-star': { days: 7, north_star: {}, counter_metrics: {}, activation: { installed: true, ...clock } } });
+    render(<ObserveMode t={t} />);
+    await waitFor(() => expect(screen.getByText(words)).toBeTruthy());
+  });
+
+  it('says nothing about the first accepted action when there is no clock', async () => {
+    mockJson({ '/api/metrics/north-star': { days: 7, north_star: {}, counter_metrics: {}, activation: { installed: false, activated: false, seconds: null } } });
+    render(<ObserveMode t={t} />);
+    await waitFor(() => expect(screen.getByText('7-day · live')).toBeTruthy());
+    expect(screen.queryByText(/accepted yet|you accepted came/)).toBeNull();
+  });
+
   it('renders the proactive row honestly as "—" when those blocks are absent', async () => {
     mockJson({
       '/api/metrics/north-star': {

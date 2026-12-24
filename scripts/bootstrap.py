@@ -15,17 +15,20 @@ can drive it with fakes — no network, no real subprocess beyond ``python -c``)
 3. ``pip_install_locked``— ``pip install --require-hashes -r requirements-beta.lock``
                             (the hash-pinned lock, never the loose ``.txt``, unless the
                             operator passes ``--unlocked``).
-4. ``detect_runtimes``   — loopback-only probes for Ollama (:11434) and LM Studio
+4. ``start_clock``       — ``scripts/start_activation_clock.py`` inside the venv: the time
+                            to the first accepted action counts from this installation.
+                            Never resets a clock and never fails the install.
+5. ``detect_runtimes``   — loopback-only probes for Ollama (:11434) and LM Studio
                             (:1234); report only, nothing is started or installed.
-5. ``run_install_smoke`` — ``scripts/install_smoke.py --json`` inside the venv
+6. ``run_install_smoke`` — ``scripts/install_smoke.py --json`` inside the venv
                             (real boot, ``/readyz``, one deterministic fake turn).
-6. ``print_next_step``   — the one line that ends inside the Command Center.
+7. ``print_next_step``   — the one line that ends inside the Command Center.
 
 Invariants (MOONSHOT §5, local-first by default):
 
 * the bootstrap never writes a bind other than ``127.0.0.1`` — it writes **no** config
-  at all, and the environment it hands to child processes pins ``JARVIS_HOST`` to
-  loopback (``subprocess_env``);
+  at all, and the environment it hands to the smoke pins ``JARVIS_HOST`` to loopback
+  (``subprocess_env``);
 * it never writes, prompts for, or echoes a cloud API key;
 * every failure is a named reason on stderr and a non-zero exit — no half-installed
   state is reported as success.
@@ -52,6 +55,8 @@ VENV_DIR = ".venv"
 LOCK_FILE = "requirements-beta.lock"
 LOOSE_REQUIREMENTS = "requirements-beta.txt"
 SMOKE_SCRIPT = os.path.join("scripts", "install_smoke.py")
+CLOCK_SCRIPT = os.path.join("scripts", "start_activation_clock.py")
+CLOCK_TIMEOUT = 120
 
 LOOPBACK_HOST = "127.0.0.1"
 NEXT_STEP_URL = "http://127.0.0.1:8080/v2"
@@ -208,7 +213,31 @@ def pip_install_locked(venv_py: Path, root: Path, *, unlocked: bool = False,
     return argv
 
 
-# ── 4. runtimes / hardware (report only) ───────────────────────────
+# ── 4. the activation clock ────────────────────────────────────────
+def start_clock(venv_py: Path, root: Path, *, run=subprocess.run) -> str:
+    """Start the activation clock in the data folder the hub will use; say what happened.
+
+    Runs before the smoke, so days spent on a failing check count as waiting. It binds
+    nothing and calls nobody, so it gets the operator's own environment unchanged: that is
+    what the hub starts with, and what decides its data folder. A measure never fails an
+    install: a clock that did not start is named here, and the hub's first start makes one
+    marked as inferred.
+    """
+    script = Path(root) / CLOCK_SCRIPT
+    if not script.is_file():
+        return "not_started:script_missing"
+    try:
+        proc = run([str(venv_py), str(script)], check=False, capture_output=True, text=True,
+                   encoding="utf-8", errors="replace", cwd=str(root), timeout=CLOCK_TIMEOUT)
+        if getattr(proc, "returncode", 1) == 0:
+            return str(json.loads((proc.stdout or "").strip().splitlines()[-1])["clock"])
+        said = (getattr(proc, "stderr", "") or "").strip().splitlines()
+        return "not_started:" + (said[-1] if said else f"exit_{proc.returncode}")
+    except (OSError, subprocess.SubprocessError, ValueError, LookupError, TypeError) as exc:
+        return "not_started:" + type(exc).__name__
+
+
+# ── 5. runtimes / hardware (report only) ───────────────────────────
 def detect_runtimes(opener=urllib.request.urlopen, timeout: float = 1.5,
                     probes=RUNTIME_PROBES) -> list:
     """Probe the loopback model runtimes; never raises, never starts anything.
@@ -261,7 +290,7 @@ def detect_gpu(which=shutil.which, machine=platform.machine, system=platform.sys
     return {"kind": "none_detected", "reason": "no_accelerator_tool_on_path"}
 
 
-# ── 5. smoke ───────────────────────────────────────────────────────
+# ── 6. smoke ───────────────────────────────────────────────────────
 def subprocess_env(base=None) -> dict:
     """Environment for child processes: loopback bind pinned, cloud keys scrubbed.
 
@@ -305,7 +334,7 @@ def run_install_smoke(venv_py: Path, root: Path, *, run=subprocess.run, env=None
     return payload
 
 
-# ── 6. next step ───────────────────────────────────────────────────
+# ── 7. next step ───────────────────────────────────────────────────
 def start_command(root: Path) -> str:
     return "START.bat" if os.name == "nt" else "./start.sh"
 
@@ -358,6 +387,8 @@ def bootstrap(root: Path, *, python: str = sys.executable, unlocked: bool = Fals
         step("venv" if exc.reason.startswith("venv") else "deps", False, exc.reason)
         report["reason"] = str(exc)
         return report
+
+    step("clock", True, start_clock(venv_py, root, run=run))
 
     report["runtimes"] = detect_runtimes(opener=opener)
     report["gpu"] = detect_gpu()
