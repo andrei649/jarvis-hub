@@ -1058,6 +1058,29 @@ def values_after_files(environ: Mapping[str, str]) -> dict[str, str]:
     return merged
 
 
+def waiting_pins() -> list[str]:
+    """H266 — the names whose administrator's pin was added, changed or deleted since this hub
+    loaded its environment, where the next start would give another value (canonical names,
+    never a value). A running hub keeps the pins it started with. Empty in a process that is
+    not a hub: it applied none."""
+    from . import managed_scope
+
+    if _HUB_LOADED is None:
+        return []
+    now = dict(os.environ)                      # on Windows its names are in capitals
+
+    def held(name: str) -> str | None:
+        return now.get(name.upper() if os.name == "nt" else name)
+
+    pins = managed_scope.env_pins(strict=False)
+    waiting = {name for name, value in pins.items() if name not in FROM_PROCESS_ONLY and held(name) != value}
+    gone = [name for name, row in _TABLE.items() if row["layer"] == MANAGED and name not in pins]
+    if gone:
+        start = values_after_files(successor_environ(now))
+        waiting.update(name for name in gone if (start.get(name) or "") != (held(name) or ""))
+    return sorted(waiting)
+
+
 def refresh_names(names) -> None:
     """H268 — bring only *names* (canonical) in this process to what the ``.env`` files say
     now, as the hub's load would set them: the process environment and the administrator's
@@ -1194,5 +1217,6 @@ __all__ = [
     "env_file_keys", "files", "hub_credential", "hub_env_files", "hub_values", "is_fifo", "is_file_or_fifo", "layer_values", "load_hub_env",
     "judge", "load_layered_env", "masked", "note_for", "problems", "profile_env_file", "provenance", "raw_values",
     "refresh_names", "refusal_message", "spelling", "text_keys", "unread_env_files", "values_after_files",
+    "waiting_pins",
 ]
 

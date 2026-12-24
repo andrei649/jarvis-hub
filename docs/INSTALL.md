@@ -181,7 +181,7 @@ python scripts/nerva.py config edit            # every editable setting in $VISU
 python scripts/nerva.py config set EXA_API_KEY   # a variable by its name: a key is asked without echo (- reads it from stdin) and goes to the encrypted store; a plain one goes to the .env file, checked, and the rest of the file is kept
 python scripts/nerva.py config set NERVA_PORT 9000   # every answer says whether the hub needs a restart; a name this build does not declare is refused with the closest one
 python scripts/nerva.py config unset EXA_API_KEY   # out of the store and out of every .env line that sets it
-python scripts/nerva.py config reload          # the running hub takes the keys and .env values written since it started, and names what needs a restart (needs the admin token)
+python scripts/nerva.py config reload          # the running hub takes the keys and .env values written since it started, and names what needs a restart, your administrator's pins included (needs the admin token)
 python scripts/nerva.py config effective       # what differs from the defaults in this profile, and the source of each value
 python scripts/nerva.py config map             # where every setting, secret, persona and memory file lives (docs/CONFIGURATION.md)
 python scripts/nerva.py config path            # the profile, data root and settings.db these verbs use

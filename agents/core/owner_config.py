@@ -711,8 +711,13 @@ def note_restart(names) -> None:
 
 
 def pending_restart() -> list[str]:
+    """What this running hub does not use yet: the changes made through it, and the pins the
+    administrator added, changed or deleted since it started (H266)."""
+    from .env_provenance import waiting_pins
+
+    pins = {shown_name(name) for name in waiting_pins()}
     with _PENDING_LOCK:
-        return sorted(_PENDING)
+        return sorted(_PENDING | pins)
 
 
 def _record(audit: Any, preview: str, action: str) -> None:
