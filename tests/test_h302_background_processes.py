@@ -285,7 +285,7 @@ def test_only_the_owner_sees_and_stops_them(hub):
 # ── on the command line ──────────────────────────────────────────────────────
 
 def test_the_command_line_lists_follows_stops_and_asks_again(hub):
-    started = hub.start("hello", "sleep=1", "from the program", "exit=0")
+    started = hub.start("hello", "sleep=5", "from the program", "exit=0")      # long enough for a slow computer to list it
     code, out, _ = hub.nerva("processes")
     assert code == 0 and started["id"] in out and "program.py hello" in out and "Running for" in out
     code, out, err = hub.nerva("processes", "show", started["id"], "--follow")          # to its end
