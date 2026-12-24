@@ -977,10 +977,12 @@ async def lifespan(application: FastAPI):
 
 
 from agents import __version__ as _APP_VERSION  # CDX-4: single-source the version
+from agents.core import storage_failure
 from core.web_base_path import configured_root_path, render_ui_html, RootPathRoutingMiddleware
 
 app = FastAPI(root_path=configured_root_path(), title="Nerva", version=_APP_VERSION, lifespan=lifespan)
 app.add_middleware(RootPathRoutingMiddleware)
+app.add_middleware(storage_failure.StorageFailureMiddleware)   # H210: a failed write names a full disk
 # H691: the scheme a listed proxy states is added further down, just outside _rate_limit.
 
 # CORS (HF-2): same-origin only by default — with no header the browser blocks
@@ -1048,6 +1050,13 @@ async def managed_refused_handler(request: Request, exc: ManagedRefused):
 @app.exception_handler(Exception)
 async def generic_error_handler(request: Request, exc: Exception):
     log_error(logger, E_INTERNAL_UNEXPECTED, component="web", detail=str(exc), exc=exc)
+    if await storage_failure.caused(request.method, exc):   # H210: the owner can act on this one
+        answer = _workspace_errors.error_response(_workspace_errors.WorkspaceError(
+            "storage_full", storage_failure.MESSAGE, storage_failure.STATUS)
+        ) if _workspace_errors.is_workspace_path(request) else _nocache_json(
+            storage_failure.payload(), status_code=storage_failure.STATUS)
+        answer.headers[storage_failure.HEADER] = "1"
+        return answer
     if _workspace_errors.is_workspace_path(request):
         # The workspace UI reads every failure as {"error", "message"} (spec §7).
         return _workspace_errors.error_response(

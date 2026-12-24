@@ -254,9 +254,10 @@ export const NOTICE_STRINGS = defineStrings({
     showDemo: 'Show a demo sample',
     routeNotFound: 'Page not found. Returned to {page}.',
     failures: { one: '{n} action failed — the change did not happen.', few: '{n} actions failed — the changes did not happen.', other: '{n} actions failed — the changes did not happen.' },
+    failuresUnsure: { one: '{n} action failed or got no answer. Check whether the change happened.', few: '{n} actions failed or got no answer. Check whether the changes happened.', other: '{n} actions failed or got no answer. Check whether the changes happened.' },
     failureLine: '{method} {path} → {status}',
-    failure403: 'refused (kernel denial or missing admin token)',
-    failure401: 'not authorised',
+    noAnswer: 'no answer',
+    failureDetails: 'Details',
   },
   ro: {
     safeMode: 'Mod sigur — {what}. Repornește fără --safe-mode sau JARVIS_SAFE_MODE ca să le încarci din nou.',
@@ -306,9 +307,10 @@ export const NOTICE_STRINGS = defineStrings({
     showDemo: 'Arată o mostră demo',
     routeNotFound: 'Pagina nu a fost găsită. Revenire la {page}.',
     failures: { one: '{n} acțiune a eșuat — schimbarea nu s-a produs.', few: '{n} acțiuni au eșuat — schimbările nu s-au produs.', other: '{n} de acțiuni au eșuat — schimbările nu s-au produs.' },
+    failuresUnsure: { one: '{n} acțiune a eșuat sau nu a primit răspuns. Verifică dacă schimbarea s-a produs.', few: '{n} acțiuni au eșuat sau nu au primit răspuns. Verifică dacă schimbările s-au produs.', other: '{n} de acțiuni au eșuat sau nu au primit răspuns. Verifică dacă schimbările s-au produs.' },
     failureLine: '{method} {path} → {status}',
-    failure403: 'refuzat (refuz al kernelului sau lipsește tokenul de admin)',
-    failure401: 'neautorizat',
+    noAnswer: 'fără răspuns',
+    failureDetails: 'Detalii',
   },
 });
 

@@ -2,7 +2,7 @@
    (credential headers, the failed-mutation sink, refusal bodies) and the real shared poller.
    `answer(method, path, body)` returns the hub's answer, or 'down' for no answer at all. */
 
-export type HubAnswer = { status: number; body?: unknown } | 'down';
+export type HubAnswer = { status: number; body?: unknown; headers?: Record<string, string> } | 'down';
 export type HubCall = { method: string; path: string; body: unknown };
 
 /** Replace window.fetch with `answer`; returns every call made, in order. Undo with
@@ -23,7 +23,7 @@ export function stubHub(answer: (method: string, path: string, body: unknown) =>
       status: reply.status,
       json: async () => payload,
       clone() { return this; },
-      headers: { get: () => 'application/json' },
+      headers: { get: (name: string) => reply.headers?.[name] ?? 'application/json' },
     };
   });
   return calls;

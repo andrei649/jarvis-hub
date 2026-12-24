@@ -1,6 +1,7 @@
 import './gateway-boot';   // first: it decides which hub every other module talks to
 import { createRoot } from 'react-dom/client';
 import App from './app';
+import { AppBoundary, ReloadedNote } from './crash-recovery';
 import { isFloatingDesktop } from './desktop';
 import { chooseGateway, gatewayUndecided } from './gateway';
 import { GatewayBar } from './gateway-bar';
@@ -15,11 +16,13 @@ applyInitialAppearance();
 
 function start() {
   createRoot(document.getElementById('root')!).render(
-    <>
+    // Two boundaries: a broken app keeps the way back from a gateway and the sign-in screen.
+    <AppBoundary>
       <GatewayBar />
-      {isFloatingDesktop() ? <App floating /> : <App />}
+      <ReloadedNote />
+      <AppBoundary>{isFloatingDesktop() ? <App floating /> : <App />}</AppBoundary>
       <OwnerSignIn />
-    </>,
+    </AppBoundary>,
   );
 }
 

@@ -1,15 +1,48 @@
 import React, { Suspense } from 'react';
+import {
+  CRASH_STRINGS, CopyButton, KeptTexts, ReloadButton, describeError, isPageFileFailure, losesNothing, pageLang, recoverPage, unsentNow, type RecoveryEnd,
+} from './crash-recovery';
+import { pick } from './frame/strings';
 
 const messageStyle = (overlay = false): React.CSSProperties => overlay ? { position: 'fixed', inset: '10% 5% auto', zIndex: 90, padding: 24, background: 'var(--void-2)', border: '1px solid var(--panel-line)' } : { padding: 24 };
 
 export function RouteFallback({ overlay = false }: { overlay?: boolean }) { return <div role="status" aria-live="polite" style={messageStyle(overlay)}>Loading page…</div>; }
 
-class RouteError extends React.Component<{ children: React.ReactNode; overlay?: boolean }, { failed: boolean }> {
-  state = { failed: false };
-  static getDerivedStateFromError() { return { failed: true }; }
+/* One page or overlay that failed; the frame around it still works. A page file that did not load
+   (after an update its name changed) can only come back with a fresh page, so that one reloads by
+   itself within the budget of crash-recovery.tsx. Any other error stays here and says so. */
+type Failure = { error: unknown; end: RecoveryEnd | null; before: readonly string[]; lost: readonly string[] };
+class RouteError extends React.Component<{ children: React.ReactNode; overlay?: boolean }, { failure: Failure | null }> {
+  state: { failure: Failure | null } = { failure: null };
+  private gone = false;
+  static getDerivedStateFromError(error: unknown) { return { failure: { error, end: null, before: unsentNow().texts, lost: [] } }; }
+  componentDidMount() { this.gone = false; }
+  componentWillUnmount() { this.gone = true; }
+  componentDidCatch(error: unknown) {
+    // What was typed on the part that is gone now, and is held nowhere else (the composer, a form).
+    const still = unsentNow().texts;
+    const lost = (this.state.failure?.before ?? []).filter((text) => !still.includes(text));
+    const say = (end: RecoveryEnd | null) => { if (!this.gone) this.setState({ failure: { error, end, before: [], lost } }); };
+    if (!isPageFileFailure(error)) say(null);
+    else void recoverPage(error, () => !this.gone && !lost.length && losesNothing()).then(say);
+  }
   render() {
-    if (this.state.failed) return <div role="alert" style={messageStyle(this.props.overlay)}>This page could not load. <button className="tool-btn" onClick={() => window.location.reload()}>Reload page</button></div>;
-    return this.props.children;
+    const { failure } = this.state;
+    if (!failure) return this.props.children;
+    const lang = pageLang();
+    const s = pick(CRASH_STRINGS, lang);
+    const missing = isPageFileFailure(failure.error);
+    if (missing && (failure.end === null || failure.end === 'reloading')) return <div role="status" style={messageStyle(this.props.overlay)}>{s.reloading}</div>;
+    const detail = describeError(failure.error);
+    return (
+      <div role="alert" lang={lang} style={{ ...messageStyle(this.props.overlay), overflowWrap: 'anywhere' }}>
+        <p>{s.route}{missing && failure.end && failure.end !== 'reloading' ? ` ${s[failure.end]}` : ''}</p>
+        <KeptTexts texts={failure.lost} lang={lang} />
+        {!missing && <button type="button" className="tool-btn" onClick={() => this.setState({ failure: null })}>{s.again}</button>}{' '}
+        <ReloadButton lang={lang} />
+        <details><summary>{s.details}</summary><code>{detail}</code> <CopyButton text={detail} label={s.copyDetail} lang={lang} /></details>
+      </div>
+    );
   }
 }
 export function RouteBoundary({ children, routeKey, overlay = false }: { children: React.ReactNode; routeKey?: string; overlay?: boolean }) {

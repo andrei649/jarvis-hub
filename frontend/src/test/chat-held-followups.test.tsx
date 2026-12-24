@@ -3,6 +3,7 @@ import { webcrypto } from 'node:crypto';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import App from '../app';
+import { unsentNow } from '../crash-recovery';
 
 const streams: Array<{ body: { message: string }; event: (frame: any) => void }> = [];
 vi.mock('../voice', () => ({ useVoice: () => ({ active: false, toggle: () => {} }) }));
@@ -72,6 +73,20 @@ it('holds two typed follow-ups through interruption and sends only the one expli
   expect(await screen.findByText('2 held follow-ups')).toBeTruthy();
   expect(screen.getByText(/This chat was replaced/)).toBeTruthy();
   expect(streams).toHaveLength(2);
+}, 20_000);
+
+it('counts a running reply and held text as things a reload would lose (H210)', async () => {
+  const view = render(<App />);
+  fireEvent.click(await screen.findByRole('button', { name: /Options/ }));
+  fireEvent.click(screen.getByRole('button', { name: 'Hold follow-ups' }));
+  await waitFor(() => expect(unsentNow()).toEqual({ busy: false, texts: [] }));
+  await send('First request');
+  await waitFor(() => expect(streams).toHaveLength(1));
+  await waitFor(() => expect(unsentNow()).toEqual({ busy: true, texts: [] }));
+  await send('Held for later');
+  await waitFor(() => expect(unsentNow().texts).toEqual(['Held for later']));
+  view.unmount();
+  expect(unsentNow()).toEqual({ busy: false, texts: [] });
 }, 20_000);
 
 it('keeps held text bound to the original instance after explicit selection of its replacement', async () => {

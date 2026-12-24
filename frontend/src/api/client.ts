@@ -151,9 +151,17 @@ export function apiFetchOnce(path: string, opts: {
   if (stop) delete headers['X-Nerva-Profile'];
   headers.Accept = opts.accept || 'application/json';
   if (opts.body !== undefined) headers['Content-Type'] = 'application/json';
-  return fetch(appUrl(path), { method: opts.method || 'GET', headers, signal: opts.signal,
+  const sent = fetch(appUrl(path), { method: opts.method || 'GET', headers, signal: opts.signal,
     body: opts.body === undefined ? undefined : JSON.stringify(opts.body),
     redirect: 'error', credentials: 'same-origin', cache: 'no-store' });
+  if (!WRITES.has(opts.method || 'GET')) return sent;
+  // The caller words its own refusals; a full disk is said for it, because none of them can tell.
+  return Promise.resolve(sent).then((res) => {
+    if (res && !res.ok && storageFull(res)) {
+      reportActionFailure(opts.method!, path, res.status, `${opts.method} ${path} -> ${res.status}`, { reason: 'storage_full' });
+    }
+    return res;
+  });
 }
 
 /** One-attempt, same-origin Office preview. The raw file carries no local name or path. */
@@ -227,6 +235,12 @@ async function request(
   let res: Response;
   try {
     res = await fetch(appUrl(path), init);
+  } catch (error) {
+    // No answer at all, and the caller did not give up itself: a caller's empty catch would hide it (H210).
+    if (WRITES.has(method) && !opts.signal?.aborted) {
+      reportActionFailure(method, path, 0, `${method} ${path} -> no answer`, { reason: signal?.aborted ? 'timeout' : 'unreachable' });
+    }
+    throw error;
   } finally {
     if (timerId !== undefined) clearTimeout(timerId);
   }
@@ -280,7 +294,11 @@ async function request(
    ActionFailureBanner in gap.tsx). GETs are deliberately NOT recorded: panels already
    surface those via <State e={e}/>, and polling failures would drown the signal.        */
 
-export type ActionFailure = { method: string; path: string; status: number; message: string; at: number };
+/** `status` 0: the hub gave no answer, so nobody knows whether the change was made. */
+export type ActionFailure = { method: string; path: string; status: number; message: string; at: number;
+  reason?: 'storage_full' | 'unreachable' | 'timeout';
+  /** The hub's own short words about it, when its answer had any. */
+  said?: string };
 
 const MAX_FAILURES = 20;
 const _failures: ActionFailure[] = [];
@@ -298,8 +316,12 @@ export function clearActionFailures(): void {
   _failureSubs.forEach((fn) => fn(actionFailures()));
 }
 
-function reportActionFailure(method: string, path: string, status: number, message: string): void {
-  _failures.unshift({ method, path, status, message, at: Date.now() });
+function reportActionFailure(method: string, path: string, status: number, message: string,
+  more: Pick<ActionFailure, 'reason' | 'said'> = {}): void {
+  // Pressing the same button again while the hub is away is one thing to know, not five.
+  const same = status === 0 ? _failures.findIndex((f) => f.status === 0 && f.method === method && f.path === path) : -1;
+  if (same >= 0) _failures.splice(same, 1);
+  _failures.unshift({ method, path, status, message, at: Date.now(), ...more });
   if (_failures.length > MAX_FAILURES) _failures.length = MAX_FAILURES;
   _failureSubs.forEach((fn) => { try { fn(actionFailures()); } catch { /* a bad subscriber must not eat the report */ } });
 }
@@ -315,12 +337,25 @@ function reportActionFailure(method: string, path: string, status: number, messa
 async function failMutation(method: string, path: string, res: Response): Promise<never> {
   let body: unknown;
   try { body = await res.json(); } catch { /* non-JSON, empty, or already-consumed body */ }
-  return failWithBody(method, path, res.status, body);
+  return failWithBody(method, path, res, body);
 }
 
-function failWithBody(method: string, path: string, status: number, body: unknown): never {
+/** H210: the hub checked its disk after this write failed (agents/core/storage_failure.py). */
+const storageFull = (res: Response): boolean => res.headers?.get?.('X-Nerva-Storage-Full') === '1';
+
+/** The answer's own sentence or code. Never a list: a validation answer can quote what was sent. */
+function saidIn(body: unknown): string | undefined {
+  if (!body || typeof body !== 'object') return undefined;
+  const fields = body as Record<string, unknown>;
+  const words = ['message', 'detail', 'error', 'reason'].map((key) => fields[key]).find((value) => typeof value === 'string' && value.trim());
+  return typeof words === 'string' ? words.trim().slice(0, 300) : undefined;
+}
+
+function failWithBody(method: string, path: string, res: Response, body: unknown): never {
+  const status = res.status;
   const message = `${method} ${path} -> ${status}`;
-  reportActionFailure(method, path, status, message);
+  const said = saidIn(body);
+  reportActionFailure(method, path, status, message, { ...(storageFull(res) && { reason: 'storage_full' as const }), ...(said && { said }) });
   throw Object.assign(new Error(message), { status, body });
 }
 
@@ -555,7 +590,7 @@ export async function apiPost<T = unknown>(path: string, body?: unknown,
     let refusal: unknown;
     try { refusal = await res.json(); } catch { /* non-JSON, empty, or already-consumed body */ }
     if (opts?.accept?.(res.status, refusal)) return refusal as T;
-    failWithBody('POST', path, res.status, refusal);
+    failWithBody('POST', path, res, refusal);
   }
   return res.json() as Promise<T>;
 }

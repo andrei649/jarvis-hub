@@ -60,6 +60,7 @@ import { shouldShowFirstRun, FIRST_RUN_DISMISS_KEY } from './onboarding-state';
 import { useHudRoute, navigateHud, navigatePage, closeHudOverlay, type HudRoute } from './hud-routing';
 import type { HudMode } from './hud-modes';
 import { RouteBoundary } from './route-boundary';
+import { keepUnsent, type Unsent } from './crash-recovery';
 import { Frame } from './frame/Frame';
 import { AreaPage, SlotNote } from './frame/AreaPage';
 import { ModePage } from './frame/ModePage';
@@ -1843,6 +1844,14 @@ function App({ floating = false }: {
     void chatClaim.current?.take();
     return 'keep';
   };
+  // H210: what only this window holds. A page that broke is not reloaded over it, and gives it back.
+  const heldHere = useRef<() => Unsent>(() => ({ busy: false, texts: [] }));
+  heldHere.current = () => ({
+    busy: turnBusy.current || textTurns.current.size > 0 || !!abortRef.current || composerDraft.current?.idle() === false,
+    texts: [composerDraft.current?.read() ?? '', waitingDraft.current, ...heldNow.current.map(item => item.text),
+      ...unconfirmed.map(item => [item.question, item.reply].filter(Boolean).join('\n\n'))],
+  });
+  useEffect(() => keepUnsent(() => heldHere.current()), []);
   const talkInput = (): TalkInput => ({
     historyRecovery: !demo && <HistoryRecovery items={unconfirmed} ro={lang === 'ro'}
       dismiss={id => setUnconfirmed(items => items.filter(item => item.id !== id))}/>,

@@ -819,6 +819,8 @@
 .n-notice__list { margin: 2px 0 0; padding: 0; list-style: none; color: var(--n-text-2); font-weight: var(--n-w-reg); font-size: var(--n-fs-meta); line-height: var(--n-lh-meta); }
 .n-notice__list code { font-family: var(--n-font-mono); }
 .n-notice__why { margin-left: calc(var(--n-s-1) * 1.5); color: var(--n-text-3); }
+.n-notice__more { font-weight: var(--n-w-reg); font-size: var(--n-fs-meta); }
+.n-notice__more pre { margin: 2px 0; max-height: 12em; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--n-font-mono); }
 .n-notice__addr { font-family: var(--n-font-mono); }
 .n-notice__pieces { display: flex; flex-wrap: wrap; column-gap: var(--n-s-3); }
 .n-notice__acts { flex: none; align-self: center; display: inline-flex; gap: calc(var(--n-s-1) * 1.5); }

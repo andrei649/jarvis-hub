@@ -65,7 +65,9 @@ def record_turn_notice(code: str, text: str) -> bool:
     return True
 
 
-def _disk_full(exc: BaseException | None) -> bool:
+def is_disk_full(exc: BaseException | None) -> bool:
+    """Whether *exc*, or what caused it, is a full disk or a used-up quota. By type and code,
+    never by its words: a message can quote anything."""
     seen = set()
     while exc is not None and id(exc) not in seen:
         seen.add(id(exc))
@@ -85,7 +87,7 @@ def record_history_save_failure(exc: BaseException | None) -> bool:
     sink = _turn_notices.get()
     if sink is None:
         return False
-    full = _disk_full(exc)
+    full = is_disk_full(exc)
     if any(n["code"] == "history_disk_full" for n in sink):
         return True
     code = "history_disk_full" if full else "history_save_unconfirmed"
@@ -126,5 +128,5 @@ def spoken_text(message: object) -> str:
     return str(message or "")
 
 
-__all__ = ["FootedReply", "open_turn_notices", "record_history_save_failure", "record_turn_notice",
+__all__ = ["FootedReply", "is_disk_full", "open_turn_notices", "record_history_save_failure", "record_turn_notice",
            "reset_turn_notices", "spoken_text", "watch_saved_reply", "record_saved_reply"]

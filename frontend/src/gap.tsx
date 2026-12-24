@@ -9,6 +9,7 @@ import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { FIRST_RUN_DISMISS_KEY } from './onboarding-state';
 import { CONSOLE_PANEL_MAP } from './console-routes';
 import { routeHref } from './hud-routing';
+import { failureWords, surelyRefused } from './failure-words';
 import { apiGet, apiPost, apiPut, apiPatch, apiDelete, actionFailures, onActionFailure, clearActionFailures } from './api/client';
 import { isKillSwitchState } from './api/actions';
 import { localModelStatus } from './api/live';
@@ -6635,15 +6636,13 @@ export function ActionFailureBanner() {
     <div role="alert" style={{ border: '1px solid var(--red)', borderRadius: 4, padding: '8px 10px', marginBottom: 12, background: 'var(--n-bad-wash)' }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: fails.length ? 6 : 0 }}>
         <span style={{ ...noteS, color: 'var(--red)' }}>
-          {fails.length} action{fails.length > 1 ? 's' : ''} FAILED — the change did not happen
+          {fails.length} action{fails.length > 1 ? 's' : ''} FAILED — {fails.every(surelyRefused) ? 'the change did not happen' : 'check whether the change happened'}
         </span>
         <button className="tool-btn" style={{ marginLeft: 'auto' }} onClick={() => { clearActionFailures(); setFails([]); }}>dismiss</button>
       </div>
       {fails.slice(0, 5).map((f, i) => (
         <div key={i} style={{ ...mono, fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>
-          {f.method} {f.path} → <span style={{ color: 'var(--red)' }}>{f.status}</span>
-          {f.status === 403 ? ' · refused (kernel denial or missing admin token)' : ''}
-          {f.status === 401 ? ' · not authorised' : ''}
+          {f.method} {f.path} → <span style={{ color: 'var(--red)' }}>{f.status || 'no answer'}</span> · {failureWords(f, 'en')}
         </div>
       ))}
     </div>

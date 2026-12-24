@@ -118,7 +118,9 @@ fails, desktop Chat keeps the question and reply in a warning above the composer
 
 Each warning keeps its own copy in this tab, including when you switch chats
 or refresh saved messages. The copy is lost on reload, closing the tab or
-changing accounts. Browsers may skip the prompt before leaving. A disconnected
+changing accounts. Browsers may skip the prompt before leaving. If the page itself
+breaks, it does not reload over such a copy, a message you are typing or follow-ups you
+hold: the [recovery screen](TROUBLESHOOTING.md#symptom-cause-fix) shows them to copy. A disconnected
 client must receive the final notice to show the warning. No question is
 automatically resent to repair a write.
 

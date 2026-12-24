@@ -943,7 +943,7 @@ approval item, a department, the organisation, the SMTP settings — except wher
 (`POST /reports/{id}/run` → `{run}`, the sign-in payloads `{user, org, csrf_token}`, `GET /me` →
 `{user, org, departments}`, `PATCH /me` and `PATCH /admin/users/{id}` → `{user}`). Path and query validation failures answer `422 invalid_request` with `field` and `reason`;
 an unexpected exception on a workspace path answers `500 internal_error` in the same JSON shape (the
-hub's generic handler defers to it there). Ids in paths are bounded `1..MAX_ID`.
+hub's generic handler defers to it there), or `507 storage_full` when what failed is a full disk. Ids in paths are bounded `1..MAX_ID`.
 
 **S1 — `routers/workspace_auth.py`**
 | Method & path | G | Body → Response |
