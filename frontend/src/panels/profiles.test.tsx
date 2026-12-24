@@ -233,6 +233,9 @@ describe('Profiles screen', () => {
   it('gives the start command for a stopped profile and asks it nothing', async () => {
     await open();
     choose('asleep');
+    // The hub gives no address for a stopped profile and for one that was too slow to answer.
+    expect(screen.getByText(/^asleep is not running, or did not answer in time/)).toBeTruthy();
+    expect(screen.getByRole('option', { name: 'asleep · not running or not answering' })).toBeTruthy();
     expect(screen.getByText('python scripts/nerva.py profile start asleep --port 8123')).toBeTruthy();
     expect(banner()).toBe('You are managing: asleep');
     expect(calls.some((c) => c.path.includes('/asleep/'))).toBe(false);

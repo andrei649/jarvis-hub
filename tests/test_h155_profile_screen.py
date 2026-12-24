@@ -417,3 +417,25 @@ def test_a_slow_profile_does_not_hold_this_hub(screen, monkeypatch):
     started = time.monotonic()
     refused = client.get(f"{URL}/studio/jobs", headers={TOKEN: "k"})
     assert refused.status_code == 503 and time.monotonic() - started < 1.5
+
+
+def test_another_program_on_the_port_cannot_hold_the_identity_check(screen, monkeypatch):
+    client, behind = screen
+    behind()
+
+    def trickle(handler):                       # no identity, and a body that never ends
+        handler.send_response(200)
+        handler.send_header("Content-Length", "1000")
+        handler.end_headers()
+        try:
+            for _ in range(40):
+                handler.wfile.write(b" ")
+                time.sleep(0.05)
+        except OSError:
+            pass
+
+    monkeypatch.setattr(_Stub, "do_GET", trickle)
+    started = time.monotonic()
+    refused = client.get(f"{URL}/studio/jobs", headers={TOKEN: "k"})
+    assert (refused.status_code, refused.json()["error"]) == (503, "profile_unavailable")
+    assert time.monotonic() - started < 1.5

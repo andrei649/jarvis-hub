@@ -105,7 +105,8 @@ def call(environ: Mapping[str, str], installation: str, name: str, method: str, 
             connection.request("GET", "/healthz", headers={**base, endpoint.HEADER: "probe"})
             probe = connection.getresponse()
             same = probe.status == 200 and probe.getheader(endpoint.HEADER) == run
-            probe.read(MAX_ANSWER)
+            if same:                         # another program's answer is not waited for
+                probe.read(MAX_ANSWER)
         except (OSError, HTTPException):
             raise _unavailable(f"{name} did not answer") from None
         if not same:
