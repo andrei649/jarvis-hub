@@ -153,17 +153,19 @@ program's full path, then its fixed arguments. Backslashes are doubled, as JSON 
 }
 ```
 
-- The program is a path on a drive of this computer that ends in `.exe`. A bare name, a network
-  share and a `.bat` or `.cmd` file are refused when you save; Windows opens batch files in a
-  command shell. `${NAME}` is left as written, never replaced by an environment variable.
+- The program is a path that starts with a drive letter and ends in `.exe`. A bare name, a network
+  share (`\\server\share`) and a `.bat` or `.cmd` file are refused when you save; Windows opens
+  batch files in a command shell. A drive letter you mapped to a share is not recognised as one.
+  `${NAME}` is left as written, never replaced by an environment variable.
 - The setting is empty until you fill it in. A launch with no program set is refused with
   `desktop_app_launchers_not_set` and a sentence that names the setting, before any card is raised.
 - A launch still waits for your approval. The card names the app key, and the program that starts is
   the one set at the moment the approved step runs, so a change takes effect without a restart.
 - The program starts without the hub's keys in its environment. When Windows cannot start it, the
   step says `app_launch_failed`.
-- The map stays on this computer: a profile bundle leaves it out. A settings export carries it, and
-  only an admin can import one.
+- A profile bundle leaves the map out. A settings export carries it, and so does device sync when you
+  turn it on, encrypted for your other devices. Neither sets it anywhere by itself: only an admin
+  can import one.
 
 To use the driver from your own code, construct and inject it only behind the governed Action
 Kernel path:
