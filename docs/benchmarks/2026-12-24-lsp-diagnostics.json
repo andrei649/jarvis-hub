@@ -1,0 +1,702 @@
+{
+ "schema": "nerva.lsp_diagnostics_bench.v1",
+ "taken_at": "2026-12-24 13:42 UTC",
+ "environment": {
+  "system": "Linux",
+  "machine": "x86_64",
+  "cpus": 4,
+  "load_before": 11.4,
+  "load_after": 10.2,
+  "python": "3.12.3",
+  "node": "v22.24.0",
+  "isolation": "bwrap"
+ },
+ "settings": {
+  "cold_runs": 5,
+  "repeated_writes_per_run": 5,
+  "timeout_seconds": 10.0
+ },
+ "files": [
+  {
+   "name": "small.py",
+   "lines": 30,
+   "bytes": 852,
+   "sha256": "13ae2987387bbde88572f87a7adcab53ed249c8b1e8d3c36469ab91f4d1373ec"
+  },
+  {
+   "name": "large.py",
+   "lines": 1218,
+   "bytes": 41136,
+   "sha256": "652a69173fee016ffdac9599d7d462f59e437c8c0c1358305b9e9f10b4c9c02b"
+  },
+  {
+   "name": "small.ts",
+   "lines": 23,
+   "bytes": 699,
+   "sha256": "f5184d12c0bd07b1904e24d03c364f2a081142d5ca5356413f43a437de4a6292"
+  },
+  {
+   "name": "large.ts",
+   "lines": 1310,
+   "bytes": 41676,
+   "sha256": "b166b441cffe1a9bb88aa01b27e63cde9f4077288d3a735091323ca511bd89f7"
+  }
+ ],
+ "servers": [
+  {
+   "id": "pyright",
+   "status": "measured",
+   "source": "nerva",
+   "versions": {
+    "pyright": "1.1.389"
+   },
+   "as_pinned": true
+  },
+  {
+   "id": "pylsp",
+   "status": "failed",
+   "source": "nerva",
+   "versions": {
+    "python-lsp-server": "1.12.0"
+   },
+   "as_pinned": true
+  },
+  {
+   "id": "typescript",
+   "status": "measured",
+   "source": "nerva",
+   "versions": {
+    "typescript-language-server": "4.3.3",
+    "typescript": "5.6.3"
+   },
+   "as_pinned": true
+  }
+ ],
+ "cases": [
+  {
+   "server": "pyright",
+   "file": "small.py",
+   "fixed_wait_ms": 0.0,
+   "wrong_answers": {},
+   "measured": {
+    "cold_start": {
+     "runs": 5,
+     "median_ms": 524.05,
+     "slowest_ms": [
+      650.87,
+      615.67,
+      524.05
+     ],
+     "samples_ms": [
+      650.87,
+      464.83,
+      615.67,
+      524.05,
+      284.99
+     ]
+    },
+    "first": {
+     "runs": 5,
+     "median_ms": 2160.41,
+     "slowest_ms": [
+      2623.31,
+      2619.75,
+      2160.41
+     ],
+     "samples_ms": [
+      2160.41,
+      2623.31,
+      2619.75,
+      2023.85,
+      1477.3
+     ]
+    },
+    "repeated": {
+     "runs": 25,
+     "median_ms": 822.96,
+     "slowest_ms": [
+      1042.64,
+      979.86,
+      940.26
+     ],
+     "samples_ms": [
+      843.03,
+      817.25,
+      778.05,
+      833.9,
+      727.32,
+      979.86,
+      1042.64,
+      898.13,
+      940.26,
+      816.59,
+      843.57,
+      822.96,
+      860.71,
+      778.85,
+      734.92,
+      773.59,
+      804.66,
+      843.59,
+      755.88,
+      735.05,
+      848.85,
+      871.32,
+      763.16,
+      928.48,
+      797.87
+     ]
+    }
+   }
+  },
+  {
+   "server": "pyright",
+   "file": "large.py",
+   "fixed_wait_ms": 0.0,
+   "wrong_answers": {},
+   "measured": {
+    "cold_start": {
+     "runs": 5,
+     "median_ms": 413.37,
+     "slowest_ms": [
+      767.94,
+      516.82,
+      413.37
+     ],
+     "samples_ms": [
+      413.37,
+      516.82,
+      388.1,
+      325.86,
+      767.94
+     ]
+    },
+    "first": {
+     "runs": 5,
+     "median_ms": 6532.22,
+     "slowest_ms": [
+      8790.03,
+      8449.93,
+      6532.22
+     ],
+     "samples_ms": [
+      8449.93,
+      6532.22,
+      6238.67,
+      5820.01,
+      8790.03
+     ]
+    },
+    "repeated": {
+     "runs": 25,
+     "median_ms": 3503.46,
+     "slowest_ms": [
+      6567.23,
+      5299.22,
+      4181.94
+     ],
+     "samples_ms": [
+      3461.69,
+      3672.47,
+      3060.89,
+      2551.44,
+      2201.52,
+      3269.77,
+      2590.04,
+      2834.57,
+      3602.48,
+      2882.08,
+      3548.66,
+      4181.94,
+      3772.81,
+      3981.19,
+      2158.98,
+      3600.32,
+      3549.18,
+      3853.71,
+      6567.23,
+      5299.22,
+      3893.68,
+      3221.58,
+      3490.68,
+      3503.46,
+      3056.46
+     ]
+    }
+   }
+  },
+  {
+   "server": "pylsp",
+   "file": "small.py",
+   "fixed_wait_ms": 0.0,
+   "wrong_answers": {
+    "mistake_not_reported": 30
+   },
+   "measured": {
+    "cold_start": {
+     "runs": 5,
+     "median_ms": 840.66,
+     "slowest_ms": [
+      894.44,
+      891.63,
+      840.66
+     ],
+     "samples_ms": [
+      755.14,
+      840.66,
+      891.63,
+      894.44,
+      697.19
+     ]
+    },
+    "first": {
+     "runs": 0,
+     "median_ms": null,
+     "slowest_ms": [],
+     "samples_ms": []
+    },
+    "repeated": {
+     "runs": 0,
+     "median_ms": null,
+     "slowest_ms": [],
+     "samples_ms": []
+    }
+   }
+  },
+  {
+   "server": "pylsp",
+   "file": "large.py",
+   "fixed_wait_ms": 0.0,
+   "wrong_answers": {
+    "mistake_not_reported": 30
+   },
+   "measured": {
+    "cold_start": {
+     "runs": 5,
+     "median_ms": 577.44,
+     "slowest_ms": [
+      614.4,
+      608.22,
+      577.44
+     ],
+     "samples_ms": [
+      608.22,
+      533.54,
+      614.4,
+      531.69,
+      577.44
+     ]
+    },
+    "first": {
+     "runs": 0,
+     "median_ms": null,
+     "slowest_ms": [],
+     "samples_ms": []
+    },
+    "repeated": {
+     "runs": 0,
+     "median_ms": null,
+     "slowest_ms": [],
+     "samples_ms": []
+    }
+   }
+  },
+  {
+   "server": "typescript",
+   "file": "small.ts",
+   "fixed_wait_ms": 0.0,
+   "wrong_answers": {},
+   "measured": {
+    "cold_start": {
+     "runs": 5,
+     "median_ms": 176.1,
+     "slowest_ms": [
+      197.34,
+      185.34,
+      176.1
+     ],
+     "samples_ms": [
+      168.77,
+      158.75,
+      185.34,
+      197.34,
+      176.1
+     ]
+    },
+    "first": {
+     "runs": 5,
+     "median_ms": 3008.96,
+     "slowest_ms": [
+      4054.77,
+      3593.78,
+      3008.96
+     ],
+     "samples_ms": [
+      3593.78,
+      2856.36,
+      2230.53,
+      3008.96,
+      4054.77
+     ]
+    },
+    "repeated": {
+     "runs": 25,
+     "median_ms": 849.39,
+     "slowest_ms": [
+      907.35,
+      905.95,
+      869.41
+     ],
+     "samples_ms": [
+      868.16,
+      860.8,
+      862.46,
+      844.5,
+      828.33,
+      811.76,
+      857.06,
+      820.6,
+      818.28,
+      821.98,
+      851.99,
+      858.13,
+      836.32,
+      856.77,
+      804.98,
+      905.95,
+      869.41,
+      854.86,
+      907.35,
+      849.39,
+      841.97,
+      806.54,
+      855.24,
+      842.52,
+      799.34
+     ]
+    }
+   }
+  },
+  {
+   "server": "typescript",
+   "file": "large.ts",
+   "fixed_wait_ms": 0.0,
+   "wrong_answers": {},
+   "measured": {
+    "cold_start": {
+     "runs": 5,
+     "median_ms": 206.39,
+     "slowest_ms": [
+      304.04,
+      240.82,
+      206.39
+     ],
+     "samples_ms": [
+      136.66,
+      240.82,
+      206.39,
+      304.04,
+      157.19
+     ]
+    },
+    "first": {
+     "runs": 5,
+     "median_ms": 3688.88,
+     "slowest_ms": [
+      4426.46,
+      4386.38,
+      3688.88
+     ],
+     "samples_ms": [
+      3468.17,
+      4386.38,
+      3579.84,
+      4426.46,
+      3688.88
+     ]
+    },
+    "repeated": {
+     "runs": 25,
+     "median_ms": 1413.33,
+     "slowest_ms": [
+      2040.87,
+      2005.6,
+      1908.53
+     ],
+     "samples_ms": [
+      1639.23,
+      1483.47,
+      1385.94,
+      1289.09,
+      1233.79,
+      2040.87,
+      1908.53,
+      1778.91,
+      1602.9,
+      1480.18,
+      1770.74,
+      1342.33,
+      1139.1,
+      1198.46,
+      1257.23,
+      1779.46,
+      1413.33,
+      1412.12,
+      1207.74,
+      1229.1,
+      2005.6,
+      1454.84,
+      1455.52,
+      1332.57,
+      1200.99
+     ]
+    }
+   }
+  },
+  {
+   "server": null,
+   "file": "small.py",
+   "fixed_wait_ms": 0.0,
+   "wrong_answers": {},
+   "measured": {
+    "first": {
+     "runs": 5,
+     "median_ms": 34.37,
+     "slowest_ms": [
+      47.1,
+      41.93,
+      34.37
+     ],
+     "samples_ms": [
+      47.1,
+      30.07,
+      22.55,
+      34.37,
+      41.93
+     ]
+    },
+    "repeated": {
+     "runs": 25,
+     "median_ms": 21.82,
+     "slowest_ms": [
+      36.51,
+      31.28,
+      30.07
+     ],
+     "samples_ms": [
+      11.94,
+      17.43,
+      30.07,
+      29.2,
+      36.51,
+      24.22,
+      21.04,
+      9.28,
+      28.66,
+      20.85,
+      13.66,
+      21.91,
+      20.82,
+      17.61,
+      26.34,
+      23.36,
+      21.52,
+      21.82,
+      19.08,
+      19.52,
+      22.65,
+      22.69,
+      24.72,
+      31.28,
+      21.55
+     ]
+    }
+   }
+  },
+  {
+   "server": null,
+   "file": "large.py",
+   "fixed_wait_ms": 0.0,
+   "wrong_answers": {},
+   "measured": {
+    "first": {
+     "runs": 5,
+     "median_ms": 51.21,
+     "slowest_ms": [
+      69.27,
+      68.5,
+      51.21
+     ],
+     "samples_ms": [
+      69.27,
+      68.5,
+      51.21,
+      47.12,
+      48.42
+     ]
+    },
+    "repeated": {
+     "runs": 25,
+     "median_ms": 35.73,
+     "slowest_ms": [
+      49.52,
+      48.9,
+      48.83
+     ],
+     "samples_ms": [
+      48.9,
+      49.52,
+      32.64,
+      35.06,
+      33.61,
+      36.54,
+      29.43,
+      41.28,
+      40.02,
+      48.83,
+      27.25,
+      35.73,
+      42.45,
+      38.66,
+      33.74,
+      35.96,
+      43.86,
+      30.82,
+      26.92,
+      36.14,
+      27.04,
+      32.34,
+      34.67,
+      38.2,
+      35.66
+     ]
+    }
+   }
+  },
+  {
+   "server": null,
+   "file": "small.ts",
+   "fixed_wait_ms": 0.0,
+   "wrong_answers": {},
+   "measured": {
+    "first": {
+     "runs": 5,
+     "median_ms": 29.92,
+     "slowest_ms": [
+      50.57,
+      30.45,
+      29.92
+     ],
+     "samples_ms": [
+      29.29,
+      28.05,
+      30.45,
+      29.92,
+      50.57
+     ]
+    },
+    "repeated": {
+     "runs": 25,
+     "median_ms": 18.93,
+     "slowest_ms": [
+      27.04,
+      24.75,
+      23.43
+     ],
+     "samples_ms": [
+      12.98,
+      16.86,
+      15.08,
+      16.65,
+      17.57,
+      18.93,
+      13.55,
+      19.4,
+      27.04,
+      16.25,
+      22.73,
+      18.87,
+      22.32,
+      11.78,
+      11.98,
+      20.13,
+      19.35,
+      12.07,
+      22.04,
+      17.07,
+      20.65,
+      22.42,
+      24.75,
+      23.43,
+      23.32
+     ]
+    }
+   }
+  },
+  {
+   "server": null,
+   "file": "large.ts",
+   "fixed_wait_ms": 0.0,
+   "wrong_answers": {},
+   "measured": {
+    "first": {
+     "runs": 5,
+     "median_ms": 41.26,
+     "slowest_ms": [
+      73.82,
+      47.04,
+      41.26
+     ],
+     "samples_ms": [
+      73.82,
+      41.26,
+      29.81,
+      38.61,
+      47.04
+     ]
+    },
+    "repeated": {
+     "runs": 25,
+     "median_ms": 28.55,
+     "slowest_ms": [
+      64.73,
+      40.07,
+      34.83
+     ],
+     "samples_ms": [
+      64.73,
+      40.07,
+      28.55,
+      31.56,
+      34.83,
+      31.1,
+      30.94,
+      27.32,
+      26.51,
+      24.66,
+      23.65,
+      28.36,
+      29.03,
+      24.01,
+      22.2,
+      31.14,
+      20.6,
+      21.65,
+      25.01,
+      22.61,
+      30.46,
+      34.07,
+      29.87,
+      25.32,
+      33.76
+     ]
+    }
+   }
+  }
+ ],
+ "proposal": {
+  "faster_engine": null,
+  "needs": "The owner's approval of the new dependency. This benchmark approves none.",
+  "why": "the numbers are past the limits, but the machine had more work than processors (load 11.4 on 4), which makes every one of them longer. Measure again on a quiet machine first. Past the limits here: pyright on large.py: first write with its cold start 6946 ms, limit 5000 ms; pyright on large.py: repeated write 3503 ms, limit 2000 ms"
+ }
+}

@@ -2041,6 +2041,13 @@ install.
   `bwrap` isolation (`sandbox_unavailable`, shown in the status). `0` is the owner's explicit
   opt-out: servers then run with resource limits and a scrubbed environment only.
 
+How long the diagnostics take: `python scripts/bench_lsp_diagnostics.py` times a cold start, the first
+and the repeated writes of fixed Python and TypeScript files, and the same writes with no server, using only
+servers that are already on the machine. A recorded run is in
+[benchmarks/2026-12-24-lsp-diagnostics.md](benchmarks/2026-12-24-lsp-diagnostics.md). The pinned
+`python-lsp-server` comes without a checker (pyflakes is a separate package), so on its own it reports
+no unknown names; pyright, the first choice for Python, does.
+
 ## H010 — in-place restore and the hub's self-restart
 
 An approved `backup.restore` is staged; the hub then restarts itself and `serve.py` applies
