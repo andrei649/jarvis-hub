@@ -368,7 +368,7 @@ function Conversation({ messages, thinking, onStop, onProv, onArtifactSaved, exp
       <BlenderModel source={visibleMeshReview.source} lang={lang}/>
     </section></div>, document.body)}
     {selected?.kind === 'task' && <ChatTaskDialog text={selected.message.text} opener={selected.opener} lang={lang} onClose={() => setAction(null)} />}
-    {selected?.kind === 'teach' && <TeachProcedureDialog message={selected.message} agent={selected.message.who || 'jarvis'} lang={lang} opener={selected.opener} onClose={() => setAction(null)} />}
+    {selected?.kind === 'teach' && <TeachProcedureDialog message={selected.message} agent={selected.message.who || 'jarvis'} sessionId={sessionId} lang={lang} opener={selected.opener} onClose={() => setAction(null)} />}
     {selected?.kind === 'obsidian' && <ObsidianChatNote text={selected.message.text} lang={lang} opener={selected.opener}
       onClose={() => setAction(null)} onTarget={(target: Target | null) => {
         const matches = (value: Target) => !!target && value.id === target.id && value.vault === target.vault && value.inbox === target.inbox;

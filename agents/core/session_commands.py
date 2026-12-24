@@ -743,12 +743,37 @@ def _insights(orch, days: int) -> list[str]:
     return lines
 
 
+_WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
+
+
+def _measured(found: dict) -> list[str]:
+    """H417: the cost, the tools and the busiest time of a period, as short lines."""
+    lines = []
+    if found["usage"] is not None:
+        lines.append(f"Estimated cost: ${found['usage']['cost_usd']:,.4f}.")
+    tools, activity = found["tools"], found["activity"]
+    if tools is None:
+        lines.append("The saved chats could not be read, so tools and activity are not shown.")
+    elif tools["calls"]:
+        top = ", ".join(f"{row['tool']} ({row['calls']:,})" for row in tools["top"][:3])
+        lines.append(f"Tools: {'' if tools['complete'] else 'at least '}{_count(tools['calls'], 'call')}, mostly {top}.")
+    if activity is not None and sum(activity["by_hour"]):
+        day = max(range(7), key=activity["by_weekday"].__getitem__)
+        hour = max(range(24), key=activity["by_hour"].__getitem__)
+        lines.append(f"Most messages came in on a {_WEEKDAYS[day]} and between {hour:02}:00 and {(hour + 1) % 24:02}:00 "
+                     f"({activity['timezone']}).")
+    return lines
+
+
 async def insights_command(ctx) -> str:
     """``/insights``: totals from the hub's own records; no model reads anything."""
     raw = (ctx.args or "").strip()
     try:
         days = _number(raw, MAX_INSIGHT_DAYS, "/insights [days]") if raw else DEFAULT_INSIGHT_DAYS
+        from .observability.usage_insights import insights
+
         lines = await asyncio.to_thread(_insights, ctx.orch, days)
+        lines += _measured(await insights(ctx.orch, days))
     except ChangeRefused as exc:
         return exc.reply
     except Exception:

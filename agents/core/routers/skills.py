@@ -33,6 +33,7 @@ from agents.core.web_helpers import error_json, logger, nocache_json
 from agents.core import app_state
 from agents.core.app_state import get_orch
 from agents.core.skills import catalog_package, hermes_catalog, pinned_update
+from agents.core.skills.authoring import MAX_TOPIC
 from agents.core.skills.marketplace import BrokerOnlyInstall, StaleMarketplaceRevision
 from agents.core.skills.mutation_ledger import SkillLedgerError
 from agents.core.skills.bundles import MAX_MEMBER_PATH_CHARS
@@ -2174,6 +2175,35 @@ async def submit_procedure(body: ProcedureBody):
                                  "reason": "procedure_unavailable"}, 503)
 
 
+class ProcedureDraftBody(BaseModel):
+    """H417: what a draft is written from: the owner's words, one conversation, or both."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    agent: StrictStr = Field(..., pattern=r"^[a-z][a-z0-9_-]*$", max_length=64)
+    topic: StrictStr = Field(default="", max_length=MAX_TOPIC)
+    session_id: StrictStr | None = Field(default=None, min_length=1, max_length=200)
+    kind: Literal["procedure", "knowledge"] = "procedure"      # authoring.KINDS
+
+
+@router.post("/api/skills/procedures/draft", dependencies=[Depends(admin_guard)])
+async def draft_procedure(body: ProcedureDraftBody):
+    """H417 — a first draft of a skill, for the owner to edit: one description and its steps,
+    written by the local model against Nerva's authoring standard (``skills/authoring.py``)
+    from ``topic`` and the conversation ``session_id``. Nothing is saved; what the owner
+    makes of it goes to ``POST /api/skills/procedures``."""
+    from agents.core.skills.authoring import DraftRefused, draft
+
+    orch = get_orch()
+    if not orch:
+        return _procedure_reply({"error": "not initialized", "reason": "procedure_unavailable"}, 503)
+    try:
+        found = await draft(orch, agent=body.agent, topic=body.topic, session_id=body.session_id, kind=body.kind)
+    except DraftRefused as exc:
+        return _procedure_reply({"error": str(exc), "reason": exc.reason}, exc.status)
+    return _procedure_reply(found)
+
+
 class ProcedureRevisionBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -2385,7 +2415,54 @@ async def pending_skill_detail(name: str):
     detail = await asyncio.to_thread(loader.pending_skill_detail, name)
     if detail is None:
         return JSONResponse({"error": f"no pending skill '{name}'"}, status_code=404)
-    return JSONResponse({**detail, "quarantined": True}, headers={"Cache-Control": "no-store"})
+    from agents.core.skills import pending_edit
+
+    # H417: the description and the steps, when the owner can edit them here, of the same text.
+    words = await asyncio.to_thread(pending_edit.read, loader, name)
+    same = words is not None and words.fingerprint == detail.get("fingerprint")
+    return JSONResponse({**detail, "quarantined": True,
+                         "words": {"description": words.description, "steps": words.steps} if same else None},
+                        headers={"Cache-Control": "no-store"})
+
+
+class PendingWordsBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    description: StrictStr
+    steps: list[StrictStr] = Field(..., min_length=1, max_length=20)
+    expected_fingerprint: str = Field(..., pattern=r"^sha256:[0-9a-f]{64}$")
+
+    @field_validator("description", "steps")
+    @classmethod
+    def one_line(cls, value):
+        return ProcedureBody.one_line(value)
+
+
+@router.post("/api/skills/pending/{name}/edit", dependencies=[Depends(admin_guard)])
+async def edit_pending_skill(name: str, body: PendingWordsBody):
+    """H417 — the owner's own words in a skill that waits for review: its description and its
+    steps are replaced and it goes on waiting, under a new ``fingerprint`` to approve
+    (``skills/pending_edit.py``). 409 when it changed or was decided after it was read."""
+    from agents.core.skills.authoring import advice
+    from agents.core.skills.pending_edit import PendingEditRefused, change
+
+    orch = get_orch()
+    loader = getattr(orch, "skills", None) if orch else None
+    if loader is None:
+        return component_unavailable("skills are not available")
+    try:
+        saved = await asyncio.to_thread(change, loader, name, body.description, body.steps, body.expected_fingerprint)
+    except PendingEditRefused as exc:
+        status = {"not_editable": 404, "reviewed_source_changed": 409, "invalid": 422, "unsafe_procedure": 422,
+                  "scan_unavailable": 503, "kernel_error": 503}.get(exc.reason, 403)
+        return _procedure_reply({"error": str(exc), "reason": exc.reason}, status)
+    except SkillLedgerError as exc:
+        return _not_recorded(exc)
+    except OSError:
+        logger.warning("the edit of a pending skill could not be saved", exc_info=True)
+        return _procedure_reply({"error": "the skill could not be saved", "reason": "write_failed"}, 503)
+    return _procedure_reply({"ok": True, "skill": name, "fingerprint": saved.fingerprint,
+                             "advice": advice(saved.description, saved.steps)})
 
 
 @router.post("/api/skills/{name}/discard", dependencies=[Depends(admin_guard)])

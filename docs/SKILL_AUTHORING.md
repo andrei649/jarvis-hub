@@ -79,6 +79,32 @@ In that form use exactly one `# ` line and one `> ` line. Another one further do
 
 If the skill does not appear, open it on the Skills page: it says whether the model is offered the skill, and why not.
 
+## Let Nerva draft it, then edit it
+
+When you can say what the skill should do, or have just done it in a chat, the local model can write a first version for you to correct.
+
+- **Console → Build → Skills → learn a skill**, or **Teach skill** under a reply in a chat: say what it should learn, choose steps to follow or facts to rely on, and press **Draft it for me**. In a chat, **Also use this conversation** is on. The draft fills the form; change any line, then propose it.
+- `/learn` in any of your chats, also `/learn why a service is slow` or `/learn for pepper: how we sort the mail`. The reply shows the whole draft.
+- `nerva skills learn "why a service is slow"` in a terminal opens the draft in your editor. `--session ID` reads a conversation too, `--facts` asks for facts, and `--blank` gives you the same rules without a draft.
+
+Nothing uses the skill until you approve it under **Pending Skills**. While it waits you can still change its words there with **edit**, or with `nerva skills learn --edit "NAME"`. After an edit you approve the text as it is now; an approval of the text before it is refused. A skill with code or other files of its own is read there, not edited.
+
+What a draft follows, and what a good skill does:
+
+1. The description starts with "Use when" and says when the skill applies.
+2. It is about a kind of task that comes back: no dates, order numbers or names of one case.
+3. It says only what you or the conversation said, and names what has to be asked or looked up.
+4. Steps are in order, one action in each, with the file, place or value they need, and the last one checks the result. Facts are one in a line, and say where to look again when they can change.
+5. It holds no passwords, keys, addresses or phone numbers. Known ones are taken out of the conversation before the model reads it.
+
+What to know:
+
+- Only the local model drafts. Without one you are told so, and you can write the skill yourself in the same form.
+- The draft reads the newest part of the conversation, about 12,000 characters. A conversation with a picture, or imported from another assistant, is not used.
+- For an agent that may use a cloud model, messages that Frigga, Ultron or Howard took part in are left out, and the draft says how many.
+- If the conversation also read web pages, files or other people's messages, the draft says so. Read it with that in mind.
+- At most 20 lines of 300 characters can be saved. A longer draft is shown whole with what to shorten.
+
 ## Make one from a document
 
 When the procedure is already written down, let Nerva turn that document into a skill: **Console → Build → Skills → Skills from documents**, or

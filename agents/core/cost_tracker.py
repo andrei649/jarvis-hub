@@ -552,6 +552,49 @@ def daily_report(day: str | None = None) -> dict:
             raise CostMeterUnavailable() from exc
 
 
+def period_report(days: int) -> dict:
+    """H417 — the last *days* UTC days, today included, from one reading of the ledger:
+    ``by_day`` (every day of the period, oldest first, ``recorded`` false for one the ledger
+    has nothing for) and ``by_model`` (one row for a model, its route and where it ran).
+
+    A day's cost is the ledger's own total. It can be more than its rows add up to, since the
+    oldest days were kept as an amount only; ``cost_usd`` of the period is the sum of the days."""
+    from datetime import date, timedelta
+
+    fields = ("calls", "input_tokens", "output_tokens", "cost_usd", "unpriced_calls")
+    with _lock:
+        if _state["failed"]:
+            raise CostMeterUnavailable()
+        try:
+            with locked_store(_store_path()):
+                _current_unlocked()
+                last = date.fromisoformat(_today())
+                by_day, by_model = [], {}
+                for back in range(days - 1, -1, -1):
+                    day = (last - timedelta(days=back)).isoformat()
+                    slots = _daily_rows.get(day, {})
+                    row = {"day": day, **dict.fromkeys(fields, 0),
+                           "unmeasured_calls": _daily_unmeasured.get(day, 0),
+                           "recorded": day in _daily or day in _daily_rows or day in _daily_unmeasured}
+                    for key, slot in slots.items():
+                        route, model, locality = json.loads(key)
+                        total = by_model.setdefault((route, model, locality), {
+                            "route": route, "model": model, "locality": locality, **dict.fromkeys(fields, 0)})
+                        for name in fields:
+                            row[name] += slot[name]
+                            total[name] += slot[name]
+                    row["cost_usd"] = round(max(row["cost_usd"], _daily.get(day, 0.0)), 6)
+                    by_day.append(row)
+        except StoreLockError as exc:
+            raise CostMeterUnavailable() from exc
+    for row in by_model.values():
+        row["cost_usd"] = round(row["cost_usd"], 6)
+    totals = {name: sum(row[name] for row in by_day) for name in (*fields, "unmeasured_calls")}
+    totals["cost_usd"] = round(totals["cost_usd"], 6)
+    rows = sorted(by_model.values(), key=lambda row: (-row["calls"], row["model"], row["route"], row["locality"]))
+    return {"totals": totals, "by_day": by_day, "by_model": rows}
+
+
 def daily_spend() -> dict[str, float]:
     """Per-UTC-day spend, oldest first — what makes 'last month' answerable."""
     with _lock:

@@ -32,7 +32,14 @@ from agents.core.extensions.manifest import MAX_DECLARATIONS
 from agents.core.owner_config import RESTART_SETTINGS as _RESTART_SETTINGS  # noqa: F401
 from agents.core.owner_config import typed as _coerce
 
-from . import service_install, skill_documents, skill_projects, skill_publish, skill_sources
+from . import (
+    service_install,
+    skill_documents,
+    skill_learn,
+    skill_projects,
+    skill_publish,
+    skill_sources,
+)
 from .client import (
     HubClient,
     HubError,
@@ -354,6 +361,8 @@ def build_parser() -> argparse.ArgumentParser:
     configure_processes(verbs)
     from .usage_cmd import register_parser as configure_usage
     configure_usage(verbs)
+    from .insights_cmd import register_parser as configure_insights
+    configure_insights(verbs)
     from .browser_cmd import register_parser as configure_browser
     configure_browser(verbs)
     from .pets import register_parser as configure_pets
@@ -874,6 +883,7 @@ def build_parser() -> argparse.ArgumentParser:
     skill_projects.register(skills_verbs)     # H343
     skill_publish.register(skills_verbs)      # H352
     skill_documents.register(skills_verbs)    # H619
+    skill_learn.register(skills_verbs)        # H417
 
     estop = verbs.add_parser("estop", help="the global emergency stop")
     estop_verbs = estop.add_subparsers(dest="action", required=True, metavar="action")
@@ -5965,7 +5975,10 @@ def cmd_skills(ns: argparse.Namespace, ctx: Context) -> int:
     list-modified | reset`` (``agents/cli/skill_sources.py``).
     H343 — ``nerva skills project``: the skills of a trusted project.
     H352 — ``nerva skills publish | published | publish-target``: a skill on GitHub.
-    H619 — ``nerva skills document``: a skill made from a document."""
+    H619 — ``nerva skills document``: a skill made from a document.
+    H417 — ``nerva skills learn``: a draft by the local model, edited by the owner."""
+    if ns.action == skill_learn.VERB:
+        return skill_learn.run(ns, ctx)
     if ns.action == "document":
         return skill_documents.run(ns, ctx)
     if ns.action == "project":
@@ -11318,6 +11331,12 @@ def cmd_usage(ns: argparse.Namespace, ctx: Context) -> int:
     return run_usage(ns, ctx)
 
 
+def cmd_insights(ns: argparse.Namespace, ctx: Context) -> int:
+    from .insights_cmd import run as run_insights
+
+    return run_insights(ns, ctx)
+
+
 def cmd_browser(ns: argparse.Namespace, ctx: Context) -> int:
     from .browser_cmd import run as run_browser
 
@@ -11372,6 +11391,7 @@ _VERBS: dict[str, Callable[[argparse.Namespace, Context], int]] = {
     "hooks": cmd_hooks,
     "processes": cmd_processes,
     "usage": cmd_usage,
+    "insights": cmd_insights,
     "browser": cmd_browser,
     "memory": cmd_memory,
     "agents": cmd_agents,

@@ -223,7 +223,7 @@ describe('Skills page — H147', () => {
     fireEvent.click(screen.getByRole('button', { name: 'learn a skill' }));
     const dialog = within(document.querySelector('dialog'));
     fireEvent.change(document.querySelector('dialog input'), { target: { value: 'sort the notes' } });
-    fireEvent.change(document.querySelector('dialog textarea'), { target: { value: 'open\nsort' } });
+    fireEvent.change(dialog.getByLabelText(/^Steps from/), { target: { value: 'open\nsort' } });
     fireEvent.submit(document.querySelector('dialog form'));
     await waitFor(() => expect(sent('/api/skills/procedures')[0]).toMatchObject({ agent: 'howard', description: 'sort the notes', steps: ['open', 'sort'] }));
     expect(dialog).toBeTruthy();

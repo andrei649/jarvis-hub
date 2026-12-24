@@ -113,6 +113,8 @@ import { DataHandling } from './panels/data-handling';
 import { CredentialShares } from './panels/credential-shares';
 import { ReleaseAdvisories } from './panels/release-advisories';
 import { UsagePanel } from './panels/usage';
+import { UsageInsights } from './panels/usage-insights';
+import { PendingSkillEdit, editableWords } from './panels/pending-skill-edit';
 import { PackageScan } from './panels/package-scan';
 import { SkillAsks } from './panels/skill-asks';
 import { ProjectSkills } from './panels/skill-projects';
@@ -1549,16 +1551,29 @@ const reviewKey = (kind, id) => `${kind}:${id}`;
 const linkedPendingSkill = () => new URLSearchParams(window.location.hash.slice(1)).get('skill');
 const linkedSkillProposal = () => new URLSearchParams(window.location.hash.slice(1)).get('proposal');
 
-function PendingSkillDetail({ name, onReviewed }) {
-  const { d, e, loading } = useApi(`/api/skills/pending/${encodeURIComponent(name)}`, true, true);
+function PendingSkillDetail({ name, onReviewed, onChanged }) {
+  const { d, e, loading, reload } = useApi(`/api/skills/pending/${encodeURIComponent(name)}`, true, true);
+  const [editing, setEditing] = useState(false);
+  const [saved, setSaved] = useState<string[] | null>(null);
   React.useEffect(() => {
-    if (!e && !loading && typeof d?.fingerprint === 'string') onReviewed(name, d.fingerprint);
-  }, [d, e, loading, name, onReviewed]);
+    // H417: while the owner's words are not saved, the text they replace cannot be approved.
+    if (!e && !loading && typeof d?.fingerprint === 'string') onReviewed(name, editing ? '' : d.fingerprint);
+    else if (loading) onReviewed(name, '');
+  }, [d, e, loading, name, onReviewed, editing]);
   const files = arr(d, 'files');
   const warnings = arr(d, 'warnings');
   return (
     <div data-testid={`pending-detail-${name}`} style={{ padding: '4px 0 8px 18px', borderBottom: '1px solid var(--panel-line)' }}>
       <State e={e} loading={loading} n={d ? files.length : undefined} />
+      {d && editableWords(d.words) && (editing
+        ? <PendingSkillEdit name={name} words={d.words} fingerprint={d.fingerprint} onStale={reload} onClose={() => setEditing(false)}
+          onSaved={(advice) => { setSaved(advice); setEditing(false); reload(); onChanged(); }} />
+        : <button className="tool-btn" title="change its description and steps before you approve it" aria-label={`edit ${name}`}
+          disabled={loading} onClick={() => { setSaved(null); setEditing(true); }}>edit</button>)}
+      {saved && <div role="status" style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginTop: 4 }}>
+        saved. Read it below; it still waits for your approval.
+        {saved.length > 0 && <ul style={{ margin: '2px 0 0' }}>{saved.map((line) => <li key={line}>{line}</li>)}</ul>}
+      </div>}
       {d && d.review_note && <Json v={d.review_note} max={80} />}
       {warnings.length > 0 && (
         <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--amber)', marginTop: 4 }}>
@@ -1692,7 +1707,7 @@ function PendingSkillsPanelBody() {
                 onConfirm={() => discard(s.name)} />
             </div>
           </div>
-          {open === reviewKey('skill', s.name) && <PendingSkillDetail name={s.name} onReviewed={recordReview} />}
+          {open === reviewKey('skill', s.name) && <PendingSkillDetail name={s.name} onReviewed={recordReview} onChanged={reload} />}
         </React.Fragment>
       ))}
       {(linkedProposal ? [...proposals].sort((a, b) => Number(b.id === linkedProposal) - Number(a.id === linkedProposal)) : proposals)
@@ -2827,6 +2842,11 @@ export function ReviewPanel() {
       prompt is refused rather than replayed empty (WFL-088); a refusal shows on its own row.
     </div>
   </Card>;
+}
+/* H417 — Usage: what was used over a period, with which tools and when, and below it the totals
+   since the ledger began, by agent, model and place. */
+function UsagePage() {
+  return <><UsageInsights /><UsagePanel /></>;
 }
 function APMPanel() {
   // Main's measured usage/billing view (totals, locality, agents, models) and, below it,
@@ -6629,7 +6649,7 @@ export function FirstRunGate({ onClose, scope = null }) {
 
 const PANEL_COMPONENTS = {
   CommandCenterPanel,
-  UsagePanel,
+  UsagePage,
   TodayReceiptPanel,
   ModelSetupPanel,
   IntegrationsPanel,

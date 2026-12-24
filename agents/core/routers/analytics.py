@@ -2,7 +2,8 @@
 
 Covers the observability read surface across four address spaces:
 
-* `/api/analytics/*` — per-agent LLM usage + cost summary (H7.10), model-tier
+* `/api/analytics/*` — per-agent LLM usage + cost summary (H7.10), the usage insights of a
+  period (H417), model-tier
   classification, and the on-device-vs-cloud locality counter-metric (MOONSHOT §6).
 * `/api/cost` — estimated $ cost per agent + per day off the tracer (H10.24).
 * `/api/traces/*` — the H9.2 Trace Explorer (list / get / clear) over the
@@ -110,6 +111,21 @@ async def get_session_usage(session_id: str = Query("default", min_length=1, max
 
     row = await asyncio.to_thread(session_usage, session_id)
     return nocache_json({"session_id": session_id, "found": row is not None, "usage": row})
+
+
+@router.get("/api/analytics/insights", dependencies=[Depends(admin_guard)])
+async def get_usage_insights(days: int = Query(30, ge=1, le=365)):
+    """H417 — what the hub measured over the last ``days`` UTC days: calls, tokens and
+    estimated cost by day and model, chats and messages, which tools replies called and in
+    which order, the hours and weekdays messages came in, how agents' runs went, the skills
+    used and what was learned (``observability/usage_insights.py``). Read-only, no model.
+    ``missing`` names a store that could not be read; its part is null, never a zero."""
+    from agents.core.observability.usage_insights import insights
+
+    orch = get_orch()
+    if not orch:
+        return nocache_json({"error": "not initialized"}, status_code=503)
+    return nocache_json(await insights(orch, days))
 
 
 @router.get("/api/analytics/model-tiers")

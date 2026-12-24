@@ -247,6 +247,10 @@ h skills published --take-back 0123456789ab
 h skills document make x --agent jarvis
 h skills document list
 h skills document withdraw backup-runbook
+h skills learn topic --agent jarvis --session s --facts
+h skills learn --edit x
+- skills learn --blank  # asks the hub once the editor closes
+h insights --days 7
 h skills publish-target add owner/repo --base main --path skills --key-name github_token
 ! update rollback --offline --yes
 r update repair --check --files --json

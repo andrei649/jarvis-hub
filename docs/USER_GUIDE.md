@@ -368,6 +368,19 @@ client. Each kept conversation also records who spoke in it, and that decides wh
 - To let people on the user token see and continue your conversations again, set
   **Settings → Memory → People signed in with the user token** to `shared`.
 
+### What you use Nerva for, in figures
+
+**Home → Usage and cost** begins with **Insights** for the last 7, 30, 90 or 365 days: model calls, tokens
+and estimated cost by day and model; which tools replies called and which one follows another; at which hour
+and on which day messages came in; how often each agent's runs ended without an error; the skills used, with
+uses apart from views; and how many facts and skills were learned. `nerva insights --days 30` prints the same
+in a terminal, and `/insights 7` in a chat gives the short version.
+
+Every figure is read from this hub's own records and no model is asked. The period is whole UTC days; hours
+and weekdays are on your clock (**Settings → General → Timezone**). A chat you deleted is no longer counted,
+and one imported from another assistant never is. When something could not be read, it is named and its
+figures are left out. "At least" means that some chats or older runs could not be counted.
+
 ### What cloud models cost, and the daily limit
 
 **Console → Admin → Provider Quota → Daily spend**, or `nerva usage` in a terminal, shows one UTC

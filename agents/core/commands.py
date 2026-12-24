@@ -326,7 +326,7 @@ OWN_WORDS = frozenset({
     "help", "commands", "whoami", "status", "approvals", "title", "new", "reset", "topic", "undo", "retry",
     "branch", "open", "save", "recap", "btw", "steer", "usage", "pause", "stop", "resume", "restart", "remind",
     "voice", "personality", "model", "moa", "queue", "reasoning", "refine", "bundles", "bundle", "reload_skills", "debug",
-    "version", "profile", "plan", "loop", "proactive", "sethome", "context", "compress", "skin",
+    "version", "profile", "plan", "learn", "loop", "proactive", "sethome", "context", "compress", "skin",
     "verbose"})
 
 
@@ -347,6 +347,8 @@ def _oversized(name: str, text: str) -> CommandOutcome | None:
     if name == "blueprint":
         # H458: the end of a cut line is the instruction the owner did not see dropped.
         return CommandOutcome(name, "refused", f"/{name} is longer than {_MAX_ARGS} characters; nothing was scheduled.")
+    if name == "learn":
+        return CommandOutcome(name, "refused", f"/{name} is longer than {_MAX_ARGS} characters; nothing was drafted.")
     if name in {"goal", "subgoal"}:
         # H462: a goal cut short is a different goal — a dropped "must not" line
         # would reach the approval card looking complete.
@@ -1891,6 +1893,7 @@ def build_default_registry() -> CommandRegistry:
     from .goal_commands import goal_command, subgoal_command
     from .heartbeat_commands import heartbeat_command
     from .identity_commands import profile_command, version_command
+    from .learn_command import LEARN_USAGE, learn_command
     from .maintenance_commands import reload_mcp, reload_skills
     from .moa_commands import MOA_USAGE, moa_command
     from .plan_commands import plan_command
@@ -1975,6 +1978,8 @@ def build_default_registry() -> CommandRegistry:
                                    moa_command, tier=ADMIN, usage=MOA_USAGE))
     registry.register(SlashCommand("reasoning", "how hard the model thinks here, and whether you see it",
                                    reasoning_command, tier=ADMIN, usage=REASONING_USAGE))
+    registry.register(SlashCommand("learn", "draft a skill from this conversation, for you to edit and approve",
+                                   learn_command, tier=ADMIN, usage=LEARN_USAGE, literal=True))
     registry.register(SlashCommand("refine", "review this conversation now for memories and skill changes", _refine, tier=ADMIN, usage="[focus]"))
     registry.register(SlashCommand("memory", "memory writes waiting for your approval: pending, approve, reject, approval",
                                    _memory, tier=ADMIN, usage="pending | approve <id|all> | reject <id|all> [reason] | approval [on|off]",
