@@ -1129,8 +1129,10 @@ class AutonomyWorker:
         ttl = float(getattr(self, "running_ttl_seconds", 0.0) or 0.0)
         if ttl <= 0:
             return 0
+        from ..channel_reply import left_for_the_hub_to_settle
+
         try:
-            reaped = self.queue.reap_stuck_running(ttl, now=self._clock())
+            reaped = self.queue.reap_stuck_running(ttl, now=self._clock(), leave=left_for_the_hub_to_settle)
         except Exception:
             logger.warning("stuck-running reaper failed", exc_info=True)
             return 0

@@ -72,6 +72,8 @@ BUILTIN_HOLDS: dict[str, tuple[str, str]] = {
     "hub.update": ("agents.core.hub_update_apply", "held_here"),
     "hub.restart": ("agents.core.hub_restart_apply", "held_here"),
     "hub.update_rollback": ("agents.core.hub_update_apply", "held_here"),
+    # H089: only the hub has the channels an approved reply goes out on.
+    "channel.reply": ("agents.core.channel_reply", "held_here"),
 }
 
 

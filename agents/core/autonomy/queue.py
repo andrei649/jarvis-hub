@@ -5575,7 +5575,8 @@ class TaskQueue:
             ).fetchall()
         return [_row_to_task(r) for r in rows]
 
-    def reap_stuck_running(self, ttl_seconds: float, *, now: Optional[float] = None) -> list[Task]:
+    def reap_stuck_running(self, ttl_seconds: float, *, now: Optional[float] = None,
+                           leave: Optional[Callable[[Task], bool]] = None) -> list[Task]:
         """Fail tasks stranded in RUNNING past ``ttl_seconds`` (crash mid-task).
 
         A worker crash between the RUNNING transition and the terminal one
@@ -5583,7 +5584,8 @@ class TaskQueue:
         picks it back up. ``updated_at`` is stamped by the RUNNING transition
         (and again by ``increment_attempts`` moments later), so it is the
         run-start marker. In-process hangs are already bounded by the executor's
-        wall-time budget — this reaper exists for dead processes.
+        wall-time budget — this reaper exists for dead processes. A task that *leave*
+        accepts is another recovery's to judge (H089) and stays as it is.
         """
         ts = float(now) if now is not None else time.time()
         cutoff = datetime.fromtimestamp(
@@ -5596,6 +5598,8 @@ class TaskQueue:
             ).fetchall()
         reaped: list[Task] = []
         for task in (_row_to_task(r) for r in rows):
+            if leave is not None and leave(task):
+                continue
             reaped.append(
                 self.transition(
                     task.id,

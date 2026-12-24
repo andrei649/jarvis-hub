@@ -238,6 +238,7 @@ async def run() -> None:
 async def _run_marked(stop: asyncio.Event, backup, poll: float) -> bool:
     """Run the orchestrator until *stop* (False) or until a restore wants the root (True).
     After True the caller must exit: this process's stores are not all closed."""
+    from agents.core.channel_reply import replies_left_to_the_hub
     from agents.core.observability.runtime_log import RuntimeRunLog, default_log_path
 
     log_path = default_log_path()
@@ -255,18 +256,19 @@ async def _run_marked(stop: asyncio.Event, backup, poll: float) -> bool:
         state_path,
     )
     yielded = False
-    await orch.start_channels()
-    try:
-        while not stop.is_set():
-            await _sleep_or_stop(stop, poll)
-            if not stop.is_set() and await asyncio.to_thread(backup.runtime_should_yield):
-                logger.info("a restore is staged: the coordinator stops to release the data root")
-                yielded = True
-                break
-    finally:
-        logger.info("coordinator stopping")
-        await orch.stop_channels()
-        await orch.aclose()
+    with replies_left_to_the_hub():   # H089: no channel is wired in this process
+        await orch.start_channels()
+        try:
+            while not stop.is_set():
+                await _sleep_or_stop(stop, poll)
+                if not stop.is_set() and await asyncio.to_thread(backup.runtime_should_yield):
+                    logger.info("a restore is staged: the coordinator stops to release the data root")
+                    yielded = True
+                    break
+        finally:
+            logger.info("coordinator stopping")
+            await orch.stop_channels()
+            await orch.aclose()
     return yielded
 
 

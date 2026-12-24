@@ -65,7 +65,10 @@ is installed and stopped.
 
 ## Crashes
 
-`Restart=on-failure` starts a hub that crashed again after 5 seconds.
+`Restart=on-failure` starts a hub that crashed again after 5 seconds (H089). An approved reply
+the hub was delivering when it died is settled by its receipt, however long the hub was down:
+sent if it provably had not left, marked done if it had, and failed, for you to decide, when
+nobody can tell. Messages that reached the bot while the hub was down are caught up.
 
 Every run records why it ended, in `lifecycle/` under the data root (H082): `nerva service
 show` lists the last ones, and the hub names the previous one in the journal as it starts.

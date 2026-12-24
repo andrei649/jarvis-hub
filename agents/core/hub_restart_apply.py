@@ -319,6 +319,15 @@ async def after_boot(orch) -> None:
         if queue is None or getattr(orch, "autonomy_queue", None) is not queue:
             return
         queue.recover_restart_attempts(BOOT_ID)
+        try:
+            from .channel_reply import recover_interrupted, reply_mirror
+
+            loop, mirror = asyncio.get_running_loop(), reply_mirror(orch)
+            await asyncio.to_thread(
+                recover_interrupted, queue, getattr(orch, "channel_inbox", None),
+                lambda *sent: loop.call_soon_threadsafe(mirror, *sent))   # a copy starts on the loop
+        except Exception:   # the owner's restart notice does not depend on it
+            logger.warning("interrupted channel replies not recovered", exc_info=True)
         from .restart_notice import notify_completed_restart
 
         await notify_completed_restart(orch, boot_id=BOOT_ID)

@@ -26,7 +26,9 @@ transport on a failed claim; the old ``attempting()`` remains a best-effort unke
 Keyed callers include the restart notice, Telegram attachments (per chat, turn and file)
 and governed ``channel.reply`` tasks, whose key ``ChannelReplyBroker`` derives from the
 queue task, so the worker running the same task again (also after a restart) is
-recognised. The text of an ordinary turn reply is still sent unkeyed.
+recognised. A reply a dead hub was still delivering is not run again on that window: at the
+next start ``channel_reply.recover_interrupted`` reads its rows whatever their age
+(:meth:`ReliabilityStore.key_states`). The text of an ordinary turn reply is still sent unkeyed.
 
 **No message bodies.** A row keeps the channel, the target (the chat id the reply was
 addressed to — the same identity ``channel_inbox`` already keeps), the length, the caller's
@@ -412,6 +414,26 @@ class ReliabilityStore:
             "(key IS NOT NULL AND state != ? AND created >= ?)",
             (MAX_ROWS, STATE_PENDING, STATE_ATTEMPTING, STATE_SKIPPED,
              now - IDEMPOTENCY_WINDOW_S))
+
+    def key_states(self, key: str) -> tuple[str, ...]:
+        """What became of every send under *key* that this ledger still knows, newest first,
+        however old. The held-back duplicates (``skipped``) are not sends."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT state FROM deliveries WHERE key=? AND state != ? ORDER BY created DESC, rowid DESC",
+                (key, STATE_SKIPPED)).fetchall()
+        return tuple(row[0] for row in rows)
+
+    def remembers_since(self, moment: float, *, now: float | None = None) -> bool:
+        """Whether a keyed send made after *moment* would still have its row, so that finding
+        none means there was none. :meth:`_prune` keeps a keyed row for the idempotency window;
+        after that it goes with age, or once :data:`MAX_ROWS` newer rows exist."""
+        age = (time.time() if now is None else now) - moment
+        if age < IDEMPOTENCY_WINDOW_S:
+            return True
+        with self._lock:
+            rows = int(self._conn.execute("SELECT COUNT(*) FROM deliveries").fetchone()[0])
+        return age < RETENTION_S and rows < MAX_ROWS
 
     def recover(self, *, alive=None) -> dict:
         """Close the rows a dead process left open. Never resends anything: a ``pending`` row
