@@ -712,6 +712,16 @@ question released, the chat opened again, and the model's program ended. It read
 own list of requests, and the hub has made-up cloud keys, so that an attempt to use a cloud model
 would show. `E2E_PYTHON=python npx playwright test -c playwright.sw03.config.ts`, also after a build.
 
+`frontend/e2e/private-vault.spec.ts` follows the text of one private note on such a hub, with file
+logging on at `DEBUG`. It connects a made-up vault at `/os/?view=local` with the private-notes box
+ticked, changes the link in the note's file, presses **Refresh**, and asks about the note in Galaxy
+and in the chat. Then it saves both session files and the support bundle with 500 log lines, exports
+the personal data and makes a full backup. `tests/support/marker_search.py` looks for the note's text
+in the model's requests, the log, these files, the opened backup, and everything the stopped hub left
+on disk, inside databases and archives too. An ordinary note's text has to be found by the same
+search. `E2E_PYTHON=python npx playwright test -c playwright.private-vault.config.ts`, also after a
+build.
+
 If a manual check fails but its automated test passes, the bug is almost always
 in the **wiring** (config, token, model backend, CORS, service availability),
 not the core logic — start there.

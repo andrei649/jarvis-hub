@@ -77,10 +77,34 @@ async function loadCsrfToken(force = false) {
   return csrfToken;
 }
 
-async function postJson(url, body, retried = false) {
-  const headers = { "Content-Type": "application/json", ...authHeaders() };
+// The local map is for the owner alone. A hub on this machine with an owner token set knows the
+// owner by a browser session or by that token, which its HUD keeps under this key. The map is
+// asked without it first; the token goes to the map's own route, and to no other.
+let ownerToken = "";       // the one the map answered to
+let refusedOwnerToken = "";
+
+async function askLocalMap(ask) {
+  const res = await ask(ownerToken ? { "X-Admin-Token": ownerToken } : {});
+  if (!HUB || ![401, 403].includes(res.status)) return res;
+  let saved = "";
+  try {
+    saved = localStorage.getItem("hud.admin_token") || "";
+  } catch (_) {
+    /* storage unavailable: no token to offer */
+  }
+  if (!saved || saved === ownerToken || saved === refusedOwnerToken) return res;
+  const second = await ask({ "X-Admin-Token": saved });
+  if ([401, 403].includes(second.status)) refusedOwnerToken = saved;
+  else ownerToken = saved;
+  return second;
+}
+
+const isLocalMap = path => path.split("?")[0] === "/local-map";
+
+async function postJson(url, body, retried = false, owner = {}) {
+  const headers = { "Content-Type": "application/json", ...authHeaders(), ...owner };
   // Sent only when no header credential rides along, as the hub's own client does.
-  if (HUB && !headers["X-User-Token"]) {
+  if (HUB && !headers["X-User-Token"] && !headers["X-Admin-Token"]) {
     const csrf = await loadCsrfToken();
     if (csrf) headers["X-CSRF-Token"] = csrf;
   }
@@ -98,19 +122,22 @@ async function postJson(url, body, retried = false) {
     } catch (_) {
       /* not a JSON refusal */
     }
-    if (detail.startsWith("csrf") && (await loadCsrfToken(true))) return postJson(url, body, true);
+    if (detail.startsWith("csrf") && (await loadCsrfToken(true))) return postJson(url, body, true, owner);
   }
   return res;
 }
 
 /** GET a vault/status route, e.g. `apiGet("/brain?reindex=1")`. */
 export function apiGet(path) {
-  return fetch(apiUrl(path), { headers: authHeaders() });
+  const url = apiUrl(path);
+  const ask = (owner = {}) => fetch(url, { headers: { ...authHeaders(), ...owner } });
+  return isLocalMap(path) ? askLocalMap(ask) : ask();
 }
 
 /** POST a vault/config route, e.g. `apiPost("/brain/capture", {...})`. */
 export function apiPost(path, body) {
-  return postJson(apiUrl(path), body);
+  const ask = (owner = {}) => postJson(apiUrl(path), body, false, owner);
+  return isLocalMap(path) ? askLocalMap(ask) : ask();
 }
 
 /**

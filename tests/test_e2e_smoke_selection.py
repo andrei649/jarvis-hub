@@ -113,7 +113,8 @@ def test_every_other_run_keeps_the_full_suite(event, inputs):
                                                       "playwright.routing-consent.config.ts",
                                                       "playwright.memory-graph.config.ts",
                                                       "playwright.runtime-mismatch.config.ts",
-                                                      "playwright.sw03.config.ts"]
+                                                      "playwright.sw03.config.ts",
+                                                      "playwright.private-vault.config.ts"]
     assert len(projects(event, inputs)) == (4 if event == "schedule" else 1)
 
 

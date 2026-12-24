@@ -24,6 +24,11 @@ the local application configuration for this installation and profile. Connect e
 installation separately. No vault or personal configuration is distributed with the app.
 The assistant view at `/os/?view=assistant` continues to use its own filtered index.
 Connecting the local map does not grant chat, Workshop, or cloud models additional note access.
+A note that the assistant leaves out, such as one with `privacy: private` in its header, is read for
+its links only. The map does not add its text to a chat, log, export or backup. Text that the assistant
+read before you marked the note private stays in the chats and backups made then. If the hub has an admin
+token, enter it once in the **Admin token** field of the `/admin` page: the map uses the token that this
+browser keeps, or your signed-in session.
 This viewer is desktop-only while mobile development is frozen.
 
 ## Quick Start

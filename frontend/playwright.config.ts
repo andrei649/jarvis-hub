@@ -59,7 +59,7 @@ const WORKSPACE_SPECS = '**/workspace*.spec.ts';
    boots serve.py and does not collect any of these. */
 const FIXTURE_LANE_SPECS = ['**/smoke.spec.ts', '**/talk-recipient.spec.ts', '**/home-registers.spec.ts',
   '**/routing-consent.spec.ts', '**/memory-graph.spec.ts', '**/runtime-mismatch.spec.ts',
-  '**/sw03-finish-and-resume.spec.ts'];
+  '**/sw03-finish-and-resume.spec.ts', '**/private-vault.spec.ts'];
 // e2e.yml now exposes this as a dispatch input, so pin what a non-integer means here
 // instead of leaving it to coercion. `Math.max(1, Number(x))` returns NaN for an
 // unparseable x and passes it straight to `repeatEach`; measured on @playwright/test

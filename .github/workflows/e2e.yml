@@ -217,6 +217,16 @@ jobs:
         env:
           E2E_PYTHON: python
 
+      # A vault with a private note on the local Galaxy map (SW-04): the note's text is searched for in
+      # what the model got, the chat, the log, the support bundle, the exports, the backup and all the
+      # hub left on disk (playwright.private-vault.config.ts). Chromium only, once per run; about a minute.
+      - name: A private note stays on the local map (real hub in a clone, loopback model)
+        if: ${{ !cancelled() && matrix.project == 'chromium' }}
+        run: npx playwright test -c playwright.private-vault.config.ts
+        working-directory: frontend
+        env:
+          E2E_PYTHON: python
+
       - name: Upload workspace screenshots
         if: ${{ failure() && matrix.project == 'chromium' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
