@@ -186,16 +186,17 @@ A desktop plan and a spoken message are cards of their own kind, `toolrpc.deskto
 `media.present`. Each runs once, in the worker's own pass, and only after a person's accept:
 an accept written by the policy, the smart reviewer or another program moves and says
 nothing. A tool request over the signed-card bound is answered `request_cannot_be_signed`.
-Every desktop step also crosses the kernel by itself, so the loop breaker counts it: the
-eleventh step within 60 seconds is refused and opens the breaker. The steps before it have
-run by then.
+Every desktop step also crosses the kernel by itself, so the loop breaker counts it, and it
+counts the look at the screen before the first step too: the tenth step of a plan within 60
+seconds is refused and opens the breaker. The nine steps before it have run by then.
 
 `ambient.decision` only records what a monitor noticed. `ambient.action` is refused when it
 runs, because the hub binds no silent action.
 
 `tests/test_mediate_desktop_and_speak_cards.py` reads every call that queues a task from the
 source and fails when one can propose a kind without a classification. The kinds that are
-still refused are listed there by name (`STILL_REFUSED`).
+still refused are listed there by name (`STILL_REFUSED`). It does not see a proposal built
+from a stored partial or written to the table by hand.
 
 Honest limit: this defends against whole-file and signed-prefix rollback of the
 queue database — the threat this design names — but not against an attacker who
