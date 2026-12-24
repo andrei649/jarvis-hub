@@ -922,8 +922,7 @@ Unblocks: together with a passed soak, the pull request that makes both switches
 - [ ] **(optional) Signed release artifacts** — the release pipeline (H23.13) builds tar/zip + SBOM +
   checksums automatically; to also emit GPG signatures, generate a signing key and add the repo
   secrets `GPG_PRIVATE_KEY` (+ `GPG_PASSPHRASE` if set). Steps in [`docs/RELEASE.md`](RELEASE.md).
-  Optional too: publish a prebuilt Docker image to `ghcr.io` (compose already builds locally) — your
-  call, needs registry perms.
+  The release also pushes the container image to `ghcr.io`; making it public is part of P10 below.
 
 ## 🟠 GitHub settings (5 minutes, Settings → …)
 
@@ -1439,6 +1438,7 @@ built on your Windows box:
       package is **private** until you make it public once, in the repo's Packages settings.
       Until then `docker pull ghcr.io/andrei649/nerva:stable` fails for everyone but you — which
       is the single most likely reason a "it works for me" install report is wrong.
+      When it is public, say so in [`OFFICIAL_SOURCES.md`](OFFICIAL_SOURCES.md) and [`RELEASE.md`](RELEASE.md).
 
 - [ ] **P8 — The 72h soak, and the two chaos rows a simulation cannot close**
       *(unblocks the remaining half of `T-0.63`)*

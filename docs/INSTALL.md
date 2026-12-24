@@ -6,6 +6,9 @@
 > `http://127.0.0.1:8080/v2` — bound to **loopback only**. Nothing here asks for a
 > cloud key; nothing here writes a bind other than `127.0.0.1`.
 
+The official download and support addresses, and how to check a download:
+[`OFFICIAL_SOURCES.md`](OFFICIAL_SOURCES.md).
+
 ## Requirements
 
 - **Python 3.12+** — the supported floor ([`COMPATIBILITY.md`](COMPATIBILITY.md)). The

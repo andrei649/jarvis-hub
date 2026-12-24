@@ -15,7 +15,7 @@
 
 **A private AI OS that cannot silently act beyond the authority you grant it.** Local-first and governed: every autonomous action is risk-gated — a reversible/irreversible **approval queue** for anything consequential, a tamper-evident **audit log**, budgets and a kill-switch, converging on one **Action Kernel** mediation point (opt-in via `JARVIS_ACTION_KERNEL` while it hardens) — and it runs entirely on your own hardware (LM Studio / Ollama on your GPU), **$0/month, no cloud by default**, with a **family agent that never touches the internet**. Where other local agent systems prioritize extensibility and raw autonomy, this system prioritizes governed execution, local ownership, and inspectability. The product it is becoming is **Nerva** (published by Digitaholic; `jarvis-hub` remains the repo codename until the deliberate rename) — the long-term product & capability vision (house brain, media director, cameras, computer operator, self-extension) is in [`NERVA_VISION.md`](NERVA_VISION.md).
 
-**Get running in minutes →** [Quickstart](#run) · one-click `INSTALL.bat` on Windows.
+**Get running in minutes →** [Quickstart](#run) · one-click `INSTALL.bat` on Windows. Where to download, verify and get help: [official sources](docs/OFFICIAL_SOURCES.md).
 
 <!-- TODO(launch): demo GIF above the fold — 30–60s of a real task incl. one approved irreversible step -->
 
