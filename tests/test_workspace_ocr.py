@@ -33,6 +33,22 @@ _FAKE_ENGINE_PATCH = (
 )
 
 
+async def _assert_killed(pid: int) -> None:
+    """The native descendant, which would sleep for 120 s, was killed.
+
+    A killed process shows as running until the scheduler lets it die, and only its
+    own parent can wait for that: on a busy computer it takes some milliseconds.
+    """
+    deadline = time.monotonic() + 2
+    while True:
+        status = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)],
+                                capture_output=True, check=False).stdout.strip()
+        if not status or status.startswith(b"Z"):
+            return
+        assert time.monotonic() < deadline, f"descendant {pid} is still alive: {status!r}"
+        await asyncio.sleep(0.01)
+
+
 def _owned_script(monkeypatch, script: str) -> None:
     from agents.core.workspace import extract_process
 
@@ -585,9 +601,7 @@ async def test_owned_cleanup_survives_dual_enumerator_failure(
         assert not os.path.exists(captured["scratch"])
         assert captured["process"].returncode is not None
         grandchild = int(pid_file.read_text())
-        status = subprocess.run(["ps", "-o", "stat=", "-p", str(grandchild)],
-                                capture_output=True, check=False).stdout.strip()
-        assert not status or status.startswith(b"Z")
+        await _assert_killed(grandchild)
         monkeypatch.setattr(extract_process, "_owned_command", command)
         monkeypatch.setattr(extract_process, "_spawn_owned", spawn)
         monkeypatch.setattr(extract_process, "_session_members", real_members)
@@ -644,9 +658,7 @@ async def test_ocr_owned_group_survives_dual_enumerator_failure_until_kill(
         assert caught.value.code == ("timeout" if mode == "hang_descendant" else "invalid_file")
         assert scratch is not None and not os.path.exists(scratch)
         child = int(pid_file.read_text())
-        status = subprocess.run(["ps", "-o", "stat=", "-p", str(child)],
-                                capture_output=True, check=False).stdout.strip()
-        assert not status or status.startswith(b"Z")
+        await _assert_killed(child)
     finally:
         if pid_file.exists():
             with suppress(ProcessLookupError):
@@ -691,9 +703,7 @@ async def test_owned_ocr_reaps_native_descendants_without_enumeration(
                                          else "invalid_file")
         assert not os.path.exists(captured["scratch"])
         child = int(pid_file.read_text())
-        status = subprocess.run(["ps", "-o", "stat=", "-p", str(child)],
-                                capture_output=True, check=False).stdout.strip()
-        assert not status or status.startswith(b"Z")
+        await _assert_killed(child)
     finally:
         if pid_file.exists():
             with suppress(ProcessLookupError):
@@ -736,9 +746,7 @@ async def test_memory_sampler_failure_kills_owned_native_descendant(monkeypatch,
     assert caught.value.code == "invalid_file"
     assert not os.path.exists(captured["scratch"])
     child = int(pid_file.read_text())
-    status = subprocess.run(["ps", "-o", "stat=", "-p", str(child)],
-                            capture_output=True, check=False).stdout.strip()
-    assert not status or status.startswith(b"Z")
+    await _assert_killed(child)
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX group identity proof")
@@ -797,9 +805,7 @@ async def test_group_is_signaled_while_original_leader_pid_is_reserved(monkeypat
                       ("wait", captured["process"].pid)]
     assert not os.path.exists(captured["scratch"])
     native = int(pid_file.read_text())
-    status = subprocess.run(["ps", "-o", "stat=", "-p", str(native)],
-                            capture_output=True, check=False).stdout.strip()
-    assert not status or status.startswith(b"Z")
+    await _assert_killed(native)
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX owned launch proof")
@@ -875,9 +881,7 @@ async def test_orphaned_native_child_is_reaped_after_worker_exits(monkeypatch, t
         await extract.extract_document(b"x", "pdf", timeout=0.5)
     assert caught.value.code == "timeout"
     grandchild = int(pid_file.read_text())
-    status = subprocess.run(["ps", "-o", "stat=", "-p", str(grandchild)],
-                            capture_output=True, check=False).stdout.strip()
-    assert not status or status.startswith(b"Z")
+    await _assert_killed(grandchild)
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX descendant proof")
@@ -898,9 +902,7 @@ async def test_early_worker_failure_reaps_native_descendant_and_scratch(monkeypa
     assert caught.value.code == "invalid_file"
     assert not os.path.exists(captured["scratch"])
     grandchild = int(pid_file.read_text())
-    status = subprocess.run(["ps", "-o", "stat=", "-p", str(grandchild)],
-                            capture_output=True, check=False).stdout.strip()
-    assert not status or status.startswith(b"Z")
+    await _assert_killed(grandchild)
     monkeypatch.setattr(extract_process, "_owned_command", command)
     monkeypatch.setattr(extract_process, "_spawn_owned", spawn)
     assert (await extract.extract_document(samples.build_docx(), "docx")).char_count > 0
@@ -929,9 +931,7 @@ async def test_cancellation_reaps_native_descendant(monkeypatch, tmp_path):
         await task
     assert not os.path.exists(captured["scratch"])
     grandchild = int(pid_file.read_text())
-    status = subprocess.run(["ps", "-o", "stat=", "-p", str(grandchild)],
-                            capture_output=True, check=False).stdout.strip()
-    assert not status or status.startswith(b"Z")
+    await _assert_killed(grandchild)
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX session accounting proof")
