@@ -43,7 +43,7 @@ from typing import Optional
 
 from httpx import InvalidURL
 
-from agents.core.env_config import env_int
+from agents.core.env_config import env_int, env_str
 from agents.core.llm.data_handling import DataHandlingRefused
 from agents.core.paths import data_path
 
@@ -66,7 +66,7 @@ def configured_model(backend: str) -> str:
 def vector_size() -> int:
     """How many numbers a stored vector has: VECTOR_DIMENSION, else what the configured embedding
     model gives, else 768. A store of another size takes nothing the model produces."""
-    model = configured_model(os.getenv("EMBED_BACKEND", "lmstudio")).lower()
+    model = configured_model(env_str("EMBED_BACKEND", "lmstudio")).lower()
     known = next((size for part, size in _MODEL_SIZES if part in model), EMBEDDING_DIM)
     return env_int("VECTOR_DIMENSION", known, minimum=1)
 
