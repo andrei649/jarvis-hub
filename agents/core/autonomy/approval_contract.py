@@ -473,6 +473,13 @@ def expiry_minutes(orch: Any) -> int:
     return max(1, int(raw))
 
 
+def wire_denial_count(orch: Any) -> None:
+    """H486: a tool card refused, or left unanswered, counts on the tally the tasks use."""
+    cards, tasks = _cards(orch), _tasks(orch)
+    if cards is not None:
+        cards.on_chat_denial = getattr(tasks, "record_chat_card_denial", None)
+
+
 def wire_time_limit(orch: Any) -> None:
     """Give both stores the owner's limit, read again for every new request."""
     def seconds() -> int:

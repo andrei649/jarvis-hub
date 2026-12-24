@@ -2298,6 +2298,18 @@ a card waits until you answer it, and the expiry rule has nothing to apply to. I
 speech requests queue their card through an intake of their own; since 2026-12-24 it is
 linked to the chat too, so rejecting such a card counts.
 
+A tool card (a skill change the model proposed, an older browser step) counts too when you
+refuse it or let it expire. A question an MCP server asked you does not: it is the server's,
+not a request of the model.
+
+The breaker also holds. In the first turn after the denial that trips it, a gated tool of that
+conversation queues nothing, whatever the model asks for: the call is answered
+`guardian_denied` before the kernel or any card, and the model gets no tools for the rest of
+the turn, so it has to tell you what it wanted. Your next message lifts the hold for one more
+request; if you refuse that one as well, the turn after it is held again. Reads and other
+ungated tools are not affected, nor are your own commands. `0` switches this off together with
+the warning.
+
 `llm.tool_loop_web_search_cap` is a runtime setting, default **50** (Hermes'
 ceiling), `0` = off, whole numbers up to 10000. It applies in the tool loop beside
 `llm.tool_loop_per_tool_cap`: the stricter of the two wins, an unreadable value is

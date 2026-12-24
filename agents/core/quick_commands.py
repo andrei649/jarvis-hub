@@ -139,9 +139,12 @@ async def dispatch_quick(registry, name, args, *, text, orch, principal, seen, a
     if not callable(getattr(server, "handle", None)):
         return CommandOutcome(name, "refused", "Governed terminal execution is unavailable.")
     try:
-        result = await server.handle({"tool": "terminal_run", "args": {
-            "target": "local-host", "command": spec["command"],
-        }}, actor="jarvis")
+        from .approval_outcomes import owners_own_request
+
+        with owners_own_request():
+            result = await server.handle({"tool": "terminal_run", "args": {
+                "target": "local-host", "command": spec["command"],
+            }}, actor="jarvis")
     except Exception:
         return CommandOutcome(name, "failed", "Governed quick-command intake failed.", own_words=True)
     if type(result) is not dict:

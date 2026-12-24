@@ -92,6 +92,8 @@ class ActionApprovalQueue(AdvisoryJudgements, JsonStore):
         self.default_expiry: Callable[[], float | None] | None = None
         #: Told about each stored card so it can be delivered; never decides anything.
         self.on_request: Callable[[dict], None] | None = None
+        #: Told once, with the asking conversation, when a card its model asked for is refused.
+        self.on_chat_denial: Callable[[str, str, str], None] | None = None
         super().__init__(path)
 
     def _serialize(self):
@@ -222,6 +224,20 @@ class ActionApprovalQueue(AdvisoryJudgements, JsonStore):
         item["response"] = _response("expired", "system", why=why, attribute=False)
         self._rotate_group_snapshot_locked(item)
         self._save_changes_locked(backups)
+        if why == "deadline":
+            self._count_chat_denial(item)
+
+    def _count_chat_denial(self, item: dict) -> None:
+        """H486: silence and a "no" both count. A question an MCP server asked is that
+        server's, not a request of the model, so its answer does not."""
+        asker = item.get("_asker")
+        if (not callable(self.on_chat_denial) or not isinstance(asker, dict)
+                or str(item.get("agent") or "").startswith("mcp:")):
+            return
+        try:
+            self.on_chat_denial(asker.get("session_id"), asker.get("session_instance"), asker.get("principal_key"))
+        except Exception:  # noqa: BLE001 — the answer itself is already stored
+            logger.warning("a refused card was not counted", exc_info=True)
 
     def _expire_due_locked(self, only: str | None = None) -> list[str]:
         """Close every pending card whose time is up; the ids closed. A save that fails
@@ -275,6 +291,8 @@ class ActionApprovalQueue(AdvisoryJudgements, JsonStore):
                 self._rotate_group_snapshot_locked(item)
                 self._save_changes_locked(backups)
                 changed = True
+                if not approved and not withdrawn:
+                    self._count_chat_denial(item)
             event = self._events.get(action_id)
             decided = self._public_item(item)
         self._clear_judge_pending(action_id)

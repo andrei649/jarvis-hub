@@ -98,6 +98,7 @@ async def run(tool_rpc, *, root: Path, recipe, session: str | None, phases: tupl
     edit is not queued again."""
     from agents.core.llm.request_context import session_scope
 
+    from ..approval_outcomes import owners_own_request
     from . import evidence
 
     report = RunReport(root=str(root), status="nothing")
@@ -131,7 +132,7 @@ async def run(tool_rpc, *, root: Path, recipe, session: str | None, phases: tupl
             report.status, report.reason = "refused", blocked
             return report
         args = {"target": target, "command": step.command, "cwd": str(root), "timeout": int(timeout)}
-        with session_scope(session or None):
+        with session_scope(session or None), owners_own_request():
             answer = await tool_rpc.handle({"tool": "terminal_run", "args": args}, actor=actor)
         task_id = answer.get("task_id") if isinstance(answer, dict) else None
         if isinstance(task_id, int):

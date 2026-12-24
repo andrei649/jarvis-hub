@@ -1046,6 +1046,12 @@ class ToolRPCServer:
             return denial
 
         if spec["gated"]:
+            from .approval_outcomes import DENIAL_STOP_NOTICE, denial_stop
+
+            stopped = denial_stop()
+            if stopped is not None:        # H486: before the kernel, an intake or a card
+                self._record("toolrpc.denial_stop", name, agent=effective_actor)
+                return refused("guardian_denied", guardian=stopped, notice=DENIAL_STOP_NOTICE)
             # External/mutating tool: never runs from the sandbox. Enqueue an
             # ask-tier governed task; the script gets back "approval_required".
             contract_payload = {

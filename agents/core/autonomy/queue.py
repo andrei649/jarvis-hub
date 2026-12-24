@@ -410,6 +410,8 @@ class TaskQueue:
         # Guard concurrent access; the autonomy worker calls queue methods
         # from an asyncio task running on a thread-pool thread (H7.4).
         self._lock = threading.Lock()
+        # H486: conversation -> (the refusal it is held for, the one turn that is held).
+        self._denial_holds: dict[tuple[str, str, str], tuple[int, str]] = {}
         mode = str(mediation_mode or "").strip().lower()
         if mode not in {"off", "enforce", "hold"}:
             raise ValueError("mediation mode must be off, enforce, or hold")
@@ -3202,7 +3204,17 @@ class TaskQueue:
         consumer = self._chat_denial_consumer_locked(task, any_tool=any_tool)
         if consumer is None:
             return
-        key = (consumer['session_id'], consumer['session_instance'], consumer['principal_key'])
+        count, epoch, sequence = self._count_chat_denial_locked(
+            (consumer['session_id'], consumer['session_instance'], consumer['principal_key']))
+        changed = self._conn.execute('''UPDATE chat_approval_tasks
+            SET denial_snapshot_sha256=?,denial_count=?,denial_epoch=?,denial_sequence=?
+            WHERE task_id=? AND origin_id=? AND ready=1 AND task_birth=?''',
+            (snapshot_sha256, count, epoch, sequence, task.id, consumer['origin_id'], task.created_at))
+        if changed.rowcount != 1:
+            raise TaskQueueError('guardian denial association changed')
+
+    def _count_chat_denial_locked(self, key: tuple[str, str, str]) -> tuple[int, str, int]:
+        """One more consecutive "no" for this conversation and owner: ``(count, epoch, sequence)``."""
         prior = self._conn.execute('''SELECT consecutive_denials,epoch
             FROM chat_guardian_denial_tallies
             WHERE session_id=? AND session_instance=? AND principal_key=?''', key).fetchone()
@@ -3224,18 +3236,57 @@ class TaskQueue:
                           epoch=excluded.epoch,updated_at=excluded.updated_at,
                           last_sequence=excluded.last_sequence''',
             (*key, count, epoch, now, sequence))
-        changed = self._conn.execute('''UPDATE chat_approval_tasks
-            SET denial_snapshot_sha256=?,denial_count=?,denial_epoch=?,denial_sequence=?
-            WHERE task_id=? AND origin_id=? AND ready=1 AND task_birth=?''',
-            (snapshot_sha256, count, epoch, sequence, task.id, consumer['origin_id'], task.created_at))
-        if changed.rowcount != 1:
-            raise TaskQueueError('guardian denial association changed')
         # Keep only the 256 most recently denied consumer keys. Eviction never
         # removes a task or its historical event; an evicted event cannot warn.
         self._conn.execute('''DELETE FROM chat_guardian_denial_tallies WHERE rowid IN
             (SELECT rowid FROM chat_guardian_denial_tallies
              ORDER BY last_sequence DESC,rowid DESC LIMIT -1 OFFSET ?)''',
             (_GUARDIAN_CONSUMER_LIMIT,))
+        return count, epoch, sequence
+
+    def record_chat_card_denial(self, session_id: str, session_instance: str, principal_key: str) -> None:
+        """H486: a tool card this conversation's model asked for was refused, or nobody
+        answered it in time. It is one "no" on the same tally. Its store settles a card
+        once, so it calls this once per card."""
+        key = (session_id, session_instance, principal_key)
+        if not all(isinstance(part, str) and part for part in key):
+            return
+        with self._lock:
+            try:
+                self._conn.execute('BEGIN IMMEDIATE')
+                self._count_chat_denial_locked(key)
+                self._conn.commit()
+            except Exception:
+                if self._conn is not None:
+                    self._conn.rollback()
+                logger.warning('a refused tool card was not counted', exc_info=True)
+
+    def chat_denial_stop(self, context) -> dict | None:
+        """H486: the denial that keeps this turn from queueing another gated request, or None.
+
+        At the threshold the model is told to stop and ask. This is what holds when it does
+        not: for the first turn after the latest "no", nothing gated is queued. The owner's
+        next message lifts it. If that request is refused too, it is a newer "no" and the
+        turn after it is held again, so each further card takes the owner's own go-ahead.
+        """
+        threshold = _guardian_denial_threshold()
+        if not threshold or not self._chat_context(context):
+            return None
+        key = (context.session_id, context.session_instance, context.principal_key)
+        with self._lock:
+            row = self._conn.execute('''SELECT consecutive_denials,last_sequence
+                FROM chat_guardian_denial_tallies
+                WHERE session_id=? AND session_instance=? AND principal_key=?''', key).fetchone()
+            if row is None or not threshold <= row['consecutive_denials'] <= _GUARDIAN_DENIAL_LIMIT:
+                return None
+            held = self._denial_holds.get(key)
+            if held is None or held[0] != row['last_sequence']:
+                while len(self._denial_holds) >= _GUARDIAN_CONSUMER_LIMIT:
+                    self._denial_holds.pop(next(iter(self._denial_holds)))
+                held = self._denial_holds[key] = (row['last_sequence'], context.turn_id)
+        if held[1] != context.turn_id:
+            return None
+        return {'decision': 'deny', 'consecutive_denials': row['consecutive_denials'], 'breaker': True}
 
     def _reset_chat_guardian_denials_locked(self, task: Task) -> None:
         """Reset only this task's original consumer within the approval transaction."""

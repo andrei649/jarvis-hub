@@ -1639,9 +1639,10 @@ class Orchestrator:
         logger.info(f"Skills loaded: {list(self.skills.skills.keys())}")
 
         # ── H065 / H487: the owner's time limit on new requests, over both stores ──
-        from .autonomy.approval_contract import wire_time_limit
+        from .autonomy.approval_contract import wire_denial_count, wire_time_limit
 
         wire_time_limit(self)
+        wire_denial_count(self)      # H486: a refused tool card counts like a refused task
 
         # ── H277: the advisory approval judge + the approval audit rows ──
         # Off unless JARVIS_ROLE_APPROVAL_JUDGE_MODEL is set; scored off the request path on
@@ -6038,7 +6039,8 @@ class Orchestrator:
             if snapshot is None:
                 return
             context = open_approval_turn(session_id=sid, session_instance=snapshot.instance_id,
-                                         principal=current_principal(), session_is_live=live)
+                                         principal=current_principal(), session_is_live=live,
+                                         denial_stop=getattr(queue, "chat_denial_stop", None))
             if context is None:
                 return
             observations = queue.chat_outcome_snapshot(context)
@@ -6056,11 +6058,12 @@ class Orchestrator:
             logger.warning("chat approval observation binding unavailable", exc_info=True)
 
     def _chat_outcome_block(self):
-        from .approval_outcomes import current_approval_turn, render_chat_outcomes
+        from .approval_outcomes import current_approval_turn, denial_stop, render_chat_outcomes
 
         state = _TURN_CHAT_OUTCOMES.get()
         if state is None or current_approval_turn() is not state["context"]:
             return ""
+        denial_stop()          # H486: the turn that is told to stop is the one that is held
         block, included = render_chat_outcomes(state["observations"])
         state["included"] = included
         return block

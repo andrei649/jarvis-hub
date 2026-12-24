@@ -47,6 +47,8 @@ def test_the_owners_time_limit_reaches_both_kinds_of_request_on_a_running_hub(hu
         _limit(hub, 0)
     left = datetime.fromisoformat(task["approval_deadline_at"].replace("Z", "+00:00")).timestamp() - time.time()
     assert 540 < left <= 600 and 540 < card["expires_at"] - time.time() <= 600
+    # H486: and a refused tool card is counted where a refused task is.
+    assert hub.orch.action_approvals.on_chat_denial == hub.orch.autonomy_queue.record_chat_card_denial
 
 
 def _held_memory(hub):
