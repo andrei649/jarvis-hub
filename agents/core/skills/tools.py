@@ -69,6 +69,7 @@ names them in ``llm.guest_tools`` (critic note 22).
 
 from __future__ import annotations
 
+import asyncio
 import contextvars
 import hashlib
 import itertools
@@ -1252,6 +1253,18 @@ def register_skill_tools(
     # repeat of the same text, from any origin, does not.
     spent: dict[str, int] = {}
 
+    def _generate(target: Any, actor: str, description: str, steps: list[str]) -> tuple[Any, list, Any]:
+        """The new skill, and what the loader said of it: read in the thread that wrote it."""
+        try:
+            # H349: written by the model's tool inside a turn, so never auto-curated.
+            created = target.generate_skill(actor, description, steps, write_origin="assistant_tool",
+                                            procedure_agents=[actor])
+        except Exception:
+            logger.warning("skill_propose: generate_skill failed", exc_info=True)
+            created = None
+        return (created, list(getattr(target, "last_generation_problems", None) or []),
+                getattr(target, "last_generation_warnings", None))
+
     def _spend(today: str) -> None:
         count = spent.get(today, 0) + 1
         spent.clear()                  # only today's count is kept
@@ -1510,28 +1523,26 @@ def register_skill_tools(
                                                   "the owner has enough to review")
         actor = _actor() or "agent"
         if not patch:
-            try:
-                # H349: written by the model's tool inside a turn, so never auto-curated.
-                created = target.generate_skill(actor, description.strip(), [s.strip() for s in steps],
-                                                write_origin="assistant_tool", procedure_agents=[actor])
-            except Exception:
-                logger.warning("skill_propose: generate_skill failed", exc_info=True)
-                created = None
+            # H346: off the event loop, for the skill ledger keeps the folder on disk and may
+            # wait for another change. Counted first, so that calls made meanwhile stop at the
+            # day's limit; one that wrote nothing gives its place back.
+            _spend(today)
+            created, problems, warned = await asyncio.to_thread(
+                _generate, target, actor, description.strip(), [s.strip() for s in steps])
             if not created:
-                problems = list(getattr(target, "last_generation_problems", None) or [])
+                if today in spent:
+                    spent[today] -= 1
                 if problems:
                     refused = _refuse("skill_propose_invalid", "no new skill was written: its SKILL.md "
                                       "would not be valid: " + "; ".join(str(p) for p in problems))
                     refused["problems"] = [p.as_dict() for p in problems]
                     return refused
                 return _refuse("skill_propose_refused", "no new skill was written: one of that name exists, "
-                                                        "or the skill-generation contract or the action kernel "
-                                                        "refused it")
-            _spend(today)
+                                                        "the skill-generation contract or the action kernel "
+                                                        "refused it, or it could not be recorded first")
             reply = {"ok": True, "kind": "new", "skill": created, "pending": True,
                      "detail": "written to quarantine; the owner reviews it before it can run"}
             # H507 — what its code looks like, warn-only: the model reads it here.
-            warned = getattr(target, "last_generation_warnings", None)
             if isinstance(warned, list) and warned:
                 reply["code_warnings"] = warned
             return reply

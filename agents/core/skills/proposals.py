@@ -13,6 +13,7 @@ is reversible.
 
 from __future__ import annotations
 
+import contextlib
 import difflib
 import errno
 import logging
@@ -25,6 +26,8 @@ from pathlib import Path
 
 from agents.core.persistence import JsonStore
 from agents.core.skill_drift import manifest_hash
+
+from . import mutation_ledger
 
 logger = logging.getLogger("jarvis.skills.proposals")
 
@@ -306,6 +309,11 @@ class SkillProposalStore(JsonStore):
     # ── apply (curator-driven, owner-approved) ───────────────────────────────
 
     def apply(self, proposal_id: str, loader, backup_dir: str | Path, *, kernel_gate=None) -> dict:
+        """:meth:`_apply`, with the change recorded in the skill ledger (H346)."""
+        with contextlib.ExitStack() as record:
+            return self._apply(proposal_id, loader, backup_dir, record, kernel_gate=kernel_gate)
+
+    def _apply(self, proposal_id: str, loader, backup_dir: str | Path, record, *, kernel_gate=None) -> dict:
         """Apply an APPROVED proposal to its skill's SKILL.md.
 
         Hash-checked (drift ⇒ ``stale``), backed up (reversible), then the
@@ -389,6 +397,14 @@ class SkillProposalStore(JsonStore):
             logger.warning("approved proposal %s for skill '%s' not applied: the action kernel said %s",
                            proposal_id, rec["skill"], refused)
             return {"ok": False, "reason": refused}
+        try:
+            record.enter_context(mutation_ledger.mutation(
+                Path(skill.path), "patch", actor=str(rec.get("origin") or "agent"), origin="approved_proposal",
+                skill=rec["skill"], approvals=getattr(loader, "_approval_store", None)))
+        except mutation_ledger.SkillLedgerError:
+            # The old bytes could not be kept, so nothing is written; tried again next pass.
+            logger.warning("proposal apply for %s: the skill ledger could not record it", rec["skill"], exc_info=True)
+            return {"ok": False, "reason": "ledger_unavailable"}
         try:
             backup_root = Path(backup_dir)
             backup_root.mkdir(parents=True, exist_ok=True)

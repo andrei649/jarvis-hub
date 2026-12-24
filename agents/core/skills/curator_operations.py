@@ -42,7 +42,7 @@ from pathlib import Path
 from typing import Any
 
 from .. import archive_safe
-from . import references, switches
+from . import mutation_ledger, references, switches
 from .curator_report import consolidation_renames, report_markdown
 from .signing import source_snapshot
 from .usage import (
@@ -1518,7 +1518,57 @@ class CuratorOperations:
             files, _modes = self._unpack_backup(target, digest, Path(stage))
         return files
 
+    def _moved_folders(self, plan: dict, state: dict) -> list[Path]:
+        """Every skill folder that applying ``plan`` takes out of a skills folder or puts into
+        one. Empty for an act that touches no installed skill's files (a purge or a backup
+        reads and writes the archive only)."""
+        operation, args, targets = plan["operation"], plan["args"], plan["targets"]
+        if operation in _RETIRES:
+            return [Path(row["path"]) for row in targets if row.get("action") != "stale"]
+        if operation == "restore":
+            rows = [state["archives"][row["id"]] for row in targets]
+            return [Path(row["source_parent"]) / row["name"] for row in rows]
+        if operation != "rollback":
+            return []
+        backup_id = args.get("backup_id") or (None if args.get("ledger_id") else targets[0]["id"])
+        if backup_id is None:
+            original = next(row for row in state["ledger"] if row["id"] == args["ledger_id"])
+            if original["operation"] in _RETIRES:
+                returns, _revived = self._returning(original, state)
+                return [item["place"] for item in returns if item["folder"] is not None]
+            if original["operation"] == "restore":
+                return [self._skill(original["targets"][0])[2]]
+            backup_id = original.get("receipt", {}).get("backup_id")
+            if original["operation"] not in {"purge", "rollback"} or backup_id is None:
+                return []                               # a pin, a pause, an adoption
+        record = state["backups"][backup_id]
+        saved = record.get("skills", {})
+        moved = [Path(row["parent"]) / name for name, row in saved.items() if name not in self.loader.skills]
+        if record.get("scope") == "managed_slice":
+            beside, _archives = self._outside(record)
+            moved += [self._skill(name)[2] for name in sorted(self.loader.skills)
+                      if name not in saved and name not in beside and self._managed(name, state)]
+        return moved
+
     def _apply(self, plan: dict, state: dict, *, card_id: str | None, actor: str) -> dict:
+        """:meth:`_apply_recorded`, inside a skill ledger pass when it moves skills (H346):
+        their whole skills folder and each of them are recorded first, and without that
+        nothing is moved."""
+        moved = self._moved_folders(plan, state)
+        if not moved:
+            return self._apply_recorded(plan, state, card_id=card_id, actor=actor)
+        with contextlib.ExitStack() as record:
+            try:
+                record.enter_context(mutation_ledger.ledger().tree_pass(
+                    moved, f"curator_{plan['operation']}", actor=actor,
+                    approvals=getattr(self.loader, "_approval_store", None)))
+            except mutation_ledger.SkillLedgerError:
+                logger.warning("curator %s refused: the skill ledger could not record it", plan["operation"],
+                               exc_info=True)
+                return {"ok": False, "status": "refused", "reason": "ledger_unavailable"}
+            return self._apply_recorded(plan, state, card_id=card_id, actor=actor)
+
+    def _apply_recorded(self, plan: dict, state: dict, *, card_id: str | None, actor: str) -> dict:
         operation = plan["operation"]
         ledger_id = uuid.uuid4().hex[:16]
         entry = {"id": ledger_id, "at": _now(), "operation": operation, "actor": actor,

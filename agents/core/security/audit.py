@@ -213,6 +213,15 @@ class AuditLogger:
             ))
         return events
 
+    def actions(self, prefix: str) -> list[str]:
+        """The ``action_taken`` of every audit-log event that starts with ``prefix``, in the
+        order they were written (H346: the skill ledger compares its file with these)."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT action_taken FROM security_events WHERE event_type = ? AND substr(action_taken, 1, ?) = ? "
+                "ORDER BY id", (SecurityEventType.AUDIT_LOG.value, len(prefix), prefix)).fetchall()
+        return [row[0] for row in rows]
+
     def _tail_hash_unlocked(self) -> str:
         """Return the latest row_hash; caller must hold self._lock."""
         row = self._conn.execute("SELECT row_hash FROM security_events ORDER BY id DESC LIMIT 1").fetchone()

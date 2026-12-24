@@ -27,6 +27,7 @@ import { MemoryApprovalScope, MemoryRemovalReview, memoryApprovalScope, useRoman
 import { SessionUsage } from './panels/session-usage';
 import { SkillSwitchesPanel } from './panels/skill-switches';
 import { SkillCuratorPanel } from './panels/skill-curator';
+import { SkillLedger } from './panels/skill-ledger';
 import { ProviderCheckPanel } from './panels/provider-check';
 import { ProviderQuotaPanel } from './panels/provider-quota';
 import { InspectorPanel } from './panels/inspector';
@@ -5050,7 +5051,8 @@ export function TodayPanel() {
 /* 0.58 — the skill version-history read surface (GET /api/skills/marketplace/history,
    admin). Renders publish/install/uninstall events + per-action stats. Honesty contract:
    when JARVIS_SKILL_HISTORY is off the endpoint reports enabled:false and the panel says
-   so plainly rather than implying history is being kept. */
+   so plainly rather than implying history is being kept. H346: below it, the skill ledger —
+   every change to an installed skill, always recorded, each one undoable. */
 export function SkillHistoryPanel() {
   const { d, e, loading, reload } = useApi('/api/skills/marketplace/history', true, true);
   const enabled = !!(d && d.enabled);
@@ -5059,7 +5061,7 @@ export function SkillHistoryPanel() {
   return (
     <Card title="SKILL HISTORY" live={d ? (enabled ? 'live' : 'seed') : undefined} sub={d ? (enabled ? `${(d.stats && d.stats.total) || 0} events` : 'disabled') : null} onReload={reload}>
       <State e={e} loading={loading} n={events.length} />
-      {d && !enabled && <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginTop: 6 }}>empty until JARVIS_SKILL_HISTORY is on — rollback does not depend on this ledger; its control is in SKILLS MARKETPLACE</div>}
+      {d && !enabled && <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginTop: 6 }}>package events are empty until JARVIS_SKILL_HISTORY is on — rollback does not depend on this ledger; its control is in SKILLS MARKETPLACE</div>}
       {enabled && Object.keys(byAction).length > 0 && (
         <Row>
           <span style={{ ...LABEL, fontSize: 'var(--n-fs-meta)' }}>actions</span>
@@ -5074,6 +5076,7 @@ export function SkillHistoryPanel() {
           <span style={{ marginLeft: 'auto', fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>{ev.action} · {ev.version}</span>
         </Row>
       ))}
+      <SkillLedger />
     </Card>
   );
 }

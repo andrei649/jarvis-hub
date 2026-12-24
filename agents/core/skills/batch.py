@@ -62,6 +62,8 @@ from typing import Any
 
 from agents.core.persistence import JsonStore
 
+from . import mutation_ledger
+
 logger = logging.getLogger("jarvis.skills.batch")
 
 CARD_TOOL = "skill.batch_proposal"
@@ -1187,6 +1189,7 @@ def run_batch(operations: Any, loader: Any, *, create_root: Path | None = None, 
     root = _skills_root(create_root)
     targets: dict[str, _Target] = {}
     keep = False
+    record = contextlib.ExitStack()      # H346: one ledger entry per touched skill, closed at the end
     deletes: dict[str, str | None] = {}
     blocked: dict[str, str] = {}
     with _BATCH_LOCK:
@@ -1288,6 +1291,18 @@ def run_batch(operations: Any, loader: Any, *, create_root: Path | None = None, 
             except BatchError as exc:
                 return {**exc.payload(), **report}
             staged_fp = {t.name: _fingerprint(t.staged) for t in order if not t.deleted}
+            try:
+                for target in order:
+                    record.enter_context(mutation_ledger.mutation(
+                        target.live, "delete" if target.deleted else "patch" if target.existing else "create",
+                        actor=actor, origin="batch", group=batch_id, skill=_usage_name(target),
+                        approvals=getattr(loader, "_approval_store", None)))
+            except mutation_ledger.SkillLedgerError as exc:
+                logger.warning("skill batch %s: the skill ledger could not record it", batch_id, exc_info=True)
+                return {**BatchError("skill_batch_ledger_unavailable", "the skills as they are now could not be "
+                                     f"kept in the skill ledger, so nothing was applied ({exc})",
+                                     hints=["nothing changed"], extra={"ledger_reason": exc.reason}).payload(),
+                        **report}
             # H349 (review M4): the pin check that counts, and the swap, in one hold of the
             # sidecar's lock. A pin written before this point is seen here; one asked for
             # during the swap waits and is then answered against what is installed.
@@ -1412,6 +1427,7 @@ def run_batch(operations: Any, loader: Any, *, create_root: Path | None = None, 
                     "skills": summary, **report, **({"backup": str(backup)} if backup else {}),
                     **({"warnings": warnings} if warnings else {})}
         finally:
+            record.close()
             if not keep:
                 _cleanup(list(targets.values()))
 

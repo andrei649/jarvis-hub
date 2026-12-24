@@ -17,6 +17,8 @@ A legacy ``manifest.json``/``manifest.yaml`` layout is still accepted as a
 fallback for older repos.
 """
 
+import asyncio
+import contextlib
 import ctypes
 import difflib
 import errno
@@ -29,6 +31,7 @@ import re
 import shutil
 import sys
 import tempfile
+import threading
 import time
 import uuid
 from collections.abc import Callable
@@ -37,6 +40,7 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Optional
 
+from . import mutation_ledger
 from .remote_pin import RemoteImportAuthorization, RemoteImportRefused, RemoteSkillPin
 
 if TYPE_CHECKING:
@@ -318,6 +322,20 @@ class ImportOutcome:
 #: whichever import finishes last; a caller that reads them after an ``await`` may read
 #: another request's. A context variable belongs to the calling task.
 _OUTCOME: ContextVar[ImportOutcome | None] = ContextVar("nerva_skill_import_outcome", default=None)
+#: One import writes at a time: each checks that its name is free and then takes it.
+_WRITE_LOCK = threading.Lock()
+
+
+async def _off_loop(write, *args, **kwargs):
+    """Run one import's checks and writes in a worker thread (H346: they read, keep and sync
+    whole folders) and give the calling task the outcome it recorded there."""
+    def run():
+        with _WRITE_LOCK:
+            return write(*args, **kwargs), _OUTCOME.get()
+
+    result, outcome = await asyncio.to_thread(run)
+    _OUTCOME.set(outcome)
+    return result
 
 
 class SkillImporter:
@@ -460,9 +478,11 @@ class SkillImporter:
             update=update,
         )
 
-    async def import_repo_optional(
-        self, source_dir: Path, skill_name: str, expected_fingerprint: str
-    ) -> bool:
+    async def import_repo_optional(self, source_dir: Path, skill_name: str, expected_fingerprint: str) -> bool:
+        """:meth:`_install_optional`, off the event loop."""
+        return await _off_loop(self._install_optional, source_dir, skill_name, expected_fingerprint)
+
+    def _install_optional(self, source_dir: Path, skill_name: str, expected_fingerprint: str) -> bool:
         """Install a shipped optional skill only after an owner route has gated its snapshot.
 
         This method does no authorization itself. The caller must constrain the
@@ -473,6 +493,7 @@ class SkillImporter:
         from .signing import SkillSourceSnapshotError, source_snapshot
         from .validate import validate_skill_md
 
+        _OUTCOME.set(ImportOutcome(False, ""))
         slug = _safe_slug(skill_name)
         if slug is None or slug != skill_name or Path(source_dir).name != slug:
             return False
@@ -515,8 +536,13 @@ class SkillImporter:
             )
             if target.exists() or target.is_symlink():
                 return False
-            _publish_stage_no_replace(stage, target)
+            with mutation_ledger.mutation(target, "import", actor="owner", origin="nerva-optional"):
+                _publish_stage_no_replace(stage, target)
             return True
+        except mutation_ledger.SkillLedgerError:
+            _OUTCOME.set(ImportOutcome(False, "ledger_unavailable"))
+            logger.warning("Rejected optional skill: the skill ledger could not record it", exc_info=True)
+            return False
         except OSError:
             logger.warning("Could not stage optional skill '%s'", slug, exc_info=True)
             return False
@@ -662,7 +688,11 @@ class SkillImporter:
                 return None
         return None
 
-    async def _save_skill(
+    async def _save_skill(self, skill_name: str, source: str, **what) -> bool:
+        """:meth:`_write_skill`, off the event loop."""
+        return await _off_loop(self._write_skill, skill_name, source, **what)
+
+    def _write_skill(
         self,
         skill_name: str,
         source: str,
@@ -815,7 +845,12 @@ class SkillImporter:
                 elif target_dir.exists() or target_dir.is_symlink():
                     return False
                 else:
-                    _publish_stage_no_replace(stage, target_dir)
+                    with mutation_ledger.mutation(target_dir, "import", actor="owner", origin=source, skill=new_name):
+                        _publish_stage_no_replace(stage, target_dir)
+            except mutation_ledger.SkillLedgerError:
+                _OUTCOME.set(ImportOutcome(False, "ledger_unavailable"))
+                logger.warning("Rejected skill import: the skill ledger could not record it", exc_info=True)
+                return False
             except OSError:
                 logger.warning("Could not atomically save verified Hermes skill '%s'", slug,
                                exc_info=True)
@@ -840,9 +875,6 @@ class SkillImporter:
         # the usage sidecar knows it for new whenever the hub first sees it (now, after a
         # crash, at the start after an offline import). An update keeps the id it has.
         install_id = uuid.uuid4().hex if created else self._install_id(target_dir)
-        target_dir.mkdir(parents=True, exist_ok=True)
-        if created:
-            self.last_created = target_dir
 
         def _write_skill_md() -> None:
             # Preserve verified upstream bytes exactly. Generic imports write the text
@@ -857,16 +889,26 @@ class SkillImporter:
         # says it is a new install — a crash in between leaves a folder the loader ignores.
         # An update keeps the order it always had. Supporting files land before the
         # SKILL.md in both cases (a skill is never loadable with half of its references).
-        if extras:
-            self._write_extra_files(target_dir, extras, created=created)
-        if not created:
-            _write_skill_md()
+        try:
+            with mutation_ledger.mutation(target_dir, "import", actor="owner", origin=source, skill=new_name):
+                target_dir.mkdir(parents=True, exist_ok=True)
+                if created:
+                    self.last_created = target_dir
+                if extras:
+                    self._write_extra_files(target_dir, extras, created=created)
+                if not created:
+                    _write_skill_md()
 
-        (target_dir / "manifest.json").write_text(
-            json.dumps(_sidecar(install_id), indent=2, ensure_ascii=False), encoding="utf-8"
-        )
-        if created:
-            _write_skill_md()
+                (target_dir / "manifest.json").write_text(
+                    json.dumps(_sidecar(install_id), indent=2, ensure_ascii=False), encoding="utf-8"
+                )
+                if created:
+                    _write_skill_md()
+        except mutation_ledger.SkillLedgerError:
+            # H346: what is there now could not be kept, so nothing was written.
+            _OUTCOME.set(ImportOutcome(False, "ledger_unavailable"))
+            logger.warning("Rejected skill import: the skill ledger could not record it", exc_info=True)
+            return False
 
         _OUTCOME.set(ImportOutcome(True, ""))
         logger.info(f"Imported skill '{skill_name}' from {source} -> {target_dir}")
@@ -1561,12 +1603,21 @@ def _unique_backup_path(backup_dir: Path, slug: str, old_digest: str) -> Path:
     return candidate
 
 
-async def _reimport_local_skill(
+async def _reimport_local_skill(importer: "SkillImporter", target: Path, skill_md: Path, source: str,
+                                **how) -> dict:
+    """:func:`_reimport_checked` with its writes recorded as one skill ledger entry (H346):
+    the review marker, the cleared signature and the new bytes are one change."""
+    with contextlib.ExitStack() as record:
+        return await _reimport_checked(importer, target, skill_md, source, record=record, **how)
+
+
+async def _reimport_checked(
     importer: "SkillImporter",
     target: Path,
     skill_md: Path,
     source: str,
     *,
+    record: contextlib.ExitStack,
     text: str,
     raw: bytes,
     digest: str,
@@ -1615,6 +1666,11 @@ async def _reimport_local_skill(
         backup.write_bytes(old_bytes)
     except OSError:
         return _local_skill_result(slug, "rejected", "backup_failed", **info)
+
+    try:
+        record.enter_context(mutation_ledger.mutation(target, "reimport", actor="owner", origin=source))
+    except mutation_ledger.SkillLedgerError:
+        return _local_skill_result(slug, "rejected", "ledger_unavailable", backup_path=str(backup), **info)
 
     # 2) Quarantine BEFORE the new bytes land: no loader pass may ever see the new
     #    source without the PENDING_REVIEW marker (CDX-8).
@@ -1761,27 +1817,32 @@ async def _import_local_skill(
         return _local_skill_result(
             slug, "would_import", "", sha256=digest, injection_flags=flags, quarantined=True
         )
-    saved = await importer._save_skill(
-        slug,
-        source,
-        skill_md_text=text,
-        skill_md_bytes=raw,
-        provenance={
-            "source_install": source,
-            "source_path": str(skill_md),
-            "content_sha256": digest,
-            "quarantined": True,
-        },
-    )
+    try:
+        with mutation_ledger.mutation(target, "import", actor="owner", origin=source):
+            saved = await importer._save_skill(
+                slug,
+                source,
+                skill_md_text=text,
+                skill_md_bytes=raw,
+                provenance={
+                    "source_install": source,
+                    "source_path": str(skill_md),
+                    "content_sha256": digest,
+                    "quarantined": True,
+                },
+            )
+            # CDX-8 quarantine: registered for review, never exec'd until owner approval
+            # (``SkillLoader.approve_generated_skill``). A foreign install's skill is
+            # untrusted code by definition — flags or not.
+            if saved:
+                (target / "PENDING_REVIEW").write_text(
+                    _pending_review_text(source, skill_md, digest, flags), encoding="utf-8"
+                )
+    except mutation_ledger.SkillLedgerError:
+        return _local_skill_result(slug, "rejected", "ledger_unavailable", sha256=digest)
     if not saved:
         reason = "name_taken" if importer.outcome().reason == "name_taken" else "save_refused"
         return _local_skill_result(slug, "rejected", reason, sha256=digest)
-    # CDX-8 quarantine: registered for review, never exec'd until owner approval
-    # (``SkillLoader.approve_generated_skill``). A foreign install's skill is
-    # untrusted code by definition — flags or not.
-    (target / "PENDING_REVIEW").write_text(
-        _pending_review_text(source, skill_md, digest, flags), encoding="utf-8"
-    )
     return _local_skill_result(
         slug, "imported", "", sha256=digest, injection_flags=flags, quarantined=True
     )

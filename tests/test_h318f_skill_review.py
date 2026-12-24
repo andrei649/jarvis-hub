@@ -19,6 +19,7 @@ import io
 import os
 import pathlib
 import sqlite3
+import sys
 import zipfile
 from pathlib import Path
 
@@ -112,7 +113,10 @@ def test_a_write_cut_short_leaves_the_old_text_and_no_backup(hub, monkeypatch):
     real = os.fsync
 
     def fsync(fd):
-        raise OSError(28, "No space left on device")            # written, then the disk fills
+        # H346: the skill ledger keeps the old bytes first; the disk fills after that.
+        if sys._getframe(1).f_code.co_name == "_write_via":
+            raise OSError(28, "No space left on device")        # written, then the disk fills
+        return real(fd)
 
     monkeypatch.setattr(proposals_mod.os, "fsync", fsync)
     out = hub.curator.apply_decisions()

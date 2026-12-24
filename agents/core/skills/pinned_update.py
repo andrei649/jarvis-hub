@@ -292,7 +292,18 @@ class UpdatePlan:
         return f"previous_commit={self.previous_commit}\ncommit={self.commit}\n"
 
     def publish(self, stage: Path, publish_no_replace) -> None:
-        """Swap the prepared ``stage`` for the installed folder, keeping an exact copy."""
+        """Swap the prepared ``stage`` for the installed folder, keeping an exact copy. The swap
+        is one entry of the skill ledger (H346); without that entry nothing moves."""
+        from . import mutation_ledger
+
+        try:
+            with mutation_ledger.mutation(self.target, "update", actor="owner", origin=self.repo):
+                self._publish(stage, publish_no_replace)
+        except mutation_ledger.SkillLedgerError as exc:
+            raise UpdateRefused("ledger_unavailable", f"the installed copy of '{self.target.name}' could not be kept "
+                                                      f"in the skill ledger, so nothing was changed ({exc})", 503) from exc
+
+    def _publish(self, stage: Path, publish_no_replace) -> None:
         self.verify()
         backup = self._copy_aside()
         # The old folder waits one level down in a folder without a SKILL.md of its own, on
@@ -349,6 +360,7 @@ def recover_interrupted(skills_dir: Path) -> list[str]:
     the old folder is a leftover (its copy was made before the swap) and goes. Anything in a
     holding folder that is not a pinned install is not ours and is left alone. A swap that is
     running in another process meets a refused rename and reports a failed update."""
+    from . import mutation_ledger
     from .importer import _is_plain_dir, _publish_stage_no_replace
 
     root, restored = Path(skills_dir), []
@@ -364,7 +376,9 @@ def recover_interrupted(skills_dir: Path) -> list[str]:
             if target.exists() or target.is_symlink():
                 shutil.rmtree(old)
             else:
-                _publish_stage_no_replace(old, target)
+                # H346: this closes the cut-short update's entry too; unrecorded, it waits for the next start.
+                with mutation_ledger.mutation(target, "undo_interrupted_update", actor="nerva"):
+                    _publish_stage_no_replace(old, target)
                 restored.append(target.name)
                 logger.warning("an interrupted update of skill %s was undone", target.name)
             with contextlib.suppress(OSError):

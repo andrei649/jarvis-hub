@@ -5083,6 +5083,72 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/skills/ledger": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Skill Ledger
+         * @description H346: every recorded change to an installed skill, newest first: who made it, what it
+         *     was, and whether the file is still what was written (its hash chain, and the digests in
+         *     the audit log). ``name`` keeps one skill's.
+         */
+        get: operations["skill_ledger_api_skills_ledger_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/skills/ledger/{entry_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Skill Ledger Entry
+         * @description H346: one change, the files it touched, and what undoing it would do to the skill as it
+         *     is now. ``current`` names that state; the restore must send it back.
+         */
+        get: operations["skill_ledger_entry_api_skills_ledger__entry_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/skills/ledger/{entry_id}/restore": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Skill Ledger Restore
+         * @description H346: put back what was there before this change, byte for byte; for a snapshot, the
+         *     whole skills folder. It crosses the ``skill.install`` kernel gate, is recorded like any
+         *     other change (so it can be undone the same way), and never brings an approval back: bytes
+         *     the owner had approved come back waiting for review.
+         */
+        post: operations["skill_ledger_restore_api_skills_ledger__entry_id__restore_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/skills/consolidation/analyze": {
         parameters: {
             query?: never;
@@ -21668,6 +21734,11 @@ export interface components {
             /** Model */
             model?: string | null;
         };
+        /** LedgerRestoreBody */
+        LedgerRestoreBody: {
+            /** Expected Current */
+            expected_current: string;
+        };
         /** LinkBody */
         LinkBody: {
             /** Parent Id */
@@ -32753,6 +32824,104 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["SkillBatchBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    skill_ledger_api_skills_ledger_get: {
+        parameters: {
+            query?: {
+                name?: string | null;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    skill_ledger_entry_api_skills_ledger__entry_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                entry_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    skill_ledger_restore_api_skills_ledger__entry_id__restore_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                entry_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LedgerRestoreBody"];
             };
         };
         responses: {

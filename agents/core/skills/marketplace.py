@@ -31,7 +31,7 @@ from agents.core.automation_contracts import (
 from agents.core.paths import data_path
 from agents.core.persistence.migrations import apply_migrations
 
-from . import signing
+from . import mutation_ledger, signing
 from .loader import (
     EXTERNAL_SOURCE_MARKER,
     OWNER_APPROVED_MARKER,
@@ -164,6 +164,9 @@ class StaleMarketplaceRevision(ValueError):
 
 
 class SkillMarketplace:
+    # H507 — what the last install's code looks like (warn-only; never blocks).
+    last_install_warnings = mutation_ledger.PerThread(list)
+
     def __init__(self, skills_dir: Optional[str] = None, db_path: Optional[str] = None,
                  *, history: Optional[SkillHistory] = None, clock=None):
         if skills_dir is None:
@@ -179,8 +182,6 @@ class SkillMarketplace:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         # Guard concurrent publish/install from async task runners (H7.4).
         self._lock = threading.RLock()
-        # H507 — what the last install's code looks like (warn-only; never blocks).
-        self.last_install_warnings: list = []
         # H349 — the folder the last install created (None when it replaced its own
         # earlier install): a new skill, for the usage sidecar.
         self.last_created: Optional[Path] = None
@@ -824,9 +825,10 @@ class SkillMarketplace:
 
         removed = False
         if target.exists() and target.is_dir():
-            import shutil
-            shutil.rmtree(target)
-            removed = True
+            with mutation_ledger.mutation(target, "uninstall", actor="owner", origin="marketplace", skill=key) as record:
+                if record.before is not None:       # else another uninstall was first
+                    shutil.rmtree(target)
+                    removed = True
         purged = False
         if purge:
             purged = self.remove_from_registry(key)
@@ -1029,7 +1031,9 @@ class SkillMarketplace:
                     raise StaleMarketplaceRevision("local skill source changed") from exc
                 if source_revision != expected_source:
                     raise StaleMarketplaceRevision("local skill source changed")
-            self._place(package, target_dir, staging)
+            with mutation_ledger.mutation(target_dir, "install", actor="owner", origin="marketplace",
+                                          skill=registers_as):
+                self._place(package, target_dir, staging)
             if not existed:
                 self.last_created = target_dir
         finally:

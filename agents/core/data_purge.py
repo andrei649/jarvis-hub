@@ -922,6 +922,9 @@ def purge_data(source_root: Optional[str] = None, *, backup_first: bool = True,
         sweep = _purge_everything_but_keep(root)
         report["purged"]["sweep"] = sweep
         report["total_rows"] += sweep["rows"]
+        if "skill_ledger/entries.jsonl" in sweep["jsonl"] and root.resolve() == data_root().resolve():
+            from agents.core.skills.mutation_ledger import note_erased
+            note_erased()       # the audit log stays, and must not report the erased lines as cut
         not_erased = list(sweep.get("failed") or []) + copies_left
         legacy_remaining = legacy_import_status()
         report["legacy_private_ingestion"] = legacy_remaining

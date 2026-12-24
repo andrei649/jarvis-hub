@@ -898,9 +898,13 @@ async def _discard_pending_skill(orch, entry_id: str, name: str):
     (``POST /api/skills/{name}/discard``, the loader's own move): its folder leaves the
     skills tree for the discard archive (kept, never loaded again), with its registry entry
     and any approval bound to its path."""
-    from agents.core.routers.skills import _discard_archive
+    from agents.core.routers.skills import _discard_archive, _not_recorded
+    from agents.core.skills.mutation_ledger import SkillLedgerError
 
-    dest = await asyncio.to_thread(orch.skills.discard_generated_skill, name, _discard_archive())
+    try:
+        dest = await asyncio.to_thread(orch.skills.discard_generated_skill, name, _discard_archive())
+    except SkillLedgerError as exc:
+        return _not_recorded(exc)
     if dest is None:
         return _no_learned_skill(name)
     return nocache_json({"ok": True, "deleted": entry_id, "store": "skill", "discarded": True,

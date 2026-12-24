@@ -4,6 +4,7 @@ A skill pack is a directory with SKILL.md + optional Python modules.
 Agents can generate new skills from successful task completions.
 """
 
+import contextlib
 import hashlib
 import importlib.machinery
 import importlib.util
@@ -32,7 +33,7 @@ from agents.core.automation_contracts import (
 )
 
 from . import frontmatter as _fm
-from . import signing
+from . import mutation_ledger, signing
 from .approval import SkillApprovalStore
 
 logger = logging.getLogger("jarvis.skills")
@@ -896,20 +897,19 @@ class Skill:
 
 
 class SkillLoader:
-    #: H330 — the class-level defaults of the two attributes below, for a loader built
-    #: without ``__init__`` (tests do): the live hub's gate, and no refusal yet.
+    #: H330 — the class-level default of the gate below, for a loader built without
+    #: ``__init__`` (tests do): the live hub's.
     kernel_gate = None
-    last_approval_refusal: str = ""
+    # H330 — why the last approve_generated_skill refused at the action kernel
+    # ("kernel_denied" / "kernel_error"; empty when it did not).
+    last_approval_refusal = mutation_ledger.PerThread(str)
+    # H350 — why the last generate_skill refused its document (empty when it did not).
+    last_generation_problems = mutation_ledger.PerThread(list)
+    # H507 — what the last generated skill's code looks like (warn-only).
+    last_generation_warnings = mutation_ledger.PerThread(list)
 
     def __init__(self, approval_store: SkillApprovalStore | None = None):
         self.skills: dict[str, Skill] = {}
-        # H350 — why the last generate_skill refused its document (empty when it did not).
-        self.last_generation_problems: list = []
-        # H507 — what the last generated skill's code looks like (warn-only).
-        self.last_generation_warnings: list = []
-        # H330 — why the last approve_generated_skill refused at the action kernel
-        # ("kernel_denied" / "kernel_error"; empty when it did not).
-        self.last_approval_refusal: str = ""
         # H330 — the ``skill.generation`` kernel gate a generated skill and its promotion
         # cross (acquisition.promotion.make_skill_generation_kernel_gate). None binds the
         # live hub's kernel at call time; the action-auth matrix injects its own.
@@ -1595,6 +1595,7 @@ class SkillLoader:
             self._creation_undo = None
             self._generation_reserved_dir = None
             self._generation_reserved_identity = None
+            record = self._generation_record = contextlib.ExitStack()
             try:
                 return self._generate_skill(*args, procedure_agents=procedure_agents,
                                             procedure_request=procedure_request, **kwargs)
@@ -1628,6 +1629,7 @@ class SkillLoader:
                                        exc_info=True)
                 raise
             finally:
+                record.close()
                 self._generation_reserved_dir = None
                 self._generation_reserved_identity = None
 
@@ -1778,6 +1780,14 @@ class SkillLoader:
         # name. A held name is never generated onto, and its row is not touched.
         if title in self.skills or name_holder(title, except_dir=skill_dir, registry=self.skills) is not None:
             logger.info("A skill named %r is already installed; skipping generation", title)
+            return None
+        # H346: recorded from before the folder exists until it is quarantined and loaded.
+        try:
+            self._generation_record.enter_context(mutation_ledger.mutation(
+                skill_dir, "generate", actor=f"agent:{agent_id}", origin=write_origin, skill=title,
+                approvals=self._approval_store))
+        except mutation_ledger.SkillLedgerError:
+            logger.warning("Skill generation refused: the skill ledger could not record it", exc_info=True)
             return None
         # Reserve the destination before touching its provenance or its files.
         try:
@@ -1974,20 +1984,24 @@ def register(skill):
             logger.warning("Generated skill '%s' not approved: the action kernel said %s", name, refused)
             return False
         try:
-            current = signing.source_snapshot(skill_dir)
-            if current.fingerprint != expected_fingerprint:
-                self.last_approval_refusal = "reviewed_source_changed"
-                return False
-            signing.sign_skill(skill_dir, snapshot=current)
-            if signing.source_snapshot(skill_dir).fingerprint != expected_fingerprint:
-                self.last_approval_refusal = "reviewed_source_changed"
-                return False
-            self._approval_store.approve(skill_dir, snapshot=current)
+            with mutation_ledger.mutation(skill_dir, "approve", actor="owner", approvals=self._approval_store):
+                current = signing.source_snapshot(skill_dir)
+                if current.fingerprint != expected_fingerprint:
+                    self.last_approval_refusal = "reviewed_source_changed"
+                    return False
+                signing.sign_skill(skill_dir, snapshot=current)
+                if signing.source_snapshot(skill_dir).fingerprint != expected_fingerprint:
+                    self.last_approval_refusal = "reviewed_source_changed"
+                    return False
+                self._approval_store.approve(skill_dir, snapshot=current)
+                legacy_marker.unlink(missing_ok=True)
+                pending_marker.unlink(missing_ok=True)
+        except mutation_ledger.SkillLedgerError:
+            self.last_approval_refusal = "ledger_unavailable"
+            return False
         except OSError:
             self.last_approval_refusal = "reviewed_source_unavailable"
             return False
-        legacy_marker.unlink(missing_ok=True)
-        pending_marker.unlink(missing_ok=True)
         self._load_skill(skill_dir)
         if safe_mode.enabled():
             # H275: _load_skill left it out, since it did not ship; it loads on a normal boot.
@@ -2140,7 +2154,8 @@ def register(skill):
         while dest.exists():
             suffix += 1
             dest = archive / f"{skill_dir.name}-{stamp}-{suffix}"
-        shutil.move(str(skill_dir), str(dest))
+        with mutation_ledger.mutation(skill_dir, "discard", actor="owner", approvals=self._approval_store):
+            shutil.move(str(skill_dir), str(dest))
         for key in [k for k, s in list(self.skills.items()) if Path(getattr(s, "path", "")) == skill_dir]:
             del self.skills[key]
             # H349: rejected for good (the discard archive is never loaded again), pinned or
@@ -2156,7 +2171,8 @@ def register(skill):
         skill = self.skills.get(name)
         if skill is None:
             return None
-        line = signing.sign_skill(skill.path)
+        with mutation_ledger.mutation(skill.path, "sign", actor="owner", approvals=self._approval_store):
+            line = signing.sign_skill(skill.path)
         # Load it again, so its trust, its vouch and what skill_view serves all describe
         # the bytes just signed, not the ones seen at start (review-H318 n-1).
         self._load_skill(Path(skill.path), discovery_root=Path(skill.path).parent)

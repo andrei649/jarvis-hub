@@ -705,6 +705,17 @@ def build_parser() -> argparse.ArgumentParser:
         "verify", help="run the reality harness's case for one loaded skill on the hub, now (admin)")
     verify.add_argument("name", help="the skill's name as `nerva skills list` shows it")
     verify.add_argument("--json", action="store_true")
+    # H346 — what every change to a skill replaced, and undoing one of them.
+    skill_history = skills_verbs.add_parser(
+        "history", help="every recorded change to an installed skill, newest first (admin)")
+    skill_history.add_argument("name", nargs="?", default="", help="only this skill's, by its name or folder")
+    skill_history.add_argument("--limit", "-n", type=int, default=20, help="at most this many entries (1-200)")
+    skill_history.add_argument("--json", action="store_true")
+    skill_restore = skills_verbs.add_parser(
+        "restore", help="undo one recorded change: put back the files as they were before it (admin)")
+    skill_restore.add_argument("entry", help="the entry's id, as `nerva skills history` shows it")
+    skill_restore.add_argument("--yes", "-y", action="store_true", help="skip the typed confirmation")
+    skill_restore.add_argument("--json", action="store_true")
     # H025 — extra skill sources (taps), a portable skill set (snapshot), and the diff of an
     # edited stock skill against its stock copy.
     skill_sources.register(skills_verbs)
@@ -5058,6 +5069,7 @@ def cmd_skills(ns: argparse.Namespace, ctx: Context) -> int:
     H349 — ``nerva skills pin | unpin``: the owner's pin, and where each skill came from
     in ``nerva skills list``.
     H336 — ``nerva skills catalog [install|repair]``: the vendored Hermes skill catalog.
+    H346 — ``nerva skills history | restore``: the skill ledger, and undoing one change.
     H025 — ``nerva skills tap | snapshot | diff`` and H024 — ``search | check | update |
     list-modified | reset`` (``agents/cli/skill_sources.py``)."""
     if ns.action in skill_sources.VERBS:
@@ -5066,6 +5078,10 @@ def cmd_skills(ns: argparse.Namespace, ctx: Context) -> int:
         return _skill_switches(ns, ctx)
     if ns.action in ("pin", "unpin"):
         return _skill_pin(ns, ctx)
+    if ns.action == "history":
+        return _skill_ledger(ns, ctx)
+    if ns.action == "restore":
+        return _skill_restore(ns, ctx)
     if ns.action == "verify":
         return _skill_verify(ns, ctx)
     if ns.action == "bundles":
@@ -5255,6 +5271,96 @@ def _skill_pin(ns: argparse.Namespace, ctx: Context) -> int:
         ctx.say(f"unpinned {name}")
     if not reply.get("audited"):
         ctx.say("note: the intent log could not record this change")
+    return EXIT_OK
+
+
+def _skill_ledger(ns: argparse.Namespace, ctx: Context) -> int:
+    """H346 — ``nerva skills history [NAME]``: the hub's ``GET /api/skills/ledger``."""
+    from urllib.parse import urlencode
+
+    query = {"limit": max(1, min(ns.limit, 200)), **({"name": ns.name} if ns.name else {})}
+    reply = ctx.client().get(f"/api/skills/ledger?{urlencode(query)}")
+    entries = reply.get("entries") if isinstance(reply, dict) else None
+    if not isinstance(entries, list):
+        ctx.err.write("unexpected reply from the hub: no entries in it\n")
+        return EXIT_FAILED
+    chain = reply.get("chain") if isinstance(reply.get("chain"), dict) else {}
+    if ns.json:
+        ctx.dump(reply)
+        return EXIT_OK if chain.get("ok") is True else EXIT_FAILED
+    for entry in entries:
+        what = (f"all {entry.get('skills')} skills" if entry.get("type") == "snapshot"
+                else _plain(entry.get("skill"), 80))
+        status = "" if entry.get("status") == "applied" else f" [{_plain(entry.get('status'), 20)}]"
+        if entry.get("confirmed") is False and chain.get("audit_read") is True:
+            status += " [unconfirmed]"
+        ctx.say(f"{_plain(entry.get('id'), 32)}  {_plain(entry.get('at'), 19)}  "
+                f"{_plain(entry.get('operation'), 32)}  {what}  by {_plain(entry.get('actor'), 40)}{status}")
+    if not entries:
+        ctx.say("no recorded change")
+    if chain.get("ok") is not True:
+        ctx.err.write("the record of skill changes is not the one Nerva wrote: "
+                      f"{chain.get('missing', '?')} line(s) in the audit log are changed or missing here, "
+                      f"{chain.get('broken', '?')} do not follow the one before, {chain.get('unreadable', '?')} are "
+                      f"unreadable or contradict an earlier one, and {chain.get('unconfirmed', '?')} have no audit "
+                      "row. The file was changed outside Nerva, or an older backup was restored\n")
+        return EXIT_FAILED
+    if chain.get("unconfirmed") or chain.get("audit_read") is not True:
+        why = ("the audit log could not be read, so nothing confirms this record" if chain.get("audit_read") is not True
+               else f"the audit log has no row for {chain.get('unconfirmed')} line(s) written to this record. "
+                    "They were added outside Nerva, or their audit rows were not written or have been removed")
+        ctx.err.write(f"note: {why}\n")
+    return EXIT_OK
+
+
+def _skill_restore(ns: argparse.Namespace, ctx: Context) -> int:
+    """H346 — ``nerva skills restore ENTRY``: shows what would change, asks, and sends the
+    state it showed back, so a skill that changed meanwhile is refused by the hub."""
+    from urllib.parse import quote
+
+    path = f"/api/skills/ledger/{quote(ns.entry, safe='')}"
+    client = ctx.client()
+    detail = client.get(path)
+    if not isinstance(detail, dict) or not isinstance(detail.get("skills"), list):
+        ctx.err.write("unexpected reply from the hub: no detail of this entry\n")
+        return EXIT_FAILED
+    if detail.get("restorable") is not True:
+        ctx.err.write(f"this change cannot be undone now: {_plain(detail.get('reason'), 80)}\n")
+        return EXIT_FAILED
+    ask = ctx.err if ns.json else ctx.out
+    if (detail.get("entry") or {}).get("confirmed") is False:
+        ask.write("The audit log does not confirm this entry, or the earlier line it starts from, so what it "
+                  "brings back may not be Nerva's. Check the files.\n")
+    for skill in detail["skills"]:
+        name = _plain(skill.get("folder"), 80)
+        note = (": the whole folder goes" if skill.get("removes_skill")
+                else ": it will wait for your review" if skill.get("needs_review") else "")
+        ask.write(f"{name}{note}\n")
+        for row in skill.get("changes") or []:
+            ask.write(f"  {_plain(row.get('change'), 10):8} {_plain(row.get('path'), 200)}\n")
+    if detail.get("later_changes"):
+        ask.write(f"{int(detail['later_changes'])} later change(s) are undone with it.\n")
+    if not ns.yes:
+        ask.write("Type 'yes' to confirm: ")
+        if callable(getattr(ask, "flush", None)):
+            ask.flush()
+        try:
+            answer = ctx.inp.readline() if ctx.inp is not None else ""
+        except (EOFError, KeyboardInterrupt):
+            answer = ""
+        if (answer or "").strip().lower() != "yes":
+            ask.write("\nCancelled: nothing was changed.\n")
+            return EXIT_FAILED
+    reply = client.post(f"{path}/restore", {"expected_current": detail.get("current")})
+    done = isinstance(reply, dict) and reply.get("ok") is True
+    if ns.json:
+        ctx.dump(reply)
+        return EXIT_OK if done else EXIT_FAILED
+    if not done:
+        ctx.err.write("the hub did not confirm the restore; run `nerva skills history` to see what is there\n")
+        return EXIT_FAILED
+    ctx.say(f"restored {len(reply.get('skills') or [])} skill(s); the restore is in `nerva skills history` and can "
+            "be undone the same way")
     return EXIT_OK
 
 

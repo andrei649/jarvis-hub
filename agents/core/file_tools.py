@@ -170,6 +170,7 @@ from agents.core.tool_rpc import (
     MAX_IMAGE_BYTES,
     ToolContent,
     ToolRPCValidationError,
+    current_tool_actor,
     current_tool_turn,
     image_signature_ok,
 )
@@ -311,6 +312,8 @@ _HUB_SELF_STATE_DIRS = frozenset({
     "security", "tokens", "vault", "config",
     # These tools' own snapshots and checkpoint history (:class:`SnapshotStore`).
     "file_tools",
+    # H346: what an undo puts back into an installed skill.
+    "skill_ledger",
 })
 _HUB_SELF_STATE_FILES = frozenset({
     "settings.db", "memory.db", "autonomy.db", "audit.db", "sessions.db",
@@ -1952,6 +1955,14 @@ class FileTools:
         # Kernel and approval fences passed; the history worker rechecks scope
         # again at its no-follow effect boundary.
         attempt_id = uuid.uuid4().hex
+        from .skills.mutation_ledger import SkillLedgerError, file_changes
+
+        def recorded(effect: Callable[..., Any], *effect_args: Any, **effect_kwargs: Any) -> None:
+            # H346: a file of an installed skill changes inside an entry of the skill ledger,
+            # whose undo returns it. Any other path is not its business.
+            with file_changes([target], f"file_{op}", actor=current_tool_actor() or self.agent):
+                effect(*effect_args, **effect_kwargs)
+
         try:
             if HISTORY_SUPPORTED:
                 from .turn_outcome import record_file_mutation_result
@@ -1961,7 +1972,7 @@ class FileTools:
                     reported.append(True)
                     record_file_mutation_result(target_key, op, outcome, attempt_id)
 
-                await asyncio.to_thread(self.history.apply_mutation, target, root, snap, op, data,
+                await asyncio.to_thread(recorded, self.history.apply_mutation, target, root, snap, op, data,
                                         expected_root=identity,
                                         tool_turn=current_tool_turn(),
                                         verification=verification,
@@ -1973,7 +1984,14 @@ class FileTools:
                     else:
                         _atomic_write(target, data, mode=snap.mode if snap.existed else 0o644)
 
-                await asyncio.to_thread(_legacy_apply)
+                await asyncio.to_thread(recorded, _legacy_apply)
+        except SkillLedgerError as exc:
+            # Raised before the effect only: what the ledger cannot keep is not changed.
+            self._record(f"file.{op}", f"{target}: ledger_unavailable", ok=False)
+            return _result(
+                {"ok": False, "reason": "ledger_unavailable", "detail": exc.reason, "snapshot_ref": snap.ref},
+                target, op, "refused",
+            )
         except FileScopeError as exc:
             # Scope resolution in apply_mutation precedes its byte effect.
             return _result(
@@ -2065,6 +2083,19 @@ class FileTools:
             return False
         if str(target) != snap.path:
             return False
+        from .skills.mutation_ledger import SkillLedgerError, file_changes
+
+        try:
+            with file_changes([target], "rollback", actor="owner"):
+                return self._put_back(snap, target)
+        except SkillLedgerError as exc:
+            logger.warning("file snapshot restore refused: the skill it belongs to could not be recorded (%s)",
+                           exc.reason)
+            self._record("file.restore", f"{target}: ledger_unavailable", ok=False)
+            return False
+
+    def _put_back(self, snap: Snapshot, target: Path) -> bool:
+        ref = snap.ref
         try:
             if not snap.existed:
                 if target.exists():

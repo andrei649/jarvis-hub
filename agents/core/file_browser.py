@@ -130,7 +130,7 @@ class FileBrowserError(Exception):
 DENIED_NAMES = frozenset({
     "security", "tokens", "token", "vault", "vaults", "secrets", "secret", "keys", "keyring",
     "keyrings", "ssh", "gnupg", "gpg", "credentials", "pairing", "mcp-tokens", "auth.json",
-    "config.yaml", "settings.db",
+    "config.yaml", "settings.db", "skill_ledger",
 })
 _STORE_SUFFIX = re.compile(r"(\.(db|sqlite|sqlite3|db3|enc|kdbx|wal)|-(wal|shm|journal))$")
 
@@ -232,9 +232,11 @@ def _code_locations() -> list[Path]:
     import sys
 
     from agents.core.paths import data_path
+    from agents.core.skills.loader import _writable_skills_dir
 
     places = [Path(__file__).resolve().parents[2], Path(sys.prefix), Path(sys.exec_prefix),
-              Path(sys.base_prefix), data_path("skills"), data_path("plugins"),
+              Path(sys.base_prefix), data_path("skills"), _writable_skills_dir(),
+              data_path("plugins"),
               data_path("hooks")]   # G17: the owner's hook definitions and their run folder
     with contextlib.suppress(Exception):      # a virtualenv without the helper
         places += [Path(p) for p in site.getsitepackages()]

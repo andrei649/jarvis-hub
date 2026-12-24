@@ -30,6 +30,7 @@ from agents.core import app_state
 from agents.core.app_state import get_orch
 from agents.core.skills import hermes_catalog, pinned_update
 from agents.core.skills.marketplace import BrokerOnlyInstall, StaleMarketplaceRevision
+from agents.core.skills.mutation_ledger import SkillLedgerError
 from agents.core.skills.bundles import MAX_MEMBER_PATH_CHARS
 from agents.core.skills.signing import SkillSourceSnapshotError
 from agents.core.skills.validate import SkillDocumentInvalid
@@ -152,10 +153,19 @@ async def optional_skills_install(body: OptionalSkillInstallBody):
                             status_code=403 if verdict == "deny" else 503)
     importer = SkillImporter(str(destination))
     if not await importer.import_repo_optional(source, name, snapshot.fingerprint):
+        if _import_outcome(importer)[0] == "ledger_unavailable":
+            return JSONResponse({"status": "refused", "reason": "ledger_unavailable"}, status_code=503)
         return JSONResponse({"status": "refused", "reason": "source_changed_or_target_exists"}, status_code=409)
     orch.skills.discover()
     return {"status": "installed_review_required", "name": name, "tier": "optional",
             "kernel": verdict, "quarantined": True}
+
+
+def _not_recorded(exc: SkillLedgerError) -> JSONResponse:
+    """H346 — a change the skill ledger could not record first, so it was not made: 503."""
+    logger.warning("Skill change refused: the skill ledger could not record it (%s)", exc.reason)
+    return JSONResponse({"error": f"nothing was changed: {exc}", "reason": "ledger_unavailable",
+                         "ledger_reason": exc.reason}, status_code=503)
 
 
 def _invalid_skill_md(exc: SkillDocumentInvalid, message: str) -> JSONResponse:
@@ -861,11 +871,20 @@ def _import_outcome(importer) -> tuple[str, list]:
     return str(getattr(importer, "last_conflict", "") or ""), list(refusal) if isinstance(refusal, list) else []
 
 
+def _import_not_recorded(skill_name) -> JSONResponse:
+    """H346 — an import the skill ledger could not record first, so nothing was written: 503."""
+    return JSONResponse({"ok": False, "error": f"the skill '{skill_name}' was not written: the record of skill "
+                                                "changes is not available", "reason": "ledger_unavailable"},
+                        status_code=503)
+
+
 def _import_refused(importer, skill_name, source) -> JSONResponse:
     """Why an import that wrote nothing was refused."""
     # The outcome of THIS request's import (a context variable), never the shared
     # importer's last_* attributes, which another request may have overwritten meanwhile.
     reason, refusal = _import_outcome(importer)
+    if reason == "ledger_unavailable":
+        return _import_not_recorded(skill_name)
     if reason == "name_taken":
         # H349: its SKILL.md declares the name of a skill installed from another folder.
         return JSONResponse({"ok": False, "error": f"the skill '{skill_name}' in {source} declares the name of a "
@@ -1052,8 +1071,8 @@ async def _import_remote(orch, source: str, skill_name: str, body: dict, *,
         return JSONResponse(exc.as_dict(), status_code=exc.status)
     except RemoteImportRefused as exc:
         code = exc.code
-        refusal = getattr(orch.skill_importer, "last_refusal", None)
-        if code == "invalid_skill" and isinstance(refusal, list) and refusal:
+        _reason, refusal = _import_outcome(orch.skill_importer)     # this request's, not the last one's
+        if code == "invalid_skill" and refusal:
             return JSONResponse({"ok": False, "error": f"Skill '{skill_name}' in {source} has a SKILL.md that is "
                                                         "not valid, and was not imported",
                                  "reason": "invalid_skill_md", "problems": [p.as_dict() for p in refusal]},
@@ -1246,6 +1265,8 @@ async def catalog_install(body: CatalogInstallBody):
         return _catalog_refusal(body.skill, refused)
     if result is None:
         reason, problems = _import_outcome(orch.skill_importer)
+        if reason == "ledger_unavailable":
+            return _import_not_recorded(body.skill)
         if reason in ("name_taken", "exists"):
             return JSONResponse({"ok": False, "reason": reason,
                                  "error": f"a skill folder or name '{body.skill}' is already taken by a skill the "
@@ -1281,10 +1302,12 @@ async def catalog_install(body: CatalogInstallBody):
 
 # ── Agent Marketplace Endpoints (H5.8) ───────────────────────────
 
-def _install_warnings(orch) -> dict:
-    """H507 — the installed package's code warnings (warn-only), when there are any."""
-    found = getattr(getattr(orch, "marketplace", None), "last_install_warnings", None)
-    return {"code_warnings": list(found)} if isinstance(found, list) and found else {}
+def _installed(marketplace, install, *args, **how) -> tuple[bool, dict]:
+    """One install, and H507's code warnings of that package (warn-only) when there are any.
+    Read here, in the worker thread that installed it: another install may end meanwhile."""
+    ok = install(*args, **how)
+    found = getattr(marketplace, "last_install_warnings", None)
+    return bool(ok), {"code_warnings": list(found)} if isinstance(found, list) and found else {}
 
 
 class PublishSkillBody(BaseModel):
@@ -1442,14 +1465,13 @@ async def marketplace_install(body: InstallSkillBody):
     if not orch:
         return JSONResponse({"error": "not initialized"}, status_code=503)
     try:
-        ok = (await asyncio.to_thread(
-            orch.marketplace.install_skill, body.name,
-            expected_revision=body.expected_revision, expected_source=body.expected_source)
-            if body.expected_revision is not None else
-            await asyncio.to_thread(orch.marketplace.install_skill, body.name))
+        reviewed = ({"expected_revision": body.expected_revision, "expected_source": body.expected_source}
+                    if body.expected_revision is not None else {})
+        ok, warned = await asyncio.to_thread(_installed, orch.marketplace, orch.marketplace.install_skill,
+                                             body.name, **reviewed)
         if ok:
             orch.skills.discover()
-            return {"ok": True, "installed": body.name, **_install_warnings(orch)}
+            return {"ok": True, "installed": body.name, **warned}
         return JSONResponse({"error": f"Failed to install skill '{body.name}'"}, status_code=500)
     except SkillDocumentInvalid as e:
         # Before the ValueError below: the package was found, its SKILL.md is the problem.
@@ -1485,6 +1507,8 @@ async def marketplace_install(body: InstallSkillBody):
         # name reached the endpoint but is in neither registry table.
         logger.warning("Skill install failed: no such skill in the marketplace registry")
         return JSONResponse({"error": f"skill '{body.name}' not found in registry"}, status_code=404)
+    except SkillLedgerError as exc:
+        return _not_recorded(exc)
     except Exception:
         logger.exception("Failed to install skill")
         return JSONResponse({"error": "internal error", "code": 500}, status_code=500)
@@ -1498,10 +1522,10 @@ async def marketplace_install_zip(body: InstallZipBody):
     try:
         import base64
         zip_bytes = base64.b64decode(body.zip_base64)
-        ok = orch.marketplace.install_from_zip(zip_bytes)
+        ok, warned = await asyncio.to_thread(_installed, orch.marketplace, orch.marketplace.install_from_zip, zip_bytes)
         if ok:
             orch.skills.discover()
-            return {"ok": True, **_install_warnings(orch)}
+            return {"ok": True, **warned}
         return JSONResponse({"error": "Failed to install skill from zip"}, status_code=500)
     except SkillDocumentInvalid as e:
         return _invalid_skill_md(e, "the package's SKILL.md is not valid, and nothing was installed")
@@ -1512,6 +1536,8 @@ async def marketplace_install_zip(body: InstallZipBody):
             {"error": "skill package rejected (unsafe path or signature policy)"},
             status_code=400,
         )
+    except SkillLedgerError as exc:
+        return _not_recorded(exc)
     except Exception:
         logger.exception("Failed to install skill from zip")
         return JSONResponse({"error": "internal error", "code": 500}, status_code=500)
@@ -1581,7 +1607,8 @@ async def marketplace_uninstall(body: UninstallSkillBody):
         going_name, going_id = "", ""
         if removed_dir.is_dir():
             going_name, going_id = loader_name(removed_dir), install_id_of(removed_dir)
-        removed = orch.marketplace.uninstall_skill(body.name, purge=body.purge)
+        # H346: the whole folder is read and kept first, so a large one takes a while.
+        removed = await asyncio.to_thread(orch.marketplace.uninstall_skill, body.name, purge=body.purge)
         # OBSERVE the outcome. This used to return `body.purge` — the caller's own
         # request flag echoed back — so the HUD reported "registry row purged" even when
         # the delete matched nothing and the published package survived, blob and all.
@@ -1592,6 +1619,8 @@ async def marketplace_uninstall(body: UninstallSkillBody):
                             status_code=403)
     except ValueError:
         return JSONResponse({"error": f"invalid skill name '{body.name}'"}, status_code=400)
+    except SkillLedgerError as exc:
+        return _not_recorded(exc)
     except Exception:
         logger.exception("Failed to uninstall skill")
         return JSONResponse({"error": "internal error", "code": 500}, status_code=500)
@@ -1976,6 +2005,12 @@ class ReviewedSkillBody(BaseModel):
     expected_fingerprint: str = Field(..., pattern=r"^sha256:[0-9a-f]{64}$")
 
 
+def _approve(loader, name: str, fingerprint: str | None) -> tuple[bool, str]:
+    """One approval and, when it was refused, why: read in the thread that asked for it."""
+    ok = bool(loader.approve_generated_skill(name, fingerprint))
+    return ok, "" if ok else str(getattr(loader, "last_approval_refusal", "") or "")
+
+
 @router.post("/api/skills/{name}/approve", dependencies=[Depends(admin_guard)])
 async def approve_generated_skill(name: str, body: ReviewedSkillBody):
     """CDX-8: owner-approve a quarantined auto-generated skill — sign + activate it. Only an
@@ -1985,7 +2020,8 @@ async def approve_generated_skill(name: str, body: ReviewedSkillBody):
     orch = get_orch()
     if not orch:
         return JSONResponse({"error": "not initialized"}, status_code=503)
-    if orch.skills.approve_generated_skill(name, body.expected_fingerprint):
+    approved, refused = await asyncio.to_thread(_approve, orch.skills, name, body.expected_fingerprint)
+    if approved:
         from agents.core import safe_mode
 
         if safe_mode.enabled():
@@ -1993,7 +2029,6 @@ async def approve_generated_skill(name: str, body: ReviewedSkillBody):
             return {"approved": True, "skill": name, "loaded": False,
                     "message": "approved; it loads on the next normal boot (safe mode)"}
         return {"approved": True, "skill": name}
-    refused = str(getattr(orch.skills, "last_approval_refusal", "") or "")
     if refused:
         status = (403 if refused == "kernel_denied" else 409 if refused == "reviewed_source_changed"
                   else 422 if refused == "review_fingerprint_required" else 503)
@@ -2039,7 +2074,10 @@ async def discard_generated_skill(name: str):
     loader = getattr(orch, "skills", None) if orch else None
     if loader is None:
         return component_unavailable("skills are not available")
-    dest = await asyncio.to_thread(loader.discard_generated_skill, name, _discard_archive())
+    try:
+        dest = await asyncio.to_thread(loader.discard_generated_skill, name, _discard_archive())
+    except SkillLedgerError as exc:
+        return _not_recorded(exc)
     if dest is None:
         return JSONResponse({"error": f"no pending skill '{name}'"}, status_code=404)
     return {"discarded": True, "skill": name, "archived_as": dest.name}
@@ -2093,9 +2131,10 @@ def _bulk_review(orch, body: BulkReviewBody) -> dict:
         if loader is None:
             results.append({"kind": "skill", "id": name, "ok": False, "error": "unavailable"})
             continue
+        refused = ""
         try:
             if body.approved:
-                ok = bool(loader.approve_generated_skill(name, body.skill_fingerprints.get(name)))
+                ok, refused = _approve(loader, name, body.skill_fingerprints.get(name))
                 done = {"approved": True}
             else:
                 dest = loader.discard_generated_skill(name, _discard_archive())
@@ -2105,7 +2144,6 @@ def _bulk_review(orch, body: BulkReviewBody) -> dict:
             logger.warning("bulk review: skill %s could not be decided", name, exc_info=True)
             results.append({"kind": "skill", "id": name, "ok": False, "error": "error"})
             continue
-        refused = "" if ok or not body.approved else str(getattr(loader, "last_approval_refusal", "") or "")
         results.append({"kind": "skill", "id": name, "ok": ok,
                         **(done if ok else {"error": refused or "not_pending"})})
 
@@ -2316,6 +2354,93 @@ async def skills_batch(body: SkillBatchBody):
                                      dry_run=body.dry_run)
     return JSONResponse(result, status_code=200 if result.get("ok") else 422,
                         headers={"Cache-Control": "no-store"})
+
+
+# ── H346: the skill ledger — what every change replaced, and its undo ─────────────────
+
+_ENTRY_ID = r"^[0-9a-f]{32}$"
+#: What a refused restore answers: 409 for a state that moved on, 503 for one unreadable.
+_RESTORE_STATUS = {"unknown_entry": 404, "changed_since_review": 409, "already_restored": 409,
+                   "name_taken": 409, "root_changed": 409, "busy": 409, "kernel_denied": 403}
+
+
+class LedgerRestoreBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    #: ``current`` as the entry's detail answered it: the state the owner reviewed.
+    expected_current: StrictStr = Field(..., pattern=r"^([0-9a-f]{64}|absent)$")
+
+
+def _tainted_ledger_origin() -> JSONResponse | None:
+    from agents.core.action_origin import current_action_origin
+    from agents.core.security.taint import is_untrusted_source
+
+    if is_untrusted_source(current_action_origin()):
+        return nocache_json({"error": "untrusted_origin"}, status_code=403)
+    return None
+
+
+def _ledger_roots(orch) -> list:
+    """The one skills folder outside the loader's roots that this hub itself installs into."""
+    folder = getattr(getattr(orch, "marketplace", None), "skills_dir", None)
+    return [folder] if folder else []
+
+
+@router.get("/api/skills/ledger", dependencies=[Depends(admin_guard)])
+async def skill_ledger(name: Annotated[str | None, Query(max_length=128)] = None,
+                       limit: Annotated[int, Query(ge=1, le=200)] = 50):
+    """H346: every recorded change to an installed skill, newest first: who made it, what it
+    was, and whether the file is still what was written (its hash chain, and the digests in
+    the audit log). ``name`` keeps one skill's."""
+    from agents.core.skills import mutation_ledger
+
+    try:
+        return nocache_json(await asyncio.to_thread(mutation_ledger.ledger().history, name or None, limit=limit))
+    except SkillLedgerError as exc:
+        return nocache_json({"error": "the skill ledger could not be read", "reason": exc.reason}, status_code=503)
+
+
+@router.get("/api/skills/ledger/{entry_id}", dependencies=[Depends(admin_guard)])
+async def skill_ledger_entry(entry_id: Annotated[str, PathParam(pattern=_ENTRY_ID)]):
+    """H346: one change, the files it touched, and what undoing it would do to the skill as it
+    is now. ``current`` names that state; the restore must send it back."""
+    from agents.core.skills import mutation_ledger
+
+    orch = get_orch()
+    try:
+        detail = await asyncio.to_thread(mutation_ledger.ledger().preview, entry_id,
+                                         loader=getattr(orch, "skills", None), roots=_ledger_roots(orch))
+    except SkillLedgerError as exc:
+        return nocache_json({"error": "the skill ledger could not be read", "reason": exc.reason}, status_code=503)
+    if detail is None:
+        return nocache_json({"error": "no such ledger entry", "reason": "unknown_entry"}, status_code=404)
+    return nocache_json(detail)
+
+
+@router.post("/api/skills/ledger/{entry_id}/restore", dependencies=[Depends(admin_guard)])
+async def skill_ledger_restore(entry_id: Annotated[str, PathParam(pattern=_ENTRY_ID)], body: LedgerRestoreBody):
+    """H346: put back what was there before this change, byte for byte; for a snapshot, the
+    whole skills folder. It crosses the ``skill.install`` kernel gate, is recorded like any
+    other change (so it can be undone the same way), and never brings an approval back: bytes
+    the owner had approved come back waiting for review."""
+    from agents.core.skills import mutation_ledger
+
+    refused = _tainted_ledger_origin()
+    if refused is not None:
+        return refused
+    orch = get_orch()
+    loader = getattr(orch, "skills", None) if orch else None
+    if loader is None:
+        return component_unavailable("skills are not available")
+    try:
+        result = await asyncio.to_thread(mutation_ledger.ledger().restore, entry_id, loader=loader,
+                                         expected_current=body.expected_current, roots=_ledger_roots(orch))
+    except SkillLedgerError as exc:
+        result = {"ok": False, "reason": exc.reason}
+    if result["ok"]:
+        return nocache_json(result)
+    return nocache_json({"error": "the change was not undone", **result},
+                        status_code=_RESTORE_STATUS.get(result["reason"], 503))
 
 
 class SkillConsolidationBody(BaseModel):

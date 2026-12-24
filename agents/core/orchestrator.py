@@ -4397,7 +4397,7 @@ class Orchestrator:
             for k, v in (responses or {}).items()
         }
 
-        skill_name = self._detect_skill_learning(responses, synthesized, intent)
+        skill_name = await asyncio.to_thread(self._detect_skill_learning, responses, synthesized, intent)
         if skill_name:
             logger.info(f"Learned new skill: {skill_name}")
 

@@ -584,7 +584,8 @@ class BackgroundReviewer:
         unclean = scope is not None and getattr(scope, "tainted", True) is not False
         for update in skill_updates:
             if update["kind"] == "new":
-                if self._dispatch_new_skill(update, actions, label, unclean):
+                # H346: the skill's folder is recorded with it, which can wait for another change.
+                if await asyncio.to_thread(self._dispatch_new_skill, update, actions, label, unclean):
                     counts["skills_new"] += 1
             else:
                 if self._dispatch_patch(update, actions, label, unclean):

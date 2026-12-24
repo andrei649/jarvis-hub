@@ -10,6 +10,7 @@ import contextlib
 import difflib
 import hashlib
 import json
+import logging
 import math
 import os
 import secrets
@@ -39,6 +40,8 @@ from .checkpoint_windows_write import (
     win_state,
     win_unlink_at,
 )
+
+logger = logging.getLogger("jarvis.file_checkpoints")
 
 if sys.platform != "win32":
     import fcntl
@@ -1119,6 +1122,13 @@ class FileCheckpointHistory:
             return {"ok": False, "reason": "unexpected_current"}
         else:
             bound_current = {}
+        return self._recorded_in_skills(
+            [root / path for root in self.scope.roots for path in selected_paths],
+            lambda: self._restore_group(group_id, paths, selected_paths, force, bound_current, effect_check))
+
+    def _restore_group(self, group_id: str, paths: list[str] | tuple[str, ...] | None,
+                       selected_paths: list[str], force: bool, bound_current: Mapping[str, tuple],
+                       effect_check: Callable[[], bool] | None) -> dict:
         with _locked(self.snapshots.directory), self._connection() as db:
             row = self._group_row(db, group_id)
             if row is None or row["status"] not in {"finished", "partial"}:
@@ -1562,6 +1572,28 @@ class FileCheckpointHistory:
         bound_current = tuple(expected_current) if force else None
         if not self._db.exists():
             return {"ok": False, "reason": "unknown_checkpoint"}
+        with _locked(self.snapshots.directory), self._connection() as db:
+            row = self._row(db, entry_id)
+        return self._recorded_in_skills(
+            [] if row is None else [row["path"]],
+            lambda: self._restore(entry_id, force, bound_current, effect_check))
+
+    @staticmethod
+    def _recorded_in_skills(paths: list, effect: Callable[[], dict]) -> dict:
+        """*effect*, with the skills that *paths* lie in recorded around it (H346). Entered
+        before the store's lock: a writer that waits for a skill never holds it."""
+        from .skills.mutation_ledger import SkillLedgerError, file_changes
+
+        with contextlib.ExitStack() as record:
+            try:
+                record.enter_context(file_changes(paths, "rollback", actor="owner"))
+            except SkillLedgerError as exc:
+                logger.warning("a rollback of skill files was refused: they could not be recorded (%s)", exc.reason)
+                return {"ok": False, "reason": "ledger_unavailable"}
+            return effect()
+
+    def _restore(self, entry_id: int, force: bool, bound_current: tuple | None,
+                 effect_check: Callable[[], bool] | None) -> dict:
         with _locked(self.snapshots.directory), self._connection() as db:
             row = self._row(db, entry_id)
             if row is None or row["status"] != "applied":
