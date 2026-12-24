@@ -126,6 +126,64 @@ def test_safe_mode_leaves_what_was_set_as_it_is(wake, monkeypatch):
     assert len(Asked.calls) == 1 and record_path(wake.root).exists()
 
 
+def test_the_owner_can_choose_a_plugins_trigger_in_the_settings_and_it_is_set(wake, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    import agents.web as web
+    from agents.core import settings_db
+
+    monkeypatch.setattr(web, "ADMIN_TOKEN", "wake-test")
+    client, who = TestClient(web.app), {"X-Admin-Token": "wake-test"}
+
+    def choose(name):
+        return client.put("/api/admin/settings/jobs", headers=who, json={"values": {"wake": name}})
+
+    def offered(path):
+        rows = client.get(path, headers=who).json()["jobs"]
+        return next(row["opts"] for row in rows if row["key"] == "wake")
+
+    before = settings_db.get_value("jobs", "wake", "off")
+    wake.wake._chosen = lambda: settings_db.get_value("jobs", "wake", "off")
+    try:
+        # What the owner may pick is what the page offers, and a name nobody registered is neither.
+        for path in ("/api/admin/settings", "/api/admin/settings/jobs"):
+            assert offered(path) == ["off", "computer", "file", "asked"]
+        refused = choose("nobody")
+        assert refused.status_code == 422 and "choose it on the Settings page" in refused.text
+        answer = choose("asked")
+        assert answer.status_code == 200, answer.text
+        job(wake.runner)
+        wake.wake.settle()
+        assert len(Asked.calls) == 1 and wake.wake.status()["trigger"] == "asked" and wake.wake.status()["set"]
+    finally:
+        choose(before)
+
+
+def test_a_chosen_trigger_whose_plugin_is_missing_is_a_problem_and_not_off(wake, caplog):
+    job(wake.runner)
+    wake.wake.settle()
+    kept = record_path(wake.root).read_bytes()
+    del jobs_wake._TRIGGERS["asked"]                        # the next start does not load the plugin, or not yet
+    later = JobsWake(wake.runner, chosen=lambda: "asked", root=wake.root, clock=lambda: NOW)
+    for _ in range(3):
+        later.settle()
+    told = later.status()
+    assert (told["trigger"], told["set"]) == ("asked", False) and "no trigger named 'asked'" in told["problem"]
+    assert record_path(wake.root).read_bytes() == kept      # what the plugin's scheduler still reads
+    assert len([row for row in caplog.records if row.name == "jarvis.jobs.wake"]) == 1      # not one line at each look
+    jobs_wake.register("asked", Asked)
+    later.settle()
+    assert later.status()["set"] and later.status()["problem"] == ""
+
+
+def test_the_timer_that_was_set_goes_when_the_owner_moves_to_a_trigger_that_is_missing(wake):
+    job(wake.runner)
+    wake.wake.settle()
+    wake.settings["jobs.wake"] = "gone_plugin"
+    wake.wake.settle()
+    assert Asked.calls[-1] == "gone" and not record_path(wake.root).exists() and wake.wake.status()["problem"]
+
+
 # ── each operating system's timer ────────────────────────────────────────────
 
 @pytest.fixture

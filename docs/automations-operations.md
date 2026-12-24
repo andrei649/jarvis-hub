@@ -394,6 +394,7 @@ A hub that is not running fires nothing. With the setting `jobs.wake` (**Setting
 | `off` | Nothing. What came due is [caught up](#recover-after-downtime) when you start it. This is the default. |
 | `computer` | The timer of the operating system. It is set again each time the next job changes, and it survives a crash of the hub and a restart of the computer. |
 | `file` | Another scheduler of yours, such as a cron or a home automation. The hub writes `jobs/wake.json` in its data folder, with the time (`at`, UTC), the `command` and the `folder` to run it in. |
+| another name | A trigger that a plugin added ([Extending Nerva](EXTENDING.md)). Choose it on the Settings page: `nerva config` does not know it. When that plugin is missing, the Jobs page and `nerva jobs doctor` say so, and nothing starts the hub. |
 
 - **Linux** uses a systemd user timer. Your units run while you are logged in, or always after `loginctl enable-linger`. A time that passed while the computer was off is made up for at its next start.
 - **macOS** uses a launch agent. A Mac that slept runs it when it wakes, one that was off when you log in.

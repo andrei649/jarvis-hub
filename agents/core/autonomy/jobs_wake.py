@@ -10,7 +10,7 @@ own scheduler then fires them as always, with every gate it has, and the hub end
   survives a crash and a restart of the computer.
 * ``file``: ``<data>/jobs/wake.json`` says when and what to run. Another scheduler reads it: a cron, or a home
   automation that first wakes the machine itself.
-* :func:`register` adds one of a plugin's own.
+* :func:`register` adds one of a plugin's own, which the owner can then choose in the settings like the others.
 
 The file is written for every trigger: ``nerva jobs wake`` reads from it when the next job is due and which data
 folder to use, so what the operating system keeps is one path. A wake that comes too early, or while a hub runs on
@@ -307,6 +307,11 @@ def register(name: str, make: Callable[[Path], Trigger]) -> None:
     _TRIGGERS[name] = make
 
 
+def choices() -> list[str]:
+    """What the setting may say: the triggers there are now."""
+    return [OFF, *_TRIGGERS]
+
+
 # ── the hub's side ───────────────────────────────────────────────────────────
 
 class JobsWake:
@@ -330,8 +335,7 @@ class JobsWake:
         return min((at.astimezone(UTC) for at in due if at is not None), default=None)
 
     def _name(self) -> str:
-        name = str(self._chosen() or OFF).strip().lower()
-        return name if name in _TRIGGERS else OFF
+        return str(self._chosen() or OFF).strip()
 
     def settle(self, *, stopping: bool = False) -> None:
         """Set the trigger to the next job, or take it away. Does nothing when it is set to that already. Never raises:
@@ -348,6 +352,9 @@ class JobsWake:
                 before = self._recorded()
                 if before and before != name:
                     self._take_away(before)
+                    record_path(self._root).unlink(missing_ok=True)
+                if name != OFF and name not in _TRIGGERS:        # its plugin is gone, or registers it later
+                    raise WakeRefused(f"there is no trigger named {name!r}. The setting {SETTING} takes one of: {', '.join(choices())}")
                 if name == OFF or due is None:
                     if name != OFF:
                         self._take_away(name)
@@ -356,9 +363,10 @@ class JobsWake:
                     self._put(name, max(due - LEAD, self._clock() + SOONEST))
                 self._set, self.problem = wanted, ""
             except Exception as exc:  # noqa: BLE001 - see above
-                self._set = None
+                self._set, said = None, self.problem
                 self.problem = str(exc) if isinstance(exc, WakeRefused) else f"{type(exc).__name__}: {exc}"
-                logger.warning("nothing outside the hub will start it for its next job: %s", self.problem)
+                if self.problem != said:                         # it is tried again every few seconds
+                    logger.warning("nothing outside the hub will start it for its next job: %s", self.problem)
 
     def _recorded(self) -> str:
         """The trigger that was set last, also by a hub before this one."""
@@ -394,4 +402,4 @@ class JobsWake:
         return {"trigger": name, "at": at, "set": now is not None and now[0] == name and now[1] is not None, "problem": self.problem}
 
 
-__all__ = ["FileOnly", "JobsWake", "LEAD", "OFF", "SETTING", "Trigger", "WakeRefused", "read_record", "record_path", "register"]
+__all__ = ["FileOnly", "JobsWake", "LEAD", "OFF", "SETTING", "Trigger", "WakeRefused", "choices", "read_record", "record_path", "register"]

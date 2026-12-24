@@ -1453,6 +1453,15 @@ def _with_env_refs(category: str, row: dict) -> dict:
     return row
 
 
+def _offered(cat: str, key: str, opts: list) -> list:
+    """The choices of a setting: the declared ones, and for ``jobs.wake`` those a plugin registered (H459)."""
+    if (cat, key) != ("jobs", "wake"):
+        return opts
+    from .autonomy.jobs_wake import choices
+
+    return [*opts, *(name for name in choices() if name not in opts)]
+
+
 def get_all() -> dict[str, list[dict]]:
     """Every stored row as the admin panel and ``nerva config`` show it: the value as
     stored (an ``${env:…}`` reference as written, H255), its label, kind and source.
@@ -1477,7 +1486,7 @@ def get_all() -> dict[str, list[dict]]:
             "value": value,
             "label": r["label"],
             "kind": r["kind"],
-            "opts": json.loads(r["opts"]),
+            "opts": _offered(cat, r["key"], json.loads(r["opts"])),
             "source": value_source(cat, r["key"], value, raw),
         }), current), posture))
     return groups
@@ -1698,7 +1707,7 @@ def get_category(cat: str) -> list[dict]:
             "value": value,
             "label": r["label"],
             "kind": r["kind"],
-            "opts": json.loads(r["opts"]),
+            "opts": _offered(cat, r["key"], json.loads(r["opts"])),
             "source": value_source(cat, r["key"], value, raw),
         }), current), posture))
     return out
@@ -2233,7 +2242,9 @@ def validate_category(cat: str, data: dict[str, Any], *, references: bool = True
         except (TypeError, ValueError):
             errors.append(f"{key}: value is not JSON-serializable")
             continue
-        err = _validate_value(key, value, spec.get("kind", "text"), spec.get("opts", []) or [])
+        err = _validate_value(key, value, spec.get("kind", "text"), _offered(cat, key, spec.get("opts", []) or []))
+        if err and (cat, key) == ("jobs", "wake"):
+            err += ". A trigger that a plugin added is known to the running hub alone: choose it on the Settings page"
         if err is None and cat == "sessions":
             err = _session_setting_problem(key, value)
         if err is None and (cat, key) == ("channels", "max_inbound_media_bytes"):
