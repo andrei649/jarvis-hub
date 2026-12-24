@@ -436,6 +436,13 @@ _REFUSALS_BY_KIND: dict[str, tuple[str, ...]] = {
     "message": (),
     "channel_send": (),
     "skill_install": (),
+    # The recorded notices — record_notice always returns ``noop``.
+    "monitor.alert": (),
+    "monitor.recovery": (),
+    "monitor.log_spike": (),
+    "monitor.log_trend": (),
+    "monitor.log_daily": (),
+    "tech_scout.finding": (),
 }
 REFUSAL_REASONS_BY_KIND: dict[str, frozenset[str]] = {
     kind: frozenset(reasons) for kind, reasons in _REFUSALS_BY_KIND.items()}

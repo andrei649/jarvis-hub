@@ -190,6 +190,15 @@ ACTION_REGISTRY: dict[str, Mediation] = {
     "message": Mediation.KERNEL,
     "channel_send": Mediation.KERNEL,
     "skill_install": Mediation.KERNEL,
+    # DRA-59 — the notices the hub files on its own: health alerts and recoveries, the log
+    # scans, the technology scout. Exact kinds; their handler only records them
+    # (``autonomy_coordinator.record_notice``), so no other ``monitor.*`` kind is implied.
+    "monitor.alert": Mediation.KERNEL,
+    "monitor.recovery": Mediation.KERNEL,
+    "monitor.log_spike": Mediation.KERNEL,
+    "monitor.log_trend": Mediation.KERNEL,
+    "monitor.log_daily": Mediation.KERNEL,
+    "tech_scout.finding": Mediation.KERNEL,
 }
 
 

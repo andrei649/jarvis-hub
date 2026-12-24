@@ -23,7 +23,7 @@ import re
 from datetime import datetime, timezone, timedelta
 from typing import Callable, Optional
 
-from .observer import Signal, Severity, Finding, RiskTier
+from .observer import Signal, Severity, Finding, RiskTier, notice_title
 from ..plugins.degradation import is_degraded
 from ..security.taint import TaintedStr
 
@@ -497,7 +497,7 @@ class EventWatcher:
             return await self.worker.submit(
                 agent=sig.agent,
                 kind="monitor.recovery",
-                title=f"✓ Resolved: {sig.detail if sig.detail else sig.key}",
+                title=notice_title(sig.detail, sig.key, prefix="✓ Resolved: "),
                 payload={"key": sig.key, "risk_tier": int(RiskTier.READ_ONLY)},
                 origin="generated",
             )
@@ -510,7 +510,7 @@ class EventWatcher:
         return await self.worker.submit(
             agent=sig.agent,
             kind="monitor.alert",
-            title=f"{prefix}{sig.detail}",
+            title=notice_title(sig.detail, sig.key, prefix=prefix),
             payload={"key": sig.key, "severity": sig.severity.name, "risk_tier": int(RiskTier.READ_ONLY)},
             origin="generated",
         )

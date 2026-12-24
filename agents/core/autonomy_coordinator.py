@@ -89,6 +89,19 @@ async def ack_learning_proposal(task) -> dict:
     return {"status": "refused", "reason": "unsupported_learning_proposal_kind", "applied": False}
 
 
+#: Notices the hub files on its own (observer, event watchers, log scans, technology scout).
+#: Their text can come from a mailbox or a web page, so nothing may act on it: without a
+#: handler of their own ``monitor.*`` would match the ``monitor`` web search and a scout
+#: finding would become a model turn.
+NOTICE_KINDS = ("monitor.alert", "monitor.recovery", "monitor.log_spike",
+                "monitor.log_trend", "monitor.log_daily", "tech_scout.finding")
+
+
+async def record_notice(task) -> dict:
+    """The task row is the notice; running it does nothing else."""
+    return {"status": "noop", "kind": task.kind, "note": "Notice recorded. Nothing else ran."}
+
+
 _DESKTOP_RUN_SCHEMA = {
     "type": "object",
     "properties": {
@@ -2318,6 +2331,8 @@ class AutonomyCoordinator:
         )
         for kind in LEARNING_PROPOSAL_KINDS:
             executor.register(kind, ack_learning_proposal)
+        for kind in NOTICE_KINDS:
+            executor.register(kind, record_notice)
         from .kanban.dispatcher import KanbanDispatcher
 
         async def _kanban_worker(task):

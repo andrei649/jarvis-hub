@@ -815,6 +815,27 @@ ACTION_CAPABILITY_MANIFESTS: dict[str, CapabilityManifest] = {
         ),
         implementation="agents.core.autonomy_coordinator:ack_learning_proposal",
     ),
+    **{
+        _kind: _action(
+            _kind,
+            f"Record {_notice} for the owner. Running it does nothing else.",
+            risk="read_only",
+            supports=("record",),
+            rollback=RollbackContract(
+                mode="none",
+                description="A notice changes nothing but its own row, so there is nothing to roll back.",
+            ),
+            implementation="agents.core.autonomy_coordinator:record_notice",
+        )
+        for _kind, _notice in (
+            ("monitor.alert", "a health or personal event alert"),
+            ("monitor.recovery", "that an alerted condition cleared"),
+            ("monitor.log_spike", "a burst of errors or a new error code in the log"),
+            ("monitor.log_trend", "the hourly log trend"),
+            ("monitor.log_daily", "the daily log digest"),
+            ("tech_scout.finding", "a web result found by the technology scout"),
+        )
+    },
     "restart_service": _action(
         "restart_service",
         "Run a governed RemediationRunner service restart for an allowlisted local service.",

@@ -159,6 +159,13 @@ lock, re-reads the current head under that lock, refuses any non-monotonic
 replacement, and lands via fsync + `os.replace` + directory fsync so the head is
 durable before the queue's SQLite commit.
 
+The notices the hub files on its own are admitted by exact kind: `monitor.alert`,
+`monitor.recovery`, `monitor.log_spike`, `monitor.log_trend`, `monitor.log_daily` and
+`tech_scout.finding`. Running one only records it: no web search and no model turn. A scout
+finding carries web text, so it waits for the owner. Any other `monitor.*` kind is refused.
+A health or event alert that the kernel denied (an engaged kill switch, for example) is not
+filed again while its condition lasts; the refusal is logged and counted.
+
 Honest limit: this defends against whole-file and signed-prefix rollback of the
 queue database — the threat this design names — but not against an attacker who
 can rewrite the entire runtime data directory. A genuinely external transparency

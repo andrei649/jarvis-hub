@@ -19,6 +19,7 @@ import logging
 from agents.core.paths import data_path
 
 from .autonomy.digest import build_evening_retro, build_morning_brief
+from .autonomy.observer import notice_title
 from .channels.outbound import resolve_destination
 from .orchestrator_bindings import bind_external_orchestrator_attribute
 
@@ -679,7 +680,7 @@ class SchedulerService:
             if issues:
                 title += f" [{issues}]"
             await self._orch.autonomy.submit(
-                agent="steve", kind="monitor.log_spike", title=title,
+                agent="steve", kind="monitor.log_spike", title=notice_title(title),
                 payload={"risk_tier": 0, "spike": result.spike_detected,
                          "new_codes": result.new_codes,
                          "total_errors": result.total_errors},
@@ -707,7 +708,8 @@ class SchedulerService:
                 parts.append(f"new codes: {', '.join(result.new_codes[:3])}")
             if parts:
                 await self._orch.autonomy.submit(
-                    agent="steve", kind="monitor.log_trend", title="Hourly log trend — " + "; ".join(parts),
+                    agent="steve", kind="monitor.log_trend",
+                    title=notice_title("; ".join(parts), prefix="Hourly log trend — "),
                     payload={"risk_tier": 0, "spike": result.spike_detected,
                              "new_codes": result.new_codes,
                              "total_errors": result.total_errors},
@@ -737,7 +739,7 @@ class SchedulerService:
             if result.new_codes:
                 title += f", {len(result.new_codes)} new codes"
             await self._orch.autonomy.submit(
-                agent="steve", kind="monitor.log_daily", title=title,
+                agent="steve", kind="monitor.log_daily", title=notice_title(title),
                 payload={"risk_tier": 0, "total_errors": result.total_errors,
                          "new_codes": result.new_codes, "top_issues": issues_summary,
                          "report_path": result.report_path},

@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import socket
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -205,6 +206,22 @@ class ServiceProbe:
         return out
 
 
+#: The longest title a signed receipt binds (``mediation._title``).
+_MAX_TITLE_CHARS = 512
+
+
+def notice_title(text: str, fallback: str = "", *, prefix: str = "") -> str:
+    """One line of *text* (or *fallback* when nothing is left of it) after *prefix*.
+
+    Mail subjects and page titles come from outside: a line break, an edge space or an
+    endless line would make the receipt, and with it the notice, impossible to issue."""
+    def line(value: str) -> str:
+        return re.sub(r"[\x00-\x1f\x7f]+", " ", value).strip()
+
+    title = (prefix + (line(text) or line(fallback))).strip()
+    return title if len(title) <= _MAX_TITLE_CHARS else title[:_MAX_TITLE_CHARS - 1].rstrip() + "…"
+
+
 # ── the observer ────────────────────────────────────────────────────
 class ProactiveObserver:
     """Samples probes, debounces on state change, and feeds the autonomy worker.
@@ -289,7 +306,7 @@ class ProactiveObserver:
         if finding.transition == "recovery":
             return await self.worker.submit(
                 agent=sig.agent, kind="monitor.recovery",
-                title=f"✓ {sig.detail}",
+                title=notice_title(sig.detail, sig.key, prefix="✓ "),
                 payload={"key": sig.key, "risk_tier": int(RiskTier.READ_ONLY),
                          "signal": _signal_payload(sig)},
                 origin="generated",
@@ -301,7 +318,7 @@ class ProactiveObserver:
             urgent = sig.severity >= Severity.CRITICAL
             return await self.worker.submit(
                 agent=sig.agent, kind=rem.kind,
-                title=f"⚠️ {sig.detail}. {rem.title}",
+                title=notice_title(f"{sig.detail}. {rem.title}", prefix="⚠️ "),
                 payload={
                     **rem.payload,
                     "key": sig.key,
@@ -317,7 +334,7 @@ class ProactiveObserver:
         prefix = "⚠️ " if sig.severity >= Severity.CRITICAL else ""
         return await self.worker.submit(
             agent=sig.agent, kind="monitor.alert",
-            title=f"{prefix}{sig.detail}",
+            title=notice_title(sig.detail, sig.key, prefix=prefix),
             payload={"key": sig.key, "severity": sig.severity.name,
                      "risk_tier": int(RiskTier.READ_ONLY), "signal": _signal_payload(sig)},
             origin="generated",

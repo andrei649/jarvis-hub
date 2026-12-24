@@ -10,12 +10,12 @@ projects, on-device speech breakthroughs, and so on.
 
 Design mirrors `observer.py`'s own rule: "observations inform, decisions
 interrupt". A finding here is NEVER an action request — it has no side
-effects, no executor is registered for its task kind, and it is filed at
-`RiskTier.READ_ONLY` so it auto-lands in the task list / morning brief
-exactly like a `monitor.alert`. Deciding whether to actually pursue one (e.g.
-asking Jarvis to look into integrating something) stays a manual, separate
-step — this module never files anything that looks like it needs approval
-but silently does nothing when approved.
+effects: the executor of its task kind only records it
+(`autonomy_coordinator.record_notice`). It is filed at `RiskTier.READ_ONLY`,
+and because its text comes from the web it waits in the decision inbox.
+Accepting one only files it as read; deciding whether to actually pursue it
+(e.g. asking Jarvis to look into integrating something) stays a manual,
+separate step.
 
 Default-off (`autonomy.tech_scout_enabled`), weekly cadence
 (`autonomy.tech_scout_interval_hours`, default 168h), and it only ever calls
@@ -35,6 +35,7 @@ from collections.abc import Awaitable, Callable
 from agents.core.persistence import JsonStore
 from agents.core.plugins.web_providers import PolicyBlock
 
+from .observer import notice_title
 from .policy import RiskTier
 
 logger = logging.getLogger("jarvis.autonomy.tech_scout")
@@ -177,7 +178,7 @@ class TechScout:
                     await self.worker.submit(
                         agent=self.agent,
                         kind="tech_scout.finding",
-                        title=f"\U0001f52d {title}",
+                        title=notice_title(title, url, prefix="\U0001f52d "),
                         payload={
                             "rationale": snippet or "New result for a tech-scout query.",
                             "expected": "Read-only finding — review, no action taken automatically.",
