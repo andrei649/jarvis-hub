@@ -5127,7 +5127,7 @@ export function BackupPanel() {
             <Tag>{b.quick ? 'quick' : 'full'}</Tag>
             <Tag c={b.encrypted ? 'var(--green)' : 'var(--amber)'}>{b.encrypted ? 'encrypted' : 'unencrypted'}</Tag>
             <Tag>{sz(b.bytes)}</Tag>
-            {b.name && <BackupRowActions name={b.name} uploaded={!!b.uploaded} plain={b.encrypted === false} onRestore={reload} />}
+            {b.name && <BackupRowActions name={b.name} uploaded={!!b.uploaded} plain={b.encrypted === false} quick={!!b.quick} onRestore={reload} />}
           </span>
         </div>
       ))}

@@ -43,7 +43,7 @@ from .llm.gemini_context import GeminiRequestBinding
 from .llm.model_config import DEFAULT_AGENT_MODEL
 from .llm.moe_routing import is_reasoning_model
 from .conversation_clock import CONTEXT_REFUSED_REPLY, CompactionClockRefused, capture_clock, prompt_clock
-from .llm.tokenizer import estimate_tokens
+from .llm.tokenizer import estimate_tokens, load_encoding
 from .memory import interrupted, local_hold, turn_tools
 from .memory.graph import keeps_its_own_data
 from .memory.manager import TURN_MARK, MemoryManager
@@ -138,6 +138,7 @@ from datetime import UTC
 # Live-plugin classes + oauth helpers moved with the registry to PluginManager (CLN-2).
 
 logger = logging.getLogger("jarvis.orchestrator")
+load_encoding()   # while the hub starts: it can wait for the network, and a turn must not
 
 
 def _is_failed_agent_reply(agent_id: str | None, response: object) -> bool:

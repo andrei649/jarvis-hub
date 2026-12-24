@@ -612,19 +612,19 @@ Why this is yours: the copy holds your private conversations. Agents work only o
    python scripts/nerva.py -p trial import transfer-hermes receipts --destination-root "$data"
    ```
    Run `apply` a second time. The IDs must stay the same.
-6. Skills, persona and memory. Use the same window as in step 3. Always name the parts, because the default list also contains `tokens`. The import goes into the trial profile since `5b5157d1`. Check that your checkout has that change: `Test-Path agents\cli\profile_bundles.py` must print `True`. If it prints `False`, update the checkout first, because the import could go into your everyday profile.
+6. Skills, persona, memory, tool servers and schedules. Use the same window as in step 3, with the hub still stopped. Tokens stay behind, because the list does not name them. The import goes into the trial profile since `5b5157d1`. Check that your checkout has that change: `Test-Path agents\cli\profile_bundles.py` must print `True`. If it prints `False`, update the checkout first, because the import could go into your everyday profile.
    ```powershell
-   python scripts/nerva.py -p trial import plan --from hermes --home "$copy" --only skills,persona,memory
-   python scripts/nerva.py -p trial import apply --from hermes --home "$copy" --only skills,persona,memory
+   python scripts/nerva.py -p trial import plan --from hermes --home "$copy" --only skills,persona,memory,mcp,schedules
+   python scripts/nerva.py -p trial import apply --from hermes --home "$copy" --only skills,persona,memory,mcp,schedules
    Get-ChildItem "$data\imports", "$data\skills"
    ```
-   The new files must be listed. Skills wait for your review. The persona is only a preview file. Each imported fact waits in **Memory**, then **Long-Term Memory**, once the profile runs (step 7). Approving one needs saved facts to be on: `python scripts/nerva.py -p trial config set cognition.enabled true`.
-7. Start the profile with `python scripts/nerva.py profile start trial --port 8130`, open **Work**, then **Sessions**, and read both conversations. Then go back. With the hub running, as here, the restore is an approval that you accept in another window. With the hub stopped, `python scripts/nerva.py -p trial backup restore ARCHIVE_NAME --confirm RESTORE` restores at once and you can skip the approval and the restart below:
+   The new files must be listed. Skills wait for your review. The persona is only a preview file. The servers are not connected and the jobs are paused. Each imported fact waits in **Memory**, then **Long-Term Memory**, once the profile runs (step 7). Approving one needs saved facts to be on: `python scripts/nerva.py -p trial config set cognition.enabled true`.
+7. Start the profile with `python scripts/nerva.py profile start trial --port 8130`, open **Work**, then **Sessions**, and read both conversations. Then go back. With the hub running, as here, the restore is an approval that you accept in another window. With the hub stopped, `python scripts/nerva.py -p trial backup restore ARCHIVE_NAME --exact --confirm RESTORE` restores at once and you can skip the approval and the restart below:
    ```powershell
-   python scripts/nerva.py -p trial backup restore ARCHIVE_NAME
+   python scripts/nerva.py -p trial backup restore ARCHIVE_NAME --exact
    python scripts/nerva.py -p trial approvals accept NUMBER_IT_PRINTED
    ```
-   Wait about a minute. The hub restarts itself. If the reply says that this hub cannot restart itself, stop it with Ctrl+C and start it again. `python scripts/nerva.py -p trial backup list` must then show `last restore: ARCHIVE_NAME restored`, and both conversations must be gone from **Sessions**.
+   `--exact` also removes what the import made: skills, waiting facts and the persona preview. Wait about a minute. The hub restarts itself. If the reply says that this hub cannot restart itself, stop it with Ctrl+C and start it again. `python scripts/nerva.py -p trial backup list` must then show `last restore: ARCHIVE_NAME restored`, both conversations must be gone from **Sessions**, and the imported skills and facts must be gone too.
 8. Run `Get-FileHash "$env:USERPROFILE\trial-copy\.hermes\state.db"` again.
 
 It worked if both hashes are equal, the second `apply` added nothing and the restore returned the profile to its earlier state.

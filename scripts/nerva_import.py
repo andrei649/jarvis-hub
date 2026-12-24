@@ -77,6 +77,7 @@ from agents.core.learning.imported_memory import (  # noqa: E402, F401 - also th
     KG_WRITE_KIND,
     PENDING,
     REJECTED,
+    ImportedMemoryView,
     PendingMemoryStore,
 )
 from agents.core.security import quarantine, taint  # noqa: E402
@@ -643,7 +644,7 @@ class ImportRunner:
         secret_store=None,
         skills_dir: Path | None = None,
         kg_writer: Callable[[MemoryFact], Any] | None = None,
-        pending_store: PendingMemoryStore | None = None,
+        pending_store: PendingMemoryStore | ImportedMemoryView | None = None,
         preview_dir: Path | None = None,
         sections: tuple[str, ...] = (*DEFAULT_SECTIONS, "tokens"),
         overwrite_tokens: bool = False,
@@ -667,7 +668,7 @@ class ImportRunner:
         self.update_skills = update_skills
         self.skill_backup_dir = skill_backup_dir
         self.approval_revoker = approval_revoker
-        #: The profile that ``mcp`` and ``schedules`` are written to (the caller holds it:
+        #: The profile this import is for. ``mcp`` and ``schedules`` are written to it (the caller holds it:
         #: :func:`import_inactive.exclusive`).
         self.data_root = data_root
         #: Memory files with lines the last read left out: ``{file, lines}`` (``lines`` None: all of it).
@@ -843,7 +844,8 @@ class ImportRunner:
         return out
 
     async def _run(self, dry_run: bool) -> dict:
-        report: dict = {"source": self.source.as_dict(), "dry_run": dry_run, "sections": {}}
+        report: dict = {"source": self.source.as_dict(), "dry_run": dry_run, "sections": {},
+                        "destination": str(self.data_root) if self.data_root else None}
         if "skills" in self.sections:
             report["sections"]["skills"] = await self._skills(dry_run)
         if "persona" in self.sections:
@@ -1542,8 +1544,9 @@ async def _run_command(args, sections: tuple[str, ...]) -> int:
     secret_store = None
     pending_store = None
     revoker = None
+    if "memory" in sections:
+        pending_store = (PendingMemoryStore if args.apply else ImportedMemoryView)(data_path("imports", "imports.db"))
     if args.apply:
-        pending_store = PendingMemoryStore(data_path("imports", "imports.db"))
         if "tokens" in sections:
             from agents.core.secrets import SecretStore
 
@@ -1578,6 +1581,7 @@ async def _run_command(args, sections: tuple[str, ...]) -> int:
     for report in reports:
         mode = "APPLIED" if args.apply else "DRY RUN"
         print(f"→ {report['source']['source']} at {report['source']['root']} [{mode}]")
+        print(f"  into {report['destination']}")
         for section in sections:
             print(_summary_line(section, report["sections"].get(section)))
         for line in _skill_notes(

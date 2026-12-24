@@ -7,6 +7,8 @@
      staged restore can be withdrawn here until then.
    - By default a restore keeps the live credentials (security/) and hooks (hooks/); the
      owner can ask for them to be replaced too, and the card says so.
+   - By default it also leaves the files that were made since the backup. The owner can ask
+     for them to go (an imported skill, for one); a quick snapshot cannot say which they are.
    - A new backup is encrypted, and the hub's answer names the key to keep. A plain archive
      holds readable credentials, so the hub refuses to serve one and it has no download here.
    - A download streams to disk (the browser's own download with the owner session, or
@@ -53,7 +55,7 @@ export function restoreQueuedNote(r: any, name: string): string {
 }
 
 /** Keep each result next to the archive the owner chose. */
-export function BackupRowActions({ name, uploaded = false, plain = false, onRestore }: { name: string; uploaded?: boolean; plain?: boolean; onRestore: () => void }) {
+export function BackupRowActions({ name, uploaded = false, plain = false, quick = false, onRestore }: { name: string; uploaded?: boolean; plain?: boolean; quick?: boolean; onRestore: () => void }) {
   const [note, onNote] = useState('');
   const [verifying, setVerifying] = useState(false);
   const verify = async () => {
@@ -69,6 +71,7 @@ export function BackupRowActions({ name, uploaded = false, plain = false, onRest
     } finally { setVerifying(false); }
   };
   const [replace, setReplace] = useState(false);
+  const [exact, setExact] = useState(false);
   const download = () => {
     const refused = (x: any) => { if (x?.name !== 'AbortError') onNote(`not downloaded · ${why(x)}`); };
     apiDownload(`/api/admin/backup/download?${new URLSearchParams({ name })}`, name, { admin: true, onRefused: refused })
@@ -76,11 +79,12 @@ export function BackupRowActions({ name, uploaded = false, plain = false, onRest
         : `download of ${name} ${how === 'requested' ? 'requested' : 'started in your browser'} · keep this tab open and check Downloads for completion`))
       .catch(refused);
   };
-  const restore = () => apiPost('/api/admin/backup/restore', { name, replace_credentials: replace }, { admin: true })
+  const restore = () => apiPost('/api/admin/backup/restore', { name, replace_credentials: replace, ...(exact ? { exact } : {}) }, { admin: true })
     .then((r) => { onNote(restoreQueuedNote(r, name)); onRestore(); return true; })
     .catch((x: any) => { onNote(`restore not asked · ${why(x)}`); return false; });
   const what = replace ? 'including the credentials (security/) and hooks (hooks/)'
     : 'keeping the live credentials (security/) and hooks (hooks/)';
+  const since = exact ? ', and remove every file made since it' : '';
   return (
     <span style={{ display: 'inline-flex', gap: 4, alignItems: 'center', flexWrap: 'wrap', maxWidth: '100%' }}>
       {uploaded && <Tag c="var(--amber)">uploaded</Tag>}
@@ -92,9 +96,14 @@ export function BackupRowActions({ name, uploaded = false, plain = false, onRest
           onChange={(e) => setReplace(e.target.checked)} />
         <span>Keep current credentials and hooks by default. Check to replace them.</span>
       </label>
+      {!quick && <label style={{ fontSize: 'var(--n-fs-meta)', display: 'inline-flex', gap: 3, alignItems: 'center', maxWidth: '100%' }}>
+        <input type="checkbox" checked={exact} aria-label={`also remove files made since ${name}`}
+          onChange={(e) => setExact(e.target.checked)} />
+        <span>Keep files made since this backup by default. Check to remove them.</span>
+      </label>}
       <ConfirmAction tier={RISK_TIER.IRREVERSIBLE_OR_MONEY} label="restore…" phrase="RESTORE" armedLabel="ask to restore"
         ariaLabel={`restore ${name}`}
-        prompt={`type RESTORE to ask for ${uploaded ? 'the UPLOADED archive ' : ''}${name} over the live data, ${what} (a card waits for your accept; a rollback snapshot is taken first):`}
+        prompt={`type RESTORE to ask for ${uploaded ? 'the UPLOADED archive ' : ''}${name} over the live data, ${what}${since} (a card waits for your accept; a rollback snapshot is taken first):`}
         onConfirm={restore} />
       {note && <span role="status" style={{flexBasis:'100%', minWidth:0, overflowWrap:'anywhere'}}>{note}</span>}
     </span>

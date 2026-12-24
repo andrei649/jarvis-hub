@@ -250,6 +250,23 @@ describe('BackupPanel — H162 restore, download, upload, checkpoints', () => {
     expect(JSON.parse(calls(fn, '/api/admin/backup/restore', 'POST')[0][1].body)).toEqual({ name: NAME, replace_credentials: true });
   });
 
+  it('asks to remove what was made since the backup only when the owner ticks it, and never of a quick snapshot', async () => {
+    const quick = 'jarvis-backup-quick-20261111T000000_000000Z_abcdef.tar.gz';
+    const fn = route([
+      ['/api/admin/backup/restore', { method: 'POST', reply: { status: 202, body: { pending: 6, restart: 'self' } } }],
+      ['/api/admin/backup', { method: 'GET', reply: { body: { backups: [{ name: NAME, bytes: 2048 }, { name: quick, bytes: 9, quick: true }] } } }],
+    ]);
+    render(<BackupPanel />);
+    fireEvent.click(await screen.findByLabelText(`also remove files made since ${NAME}`));
+    expect(screen.queryByLabelText(`also remove files made since ${quick}`)).toBeNull();
+    fireEvent.click(screen.getByLabelText(`restore ${NAME}`));
+    expect(screen.getByText(/and remove every file made since it/)).toBeTruthy();
+    fireEvent.change(await screen.findByPlaceholderText('RESTORE'), { target: { value: 'RESTORE' } });
+    fireEvent.click(screen.getByText('ask to restore'));
+    await waitFor(() => expect(calls(fn, '/api/admin/backup/restore', 'POST')).toHaveLength(1));
+    expect(JSON.parse(calls(fn, '/api/admin/backup/restore', 'POST')[0][1].body)).toEqual({ name: NAME, replace_credentials: false, exact: true });
+  });
+
   it('uploads a file as a raw PUT and reports the drilled, listed name', async () => {
     const fn = route([['/api/admin/backup/upload', { method: 'PUT', reply: { status: 201, body: { ok: true, name: 'jarvis-backup-upload-x.tar.gz' } } }]]);
     render(<BackupPanel />);

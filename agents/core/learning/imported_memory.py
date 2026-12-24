@@ -25,6 +25,7 @@ import sqlite3
 import textwrap
 import threading
 import time
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 
@@ -141,6 +142,26 @@ class PendingMemoryStore:
 
     def count(self, status: str | None = None) -> int:
         return len(self.list(status))
+
+
+class ImportedMemoryView:
+    """What an import's file says about a fact, for a plan: nothing is created or changed."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = Path(path)
+
+    def status(self, fingerprint: str) -> str | None:
+        if not self.path.is_file():
+            return None
+        # A plain read-only open can leave -wal and -shm files behind; without a -wal nobody writes.
+        live = self.path.with_name(self.path.name + "-wal").exists()
+        uri = f"{self.path.resolve().as_uri()}?mode=ro{'' if live else '&immutable=1'}"
+        try:
+            with closing(sqlite3.connect(uri, uri=True, timeout=5.0)) as conn:
+                row = conn.execute("SELECT status FROM pending_memory WHERE fingerprint = ?", (fingerprint,)).fetchone()
+        except sqlite3.Error:
+            return None               # not a file of an import: what an apply makes of it is its to say
+        return row[0] if row else None
 
 
 # ── the memory review ────────────────────────────────────────────────────────

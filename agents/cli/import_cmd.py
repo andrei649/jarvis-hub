@@ -140,8 +140,9 @@ async def _migrate(ns: argparse.Namespace, ctx, ni, sections: tuple[str, ...], d
     secret_store = None
     pending_store = None
     revoker = None
+    if "memory" in sections:
+        pending_store = (ni.PendingMemoryStore if apply else ni.ImportedMemoryView)(data_root / "imports" / "imports.db")
     if apply:
-        pending_store = ni.PendingMemoryStore(data_root / "imports" / "imports.db")
         if "tokens" in sections:
             from agents.core.secrets import SecretStore
 
@@ -174,6 +175,7 @@ async def _migrate(ns: argparse.Namespace, ctx, ni, sections: tuple[str, ...], d
     for report in reports:
         mode = "APPLIED" if apply else "DRY RUN"
         ctx.say(f"→ {report['source']['source']} at {report['source']['root']} [{mode}]")
+        ctx.say(f"  into {report['destination']}")
         for section in sections:
             ctx.say(ni._summary_line(section, report["sections"].get(section)))
     for line in (*ni.memory_lines(reports), *ni.import_inactive.report_lines(reports)):

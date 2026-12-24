@@ -49,12 +49,26 @@ The desktop upload path accepts encrypted archives with a matching key up to 512
 
 ## Restore a profile while its hub is stopped
 
-`nerva -p NAME backup restore ARCHIVE_NAME --confirm RESTORE` restores that profile in place when its hub does not run. The archive must be in the profile's own `backups` folder, as `nerva -p NAME backup list` shows it. The default install and the other profiles do not change. The command first saves a rollback point and prints its name, and it keeps the profile's hub from starting until it is done. Files that the archive does not hold stay where they are. Stop the profile's headless runtime too: if it does not let go of the profile, the restore is put off until the next start of the hub.
+`nerva -p NAME backup restore ARCHIVE_NAME --confirm RESTORE` restores that profile in place when its hub does not run. The archive must be in the profile's own `backups` folder, as `nerva -p NAME backup list` shows it. The default install and the other profiles do not change. The command first saves a rollback point and prints its name, and it keeps the profile's hub from starting until it is done. Files that the archive does not hold stay where they are, and the command says how many. [An exact restore](#exact-restore) removes them. Stop the profile's headless runtime too: if it does not let go of the profile, the restore is put off until the next start of the hub.
 
 With the hub running, the same command asks it for an approval instead. In these cases the command changes nothing and says what to do:
 
 - Another program holds the profile's `hub.lock`, and no hub of that profile answers. Stop that program.
 - `hub.endpoint.json` is still in the profile's folder, but it leads to no running hub of that profile. A crash leaves it behind, and so does copying the folder of a running profile. If no hub runs on that profile, delete the file that the message names and run the command again.
+
+<a id="exact-restore"></a>
+## Take away what was made since
+
+A restore puts back the files that the archive holds. A file made after the backup is not in it, so it stays: an imported skill, or the job list of a profile that had none yet. Add `--exact` to remove those too:
+
+`nerva -p NAME backup restore ARCHIVE_NAME --exact --confirm RESTORE`
+
+With the hub running it asks for an approval, whose card says how many files would go and names the first ones. In the desktop, tick **Check to remove them** next to the archive. It needs a full backup, because a quick snapshot holds only the databases.
+
+- Before anything is removed, the rollback point that every restore makes is opened and checked, and only a file that it holds is removed. If it does not pass, nothing is removed and the command says so. Restore the rollback point to get those files back.
+- `backups/`, `security/`, `hooks/` and `update/` stay as they are. On the desktop you can ask for `security/` and `hooks/` to be replaced too.
+- `.env` and `kill_switch.json` (the halts you engaged) are put back when the archive holds them. When it does not, they stay.
+- Links, caches and lock files are in no archive. They stay.
 
 ## Repair chat search offline
 

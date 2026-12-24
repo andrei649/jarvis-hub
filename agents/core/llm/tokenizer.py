@@ -5,11 +5,23 @@ Uses tiktoken cl100k_base when available, conservative Unicode fallback otherwis
 
 from __future__ import annotations
 
-try:
-    import tiktoken
-    _ENCODING = tiktoken.get_encoding("cl100k_base")
-except Exception:
-    _ENCODING = None
+_UNREAD = object()
+_ENCODING = _UNREAD
+
+
+def load_encoding():
+    """tiktoken's vocabulary, or None without it. Read once, when it is first wanted: the library
+    fetches it from the network when its cache does not hold it, and a command that counts
+    nothing (an offline import, a backup) must not connect anywhere. The hub reads it while it
+    starts (``orchestrator``), so no turn waits for it."""
+    global _ENCODING
+    if _ENCODING is _UNREAD:
+        try:
+            import tiktoken
+            _ENCODING = tiktoken.get_encoding("cl100k_base")
+        except Exception:
+            _ENCODING = None
+    return _ENCODING
 
 
 #: H297 — what one attached image costs the context window: about what a provider
@@ -35,8 +47,8 @@ class MessageOfSize(str):
 def estimate_tokens(text: str) -> int:
     if isinstance(text, MessageOfSize):
         return text.tokens
-    if _ENCODING:
-        return len(_ENCODING.encode(text))
+    if encoding := load_encoding():
+        return len(encoding.encode(text))
     # ASCII prose keeps the historical estimate. Without a tokenizer, count
     # each non-ASCII UTF-8 byte conservatively: rare Unicode can consume several
     # tokens per character and must not bypass a known context-window limit.

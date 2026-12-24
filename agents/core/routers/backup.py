@@ -129,11 +129,13 @@ async def backup_verify(req: Request):
 
 @router.post("/api/admin/backup/restore", dependencies=[Depends(admin_guard)])
 async def backup_restore(req: Request):
-    """Ask to restore a snapshot over the live data root. Body: {name, replace_credentials?}.
+    """Ask to restore a snapshot over the live data root. Body: {name, replace_credentials?, exact?}.
 
     H162 review: ``replace_credentials`` (strictly ``true``) also replaces the credential
     store (security/) and the hooks (hooks/) with the archive's copies; by default they stay
     as they are. The choice is on the card, and an uploaded archive's card says so.
+    ``exact`` (strictly ``true``) also removes every file made since the backup; 422 for a quick
+    snapshot, which does not say what those are. The answer repeats it.
 
     Answers 202 ``{"pending": task id}``: the restore waits for a human in the decision
     inbox at the irreversible tier (``nerva approvals accept <id>``); a card for the same
@@ -154,8 +156,13 @@ async def backup_restore(req: Request):
     replace = body.get("replace_credentials", False)
     if not isinstance(replace, bool):
         return JSONResponse({"error": "replace_credentials must be true or false"}, status_code=400)
+    exact = body.get("exact", False)
+    if not isinstance(exact, bool):
+        return JSONResponse({"error": "exact must be true or false"}, status_code=400)
     try:
-        request = await asyncio.to_thread(_backup.restore_request, name, replace)
+        request = await asyncio.to_thread(_backup.restore_request, name, replace, exact)
+    except _backup.ExactNeedsFull as e:
+        return JSONResponse({"error": str(e)}, status_code=422)
     except FileNotFoundError:
         return JSONResponse({"error": "backup not found"}, status_code=404)
     except SecretStoreError as e:
@@ -166,18 +173,19 @@ async def backup_restore(req: Request):
     if not request["preview"]["verify"]["ok"]:
         return JSONResponse({"error": "the backup failed its restore drill",
                              "verify": request["preview"]["verify"]}, status_code=422)
-    orch = get_orch()
+    orch, asked = get_orch(), {"exact": True} if exact else {}
     for task in await asyncio.to_thread(irreversible.pending, orch, _backup.APPROVAL_KIND):
         payload = getattr(task, "payload", None) or {}
         if (payload.get("name") == request["payload"]["name"]
-                and (payload.get("replace_credentials") is True) == replace):
-            return nocache_json({"pending": int(task.id), "existing": True,
+                and (payload.get("replace_credentials") is True) == replace
+                and (payload.get("exact") is True) == exact):
+            return nocache_json({"pending": int(task.id), "existing": True, **asked,
                                 "restart": _restart_mode()}, status_code=202)
     queued = irreversible.enqueue(orch, _backup.APPROVAL_KIND, **request)
     if "pending" not in queued:
         return JSONResponse({"error": "restore needs the approval queue", "reason": queued.get("refused"),
                              **({"detail": queued["detail"]} if queued.get("detail") else {})}, status_code=503)
-    return nocache_json({**queued, "restart": _restart_mode()}, status_code=202)
+    return nocache_json({**queued, **asked, "restart": _restart_mode()}, status_code=202)
 
 
 def _restart_mode() -> str:

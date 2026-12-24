@@ -89,6 +89,7 @@ import sys
 import tarfile
 import tempfile
 import time
+import unicodedata
 from contextlib import contextmanager, suppress
 from datetime import datetime, timezone
 from pathlib import Path
@@ -156,6 +157,10 @@ _NEVER_RESTORED = ("backups",)
 #: credential-shares ledger) and the owner's hooks stay live on an in-place restore unless
 #: the owner asked on the restore card to replace them (``replace_credentials``).
 _CREDENTIAL_DIRS = ("security", "hooks")
+#: An exact restore never takes these away either: a halt the owner engaged since the backup
+#: stays engaged, and so do the keys of a ``.env`` (with the credentials above).
+_HALTS_FILE = "kill_switch.json"
+_ENV_FILE = ".env"
 
 
 def _is_selection_lease(name: str) -> bool:
@@ -1317,12 +1322,13 @@ class BackupUpload:
 
 
 # ── verify (the restore drill) ────────────────────────────────────
-def verify_backup(archive: str, key: Optional[str] = None) -> dict:
+def verify_backup(archive: str, key: Optional[str] = None, *, names: Optional[set] = None) -> dict:
     """Restore-drill: extract into a temp dir and integrity-check every DB.
 
     Proves the archive is restorable without touching live data (decrypting first
     if it is an encrypted ``.enc`` archive). Returns
-    ``{ok, dbs:{rel: 'ok'|problem}, file_count, manifest}``.
+    ``{ok, dbs:{rel: 'ok'|problem}, file_count, manifest}``. *names*, when given, takes the
+    path of every file the archive holds.
     """
     arc = Path(archive)
     if not arc.exists():
@@ -1338,6 +1344,8 @@ def verify_backup(archive: str, key: Optional[str] = None) -> dict:
                                                 superseded=stale, exclude_top=_NEVER_RESTORED,
                                                 excluded=excluded)
         report["file_count"] = len(written)
+        if names is not None:
+            names.update(written)
         report["manifest"] = _read_manifest(tmpp, written)
         report["problem"] = _manifest_problem(report["manifest"], written, stale=len(stale))
         if excluded:
@@ -1391,7 +1399,8 @@ def _manifest_problem(manifest: Optional[dict], written: list[tuple[str, ...]],
 
 # ── restore ───────────────────────────────────────────────────────
 def restore_backup(archive: str, target_root: str, force: bool = False,
-                   key: Optional[str] = None, replace_credentials: bool = False) -> dict:
+                   key: Optional[str] = None, replace_credentials: bool = False, *,
+                   names: Optional[set] = None) -> dict:
     """Extract a backup into ``target_root``. Refuses a non-empty target unless force.
 
     Deliberately requires an *explicit* target (never silently overwrites the live
@@ -1404,7 +1413,8 @@ def restore_backup(archive: str, target_root: str, force: bool = False,
     H162 review: nothing is ever written under ``backups/`` (the archives and the restore
     trace), and into a non-empty root the credential store and the owner's hooks
     (:data:`_CREDENTIAL_DIRS`) stay live unless ``replace_credentials`` — the owner's
-    explicit choice on the restore card.
+    explicit choice on the restore card. *names*, when given, takes the path of every file
+    the archive holds, those left out included.
     """
     arc = Path(archive)
     if not arc.exists():
@@ -1422,7 +1432,7 @@ def restore_backup(archive: str, target_root: str, force: bool = False,
     keep = _keep_live_state(target) if in_place else None
     untouched = _NEVER_RESTORED + (_CREDENTIAL_DIRS if in_place and not replace_credentials else ())
     try:
-        result = _restore_into(arc, target, key, exclude=untouched)
+        result = _restore_into(arc, target, key, exclude=untouched, names=names)
     finally:
         if keep is not None:
             _put_back_live_state(target, *keep)
@@ -1480,7 +1490,7 @@ def _put_back_key_file(path: Path, before: bytes) -> None:
 
 
 def _restore_into(arc: Path, target: Path, key: Optional[str],
-                  exclude: tuple[str, ...] = _NEVER_RESTORED) -> dict:
+                  exclude: tuple[str, ...] = _NEVER_RESTORED, names: Optional[set] = None) -> dict:
     stale: list[tuple[str, ...]] = []
     excluded: list[tuple[str, ...]] = []
     # An archive made before the backup key was left out may carry an old one: the live key
@@ -1507,6 +1517,8 @@ def _restore_into(arc: Path, target: Path, key: Optional[str],
                 discard_index = bool(exc.partial)
                 raise
             discard_index = True
+        if names is not None:
+            names.update(written, excluded)
         for mark, before in live_marks.items():
             if (mark,) not in written:
                 continue
@@ -1547,6 +1559,90 @@ def _restore_into(arc: Path, target: Path, key: Optional[str],
                 _put_back_key_file(path, before)
         if discard_index:
             _discard_session_index(target)
+
+
+# ── what was made since the backup (SW-02) ────────────────────────
+# An extract only adds and overwrites, so a file made after the backup stays: a skill, or the
+# database of a store that the backup's profile did not have yet. ``exact`` takes those away too.
+# Only a file that the rollback point, checked after it was made, holds under the same name is
+# removed, so none is the last copy.
+
+class ExactNeedsFull(ValueError):
+    """An exact restore was asked of a quick snapshot."""
+
+
+EXACT_NEEDS_FULL = ("a quick snapshot holds only the databases, so it does not say which other files "
+                    "were made since; an exact restore needs a full backup")
+
+
+def _made_since(names, held: set, replace_credentials: bool) -> list[tuple[str, ...]]:
+    """Which of *names* an exact restore removes: those the archive (*held*) does not hold,
+    but never one that every restore leaves live. A name that differs only in case or in how
+    its accents are coded may be the same file on this disk, so it counts as held."""
+    def same(parts: tuple[str, ...]) -> str:
+        return unicodedata.normalize("NFC", "/".join(parts)).casefold()
+
+    kept = {*_NEVER_RESTORED, *_LIVE_STATE_DIRS, _HALTS_FILE, _MANIFEST_NAME,
+            *(() if replace_credentials else (*_CREDENTIAL_DIRS, _ENV_FILE))}
+    there = {same(parts) for parts in held}
+    return sorted(parts for parts in names if parts and parts[0].casefold() not in kept and same(parts) not in there)
+
+
+def _not_in_archive(root: Path, held: set, replace_credentials: bool) -> list[str]:
+    """What stands in *root* now that a full backup would hold and this archive does not."""
+    names = [path.relative_to(root).parts for path in _archivable_files(root)[0]
+             if not path.name.endswith(_SQLITE_SIDECARS)]
+    return ["/".join(parts) for parts in _made_since(names, held, replace_credentials)]
+
+
+def _remove_made_since(root: Path, rollback: Path, held: set, key: Optional[str],
+                       replace_credentials: bool) -> tuple[int, Optional[str]]:
+    """Remove what was made since: how many files, and why some of it is still there or None."""
+    saved: set = set()
+    try:
+        report = verify_backup(str(rollback), key=key, names=saved)
+        problem = None if report["ok"] else str(report["problem"] or "a database in it is damaged")
+    except (OSError, ValueError, SecretStoreError) as exc:
+        problem = str(exc)
+    if problem is not None:
+        return 0, (f"nothing made since the backup was removed, because the rollback point {rollback.name} "
+                   f"did not pass its check: {problem}")
+    removed, failed = 0, []
+    for parts in _made_since(saved, held, replace_credentials):
+        path = root.joinpath(*parts)
+        try:
+            sidecars = _SQLITE_SIDECARS if is_state_db(path) else ()
+            path.unlink()
+            removed += 1
+            for sidecar in sidecars:
+                path.with_name(path.name + sidecar).unlink(missing_ok=True)
+        except FileNotFoundError:
+            continue
+        except OSError:
+            failed.append("/".join(parts))
+            continue
+        for folder in list(path.parents)[:len(parts) - 1]:
+            try:
+                folder.rmdir()
+            except OSError:         # something is still in it
+                break
+    return removed, f"could not remove {_some(failed)}" if failed else None
+
+
+def _some(names: list[str]) -> str:
+    return ", ".join(names[:3]) + (f" and {len(names) - 3} more" if len(names) > 3 else "")
+
+
+def made_since_note(result: dict) -> str:
+    """One sentence on the files that were made after the restored backup, or ""."""
+    said = []
+    if removed := result.get("removed"):
+        said.append(f"{removed} file(s) made since the backup were removed; the rollback point holds them")
+    if stayed := result.get("stayed"):
+        said.append(f"{stayed} file(s) that the backup does not hold are still there: {result.get('stayed_such_as')}"
+                    + ("" if result.get("exact") else
+                       ". To remove what was made since as well, run the restore with --exact"))
+    return "; ".join(said)
 
 
 # ── staged in-place restore (H010) ────────────────────────────────
@@ -1965,7 +2061,7 @@ def prune_quick_backups(keep: Optional[int] = None, out_dir: Optional[str] = Non
 def stage_restore(name: str, source_root=None, key: Optional[str] = None,
                   requested_by: str = "", task_id: Optional[int] = None,
                   restart: Optional[str] = None, replace_credentials: bool = False,
-                  expected_sha256: Optional[str] = None) -> dict:
+                  expected_sha256: Optional[str] = None, exact: bool = False) -> dict:
     """Drill backup *name* and, when it verifies, stage it for an in-place restore.
 
     ``restart`` (``"self"`` / ``"manual"``, an approved task's apply only) is written on
@@ -1975,6 +2071,8 @@ def stage_restore(name: str, source_root=None, key: Optional[str] = None,
     a failed drill is ``{ok: False, problem}`` and stages nothing. The stage carries an
     ``expires_at`` (``JARVIS_RESTORE_STAGE_TTL_HOURS``, default 24): past it the restore
     is discarded, never applied, so one accept cannot roll back data written days later.
+    ``exact`` also removes what was made since the backup (:func:`_remove_made_since`); a quick
+    snapshot is refused for it.
     """
     root = _root_of(source_root)
     out = default_backup_dir(root)
@@ -2006,6 +2104,8 @@ def stage_restore(name: str, source_root=None, key: Optional[str] = None,
         return {"ok": False, "name": path.name,
                 "problem": report["problem"] or f"integrity check failed: {bad}"}
     mode = (report.get("manifest") or {}).get("mode")
+    if exact and mode == "quick":
+        return {"ok": False, "name": path.name, "reason": "exact_needs_full", "problem": EXACT_NEEDS_FULL}
     now = datetime.now(timezone.utc)
     staged = {"name": path.name, "bytes": snapshot_size, "mtime": st.st_mtime,
               "sha256": snapshot_hash,
@@ -2017,7 +2117,7 @@ def stage_restore(name: str, source_root=None, key: Optional[str] = None,
               "file_count": report["file_count"],
               # H162 review: whether the credential store and hooks are replaced too (the
               # owner's choice on the card), and whether the archive came from elsewhere.
-              "replace_credentials": replace_credentials is True,
+              "replace_credentials": replace_credentials is True, "exact": exact is True,
               "origin": "upload" if is_uploaded(path) else "local"}
     if restart in ("self", "manual"):
         staged["restart"] = restart
@@ -2242,10 +2342,10 @@ def _apply_locked(root: Path, out: Path, key: Optional[str], runtime_wait: float
                     logger.warning("could not prune old quick rollback points")
                 _write_json(journal_path, {**base, "phase": "restoring", "pid": os.getpid(),
                                            "rollback": result["rollback"]})
+                replace, held = staged.get("replace_credentials") is True, set()
                 try:
-                    restored = restore_backup(
-                        str(snapshot.path), str(root), force=True, key=key,
-                        replace_credentials=staged.get("replace_credentials") is True)
+                    restored = restore_backup(str(snapshot.path), str(root), force=True, key=key,
+                                              replace_credentials=replace, names=held)
                 except archive_safe.ArchiveRejected as exc:
                     result.update(status="failed", reason="archive_rejected", ok=False,
                                   partial=bool(exc.partial), detail=str(exc))
@@ -2255,6 +2355,14 @@ def _apply_locked(root: Path, out: Path, key: Optional[str], runtime_wait: float
                 else:
                     result.update(status="restored", ok=restored["ok"], problem=restored["problem"],
                                   file_count=restored["file_count"], dbs=restored["dbs"])
+                    result["exact"] = staged.get("exact") is True
+                    if result["exact"] and result["ok"]:
+                        result["removed"], problem = _remove_made_since(
+                            root, Path(rollback["archive"]), held, key, replace)
+                        result.update(ok=problem is None, problem=problem)
+                    if staged.get("mode") != "quick":
+                        still = _not_in_archive(root, held, replace)
+                        result.update(stayed=len(still), stayed_such_as=_some(still))
         except archive_safe.ArchiveRejected as exc:
             if snapshot_acquired:
                 result.update(status="failed", reason="archive_rejected", ok=False,
@@ -2300,24 +2408,30 @@ def _card_dbs(dbs: dict) -> dict:
     return shown
 
 
-def restore_request(name: str, replace_credentials: bool = False) -> dict:
+def restore_request(name: str, replace_credentials: bool = False, exact: bool = False) -> dict:
     """The card for restoring *name* over the live root: the archive's identity (an
     accept is refused if it changed since) and the drill's verdict as the preview.
 
     H162 review: the card says whether the archive was uploaded (it came from elsewhere)
     and whether the credential store and the hooks are replaced too; that choice is in the
-    payload, so an accept applies exactly what the card said."""
+    payload, so an accept applies exactly what the card said. The same goes for *exact*:
+    ValueError for a quick snapshot."""
     path = resolve_backup(name)
     if path is None:
         raise FileNotFoundError(f"no such backup: {name}")
     with archive_safe.snapshot_archive(path, max_bytes=_archive_snapshot_max_bytes()) as snapshot:
-        report = verify_backup(str(snapshot.path))
+        held: set = set()
+        report = verify_backup(str(snapshot.path), names=held)
         st = path.stat()
     manifest = report.get("manifest") or {}
     mode = manifest.get("mode", "full")
+    if exact and mode == "quick":
+        raise ExactNeedsFull(EXACT_NEEDS_FULL)
     uploaded = is_uploaded(path)
     replace = replace_credentials is True
     kept_dirs = "update/" if replace else "update/, security/ (tokens, secrets, credential shares) and hooks/"
+    lacking = _HALTS_FILE if replace else f"{_HALTS_FILE} and {_ENV_FILE}"
+    exact_kept = f" (and {lacking}, where the archive has none)" if exact else ""
     if uploaded:
         origin_note = ("uploaded archive: it came from outside this box and replaces the approvals "
                        "and installed code (skills, plugins, settings) with the archive's copies"
@@ -2327,12 +2441,15 @@ def restore_request(name: str, replace_credentials: bool = False) -> dict:
         origin_note = ("made on this box" + ("; the credentials (security/) and hooks (hooks/) are "
                                              "replaced with the archive's copies" if replace else ""))
     title = (f"Restore {'UPLOADED ' if uploaded else ''}backup {path.name} over the live data root"
-             + (" including credentials and hooks" if replace else "") + " (the hub restarts)")
+             + (" including credentials and hooks" if replace else "")
+             + (" and remove every file made since" if exact else "") + " (the hub restarts)")
+    made_since = _not_in_archive(data_root(), held, replace) if exact else []
     return {
         "title": title,
         "payload": {"name": path.name, "bytes": snapshot.size, "mtime": st.st_mtime,
                     "sha256": snapshot.sha256,
-                    "replace_credentials": replace, "origin": "upload" if uploaded else "local"},
+                    "replace_credentials": replace, "origin": "upload" if uploaded else "local",
+                    **({"exact": True} if exact else {})},
         "preview": {
             "origin": "upload" if uploaded else "local",
             "origin_note": origin_note,
@@ -2340,11 +2457,13 @@ def restore_request(name: str, replace_credentials: bool = False) -> dict:
             "verify": {"ok": report["ok"], "problem": report["problem"],
                        "file_count": report["file_count"], "dbs": _card_dbs(report["dbs"])},
             "created_at": manifest.get("created_at"), "mode": mode,
-            "effect": "overwrites the live state with the archive's (files the archive does "
-                      "not hold are kept); a "
+            "effect": "overwrites the live state with the archive's ("
+                      + (f"files the archive does not hold are REMOVED, {len(made_since)} now"
+                         + (f": {_some(made_since)}" if made_since else "") + ", and stay only in the rollback snapshot"
+                         if exact else "files the archive does not hold are kept") + "); a "
                       + ("quick" if mode == "quick" else "full")
                       + " rollback snapshot of the current state is taken first",
-            "kept": f"{kept_dirs} stay as they are now, and backups/ is never written; "
+            "kept": f"{kept_dirs}{exact_kept} stay as they are now, and backups/ is never written; "
                     "update trust changes only through its own card",
         },
     }
@@ -2435,6 +2554,7 @@ async def apply_approved(task, orch) -> dict:
                                          task_id=task_id if isinstance(task_id, int) else None,
                                          restart=planned,
                                          replace_credentials=payload.get("replace_credentials") is True,
+                                         exact=payload.get("exact") is True,
                                          expected_sha256=expected_sha256)
     except FileNotFoundError:
         return await _refuse(task, "backup_missing")

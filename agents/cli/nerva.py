@@ -658,6 +658,9 @@ def build_parser() -> argparse.ArgumentParser:
     backup_restore.add_argument("name", help="backup file name (see `nerva backup list`)")
     backup_restore.add_argument("--confirm", metavar="RESTORE", default="",
                                 help="with no hub running: type RESTORE to restore in place now")
+    backup_restore.add_argument("--exact", action="store_true",
+                                help="also remove the files made since the snapshot, such as imported skills and facts "
+                                     "(they stay in the rollback point; needs a full snapshot)")
     backup_restore.add_argument("--json", action="store_true")
     backup_clone = backup_verbs.add_parser(
         "restore-clone", help="unpack a snapshot as a new profile to try things on, with every job paused (offline)",
@@ -5044,6 +5047,8 @@ def cmd_backup(ns: argparse.Namespace, ctx: Context) -> int:
         if payload["last_restore"]:
             last = payload["last_restore"]
             ctx.say(f"last restore: {last.get('name')} {last.get('status')} at {last.get('applied_at')}")
+            if note := bk.made_since_note(last):
+                ctx.say(f"  {note}")
         if payload["refused_restore"]:
             # H010 review r7: an accept the apply refused staged nothing; it must be asked again.
             refused = payload["refused_restore"]
@@ -5157,7 +5162,7 @@ def _backup_restore(ns: argparse.Namespace, ctx: Context, bk: Any, root: Path) -
 
     profile = profile_name(normalized(ctx.environ))
     try:
-        reply = ctx.client().post("/api/admin/backup/restore", {"name": ns.name})
+        reply = ctx.client().post("/api/admin/backup/restore", {"name": ns.name, **({"exact": True} if ns.exact else {})})
     except (HubUnavailable, ProfileHubNotFound) as exc:
         if profile is None and isinstance(exc, ProfileHubNotFound):
             raise                     # -p default, and another profile's hub is at its address
@@ -5174,7 +5179,11 @@ def _backup_restore(ns: argparse.Namespace, ctx: Context, bk: Any, root: Path) -
         if ns.json:
             ctx.dump(reply)
             return EXIT_OK
-        queued = (f"restore of {ns.name} queued at the irreversible tier as approval #{task_id}"
+        if ns.exact and reply.get("exact") is not True:
+            ctx.err.write("this hub is older than --exact: the restore it queued keeps the files made since the "
+                          f"snapshot. Decline approval #{task_id}, restart the hub and ask again\n")
+            return EXIT_FAILED
+        queued = (f"{'exact ' if ns.exact else ''}restore of {ns.name} queued at the irreversible tier as approval #{task_id}"
                   + (" (already waiting)" if reply.get("existing") else "")
                   + f". Accept it with `nerva approvals accept {task_id}`: the hub stages it")
         if reply.get("restart") == "self":
@@ -5195,7 +5204,8 @@ def _backup_restore(ns: argparse.Namespace, ctx: Context, bk: Any, root: Path) -
     if ns.confirm != _RESTORE_WORD:
         typed = ""
         if _is_tty(ctx.inp):
-            ctx.err.write(f"backup.restore is {tier}: it overwrites the live data root at {root}. "
+            ctx.err.write(f"backup.restore is {tier}: it overwrites the live data root at {root}"
+                          f"{' and removes every file made since the snapshot' if ns.exact else ''}. "
                           f"Type {_RESTORE_WORD} to continue: ")
             typed = (ctx.inp.readline() or "").strip()
         if typed != _RESTORE_WORD:
@@ -5222,12 +5232,15 @@ def _backup_restore(ns: argparse.Namespace, ctx: Context, bk: Any, root: Path) -
 def _restore_in_place(ns: argparse.Namespace, ctx: Context, bk: Any, root: Path, start: str) -> int:
     """Restore over *root* now, with no hub on it. *start* is how its hub is started."""
     try:
-        staged = bk.stage_restore(ns.name, source_root=str(root), requested_by="nerva-cli")
+        staged = bk.stage_restore(ns.name, source_root=str(root), requested_by="nerva-cli", exact=ns.exact)
     except FileNotFoundError:
         ctx.err.write(f"no such backup: {ns.name}\n")
         return EXIT_FAILED
     except bk.SecretStoreError as exc:
         ctx.err.write(bk.undecryptable_note(ns.name, exc) + "; nothing was restored\n")
+        return EXIT_FAILED
+    if staged.get("reason") == "exact_needs_full":
+        ctx.err.write(f"not restored: {staged['problem']}\n")
         return EXIT_FAILED
     if not staged["ok"]:
         ctx.err.write(f"not restored: {staged['name']} failed its restore drill: {staged['problem']}\n")
@@ -5239,6 +5252,8 @@ def _restore_in_place(ns: argparse.Namespace, ctx: Context, bk: Any, root: Path,
         ctx.say(f"restored {result['name']} in place: {result['file_count']} file(s); "
                 f"rollback point {result.get('rollback')}"
                 + ("" if result.get("ok") else f"; the drill found a problem: {result.get('problem')}"))
+        if note := bk.made_since_note(result):
+            ctx.say(note)
     elif result.get("status") == "deferred":
         ctx.say(f"staged {staged['name']}, deferred: {result['reason']} — it is applied at the next "
                 f"hub start ({start}) once no other process has the data root open, unless "

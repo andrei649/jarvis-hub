@@ -28,6 +28,22 @@ Use a complete database backup if a journal is present. Never remove the origina
 
 Keep the original installation intact. Before switching, follow the [daily trial and rollback checks](WORKSHOP_ROADMAP.md).
 
+<a id="whole-move"></a>
+## Rehearse the whole move and take it back
+
+Try this on a profile you can lose, with a complete offline copy of the Hermes folder. `FOLDER_WITH_HERMES` holds that copy as `.hermes`. `NAME` is the Nerva profile, `NERVA_DATA` its folder (`nerva -p NAME profile status` prints it), and its hub is stopped. Without an installed `nerva`, write `python -m agents.cli.nerva` in its place. The sections below explain each command.
+
+1. Make the way back, and write down the archive name that it prints: `nerva -p NAME backup create --label before-import`
+2. See what would come over. The first command counts everything. The second names each server and schedule with its conflicts and with what Nerva has no place for, and says which folder it would write into. The third lists the conversations and prints the review hash. None of them writes anything: `nerva import preview-hermes --source-root FOLDER_WITH_HERMES/.hermes --destination-root NERVA_DATA`, then `nerva -p NAME import plan --from hermes --home FOLDER_WITH_HERMES --only skills,persona,memory,mcp,schedules`, then `nerva -p NAME import transfer-hermes review --source-root FOLDER_WITH_HERMES/.hermes --destination-root NERVA_DATA`
+3. Bring it over. Leave a part out of `--only`, or a conversation out of the `--session` choices, and you start without it: `nerva -p NAME import transfer-hermes apply --source-root FOLDER_WITH_HERMES/.hermes --destination-root NERVA_DATA --session HERMES_ID --confirm REVIEW_SHA256`, then `nerva -p NAME import apply --from hermes --home FOLDER_WITH_HERMES --only skills,persona,memory,mcp,schedules`
+4. If a command was cut short, run it again. Running it a second time adds nothing. This lists the conversations that arrived: `nerva -p NAME import transfer-hermes receipts --destination-root NERVA_DATA`
+5. Start the hub and look: the conversations in **Sessions**, the skills waiting for your review, the facts waiting in **Memory**, the servers not connected, the jobs paused. Then stop the hub.
+6. Go back to the state of step 1: `nerva -p NAME backup restore ARCHIVE_NAME --exact --confirm RESTORE`
+
+Without `--exact` a restore only puts back the files that the archive holds. Imported skills and waiting facts are files made since, so they would stay, and so would everything else if the profile had never been started before step 1. [What an exact restore removes](backup-rehearsal.md#exact-restore) has the details.
+
+The commands above connect to nothing outside this computer. Keys, Hermes' own permissions and the people it let in stay behind. The hub makes one lookup of its own, with or without an import: the public word list it counts tokens with, when this computer does not have it yet.
+
 ## Import skills, persona and memory
 
 This is a separate command with its own source selection. `--home` is the folder that contains `.hermes`. Put `-p NAME` before `import` for a named profile: everything it writes, `cleanup` archives included, then goes to that profile's folder, unless you choose another one with `--skills-dir` or `--archive-dir`.
