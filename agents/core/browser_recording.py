@@ -152,7 +152,7 @@ def reserve(task_id: int) -> Path:
     folder = _folder()
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     if os.name != 'nt':
-        os.chmod(folder, 0o700)
+        os.chmod(folder, 0o700)  # nosec B103  # nosemgrep: python.lang.security.audit.insecure-file-permissions.insecure-file-permissions
     for left in folder.glob(f'run-*{_PART}'):       # a hub that stopped while it was saving
         with contextlib.suppress(OSError):
             if time.time() - left.lstat().st_mtime > _STALE_PART_SECONDS:

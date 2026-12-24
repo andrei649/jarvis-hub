@@ -505,7 +505,8 @@ async def test_a_continuation_is_never_visible_before_its_sources_standing_is_re
         memory=SimpleNamespace(_lock=Lock(), conversation=SimpleNamespace(_lock=Lock())),
         inherit_conversation_standing=inherit)
     monkeypatch.setattr(sc, "ContinuationStore", Store)
-    monkeypatch.setattr(sc, "_load_locked", lambda _o, _s: [])
+    monkeypatch.setattr(sc, "_load_locked", lambda _o, _s: [
+        {"role": "user", "content": "hello", "timestamp": "2026-12-24T09:00:00+00:00"}])
     with pytest.raises(KeyboardInterrupt):
         await sc.create_continuation(orch, "web-1", str(uuid.uuid4()))
     assert [name for name, _ in steps] == ["standing", "create"]

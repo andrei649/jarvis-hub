@@ -89,7 +89,7 @@ def default_limit(_isolated, monkeypatch):  # noqa: F811
 
 def test_the_limit_under_test_is_the_one_the_hub_starts_with():
     source = (repo_root / "agents" / "web.py").read_text(encoding="utf-8")
-    assert f'RATE_LIMIT_PER_MIN = env_int("JARVIS_RATE_LIMIT", {DEFAULT_LIMIT})\n' in source
+    assert f'RATE_LIMIT_PER_MIN = env_int("JARVIS_RATE_LIMIT", {DEFAULT_LIMIT}, minimum=0)' in source
 
 
 def _spend_the_limit(client=PHONE_IP, *, left=0):

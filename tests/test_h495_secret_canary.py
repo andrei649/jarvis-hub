@@ -120,10 +120,10 @@ def _intent_log(tmp_path: Path) -> IntentLog:
 def known_redactor(monkeypatch):
     """Install a known-secret redactor for one test, and put back what was there.
 
-    The redactor and its stream attestation go back as a pair. Reinstalling the redactor
-    alone drops the attestation, and the outbound gate then holds every streamed reply
+    The redactor and what it knows of an unfinished text go back as a pair. Reinstalling the
+    redactor alone drops the second, and the outbound gate then holds every streamed reply
     until its end for whatever test runs next in the same process."""
-    for name in ("_known_redactor", "_known_stream_attestation"):
+    for name in ("_known_redactor", "_known_draft_end"):
         monkeypatch.setattr(outbound_safety, name, getattr(outbound_safety, name))
     return outbound_safety.install_known_secret_redactor
 

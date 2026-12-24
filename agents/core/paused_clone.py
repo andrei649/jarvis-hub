@@ -32,6 +32,7 @@ from unittest.mock import patch
 from urllib.parse import quote
 
 from agents.core import backup, profile_lifecycle
+from agents.core.env_config import resolve_spellings
 from agents.core.local_profiles import DESCRIPTION_FILE
 from agents.core.persistence.json_store import atomic_write_json
 
@@ -337,8 +338,7 @@ def _own_keys(root: Path) -> Iterator[None]:
 
     path = root / ".env"
     held = dotenv_values(path, interpolate=False, encoding="utf-8") if path.is_file() else {}
-    named = {name: held.get(name) or held.get(name.replace("JARVIS_", "NERVA_"))
-             for name in ("JARVIS_SECRET_KEY", "JARVIS_AUDIT_KEY")}
+    named = {name: resolve_spellings(held, name)[0] for name in ("JARVIS_SECRET_KEY", "JARVIS_AUDIT_KEY")}
     with patch.dict(os.environ, {name: value for name, value in named.items() if value}):
         yield
 

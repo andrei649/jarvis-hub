@@ -1407,6 +1407,11 @@ def hub_env_names(root: Path) -> frozenset:
         except (OSError, UnicodeDecodeError):
             continue
         names.update(names_read_in(text))
+    # A model provider's list of keys is read under the name of its one key and an S (key_pools).
+    profiles = base / "agents" / "core" / "llm" / "providers" / "__init__.py"
+    if profiles.is_file():
+        keys = re.findall(r'auth_env="([A-Z][A-Z0-9_]+)"', profiles.read_text(encoding="utf-8", errors="replace"))
+        names.update(f"{key}S" for key in keys)
     return frozenset(names - OS_NAMES)
 
 

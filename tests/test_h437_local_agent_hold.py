@@ -241,11 +241,21 @@ def test_the_hold_survives_a_restart_an_undo_and_a_continued_chat(hub):
             assert len(hub.look(query="giraffeplan", session_id=copy)["hits"]) == 2, copy
 
 
+def _older_messages_are_lost(hub, monkeypatch, newest):
+    """A chat keeps every message (H640), so one is gone only from a chat whose older messages were
+    never written down: those of the versions before that."""
+    from agents.core.memory import earlier_turns
+
+    monkeypatch.setattr(hub.orch.memory.conversation, "max_turns", newest)
+    for step in ("keep", "settle", "settle_saved", "settle_one"):
+        monkeypatch.setattr(earlier_turns, step, lambda *_a, **_k: None)
+
+
 def test_a_title_made_from_a_held_question_stays_held_after_the_question_is_gone(hub, monkeypatch):
     def titles():
         return {row["session_id"]: row["title"] for row in hub.follow("sessions", limit=20)}
 
-    monkeypatch.setattr(hub.orch.memory.conversation, "max_turns", 4)
+    _older_messages_are_lost(hub, monkeypatch, 4)
     hub.say("titled", "Zebraclinic diagnosis", "noted", agent="howard")
     hub.say("renamed", "Zebraclinic follow-up", "noted", agent="howard")
     hub.say("open", "Giraffeplan in Bucharest", "noted", agent="jarvis")
@@ -285,7 +295,7 @@ def test_a_name_the_owner_typed_is_held_on_every_continued_copy_that_keeps_a_hel
     second = continued(hub, first, "8d6f0a52-3f6e-4c44-9a39-6f6f0f1b2c63")
     assert HELD in hub.texts(second) and titles()[second] == HELD
     # The rule is the one for the original: the name is shown once no kept message is held.
-    monkeypatch.setattr(hub.orch.memory.conversation, "max_turns", 4)
+    _older_messages_are_lost(hub, monkeypatch, 4)
     for _ in range(5):
         hub.say(second, "The garden is in Bucharest", "noted", agent="jarvis")
     assert HELD not in hub.texts(second) and titles()[second] == "Zebraclinic visits #3"

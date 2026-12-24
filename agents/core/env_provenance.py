@@ -106,9 +106,15 @@ FROM_PROCESS_ONLY = frozenset({"JARVIS_APP_ROOT", "JARVIS_HOME", "JARVIS_MEMORY_
                                # G1 — where the administrator's pins live: a .env the owner
                                # edits must never be able to point it somewhere else
                                "JARVIS_MANAGED_DIR"})
+#: What the program that started the hub says about itself. Only it can know, and the hub asks
+#: before any file is read.
+_BY_THE_STARTER = ("only the program that starts the hub (systemd, s6, a service wrapper, the desktop shell) can know "
+                   "it, and the hub reads it before the .env files: a .env value says nothing true")
 # A name a file may set that the hub also reads before any file can: the file's value
 # reaches only what runs after the load.
 SPLIT_NOTES = {
+    **dict.fromkeys(("NOTIFY_SOCKET", "WATCHDOG_PID", "SYSTEMD_EXEC_PID", "S6_VERSION", "S6_CMD_ARG0",
+                     "NERVA_SERVICE_WRAPPER", "NERVA_DESKTOP_SHELL_PID"), _BY_THE_STARTER),
     "JARVIS_USER_HOME": ("it names the data home and its .env, but when JARVIS_HOME is not set the stores "
                          "the hub opened while it was imported stay under the default root: set it in the "
                          "process environment"),

@@ -29,7 +29,7 @@ from agents.core.app_state import get_orch
 from agents.core.managed_scope import ManagedRefused
 from agents.core.web_helpers import logger, nocache_json
 
-from ._deps import admin_guard
+from ._deps import admin_guard, presented_capability
 from .integrations_setup import (
     WRITE_GUARDS,
     _audit,
@@ -82,7 +82,7 @@ async def _change(req: Request, op: str, provider: str, change, *, key_id: str =
         return _refused(exc)
     denied = _admin_kernel_denial(get_orch(), KIND, "admin:provider_key_pool",
                                   {"op": op, "target": provider, "key_id": key_id},
-                                  req.headers.get("x-capability-token", ""))
+                                  presented_capability(req))
     if denied is not None:
         return nocache_json({"error": "kernel_denied", "detail": f"kernel denied: {denied}"}, status_code=403)
     what = f"provider key pool: {op} {provider}" + (f" key {key_id}" if key_id else "")
