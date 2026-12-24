@@ -241,7 +241,7 @@ PURPOSES = {
                   "set).",
     "EVAL_LIVE": "Also run the golden eval suite through your real local backend in the companion eval gate; it "
                  "fails closed if the lane cannot run.",
-    "EVAL_LIVE_MIN_SCORE": "Score floor of the live eval lane; 0.0 gates on regressions only.",
+    "EVAL_LIVE_MIN_SCORE": "Mean score a live eval run needs to pass, from 0 to 1 (default 0.5).",
     "EVAL_LIVE_MODEL": "Model id the live eval lane runs (no default on purpose: the recorded baseline is per "
                        "model).",
     "FILE_MAX_BYTES": "Largest file in bytes the file tools read or write (default 2000000, minimum 1).",

@@ -1270,6 +1270,43 @@ targets outside `data_root()` are refused by name; a misspelled value stays off
 (AUD-14).
 **Cost:** none when off — the module is only imported by tests.
 
+### `JARVIS_EVAL_LIVE` · `JARVIS_EVAL_LIVE_URL` · `JARVIS_EVAL_LIVE_MODEL` · `JARVIS_EVAL_LIVE_MIN_SCORE`
+
+**Default: OFF.** They configure the live eval gate: the golden dialogues are sent to a real model
+and the replies are scored by fixed rules, without a second model as judge. Start the model server
+first, then run on the owner's computer:
+
+```
+python -m agents.core.observability.companion_eval --live-gate --model <model id>
+```
+
+The command itself needs no flag. It exits with 0 when the run passed, with 1 when it failed or
+could not run (it says which), and with 2 for a floor that is not a number from 0 to 1.
+
+| Variable | Option | Default | What it sets |
+|---|---|---|---|
+| `JARVIS_EVAL_LIVE_MODEL` | `--model` | none | The model id. Without one the gate fails and says so. |
+| `JARVIS_EVAL_LIVE_URL` | `--base-url` | `http://127.0.0.1:1234/v1` (LM Studio) | An OpenAI-compatible server. Ollama is `http://127.0.0.1:11434/v1`. The dialogues are sent there, so a remote address sends them out; they are made up and contain nothing of yours. |
+| `JARVIS_EVAL_LIVE_MIN_SCORE` | `--min-score` | `0.5` | The mean score a run needs. One canned sentence for every question scores 0.46. A variable that is not a number, or is negative, counts as not set. |
+| `JARVIS_EVAL_LIVE` | none | off | `1` makes the scheduled gate (`--ci-gate`) run the live gate too and fail when it fails. |
+
+The command reads these variables from the shell that starts it, not from `.env`.
+
+**When a run passes:** its score reaches the floor, at least one case passed, and no case fails that
+passed in this model's last run that passed. A failed run is never what the next one is compared
+with, so repeating a regression stays red until those cases pass again.
+**What is recorded:** the score, the verdict, the floor and the run it was compared with, in
+`datasets/companion_v1-live-<model>/runs.jsonl` under the eval folder: `JARVIS_EVAL_STORE`, else
+`eval` in the data folder. To start over on purpose, move that file away; the next run then has only
+the floor to reach. A run that could not start is not recorded.
+**The release check** (`python scripts/release_gate.py`) reads the newest recorded live run over all
+models in its `live-eval-evidence` row: PASS when that run passed, FAIL when it failed or when there
+is none, WARN when it passed more than 30 days ago, has no verdict (the advisory `--live-model` lane
+records none) or cannot be read. Run both commands with the same `JARVIS_EVAL_STORE` and data folder;
+a run made with `--store-root` elsewhere is not seen. The row blocks no merge.
+**Cost:** one request to see that the server answers, then one per dialogue (48 today), at your
+model's speed.
+
 ## Wave 2026-09-07 — the front door (HA-5b)
 
 Four variables, three doors. One of them is the exception to this page's rule: it ships
@@ -2051,6 +2088,7 @@ failed query to a second configured provider. **Revert:** unset the variable.
 | `JARVIS_VLM_PRESET` | unset (absolute pixels assumed) | Names a pinned open grounder from `vlm.py:VLM_PRESETS` so `LocalVLMLocator` normalizes 0–1000-relative vs absolute-on-resized coordinates before a click | Right preset = clicks land where the model meant; **wrong** preset = mis-clicks (why it is explicit). Still needs `JARVIS_VLM_MODEL` (`vlm_model_unset`); unknown id → `vlm_preset_unknown` | Unset: the locator assumes absolute pixels on the original screenshot |
 | `JARVIS_ROLE_<NAME>_*` (H277: `DEEP_MODEL`, `VISION_PROVIDER/_MODEL/_BASE_URL`, `VIDEO_*`, `APPROVAL_JUDGE_*`) | unset (`llm/model_roles.py`) | Picks a model per job; the `JARVIS_VLM_*` / `JARVIS_DEEP_MODEL` names stay the fallbacks. `APPROVAL_JUDGE_MODEL` turns on an advisory judge that scores queued tool-call approvals off the request path | The judge sees each queued call's arguments: local by default; remote only with `JARVIS_ROLE_APPROVAL_JUDGE_ALLOW_REMOTE=1`, never under strict-local / `cloud_fallback=never` / safe mode / H378 findings, never for local-policy agents or tainted items. It decides nothing | Unset: roles fall back to the legacy names; no judge |
 | `JARVIS_FAULT_INJECT` | off (`observability/fault_injection.py`) | Arms the in-process failure-injection harness (llm_down / db_corrupt / disk_full / clock_skew) for the **test lane** | `inject()` may patch httpx send, `open()`/`sqlite3.connect` under the data root, and `time.time` inside a `with` block; nothing outside `data_root()` is touched | Unset: nothing is patched. `JARVIS_HARDENED=1` refuses unconditionally (`fault_injection_refused:hardened`) |
+| `JARVIS_EVAL_LIVE` (+ `JARVIS_EVAL_LIVE_URL`, `JARVIS_EVAL_LIVE_MODEL`, `JARVIS_EVAL_LIVE_MIN_SCORE`) | off · LM Studio · none · `0.5` (`observability/companion_eval.py`) | The companion eval gate also runs the golden dialogues through that model, and fails when the run fails or cannot run | Model time; a remote URL receives the made-up dialogues | Unset: the gate checks the golden replies alone |
 | `JARVIS_CHANNEL_PAIRING` | **on** (`channels/pairing.py`) | `0` admits every sender; the boot guard then demands an allowlist or `JARVIS_CHANNEL_OPEN=1` | Off = anyone who finds the bot talks to it | Set back to `1` (or unset) + restart: strangers are held again |
 | `JARVIS_CHANNEL_OPEN` | off (`channels/pairing.py`) | Acknowledges an open chat bot (no allowlist, pairing off) so boot proceeds with a `[SECURITY]` line | Every listed channel answers anyone | Unset + restart: boot refuses until an allowlist or pairing guards the channel |
 | `JARVIS_CA_BUNDLE` | unset (`tls_trust.py`) | Extra CA roots for plugin and model egress (adds only; verification stays on); every set CA variable and certifi validated at start | A root you add is trusted for every plugin fetch and model call — point it at your own proxy's CA, nothing else; a broken CA variable refuses boot with its repair | Unset + restart: back to certifi alone |

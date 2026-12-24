@@ -55,6 +55,7 @@ PASS, WARN, FAIL = "PASS", "WARN", "FAIL"
 # H23.4: live-model eval evidence lanes (companion_eval.live_dataset_name).
 LIVE_EVAL_PREFIX = "companion_v1-live"
 LIVE_EVAL_STALE_DAYS = 30.0
+SOAK_SECONDS = 72 * 3600
 
 
 def _result(tier: str, name: str, status: str, detail: str) -> dict:
@@ -133,12 +134,15 @@ def check_companion_gate(*, runner=None) -> dict:
 
     The ephemeral store keeps the release gate read-only for the repo: the run
     exercises rubric/golden drift and the gate's own machinery without touching
-    (or reading) any persistent baseline.
+    (or reading) any persistent baseline. ``JARVIS_EVAL_LIVE`` is off for it: a live
+    verdict in a store that is thrown away would be lost, and the live-eval-evidence
+    row would go on naming an older one.
     """
+    env = {**os.environ, "JARVIS_EVAL_LIVE": "0", "NERVA_EVAL_LIVE": "0"}
     runner = runner or (
         lambda args: (
             subprocess.run(  # noqa: S603  # nosec B603
-                [sys.executable, *args], cwd=str(REPO)
+                [sys.executable, *args], cwd=str(REPO), env=env
             ).returncode
         )
     )
@@ -158,58 +162,56 @@ def check_companion_gate(*, runner=None) -> dict:
 
 
 def _eval_store_root() -> Path:
-    """Mirror agents.core.paths.data_root() resolution without importing agents."""
+    """Where ``companion_eval --live-gate`` records its runs when no --store-root is given."""
     explicit = os.environ.get("JARVIS_EVAL_STORE", "").strip()
     if explicit:
         return Path(explicit)
-    for env in ("JARVIS_HOME", "JARVIS_MEMORY_DIR"):
-        base = os.environ.get(env, "").strip()
-        if base:
-            return Path(base) / "eval"
-    return REPO / "memory_logs" / "eval"
+    from agents.core.paths import data_path
+
+    return data_path("eval")
+
+
+LIVE_GATE_COMMAND = "python -m agents.core.observability.companion_eval --live-gate --model <id>"
 
 
 def check_live_eval_evidence(*, store_root: Path | None = None, now: float | None = None) -> dict:
-    """Owner row: has the H23.4 live fidelity lane actually run on this box?
+    """Owner row: did the last live-model run (H23.4) on this box pass?
 
-    Reads the recorded live-lane runs straight from the eval store (stdlib
-    only); a recorded run is evidence the owner exercised a real model against
-    the golden suite. Never auto-passes: no runs → FAIL with the exact command.
+    Reads the runs recorded in the live lanes of the eval store. The newest one over all
+    models decides, by the verdict recorded with it; a run without one (the advisory
+    ``--live-model`` lane, or a run from before verdicts were recorded) passes nothing.
     """
+
+    def row(status: str, detail: str) -> dict:
+        return _result("owner", "live-eval-evidence", status, detail)
+
     root = Path(store_root) if store_root is not None else _eval_store_root()
     latest: dict | None = None
     lane = ""
-    datasets_dir = root / "datasets"
-    if datasets_dir.is_dir():
-        for lane_dir in sorted(datasets_dir.iterdir()):
-            if not lane_dir.is_dir() or not lane_dir.name.startswith(LIVE_EVAL_PREFIX):
-                continue
-            runs_file = lane_dir / "runs.jsonl"
-            if not runs_file.is_file():
-                continue
-            for line in runs_file.read_text(encoding="utf-8").splitlines():
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    run = json.loads(line)
-                except ValueError:
-                    continue
-                if latest is None or float(run.get("ts", 0)) > float(latest.get("ts", 0)):
-                    latest, lane = run, lane_dir.name
+    for runs_file in sorted((root / "datasets").glob(f"{LIVE_EVAL_PREFIX}*/runs.jsonl")):
+        try:
+            runs = [json.loads(line) for line in runs_file.read_text(encoding="utf-8").splitlines() if line.strip()]
+            for run in runs:
+                run["ts"] = float(run["ts"])
+        except (OSError, ValueError, TypeError, KeyError) as exc:
+            # The line that is damaged may be the last run.
+            return row(WARN, f"{runs_file} cannot be read ({type(exc).__name__}), so the last live run "
+                             "is unknown; repair or move that file and run the live gate again")
+        for run in runs:
+            if latest is None or run["ts"] >= latest["ts"]:
+                latest, lane = run, runs_file.parent.name
     if latest is None:
-        return _result(
-            "owner",
-            "live-eval-evidence",
-            FAIL,
-            "no live-model eval recorded — run `python -m "
-            "agents.core.observability.companion_eval --live-gate` on the owner box (H23.4)",
-        )
-    age_days = (float(now if now is not None else time.time()) - float(latest.get("ts", 0))) / 86400
-    detail = f"lane {lane}: score {latest.get('score')} · {age_days:.1f}d ago"
+        return row(FAIL, f"no live-model eval recorded — run `{LIVE_GATE_COMMAND}` on the owner box (H23.4)")
+    age_days = (float(now if now is not None else time.time()) - latest["ts"]) / 86400
+    detail = f"lane {lane}: score {latest.get('score')} · floor {latest.get('min_score')} · {age_days:.1f}d ago"
+    verdict = latest.get("verdict")
+    if verdict == FAIL:
+        return row(FAIL, f"the last live run failed — {detail}")
+    if verdict != PASS:
+        return row(WARN, f"the last live run has no verdict — {detail}; run `{LIVE_GATE_COMMAND}`")
     if age_days > LIVE_EVAL_STALE_DAYS:
-        return _result("owner", "live-eval-evidence", WARN, detail + " (stale — re-run)")
-    return _result("owner", "live-eval-evidence", PASS, detail)
+        return row(WARN, detail + " (stale — re-run)")
+    return row(PASS, detail)
 
 
 def check_doc_links(files: list[str] | None = None) -> dict:
@@ -286,6 +288,42 @@ def _owner_row(
     return _result(tier, name, FAIL, missing_detail)
 
 
+def _number(value: object) -> float:
+    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else 0.0
+
+
+def _soak_verdict(report: Path) -> dict:
+    """The verdict that ``soak_report.py`` wrote beside *report*; empty when it cannot be read."""
+    beside = report.with_name(report.stem.replace("soak-report", "soak-verdict") + ".json")
+    try:
+        record = json.loads(beside.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        record = None
+    if not isinstance(record, dict):
+        return {"file": report.name, "unread": beside.name}
+    return {**record, "file": report.name}
+
+
+def soak_evidence(reports: list[Path]) -> tuple[str, str]:
+    """(status, words) of the soak that counts: the newest that was asked for 72 hours.
+
+    A shorter try counts only when there is nothing else, and never passes. The end of the
+    window dates a soak, because the same samples can be graded again later.
+    """
+    records = [_soak_verdict(report) for report in reports]
+    full = [record for record in records if _number(record.get("requested_seconds")) >= SOAK_SECONDS]
+    record = max(full or records, key=lambda one: str(one.get("last_sample") or one.get("generated_at") or ""))
+    if "unread" in record:
+        return WARN, f"{record['file']}: there is no readable {record['unread']} beside it"
+    seconds, verdict = _number(record.get("elapsed_seconds")), record.get("verdict")
+    words = f"{record['file']}: {verdict or 'no verdict'} over {seconds / 3600:.1f} h"
+    if verdict == FAIL:
+        return FAIL, words
+    if record.get("complete") is not True or seconds < SOAK_SECONDS:
+        return WARN, words + " — shorter than 72 h"
+    return (PASS if verdict == PASS else WARN), words
+
+
 def check_owner_and_market(
     *,
     backlog_text: str | None = None,
@@ -303,12 +341,20 @@ def check_owner_and_market(
         )
     ]
     if soak_reports is None:
-        soak_reports = sorted((REPO / "docs" / "research").glob("*soak-report*.md"))
+        soak_reports = [
+            *sorted((REPO / "docs" / "research").glob("*soak-report*.md")),
+            *sorted((REPO / "soak-out").glob("*/*-soak-report.md")),  # soak_report.py --start
+        ]
     soak = _owner_row(rows, "A2", "72h-soak", "72h soak not recorded (Lane A A2)")
-    if soak["status"] == PASS and not soak_reports:
-        soak = _result("owner", "72h-soak", WARN, "A2 ticked but evidence file is absent")
-    elif soak["status"] == FAIL and soak_reports:
-        soak["detail"] += f" (evidence exists: {soak_reports[-1].name})"
+    if not soak_reports:
+        if soak["status"] == PASS:
+            soak = _result("owner", "72h-soak", WARN, "A2 ticked but evidence file is absent")
+    else:
+        graded, words = soak_evidence(soak_reports)
+        if soak["status"] == PASS:
+            soak = _result("owner", "72h-soak", graded, f"{soak['detail']} · {words}")
+        else:
+            soak["detail"] += f" (evidence exists: {words})"
     results.append(soak)
     results.append(
         _owner_row(rows, "A7", "design-partners", "no design partner recorded", tier="market")

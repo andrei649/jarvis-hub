@@ -1274,6 +1274,9 @@ def write_evidence(
         verdict=verdict,
     )
     window = {"requested_seconds": duration, "interval_seconds": interval, "complete": not partial}
+    measured = summary.get("window", {})
+    window |= {"elapsed_seconds": measured.get("elapsed_seconds", 0.0),
+               "first_sample": measured.get("first"), "last_sample": measured.get("last")}
     if run.get("revision"):
         window["revision"] = run["revision"]
     record = {"generated_at": generated_at, "samples": summary.get("samples", 0), **window, **verdict}

@@ -176,8 +176,18 @@ class DatasetStore:
                 out.append(json.loads(line))
         return out
 
-    def record_run(self, name: str, version: int, result: dict) -> str:
-        """Append a run summary (from EvalHarness.run) and return its run_id."""
+    def record_run(
+        self,
+        name: str,
+        version: int,
+        result: dict,
+        judge: Callable[[dict], dict] | None = None,
+    ) -> str:
+        """Append a run summary (from EvalHarness.run) and return its run_id.
+
+        A gate passes *judge*: what it returns for the finished record (its verdict,
+        its floor) is written in the same line, so no run is ever on disk without it.
+        """
         version = _dataset_version(version)
         run_id = uuid.uuid4().hex[:8]
         record = {
@@ -196,6 +206,8 @@ class DatasetStore:
                 for r in result.get("results", [])
             ],
         }
+        if judge is not None:
+            record.update(judge(record))
         self._dir(name).mkdir(parents=True, exist_ok=True)
         with self._runs_file(name).open("a", encoding="utf-8") as fh:
             fh.write(json.dumps(record, ensure_ascii=False) + "\n")
@@ -215,6 +227,13 @@ class DatasetStore:
                 return r
         return None
 
+    def last_passed_run(self, name: str) -> Optional[dict]:
+        """The newest run recorded with a PASS verdict; one without a verdict is not one."""
+        for r in reversed(self._read_runs(name)):
+            if r.get("verdict") == "PASS":
+                return r
+        return None
+
     def compare(self, name: str, run_a: str, run_b: str) -> dict:
         """Diff two runs: per-case regressions/improvements + score delta.
 
@@ -225,6 +244,11 @@ class DatasetStore:
         b = self.get_run(name, run_b)
         if a is None or b is None:
             return {"error": "run not found", "a": run_a, "b": run_b}
+        return self.compare_records(name, a, b)
+
+    @staticmethod
+    def compare_records(name: str, a: dict, b: dict) -> dict:
+        """:meth:`compare` for two records at hand, such as one that is not written yet."""
         a_cases = {c["name"]: c for c in a["cases"]}
         b_cases = {c["name"]: c for c in b["cases"]}
         shared = a_cases.keys() & b_cases.keys()
@@ -236,8 +260,8 @@ class DatasetStore:
         )
         return {
             "dataset": name,
-            "a": {"run_id": run_a, "version": a["version"], "score": a["score"]},
-            "b": {"run_id": run_b, "version": b["version"], "score": b["score"]},
+            "a": {"run_id": a["run_id"], "version": a["version"], "score": a["score"]},
+            "b": {"run_id": b["run_id"], "version": b["version"], "score": b["score"]},
             "score_delta": round(b["score"] - a["score"], 4),
             "regressed": regressed,
             "improved": improved,

@@ -104,3 +104,6 @@ today does not until it is over. The hub is seen every ten minutes, so `hub ran`
 `--json` adds `ready`, which is true when 28 days in a row count and each of their denials is reviewed.
 The 72 hour soak is a separate condition. One command runs it on a private hub with both switches on:
 `python scripts/soak_report.py --start`. The soak workflow does the same with its `kernel` input.
+The release check reads the verdict that this command leaves in `soak-out/`, or beside a report in
+`docs/research/`. Its `72h-soak` row says PASS only when the newest soak that was asked for 72 hours or
+more ran that long with the verdict PASS, and the A2 row of `BACKLOG.md` is ticked.
