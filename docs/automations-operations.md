@@ -189,9 +189,9 @@ for a health check. Doctor is read-only and exits nonzero when it finds a proble
 
 In the job editor, **Delivery** keeps three separate choices.
 
-- **Default owner channel** sends to Telegram. A reminder whose action names a channel goes to that channel instead.
+- **Default owner channel** sends to Telegram: the home chat you set with `/sethome`, else the owner chat. A reminder whose action names a channel goes to that channel instead.
 - **Run history only** sends nothing.
-- **Chosen channels** lists the channels this hub has. Tick up to eight. If nothing is ticked, the result stays in run history.
+- **Chosen channels** lists the channels this hub has and the chats you named (`#dev`). Tick up to eight. If nothing is ticked, the result stays in run history.
 
 A channel that cannot receive results now is marked unavailable, with the reason. It can't be ticked for a new job.
 A saved channel that has since been disconnected stays on the list and ticked until you untick it.
@@ -200,6 +200,7 @@ A saved channel that has since been disconnected stays on the list and ticked un
 ```bash
 nerva jobs create --blueprint reminder --param message=Water --deliver telegram,web
 nerva jobs edit JOB_ID --deliver web
+nerva jobs edit JOB_ID --deliver '#dev'
 nerva jobs edit JOB_ID --deliver none
 nerva jobs edit JOB_ID --deliver default
 ```

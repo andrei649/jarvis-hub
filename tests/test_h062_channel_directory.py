@@ -160,6 +160,21 @@ async def test_a_job_to_an_undeclared_name_fails_and_says_so(rig, tmp_path):
     assert run.status != "ok" and "#dev" in run.summary and telegram.sent == []
 
 
+def test_the_job_picker_lists_the_names_and_says_which_cannot_receive(rig, tmp_path, monkeypatch):
+    orch, telegram, _clock = rig({"channels.directory": DEV})
+    targets = runner(orch, tmp_path).text_delivery.targets
+    names = {row["id"]: row for row in targets()}
+    assert names["#dev"] == {"id": "#dev", "label": "#dev", "ready": True, "reason": None}
+    assert names["telegram"]["ready"] is True
+
+    monkeypatch.setattr(telegram, "delivery_state", lambda: (False, "The channel stopped."))
+    names = {row["id"]: row for row in targets()}
+    assert (names["#dev"]["ready"], names["#dev"]["reason"]) == (False, "The channel stopped.")
+    # A settings store that cannot be read leaves the channels listed, as not ready.
+    monkeypatch.setattr(orch, "get_setting", lambda *_: 1 / 0)
+    assert [(row["id"], row["ready"]) for row in targets()] == [("telegram", False)]
+
+
 async def test_a_name_moved_after_a_failure_stops_the_old_retry(rig, tmp_path):
     """A retry goes to the chat the output was prepared for, or nowhere."""
     from agents.core.channels.delivery_ledger import note_send_failure

@@ -947,7 +947,7 @@ def build_parser() -> argparse.ArgumentParser:
     jobs_create.add_argument("--media-id", action="append", help="opaque artifact ID for an explicit reminder action; repeat up to 8 times")
     jobs_create.add_argument("--options", help='JSON options: repeat, deliver ([] disables delivery); ask jobs accept model/provider pins (configured route only; deterministic compression, no embedding recall)')
     jobs_create.add_argument("--deliver", metavar="CHANNELS",
-                             help="where results go: channel names from jobs doctor separated by commas, "
+                             help="where results go: channel names or '#names' from jobs doctor separated by commas, "
                                   "none (run history only) or default (your owner channel)")
     create_continuity = jobs_create.add_mutually_exclusive_group()
     create_continuity.add_argument("--continuity", dest="continuity", action="store_true", default=None,
@@ -970,7 +970,7 @@ def build_parser() -> argparse.ArgumentParser:
     jobs_edit.add_argument("--media-id", action="append", help="replace reminder attachments; requires --action and explicitly reauthorizes content/owner")
     jobs_edit.add_argument("--options", help="replace advanced options as JSON; model/provider pins use deterministic compression and omit embedding recall")
     jobs_edit.add_argument("--deliver", metavar="CHANNELS",
-                           help="replace where results go and keep the other options: channel names from jobs "
+                           help="replace where results go and keep the other options: channel names or '#names' from jobs "
                                 "doctor separated by commas, none (run history only) or default (your owner channel)")
     edit_continuity = jobs_edit.add_mutually_exclusive_group()
     edit_continuity.add_argument("--continuity", dest="continuity", action="store_true", default=None,

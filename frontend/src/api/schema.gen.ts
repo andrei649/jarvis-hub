@@ -11853,7 +11853,8 @@ export interface paths {
          *     Lists every direct-send channel, whether it is ready and, when it is not, the
          *     missing piece by name (`no owner chat is configured (autonomy.owner_chat_id)`).
          *     Unready channels are listed rather than hidden: an empty list would read as "this
-         *     hub cannot send", which is a different and usually wrong diagnosis.
+         *     hub cannot send", which is a different and usually wrong diagnosis. ``names`` lists
+         *     the names the owner declared (H062); a send takes one in place of a channel.
          */
         get: operations["channels_targets_api_channels_targets_get"];
         put?: never;
@@ -11875,7 +11876,8 @@ export interface paths {
         put?: never;
         /**
          * Channels Send
-         * @description H018/H480 — send one message to a configured destination.
+         * @description H018/H480 — send one message to a configured destination: a channel id, or a name the
+         *     owner declared (``#dev``, H062).
          *
          *     Admin-guarded and reversible-tier: a bare outbound message to the owner's own
          *     channel does not queue for approval, so the IntentLog record is its only trace and

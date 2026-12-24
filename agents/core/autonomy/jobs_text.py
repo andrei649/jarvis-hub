@@ -105,11 +105,16 @@ class ScheduledText:
     def targets(self):
         """The destinations a job can name, for the picker and ``nerva jobs --deliver``.
 
-        Telegram is always listed: it is where a job without a delivery list sends. A
+        Telegram is always listed: it is where a job without a delivery list sends. The
+        owner's names (``#dev``, H062) follow the channels. A
         reason states a condition only, never the owner's chat or a channel's settings.
         """
-        rows = []
-        for name in sorted({"telegram", *(getattr(self.runner._orch, "channels", None) or {})}):
+        rows, orch = [], self.runner._orch
+        try:
+            named = [f"#{name}" for name in directory.names(getattr(orch, "get_setting", None))]
+        except Exception:  # an unreadable store; the Telegram row below says so
+            named = []
+        for name in [*sorted({"telegram", *(getattr(orch, "channels", None) or {})}), *named]:
             try:
                 adapter, owner = self.destination(name)
                 reason = self.destination_problem(name, (adapter, owner))
