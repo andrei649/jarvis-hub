@@ -524,8 +524,8 @@ KANBAN_CREATE_SCHEMA = _schema(
         },
         "goal_mode": _prop("boolean", (
                 "Run the dispatched worker in a goal loop. When true, "
-                "after each turn an auxiliary judge checks the worker's "
-                "response against this card's title/body; if the work "
+                "an auxiliary judge checks the worker's hand-off "
+                "against this card's title/body; if the work "
                 "isn't done and budget remains, the worker keeps going "
                 "in the same session until the judge agrees it's "
                 "complete (or the goal-turn budget is exhausted, which "
@@ -538,10 +538,10 @@ KANBAN_CREATE_SCHEMA = _schema(
             "PR tasks cannot complete until repository-required exact-head CI passes. On publication pass metadata.published_pr."
         )),
         "goal_max_turns": _prop("integer", (
-                "Turn budget for goal_mode workers. Caps how many "
-                "continuation turns the worker may take before the task "
-                "is blocked for review. Ignored unless goal_mode is "
-                "true. Defaults to the goal-engine default (20)."
+                "Turn budget for goal_mode workers, 1 to 50. Caps how many "
+                "turns the worker may take, and how many hand-offs the "
+                "judge may refuse, before the task is blocked for review. "
+                "Ignored unless goal_mode is true. Defaults to 20."
         )),
         "model": _prop("string", (
                 "Pin the dispatched worker to this model instead of "

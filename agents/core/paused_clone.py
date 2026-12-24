@@ -142,6 +142,7 @@ def _hold(root: Path, report: Report, moved: _Paths) -> None:
     _stored_keys(root, report, values)
     _other_settings(root, report, values, moved)
     _workspace(root, report)
+    _board_subscriptions(root, report)
     for relative, what in _FILES.items():
         path = root / relative
         if path.is_dir():
@@ -481,6 +482,17 @@ def _other_settings(root: Path, report: Report, values: _Values, moved: _Paths) 
             elif moved(value) != value:
                 conn.execute("UPDATE settings SET value=? WHERE category=? AND key=?", (moved(value), category, key))
                 report.moved.append(f"{category}.{key}")
+
+
+def _board_subscriptions(root: Path, report: Report) -> None:
+    """Which board cards the owner's chat hears about: the original says it, not the copy too."""
+    gone = 0
+    for path in (root / "kanban" / "kanban.db", *(root / "kanban" / "kanban" / "boards").glob("*/kanban.db")):
+        with _database(path) as conn:
+            if conn is not None and _has(conn, "kanban_notify_subs"):
+                gone += conn.execute("DELETE FROM kanban_notify_subs").rowcount
+    if gone:
+        report.left_out.append(_count(gone, "board card's updates", "board cards' updates") + " to the owner's chat")
 
 
 def _workspace(root: Path, report: Report) -> None:

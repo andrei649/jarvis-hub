@@ -9,6 +9,7 @@ import sqlite3
 import time
 from dataclasses import asdict
 
+from . import judge
 from .upstream import kanban_db as kb
 from .upstream import projects_db as pdb
 from .workspaces import plan_workspace
@@ -98,7 +99,7 @@ def prepare(conn, task, *, resume=None, prompt_suffix=""):
         ).fetchone()
         if existing:
             return dict(existing, title=inputs["task"]["title"])
-        prompt = kb.build_worker_context(conn, task.id) + prompt_suffix
+        prompt = kb.build_worker_context(conn, task.id) + judge.note_for_worker(kb.get_task(conn, task.id)) + prompt_suffix
         if len(prompt.encode()) > 512_000:
             raise ValueError("board context exceeds the bounded worker prompt")
         identifier = secrets.token_hex(16)

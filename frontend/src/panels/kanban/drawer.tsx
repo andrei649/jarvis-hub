@@ -52,6 +52,9 @@ function eventText(event: KanbanEvent): string {
     case 'scheduled': return `Scheduled${typeof data.wake_at === 'number' ? ` until ${showDateTime(data.wake_at * 1000)}` : ''}${str('reason') ? ` · ${str('reason')}` : ''}`;
     case 'deadline_woken': return `Its date came${str('status') ? ` → ${str('status')}` : ''}`;
     case 'archived': return 'Archived';
+    case 'goal_judged': return (data.passed === true ? 'The judge agreed' : data.judged === false ? 'Nobody could judge it' : 'The judge asked for more')
+      + (str('reason') ? ` · ${str('reason')}` : '');
+    case 'goal_accepted': return 'Accepted without the judge';
     case 'reprioritized': return `Priority changed to ${data.priority ?? '?'}`;
     default: return [event.kind.replace(/_/g, ' '), ...Object.entries(data).filter(([, v]) => v != null && typeof v !== 'object').map(([key, v]) => `${key}=${String(v)}`)].join(' · ');
   }
@@ -116,6 +119,7 @@ function TaskDetails({
   const [reassignTarget, setReassignTarget] = useState('');
   const [workerReason, setWorkerReason] = useState('');
   const [wakeAt, setWakeAt] = useState('');
+  const [handOff, setHandOff] = useState('');
   useEffect(() => setWakeAt(''), [id]);
   const [taskEstimate, setTaskEstimate] = useState<TaskEstimate | null>(null);
   const [linkDir, setLinkDir] = useState<'parent' | 'child'>('parent');
@@ -336,6 +340,19 @@ function TaskDetails({
     } catch (e) { setError(errText(e)); }
     finally { setBusy(false); }
   };
+  /** A goal card: to its judge, or done on the owner's word. A refusal is a verdict to read, so the card is read again. */
+  const handIn = async (accept: boolean) => {
+    await mutate(() => api.patchTask(slug, id, {
+      status: 'done', ...(handOff.trim() ? { summary: handOff.trim() } : {}), ...(accept ? { accept_unjudged: true } : {}),
+    }), () => setHandOff(''));
+    const request = ++serial.current;
+    try {
+      const next = await api.fetchTask(slug, id);
+      if (request === serial.current) setDetail(next);
+    } catch { /* the message of the hand-in stays; the next poll reads the card */ }
+  };
+  const channelOff = homeChannels?.channels?.find(ch => ch.platform === channelPlatform && ch.configured === false);
+  const lateUpdate = homeChannels?.updates?.find(update => update.state === 'waiting' || update.state === 'unknown');
   const refreshModels = async () => {
     if (!('fetchModelOptions' in api)) return;
     setBusy(true); setError('');
@@ -451,6 +468,17 @@ function TaskDetails({
           </form>
           <p className="kb-muted">{k.ui.wakeDateNote}</p>
         </Section>}
+        {task.goal_mode && <Section title={k.ui.goalSection}>
+          <div>{!task.goal_verdict ? k.ui.goalNoVerdict : task.goal_verdict.passed ? k.ui.goalAgreed : task.goal_verdict.judged ? k.ui.goalRefused : k.ui.goalUnjudged}</div>
+          {task.goal_verdict?.reason && <p>{task.goal_verdict.reason}</p>}
+          {['ready', 'blocked', 'review'].includes(task.status) && <>
+            <label>{k.ui.goalWhatWasDone}<textarea value={handOff} onChange={e => setHandOff(e.target.value)} /></label>
+            <div className="kb-inline-actions">
+              <button type="button" disabled={busy || (!handOff.trim() && task.status !== 'review')} onClick={() => void handIn(false)}>{k.ui.goalHandIn}</button>
+              <button type="button" disabled={busy || (!handOff.trim() && task.status !== 'review' && !task.goal_verdict)} onClick={() => void handIn(true)}>{k.ui.goalAccept}</button>
+            </div>
+          </>}
+        </Section>}
         <Section title={k.assignee}>
           <select aria-label={k.ui.assignProfile} value={task.assignee || ''} disabled={busy} onChange={e => { setReassignTarget(e.target.value); submitReassign(e.target.value); }}>
             <option value="">{k.ui.unassignedCap}</option>
@@ -494,6 +522,8 @@ function TaskDetails({
         </Section>
         <Section title={k.ui.notifications}>
           {channelsNote && <div className="kb-muted">{channelsNote}</div>}
+          {channelOff && <div className="kb-muted">{k.ui.updatesOff}{channelOff.reason ? `: ${channelOff.reason}` : ''}</div>}
+          {lateUpdate && <div className="kb-muted">{lateUpdate.state === 'waiting' ? k.ui.updateWaiting : k.ui.updateUnknown}</div>}
           {!!homeChannels?.subscribed?.length && <div className="kb-muted">Subscribed: {homeChannels.subscribed.join(', ')}</div>}
           <label>{k.ui.channelLabel}
             <select aria-label="Notification channel" value={channelPlatform} onChange={e => setChannelPlatform(e.target.value)}>

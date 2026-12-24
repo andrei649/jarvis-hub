@@ -251,6 +251,7 @@ export function NewTaskDialog({
   const [assignee, setAssignee] = useState(''); const [skills, setSkills] = useState(''); const [parent, setParent] = useState('');
   const [modelOverride, setModelOverride] = useState(''); const [providerOverride, setProviderOverride] = useState(''); const [reasoningEffort, setReasoningEffort] = useState('');
   const [draftEstimate, setDraftEstimate] = useState<TaskEstimate | null>(null); const [estimating, setEstimating] = useState(false);
+  const [goalMode, setGoalMode] = useState(false); const [goalTurns, setGoalTurns] = useState('20');
   const [busy, setBusy] = useState(false); const [error, setError] = useState('');
   const assigneeOptions = useMemo(() => {
     const seen = new Set<string>();
@@ -279,6 +280,7 @@ export function NewTaskDialog({
         ...(modelOverride.trim() ? { model_override: modelOverride.trim() } : {}),
         ...(providerOverride.trim() ? { provider_override: providerOverride.trim() } : {}),
         ...(reasoningEffort.trim() ? { reasoning_effort: reasoningEffort.trim() } : {}),
+        ...(goalMode ? { goal_mode: true, goal_max_turns: Number(goalTurns) } : {}),
       });
       if (result.task && result.task.status !== target) await api.patchTask(slug, result.task.id, {status: target});
       onCreated();
@@ -310,7 +312,8 @@ export function NewTaskDialog({
           <label>{k.ui.reasoningEffort}<select aria-label={k.ui.reasoningEffort} value={reasoningEffort} onChange={e => setReasoningEffort(e.target.value)}><option value="">{k.ui.inheritCap}</option><option value="none">none</option><option value="low">low</option><option value="medium">medium</option><option value="high">high</option></select></label>
         </div>
       </details>
-      <label className="kb-disabled"><input type="checkbox" disabled />{k.ui.goalModeUnavailable}</label>
+      {!['review', 'done'].includes(target) && <label><input type="checkbox" checked={goalMode} onChange={e => setGoalMode(e.target.checked)} />{k.goalMode}</label>}
+      {goalMode && <label>{k.ui.goalTurns}<input type="number" required min={1} max={50} value={goalTurns} onChange={e => setGoalTurns(e.target.value)} /></label>}
       {error && <div role="alert" className="kb-alert">{error}</div>}
       <footer><button type="button" onClick={onClose}>{k.cancel}</button><button type="submit" disabled={!title.trim() || busy}>{busy ? k.creating : k.createTask}</button></footer>
     </form>

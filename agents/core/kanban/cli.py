@@ -5,11 +5,12 @@ from __future__ import annotations
 import argparse
 import asyncio
 import sqlite3
+import sys
 from pathlib import Path
 
 from agents.core.paths import data_path
 
-from . import dispatcher
+from . import dispatcher, judge, notifier
 from .cli_parser import build_parser
 from .cli_upstream import boards, handlers, ops
 from .cli_upstream.board_selection import selected_board
@@ -63,8 +64,7 @@ def _owner(principal) -> bool:
 
 
 _UNBOUND = frozenset({
-    "swarm", "claim", "gc", "specify", "decompose",
-    "notify-subscribe", "notify-unsubscribe", "heartbeat",
+    "swarm", "claim", "gc", "specify", "decompose", "heartbeat",
 })
 #: These would run until stopped, and a command here answers once. What does their work instead.
 _ENDLESS = {
@@ -110,8 +110,7 @@ def _preflight(args, context):
             if args.body_file == "-":
                 return "kanban create: stdin body adapter is not bound"
             require_scoped_path(Path(args.body_file))
-        if args.goal_mode or args.goal_max_turns is not None:
-            return "kanban create: goal adapter is not bound"
+        judge.check_turns(args.goal_mode, args.goal_max_turns)
         if args.skills:
             return "kanban create: worker skill injection adapter is not bound"
         if args.completion_contract not in (None, "local-only"):
@@ -160,13 +159,47 @@ def _preflight(args, context):
                 task = kb.get_task(conn, tid)
                 if task is None:
                     continue
-                if task.goal_mode:
-                    return f"kanban {action}: goal judge adapter is not bound"
+                if getattr(args, "accept", False) and not task.goal_mode:
+                    return f"kanban complete --accept: {tid} has no judge, so there is nothing to accept. Leave --accept out"
                 if task.workspace_path:
                     return f"kanban {action}: workspace cleanup adapter is not bound"
                 if task.completion_contract not in (None, "local-only"):
                     return f"kanban {action}: GitHub/PR acceptance adapter is not bound"
     return None
+
+
+async def _hand_in(orch, args, handler) -> int:
+    """``complete`` and ``request-review``, card by card: a goal card goes through its judge."""
+    ids = list(dict.fromkeys(args.task_ids)) if args.kanban_action == "complete" else [args.task_id]
+    if len(ids) > 1 and (args.summary or args.metadata):
+        return int(handler(args) or 0)                       # the donor's refusal: these belong to one card
+    failed = 0
+
+    def record_on(write):
+        with kb.connect_closing() as conn:
+            return write(conn)
+
+    for tid in ids:
+        one = argparse.Namespace(**vars(args))
+        if args.kanban_action == "complete":
+            one.task_ids = [tid]
+            if args.accept:
+                one._nerva_goal = judge.accepts()
+                if not (args.summary or args.result):
+                    with kb.connect_closing() as conn:
+                        one.summary = (judge.last_verdict(conn, tid) or {}).get("hand_off")
+
+        def act(goal, one=one):
+            if goal is not None:
+                one._nerva_goal = goal
+            return int(handler(one) or 0)
+
+        try:
+            failed |= await judge.hand_in(getattr(orch, "llm_router", None), act, record_on)
+        except judge.NotDone as exc:
+            failed |= _err(f"kanban {args.kanban_action}: {tid}: {exc}")
+            emit(f"`nerva kanban complete {tid} --accept` accepts it without the judge.", file=sys.stderr)
+    return failed
 
 
 async def _take_back(orch, args, board) -> tuple[int, bool]:
@@ -347,7 +380,12 @@ async def execute_command(orch, argv, principal, session_id=None, profile="owner
                     handler = handlers._HANDLERS.get(action)
                     if handler is None:
                         return _refused("unknown_action", code=2)
-                    code = int(handler(args) or 0)
+                    if action in {"complete", "request-review"}:
+                        code = await _hand_in(orch, args, handler)
+                    elif action.startswith("notify-"):
+                        code = notifier.command(orch, args)
+                    else:
+                        code = int(handler(args) or 0)
                 return _result(code, out.getvalue(), err.getvalue(), "command_failed" if code else None)
             except (ValueError, PermissionError, RuntimeError, NotImplementedError, OSError,
                     sqlite3.Error) as exc:                       # the board's file is damaged, or locked for too long

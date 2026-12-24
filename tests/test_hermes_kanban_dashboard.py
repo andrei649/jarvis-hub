@@ -260,7 +260,9 @@ def test_unbound_effects_and_scope(tmp_path):
     client = _client(tmp_path)
     task_id = client.post("/api/kanban/tasks", json={"title": "safe", "triage": True}).json()["task"]["id"]
     assert client.post("/api/kanban/tasks", json={"title": "unsafe", "workspace_kind": "worktree"}).status_code == 400
-    assert client.post("/api/kanban/tasks", json={"title": "goal", "goal_mode": True}).status_code == 503
+    goal = client.post("/api/kanban/tasks", json={"title": "goal", "goal_mode": True}).json()["task"]
+    unjudged = client.patch(f"/api/kanban/tasks/{goal['id']}", json={"status": "done", "summary": "done"})
+    assert unjudged.status_code == 409 and "no local model" in unjudged.json()["detail"]
     assert client.post(f"/api/kanban/tasks/{task_id}/specify", json={}).status_code == 503
     assert client.post(f"/api/kanban/tasks/{task_id}/reclaim", json={}).status_code == 422
     assert client.post("/api/kanban/boards/import", json={"archive": "/tmp/archive.tar.gz"}).status_code == 403

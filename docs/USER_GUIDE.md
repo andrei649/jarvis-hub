@@ -449,6 +449,37 @@ and **back up** (`POST /api/admin/backup`, encrypted; keep a copy of the key the
 for what (optionally) leaves the machine, and [SECURITY.md](../SECURITY.md) /
 [THREAT_MODEL.md](THREAT_MODEL.md) for the defenses.
 
+### Let a judge decide when a card is done
+
+Tick **Goal mode** when you create a card (`nerva kanban create "Monthly report" --goal --assignee jarvis`)
+and write in the description what the result must have. The worker cannot finish such a card by itself.
+What it hands in is read by a judge: one request to a model on this computer, which gets the card, the
+hand-off and the names of the attached files, and nothing of the worker's conversation. If something is
+missing, the worker gets the reason and goes on. After 20 turns or 20 refused hand-offs (or the number you
+chose, 1 to 50) the card stops and waits for you.
+
+- What you hand in goes to the same judge, on the card's page (**Judge**), with `nerva kanban complete`, or in
+  a move of several cards.
+- The judge reads words. It does not open files or run anything, so it can be wrong.
+- When no local model answers, the card is not done; it waits for you. **Accept without the judge**
+  (`nerva kanban complete <card> --accept`) finishes it on your word, and the card's history says so.
+- The model is the one you set for side questions (`JARVIS_AUX_ONESHOT_MODEL`), else your active local model.
+
+### Hear on Telegram how a card goes on
+
+Press **Subscribe channel** on the card, or `nerva kanban notify-subscribe <card>`. You get one message when
+the card is done, stops and waits for you, gives up after failed attempts, is ready for review or is sent
+back; several changes since the last message come together. Cards that depend on it, and cards its worker
+makes, are subscribed too.
+
+- Messages go to your home channel, or to your own chat with Nerva. A chat you gave a name can have its own
+  subscription: `--chat-id '#dev'`. No other chat can be named.
+- They wait during your quiet hours and while the emergency stop is on.
+- A message that did not arrive is tried again. One that may have arrived (Telegram did not answer) is not
+  sent twice; the card and `nerva kanban notify-list` say so.
+- The message has the card's title and the first words of the result or reason. For a card of an agent that
+  never leaves this computer (Frigga, Ultron, Howard) it says only that something changed.
+
 ### Move a board to another computer
 
 1. On the old computer: `nerva kanban boards export` (or **Export board** in the board's menu). It can

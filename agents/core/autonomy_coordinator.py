@@ -201,6 +201,7 @@ class AutonomyCoordinator:
         self._orch = orchestrator
         self._kanban_dispatcher = None
         self._kanban_network_adapter = None
+        self._board_updates = None
         self._reason_windows = {}
         self._reason_prompts = {}
         self._reason_clock = time.monotonic
@@ -215,6 +216,15 @@ class AutonomyCoordinator:
 
             self._kanban_dispatcher = KanbanDispatcher(self._orch)
         return self._kanban_dispatcher
+
+    def board_updates(self):
+        """What tells the owner about the cards a chat subscribed to."""
+        dispatcher = self.kanban_dispatcher()
+        if self._board_updates is None or self._board_updates.dispatcher is not dispatcher:
+            from .kanban.notifier import BoardUpdates
+
+            self._board_updates = BoardUpdates(dispatcher)
+        return self._board_updates
 
     def kanban_network(self):
         """Share the URL approval adapter between ToolRPC and queued execution."""
@@ -631,8 +641,9 @@ class AutonomyCoordinator:
 
     async def watch_boards(self):
         """Look after the Kanban boards once a tick: lost workers, parked cards whose date has come,
-        cards that no longer wait for another one (H037). Apart from :meth:`loop`, which waits for
-        the work it starts: a card's date comes while a worker is busy too. It starts no work."""
+        cards that no longer wait for another one (H037), and what subscribers have not heard (H323).
+        Apart from :meth:`loop`, which waits for the work it starts: a card's date comes while a worker
+        is busy too. It starts no work."""
         while True:
             await asyncio.sleep(autonomy_tick_seconds(self._orch))
             from agents.core import estop
@@ -641,6 +652,7 @@ class AutonomyCoordinator:
             try:
                 if self._orch.get_setting("llm.kanban", False) is True:
                     await self.kanban_dispatcher().watch()
+                    await self.board_updates().deliver()
             except Exception:
                 logger.warning("The Kanban boards could not be looked after", exc_info=True)
 
@@ -2021,6 +2033,7 @@ class AutonomyCoordinator:
             session_id=lambda: str(getattr(self._orch, "session_id", "") or "") or None,
             profiles=lambda: tuple(getattr(self._orch, "agents", {}) or {}),
             network=self.kanban_network,
+            router=lambda: getattr(self._orch, "llm_router", None),
         )
 
         def _agent_tool_patterns(agent_id):
@@ -2274,6 +2287,7 @@ class AutonomyCoordinator:
         # gated unless declared read-only, output fenced as untrusted; a built-in name
         # is reserved against them on every sync. The loop syncs at each turn's start.
         from .mcp.model_bridge import MCPModelBridge
+        from .kanban.judge import HAND_IN_SECONDS
         from .mcp.schema_normalize import PROVIDER_NAME_PREFIX
         from .tool_search import config_from_settings as tool_search_config
 
@@ -2295,8 +2309,10 @@ class AutonomyCoordinator:
                                     "delegate_task": _get_setting("llm.tool_loop_subagent_spawn_cap", 50)},
             # H400 — one delegate_task call waits for its sub-agents: its deadline is the
             # child timeout plus a grace (the manager cancels a slow child first).
+            # H323: a goal card is handed in through a judge, a local model that may be slow.
             tool_timeouts=lambda: {"delegate_task": loop_timeout_seconds(
-                getattr(self._orch, "subagents", None))},
+                getattr(self._orch, "subagents", None)),
+                "kanban_complete": HAND_IN_SECONDS, "kanban_request_review": HAND_IN_SECONDS},
             stall_halt_enabled=lambda: _get_setting("llm.tool_loop_stall_halt_enabled", False) is True,
             # H298 — an oversized tool result is spilled to disk instead of being
             # thrown away, and the caps scale to the model's real context window.

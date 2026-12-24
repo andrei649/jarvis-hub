@@ -514,6 +514,7 @@ async def run_oneshot(
     max_tokens: int = DEFAULT_ONESHOT_TOKENS, temperature: float = 0.2,
     on_token: Callable[[str], Awaitable[None] | None] | None = None,
     private_direct: bool = False, recover_reasoning: bool = False, prefer_no_think: bool = False,
+    on_model: Callable[[str], None] | None = None,
 ) -> str:
     """One stateless side call on the auxiliary rail (Hermes' ``run_oneshot``).
 
@@ -528,6 +529,7 @@ async def run_oneshot(
     ``on_token`` streams the answer through the same guarded scope. ``private_direct``
     requires the approved loopback adapter and checks the final unstreamed request;
     Ollama uses its atomic ``:local`` selector so remote aliases cannot answer.
+    ``on_model`` is told which model answered.
     """
     if not isinstance(purpose, str) or _PURPOSE.fullmatch(purpose) is None:
         raise AuxiliaryConfigError("one-shot purpose must be a short lowercase label")
@@ -571,6 +573,8 @@ async def run_oneshot(
         _record_oneshot(purpose, prompt_chars=prompt_chars, max_tokens=max_tokens,
                         model=model, answered=False)
         raise
+    if on_model is not None and model is not None:
+        on_model(model)
     _record_oneshot(purpose, prompt_chars=prompt_chars, max_tokens=max_tokens,
                     model=model, answered=True)
     return answer

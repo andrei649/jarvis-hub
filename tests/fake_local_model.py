@@ -12,7 +12,8 @@ from types import SimpleNamespace
 @contextlib.contextmanager
 def fake_local_model(*, model: str = "synthetic-model", reply: str = "ready", status: int = 200,
                      ollama: bool = False):
-    """Yield ``url`` and the ``requests`` the server saw, as ``(path, body)`` pairs."""
+    """Yield ``url`` and the ``requests`` the server saw, as ``(path, body)`` pairs. *reply* may be
+    a function of the request's body."""
     seen: list[tuple[str, dict]] = []
 
     class Handler(BaseHTTPRequestHandler):
@@ -39,20 +40,21 @@ def fake_local_model(*, model: str = "synthetic-model", reply: str = "ready", st
             seen.append((self.path, body))
             if status != 200:
                 return self._answer(status, b'{"error": "synthetic failure"}')
+            said_now = reply(body) if callable(reply) else reply
             if ollama:
-                said = {"message": {"content": reply}} if self.path == "/api/chat" else {"response": reply}
+                said = {"message": {"content": said_now}} if self.path == "/api/chat" else {"response": said_now}
                 return self._answer(200, json.dumps({
                     **said, "done": True, "prompt_eval_count": 7, "eval_count": 2}).encode())
             usage = {"prompt_tokens": 7, "completion_tokens": 2, "total_tokens": 9}
             if body.get("stream"):
-                parts = [{"choices": [{"index": 0, "delta": {"content": reply}, "finish_reason": None}]},
+                parts = [{"choices": [{"index": 0, "delta": {"content": said_now}, "finish_reason": None}]},
                          {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}], "usage": usage}]
                 lines = "".join(f"data: {json.dumps(part)}\n\n" for part in parts) + "data: [DONE]\n\n"
                 return self._answer(200, lines.encode(), "text/event-stream")
             return self._answer(200, json.dumps({
                 "model": model, "usage": usage,
                 "choices": [{"index": 0, "finish_reason": "stop",
-                             "message": {"role": "assistant", "content": reply}}]}).encode())
+                             "message": {"role": "assistant", "content": said_now}}]}).encode())
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)

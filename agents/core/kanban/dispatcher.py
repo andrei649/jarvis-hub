@@ -22,7 +22,7 @@ from agents.core.maintenance_commands import _finish_worker_before_cancellation
 from agents.core.paths import data_path
 from agents.core.tool_profiles import classify_turn
 
-from . import child_resume, child_store, wakes
+from . import child_resume, child_store, judge, wakes
 from . import dispatch_store as store
 from .context import KanbanContext, kanban_scope, require_mutation
 from .upstream import kanban_db as kb
@@ -985,6 +985,34 @@ class KanbanDispatcher:
             finally:
                 kbc._unlock(handle)
 
+    async def _turns(self, run, claimed, board, *, prompt, **who):
+        """The one turn of a worker. On a goal card, turns in the same conversation until the card is
+        handed in or parked, as many as the approved prompt says; then the card waits for the owner."""
+        if not claimed.goal_mode:
+            return await run(self.orch, prompt=prompt, **who)
+        turns = judge.turns_of(claimed)
+        for turn in range(1, turns + 1):
+            broke = None
+            try:
+                output = await run(self.orch, prompt=prompt if turn == 1 else judge.continue_prompt(turn, turns), **who)
+            except asyncio.CancelledError:
+                judge.withdraw(claimed.id, claimed.current_run_id)
+                raise
+            except Exception as exc:                        # its time may have run out while the judge was reading
+                broke, output = exc, "The turn ended before the judge answered."
+            await judge.settled(claimed.id, claimed.current_run_id)
+            with kb.connect_closing(board=board) as conn:
+                ended = kb.get_run(conn, claimed.current_run_id)
+                if ended is None or ended.ended_at is not None:
+                    return output
+                if broke is not None:
+                    raise broke
+                if turn == turns:
+                    kb.block_task(conn, claimed.id, kind="needs_input", expected_run_id=claimed.current_run_id,
+                                  reason=f"The card took its {turns} turns and was not finished. Read what the worker "
+                                         "did, then change the card or let it go on.")
+        return output
+
     async def _execute_locked(self, task, worker, queue, recovery_identity):
         payload = task.payload or {}
         board, sid = payload.get("board"), payload.get("submission_id")
@@ -1054,11 +1082,9 @@ class KanbanDispatcher:
                                     )
                                     stopper = group.create_task(stop_when_reclaimed())
                                     try:
-                                        output = await run(
-                                            self.orch,
-                                            prompt=record["prompt"],
-                                            agent_id=task.agent,
-                                            session_id=worker_session,
+                                        output = await self._turns(
+                                            run, claimed, board, prompt=record["prompt"],
+                                            agent_id=task.agent, session_id=worker_session,
                                         )
                                     finally:
                                         heartbeat.cancel()

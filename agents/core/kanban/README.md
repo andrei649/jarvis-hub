@@ -70,12 +70,32 @@ and atomically settles the same running queue execution as failed, so new work
 does not wait for crash recovery. A successor or externally settled queue row
 is preserved; unavailable storage retains the existing crash-reaper fallback.
 
-This is an integration in progress. Proposing by itself on boards other than the default, FileScope workspaces/projects, goal judging,
-channel delivery and the board/dashboard/native
-consumers still need their Nerva bindings. Unsupported effects return errors;
+This is an integration in progress. Proposing by itself on boards other than the default, FileScope workspaces/projects
+and the native consumers still need their Nerva bindings. Unsupported effects return errors;
 the private upstream launcher/Git implementations are not activated. Dead
 launcher bodies after explicit unresolved seams were removed; the pinned
 reference remains the source for the remaining adapters.
+
+**A goal card is finished by a judge** (`judge.py`, H323). The rule is `judge.settle`, called inside the write
+transaction of `complete_task` and `request_review`: it raises `VerdictNeeded` unless the caller holds a verdict
+(`goal_judged` event) on exactly this hand-off (card text, attachments, summary, result, metadata, run) that nothing
+used yet, or the owner's acceptance (`goal_accepted`). Whoever calls these two through a door goes through
+`judge.hand_in`, which asks the model and calls again: the board tools, the CLI and `/kanban`, the task PATCH and
+the bulk move. A new door that does not is refused, not waved through. The judge is one `run_oneshot` on the strict
+local rail in an empty context, so a card's model pin or effort does not reach it. No answer, or no single JSON
+verdict, is not a yes. A worker whose hand-off nobody could judge, or that spent its refusals, is blocked
+(`needs_input`); a turn that ends without a hand-in is followed by another in the same conversation
+(`KanbanDispatcher._turns`), up to `goal_max_turns` and within the card's runtime limit. A hand-in outlives the turn that
+made it, since a turn has two minutes by default and a judge may be slower; `_turns` waits for it (`judge.settled`). `accept_unjudged` and
+`complete --accept` exist for the owner only; no tool has them.
+
+**Updates** (`notifier.py`, H323) go out from `watch_boards()`, after the watch. A `kanban_notify_subs` row holds a
+name in `chat_id` (`home` or `#name` of `channels.directory`), never a chat; the chat is resolved when a message
+leaves. `_claim` moves the donor's cursor and writes `sending` to `nerva_board_updates` in one write; `_settle` puts
+the cursor back only after a refusal that proves non-delivery and waits longer each time (up to an hour). A pass
+holds `nerva-host-updates.dispatch.lock`, so a `sending` it finds belongs to a dead hub: it becomes `unknown` and is
+not sent again. The donor's wake modes (`notify+wake`, `wake`) are refused. Subscriptions of cards that were done or
+blocked for 30 days are removed once a day.
 
 A dispatch pass has four phases: reclaim, wake, promote, propose. The first three are
 `KanbanDispatcher.watch()`: every board, off the event loop, whenever `llm.kanban` is on, whatever

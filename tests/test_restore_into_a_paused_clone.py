@@ -138,6 +138,13 @@ with contextlib.closing(sqlite3.connect(root / "work_runs.db")) as conn:
     conn.execute("INSERT INTO runs (id, goal_id, title, status, approved_by, budget, started_at, updated_at, "
                  "deadline_at, fingerprint) VALUES ('r1','g1','Run','working','owner','{}',1,1,9e9,'f')")
     conn.commit()
+from agents.core.kanban.context import KanbanContext, kanban_scope
+from agents.core.kanban.upstream import kanban_db as kb
+with kanban_scope(KanbanContext(root / "kanban", "owner", can_mutate=True)):
+    kb.create_board("work")
+    for board in ("default", "work"):
+        with kb.connect_closing(board=board) as conn:
+            kb.add_notify_sub(conn, task_id=kb.create_task(conn, title="Card", assignee="jarvis"), platform="telegram", chat_id="home")
 souls = root / "souls" / "stark"
 souls.mkdir(parents=True)
 (souls / "HEARTBEAT.local.md").write_text("---\\nagent: stark\\ncadence: interval:3600\\n---\\nMine\\n", encoding="utf-8")
@@ -236,7 +243,7 @@ def test_the_command_says_what_it_paused_and_what_it_left_out(made):
     assert f"job Paused ({ids['Paused']}): it was paused already (holiday)" in said
     for item in ("TELEGRAM_BOT_TOKEN in .env", "AUTONOMY_OWNER_CHAT_ID in .env", "autonomy.owner_chat_id",
                  "channels.directory", "stored key TELEGRAM_BOT_TOKEN", "sender_pairing.json", "tokens",
-                 "1 held or unfinished delivery", "2 open tasks", "SPARE_BOT in .env"):
+                 "2 board cards' updates to the owner's chat", "1 held or unfinished delivery", "2 open tasks", "SPARE_BOT in .env"):
         assert item in said, said
     assert CHAT not in said and "fixture-of" not in said          # names, never values
     assert "nerva profile start trial --port PORT" in said

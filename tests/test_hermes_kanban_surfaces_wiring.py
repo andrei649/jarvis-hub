@@ -249,7 +249,7 @@ def test_host_cli_forwards_exact_arguments_and_server_failure(active):
     assert main(["kanban", *argv], context=ctx) == 0
     assert calls == [argv]
     assert main(["kanban", "daemon"], context=ctx) != 0
-    assert "not bound" in output.getvalue()
+    assert "it would not end" in output.getvalue()
 
 
 @pytest.mark.parametrize("payload", [

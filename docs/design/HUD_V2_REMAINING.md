@@ -1128,6 +1128,9 @@ The same selection can be saved directly to the connected Obsidian inbox.
 The owner reviews the passages and their source fingerprints in the note editor.
 A card's page parks it until a date and changes that date; the board's menu
 pauses and resumes dispatch on that board (H037/H075).
+A new card can be a goal card; its page shows the judge's last answer, takes a
+hand-off and lets the owner accept the card without the judge. The page also
+subscribes the owner's Telegram chat and says how the last update ended (H323).
 There is no tenant configuration UI yet.
 Approved worker intake (`POST /api/autonomy/kanban/dispatch`) is available through
 `AutonomyControlPanel` (`frontend/src/panels/autonomy-legacy.tsx`), the admin API
@@ -1147,7 +1150,7 @@ approvals and atomically park the parent as `needs_input`. Execution opens a fre
 scope at the persisted cwd, checks the exact source run and directory identity,
 and refuses revoked roots or board inputs. Cleanup preserves active child approvals.
 Automatic governed resume, crash reconciliation of incomplete intake, scoped remote
-terminal targets and goal judging remain unfinished integration. URL attachments now propose
+terminal targets remain unfinished integration. URL attachments now propose
 separate signed egress approvals behind `llm.kanban_network_attachments`; each
 redirect requires another approval. The chat tool uses the existing Decision
 Inbox. The drawer handles local files and dependency links. Worker history shows each

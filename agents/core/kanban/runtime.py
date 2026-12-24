@@ -1,12 +1,12 @@
 """Register the ported board tools without ambient Hermes storage or authority.
 
 Owner metadata edits run locally. A worker can edit only its live owned run;
-launching workers, workspaces, goal judges and network fetches require their
-separate Nerva bindings and are not silently enabled by this state/tool port.
+launching workers, workspaces and network fetches require their separate Nerva
+bindings and are not silently enabled by this state/tool port. A goal card is
+handed in through its judge (``judge.hand_in``).
 """
 from __future__ import annotations
 
-import asyncio
 import json
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -16,6 +16,7 @@ from agents.core.capability_manifests import RollbackContract
 from agents.core.tool_profiles import classify_turn
 from agents.core.tool_rpc import current_tool_actor
 
+from . import judge
 from .context import KanbanContext, current_context, kanban_scope, scope_is_bound
 
 READ_TOOLS = frozenset({"kanban_show", "kanban_attachments"})
@@ -116,24 +117,32 @@ KANBAN_EFFECTS = {
 
 
 def register_kanban_tools(server, *, home, enabled, principal, session_id=lambda: None,
-                          profiles=lambda: ("jarvis",), network=lambda: None):
+                          profiles=lambda: ("jarvis",), network=lambda: None, router=lambda: None):
     from . import tools  # noqa: F401 -- registers the pinned schemas/handlers locally
     from .tool_compat import profiles_scope, registry
 
     for name, spec in registry.entries.items():
-        def invoke(args, *, _name=name, _spec=spec):
+        def invoke(args, goal=None, *, record=None, _name=name, _spec=spec):
+            """One call under its board scope. With *record*, write a verdict there instead."""
+            def run():
+                if record is not None:
+                    from .upstream import kanban_db as kb
+                    with kb.connect_closing(board=args.get("board")) as conn:
+                        return record(conn)
+                if _name == "kanban_attach_url":
+                    adapter = network()
+                    if adapter is None:
+                        raise ValueError("network attachment adapter is not bound")
+                    return adapter.submit(args)
+                return json.loads(_spec["handler"](args, **({"goal": goal} if goal is not None else {})))
+
             try:
                 if _DELEGATED.get():
                     raise PermissionError("delegates have no board authority")
                 context = current_context()
                 if context is not None:
                     _validate_scope(context, _name, args)
-                    if _name == "kanban_attach_url":
-                        adapter = network()
-                        if adapter is None:
-                            raise ValueError("network attachment adapter is not bound")
-                        return adapter.submit(args)
-                    return json.loads(_spec["handler"](args))
+                    return run()
                 if (scope_is_bound() or enabled() is not True
                         or classify_turn(principal()).key != "operator/owner"):
                     raise PermissionError("Kanban is available to the owner or an assigned worker only")
@@ -141,18 +150,19 @@ def register_kanban_tools(server, *, home, enabled, principal, session_id=lambda
                                         can_mutate=True, session_id=session_id())
                 with kanban_scope(context):
                     _validate_scope(context, _name, args)
-                    if _name == "kanban_attach_url":
-                        adapter = network()
-                        if adapter is None:
-                            raise ValueError("network attachment adapter is not bound")
-                        return adapter.submit(args)
-                    return json.loads(_spec["handler"](args))
+                    return run()
             except (PermissionError, ValueError) as exc:
+                if record is not None:
+                    raise judge.NotDone(str(exc)) from exc
                 return {"ok": False, "reason": "kanban_refused", "error": str(exc)}
 
         async def handler(args, *, _invoke=invoke):
             with profiles_scope(profiles()):
-                return await asyncio.to_thread(_invoke, args)
+                try:
+                    return await judge.hand_in(router(), lambda goal: _invoke(args, goal),
+                                               lambda record: _invoke(args, record=record))
+                except judge.NotDone as exc:
+                    return {"ok": False, "reason": "goal_not_done", "error": str(exc)}
 
         schema = spec["schema"]
         risk, rollback = KANBAN_EFFECTS.get(name, ("sensitive", WRITE_ROLLBACK))

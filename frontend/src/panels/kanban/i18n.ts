@@ -293,7 +293,18 @@ type KanbanMessages = {
     optionalProvider: string
     reasoningEffort: string
     inheritCap: string
-    goalModeUnavailable: string
+    goalTurns: string
+    goalSection: string
+    goalAgreed: string
+    goalRefused: string
+    goalUnjudged: string
+    goalNoVerdict: string
+    goalWhatWasDone: string
+    goalHandIn: string
+    goalAccept: string
+    updateWaiting: string
+    updateUnknown: string
+    updatesOff: string
     taskDetails: string
     closeTask: string
     loadingTask: string
@@ -638,7 +649,18 @@ export const en: KanbanMessages = {
     optionalProvider: 'Optional provider',
     reasoningEffort: 'Reasoning effort',
     inheritCap: 'Inherit',
-    goalModeUnavailable: 'Goal mode — adapter unavailable',
+    goalTurns: 'Turns and refused hand-offs before it waits for you',
+    goalSection: 'Judge',
+    goalAgreed: 'The judge agreed',
+    goalRefused: 'The judge asks for more',
+    goalUnjudged: 'Nobody could judge it',
+    goalNoVerdict: 'Nothing was handed in yet',
+    goalWhatWasDone: 'What was done',
+    goalHandIn: 'Hand in to the judge',
+    goalAccept: 'Accept without the judge',
+    updateWaiting: 'The last update did not arrive and is tried again',
+    updateUnknown: 'The last update may not have arrived; it is not sent again',
+    updatesOff: 'Updates cannot be sent now',
     taskDetails: 'Task details',
     closeTask: 'Close task',
     loadingTask: 'Loading task…',
@@ -983,7 +1005,18 @@ export const ro: KanbanMessages = {
     optionalProvider: 'Furnizor opțional',
     reasoningEffort: 'Efort de raționament',
     inheritCap: 'Moștenește',
-    goalModeUnavailable: 'Mod obiectiv — adaptor indisponibil',
+    goalTurns: 'Ture și predări refuzate până când te așteaptă',
+    goalSection: 'Arbitru',
+    goalAgreed: 'Arbitrul a fost de acord',
+    goalRefused: 'Arbitrul cere mai mult',
+    goalUnjudged: 'Nu a putut fi judecat',
+    goalNoVerdict: 'Încă nu s-a predat nimic',
+    goalWhatWasDone: 'Ce s-a făcut',
+    goalHandIn: 'Predă arbitrului',
+    goalAccept: 'Acceptă fără arbitru',
+    updateWaiting: 'Ultima actualizare nu a ajuns și se încearcă din nou',
+    updateUnknown: 'Ultima actualizare poate nu a ajuns; nu se trimite din nou',
+    updatesOff: 'Acum nu se pot trimite actualizări',
     taskDetails: 'Detalii sarcină',
     closeTask: 'Închide sarcina',
     loadingTask: 'Se încarcă sarcina…',
@@ -1327,7 +1360,18 @@ const ja: KanbanMessages = {
     optionalProvider: '任意のプロバイダ',
     reasoningEffort: '推論強度',
     inheritCap: '継承',
-    goalModeUnavailable: 'ゴールモード — アダプタ未接続',
+    goalTurns: 'あなたの確認待ちになるまでのターン数と差し戻し数',
+    goalSection: 'ジャッジ',
+    goalAgreed: 'ジャッジが完了と認めました',
+    goalRefused: 'ジャッジが追加を求めています',
+    goalUnjudged: '判定できませんでした',
+    goalNoVerdict: 'まだ提出されていません',
+    goalWhatWasDone: '行った内容',
+    goalHandIn: 'ジャッジに提出',
+    goalAccept: 'ジャッジなしで承認',
+    updateWaiting: '前回の通知は届かず、再送されます',
+    updateUnknown: '前回の通知は届いていない可能性があります。再送されません',
+    updatesOff: '現在、通知を送信できません',
     taskDetails: 'タスク詳細',
     closeTask: 'タスクを閉じる',
     loadingTask: 'タスクを読み込み中…',
@@ -1668,7 +1712,18 @@ const zh: KanbanMessages = {
     optionalProvider: '可选提供商',
     reasoningEffort: '推理强度',
     inheritCap: '继承',
-    goalModeUnavailable: '目标模式 — 适配器不可用',
+    goalTurns: '等待您处理之前的轮数和被退回次数',
+    goalSection: '评判',
+    goalAgreed: '评判已认可',
+    goalRefused: '评判要求补充',
+    goalUnjudged: '无法评判',
+    goalNoVerdict: '尚未提交',
+    goalWhatWasDone: '完成的内容',
+    goalHandIn: '提交给评判',
+    goalAccept: '不经评判直接接受',
+    updateWaiting: '上次通知未送达，将再次尝试',
+    updateUnknown: '上次通知可能未送达；不会再次发送',
+    updatesOff: '目前无法发送通知',
     taskDetails: '任务详情',
     closeTask: '关闭任务',
     loadingTask: '正在加载任务…',
@@ -2009,7 +2064,18 @@ const zhHant: KanbanMessages = {
     optionalProvider: '選填供應商',
     reasoningEffort: '推理強度',
     inheritCap: '繼承',
-    goalModeUnavailable: '目標模式 — 轉接器無法使用',
+    goalTurns: '等待您處理之前的輪數和被退回次數',
+    goalSection: '評判',
+    goalAgreed: '評判已認可',
+    goalRefused: '評判要求補充',
+    goalUnjudged: '無法評判',
+    goalNoVerdict: '尚未提交',
+    goalWhatWasDone: '完成的內容',
+    goalHandIn: '提交給評判',
+    goalAccept: '不經評判直接接受',
+    updateWaiting: '上次通知未送達，將再次嘗試',
+    updateUnknown: '上次通知可能未送達；不會再次傳送',
+    updatesOff: '目前無法傳送通知',
     taskDetails: '任務詳情',
     closeTask: '關閉任務',
     loadingTask: '正在載入任務…',

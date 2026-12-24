@@ -86,9 +86,10 @@ _TENANT = _arg("--tenant", help="Tenant namespace")
 _PRIORITY = _arg("--priority", type=int, default=0, help="Priority tiebreaker")
 _RECLAIM_REASON = _reason("Human-readable reason (recorded on the reclaimed event)")
 _NOTIFY_TARGET = (
-    _arg("--platform", required=True),
-    _arg("--chat-id", required=True),
-    _arg("--thread-id"),
+    _arg("--platform", default="telegram", help="telegram, the only channel that gets board updates (default)"),
+    _arg("--chat-id", help="'home' (default): your home channel, or your own chat with Nerva; or a name you gave a "
+                           "chat, like '#dev'. The id of a chat works when it is one of these."),
+    _arg("--thread-id", help="The topic, when --chat-id is an id"),
 )
 _STEP_HANDOFF = (
     _arg("--summary", help="Structured handoff summary. Falls back to --result if omitted."),
@@ -213,13 +214,13 @@ _SPECS = [
         _arg("--completion-contract", metavar="CONTRACT",
              help="local-only (default), OWNER/REPO for publication, or exact GitHub PR URL; required CI gates done."),
         _arg("--goal", action="store_true", dest="goal_mode",
-             help="Run the worker in a goal loop: after each turn a judge checks the "
-                  "response against the card title/body and, if not done, the worker "
-                  "keeps going in the same session until the judge agrees it's "
-                  "complete (or the turn budget runs out, which blocks the card for "
-                  "review). Best for open-ended cards one shot rarely finishes."),
+             help="A judge (a local model that did not do the work) checks each hand-off "
+                  "against the card title/body. The worker keeps going in the same "
+                  "session until the judge agrees (or the turn budget runs out, which "
+                  "blocks the card for you). Best for open-ended cards one shot rarely "
+                  "finishes."),
         _arg("--goal-max-turns", type=int, metavar="N", dest="goal_max_turns",
-             help="Turn budget for --goal workers (default 20). Ignored without --goal."),
+             help="How many turns and refused hand-offs a --goal card may take, 1 to 50 (default 20). Ignored without --goal."),
         _arg("--initial-status", choices=sorted(kb.VALID_INITIAL_STATUSES), default="running",
              help="Initial card status. Use 'blocked' for cards "
                   "that require immediate human ops (R3 gate) "
@@ -314,6 +315,9 @@ _SPECS = [
         _arg("--force", action="store_true",
              help="Override the live-claim guard: complete a running, claimed task "
                   "even without owning its run (closes the worker's run)."),
+        _arg("--accept", action="store_true",
+             help="Goal card: accept it yourself, without its judge. Kept in the card's history. "
+                  "Without --summary, the last hand-off that was judged is recorded."),
     ], help="Mark one or more tasks done"),
     _cmd("edit", [
         _TASK_ID,

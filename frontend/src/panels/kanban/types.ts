@@ -117,6 +117,9 @@ export interface KanbanLinkTask {
  *  `started_at`/`worker_pid`/`last_heartbeat_at` are inherited — they live on
  *  KanbanTask now that the board's liveness arc reads them. */
 export interface KanbanTaskFull extends KanbanTask {
+  /** A judge has to agree before this card is done. */
+  goal_mode?: boolean
+  goal_verdict?: null | { passed: boolean; judged: boolean; reason?: null | string; at: number }
   created_by?: null | string
   /** Per-task worker overrides. Null/absent = the assigned profile's own
    *  model, provider, and reasoning effort decide. */
@@ -334,12 +337,21 @@ export interface HomeChannel {
   platform: string
   label?: string
   configured?: boolean
+  /** Why nothing can be sent there now. */
+  reason?: string
   subscribed?: boolean
+}
+
+/** How the last message of one subscription ended. */
+export interface BoardUpdate {
+  to: string
+  state?: null | 'sending' | 'sent' | 'waiting' | 'unknown'
 }
 
 export interface HomeChannelsResponse {
   channels?: HomeChannel[]
   subscribed?: string[]
+  updates?: BoardUpdate[]
 }
 
 /** Column presentation — codicon + tone only. Labels + help live in i18n

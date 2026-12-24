@@ -2703,9 +2703,12 @@ def complete_task(
     conn: sqlite3.Connection, task_id: str, *, result: str | None = None,
     summary: str | None = None, metadata: dict | None = None,
     created_cards: Iterable[str] | None = None, expected_run_id: int | None = None,
-    fire_lifecycle_hook: bool = True, force: bool = False,
+    fire_lifecycle_hook: bool = True, force: bool = False, goal=None,
 ) -> bool:
     """``running|ready|blocked|review -> done``; records ``result``.
+
+    A goal card also needs *goal*: its judge's verdict on exactly this hand-off, or the owner's
+    acceptance (``agents.core.kanban.judge``); without it :class:`VerdictNeeded` and no change.
 
     ``ready`` is accepted for manual CLI completion, ``review`` for human
     approval. A ``running`` task under a live claim is only completed with
@@ -2727,6 +2730,7 @@ def complete_task(
     # Cheap pre-check; re-checked inside the txn to close the parent-reopen race.
     if not _parents_satisfied(conn, task_id):
         return False
+    from agents.core.kanban import judge
     from agents.core.kanban.upstream.kanban_pr_acceptance_store import (
         prepare_acceptance,
         record_acceptance,
@@ -2776,6 +2780,7 @@ def complete_task(
             params = (*params, int(expected_run_id))
         if conn.execute(sql, params).rowcount != 1:
             return False
+        judge.settle(conn, task_id, goal, step="completion", summary=summary, result=result, metadata=metadata)
         if isinstance(metadata, dict):
             _stage_completion_artifacts(conn, task_id, metadata, now)
         run_id = _end_run(
@@ -3344,9 +3349,10 @@ def redact_review_value(value: Any) -> Any:
 def request_review(
     conn: sqlite3.Connection, task_id: str, *, summary: str | None = None,
     metadata: dict | None = None, reviewer: str | None = None,
-    expected_run_id: int | None = None, force: bool = False, with_reason: bool = False,
+    expected_run_id: int | None = None, force: bool = False, with_reason: bool = False, goal=None,
 ):
     """``running``/``ready`` -> ``review``; never touches block recurrence accounting.
+    A goal card needs *goal* here as in :func:`complete_task`.
 
     Implementer and reviewer are recorded on the event so requested changes
     route back to the right profile; ``reviewer`` reassigns the task, and on
@@ -3363,6 +3369,8 @@ def request_review(
     :class:`ArtifactPreservationError`, rolling the whole transition back: the
     task stays ``running`` and retryable, with no attachments and no event.
     """
+
+    from agents.core.kanban import judge
 
     def _ret(ok: bool, reason: str | None = None):
         return (ok, reason) if with_reason else ok
@@ -3446,6 +3454,7 @@ def request_review(
                 return _ret(
                     False, "task is not in running/ready (or expected_run_id did not match the current run)",
                 )
+            judge.settle(conn, task_id, goal, step="review", summary=summary, metadata=metadata)
             if isinstance(metadata, dict):
                 staged_copies = _stage_completion_artifacts(
                     conn, task_id, metadata, now, uploaded_by="kanban_request_review",

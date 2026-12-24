@@ -6,6 +6,8 @@ Every channel sends under one rule and answers with one typed result, so `nerva 
 Desktop MCP servers (`frontend/src/panels/mcp-inbound.tsx`, `GET /api/admin/mcp/inbound`) and `nerva mcp inbound` open and close the door, choose the agents and make a token for each program. Mobile: frozen, 2026-11-25.
 **A Telegram bot is tested and connected without a restart (`H017`, `H101`, mobile: frozen, 2026-11-25).**
 Desktop Channels (`frontend/src/panels/channels-config.tsx`, `POST /api/admin/channels/{channel_id}/test|activate`) and `nerva channels setup telegram`, with a proxy of its own. Mobile: frozen, 2026-11-25.
+**A board card is finished by a judge, and its updates reach the owner's chat (`H323`, mobile: frozen, 2026-11-25).**
+Desktop Projects, `nerva kanban` and `/kanban` in the owner's chat (`GET /api/kanban/home-channels`). Mobile: frozen, 2026-11-25.
 **A board card is parked until a date, and a board is paused (`H037`, `H075`, mobile: frozen, 2026-11-25).**
 Desktop Projects, `nerva kanban` and `/kanban` in the owner's chat. Mobile: frozen, 2026-11-25.
 **A reply that was cut off is marked, with the words that were shown (`H678`, mobile: frozen, 2026-11-25).**

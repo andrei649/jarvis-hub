@@ -33,7 +33,7 @@ from agents.core.file_tools import FileScope, FileScopeError
 from agents.core.security.store_seal import MaskedEdit, restore_edit
 from agents.core.web_helpers import MaskedRoute
 
-from . import dispatch_store, projects, wakes
+from . import dispatch_store, judge, notifier, projects, wakes
 from .chat_sources import BoardReference, recorded_source
 from .cli_upstream.board_selection import select_board
 from .context import kanban_scope, require_context, require_mutation
@@ -318,12 +318,13 @@ def get_task(task_id: str, board: str | None = None, run_state_type: str | None 
             view["board_source_sha256"] = source[2]
         view["recoverable_run_id"] = dispatch_store.recoverable_run_id(conn, task)
         view["wake_at"] = wakes.dates(conn, task_id).get(task_id)
+        view["goal_verdict"] = judge.last_verdict(conn, task_id) if task.goal_mode else None
         task_diags = _diagnostics(conn, [task_id]).get(task_id, [])
         if task_diags:
             view["diagnostics"] = task_diags
             view["warnings"] = _warnings_summary(task_diags)
         return {"task": view, "comments": [asdict(c) for c in kb.list_comments(conn, task_id)],
-                "events": [asdict(e) for e in kb.list_events(conn, task_id)],
+                "events": [{**asdict(e), "payload": judge.shown(e.payload)} for e in kb.list_events(conn, task_id)],
                 "attachments": [_attachment_view(a) for a in kb.list_attachments(conn, task_id)],
                 "links": links,
                 "link_tasks": [{"id": t.id, "title": t.title, "status": t.status} for t in
@@ -371,11 +372,10 @@ class CreateTaskBody(StrictBody):
 @router.post("/tasks")
 def create_task(payload: CreateTaskBody, board: str | None = None):
     context = _scope(mutate=True)
-    if payload.goal_mode or payload.goal_max_turns is not None:
-        _unavailable("goal judging")
     _refuse_unsafe_pin(payload)
     with _conn(board, mutate=True) as (slug, conn):
         try:
+            judge.check_turns(payload.goal_mode, payload.goal_max_turns)
             task_id = create_scoped_task(conn, created_by=context.profile, session_id=context.session_id,
                                          board=slug, **payload.model_dump())
         except ValueError as exc:
@@ -464,9 +464,13 @@ class UpdateTaskBody(StrictBody):
     clear_model_override: bool = False
     reasoning_effort: str | None = None
     clear_reasoning_effort: bool = False
+    #: With status "done" on a goal card: the owner accepts it without its judge.
+    accept_unjudged: bool = Field(default=False, strict=True)
 
 
-def _apply_patch(conn, task_id: str, payload: UpdateTaskBody, board: str):
+def _apply_patch(conn, task_id: str, payload: UpdateTaskBody, board: str, goal=None):
+    if payload.accept_unjudged and payload.status != "done":
+        raise _error(400, "accept_unjudged needs status 'done'")
     if payload.wake_at is not None and payload.status != "scheduled":
         raise _error(400, "wake_at needs status 'scheduled'")
     wake_at = None if payload.wake_at is None else wakes.parse_date(payload.wake_at)
@@ -492,12 +496,17 @@ def _apply_patch(conn, task_id: str, payload: UpdateTaskBody, board: str):
         if task.status != "ready":
             raise _error(409, "review requires a ready task")
         ok = kb.request_review(conn, task_id, summary=payload.summary, metadata=payload.metadata,
-                               reviewer=payload.assignee or None)
+                               reviewer=payload.assignee or None, goal=goal)
     elif payload.status == "done":
         if task.status not in {"ready", "blocked", "review"}:
             raise _error(409, "completion requires a ready, blocked, or review task")
-        ok = kb.complete_task(conn, task_id, result=payload.result, summary=payload.summary,
-                              metadata=payload.metadata)
+        summary = payload.summary
+        if payload.accept_unjudged and task.goal_mode:
+            goal = judge.accepts()
+            if not (summary or payload.result):
+                summary = (judge.last_verdict(conn, task_id) or {}).get("hand_off")
+        ok = kb.complete_task(conn, task_id, result=payload.result, summary=summary,
+                              metadata=payload.metadata, goal=goal)
     elif payload.status == "blocked":
         ok = kb.block_task(conn, task_id, reason=payload.block_reason)
     elif payload.status == "scheduled":
@@ -547,15 +556,30 @@ def _apply_patch(conn, task_id: str, payload: UpdateTaskBody, board: str):
     return kb.get_task(conn, task_id)
 
 
+async def _hand_in(board: str | None, act):
+    """Run *act(goal)* off the loop; a goal card it finishes goes through its judge (H323)."""
+    def record_on(write):
+        with _conn(board, mutate=True) as (_slug, conn):
+            return write(conn)
+
+    return await judge.hand_in(getattr(get_orch(), "llm_router", None), act, record_on)
+
+
 @router.patch("/tasks/{task_id}")
-def update_task(task_id: str, payload: UpdateTaskBody, board: str | None = None):
-    with _conn(board, mutate=True) as (slug, conn):
-        _refuse_unsafe_pin(payload, [_task(conn, task_id)])
-        try:
-            task = _apply_patch(conn, task_id, payload, slug)
-        except (ValueError, RuntimeError) as exc:
-            raise _error(400, str(exc)) from exc
-        return {"task": _task_view(task, run_start=kb.current_run_started_ats(conn, [task_id]).get(task_id))}
+async def update_task(task_id: str, payload: UpdateTaskBody, board: str | None = None):
+    def act(goal):
+        with _conn(board, mutate=True) as (slug, conn):
+            _refuse_unsafe_pin(payload, [_task(conn, task_id)])
+            try:
+                task = _apply_patch(conn, task_id, payload, slug, goal)
+            except (ValueError, RuntimeError) as exc:
+                raise _error(400, str(exc)) from exc
+            return {"task": _task_view(task, run_start=kb.current_run_started_ats(conn, [task_id]).get(task_id))}
+
+    try:
+        return await _hand_in(board, act)
+    except judge.NotDone as exc:
+        raise _error(409, str(exc)) from exc
 
 
 class BulkTaskBody(UpdateTaskBody):
@@ -574,10 +598,21 @@ async def bulk_update(payload: BulkTaskBody, board: str | None = None):
             await _reclaim_first(task_id, board)
         except HTTPException as exc:
             kept[task_id] = str(exc.detail)
-    return await asyncio.to_thread(_bulk_update, payload, board, kept)
+    judged: list[str] = []                   # goal cards: each one is handed in by itself, after the others
+    answer = await asyncio.to_thread(_bulk_update, payload, board, kept, judged)
+    for task_id in judged:
+        def act(goal, task_id=task_id):
+            one = payload.model_copy(update={"ids": [task_id]})
+            return _bulk_update(one, board, {}, None, goal)["results"][0]
+        try:
+            outcome = await _hand_in(board, act)
+        except judge.NotDone as exc:
+            outcome = {"id": task_id, "ok": False, "error": str(exc)}
+        answer["results"] = [outcome if row["id"] == task_id else row for row in answer["results"]]
+    return answer
 
 
-def _bulk_update(payload: BulkTaskBody, board: str | None, kept: dict[str, str]):
+def _bulk_update(payload: BulkTaskBody, board: str | None, kept: dict[str, str], judged: list[str] | None, goal=None):
     change = UpdateTaskBody(**payload.model_dump(exclude={"ids", "archive", "reclaim_first"}))
     if payload.archive:
         change.status = "archived"
@@ -589,8 +624,13 @@ def _bulk_update(payload: BulkTaskBody, board: str | None, kept: dict[str, str])
                 outcomes.append({"id": task_id, "ok": False, "error": kept[task_id]})
                 continue
             try:
-                _apply_patch(conn, task_id, change, slug)
+                _apply_patch(conn, task_id, change, slug, goal)
                 outcomes.append({"id": task_id, "ok": True})
+            except judge.VerdictNeeded:
+                if judged is None:
+                    raise
+                judged.append(task_id)
+                outcomes.append({"id": task_id, "ok": False, "error": "this card waits for its judge"})
             except (HTTPException, ValueError, RuntimeError) as exc:
                 outcomes.append({"id": task_id, "ok": False, "error": getattr(exc, "detail", str(exc))})
         return {"results": outcomes}
@@ -1183,19 +1223,26 @@ def list_projects():
 @router.get("/home-channels")
 def home_channels(task_id: str | None = None, board: str | None = None):
     _scope()
-    _unavailable("channel notification")
+    if task_id is None:
+        return notifier.channels(get_orch())
+    with _conn(board) as (_slug, conn):
+        _task(conn, task_id)
+        return notifier.channels(get_orch(), conn, task_id)
 
 
 @router.post("/tasks/{task_id}/home-subscribe/{platform}")
 def subscribe_home(task_id: str, platform: str, board: str | None = None):
-    _scope(mutate=True)
-    _unavailable("channel notification")
+    with _conn(board, mutate=True) as (_slug, conn):
+        _task(conn, task_id)
+        notifier.subscribe(get_orch(), conn, task_id, platform)
+        return {"ok": True, **notifier.channels(get_orch(), conn, task_id)}
 
 
 @router.delete("/tasks/{task_id}/home-subscribe/{platform}")
 def unsubscribe_home(task_id: str, platform: str, board: str | None = None):
-    _scope(mutate=True)
-    _unavailable("channel notification")
+    with _conn(board, mutate=True) as (_slug, conn):
+        _task(conn, task_id)
+        return {"ok": notifier.unsubscribe(get_orch(), conn, task_id, platform)}
 
 
 @router.get("/tasks/{task_id}/log")
@@ -1214,7 +1261,10 @@ def task_log(task_id: str, tail: int | None = None, board: str | None = None):
         ).fetchall()
         lines: list[str] = []
         for ev in events:
-            lines.append(f"[event #{ev['id']}] {ev['kind']} · {ev['payload'] or ''}".rstrip(" ·"))
+            said = ev["payload"] or ""
+            if ev["kind"] == "goal_judged":
+                said = json.dumps(judge.shown(kb._json_dict(said)), ensure_ascii=False)
+            lines.append(f"[event #{ev['id']}] {ev['kind']} · {said}".rstrip(" ·"))
         for r in runs:
             state = r["outcome"] or r["status"] or "unknown"
             lines.append(f"[run #{r['id']}] profile={r['profile'] or 'worker'} state={state}")
@@ -1513,7 +1563,7 @@ class _EventTail:
                 payload = json.loads(row["payload"]) if row["payload"] else None
             except (TypeError, ValueError):
                 payload = None
-            events.append({**dict(row), "payload": payload})
+            events.append({**dict(row), "payload": judge.shown(payload)})
         return (int(rows[-1]["id"]) if rows else cursor), events
 
     def _close(self):
