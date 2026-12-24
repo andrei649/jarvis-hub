@@ -50,6 +50,8 @@ RULE_AGENT, RULE_TARGET = "jarvis", "local-host"
 _SHOWN = 2000
 _RUN_ID = re.compile(r"[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}")
 _RUNS_SHOWN = 20
+#: How far back in the audit log an undo looks for a server that was removed.
+_AUDIT_READ = 5000
 #: Plans are told apart with a key of this process, so the digest a page holds says nothing about
 #: the values it covers. After a restart the plan is read again.
 _PLAN_KEY = secrets.token_bytes(32)
@@ -57,6 +59,8 @@ _DEFINITION = ("transport", "command", "url", "cwd", "secret_env", "auth", "oaut
 #: What Nerva itself writes into an imported skill's folder.
 _SKILL_FILES = frozenset({"SKILL.md", "manifest.json", "PENDING_REVIEW", "SKILL.sig", "OWNER_APPROVED_IN_PROCESS"})
 _CHANGED_SINCE = "it was changed since, by you or by a later import, so it stays"
+_LATER = "it was removed since, and a later import brought it over again; undo that one first"
+_YOURS_SINCE = "you removed it and added it again yourself since, so it stays"
 
 #: What happens after a line is brought over, in the words of the plan.
 NEXT = {
@@ -194,8 +198,12 @@ def build(hub: Hub) -> Plan:
 
     found = detect_sources()
     items: list[Item] = []
-    for source in found:
-        items += _Reader(hub, source, items).read()
+    readers = [_Reader(hub, source, items) for source in found]
+    for reader in readers:                 # the key of one may stand in a file of another
+        for other in readers:
+            reader.keys.also(other.keys)
+    for reader in readers:
+        items += reader.read()
     order = {name: place for place, name in enumerate(SECTIONS)}
     items.sort(key=lambda item: order[item.section])
     return Plan(str(Path.home()), tuple(_source(source) for source in found), tuple(items))
@@ -241,6 +249,10 @@ class _Reader:
     def _said(self, text: Any, otherwise: str, limit: int = _SHOWN) -> str:
         return self.keys.label(text, limit) or otherwise
 
+    def _holds_key(self, command: str) -> bool:
+        """Also when a shell's quotes stand inside the key."""
+        return self.keys.in_text(command) or self.keys.in_text(self.files.words_of(command))
+
     def runner(self) -> Any:
         from scripts.nerva_import import ImportRunner
 
@@ -260,7 +272,8 @@ class _Reader:
             status = {"would_import": NEW, "changed": CHANGED, "skipped": CONFLICT, "rejected": STAYS}.get(state, SAME)
             if why == "exists" and not (self.hub.skills_dir / name).exists():
                 reason = "another skill of this name is listed above"
-            details = [f"Folder {row['source_dir']}"] if row.get("source_dir") else []
+            details = [self._said(f"Folder {row['source_dir']}", "A folder whose name looks like a key")] if row.get(
+                "source_dir") else []
             if status == CHANGED:
                 diff = row.get("diff") or {}
                 reason = "it changed there since it was imported"
@@ -362,11 +375,12 @@ class _Reader:
         for rule in found[:self.files.MAX_RULES]:
             hidden = "a rule that looks like it holds a key, so it is not shown"
             name = self._said(rule.text, hidden, 400)
-            reason = self._said(rule.reason, "another rule there stops some of its commands") if rule.reason else ""
+            reason = "" if not rule.reason else "another rule there stops some of its commands" if self._holds_key(
+                rule.reason) else self._said(rule.reason, "")
             folder = (f"Only in {self._said(rule.folder, 'a folder')}",) if rule.folder else ()
             item = self._item("permissions", _sha(rule.effect, rule.text, rule.folder), name, STAYS, reason, details=folder)
-            if self.keys.in_text(rule.text) or self.keys.in_text(rule.folder):     # a card would show it
-                yield replace(item, reason=HOLDS_KEY)
+            if any(map(self._holds_key, (rule.text, rule.folder, rule.pattern))):     # a card would show it
+                yield replace(item, name=hidden, reason=HOLDS_KEY)
                 continue
             if reason or not rule.pattern:
                 yield replace(item, reason=reason or "Nerva has no permission that means the same")
@@ -676,6 +690,9 @@ class _Step:
     def before(self, run: Run, item: Item) -> dict[str, Any]:
         raise NotImplementedError
 
+    #: What in ``back`` says that two imports brought the same thing. Without it, :meth:`take` can tell.
+    same: tuple[str, ...] = ()
+
     async def bring(self, hub: Hub, item: Item) -> str:
         raise NotImplementedError
 
@@ -688,6 +705,8 @@ class _Step:
 
 
 class _Skill(_Step):
+    same = ("slug", "sha256")
+
     def before(self, run: Run, item: Item) -> dict[str, Any]:
         _reader, _folder, row = item.payload
         return {"slug": row["slug"], "sha256": row["sha256"], "at": _now()}
@@ -739,6 +758,8 @@ class _Skill(_Step):
 
 
 class _Persona(_Step):
+    same = ("source", "sha256")
+
     def before(self, run: Run, item: Item) -> dict[str, Any]:
         target, text = item.payload
         earlier = _bytes(target)
@@ -829,6 +850,8 @@ def _forget_note(orch: Any, text: str) -> str:
 
 
 class _Server(_Step):
+    same = ("name", "definition")
+
     def before(self, run: Run, item: Item) -> dict[str, Any]:
         return {"name": item.payload["name"], "definition": _definition(item.payload)}
 
@@ -843,12 +866,25 @@ class _Server(_Step):
             return ""
         if _definition(row) != back["definition"]:
             return _CHANGED_SINCE
+        if await asyncio.to_thread(self._removed_since, hub, back["name"], run.head.get("started_at", "")):
+            return _YOURS_SINCE
         try:
             if back["name"] in await asyncio.to_thread(_left_keys, _root()):
                 return "you gave it keys or signed it in since; remove it in MCP servers, which deletes them"
         except ValueError:
             return "Nerva's encrypted store could not be read, so it stays"
         return await hub.mcp_remove(back["name"])
+
+    @staticmethod
+    def _removed_since(hub: Hub, name: str, start: str) -> bool:
+        """Whether the audit log saw a server of this name go after the import: what has the name now is another."""
+        log = getattr(hub.orch, "intent_log", None)
+        if not callable(getattr(log, "list", None)) or not start:
+            return False
+        began = datetime.fromisoformat(start).timestamp()
+        return any(entry.get("action") == "mcp.remove" and entry.get("ts", 0) > began and about.get("server") == name
+                   and not about.get("incomplete") for entry in log.list(limit=_AUDIT_READ)
+                   if isinstance(about := entry.get("metadata"), dict))
 
     @staticmethod
     def _row(hub: Hub, back: dict) -> dict | None:
@@ -861,6 +897,8 @@ class _Server(_Step):
 
 
 class _Permission(_Step):
+    same = ("key",)
+
     def before(self, run: Run, item: Item) -> dict[str, Any]:
         return {"key": item.content}
 
@@ -904,6 +942,8 @@ class _Permission(_Step):
 
 
 class _Schedule(_Step):
+    same = ("key",)
+
     def before(self, run: Run, item: Item) -> dict[str, Any]:
         _fields, key, content = item.payload
         return {"key": key, "content": content}
@@ -952,6 +992,8 @@ class _Schedule(_Step):
 
 
 class _Token(_Step):
+    same = ("name",)
+
     def before(self, run: Run, item: Item) -> dict[str, Any]:
         salt = secrets.token_hex(16)
         return {"name": item.key, "salt": salt, "check": self._check(item.payload, salt)}
@@ -1052,6 +1094,20 @@ def runs(hub: Hub) -> dict[str, Any]:
     return {"runs": [_view(hub, run) for run in found], "total": len(names)}
 
 
+def _what(item: dict) -> tuple:
+    step = _STEPS[item["section"]]
+    return (item["section"], *(item["back"].get(name) for name in step.same))
+
+
+def _brought_later(run: Run) -> set[tuple]:
+    """What an import after *run* brought over and still has. An import offers only what is not
+    here, so if both brought the same thing, the one of *run* was gone by then. Blocking."""
+    others = [Run.open(path.stem) for path in run.path.parent.glob("*.jsonl") if path != run.path]
+    return {_what(item) for other in others
+            if other is not None and other.head.get("started_at", "") > run.head.get("started_at", "")
+            for item in other.items.values() if _open(item) and _STEPS[item["section"]].same}
+
+
 async def undo(hub: Hub, ident: str) -> dict[str, Any]:
     """Take the import *ident* back, as far as it is still what was brought over. The emergency
     stop does not hold it: nothing new starts."""
@@ -1066,9 +1122,10 @@ async def undo(hub: Hub, ident: str) -> dict[str, Any]:
         waiting = [(key, item) for key, item in run.items.items() if _open(item)]
         if not waiting:
             raise Refused("nothing_to_undo", "This import was undone already, or brought nothing over.")
+        later = await asyncio.to_thread(_brought_later, run)
         for key, item in reversed(waiting):
             try:
-                why = await _STEPS[item["section"]].take(hub, run, item["back"])
+                why = _LATER if _what(item) in later else await _STEPS[item["section"]].take(hub, run, item["back"])
             except Exception:
                 logger.warning("an imported %s could not be taken back", item["section"], exc_info=True)
                 why = "it could not be taken back; look in the hub's log"

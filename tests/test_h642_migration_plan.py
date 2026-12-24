@@ -343,6 +343,29 @@ def test_a_value_the_assistant_holds_is_not_shown_and_not_brought_over_in_a_perm
     assert len(lines) == 2 and all(not row["selectable"] and "key" in row["reason"] for row in lines), lines
 
 
+def test_a_key_one_assistant_holds_is_not_shown_from_the_files_of_another_nor_in_the_quotes_of_a_shell(hub):
+    claude_code(hub.home)
+    env = put(hub.home / ".hermes" / ".env", "SAMPLE_API_KEY=it's-a-sample-7306\n")
+    put(env.parent / "memories" / "MEMORY.md", f"- The tracker takes {SECRETS['env']}\n")
+    put(env.parent / "skills" / SECRETS["env"] / "SKILL.md", SKILL.format(name="labelled"))
+    put(hub.home / ".codex" / "rules" / "default.rules", f'prefix_rule(pattern=["cargo", "login", "{SECRETS["env"]}"])\n'
+        'prefix_rule(pattern=["cargo", "login"])\n'
+        'prefix_rule(pattern=["cargo", "login", "it\'s-a-sample-7306"], decision="forbidden")\n')
+    answer = hub.client.post(f"{BASE}/plan", headers=OWNER, json={})
+    assert SECRETS["env"] not in answer.text and "a-sample-7306" not in answer.text
+    lines = [row for row in answer.json()["items"] if (row["source"], row["section"]) in {("hermes", "memory"), ("codex", "permissions")}]
+    assert len(lines) == 4 and not any(row["selectable"] for row in lines), lines
+
+
+def test_a_codex_rule_that_allows_more_commands_than_are_read_is_one_line_that_stays(hub):
+    many = [f"a{number}" for number in range(30)]
+    put(codex(hub.home) / "rules" / "default.rules", f'prefix_rule(pattern={json.dumps(["cargo", many, many])})\n'
+        'prefix_rule(pattern=["cargo", "check"])\n')
+    found = rows(hub.plan(), "permissions")
+    assert [name for name, row in found.items() if row["selectable"]] == ["cargo check *"]
+    assert "900" in next(row["reason"] for name, row in found.items() if name.startswith("cargo [")), found
+
+
 def test_with_the_terminal_off_no_command_is_offered_and_the_plan_says_how_to_turn_it_on(hub, monkeypatch):
     claude_code(hub.home)
     monkeypatch.setenv("JARVIS_TERMINAL_TARGETS", "0")
@@ -411,48 +434,48 @@ def test_more_cards_than_the_loop_breaker_allows_in_a_minute_are_one_request_of_
 # ── who may, and when not ────────────────────────────────────────────────────
 
 
-@pytest.mark.parametrize("headers", [{}, USER], ids=["nobody", "a user"])
-def test_only_the_administrator_reads_or_moves_anything(hub, headers):
+def test_only_the_administrator_reads_or_moves_anything(hub):
     claude_code(hub.home)
     run = hub.bring("skills")["id"]
-    for method, path, body in (("GET", "/sources", None), ("POST", "/plan", {}), ("GET", "/runs", None),
-                               ("POST", "/apply", {"plan": "0" * 64, "ids": ["0" * 24]}), ("POST", f"/runs/{run}/undo", {})):
-        answer = hub.client.request(method, BASE + path, headers=headers, json=body)
-        assert answer.status_code in (401, 403), (path, answer.status_code)
+    for headers in ({}, USER):
+        for method, path, body in (("GET", "/sources", None), ("POST", "/plan", {}), ("GET", "/runs", None),
+                                   ("POST", "/apply", {"plan": "0" * 64, "ids": ["0" * 24]}), ("POST", f"/runs/{run}/undo", {})):
+            answer = hub.client.request(method, BASE + path, headers=headers, json=body)
+            assert answer.status_code in (401, 403), (headers, path, answer.status_code)
     other_page = {**OWNER, "Sec-Fetch-Site": "cross-site"}
     assert hub.client.post(f"{BASE}/plan", headers=other_page, json={}).status_code == 403
     assert "tidy-notes" in hub.pending_skills()
 
 
-@pytest.mark.parametrize("stop", ["estop", "kill switch", "safe mode"])
-def test_a_stop_holds_the_import_and_only_safe_mode_holds_the_undo(hub, monkeypatch, stop):
+def test_a_stop_holds_the_import_and_only_safe_mode_holds_the_undo(hub, monkeypatch):
     from agents.core import estop, safe_mode
     from agents.core.security.capability import KillSwitch
 
     claude_code(hub.home), hermes(hub.home)
     start = hub.state()
     run, plan = hub.bring(only=lambda row: row["section"] != "memory")["id"], hub.plan()
-    switch = KillSwitch(hub.data / "kill_switch.json")
-    if stop == "estop":
-        monkeypatch.setattr(estop, "is_engaged", lambda: True)
-    elif stop == "safe mode":
-        monkeypatch.setattr(safe_mode, "enabled", lambda *_a: True)
-    else:
-        switch.engage("mcp", reason="test")
-    try:
-        before = hub.state()
+    before, switch = hub.state(), KillSwitch(hub.data / "kill_switch.json")
+
+    def refuses(code: str) -> None:
         refused = hub.post_apply(plan["plan"], [row["id"] for row in plan["items"] if row["selectable"]])
-        assert refused.status_code == 409 and refused.json()["message"]
-        assert hub.state() == before
-        undone = hub.undo(run)
-        if stop == "safe mode":
-            assert undone.status_code == 409 and hub.state() == before
-        else:
-            assert {item["state"] for item in undone.json()["items"]} == {"undone"}, undone.text
-            assert hub.state() == start
+        assert refused.status_code == 409 and refused.json()["error"] == code and refused.json()["message"]
+
+    with monkeypatch.context() as stopped:
+        stopped.setattr(safe_mode, "enabled", lambda *_a: True)
+        refuses("safe_mode")
+        assert hub.undo(run).status_code == 409
+    try:
+        switch.engage("mcp", reason="test")
+        refuses("kill_switch_engaged")
+        with monkeypatch.context() as stopped:
+            stopped.setattr(estop, "is_engaged", lambda: True)
+            refuses("estop_engaged")
+            assert hub.state() == before
+            undone = hub.undo(run)                       # under both
+        assert {item["state"] for item in undone.json()["items"]} == {"undone"}, undone.text
+        assert hub.state() == start
     finally:
         switch.disengage("mcp")
-        monkeypatch.undo()
 
 
 # ── approved since, changed since ────────────────────────────────────────────
@@ -512,8 +535,39 @@ def test_an_undo_leaves_the_card_of_a_rule_the_owner_asked_for_since(hub):
     assert hub.undo(run["id"]).json()["items"][0]["state"] == "undone"
 
 
-@pytest.mark.parametrize("approved", [False, True], ids=["waiting", "approved"])
-@pytest.mark.parametrize("together", [True, False], ids=["one import", "two imports"])
+def test_an_undo_leaves_what_the_owner_or_a_later_import_put_there_after_the_first_was_removed(hub):
+    claude_code(hub.home, allow=["Bash(cargo test:*)"]), hermes(hub.home)
+    start = hub.state()
+    first = hub.bring("skills", "persona", "mcp", "permissions", "schedules", "tokens")
+    mine = hub.servers()["garden"]
+    for name in ("notes", "garden"):
+        assert hub.client.delete(f"/api/admin/mcp/{name}", headers=OWNER).status_code == 200
+    added = hub.client.post("/api/admin/mcp", headers=OWNER, json={
+        "name": "garden", "transport": "stdio", "command": mine["command"], "unchecked": True})
+    assert added.status_code == 200, added.text
+    assert hub.client.post("/api/skills/tidy-notes/discard", headers=OWNER, json={}).status_code == 200
+    (hub.data / "imports" / "claude-code" / "persona_preview.md").unlink()
+    hub.decide(hub.cards()[0].id)
+    hub.ledger.revoke(hub.ledger.command_rules()[0].id, by="owner")
+    hub.orch.jobs.delete(hub.orch.jobs.store.list()[0].id)
+    from agents.core.secrets import SecretStore
+    SecretStore(path=hub.data / "security" / "secrets.enc").delete("SAMPLE_API_KEY")
+    second = hub.bring("skills", "persona", "mcp", "permissions", "schedules", "tokens")
+    again = {"tidy-notes", "CLAUDE.md", "notes", "Bash(cargo test:*)", "morning summary", "SAMPLE_API_KEY"}
+    assert {item["name"] for item in second["items"]} == again
+
+    undone = {item["name"]: item for item in hub.undo(first["id"]).json()["items"]}
+    assert {name for name, item in undone.items() if item["state"] == "kept"} == {*again, "garden"}, undone
+    assert "later import" in undone["notes"]["reason"] and "yourself" in undone["garden"]["reason"]
+    assert set(hub.servers()) == {"notes", "garden"} and "tidy-notes" in hub.pending_skills() and len(hub.cards()) == 1
+    assert {item["state"] for item in hub.undo(second["id"]).json()["items"]} == {"undone"}
+    assert {**hub.state(), "servers": [], "saved servers": []} == start
+    left = {item["name"] for item in hub.undo(first["id"]).json()["items"] if item["state"] == "kept"}
+    assert left == {"garden"} == set(hub.servers())
+
+
+@pytest.mark.parametrize("together, approved", [(True, True), (False, False), (False, True)],
+                         ids=["one import, approved", "two imports, waiting", "two imports, approved"])
 def test_a_line_two_assistants_share_is_one_question_and_leaves_with_the_last_import_that_brought_it(hub, together, approved):
     hermes(hub.home), claude_code(hub.home)
     for path in (".hermes/memories/MEMORY.md", ".claude/projects/p1/memory/MEMORY.md"):

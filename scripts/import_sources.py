@@ -20,6 +20,7 @@ import fnmatch
 import functools
 import itertools
 import json
+import math
 import re
 import shlex
 import tomllib
@@ -259,8 +260,13 @@ def _codex_rules(source: Any) -> list[Rule]:
         for pattern, decision in _prefix_rules(_read(source.root, f"rules/{name}") or "", f"rules/{name}"):
             effect = ALLOW if decision == "allow" else REFUSE
             commands = list(itertools.islice(itertools.product(*pattern), MAX_RULES + 1))
-            if effect == REFUSE and len(commands) > MAX_RULES:
-                raise ValueError(f"a rule in rules/{name} refuses more commands than Nerva reads")
+            if len(commands) > MAX_RULES:
+                if effect == REFUSE:
+                    raise ValueError(f"a rule in rules/{name} refuses more commands than Nerva reads")
+                count = math.prod(len(part) for part in pattern)
+                out.append(Rule(" ".join(part[0] if len(part) == 1 else json.dumps(part) for part in pattern), effect,
+                                reason=f"it allows {count} commands at once, and Nerva reads at most {MAX_RULES}"))
+                continue
             for words in commands:
                 command = shlex.join(words) + " *"
                 out.append(Rule(command if effect == ALLOW else f"{decision}: {command}", effect, command,
@@ -303,6 +309,11 @@ def _words(pattern: str) -> tuple[list[str], bool]:
         return [*itertools.takewhile(lambda word: not re.search(r"[\"'\\]", word), head.split()), "*"], True
 
 
+def words_of(pattern: str) -> str:
+    """The words of *pattern* without the quotes and backslashes a shell takes off."""
+    return " ".join(_words(pattern)[0])
+
+
 def overlaps(one: str, other: str) -> bool:
     """Whether some command may fall under both patterns. When in doubt, yes."""
     if "*" in (one, other):
@@ -337,4 +348,4 @@ def rules_of(source: Any) -> list[Rule]:
     return out
 
 
-__all__ = ["ALLOW", "MAX_RULES", "REFUSE", "Rule", "overlaps", "rules_of", "servers_of"]
+__all__ = ["ALLOW", "MAX_RULES", "REFUSE", "Rule", "overlaps", "rules_of", "servers_of", "words_of"]

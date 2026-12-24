@@ -1,5 +1,5 @@
 /* MOVE IN — the plan of a move from Hermes, OpenClaw, Claude Code or Codex (H642;
-   GET /api/admin/migration/sources and /runs, POST /plan, /apply and /runs/{id}/undo).
+   agents/core/routers/migration.py).
 
    The hub reads the assistants installed in its own account's home folder; this page sends it no
    path. Reading the plan writes nothing. "Bring over" sends the ids of the ticked lines with the
@@ -12,8 +12,6 @@ import { apiPost } from '../api/client';
 import { ConfirmAction, RISK_TIER } from '../confirm';
 import { navigateHud } from '../hud-routing';
 import { showDateTime } from '../clock';
-
-const BASE = '/api/admin/migration';
 
 type Line = {
   id: string; section: string; source: string; name: string; status: string; selectable: boolean; reason: string;
@@ -138,8 +136,8 @@ function Import({ run, busy, undo }: { run: Run; busy: boolean; undo: (run: Run)
 }
 
 export function MigrationPanel() {
-  const found = useApi(`${BASE}/sources`, true, true);
-  const made = useApi(`${BASE}/runs`, true, true);
+  const found = useApi('/api/admin/migration/sources', true, true);
+  const made = useApi('/api/admin/migration/runs', true, true);
   const [plan, setPlan] = useState<Plan | null>(null);
   const [ticked, setTicked] = useState<Set<string>>(new Set());
   const [busy, setBusy] = useState('');
@@ -150,7 +148,7 @@ export function MigrationPanel() {
   const read = async () => {
     setBusy('plan'); setSaid(null); setPlan(null);
     try {
-      const next = await apiPost(`${BASE}/plan`, {}, { admin: true }) as Plan;
+      const next = await apiPost('/api/admin/migration/plan', {}, { admin: true }) as Plan;
       setPlan(next);
       setTicked(new Set(next.items.filter(tickedAtFirst).map((line) => line.id)));
     } catch (err) {
@@ -166,7 +164,7 @@ export function MigrationPanel() {
     if (!plan) return;
     setBusy('apply'); setSaid(null);
     try {
-      const run = await apiPost(`${BASE}/apply`, { plan: plan.plan, ids: [...ticked] }, { admin: true }) as Run;
+      const run = await apiPost('/api/admin/migration/apply', { plan: plan.plan, ids: [...ticked] }, { admin: true }) as Run;
       const done = run.items.filter((item) => item.state === 'done').length;
       const missing = run.items.length - done;
       setSaid({ bad: missing > 0, text: `${done} brought over${missing ? `, ${missing} not: open the import below to see why` : ''}. Nothing of it is in use until you approve it.` });
@@ -179,7 +177,7 @@ export function MigrationPanel() {
   const undo = async (run: Run) => {
     setBusy('undo'); setSaid(null);
     try {
-      const after = await apiPost(`${BASE}/runs/${encodeURIComponent(run.id)}/undo`, {}, { admin: true }) as Run;
+      const after = await apiPost(`/api/admin/migration/runs/${encodeURIComponent(run.id)}/undo`, {}, { admin: true }) as Run;
       const kept = after.items.filter((item) => item.state === 'kept').length;
       setSaid({ bad: kept > 0, text: kept ? `Undone, except ${kept}: open the import below to see why.` : 'Undone. Everything it brought over is out again.' });
       setPlan(null);
@@ -215,7 +213,7 @@ export function MigrationPanel() {
         {runs.map((run) => <Import key={run.id} run={run} busy={!!busy} undo={undo} />)}
         {made.d && made.d.total > runs.length && <div style={quiet}>The newest {runs.length} of {made.d.total}.</div>}
       </section>
-      <p style={quiet}>Conversations move separately: Sessions, Move chats from Hermes. Rules kept inside a project&apos;s own folder are not read.</p>
+      <p style={quiet}>Conversations move separately: Sessions, Move chats from Hermes. Rules kept inside a project&apos;s own folder, or set for the whole computer by its administrator, are not read.</p>
     </Card>
   );
 }

@@ -85,6 +85,10 @@ class Keys:
         if rest and scheme.lower() in ("bearer", "basic", "token"):
             self.add(rest)
 
+    def also(self, other: Keys) -> None:
+        """Know the keys of *other* too."""
+        self._known |= other._known
+
     def in_text(self, text: str) -> bool:
         from agents.core.security.key_recognition import keys_in_text
         from agents.core.settings_db import _looks_like_credential
