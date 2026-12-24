@@ -62,7 +62,7 @@ def test_the_operating_systems_timer_starts_the_hub_for_its_job(tmp_path):
 def said(timer, hub) -> None:
     """What the timer service and the hub it started say, for whoever reads the failure."""
     ask = {"SystemdTimer": lambda: ["systemctl", "--user", "status", "--no-pager", "-n", "60", f"{timer.name}.service", f"{timer.name}.timer"],
-           "LaunchdTimer": lambda: ["launchctl", "print", f"{timer._domain()}/{timer._path().stem}"],
+           "LaunchdTimer": lambda: ["sh", "-c", "; ".join(f"launchctl print {timer._domain()}/{path.stem}; cat {path}" for path in timer._paths())],
            "WindowsTask": lambda: ["schtasks", "/Query", "/V", "/FO", "LIST", "/TN", timer.name]}[type(timer).__name__]()
     print(subprocess.run(ask, capture_output=True, text=True, errors="replace", timeout=60, check=False))
     for log in sorted(hub.data.rglob("*.log")):

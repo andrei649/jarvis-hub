@@ -66,7 +66,7 @@ from agents.core.persistence.shared_file import reading
 from agents.core.routers._component import component_unavailable
 from agents.core.routers._deps import admin_guard, owner_web_principal, user_guard
 from agents.core.validation import is_valid_session_id
-from agents.core.web_helpers import nocache_json
+from agents.core.web_helpers import shown_json
 
 router = APIRouter(tags=["sessions"])
 _CURSOR_MAX_CHARS = 768  # Includes the optional project ID in the encoded view.
@@ -101,7 +101,7 @@ async def chat_message_models():
     orch = get_orch()
     if not orch:
         raise HTTPException(503, "not initialized")
-    return nocache_json(await message_models(orch))
+    return shown_json(await message_models(orch))      # H495: a committee is described in the owner's words
 
 
 class ResolveSessionRequest(BaseModel):

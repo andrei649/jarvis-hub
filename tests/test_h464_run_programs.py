@@ -102,15 +102,16 @@ async def test_stopping_the_run_ends_the_program_and_all_it_started(runs):
     assert not alive(pid) and not alive(child)
 
 
-async def test_a_hub_that_ended_uncleanly_leaves_no_barrier_and_no_program(runs, tmp_path):
+async def test_a_hub_that_ended_uncleanly_leaves_no_barrier_and_no_program(runs, tmp_path, monkeypatch):
     world = runs.world
     record, (pid, child) = await runs.started()
     await world.sweep()
     assert world.run.barrier
     (live,) = runs.held._live.values()                      # the hub is gone: nobody follows it any more
     live.task.cancel = lambda: None
-    follow, runs.held._live = live, {}
-    follow.task.set_name("orphaned")
+    runs.held._live = {}
+    monkeypatch.setattr(runs.held, "_settle", lambda _live, _row: None)     # nor writes down how it ended
+    live.task.set_name("orphaned")
     if os.name == "nt":                                     # there the program ends with the hub: its job is closed
         from agents.core.sandbox import Sandbox
 

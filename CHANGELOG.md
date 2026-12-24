@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- **On a Mac the timer for scheduled jobs works more than once (H459).** The hub that launchd had started for a job set the next time by taking its own launch agent out, which ended it before the job ran. It sets the next one under a second name now.
 - What waits for a quiet conversation (the answer of another hub, a finished helper, a background task) is told even while a page with that conversation is open and reading it.
 - Stopping the hub no longer crashes when a message is still being saved at that moment.
 - The model cards under Models now say how quickly each model answers in your chats: how long it takes to begin and how fast it writes. The numbers come from a built-in plugin, **Reply pace**, which hears when an answer begins and ends but never its words; you can switch it off under Plugins.

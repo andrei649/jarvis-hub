@@ -182,10 +182,28 @@ class SystemdTimer(_Files):
 
 
 class LaunchdTimer(_Files):
-    """A launch agent. launchd starts it late when the Mac slept, and at the next login when it was off."""
+    """A launch agent. launchd starts it late when the Mac slept, and at the next login when it was off.
 
-    def _path(self) -> Path:
-        return Path(os.path.expanduser("~/Library/LaunchAgents")) / f"ai.nerva.{self.name}.plist"
+    The agent that starts the hub becomes the hub, and an agent that is taken out of launchd is ended. So a hub that a
+    timer started sets the next time with an agent of another name, and leaves its own where it is."""
+
+    def _paths(self) -> tuple[Path, Path]:
+        folder = Path(os.path.expanduser("~/Library/LaunchAgents"))
+        return folder / f"ai.nerva.{self.name}.plist", folder / f"ai.nerva.{self.name}-2.plist"
+
+    @staticmethod
+    def _own() -> str:
+        """The label of the agent this process runs as, when launchd started it."""
+        from agents.core.env_config import env_str
+
+        return env_str("XPC_SERVICE_NAME", "").strip()
+
+    def _drop(self, path: Path) -> None:
+        from agents.cli.service_install import LAUNCHCTL
+
+        if path.stem != self._own():
+            _run([LAUNCHCTL, "bootout", f"{self._domain()}/{path.stem}"], may_fail=True)
+        self.remove(path)
 
     def _domain(self) -> str:
         return f"gui/{os.getuid()}" if hasattr(os, "getuid") else "gui/0"
@@ -197,7 +215,8 @@ class LaunchdTimer(_Files):
     def arm(self, at: datetime, command: Sequence[str]) -> None:
         from agents.cli.service_install import LAUNCHCTL
 
-        path, local = self._path(), at.astimezone()              # launchd counts in the computer's own time
+        path = next(one for one in self._paths() if one.stem != self._own())
+        local = at.astimezone()                                  # launchd counts in the computer's own time
         if local.replace(second=0, microsecond=0) <= self._now().astimezone():
             local += timedelta(minutes=1)                        # and in full minutes: one that has begun comes back next year
         self.write(path, plistlib.dumps({
@@ -207,14 +226,13 @@ class LaunchdTimer(_Files):
         }, sort_keys=False))
         _run([LAUNCHCTL, "bootout", f"{self._domain()}/{path.stem}"], may_fail=True)
         _run([LAUNCHCTL, "bootstrap", self._domain(), str(path)])
+        for other in self._paths():
+            if other != path:
+                self._drop(other)
 
     def disarm(self) -> None:
-        from agents.cli.service_install import LAUNCHCTL
-
-        path = self._path()
-        if path.exists():
-            _run([LAUNCHCTL, "bootout", f"{self._domain()}/{path.stem}"], may_fail=True)
-        self.remove(path)
+        for path in self._paths():
+            self._drop(path)
 
 
 class WindowsTask(_Files):

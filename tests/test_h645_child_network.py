@@ -1290,8 +1290,8 @@ async def test_a_held_program_keeps_its_result_its_user_and_its_errors(owner, sh
     assert seen["exit_code"] == 7 and "network_refused" not in seen
     assert (shell.workspace / "made").stat().st_uid == os.getuid()
     # A closed pipe ends a program, as it does when it is started directly.
-    quiet = await shell("sh", "-c", "grep SigIgn /proc/self/status")
-    assert int(quiet["stdout"].split()[1], 16) == 0
+    quiet, direct = "grep SigIgn /proc/self/status", ["sh", "-c", "grep SigIgn /proc/self/status"]
+    assert (await shell("sh", "-c", quiet))["stdout"] == subprocess.run(direct, capture_output=True, text=True, check=True).stdout
     assert (await shell("no-such-program-h645"))["reason"] == "executable_not_found"
     (shell.workspace / "plain").write_text("not a program", encoding="utf-8")
     assert (await shell(str(shell.workspace / "plain")))["reason"] == "executable_not_permitted"

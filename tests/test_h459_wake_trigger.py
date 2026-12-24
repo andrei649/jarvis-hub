@@ -163,13 +163,33 @@ def test_launchd_gets_an_agent_in_the_computers_own_time(ran, tmp_path, monkeypa
     agent, local = plistlib.loads(path.read_bytes()), AT.astimezone()
     assert agent["Label"] == path.stem and agent["ProgramArguments"] == ["/python", "jobs"] and agent["RunAtLoad"] is True
     assert agent["StartCalendarInterval"] == {"Month": local.month, "Day": local.day, "Hour": local.hour, "Minute": local.minute}
-    assert [argv[1] for argv in ran] == ["bootout", "bootstrap"]
+    assert [(argv[1], Path(argv[-1]).name) for argv in ran] == [
+        ("bootout", path.stem), ("bootstrap", path.name), ("bootout", f"{path.stem}-2")]
     # It counts in full minutes: the one that has begun would come back only next year.
     monkeypatch.setattr(jobs_wake.LaunchdTimer, "_now", staticmethod(lambda: AT - timedelta(seconds=20)))
     timer.arm(AT, ["/python", "jobs"])
     assert plistlib.loads(path.read_bytes())["StartCalendarInterval"]["Minute"] == (local + timedelta(minutes=1)).minute
     timer.disarm()
     assert not path.exists() and ran[-1][1] == "bootout"
+
+
+def test_a_hub_that_launchd_started_never_takes_its_own_agent_out_which_would_end_it(ran, tmp_path, monkeypatch):
+    monkeypatch.setattr(jobs_wake.LaunchdTimer, "_now", staticmethod(lambda: AT - timedelta(days=1)))
+    timer, folder = jobs_wake.LaunchdTimer(tmp_path / "data"), tmp_path / "home/Library/LaunchAgents"
+    timer.arm(AT, ["/python", "jobs"])
+    for _day in range(3):                                   # each day the agent of the day before is the hub
+        (path,) = folder.iterdir()
+        own = path.stem
+        monkeypatch.setenv("XPC_SERVICE_NAME", own)
+        ran.clear()
+        timer.arm(AT, ["/python", "jobs"])
+        timer.arm(AT, ["/python", "jobs"])                  # and it sets another time while it runs
+        (path,) = folder.iterdir()                          # one agent is left for the next login
+        assert path.stem != own and plistlib.loads(path.read_bytes())["Label"] == path.stem
+        assert {argv[-1].rpartition("/")[2].removesuffix(".plist") for argv in ran} == {path.stem}
+    ran.clear()
+    timer.disarm()
+    assert list(folder.iterdir()) == [] and [argv[-1].rpartition("/")[2] for argv in ran] == [path.stem]
 
 
 def test_windows_gets_a_task_that_wakes_the_computer_and_runs_late(ran, tmp_path, monkeypatch):
