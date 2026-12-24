@@ -148,7 +148,8 @@ async def test_a_renewed_sign_in_is_used_by_the_running_plugins_at_once(hub):
 
 @pytest.mark.parametrize("fault, why", [
     (httpx.Response(400, json={"error": "invalid_grant"}), "connect again"), (httpx.ConnectError("x"), "could not be asked"),
-    (httpx.Response(200, json={}), "connect again")])
+    (httpx.Response(200, json={}), "connect again"), (httpx.Response(503), "ry again in a moment"),
+    (httpx.Response(429), "ry again in a moment")])
 def test_a_sign_in_that_is_not_renewed_says_why_and_is_kept(hub, fault, why):
     hub.sign_in("gmail")
     before = oauth.load_token("google")["access_token"]
@@ -156,3 +157,19 @@ def test_a_sign_in_that_is_not_renewed_says_why_and_is_kept(hub, fault, why):
     answer = hub.client.post("/api/oauth/refresh?service=gmail")
     assert answer.status_code == 200 and answer.json()["ok"] is False and why in answer.json()["error"]
     assert oauth.load_token("google")["access_token"] == before
+
+
+@pytest.mark.parametrize("answer", [httpx.Response(200, json={}), httpx.Response(200, text="<html>"), httpx.Response(503)],
+                         ids=["no sign-in in it", "not JSON", "busy"])
+def test_spotify_that_did_not_renew_is_not_called_renewed(hub, monkeypatch, answer):
+    from agents.core import http_client
+
+    monkeypatch.setenv("SPOTIFY_CLIENT_ID", "the-app")
+    monkeypatch.setenv("SPOTIFY_CLIENT_SECRET", "the-app-key")
+    monkeypatch.setitem(http_client._clients, "spotify", http_client.PluginHTTPClient(
+        "spotify", resolver=lambda host, mode="public": (["93.184.216.34"], None),
+        transport_factory=lambda _target: httpx.MockTransport(lambda _request: answer)))
+    oauth.save_token("spotify", {"access_token": "held", "refresh_token": "r"})
+    said = hub.client.post("/api/oauth/refresh?service=spotify").json()
+    assert said["ok"] is False and "ry again in a moment" in said["error"]
+    assert oauth.load_token("spotify")["access_token"] == "held"

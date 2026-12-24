@@ -263,9 +263,10 @@ async def oauth_refresh(service: str = ""):
     except Exception as exc:  # noqa: BLE001 - said to the owner; the stored sign-in is as it was
         logger.warning("%s could not be asked to renew the sign-in (type=%s)", provider, type(exc).__name__)
         return {"ok": False, "service": service, "error": f"{provider} could not be asked; try again in a moment"}
-    if token is None:
+    if token is None:           # refused, or the provider is busy: a good sign-in is not thrown away for that
         return {"ok": False, "service": service,
-                "error": f"{provider} did not renew the sign-in: disconnect, then connect again"}
+                "error": f"{provider} did not renew the sign-in. Try again in a moment; if it stays so, "
+                         "disconnect, then connect again"}
     return {"ok": True, "service": service}
 
 

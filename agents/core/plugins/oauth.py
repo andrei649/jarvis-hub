@@ -533,12 +533,12 @@ async def refresh_spotify_token() -> Optional[str]:
         timeout=15.0,
         follow_redirects=False,
     )
-    if resp.is_success:
-        data = resp.json()
+    data = _sign_in_of(resp)
+    if data:
         if not _token_path("spotify").exists():
             return None
         merged = {**token_data, **data}
         save_token("spotify", merged)
-        return data.get("access_token", "")
+        return data["access_token"]
     logger.error("Spotify sign-in refresh failed (HTTP %s)", getattr(resp, "status_code", "?"))
     return None

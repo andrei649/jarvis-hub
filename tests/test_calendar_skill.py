@@ -365,6 +365,10 @@ async def test_the_health_check_of_a_heartbeat_runs_its_summary(installed, monke
     module = installed.skills.skills["Health"].module
     monkeypatch.setattr(module, "_plugin", SimpleNamespace(get_summary=get_summary, answered=True))
     assert "steps: 4200" in await _agent("jarvis", "Check health metrics").run_heartbeat(installed)
+    # The health of a database or a business (steve's and athena's shipped lists) is not the owner's.
+    said = await _agent("steve", "Check vector store and database health",
+                        "Check consultancy pipeline health and recent inbound trends").run_heartbeat(installed)
+    assert "steps" not in said and said.count("not run") == 2
 
 
 @pytest.mark.parametrize("agent_id", ["frigga", "ultron", "howard"])

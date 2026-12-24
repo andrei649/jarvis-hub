@@ -1841,6 +1841,8 @@ class Agent:
         (("health",), "health", "summary", False),
         (("email", "inbox", "triage"), "email_triage", "triage", True),
     )
+    #: With one of these, "health" is not the owner's: "Check vector store and database health".
+    _NOT_THE_BODY = ("database", "store", "pipeline", "system", "service", "server", "disk", "network")
 
     @classmethod
     def _optional_check(cls, item: str) -> Optional[tuple[str, str, bool]]:
@@ -1868,6 +1870,8 @@ class Agent:
             from .llm.hybrid_router import LOCAL_ONLY_AGENTS
 
             skill_name, command, leaves = check
+            if skill_name == "health" and any(word in item_lower for word in self._NOT_THE_BODY):
+                return "not run: the health skill reads the owner's own measurements, and this is about something else"
             if leaves and self.id in LOCAL_ONLY_AGENTS:
                 return (f"not run: {self.name} works only on this computer and this check asks Google; "
                         "put it on another agent's list")

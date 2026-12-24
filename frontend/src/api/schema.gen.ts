@@ -17963,7 +17963,8 @@ export interface paths {
         };
         /**
          * Permissions Snapshot
-         * @description The consent ledger: grants, default-deny list, audit tail.
+         * @description The consent ledger: grants, default-deny list, audit tail. A guest reads that a
+         *     permission exists, not the owner's folders and commands in it (H435).
          */
         get: operations["permissions_snapshot_api_permissions_get"];
         put?: never;
@@ -18014,6 +18015,30 @@ export interface paths {
          * @description The owner's answer to one of these cards, applied at once.
          */
         post: operations["chat_edits_decide_api_permissions_chat_edits__task_id__decision_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/permissions/command-rules": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Command Rules State
+         * @description The command rules in force, the ones waiting for the owner, and the suggested ones.
+         */
+        get: operations["command_rules_state_api_permissions_command_rules_get"];
+        put?: never;
+        /**
+         * Command Rules Request
+         * @description File the card that asks for one rule. Nothing runs without asking until it is approved.
+         */
+        post: operations["command_rules_request_api_permissions_command_rules_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -21995,6 +22020,26 @@ export interface components {
              * @default
              */
             error: string;
+        };
+        /** CommandRuleBody */
+        CommandRuleBody: {
+            /** Pattern */
+            pattern: string;
+            /**
+             * Target
+             * @default local-host
+             */
+            target: string;
+            /**
+             * Agent
+             * @default jarvis
+             */
+            agent: string;
+            /**
+             * Folder
+             * @default
+             */
+            folder: string;
         };
         /** CommandSummary */
         CommandSummary: {
@@ -54605,6 +54650,59 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["ChatEditsDecisionBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    command_rules_state_api_permissions_command_rules_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    command_rules_request_api_permissions_command_rules_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CommandRuleBody"];
             };
         };
         responses: {
