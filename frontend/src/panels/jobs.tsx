@@ -268,6 +268,7 @@ function SchedulerDiagnostics({scheduler, jobs, ro, error, loading, reload}: {
 }
 
 type Delivery = { id: number; job_id: string; run_id: number; target: string; status: string;
+  requested?: string | null; resolved_from?: string; route?: string | null;
   revision: string; attempts: number; created_at: string; can_retry: boolean; can_acknowledge: boolean };
 
 function DeliveryReview({ro, jobs}: {ro: boolean; jobs: any[]}) {
@@ -323,10 +324,18 @@ function DeliveryReview({ro, jobs}: {ro: boolean; jobs: any[]}) {
       if (version === previewVersion.current) setMessage(`${label(`Could not show output for #${delivery.id}`, `Nu am putut afișa rezultatul #${delivery.id}`)} · ${refusalReason(error)}`);
     }
   };
+  /* H455: where it went and why that place. The hub writes the place; the reason is one of its codes. */
+  const place = (delivery: Delivery) => delivery.route || delivery.target;
+  const why = (delivery: Delivery) => ({
+    explicit: label('chosen in the job', 'aleasă în job'), default: label('usual channel', 'canalul obișnuit'),
+    origin: label('the chat that asked', 'conversația care a cerut'),
+    origin_fallback_home: label('home channel, instead of the chat that asked', 'canalul principal, în locul conversației care a cerut'),
+    all: label('every connected channel', 'toate canalele conectate'),
+  } as Record<string, string>)[delivery.resolved_from || ''] || label('route not recorded', 'ruta nu a fost înregistrată');
   const act = async (delivery: Delivery, action: 'retry' | 'acknowledge') => {
     const prompt = action === 'retry'
-      ? label(`Send the original output from run #${delivery.run_id} to ${delivery.target} once? This does not rerun the job.`,
-        `Trimiți o singură dată rezultatul original al rulării #${delivery.run_id} către ${delivery.target}? Jobul nu va rula din nou.`)
+      ? label(`Send the original output from run #${delivery.run_id} to ${place(delivery)} once? This does not rerun the job.`,
+        `Trimiți o singură dată rezultatul original al rulării #${delivery.run_id} către ${place(delivery)}? Jobul nu va rula din nou.`)
       : delivery.status === 'held'
         ? label(`Cancel held delivery #${delivery.id}? It will not be sent after quiet hours. The saved copy will be discarded; this does not prove arrival.`,
           `Anulezi livrarea în așteptare #${delivery.id}? Nu va fi trimisă după orele de liniște. Copia salvată va fi ștearsă; aceasta nu dovedește primirea.`)
@@ -368,7 +377,7 @@ function DeliveryReview({ro, jobs}: {ro: boolean; jobs: any[]}) {
     {rows.map(delivery => { const jobName = jobs.find(job => String(job.id) === delivery.job_id)?.name; return <div key={delivery.id} style={{border: '1px solid var(--panel-line)', borderRadius: 4, padding: '4px 6px', marginTop: 4}}>
       <Row>
         <span style={mono}>#{delivery.id}</span>
-        <span style={{fontSize: 'var(--n-fs-meta)'}}>{label('job', 'job')} {jobName ? `${jobName} (${delivery.job_id})` : delivery.job_id} · {delivery.run_id < 0 ? label('legacy hold', 'în așteptare din versiunea anterioară') : `${label('run', 'rulare')} #${delivery.run_id}`} · {delivery.target}</span>
+        <span style={{fontSize: 'var(--n-fs-meta)'}}>{label('job', 'job')} {jobName ? `${jobName} (${delivery.job_id})` : delivery.job_id} · {delivery.run_id < 0 ? label('legacy hold', 'în așteptare din versiunea anterioară') : `${label('run', 'rulare')} #${delivery.run_id}`} · {delivery.resolved_from ? `${place(delivery)} · ${why(delivery)}` : delivery.target}</span>
         <Tag c={delivery.status === 'sent' || delivery.status === 'acknowledged' ? 'var(--ink-2)' : 'var(--amber)'}>{statusText(delivery.status)}</Tag>
         <span style={{fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)'}}>{delivery.created_at} · {delivery.attempts} {label('attempts', 'încercări')}</span>
         {['unsent', 'held', 'unknown'].includes(delivery.status) && <button type="button" className="tool-btn" disabled={loading || busy !== null} onClick={() => void showOutput(delivery)}>{preview?.id === delivery.id ? label(`hide output #${delivery.id}`, `ascunde rezultatul #${delivery.id}`) : label(`show output #${delivery.id}`, `arată rezultatul #${delivery.id}`)}</button>}
@@ -622,6 +631,7 @@ export function JobsPanel() {
   const bp = useApi(BLUEPRINTS_PATH, true, true);
   const toolCatalog = useApi('/api/jobs/doctor', true, true);
   const reloadDoctor = toolCatalog.reload;
+  const places = [...arr(toolCatalog.d, 'delivery_targets'), ...arr(toolCatalog.d, 'delivery_routes')];
   const reload = React.useCallback(() => {
     reloadJobs();
     reloadDoctor();
@@ -1140,7 +1150,7 @@ export function JobsPanel() {
                     </div>
                   </div>
                 )}
-                <OptionsEditor toolsets={arr(toolCatalog.d, 'toolsets')} targets={arr(toolCatalog.d, 'delivery_targets')} home={defaultTarget(editing[id]!.action)} ro={ro} value={editing[id]!.options} onChange={options=>setEditing(m=>({...m,[id]:{...m[id]!,options}}))}/>
+                <OptionsEditor toolsets={arr(toolCatalog.d, 'toolsets')} targets={places} home={defaultTarget(editing[id]!.action)} ro={ro} value={editing[id]!.options} onChange={options=>setEditing(m=>({...m,[id]:{...m[id]!,options}}))}/>
                 <div style={{ display: 'flex', gap: 6 }}>
                   <button className="tool-btn" onClick={() => saveEdit(id)}>save</button>
                   <button className="tool-btn" onClick={() => setEditing((m) => ({ ...m, [id]: null }))}>cancel</button>
@@ -1179,7 +1189,7 @@ export function JobsPanel() {
               : (ro ? 'Completat din sugestie. Nimic nu e programat până nu apeși arm.' : 'Filled in from the suggestion. Nothing is scheduled until you press arm.')}</span></Note>}
             <BlueprintForm blueprint={chosen} values={typed} onChange={setTyped} ro={ro} />
             <ScheduleBuilder onChange={when => setTyped(({time: _time, days: _days, ...rest}) => ({...rest, schedule_text: when}))}/>
-            <OptionsEditor toolsets={arr(toolCatalog.d, 'toolsets')} targets={arr(toolCatalog.d, 'delivery_targets')} ro={ro} value={options} onChange={setOptions}/>
+            <OptionsEditor toolsets={arr(toolCatalog.d, 'toolsets')} targets={places} ro={ro} value={options} onChange={setOptions}/>
             {chosen.slash && chosen.link && <details>
               <summary>{ro ? 'Din chat sau dintr-un link' : 'From chat or from a link'}</summary>
               <code style={{whiteSpace: 'pre-wrap', overflowWrap: 'anywhere'}}>{chosen.slash}</code>
@@ -1192,7 +1202,7 @@ export function JobsPanel() {
           </div>
         )}
         <button className="tool-btn" disabled={creating} onClick={()=>{setNote(null);setCreationRecovery(null);setCustom(true);}}>custom job</button>
-        {custom && <JobCreateDialog toolsets={arr(toolCatalog.d, 'toolsets')} targets={arr(toolCatalog.d, 'delivery_targets')} ro={ro} onClose={()=>{guard.cancel();setCreationRecovery(null);setCustom(false);}} error={note} guard={guard.view} onSave={createCustom} busy={creating} recovery={recovery}/>}
+        {custom && <JobCreateDialog toolsets={arr(toolCatalog.d, 'toolsets')} targets={places} ro={ro} onClose={()=>{guard.cancel();setCreationRecovery(null);setCustom(false);}} error={note} guard={guard.view} onSave={createCustom} busy={creating} recovery={recovery}/>}
         {!custom && guard.view}
         {note && !custom && <Note c={note.startsWith('refused') ? 'var(--red)' : 'var(--accent-light)'}>{note}</Note>}
         {!custom && recovery}

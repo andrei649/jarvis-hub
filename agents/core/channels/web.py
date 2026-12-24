@@ -48,6 +48,10 @@ class WebChannel(ChannelAdapter):
         ready, reason = super().delivery_state()
         return ready, reason or "Reaches only the browser windows open when the job runs."
 
+    def reaches_someone(self) -> bool:
+        """Whether a window is open to see a message sent to every channel."""
+        return bool(self.clients)
+
     def connect(self) -> str:
         cid = str(uuid4())[:8]
         self.clients[cid] = WebClient(cid)

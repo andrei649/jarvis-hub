@@ -318,6 +318,10 @@ owner chat (`autonomy.owner_chat_id`), as before. **Approvals and questions for 
 stay in the owner chat.** In a group, everyone in it reads what is sent there; the reply to
 the command says so.
 
+`/remind` sent in Telegram is the exception: the reminder comes back to the chat and topic you
+typed it in, and to the home channel when that chat cannot be used. See
+[Get the result in the chat that asked](automations-operations.md#get-the-result-in-the-chat-that-asked).
+
 A reminder that sends files is tied to the chat it was saved for. After you change the home it
 is refused, with the reason in its run, until you save the job again; then it goes to the new
 home. Such a reminder cannot go to a `#name`.

@@ -6,6 +6,11 @@ export type JobOptions = { repeat?: number | null; deliver?: string[]; model?: s
 export type JobToolset = {id:string;tools:string[];available:boolean};
 export type JobTarget = {id:string;label:string;ready:boolean;reason?:string|null};
 const MAX_TARGETS = 8;
+/** The two routing words (H455). The hub names them in English, like every reason it gives. */
+const ROUTES_RO: Record<string, [string, string]> = {
+  origin: ['Conversația care a cerut', 'Conversația Telegram din care ai programat jobul. Dacă jobul a fost creat în altă parte sau conversația nu poate fi folosită, rezultatul ajunge în canalul principal.'],
+  all: ['Toate canalele conectate', 'Fiecare canal care poate primi când rulează jobul. Conversațiile numite cu # nu sunt incluse.'],
+};
 
 export function ScheduleBuilder({ onChange }: { onChange: (value: string) => void }) {
   const [mode, setMode] = useState('daily');
@@ -50,7 +55,8 @@ function DeliverTo({value,onChange,targets,home,ro}: {value:JobOptions;onChange:
   const [saved] = useState(() => value.deliver ?? []);
   const ticked = value.deliver ?? [];
   const mode = value.deliver === undefined ? 'default' : ticked.length || picking ? 'channels' : 'history';
-  const rows = [...targets, ...[...new Set([...saved, ...ticked])].filter(id=>!targets.some(row=>row.id===id))
+  const known = targets.map(row=>ro && ROUTES_RO[row.id] ? {...row,label:ROUTES_RO[row.id]![0],reason:row.ready ? ROUTES_RO[row.id]![1] : row.reason} : row);
+  const rows = [...known, ...[...new Set([...saved, ...ticked])].filter(id=>!targets.some(row=>row.id===id))
     .map(id=>({id,label:id,ready:false,reason:targets.length?label('Not connected.','Neconectat.'):label('Not checked yet.','Neverificat încă.')}))];
   const owner = targets.find(row=>row.id===home)
     ?? (home==='telegram' || !targets.length ? undefined : {id:home,label:home,ready:false,reason:label('Not connected.','Neconectat.')});

@@ -1195,6 +1195,7 @@ def build_parser() -> argparse.ArgumentParser:
     jobs_create.add_argument("--options", help='JSON options: repeat, deliver ([] disables delivery); ask jobs accept model/provider pins (configured route only; deterministic compression, no embedding recall)')
     jobs_create.add_argument("--deliver", metavar="CHANNELS",
                              help="where results go: channel names or '#names' from jobs doctor separated by commas, "
+                                  "origin (the Telegram chat it was scheduled from), all (every connected channel), "
                                   "none (run history only) or default (your owner channel)")
     create_continuity = jobs_create.add_mutually_exclusive_group()
     create_continuity.add_argument("--continuity", dest="continuity", action="store_true", default=None,
@@ -1218,7 +1219,8 @@ def build_parser() -> argparse.ArgumentParser:
     jobs_edit.add_argument("--options", help="replace advanced options as JSON; model/provider pins use deterministic compression and omit embedding recall")
     jobs_edit.add_argument("--deliver", metavar="CHANNELS",
                            help="replace where results go and keep the other options: channel names or '#names' from jobs "
-                                "doctor separated by commas, none (run history only) or default (your owner channel)")
+                                "doctor separated by commas, origin (the Telegram chat it was scheduled from), "
+                                "all (every connected channel), none (run history only) or default (your owner channel)")
     edit_continuity = jobs_edit.add_mutually_exclusive_group()
     edit_continuity.add_argument("--continuity", dest="continuity", action="store_true", default=None,
                                  help="include previous model output on later runs")
@@ -7921,6 +7923,15 @@ def _jobs_suggestions(ns: argparse.Namespace, ctx: Context, client: Any) -> int:
     return EXIT_OK
 
 
+def _delivery_route(row: dict) -> str:
+    """The destination of one delivery: what was asked for and, when the hub kept it, the place."""
+    asked = _log_display(row.get("requested") or row.get("target"), 100)
+    if row.get("target") not in str(row.get("requested") or row.get("target")).split(", "):
+        asked = f"{_log_display(row.get('target'), 100)} ({asked})"
+    route = row.get("route")
+    return f"{asked} -> {_log_display(route, 240)}" if route else f"{asked} (route not recorded)"
+
+
 def _job_cli_deliver(options: dict, choice: str) -> None:
     """Default, none and names stay three different things: an empty choice never becomes one."""
     names = [name.strip() for name in choice.split(",")]
@@ -7968,6 +7979,7 @@ def _warn_unready_targets(ctx: Context, client: Any, body: dict, default: str = 
     if not isinstance(rows, list):
         ctx.err.write("warning: delivery channels could not be checked\n")
         return
+    rows = [*rows, *(report.get("delivery_routes") or [])]       # origin and all (H455)
     known = {row.get("id"): row for row in rows if isinstance(row, dict)}
     for name in names:
         row = known.get(name) if isinstance(name, str) else None
@@ -8038,7 +8050,7 @@ def cmd_jobs(ns: argparse.Namespace, ctx: Context) -> int:
                     run = ("legacy hold" if isinstance(row.get("run_id"), int) and row["run_id"] < 0
                            else f"run #{row.get('run_id')}")
                     ctx.say(f"#{row.get('id')}  job {_log_display(row.get('job_id'), 80)}  "
-                            f"{run}  {_log_display(row.get('target'), 100)}  "
+                            f"{run}  {_delivery_route(row)}  "
                             f"{_log_display(row.get('status'), 20)}  attempts {row.get('attempts')}  "
                             f"revision {_log_display(row.get('revision'), 100)}  {available or 'no action'}")
                 if not reply.get("deliveries"):

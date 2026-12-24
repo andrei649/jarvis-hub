@@ -168,6 +168,9 @@ class Job:
     options: dict = field(default_factory=dict)
     attempts: int = 0
     last_delivery_status: str | None = None
+    #: H455: the Telegram chat the owner scheduled it from (jobs_routes.origin_of), or None.
+    #: Not configuration: it takes no part in the job's fingerprint and no edit changes it.
+    origin: dict | None = field(default=None, repr=False)
     _frozen_kv: list[dict] | None = field(default=None, compare=False, repr=False)
     _frozen_context: list[dict] | None = field(default=None, compare=False, repr=False)
     _frozen_self_output: dict | None = field(default=None, compare=False, repr=False)
@@ -461,6 +464,12 @@ def validate_action(action: Any, options: dict | None = None) -> list[str]:
     errors = [f"unknown action key {key!r}" for key in sorted(set(action) - _ACTION_KEYS[kind])]
     from .jobs_media import validate_media
     errors.extend(validate_media(action, options))
+    if kind == "ask" and "all" in (options or {}).get("deliver", ()):
+        from ..kernel.capabilities import LOCAL_ONLY_AGENTS
+
+        # A channel connected later would start carrying this agent's words by itself.
+        if str(action.get("agent") or "").strip().lower() in LOCAL_ONLY_AGENTS:
+            errors.append(f"{action['agent']} is a strictly local agent: name the channels its results go to, not 'all'")
 
     def _text(key: str, *, required: bool) -> None:
         value = action.get(key)
@@ -591,7 +600,8 @@ def validate_options(options: Any, *, check_scripts: bool = True, url_screen=Non
         if not isinstance(targets, list) or len(targets) > 8 or any(
             not isinstance(t, str) or not re.fullmatch(r"[a-z][a-z0-9_-]{0,39}|#[a-z0-9][a-z0-9_-]{0,30}", t) for t in targets
         ) or len(set(targets)) != len(targets):
-            raise ValueError("deliver must list up to 8 unique configured channel names, or #names from /channels")
+            raise ValueError("deliver must list up to 8 unique configured channel names, #names from /channels, "
+                             "origin (the chat that asked) or all")
     return json.loads(json.dumps(options))
 
 
@@ -1001,6 +1011,8 @@ class JobStore:
                 self._conn.execute("ALTER TABLE jobs ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0")
             if "last_delivery_status" not in columns:
                 self._conn.execute("ALTER TABLE jobs ADD COLUMN last_delivery_status TEXT")
+            if "origin" not in columns:
+                self._conn.execute("ALTER TABLE jobs ADD COLUMN origin TEXT")
             self._conn.execute("CREATE INDEX IF NOT EXISTS job_runs_job ON job_runs(job_id, id)")
             self._conn.execute("""CREATE TABLE IF NOT EXISTS job_create_keys (
                 profile TEXT NOT NULL, key_hash TEXT NOT NULL, payload_hash TEXT NOT NULL,
@@ -1101,6 +1113,7 @@ class JobStore:
             options=json.loads(row["options"]) if isinstance(json.loads(row["options"]), dict) else {},
             attempts=int(row["attempts"]),
             last_delivery_status=row["last_delivery_status"],
+            origin=json.loads(row["origin"]) if row["origin"] else None,
         )
 
     def create(
@@ -1116,9 +1129,12 @@ class JobStore:
         proposal: dict | None = None,
         suggestion: dict | None = None,
         paused_reason: str | None = None,
+        origin: dict | None = None,
     ) -> Job:
         """*paused_reason* creates the job paused, in the same write: a job brought from
-        elsewhere is never runnable, not even when this process ends right after it."""
+        elsewhere is never runnable, not even when this process ends right after it.
+        *origin* comes from the turn that made the job (jobs_routes.origin_of), never from a
+        request body or a model's argument."""
         options = validate_options(options if options is not None else {}, url_screen=getattr(self, 'url_screen', None))
         name = " ".join(str(name or "").split())
         if not name:
@@ -1158,9 +1174,11 @@ class JobStore:
                 now = utc_now()
                 conn.execute(
                     """INSERT INTO jobs (id, name, schedule_text, cron, action, enabled, blueprint,
-                           created_at, updated_at, options, paused_reason) VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)""",
+                           created_at, updated_at, options, paused_reason, origin)
+                       VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?)""",
                     (job_id, name, str(schedule_text).strip(), cron, json.dumps(dict(action), ensure_ascii=False),
-                     blueprint, now, now, json.dumps(options), paused_reason[:MAX_TEXT] if paused_reason else None),
+                     blueprint, now, now, json.dumps(options), paused_reason[:MAX_TEXT] if paused_reason else None,
+                     json.dumps(origin) if origin else None),
                 )
                 self.suggestions.settle_locked(job_id, blueprint=blueprint,
                                                key=suggestion["key"] if suggestion is not None else None)
@@ -2225,7 +2243,7 @@ class JobRunner:
         return [{**row, "delivery": [targets[name] for name in text_targets({}, None) if name in targets]}
                 for row in self.store.suggestions.list()]
 
-    def accept_suggestion(self, key: str, revision: str) -> tuple[Job, bool, str]:
+    def accept_suggestion(self, key: str, revision: str, *, origin: dict | None = None) -> tuple[Job, bool, str]:
         """Schedule a suggestion the owner has read, once: (job, already scheduled, confirmation).
 
         *revision* names the content that was shown. KeyError for an unknown key,
@@ -2240,7 +2258,7 @@ class JobRunner:
             try:
                 job, _receipt, confirmation = self.arm(
                     name=shown["name"], schedule_text=shown["schedule_text"], action=shown["action"],
-                    blueprint=shown["blueprint"], first_run=False, suggestion=shown)
+                    blueprint=shown["blueprint"], first_run=False, suggestion=shown, origin=origin)
                 return job, False, confirmation
             except SuggestionSettled:
                 pass   # another window decided between the two reads; answer with its decision
@@ -2996,12 +3014,14 @@ class JobRunner:
         try:
             return await asyncio.wait_for(self._send(text, channel, destination), SEND_TIMEOUT_SECONDS)
         except TimeoutError as exc:
-            name = (channel or "telegram").strip().lower()
+            from .jobs_text import in_words
+
+            name = in_words((channel or "telegram").strip().lower())
             raise TimeoutError(f"{name} send timed out after {SEND_TIMEOUT_SECONDS:g}s") from exc
 
     async def _send(self, text: str, channel: str | None, destination=None) -> str:
         from ..channels.directory import parse_address
-        from .jobs_text import transport
+        from .jobs_text import in_words, transport
 
         channel = (channel or "telegram").strip().lower()
         adapter, owner = destination or self.text_delivery.destination(channel)
@@ -3023,5 +3043,5 @@ class JobRunner:
         else:
             ok = await adapter.send(text, **send_options)
         if not ok:
-            raise RuntimeError(f"{channel} refused the message")
+            raise RuntimeError(f"{in_words(channel)} refused the message")
         return f"delivered to {channel}"

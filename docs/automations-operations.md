@@ -284,6 +284,11 @@ In the job editor, **Delivery** keeps three separate choices.
 - **Default owner channel** sends to Telegram: the home chat you set with `/sethome`, else the owner chat. A reminder whose action names a channel goes to that channel instead.
 - **Run history only** sends nothing.
 - **Chosen channels** lists the channels this hub has and the chats you named (`#dev`). Tick up to eight. If nothing is ticked, the result stays in run history.
+  Two more rows are decided when the job runs, not when you save it:
+  - **Chat that asked** (`origin`) is the Telegram chat, and topic, you scheduled the job from.
+  - **Every connected channel** (`all`) is each channel that can receive at that moment, so it includes one you connect
+    later and leaves out one that is stopped. **Web** counts only while a browser window is open. The chats you named are
+    not channels; tick them as well if you want them. A job of a strictly local agent cannot use this row.
 
 A channel that cannot receive results now is marked unavailable, with the reason. It can't be ticked for a new job.
 A saved channel that has since been disconnected stays on the list and ticked until you untick it.
@@ -293,13 +298,32 @@ A saved channel that has since been disconnected stays on the list and ticked un
 nerva jobs create --blueprint reminder --param message=Water --deliver telegram,web
 nerva jobs edit JOB_ID --deliver web
 nerva jobs edit JOB_ID --deliver '#dev'
+nerva jobs edit JOB_ID --deliver origin
+nerva jobs edit JOB_ID --deliver all
 nerva jobs edit JOB_ID --deliver none
 nerva jobs edit JOB_ID --deliver default
 ```
 
 `--deliver` on an edit keeps the job's other options. The terminal warns about a channel that is not ready
 and still saves the job, because the channel may be connected by the time it runs.
-`nerva jobs doctor` lists the same channels as `delivery_targets`.
+`nerva jobs doctor --json` lists the same channels as `delivery_targets`, and `origin` and `all` as `delivery_routes`.
+
+### Get the result in the chat that asked
+
+`/remind` sent in Telegram answers in that chat and topic. The reply names the place. A job made with `/blueprint`
+or `/suggestions` keeps the usual owner channel, like the same job made in the app, and remembers the chat: tick
+**Chat that asked**, or run `nerva jobs edit JOB_ID --deliver origin`.
+
+The home channel (the one you set with `/sethome`, else the owner chat) gets the result instead when:
+
+- the job was not created from a Telegram chat;
+- the chat is no longer confirmed as yours, for example after you changed the owner in Settings;
+- it is a group that is not one of your named channels. Everyone in a group reads what arrives there, so send
+  `/channels name NAME` in the group first;
+- Telegram refuses the chat or topic because it was deleted, closed or blocked. Nothing arrived there, so the
+  result is sent home once. If it is unclear whether the message arrived, it is not sent again.
+
+Two choices that mean the same chat send one message.
 
 Each profile keeps its own jobs, pauses, missed-run records and deliveries. A retry in one profile cannot reach
 a message saved in another.
@@ -307,6 +331,9 @@ a message saved in another.
 ## Recover one text delivery
 
 In **Console → Jobs → Deliveries**, find the job, run number and destination.
+Each entry names the place the message was sent to and why it was chosen, such as the topic that asked, or the
+home channel with the reason the chat that asked was not used. A retry goes to that recorded place or nowhere.
+Entries from older versions say that the route was not recorded.
 The list opens on unresolved and held messages. Include closed deliveries to
 see successful sends or decisions you already made. A run can produce useful
 text and still fail during delivery. **Run now** repeats the work and can

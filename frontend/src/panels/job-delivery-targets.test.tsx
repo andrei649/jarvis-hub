@@ -20,12 +20,14 @@ const BLUEPRINTS = { blueprints: [{ id: 'reminder', title: 'Reminder', descripti
   schedule_text: 'every day at 9:00', action: { type: 'remind', message: '' }, params: ['schedule_text', 'message'] }] };
 type Call = { method: string; path: string; body: any };
 
-function hub({ targets = TARGETS as unknown, jobs = [] as unknown[] } = {}): Call[] {
+function hub({ targets = TARGETS as unknown, jobs = [] as unknown[], routes = [] as unknown[],
+  deliveries = [] as unknown[] } = {}): Call[] {
   const calls: Call[] = [];
   global.fetch = vi.fn().mockImplementation((url, init) => {
     const method = init?.method ?? 'GET', path = String(url);
     calls.push({ method, path, body: init?.body ? JSON.parse(init.body) : null });
-    const reply = path.includes('/api/jobs/doctor') ? { toolsets: [], problems: [], delivery_targets: targets }
+    const reply = path.includes('/api/jobs/doctor') ? { toolsets: [], problems: [], delivery_targets: targets, delivery_routes: routes }
+      : path.includes('/api/jobs/deliveries') ? { deliveries, next_before: null }
       : path.includes('/api/jobs/blueprints') ? BLUEPRINTS
       : method === 'GET' && path.endsWith('/api/jobs') ? { jobs, scheduler: { alive: true } } : { ok: true, job: JOB };
     return Promise.resolve({ ok: true, status: 200, json: async () => reply });
@@ -158,4 +160,42 @@ it('reads in Romanian', async () => {
   mode('channels');
   await waitFor(() => expect(box('livrează către Telegram').checked).toBe(true));
   expect(screen.getByText(/indisponibil/)).toBeTruthy();
+});
+
+/* H455 — the chat that asked and every connected channel are choices, and a delivery names its place. */
+const ROUTES = [
+  { id: 'origin', label: 'Chat that asked', ready: true, reason: 'The Telegram chat you scheduled the job from.' },
+  { id: 'all', label: 'Every connected channel', ready: true, reason: 'Each channel that can receive when the job runs.' },
+];
+
+it('offers the chat that asked and every connected channel', async () => {
+  const calls = hub({ routes: ROUTES });
+  await customJob();
+  mode('channels');
+  await waitFor(() => expect(box('deliver to Every connected channel').disabled).toBe(false));
+  fireEvent.click(box('deliver to Telegram'));
+  fireEvent.click(box('deliver to Chat that asked'));
+  fireEvent.click(box('deliver to Every connected channel'));
+  fireEvent.click(screen.getByText('create job'));
+  expect(await saved(calls, 'POST')).toEqual({ deliver: ['origin', 'all'] });
+});
+
+it('names the two choices in Romanian', async () => {
+  document.documentElement.lang = 'ro';
+  hub({ routes: ROUTES });
+  await customJob();
+  mode('channels');
+  await waitFor(() => expect(box('livrează către Conversația care a cerut')).toBeTruthy());
+  expect(box('livrează către Toate canalele conectate')).toBeTruthy();
+});
+
+it('shows where a delivery went and why, and says when an old one did not keep it', async () => {
+  const row = { id: 9, job_id: 'abc123abc123', run_id: 3, target: 'origin', status: 'sent', revision: 'r',
+    created_at: '2026-10-05', attempts: 1, can_retry: false, can_acknowledge: false, requested: 'origin',
+    resolved_from: 'origin_fallback_home', route: 'Telegram, owner chat (the chat that asked was not used: it moved)' };
+  hub({ jobs: [JOB], deliveries: [row, { ...row, id: 8, target: 'web', requested: null, resolved_from: 'unknown', route: null }] });
+  render(<JobsPanel />);
+  fireEvent.click(await screen.findByRole('button', { name: 'deliveries' }));
+  expect(await screen.findByText(/Telegram, owner chat \(the chat that asked was not used: it moved\) · home channel, instead of/)).toBeTruthy();
+  expect(screen.getByText(/web · route not recorded/)).toBeTruthy();
 });

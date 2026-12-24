@@ -205,6 +205,8 @@ def classify_send_failure(*, status: int | None = None, description: str = "",
         return SendOutcome(kind="not_found", fatal="not_found")
     if status == 403:
         return SendOutcome(kind="forbidden", dead=True)
+    if status in (400, 404) and any(p in text for p in ("message thread not found", "topic_closed", "topic_deleted")):
+        return SendOutcome(kind="thread_not_found")       # the chat lives; its topic does not
     if status in (400, 404) and any(p in text for p in _DEAD_400_PHRASES):
         if any(p in text for p in _THREAD_PHRASES):
             return SendOutcome(kind="thread_not_found")

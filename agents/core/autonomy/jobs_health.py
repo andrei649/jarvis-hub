@@ -183,24 +183,25 @@ def readiness(runner, job):
         return
     targets = text_targets(job.options, job.action.get("channel"))
     delivery = runner.text_delivery
-    missing = []
+    missing, places = [], 0
     for target in targets:
         try:
-            destination = delivery.destination(target)
+            routes, _left_out = delivery.routes(job, [target])
         except Exception:
             # A temporary settings read failure does not establish a missing destination.
+            places += 1
             yield "channel_unavailable", "Could not read delivery settings. Check again before running."
             continue
-        issue = delivery.destination_problem(target, destination)
-        if issue:
-            missing.append(issue)
+        places += len(routes)
+        issues = [delivery.destination_problem(route.target, route.destination) for route in routes]
+        missing.extend(issue for issue in issues if issue)
     if not missing:
         return
     # Direct sends require every destination. Script output can reach the remaining ones.
     scripted = any(job.options.get(key) for key in ("script", "monitor_script", "monitor_url"))
     # Quiet hours hold a message until the channel may be back; an urgent one does not wait.
     waits = runner.quiet_hours() and job.action.get("urgent") is not True
-    if (not scripted or len(missing) == len(targets)) and not waits:
+    if (not scripted or len(missing) == places) and not waits:
         yield "delivery_unavailable", "Repair the required delivery configuration. " + ". ".join(missing)
     else:
         for issue in missing:
@@ -211,7 +212,9 @@ def inspect_jobs(runner) -> dict:
     from ..job_toolsets import catalog, resolve_job_policy
     from ..scheduler_health import PULSE_ID
     from ..settings_db import SettingsUnreadable, read_job_tool_policy
+    from .jobs_routes import choices
     server = getattr(runner._orch, "tool_rpc", None)
+    targets = runner.text_delivery.targets()
     now = datetime.fromtimestamp(runner._now(), UTC)
     jobs = runner.store.list()
     outcomes = runner.store.scheduler_results()
@@ -337,7 +340,7 @@ def inspect_jobs(runner) -> dict:
             "paused": sum(bool(job.paused_reason) for job in jobs),
             "held": runner.store.held_count(), "quiet_hours": runner.quiet_hours(),
         },
-        "channels": channels, "delivery_targets": runner.text_delivery.targets(), "problems": problems,
+        "channels": channels, "delivery_targets": targets, "delivery_routes": choices(targets), "problems": problems,
         "supported_options": ["repeat", "deliver", "script", "no_agent", "monitor_script", "monitor_url", "model", "provider", "workdir", "enabled_toolsets", "reasoning_effort", "continuity", "context_from"],
         "model_pin_contract": "Configured providers only; cloud must match policy route. Changed local models require loaded context metadata; other changes require known windows. Current defaults retain existing window estimates; completion caps at 25%. Recent conversation and agent context remain; compression is deterministic and embedding recall is omitted.",
         "script_contract": "Bounded Python, fresh approval each run; no shell. Optional approved workdir only with script and no_agent true; no model workspace context",

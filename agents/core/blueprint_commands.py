@@ -12,6 +12,7 @@ from typing import Any
 
 from .autonomy.jobs import BLUEPRINTS, blueprint_catalog, instantiate_blueprint
 from .autonomy.jobs_blueprints import parse_slash
+from .autonomy.jobs_routes import answers_in, origin_of
 
 UNAVAILABLE = "Scheduled jobs are not available on this hub."
 
@@ -72,10 +73,10 @@ def blueprint_command(ctx: Any) -> str:
     try:
         name, schedule_text, action = instantiate_blueprint(blueprint, parse_slash(rest))
         job, _first_run, confirmation = runner.arm(name=name, schedule_text=schedule_text, action=action,
-                                                   blueprint=blueprint)
+                                                   blueprint=blueprint, origin=origin_of(ctx.principal))
     except ValueError as exc:
         return f"Nothing was scheduled: {exc}. /blueprint {blueprint} shows the line to send."
-    return f"Scheduled {job.id}: {name}, {confirmation}. {_does(job.action)}\n/jobs lists it."
+    return f"Scheduled {job.id}: {name}, {confirmation}. {_does(job.action)}\n{answers_in(runner, job)}/jobs lists it."
 
 
 def _suggestion(row: dict) -> str:
@@ -110,7 +111,8 @@ def suggestions_command(ctx: Any) -> str:
             return (f"Dismissed {key}; it will not be suggested again. "
                     f"/blueprint {runner.store.suggestions.row(key)['blueprint']} still sets it up.")
         shown = runner.store.suggestions.view(key)
-        job, replayed, confirmation = runner.accept_suggestion(key, shown["revision"] if shown else "")
+        job, replayed, confirmation = runner.accept_suggestion(key, shown["revision"] if shown else "",
+                                                                 origin=origin_of(ctx.principal))
     except KeyError:
         return f"No suggestion is called {words[1][:40]!r}. /suggestions lists them."
     except ValueError as exc:

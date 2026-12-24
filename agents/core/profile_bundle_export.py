@@ -30,7 +30,7 @@ _AGENT_FIELDS = ("created", "name", "tier", "archetype", "status")
 _AGENT_HISTORY = ("template", "created_at", "retired_at", "reason", "revisions")
 _JOB_FIELDS = ("id", "name", "schedule_text", "cron", "action", "enabled", "blueprint", "created_at", "updated_at",
                "last_run_at", "last_status", "last_summary", "last_delivery_status", "consecutive_failures",
-               "attempts", "notepad", "paused_reason", "options")
+               "attempts", "notepad", "paused_reason", "options", "origin")
 _BOARD_FIELDS = (*_TEXT_FIELDS, "default_workdir", "project_id", "created_at", "archived", "db_path")
 _PROJECT_FIELDS = (*_TEXT_FIELDS, "id", "board_slug", "primary_path", "folders", "created_at", "archived")
 MAX_SKILL_BYTES = 8 * 1024 * 1024

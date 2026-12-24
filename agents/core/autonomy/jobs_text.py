@@ -10,7 +10,7 @@ from .. import estop, safe_mode
 from ..channels import delivery_ledger, directory
 from ..channels.outbound import _owner_chat_id
 from ..channels.session_mirror import NERVA_TEXT, OUTSIDE_TEXT, OWNER_TEXT, mirror_delivery
-from . import jobs_monitor
+from . import jobs_monitor, jobs_routes
 from .jobs_delivery import DeliveryCapacity
 from .jobs_dispatch import identity
 
@@ -27,8 +27,22 @@ def is_name(target):
 
 
 def transport(target):
-    """The channel a target is delivered on: names stand for Telegram chats (H062)."""
-    return "telegram" if is_name(target) else target
+    """The channel a target is delivered on: names (H062) and ``origin`` (H455) stand for
+    Telegram chats."""
+    return "telegram" if is_name(target) or target == jobs_routes.ORIGIN else target
+
+
+def in_words(target):
+    """*target* in a reason the owner reads: ``origin`` is a choice, the channel is Telegram."""
+    return "telegram" if target == jobs_routes.ORIGIN else target
+
+
+#: Refusals that say the place itself is gone, so nothing sent there can arrive.
+_PLACE_GONE = {"chat_not_found", "thread_not_found", "forbidden"}
+
+
+class _OriginGone(RuntimeError):
+    """Telegram refused the chat a job came from; nothing arrived there."""
 
 
 def _author(job):
@@ -79,7 +93,7 @@ class ScheduledText:
         if recovery and (job.paused_reason or not job.enabled or self.runner.quiet_hours()):
             raise ValueError("Delivery is paused or within quiet hours")
         target = row["target"]
-        destination = self.destination(target)
+        destination = jobs_routes.place(self, job, target, row["resolved_from"])
         if self._binding(job, target, destination) != row["binding"]:
             raise ValueError("Job or delivery destination changed")
         problem = self.destination_problem(target, destination)
@@ -91,7 +105,7 @@ class ScheduledText:
     def destination_problem(target, destination):
         adapter, owner = destination
         if not callable(getattr(adapter, "send", None)):
-            return f"channel {target!r} is not connected"
+            return f"channel {in_words(target)!r} is not connected"
         if transport(target) == "telegram":
             if not owner:
                 return "no owner chat is configured (autonomy.owner_chat_id)"
@@ -116,18 +130,38 @@ class ScheduledText:
         except Exception:  # an unreadable store; the Telegram row below says so
             named = []
         for name in [*sorted({"telegram", *(getattr(orch, "channels", None) or {})}), *named]:
-            try:
-                adapter, owner = self.destination(name)
-                reason = self.destination_problem(name, (adapter, owner))
-                ready = reason is None
-                state = getattr(adapter, "delivery_state", None)
-                if ready and callable(state):
-                    ready, reason = state()
-            except Exception:
-                ready, reason = False, "Could not read this channel's settings."
+            ready, reason = self._state(name)
             rows.append({"id": name, "label": name.replace("_", " ").capitalize(),
                          "ready": ready, "reason": reason})
         return rows
+
+    def _state(self, name):
+        try:
+            destination = self.destination(name)
+            reason = self.destination_problem(name, destination)
+            ready = reason is None
+            state = getattr(destination[0], "delivery_state", None)
+            if ready and callable(state):
+                ready, reason = state()
+            return ready, reason
+        except Exception:
+            return False, "Could not read this channel's settings."
+
+    def reachable(self):
+        """``(channels that can receive now, connected ones that cannot)``: what ``all`` means."""
+        channels = getattr(self.runner._orch, "channels", None) or {}
+        ready = []
+        for name in sorted(channels):
+            listening = getattr(channels[name], "reaches_someone", None)
+            if self._state(name)[0] and (not callable(listening) or listening()):
+                ready.append(name)
+        return ready, [name for name in sorted(channels) if name not in ready]
+
+    def routes(self, job, names=None):
+        """Where *job*'s text goes now: ``(routes, channels "all" left out)``, see jobs_routes."""
+        named = "deliver" in job.options or bool(job.action.get("type") == "remind" and job.action.get("channel"))
+        names = text_targets(job.options, job.action.get("channel")) if names is None else names
+        return jobs_routes.resolve(self, job, names, default=not named)
 
     def _mirror(self, row, destination):
         channel, address = transport(row["target"]), destination[1]
@@ -155,6 +189,10 @@ class ScheduledText:
     def public(self, row):
         result = {k: row[k] for k in ("id", "job_id", "run_id", "target", "revision",
                                        "status", "created_at", "attempts")}
+        # H455: what the job asked for, why this place was chosen and which place it is.
+        # A receipt from before those were kept says so instead of guessing.
+        result.update(requested=row["requested"], resolved_from=row["resolved_from"] or "unknown",
+                      route=row["route"])
         if result["status"] == "sending":
             # A crash can leave this state indefinitely. Never infer that nothing was sent.
             result["status"] = "unknown"
@@ -217,19 +255,50 @@ class ScheduledText:
                 raise RuntimeError("Delivery was incomplete or unconfirmed")
             status = "sent"
             self._mirror(claimed, destination)
-            return fragment
+            return f"delivered to {claimed['route']}" if claimed["target"] == jobs_routes.ORIGIN else fragment
         except TimeoutError:
             raise
-        except Exception:
+        except Exception as exc:
             if not outcome.partial and not outcome.ambiguous and outcome.kind in {
                 "not_connected", "rate_limited", "unauthorized", "forbidden", "not_found",
                 "chat_not_found", "thread_not_found", "http_400",
             }:
                 status = "unsent"
+                if outcome.kind in _PLACE_GONE and claimed["resolved_from"] == jobs_routes.ORIGIN:
+                    raise _OriginGone(str(exc)) from exc
             raise
         finally:
             delivery_ledger.end_outcome(token)
             self.receipts.settle(claimed["id"], claimed["revision"], status)
+
+    async def _attempt_or_home(self, row, destination, *, recovery=False):
+        """One attempt, and the home channel when Telegram says the chat that asked is gone.
+        Only that refusal moves a message: anything less certain stays with the owner."""
+        try:
+            return await self._attempt(row, destination)
+        except _OriginGone:
+            moved = self._to_home(row, destination)
+            if moved is None:
+                raise
+        return await self._attempt(moved, self._live(moved, recovery=recovery))
+
+    def _to_home(self, row, origin):
+        """The receipt re-addressed to the home channel, or None when that is no other place,
+        cannot be used, or gets this run's text by a receipt of its own."""
+        job, current = self.store.get(row["job_id"]), self.receipts.get(row["id"])
+        if job is None or current is None or current["status"] != "unsent":
+            return None
+        home = jobs_routes.fallback(self, job, "Telegram refused the chat that asked")
+        if home.destination[1] == origin[1] or self.destination_problem(home.target, home.destination):
+            return None
+        for other in self.receipts.of_run(row["run_id"]):
+            if (other["id"] != row["id"] and transport(other["target"]) == "telegram"
+                    and jobs_routes.place(self, job, other["target"], other["resolved_from"])[1]
+                    == home.destination[1]):
+                return None
+        return self.receipts.reroute(
+            current["id"], current["revision"], binding=self._binding(job, home.target, home.destination),
+            resolved_from=home.resolved_from, route=home.label)
 
     async def direct(self, job, text, channel, urgent):
         targets = text_targets(job.options, channel)
@@ -250,9 +319,12 @@ class ScheduledText:
         return result + (" (urgent, during quiet hours)" if quiet else "")
 
     async def batch(self, job, run_id, text, targets, *, held=False, script=False, check=None):
-        bindings = {t: self._binding(job, t, self.destination(t)) for t in targets}
+        routes, left_out = self.routes(job, targets)
+        bindings = {r.target: self._binding(job, r.target, r.destination) for r in routes}
         try:
-            rows = self.receipts.prepare(job, run_id, text, bindings, held=held)
+            rows = self.receipts.prepare(
+                job, run_id, text, bindings, held=held,
+                routes={r.target: (r.requested, r.resolved_from, r.label) for r in routes})
         except DeliveryCapacity:
             raise RuntimeError("Delivery storage full. Review pending deliveries in Jobs before resuming.") from None
         if held:
@@ -262,7 +334,8 @@ class ScheduledText:
             with self.store.dispatch.gate(job.id, delivery=True) as acquired:
                 if acquired:
                     try:
-                        return await self._send_batch(rows, script, check)
+                        sent = await self._send_batch(rows, script, check)
+                        return sent + (f"; not ready: {', '.join(left_out)}" if left_out else "")
                     finally:
                         self._latest(job.id, run_id)
             await asyncio.sleep(0.05)
@@ -277,7 +350,7 @@ class ScheduledText:
             if check:
                 check()
             try:
-                attempt = self._attempt(row, self._live(row))
+                attempt = self._attempt_or_home(row, self._live(row))
                 results.append(await asyncio.wait_for(attempt, 30) if script else await attempt)
             except Exception as exc:
                 first_failure = first_failure or exc
@@ -314,6 +387,6 @@ class ScheduledText:
             except ValueError:
                 return None
             try:
-                return await self._attempt(row, destination)
+                return await self._attempt_or_home(row, destination, recovery=True)
             finally:
                 self._latest(row["job_id"], row["run_id"])

@@ -830,16 +830,19 @@ def _remind(ctx: CommandContext) -> str:
     if not sep or not when or not message:
         return ("Usage: /remind <when> | <message> — e.g. /remind every weekday at 7 | stand-up in 15 minutes, "
                 "or once: /remind in 30m | stretch, /remind tomorrow at 9 | call the bank")
+    from .autonomy.jobs_routes import answer_here, answers_in
+
     try:
         job, _first_run, confirmation = runner.arm(
             name=message[:60],
             schedule_text=when,
             action={"type": "remind", "message": message},
             blueprint="reminder",
+            **answer_here(ctx.principal),
         )
     except ValueError as exc:
         return f"Could not arm that: {exc}"
-    return (f"Armed {job.id}: {confirmation} — {message}. "
+    return (f"Armed {job.id}: {confirmation} — {message}. {answers_in(runner, job)}"
             "/jobs lists it; the HUD or `nerva jobs` can pause or delete it.")
 
 
