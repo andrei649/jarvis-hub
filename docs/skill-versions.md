@@ -118,7 +118,7 @@ A project folder can carry its own skills, one folder each, in `.nerva/skills`, 
 
 They are used only when both are true:
 
-1. **The conversation works in that project.** This is the default project folder, the conversation's own worktree, the folder of your editor or the workspace of a board task. The project is the nearest folder with a `.git`, inside your file roots.
+1. **The conversation works in that project.** This is the default project folder, the conversation's own worktree, the folder of your editor or the workspace of a board task. The project is the nearest folder with a `.git`, inside your file roots; without one it is the folder the conversation works in.
 2. **You trust that project.** Do it once under Pending Skills, Project skills, or with `nerva skills project trust FOLDER`. While the action kernel is on, the decision passes it as a `permission.grant`, so a halt refuses it.
 
 A project skill is marked `[project]` in the list the model reads. It takes the place of an installed skill of the same name in that conversation, and only there. Messages from guests and safe mode get no project skills.

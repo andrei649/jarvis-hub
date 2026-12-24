@@ -105,7 +105,10 @@ def project_root(folder: Path, floor: Path | None = None) -> Path:
 
 
 def _short_text(path: Path, limit: int = 64 * 1024) -> str:
+    """The start of a plain file, else ``""`` (a pipe in its place would never answer)."""
     try:
+        if not path.is_file():
+            return ""
         with path.open("rb") as handle:
             return handle.read(limit).decode("utf-8", "replace")
     except OSError:
@@ -115,10 +118,11 @@ def _short_text(path: Path, limit: int = 64 * 1024) -> str:
 def _git_dir(root: Path) -> Path | None:
     """The common ``.git`` folder of the checkout at ``root``. For a linked worktree only when
     the repository it names lists that worktree itself: the ``.git`` file is text in the
-    folder, and a folder must not be able to claim another repository's trust."""
+    folder, and a folder must not be able to claim another repository's trust. A ``.git``
+    that is a link to a folder is such a claim too."""
     marker = root / ".git"
     if marker.is_dir():
-        return marker.resolve()
+        return None if signing._is_link_like(marker) else marker.resolve()
     text = _short_text(marker, 4096).strip()
     if not text.startswith("gitdir:"):
         return None
@@ -149,6 +153,8 @@ _URL = re.compile(r"^\s*url\s*=\s*(.+?)\s*$", re.IGNORECASE)
 def _config_dir(root: Path) -> Path | None:
     """Where the repository at ``root`` keeps its config. A submodule names a folder of its
     own; what that says is only compared with what it said when the owner trusted it."""
+    if (root / ".git").is_dir():
+        return root / ".git"
     common = _git_dir(root)
     text = _short_text(root / ".git", 4096).strip() if common is None else ""
     return root / text[len("gitdir:"):].strip() if text.startswith("gitdir:") and "\x00" not in text else common
@@ -336,7 +342,7 @@ class ProjectReader:
         deadline, allowance = time.monotonic() + TURN_SECONDS, _Allowance()
         lists = load_set.declared("skills")
         with self._lock:
-            before = self._kept.pop(str(root), {})
+            before = self._kept.get(str(root), {})         # what another session uses stays current
             kept: dict[str, tuple[tuple, Any]] = {}
             for relative, folder in skill_folders(root):
                 skill, state = None, LINKED
@@ -358,6 +364,7 @@ class ProjectReader:
                     found.skills[skill.name] = skill
                 found.rows.append(row)
             self._kept[str(root)] = kept
+            self._kept.move_to_end(str(root))
             while len(self._kept) > MAX_CACHED:
                 self._kept.popitem(last=False)
         return found
@@ -496,7 +503,7 @@ def read_for(loader: Any, folder: Path | str | None, default: Any = "") -> Proje
 
 
 def _note_seen(root: Path, count: int, state: str) -> None:
-    key = str(trust_anchor(root))
+    key = str(root)
     with _SEEN_LOCK:
         new = key not in _SEEN
         _SEEN[key] = count
@@ -582,7 +589,21 @@ def _existing(root: str) -> Path:
         raise ProjectRefused("bad_path", "name the project by its full path")
     if not path.is_dir():
         raise ProjectRefused("not_found", "there is no folder at that path")
-    return project_root(path)
+    return _project_named(path)
+
+
+def _project_named(path: Path) -> Path:
+    """The project the owner means by the folder ``path``: the one a session that works there
+    has (:func:`working_folder`), so not one above the file roots. A folder outside them
+    that has skills is itself the project; any other one names the project above it. What
+    is trusted by its own path keeps that name, whatever it holds now."""
+    from agents.core.file_tools import FileScope
+
+    path = path.resolve()
+    if str(path) in ProjectTrustStore().rows():
+        return path
+    floor = FileScope.from_env().root_for(path)
+    return path if floor is None and skill_folders(path) else project_root(path, floor)
 
 
 def describe(loader: Any, root: Path, *, read: bool = True) -> dict:
@@ -629,14 +650,16 @@ def _untrusted_row(relative: str, folder: Path | None, allowance: _Allowance | N
 
 def overview(loader: Any, default: Any = "") -> list[dict]:
     """Every trusted project, every project with skills a session worked in, and the default
-    project directory's, in that order."""
+    project directory's, in that order; one row for each decision, so not one for every
+    worktree of a repository. A worktree is named itself: its main checkout may hold none."""
     roots = [*ProjectTrustStore().rows(), *reversed(seen())]
     with contextlib.suppress(Exception):
-        roots.append(str(trust_anchor(project_root(*working_folder(None, default)))))
-    out = []
+        roots.append(str(project_root(*working_folder(None, default))))
+    out, covered = [], set()
     for root in dict.fromkeys(roots):
         item = describe(loader, Path(root), read=False)
-        if item["skills"] or item["trust"] != "untrusted":
+        if item["covers"] not in covered and (item["skills"] or item["trust"] != "untrusted"):
+            covered.add(item["covers"])
             out.append({**item, "skills": len(item["skills"])})
     return out
 
@@ -656,7 +679,7 @@ def trust(loader: Any, root: str) -> dict:
         raise ProjectRefused(refused, "the action kernel refused it: nothing is trusted")
     row = ProjectTrustStore().trust(found)
     with _SEEN_LOCK:
-        _SEEN.pop(row["root"], None)
+        _SEEN.pop(str(found), None)
     logger.info("The owner trusts the skills of the project at %s", row["root"])
     return describe(loader, found)
 
@@ -668,7 +691,7 @@ def untrust(loader: Any, root: str) -> bool:
     if not path.is_absolute():
         raise ProjectRefused("bad_path", "name the project by its full path")
     if path.is_dir():
-        path = project_root(path)
+        path = _project_named(path)
     ended = ProjectTrustStore().untrust(path)
     if ended:
         for place in _places(path):
