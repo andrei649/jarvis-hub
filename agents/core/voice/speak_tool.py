@@ -484,8 +484,8 @@ class SpeakTool:
         The kernel is shown exactly the row that is persisted — kind, title,
         payload, origin — so the worker's mediation bridge binds its decision as
         that row's intake evidence. (The generic gated path asks the kernel about
-        a ``tool.rpc`` action and then enqueues ``toolrpc.<name>``; under the
-        production composition the bridge refuses that pair as a mismatch.) A
+        a ``tool.rpc`` action first, and the worker asks it again about the
+        ``toolrpc.<name>`` row.) A
         DENY — kill switch, budget, loop breaker — refuses before any card.
         """
         from agents.core.action_origin import current_action_origin

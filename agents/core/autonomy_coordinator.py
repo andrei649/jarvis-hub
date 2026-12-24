@@ -1006,11 +1006,17 @@ class AutonomyCoordinator:
                 lambda attempt, target, operation, outcome: queue.record_file_mutation_outcome(
                     task, origin_id, attempt, target, operation, outcome),
             )
+        # A gated call is checked as ``tool.rpc`` and queued as ``toolrpc.<name>``. Behind the
+        # worker's bridge the check must not be left as the decision for that card.
+        worker = getattr(self._orch, "autonomy", None)
+        call_kernel = action_kernel
+        if action_kernel is not None and action_kernel == getattr(worker, "kernel_gate", None):
+            call_kernel = getattr(worker, "kernel_admission", action_kernel)
         server = ToolRPCServer(
             secret_broker=getattr(self._orch, "secret_broker", None),
             enqueue=self._governed_enqueue,
             audit=getattr(self._orch, "intent_log", None),
-            kernel=action_kernel,
+            kernel=call_kernel,
             execution_context_check=_approved_execution_context,
             file_origin_lookup=_file_origin_lookup,
         )

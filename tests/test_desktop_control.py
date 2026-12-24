@@ -264,7 +264,7 @@ def hub(tmp_path, monkeypatch):
     from agents.core.autonomy.queue import TaskQueue
     from agents.core.autonomy.worker import AutonomyWorker
     from agents.core.desktop_drivers import DriverChoice
-    from agents.core.kernel import authorize
+    from agents.core.kernel.binding import make_action_kernel
     from agents.core.routers import multimodal
 
     for flag in ("JARVIS_DESKTOP_HOST", "JARVIS_DESKTOP_ISOLATED",
@@ -275,16 +275,14 @@ def hub(tmp_path, monkeypatch):
     monkeypatch.setattr(multimodal, "driver_for_host",
                         lambda *a, **k: DriverChoice(True, "test", driver=driver))
 
-    def kernel(action, capability=None):
-        return authorize(action, capability, policy=AutonomyPolicy())
-
-    monkeypatch.setattr("agents.core.kernel.binding.make_action_kernel", lambda _orch: kernel)
     queue = TaskQueue(db_path=str(tmp_path / "autonomy.db")).initialize()
     worker = AutonomyWorker(queue, policy=AutonomyPolicy())
     orch = SimpleNamespace(agents={}, autonomy=worker, autonomy_queue=queue,
                            secret_broker=None, intent_log=None)
+    # As build_executor binds it: the worker holds the kernel, and the tools ask through it.
+    worker.bind_mediation(make_action_kernel(orch), None)
     coordinator = autonomy_coordinator.AutonomyCoordinator(orch)
-    coordinator._wire_agent_tool_runtime(action_kernel=kernel)
+    coordinator._wire_agent_tool_runtime(action_kernel=worker.kernel_gate)
     worker.executor = TaskExecutor().register(
         "toolrpc.desktop_run", coordinator._approved_desktop_tool_rpc_execute).execute
     monkeypatch.setattr(multimodal, "get_orch", lambda: orch)

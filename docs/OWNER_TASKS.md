@@ -546,11 +546,11 @@ Unblocks: the Spotify row.
 <a id="step-desktop"></a>
 ### Desktop control, media and nodes - one desktop action proven on your own machine
 
-About 30 minutes, after two fixes: the one that lets the hub load its Windows desktop driver, and the one that lets a click wait for your approval while the kernel switch is on. Before the first, every desktop step on Windows answers `desktop_dependency_unavailable`, even when the setup check says ready. Before the second, a click answers `enqueue_failed` and no card appears.
+About 30 minutes. The two fixes this step waited for are in, since 2026-12-24: the hub loads its Windows desktop driver, and a click waits for your approval while the kernel switch is on. Update Nerva first. Both were tested on a pretend Windows desktop only.
 
 Why this is yours: a real pointer and real keys have to work on a real machine.
 
-**Desktop.** Follow part 1 of [packet P9](#p9-operator-keyboard) in a separate or disposable desktop session, never one with open work. Part 2, the keyboard, also waits for the fix that lets a person submit `key`, `scroll` and `focus` steps.
+**Desktop.** Follow part 1 of [packet P9](#p9-operator-keyboard) in a separate or disposable desktop session, never one with open work. Part 2, the keyboard, still waits for the fix that lets a person submit `key`, `scroll` and `focus` steps.
 
 **Media.** Nothing to do yet. A media request answers `queued for approval`, but no card reaches **Decisions** and nothing plays, even with the silent test driver. After the fix that puts the request in the decision list, rehearse once in a disposable profile. Run these lines in the window that starts the hub. Do not put them in `.env`:
 
@@ -771,7 +771,7 @@ Unblocks: choosing the next first-run fix from evidence, and deciding when to op
 <a id="step-kernel"></a>
 ### Kernel default - the numbers that decide whether the kernel is on for everyone
 
-Four weeks of normal use with about 10 minutes a week. The other condition, [the 72-hour soak](#step-soak), does not have to wait for these weeks. Nerva has to run every day, if only for a short while. A day without it starts the four weeks again. Best started after the fix that lets a request wait for your approval while the kernel switch is on. Until then a write by a connected tool server or a desktop click answers `enqueue_failed` and no card appears.
+Four weeks of normal use with about 10 minutes a week. The other condition, [the 72-hour soak](#step-soak), does not have to wait for these weeks. Nerva has to run every day, if only for a short while. A day without it starts the four weeks again. Update Nerva first: since 2026-12-24 a write by a connected tool server or a desktop click waits for your approval while the kernel switch is on. Before that it answered `enqueue_failed` and no card appeared.
 
 Why this is yours: [your September 1 decision](decisions/2026-09-01-action-kernel-default-rail.md) asks for four consecutive weeks on your own machine with both switches on, no wrong denial and no ungoverned action, and one 72-hour soak that passes with both switches on. Only you can say whether a denial was wrong.
 
@@ -1346,15 +1346,13 @@ built on your Windows box:
 
 - [ ] **P9 — The operator's keyboard, on each machine you own** *(unblocks the live half of
       `OP-DESKTOP-KEYS` and `op-windows-backend`)* <a id="p9-operator-keyboard"></a>
-      **Corrected 2026-12-23: this cannot be done yet.** The drivers can press keys, scroll and focus,
-      but every way to submit a step (the **Operator** page, `POST /api/desktop/run` and the agent tool)
-      answers `unsupported_action` for `key`, `scroll` and `focus`. On Windows the hub also fails to load
-      its own driver, so even reading the screen answers `desktop_dependency_unavailable`. With the kernel
-      switch on, which this test needs, a click does not reach the decision list either: the answer is
-      `enqueue_failed`. An agent has to fix all three first. *Why this is yours:* only a real machine can show that a click or a key arrives.
+      **Corrected 2026-12-24: part 1 can be done now, part 2 not yet.** The hub loads its Windows driver,
+      and a click waits for your approval while the kernel switch is on. The drivers can also press keys,
+      scroll and focus, but every way to submit a step (the **Operator** page, `POST /api/desktop/run` and
+      the agent tool) answers `unsupported_action` for `key`, `scroll` and `focus`. An agent has to fix
+      that first. *Why this is yours:* only a real machine can show that a click or a key arrives.
 
-      **Part 1, after the fix that lets the hub load its Windows driver and the fix that lets a click wait
-      for your approval while the kernel switch is on: press one button.** About 30 minutes, on Windows.
+      **Part 1: press one button.** About 30 minutes, on Windows, with Nerva updated on or after 2026-12-24.
       1. Install the driver libraries, then see what is missing:
          ```powershell
          .\.venv\Scripts\python.exe -m pip install pywinauto Pillow

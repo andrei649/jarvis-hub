@@ -838,6 +838,19 @@ class AutonomyWorker:
             logger.warning("could not persist kernel refusal evidence", exc_info=True)
         return decision
 
+    def kernel_admission(self, action):
+        """Ask the kernel about a tool call, not about the card it may leave.
+
+        The generic ``tool.rpc`` check names only the argument names, so its decision
+        never stands for the task queued next: it is not handed over, and intake asks
+        the kernel again about the exact task.
+        """
+        decision = self.kernel_gate(action)
+        consume = getattr(self._mediation_kernel, "consume", None)
+        if callable(consume):
+            consume(action)
+        return decision
+
     def kernel_dispatch_current(self, action, capability=None, *, approval_check=None):
         """Recheck live kernel floors without consuming the intake decision."""
         from ..kernel import Decision, Verdict
