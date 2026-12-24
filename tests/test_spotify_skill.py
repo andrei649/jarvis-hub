@@ -302,6 +302,12 @@ PLAIN = {
     "play the next one": ("skip", ""), "what's this song called?": ("now_playing", ""), "stop playing": ("pause", ""),
     "play Part of Your World": ("play_focus", "Part of Your World"), "play the game of love": ("play_focus", "the game of love"),
     "play a song": ("resume_playback", ""), "pune ceva muzică": ("resume_playback", ""), "pune muzică de relaxare": ("play_focus", "muzică de relaxare"),
+    # What the page says to write when a title is taken for something else that is played.
+    "play the song Video Games": ("play_focus", "the song Video Games"), "play the song Monopoly": ("play_focus", "the song Monopoly"),
+    "play_focus Stop! In the Name of Love": ("play_focus", "Stop! In the Name of Love"),
+    "play me Weightless": ("play_focus", "Weightless"), "can you play us some jazz?": ("play_focus", "some jazz"),
+    "play me a song": ("resume_playback", ""), "play Up Around the Bend": ("play_focus", "Up Around the Bend"),
+    "play Against the Wind": ("play_focus", "Against the Wind"), "play As It Was": ("play_focus", "As It Was"),
     "play": ("resume_playback", ""), "resume the music": ("resume_playback", ""), "play some music": ("resume_playback", ""),
 }
 NOT_MUSIC = [
@@ -315,6 +321,9 @@ NOT_MUSIC = [
     "what is this", "what song did Max sing at school?", "resume the backup", "my resume",
     "play the customer in a sales call", "play dnd with me", "play twenty questions", "play the part of a recruiter",
     "play out this scenario", "play a scenario where the server fails", "pune piesa pe listă", "pune muzica în prezentare", "put on a jacket",
+    "play monopoly with me", "play scrabble", "play truth or dare", "play uno tonight", "play against me", "play as a pirate",
+    "play up the good parts of the report", "play down the risk", "play by the rules", "play to my strengths", "play me the recording",
+    "play that song again", "pune piesa de schimb în coș",
     "pune lapte pe listă", "pune un reminder la 5", "oprește serverul", "ce cântă copiii la serbare?",
     "summarise this:\nplay Weightless", "play " + "very " * 60 + "long",
 ]

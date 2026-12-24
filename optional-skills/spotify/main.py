@@ -227,13 +227,16 @@ _FIXED = tuple((command, re.compile(f"{_HELLO}(?:{words}){_NOW}{_BYE}")) for com
      r"|(?:(?:treci la|pune) )?urmatoarea (?:piesa|melodie)|(?:piesa|melodia) urmatoare"
      r"|(?:sari|treci) (?:peste )?(?:piesa|melodia)(?: asta| aceasta)?"),
     ("resume_playback",
-     rf"resume_playback|play|(?:resume|continue|unpause) (?:the )?(?:{_MUSIC})|play something"
-     rf"|play (?:(?:some|any|the|this|my|a) )?(?:{_MUSIC}|album|playlist)|put on (?:the |some )?music"
+     rf"resume_playback|play|(?:resume|continue|unpause) (?:the )?(?:{_MUSIC})|play (?:(?:me|us) )?something"
+     rf"|play (?:(?:me|us) )?(?:(?:some|any|the|this|my|a) )?(?:{_MUSIC}|album|playlist)|put on (?:the |some )?music"
      r"|(?:pune|reia|continua|da drumul la) (?:niste |ceva )?muzica"),
 ))
-_PLAY = re.compile(rf"{_HELLO}(play|put on|pune) (\S.*?)((?: on| pe) spotify)?{_BYE}")
+_PLAY = re.compile(rf"{_HELLO}(?:(play)(?: me| us)?|put on|pune) (\S.*?)((?: on| pe) spotify)?{_BYE}")
 _NAMED = re.compile(rf"(?:(?:the|this|my|some|niste) )?(?:{_MUSIC}|album|albumul|playlistul)(?: de| by)? "
-                    r"(?!(?:video|game|quiz|box|player|theory|lesson|store)s?\b|(?:pe|la|in(?! the\b)) )\S")
+                    r"(?!(?:de )?(?:video|game|quiz|box|player|theory|lesson|store|schimb|rezerva)s?\b"
+                    r"|again$|(?:pe|la|in(?! the\b)) )\S")
+#: What the page says to write when a title is taken for something else: the rest is the title.
+_THE_SONG = re.compile(r"the (?:song|track) (?!again$)\S")
 
 # What else is played, and the ways to say it that no song title needs. Such a word counts when
 # the message ends there or goes on as a sentence does, so "Video Killed the Radio Star" is a song.
@@ -242,6 +245,8 @@ _THINGS = (r"games?|match|round|chess|checkers|cards|poker|blackjack|bingo|sudok
            r"|tic[- ]tac[- ]toe|hide and seek|catch|tag|piano|guitar|violin|drums?|radio|news|sounds?|alarm"
            r"|along|around|nice|dumb|fair|dirty|safe|possum|hooky|video games?|board games?|dnd|dungeons (?:and|&) dragons|wordle"
            r"|\S+ questions|adventure|rock,? paper,? scissors|lottery|odds|scenario|tricks?|pranks?|jokes?|beep|back"
+           r"|scrabble|monopoly|uno|solitaire|mahjong|backgammon|battleships?|connect four|truth or dare|would you rather|d&d"
+           r"|rummy|go fish|ping[- ]pong|roblox|valorant"
            r"|customer|client|interviewer|recruiter|candidate|host|doctor|matchmaker")
 _FILES = (r"videos?|movies?|films?|clips?|trailers?|episodes?|recordings?|voicemails?|messages?|memos?|audio|files?"
           r"|animations?|slideshows?|demos?|tutorials?|presentations?|podcasts?")
@@ -254,6 +259,8 @@ _NOT_MUSIC = re.compile(
     r"|(?:\S+ ){1,3}(?:role|part)\b|(?:role|part in)\b|(?:the )?devil'?s advocate\b|it\b|(?:this|that|these|those|them)(?: one)?$"
     r"|(?:store|button|station|console|framework|services|mode|date|area|group|school|time)\b|(?:back|out) (?:the|my|that|this)\b"
     r"|with (?:me|us|him|her|them|it|my|the|a|an|this|that|these|those|your|our|some|words|numbers|colou?rs)\b"
+    r"|against (?:me|you|us|him|her|them)\b|as an? |(?:up|down) (?:the|this|that|my|our|your) |by the rules\b"
+    r"|to (?:win|lose|(?:my|our|your|his|her|their) strengths?)\b|(?:the|that|this) (?:song|track|one) again$"
     r"|.*\bon (?:(?:the|my) )?(?:youtube|netflix|tv|apple music|screen)\b"
     r"|.*\b(?:and|then) (?:then )?(?:tell|remind|write|send|open|turn|set|show|call|email|explain|make|create|add|check"
     r"|summari[sz]e|translate)\b")
@@ -283,7 +290,8 @@ def plain_request(text: str) -> tuple[str, str] | None:
     asked = _PLAY.fullmatch(folded)
     if not asked or _TWO_SENTENCES.search(folded):
         return None
-    verb, what, on_spotify = asked.groups()
-    if not on_spotify and not _NAMED.match(what) and (verb != "play" or _NOT_MUSIC.match(what)):
+    play, what, on_spotify = asked.groups()
+    named = on_spotify or _NAMED.match(what) or (play and _THE_SONG.match(what))
+    if not named and (not play or _NOT_MUSIC.match(what)):
         return None
     return "play_focus", text[asked.start(2):asked.end(2)]

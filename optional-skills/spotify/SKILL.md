@@ -20,9 +20,11 @@ Ask in plain words, in English or Romanian:
 - `what is playing`, `ce cântă`
 
 A message that is not about music goes to the assistant as usual: `play chess with me`,
-`pause the backup`. What follows `play` is a title unless it is one of the other things
-people play, like a game, a video or a part. When a title is taken for one of those, say
-`play the song <title>`. The command words below always work.
+`pause the backup`. What follows `play` is a title unless the skill knows it as one of the
+other things people play, like a common game, a video or a part; one it does not know is
+searched on Spotify. When a title is taken for one of those, say `play the song <title>`.
+A title with `!`, `?` or a full stop inside needs `play_focus <title>`. The commands below
+work as they are written there, in a message of up to 200 characters.
 
 A guest (another person who writes to the assistant) can use it only after you share
 the skill `Spotify` with guests. What you write to an agent that works only on this
