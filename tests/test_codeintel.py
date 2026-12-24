@@ -1,5 +1,7 @@
 """0.31 — Code Intelligence: read-only AST symbol index over Python source."""
 
+import pytest
+
 from agents.core.codeintel import build_index, search_symbols
 
 _SAMPLE = '''\
@@ -165,3 +167,121 @@ def test_a_virtualenv_is_skipped_by_its_marker_not_by_its_name(tmp_path):
     names = {s["name"] for s in build_index(str(tmp_path))["symbols"]}
     assert "project_symbol" in names
     assert "vendored_symbol" not in names, "a virtualenv was indexed as project code"
+
+
+# ── which changed functions call each other: read from the text, never guessed ──
+
+def _flow(old: dict, new: dict) -> list[tuple[str, str, str]]:
+    from agents.core.codeintel import analyse_changes
+
+    files = [{"path": p, "old_path": p, "old": old.get(p, ""), "new": new.get(p, "")} for p in {**old, **new}]
+    return sorted((r["from"]["qualname"], f'{r["to"]["file"]}:{r["to"]["qualname"]}', r["status"])
+                  for r in analyse_changes(files)["data_flow"])
+
+
+_HELP = "def helper(x):\n    return x\n"
+
+
+@pytest.mark.parametrize("name, text", [
+    ("pkg/use.py", "from pkg.lib import helper as h\ndef go():\n    return h(1)\n"),
+    ("pkg/use.py", "from .lib import helper\nasync def go():\n    await helper(1)\n"),
+    ("pkg/sub/use.py", "from ..lib import helper\ndef go():\n    return helper(1)\n"),
+    ("pkg/use.py", "from . import lib\ndef go():\n    return lib.helper(1)\n"),
+    ("use.py", "import pkg.lib\ndef go():\n    return pkg.lib.helper(1)\n"),
+    ("use.py", "import pkg.lib as pl\ndef go():\n    return [pl.helper(x) for x in (1, 2)]\n"),
+    ("use.py", "def go():\n    from pkg.lib import helper\n    return helper(1)\n"),
+    ("pkg/use.py", "import lib\ndef go():\n    return lib.helper(1)\n"),
+])
+def test_a_call_through_an_import_reaches_the_changed_function(name, text):
+    assert _flow({}, {"pkg/lib.py": _HELP, name: text}) == [("go", "pkg/lib.py:helper", "added")]
+
+
+@pytest.mark.parametrize("text", [
+    "def go(helper):\n    return helper(1)\n",                          # a parameter hides it
+    "def go():\n    helper = print\n    return helper(1)\n",             # a local value hides it
+    "def go(thing):\n    return thing.helper(1)\n",                     # a method of a value passed in
+    "from json import helper\ndef go():\n    return helper(1)\n",       # an import of the same name
+    "class C:\n    def helper(self):\n        return 1\ndef go():\n    return 'helper(1)'\n",
+])
+def test_a_call_the_text_does_not_settle_is_left_out(text):
+    assert _flow({}, {"pkg/lib.py": _HELP + text}) == []
+
+
+def test_calls_between_methods_follow_self_super_and_a_new_object():
+    text = """class Base:
+    def save(self):
+        return self.check()
+
+    def check(self):
+        return True
+
+
+class Child(Base):
+    def __init__(self):
+        self.ready = self.check()
+
+    def save(self):
+        return super().save()
+
+
+def main():
+    return Child().save()
+"""
+    assert _flow({}, {"m.py": text}) == [
+        ("Base.save", "m.py:Base.check", "added"),
+        ("Child.__init__", "m.py:Base.check", "added"),
+        ("Child.save", "m.py:Base.save", "added"),
+        ("main", "m.py:Child.__init__", "added"),
+        ("main", "m.py:Child.save", "added"),
+    ]
+
+
+def test_a_renamed_file_keeps_its_calls_and_names_only_what_changed():
+    from agents.core.codeintel import analyse_changes
+
+    old = "def a():\n    return b()\n\n\ndef b():\n    return 1\n\n\ndef same():\n    return 0\n"
+    new = old.replace("return b()", "return -b()").replace("return 1", "return 2")
+    found = analyse_changes([{"path": "new.py", "old_path": "old.py", "old": old, "new": new},
+                             {"path": "old.py", "old_path": "old.py", "old": "", "new": _HELP}])
+    assert [(r["qualname"], r["status"]) for r in found["files"]["new.py"]["functions"]] == [
+        ("a", "modified"), ("b", "modified")]
+    assert [(r["from"]["qualname"], r["to"], r["status"]) for r in found["data_flow"]] == [
+        ("a", {"file": "new.py", "qualname": "b"}, "unchanged")]
+
+
+@pytest.mark.parametrize("old, new, expected", [
+    # a change inside a method is the method's; the class keeps its own lines
+    ("class C:\n    x = 1\n\n    def m(self):\n        return 1\n",
+     "class C:\n    x = 1\n\n    def m(self):\n        return 2\n", [("C.m", "modified")]),
+    ("class C:\n    x = 1\n\n    def m(self):\n        return 1\n",
+     "class C:\n    x = 2\n\n    def m(self):\n        return 1\n", [("C", "modified")]),
+    ("class C:\n    x = 1\n\n    def m(self):\n        return 1\n", "class C:\n    x = 1\n", [("C.m", "removed")]),
+    # a decorator and a last comment belong to the function
+    ("def f():\n    return 1\n", "@cached\ndef f():\n    return 1\n", [("f", "modified")]),
+    ("def f():\n    return 1\n", "def f():\n    return 1\n    # done\n\n\n# apart\n", [("f", "modified")]),
+    # a property and its setter share a name
+    ("class C:\n    @property\n    def p(self):\n        return 1\n\n    @p.setter\n    def p(self, v):\n        pass\n",
+     "class C:\n    @property\n    def p(self):\n        return 1\n\n    @p.setter\n    def p(self, v):\n        v()\n",
+     [("C.p", "modified")]),
+    ("def a():\n    return 1\n\n\ndef b():\n    return 2\n", "def b():\n    return 2\n\n\ndef a():\n    return 1\n", []),
+    ("match 1:\n    case 1:\n        def f():\n            return 1\n",
+     "match 1:\n    case 1:\n        def f():\n            return 2\n", [("f", "modified")]),
+])
+def test_a_changed_line_belongs_to_the_innermost_function_or_class(old, new, expected):
+    from agents.core.codeintel import analyse_changes
+
+    report = analyse_changes([{"path": "m.py", "old_path": "m.py", "old": old, "new": new}])["files"]["m.py"]
+    assert [(r["qualname"], r["status"]) for r in report["functions"]] == expected
+
+
+@pytest.mark.parametrize("source, reason", [
+    ("X = 1\n" * 200_000, "too_large"), ("def f(:\n", "syntax_error"), ("(" * 5000 + ")" * 5000, None),
+    ("x = 1" + "+1" * 100_000, None)], ids=["large", "broken", "nested", "long"])
+def test_a_file_too_large_or_too_deep_to_read_is_reported_and_does_not_stop_the_others(source, reason):
+    from agents.core.codeintel import analyse_changes
+
+    found = analyse_changes([{"path": "a.py", "old_path": "a.py", "old": "", "new": source},
+                             {"path": "b.py", "old_path": "b.py", "old": "", "new": _HELP}])["files"]
+    unread = found["a.py"]["unread"]
+    assert reason is None or unread["reason"] == reason
+    assert found["b.py"]["functions"][0]["qualname"] == "helper"

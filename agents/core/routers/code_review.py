@@ -6,6 +6,7 @@ import asyncio
 import json
 import os
 import re
+import subprocess  # nosec B404 - only its exception classes
 import tempfile
 import threading
 import time
@@ -17,7 +18,7 @@ from typing import Any, Literal
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, ConfigDict, Field
 
-from agents.core import worktrees, writeback_connectors
+from agents.core import codeintel, worktrees, writeback_connectors
 from agents.core.app_state import get_orch
 from agents.core.file_tools import FileScope, FileScopeError
 from agents.core.paths import data_path
@@ -36,6 +37,13 @@ _HUNK_HEADER_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(.*)$"
 MAX_REVIEW_SESSIONS = 100
 MAX_COMMENTS_PER_SESSION = 200
 MAX_DIFF_BYTES = 256_000
+#: The changed Python files in full, old and new together, as one diff.
+MAX_SOURCE_BYTES = 4_000_000
+#: The same lines and names whatever the repository's or the owner's own diff settings are.
+_DIFF_ARGS = (
+    "-c", "core.quotePath=false", "-c", "diff.suppressBlankEmpty=false",
+    "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/",
+)
 
 
 class CodeReviewError(Exception):
@@ -139,11 +147,18 @@ def parse_unified_diff(raw_diff: str) -> dict[str, Any]:
     total_add = 0
     total_del = 0
 
-    for line in (raw_diff or "").splitlines():
+    # Only "\n" ends a line of a diff: a form feed or U+2028 is part of the text.
+    for line in (raw_diff or "").split("\n"):
+        line = line.removesuffix("\r")
         if line.startswith("diff --git "):
-            parts = line.split(" ")
-            a_path = parts[2][2:] if len(parts) >= 4 and parts[2].startswith("a/") else ""
-            b_path = parts[3][2:] if len(parts) >= 4 and parts[3].startswith("b/") else a_path
+            names = line[len("diff --git ") :]
+            half = len(names) // 2
+            if names[:2] == "a/" and names[half : half + 3] == " b/" and names[2:half] == names[half + 3 :]:
+                a_path = b_path = names[2:half]  # one name twice, spaces and all
+            else:
+                parts = line.split(" ")
+                a_path = parts[2][2:] if len(parts) >= 4 and parts[2].startswith("a/") else ""
+                b_path = parts[3][2:] if len(parts) >= 4 and parts[3].startswith("b/") else a_path
             current_file = {
                 "path": b_path or a_path,
                 "old_path": a_path or b_path,
@@ -171,7 +186,8 @@ def parse_unified_diff(raw_diff: str) -> dict[str, Any]:
             current_file["status"] = "renamed"
             current_file["path"] = line[len("rename to ") :].strip()
             continue
-        if line.startswith("--- ") or line.startswith("+++ ") or line.startswith("index "):
+        # Inside a hunk "--- x" is the removed line "-- x", not a header.
+        if current_hunk is None and line.startswith(("--- ", "+++ ", "index ")):
             continue
         hunk_match = _HUNK_HEADER_RE.match(line)
         if hunk_match:
@@ -245,14 +261,8 @@ def _read_repo_diff(repo_path: str | None, *, base_ref: str, staged: bool) -> di
     branch_proc = worktrees.run_git(repo_root, "rev-parse", "--abbrev-ref", "HEAD", limit=4096)
     branch = branch_proc.stdout.strip() if branch_proc.returncode == 0 else "HEAD"
 
-    diff_args = ["diff", "--no-color", "--no-ext-diff", "--no-textconv", "--unified=3"]
-    if staged:
-        diff_args.append("--cached")
-    else:
-        diff_args.append(clean_ref)
-    diff_args.append("--")
-
-    diff_proc = worktrees.run_git(repo_root, *diff_args, limit=MAX_DIFF_BYTES)
+    compared = "--cached" if staged else clean_ref
+    diff_proc = worktrees.run_git(repo_root, *_DIFF_ARGS, "--unified=3", compared, "--", limit=MAX_DIFF_BYTES)
     if diff_proc.returncode != 0:
         if diff_proc.stderr == "git output exceeded its bound":
             raise CodeReviewError("diff_too_large", 413)
@@ -269,6 +279,58 @@ def _read_repo_diff(repo_path: str | None, *, base_ref: str, staged: bool) -> di
         "files": parsed["files"],
         "stats": parsed["stats"],
     }
+
+
+def _full_versions(repo_root: Path, compared: str) -> list[dict[str, str]] | str:
+    """Both versions of each changed Python file, or why they could not be read.
+
+    They come from git, as one diff with every line in it: no file of the checkout is opened
+    here, so a link in it cannot lead the reader outside the approved folder."""
+    try:
+        proc = worktrees.run_git(
+            repo_root, *_DIFF_ARGS, "--unified=1000000", compared, "--",
+            *(f"*{suffix}" for suffix in codeintel.PYTHON_SUFFIXES), limit=MAX_SOURCE_BYTES,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return "unavailable"
+    if proc.returncode != 0:
+        return "too_large" if proc.stderr == "git output exceeded its bound" else "unavailable"
+    found = []
+    for item in parse_unified_diff(proc.stdout)["files"]:
+        old: list[str] = []
+        new: list[str] = []
+        for hunk in item["hunks"]:
+            for line in hunk["lines"]:
+                text = line["text"].replace("\r", " ")
+                if line["kind"] != "add":
+                    old.append(text)
+                if line["kind"] != "del":
+                    new.append(text)
+        found.append({"path": item["path"], "old_path": item["old_path"], "old": "\n".join(old), "new": "\n".join(new)})
+    return found
+
+
+def _read_reviewed_diff(repo_path: str | None, *, base_ref: str, staged: bool) -> dict[str, Any]:
+    """The diff, with the functions each Python file changed and the calls between them."""
+    diff = _read_repo_diff(repo_path, base_ref=base_ref, staged=staged)
+    diff["data_flow"] = []
+    python = [item for item in diff["files"] if item["path"].endswith(codeintel.PYTHON_SUFFIXES)]
+    for item in diff["files"]:
+        item["functions"] = None  # not a Python file
+    if not python:
+        return diff
+    versions = _full_versions(Path(diff["repo_path"]), "--cached" if staged else diff["base_ref"])
+    changes = codeintel.analyse_changes([] if isinstance(versions, str) else versions)
+    missing = {
+        "functions": [],
+        "outside_changed": False,
+        "unread": {"reason": versions if isinstance(versions, str) else "unavailable", "side": None, "line": None},
+    }
+    for item in python:
+        # A rename or a mode change without a changed line has no text to compare.
+        item.update(changes["files"].get(item["path"], missing) if item["hunks"] else {**missing, "unread": None})
+    diff["data_flow"] = changes["data_flow"]
+    return diff
 
 
 def _session_path(review_id: str) -> Path:
@@ -556,7 +618,7 @@ async def code_review_diff(
     try:
         return nocache_json(
             await asyncio.to_thread(
-                _read_repo_diff,
+                _read_reviewed_diff,
                 repo_path,
                 base_ref=base_ref,
                 staged=staged,
