@@ -3874,8 +3874,9 @@ class Orchestrator:
                     owner=current_principal().admin is True,
                 )
             )
-            with compaction_scope(state), steer_scope, session_runtime.turn_scope():
+            with compaction_scope(state), steer_scope, session_runtime.turn_scope() as choices:
                 reply = await self._handle_input(text, channel, agent_override, session_id)
+                choices.replied = not is_failed_turn_reply(None, reply)
             settle_agent_turn()
             if _TURN_CHAT_OUTCOMES.get() is not None:
                 self._ack_chat_outcomes(reply)
@@ -4135,11 +4136,13 @@ class Orchestrator:
         except RuntimeError:
             record_runtime_stop("generation_failed")
             record_synthesis_observation(success=False)
+            session_runtime.note_no_answer()
             synthesized = "I'm sorry, sir — my language backend is not available. Please start Ollama or LM Studio and try again."
             log_error(logger, E_LLM_BACKEND_MISSING, backend="synthesize")
         except Exception as e:
             record_runtime_stop("generation_failed")
             record_synthesis_observation(success=False)
+            session_runtime.note_no_answer()
             synthesized = f"I hit an issue processing that: {e}"
             log_error(logger, E_INTERNAL_UNEXPECTED, component="synthesize", detail=str(e))
         t_synthesize = int((time.perf_counter() - t_s0) * 1000)
@@ -4237,8 +4240,9 @@ class Orchestrator:
                     owner=current_principal().admin is True,
                 )
             )
-            with compaction_scope(state), steer_scope, session_runtime.turn_scope():
+            with compaction_scope(state), steer_scope, session_runtime.turn_scope() as choices:
                 reply = await self._handle_input_stream(text, channel, on_token, agent_override, session_id)
+                choices.replied = not is_failed_turn_reply(None, reply)
             settle_agent_turn()
             if _TURN_CHAT_OUTCOMES.get() is not None:
                 self._ack_chat_outcomes(reply)
@@ -6668,6 +6672,7 @@ class Orchestrator:
                 t_synthesize=max(0, int(latency * 1000)),
                 media=media,
             )
+            session_runtime.use_up_once(session_id)   # H076: the picture was the next message
         finally:
             reset_action_origin(origin_token)
             titles = _TURN_TITLE.get()

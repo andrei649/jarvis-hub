@@ -10,6 +10,7 @@ from .security.scanner import SecretScanner
 from .session_continuation import EDITOR_SESSION_SOURCE, ContinuationRefused, identity
 from .session_document import PROJECT_ID_RE
 from .session_import import _canonical, _commit
+from .session_runtime import carry_choices
 from .session_transcript import reviewed_transcript
 from .validation import is_valid_session_id
 
@@ -183,6 +184,8 @@ async def session_branch(orch, sid, body=None, *, expected_session_instance=None
                 saved = _saved_copy(cp, sid, body, external_id, existing=receipt["existing"])
                 if not saved or saved["session_id"] != receipt["session_id"]:
                     raise ContinuationRefused("branch_changed")
+                if not receipt["existing"]:   # H076: the copy holds the same messages
+                    carry_choices(sid, saved["session_id"], keep=True, once=False)
                 return saved
 
             with cp._lock, cp._conn as db:

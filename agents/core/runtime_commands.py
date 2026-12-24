@@ -129,7 +129,17 @@ async def model_command(ctx: Any) -> str:
     else:
         where = (f"Your messages here now leave this machine for {runtime.PROVIDER_LABELS.get(choice['provider'], choice['provider'])}. "
                  "Agents that only work locally (frigga, ultron, howard) still answer locally.")
-    return f"{label} now answers {_SCOPE_WORDS[scope]}. {where} /model default undoes it."
+    return (f"{label} now answers {_SCOPE_WORDS[scope]}. {where} /model default undoes it."
+            + _still_next(ctx, scope, "model"))
+
+
+def _still_next(ctx: Any, scope: str, field: str) -> str:
+    """The next-message choice that still comes before the one just made, or ""."""
+    once = runtime.default_store().get("once", _session(ctx)).get(field) if scope != "once" else None
+    if not once:
+        return ""
+    name = f"{once['provider']}:{once['model']}" if isinstance(once, dict) else once
+    return f" Your next message still runs with {name}, set with --once."
 
 
 def _forget_model(ctx: Any, store: runtime.RuntimeChoiceStore, word: str, scope: str) -> str:
@@ -188,7 +198,7 @@ async def reasoning_command(ctx: Any) -> str:
         return _NOT_SAVED
     return (f"Reasoning effort is {word} for {_SCOPE_WORDS[scope]}. A cloud model gets the closest "
             "level it accepts that is not stronger. A local model takes only none (no thinking), on "
-            "Ollama, when the model can switch thinking off.")
+            "Ollama, when the model can switch thinking off." + _still_next(ctx, scope, "reasoning"))
 
 
 # ── what is in force ─────────────────────────────────────────────────────────
@@ -222,9 +232,11 @@ def effective(orch: Any, frame: runtime.TurnRuntime, *, session: object, agent: 
         logger.debug("no route could be previewed", exc_info=True)
         out["problem"] = "No model is available for this agent."
     style = presets.overlay_block(session)
-    name = presets._in_force(session, presets.default_store())
+    name, source = presets.in_force(session)
     out.update(reasoning=frame.reasoning, reasoning_source=frame.reasoning_source,
                show_thinking=frame.show_thinking, personality=name if style else None,
+               personality_source=source,
+               personality_problem=(presets.not_applied(name) if name and not style else "") or None,
                channel_instructions=bool(runtime.instructions_block()),
                message_timestamps=frame.stamps, one_turn=sorted(frame.pending))
     return out
@@ -265,7 +277,10 @@ async def effective_report(ctx: Any) -> str:
         if frame.pending:
             lines.append(f"Set for the next message only: {', '.join(sorted(frame.pending))}")
         lines += [_effort_line(frame), _thinking_line(frame),
-                  f"Personality: {state['personality'] or 'none'}",
+                  f"Personality: {state['personality'] or 'none'}"
+                  + (f", {state['personality_problem']}" if state["personality_problem"] else "")
+                  + (f" ({runtime.SOURCES[state['personality_source']]})"
+                     if state["personality_source"] != "policy" else ""),
                   "Channel instructions: " + (f"set for {frame.channel}" if state["channel_instructions"] else "none"),
                   f"Message times in the model's context: {'on' if frame.stamps else 'off'}"]
         if frame.hold:

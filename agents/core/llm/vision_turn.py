@@ -44,6 +44,7 @@ async def prepare_selected_image_turn(
     if agent_id not in orch.agents:
         raise ValueError("unknown image agent")
     from agents.core.foreign_history import render_turn, status
+    from agents.core.llm.hybrid_router import LocalBackendUnavailableError
     origin = status(orch.checkpoints, session_id)
     if origin.tainted:
         # Image selection has a separate binding/approval flow. Until it carries
@@ -69,19 +70,25 @@ async def prepare_selected_image_turn(
         # Ordinary streaming saves the proposed user turn before fetching its
         # last N turns, then removes that turn from the rendered prompt.
         prior_turns = max(0, window - 1)
-        rows = await orch.memory.get_history(session_id, last_n=prior_turns) if prior_turns else []
-        history = "\n".join(render_turn(row, tainted=origin.tainted) for row in rows)
-        intent = await orch.router.classify_deterministic(question, orch.agents)
-        runtime = orch._runtime_state_block() + orch._language_block() + orch._data_grounding_block({})
-        turn_text = await orch._build_agent_turn_text(
-            agent_id, question, history=history, runtime_block=runtime, freeze_core=False
-        )
-        prompt = orch._build_agent_prompt(orch.agents[agent_id], turn_text, intent.context)
-        checkpoint = orch.checkpoints.load(agent_id, session_id)
-        if checkpoint:
-            prompt = f"[RESUMED FROM CHECKPOINT]\n{checkpoint['prompt']}\n---\n{prompt}"
-        with session_runtime.peek(orch, channel="web", session=session_id):   # H076
-            backend, model, route = orch.llm_router.select_backend(agent_id, prompt)
+        # H076: the prompt and the route both follow this conversation's choices. The send
+        # time would change the reviewed prompt from one build to the next, so it is left out.
+        with session_runtime.peek(orch, channel="web", session=session_id) as choices:
+            choices.stamps = False
+            rows = await orch.memory.get_history(session_id, last_n=prior_turns) if prior_turns else []
+            history = "\n".join(render_turn(row, tainted=origin.tainted) for row in rows)
+            intent = await orch.router.classify_deterministic(question, orch.agents)
+            runtime = orch._runtime_state_block() + orch._language_block() + orch._data_grounding_block({})
+            turn_text = await orch._build_agent_turn_text(
+                agent_id, question, history=history, runtime_block=runtime, freeze_core=False
+            )
+            prompt = orch._build_agent_prompt(orch.agents[agent_id], turn_text, intent.context)
+            checkpoint = orch.checkpoints.load(agent_id, session_id)
+            if checkpoint:
+                prompt = f"[RESUMED FROM CHECKPOINT]\n{checkpoint['prompt']}\n---\n{prompt}"
+            try:
+                backend, model, route = orch.llm_router.select_backend(agent_id, prompt)
+            except LocalBackendUnavailableError as exc:
+                raise ValueError("no model may answer this image turn") from exc
         if history_fingerprint(orch, session_id) != history_digest:
             raise ValueError("image history changed during selection")
         return SelectedImageTurn(

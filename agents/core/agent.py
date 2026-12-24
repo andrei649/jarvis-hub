@@ -1123,7 +1123,7 @@ class Agent:
             sink = capture_h391_usage
         from . import trajectory  # H652: the whole turn, kept for training export (opt-in)
         from .llm.local_fallback import fallback_models
-        from .session_runtime import answering
+        from .session_runtime import answering, note_answer
         with (fallback_models() as alternatives,
               clock_scope(manager, snapshot), session_scope(sid), observer_scope(sink) as observer,
               text_usage_scope(None),
@@ -1178,6 +1178,7 @@ class Agent:
                     # real answer that happens to open with "[".
                     recorded.note_exit("degraded")
                 recorded.finish(response)
+            note_answer(response, sid)   # H076: the choice made for this message is used
             return response
 
     def _check_prepared_budget(self, prepared_route, prompt, rendered_system,

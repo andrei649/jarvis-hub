@@ -6,12 +6,17 @@ model of the same name. What a test asserts about routing is what each server re
 """
 
 import asyncio
+import contextlib
 import json
+import os
 import threading
+import time
+import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import httpx
 import pytest
+import pytest_asyncio
 
 from agents.core import session_runtime as runtime
 from agents.core import settings_db
@@ -32,6 +37,8 @@ class ModelServer:
     def __init__(self, name, models):
         self.name, self.models, self.requests = name, list(models), []
         self.thinking = ""
+        self.free = threading.Event()              # cleared: a model that is still working
+        self.free.set()
         outer = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -62,9 +69,13 @@ class ModelServer:
                 if self.path == "/api/show":
                     return self._json({"capabilities": ["completion", "thinking"],
                                        "thinking": {"values": [True, False]}, "parameters": ""})
+                if self.path in ("/api/embed", "/api/embeddings"):
+                    return self._json({"embedding": [0.5] * 8, "embeddings": [[0.5] * 8]})
                 if self.path not in ("/v1/chat/completions", "/api/generate", "/api/chat"):
                     return self._json({"error": "no route"}, 404)
-                outer.requests.append(body)
+                if "You give conversations short titles" not in json.dumps(body):   # a helper of the hub's own
+                    outer.requests.append(body)
+                outer.free.wait(5)
                 answer = f"answer from {outer.name}"
                 if outer.name == "lm-studio":
                     message = {"role": "assistant", "content": answer, "reasoning_content": outer.thinking}
@@ -83,11 +94,18 @@ class ModelServer:
                 self.end_headers()
                 self.wfile.write(data)
 
-        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        self.url = f"http://127.0.0.1:{self.httpd.server_address[1]}"
-        self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
-        self.thread.start()
-        self.running = True
+        self.handler, self.port, self.running = Handler, 0, False
+        self.start()
+        self.url = f"http://127.0.0.1:{self.port}"
+
+    def start(self):
+        """Up, at the address it had before."""
+        if not self.running:
+            self.httpd = ThreadingHTTPServer(("127.0.0.1", self.port), self.handler)
+            self.port = self.httpd.server_address[1]
+            self.thread = threading.Thread(target=self.httpd.serve_forever, args=(0.02,), daemon=True)
+            self.thread.start()
+            self.running = True
 
     def stop(self):
         if self.running:
@@ -132,44 +150,82 @@ async def _boot():
     return orch
 
 
-@pytest.fixture
-def servers(monkeypatch, tmp_path):
+@pytest_asyncio.fixture(scope="module", loop_scope="module")
+async def running(tmp_path_factory):
+    """One hub and its two servers for the file; ``hub`` puts it back as it booted."""
     lm, ollama = ModelServer("lm-studio", [SHARED, "only-lm"]), ModelServer("ollama", [SHARED, "only-ollama"])
-    monkeypatch.setenv("JARVIS_HOME", str(tmp_path))
-    monkeypatch.setenv("JARVIS_LLM_WARMUP", "0")
-    monkeypatch.setenv("JARVIS_LM_STUDIO_URL", lm.url)
-    monkeypatch.setenv("JARVIS_OLLAMA_URL", ollama.url)
-    for name in ("GEMINI_API_KEY", "GEMINI_API_KEYS", "ANTHROPIC_API_KEY", "ANTHROPIC_API_KEYS",
-                 "JARVIS_STRICT_LOCAL", "JARVIS_SAFE_MODE"):
-        monkeypatch.setenv(name, "")
-    monkeypatch.setattr(settings_db, "DB_PATH", tmp_path / "settings.db")
-    runtime.use_store(runtime.RuntimeChoiceStore(tmp_path / "runtime_choices.json"))
-    presets.use_store(presets.PersonalityOverlayStore(tmp_path / "personality_overlays.json"))
-    yield lm, ollama
-    runtime.use_store(None)
-    presets.use_store(None)
+    before = dict(os.environ)
+    home = tmp_path_factory.mktemp("hub")
+    with pytest.MonkeyPatch.context() as patch:
+        for name, value in {"JARVIS_HOME": str(home), "JARVIS_LLM_WARMUP": "0",
+                            "JARVIS_LM_STUDIO_URL": lm.url, "JARVIS_OLLAMA_URL": ollama.url,
+                            "OLLAMA_HOST": ollama.url}.items():
+            patch.setenv(name, value)
+        for name in ("GEMINI_API_KEY", "GEMINI_API_KEYS", "ANTHROPIC_API_KEY", "ANTHROPIC_API_KEYS",
+                     "JARVIS_STRICT_LOCAL", "JARVIS_SAFE_MODE"):
+            patch.setenv(name, "")
+        patch.setattr(settings_db, "DB_PATH", home / "settings.db")
+        orch = await _boot()
+        assert orch.llm_router._backend_name == "lm-studio" and orch.llm_router._ollama_available
+        yield Hub(orch, lm, ollama), dict(vars(orch.llm_router)), orch._session_id_default, asyncio.all_tasks()
+        await orch.llm_router.aclose()
     lm.stop()
     ollama.stop()
+    os.environ.clear()
+    os.environ.update(before)                         # what booting a hub loaded, taken back
 
 
-@pytest.fixture
-async def hub(servers, monkeypatch):
+@pytest_asyncio.fixture(loop_scope="module")
+async def hub(running, monkeypatch, tmp_path):
     from agents import web
 
-    orch = await _boot()
-    monkeypatch.setattr(web, "orch", orch)           # the running hub, as serve.py holds it
-    assert orch.llm_router._backend_name == "lm-studio" and orch.llm_router._ollama_available
-    yield Hub(orch, *servers)
-    await orch.llm_router.aclose()
+    it, router, session, own_tasks = running
+    monkeypatch.setenv("JARVIS_HOME", str(tmp_path))
+    monkeypatch.setattr(settings_db, "DB_PATH", tmp_path / "settings.db")
+    monkeypatch.setattr(web, "orch", it.orch)        # the running hub, as serve.py holds it
+    runtime.use_store(runtime.RuntimeChoiceStore(tmp_path / "runtime_choices.json"))
+    presets.use_store(presets.PersonalityOverlayStore(tmp_path / "personality_overlays.json"))
+    for server in (it.lm, it.ollama):
+        server.start()
+        server.requests.clear()
+        server.thinking = ""
+        server.free.set()
+    talk = it.orch.memory.conversation
+    for table in (talk.sessions, talk.instances, talk.revisions, talk.foreign_origins):
+        table.clear()
+    it.orch._session_id_default = session
+    it.orch.load_runtime_settings()
+    vars(it.orch.llm_router).clear()
+    vars(it.orch.llm_router).update(router)
+    yield it
+    left = asyncio.all_tasks() - own_tasks - {asyncio.current_task()}
+    if left:                                         # a title, a review: what the turns started
+        await asyncio.wait(left, timeout=2)
+    runtime.use_store(None)
+    presets.use_store(None)
 
 
+@contextlib.contextmanager
+def saved_conversations(hub, folder):
+    """The hub's conversation database, as the lifespan opens it."""
+    cp, state = hub.orch.checkpoints, dict(vars(hub.orch.checkpoints))
+    cp.db_path = str(folder / "checkpoints.db")
+    cp.initialize()
+    try:
+        yield cp
+    finally:
+        cp.close()
+        vars(cp).update(state)
+
+
+on_the_hub = pytest.mark.asyncio(loop_scope="module")
 both_doors = pytest.mark.parametrize("stream", [False, True], ids=["whole", "stream"])
 
 
 # ── the model that answers ───────────────────────────────────────────────────
 
 
-@pytest.mark.asyncio
+@on_the_hub
 @both_doors
 async def test_a_conversation_set_to_a_model_is_answered_by_it_and_others_are_not(hub, stream):
     reply = await hub.say(f"/model ollama:{SHARED}")
@@ -180,7 +236,7 @@ async def test_a_conversation_set_to_a_model_is_answered_by_it_and_others_are_no
     assert len(hub.ollama.requests) == 1
 
 
-@pytest.mark.asyncio
+@on_the_hub
 @both_doors
 async def test_a_one_message_choice_is_used_once_and_a_command_does_not_use_it(hub, stream):
     await hub.say(f"/model ollama:{SHARED} --once")
@@ -190,7 +246,7 @@ async def test_a_one_message_choice_is_used_once_and_a_command_does_not_use_it(h
     assert "answer from lm-studio" in await hub.say("second", stream=stream)
 
 
-@pytest.mark.asyncio
+@on_the_hub
 async def test_a_guest_neither_sets_nor_uses_up_the_owners_choice(hub):
     await hub.say(f"/model ollama:{SHARED} --once")
     refused = await hub.say("/model default", who=GUEST)
@@ -199,7 +255,7 @@ async def test_a_guest_neither_sets_nor_uses_up_the_owners_choice(hub):
     assert "answer from ollama" in await hub.say("hello from the owner")
 
 
-@pytest.mark.asyncio
+@on_the_hub
 async def test_a_choice_survives_a_restart_and_default_clears_it(hub):
     await hub.say(f"/model ollama:{SHARED}")
     runtime.use_store(None)                       # a new process reads the file again
@@ -212,7 +268,7 @@ async def test_a_choice_survives_a_restart_and_default_clears_it(hub):
         await second.orch.llm_router.aclose()
 
 
-@pytest.mark.asyncio
+@on_the_hub
 async def test_a_name_on_two_servers_is_asked_about_and_an_unknown_one_is_refused(hub):
     asked = await hub.say(f"/model {SHARED}")
     assert f"/model lm-studio:{SHARED} or /model ollama:{SHARED}" in asked
@@ -222,7 +278,7 @@ async def test_a_name_on_two_servers_is_asked_about_and_an_unknown_one_is_refuse
     assert "ollama:only-ollama now answers" in await hub.say("/model only-ollama")
 
 
-@pytest.mark.asyncio
+@on_the_hub
 async def test_a_hub_wide_choice_answers_conversations_without_their_own(hub):
     await hub.say(f"/model ollama:{SHARED} --global")
     await hub.say("/model lm-studio:only-lm", session="chat-b")
@@ -234,7 +290,7 @@ async def test_a_hub_wide_choice_answers_conversations_without_their_own(hub):
     assert hub.lm.models_asked == ["only-lm", SHARED]
 
 
-@pytest.mark.asyncio
+@on_the_hub
 async def test_two_conversations_answered_at_once_keep_their_own_models(hub):
     await hub.say(f"/model ollama:{SHARED}", session="chat-a")
     await hub.say("/model lm-studio:only-lm", session="chat-b")
@@ -244,7 +300,7 @@ async def test_two_conversations_answered_at_once_keep_their_own_models(hub):
     assert set(hub.ollama.models_asked) == {SHARED} and set(hub.lm.models_asked) == {"only-lm"}
 
 
-@pytest.mark.asyncio
+@on_the_hub
 @pytest.mark.parametrize("command", ["/new", "/undo"])
 async def test_a_conversation_that_gets_a_new_id_keeps_its_model_and_personality(hub, command):
     await hub.say(f"/model ollama:{SHARED}")
@@ -256,7 +312,7 @@ async def test_a_conversation_that_gets_a_new_id_keeps_its_model_and_personality
     assert "SESSION PERSONALITY: concise" in hub.last_prompt(hub.ollama)
 
 
-@pytest.mark.asyncio
+@on_the_hub
 async def test_a_deleted_conversation_leaves_no_choice_behind(hub):
     await hub.say(f"/model ollama:{SHARED}")
     hub.orch.forget_channel_session("chat-a")
@@ -292,7 +348,7 @@ class Cloud:
         return self
 
 
-@pytest.mark.asyncio
+@on_the_hub
 @both_doors
 async def test_a_chosen_local_model_that_is_down_refuses_and_nothing_goes_elsewhere(hub, stream):
     cloud = await Cloud().attach(hub.orch)
@@ -310,7 +366,7 @@ async def test_a_chosen_local_model_that_is_down_refuses_and_nothing_goes_elsewh
     assert "a private question" not in json.dumps(cloud.wire[0]["systemInstruction"])
 
 
-@pytest.mark.asyncio
+@on_the_hub
 async def test_a_refused_message_does_not_use_up_its_one_message_choice(hub):
     await hub.say(f"/model ollama:{SHARED} --once")
     hub.orch.llm_router._ollama_available = False
@@ -322,7 +378,111 @@ async def test_a_refused_message_does_not_use_up_its_one_message_choice(hub):
     assert "answer from lm-studio" in await hub.say("ordinary")
 
 
-@pytest.mark.asyncio
+@on_the_hub
+@both_doors
+async def test_a_one_message_choice_waits_until_its_model_has_answered(hub, stream):
+    """The reply asks the person to try again, so the retry is the message that was chosen for."""
+    cloud = await Cloud().attach(hub.orch)
+    hub.orch.llm_router.set_cloud_fallback_mode("always")
+    await hub.say(f"/model ollama:{SHARED} --once")
+    await hub.say("/personality concise --once")
+    hub.ollama.stop()                                  # the hub has not noticed yet
+    for _ in range(2):
+        assert "can't reach the local Ollama" in await hub.say("a private question", stream=stream)
+    assert "Set for the next message only: model, personality" in await hub.say("/model")
+    hub.ollama.start()
+    assert "answer from ollama" in await hub.say("a private question", stream=stream)
+    assert "SESSION PERSONALITY: concise" in hub.last_prompt(hub.ollama)
+    assert cloud.wire == [] and hub.lm.requests == []
+    assert "answer from the cloud" in await hub.say("a public question", stream=stream)
+
+
+@on_the_hub
+@both_doors
+async def test_a_message_stopped_before_its_answer_keeps_its_choice_even_if_the_hub_dies(hub, tmp_path, stream):
+    cloud = await Cloud().attach(hub.orch)
+    hub.orch.llm_router.set_cloud_fallback_mode("always")
+    await hub.say(f"/model ollama:{SHARED} --once")
+    hub.ollama.free.clear()
+    turn = asyncio.create_task(hub.say("a private question", stream=stream))
+    while not hub.ollama.requests:
+        await asyncio.sleep(0.01)
+    # A hub that stops here starts again with the choice still made.
+    after_a_crash = runtime.RuntimeChoiceStore(tmp_path / "runtime_choices.json")
+    assert after_a_crash.get("once", "chat-a")["model"]["provider"] == "ollama"
+    turn.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await turn
+    hub.ollama.free.set()
+    assert "answer from ollama" in await hub.say("a private question", stream=stream)
+    assert cloud.wire == []
+    assert runtime.RuntimeChoiceStore(tmp_path / "runtime_choices.json").get("once", "chat-a") == {}
+
+
+@on_the_hub
+async def test_a_turn_the_hub_started_does_not_use_up_the_owners_one_message_choice(hub, tmp_path):
+    from agents.core import session_heartbeat, session_loops
+
+    cloud = await Cloud().attach(hub.orch)
+    assert "check the build" in await hub.say("/loop 1m check the build")
+    await hub.say(f"/model ollama:{SHARED} --once")
+    await hub.say("/personality concise --once")
+    loops = session_loops._loops()
+    state = loops.load_loop("chat-a")
+    state.next_due_at = time.time() - 5
+    loops.save_loop("chat-a", state)
+    assert (await session_loops.run_tick(hub.orch, "chat-a"))["ran"] is True
+    assert hub.ollama.requests == [] and "PERSONALITY: concise" not in hub.last_prompt(hub.lm)
+    # A conversation's scheduled instruction and /bg run through this one.
+    with saved_conversations(hub, tmp_path) as checkpoints:
+        checkpoints.create_session_record("chat-a")
+        await session_heartbeat.run_turn(
+            hub.orch, "chat-a", {"prompt": "sum up the day", "agent": "jarvis", "channel": "web"}, OWNER)
+    assert hub.ollama.requests == [] and len(hub.lm.requests) == 2
+
+    hub.orch.llm_router.set_cloud_fallback_mode("always")
+    assert "answer from ollama" in await hub.say("a private question") and cloud.wire == []
+    assert "SESSION PERSONALITY: concise" in hub.last_prompt(hub.ollama)
+
+
+@on_the_hub
+async def test_a_copy_of_a_conversation_keeps_its_model_and_personality(hub, monkeypatch, tmp_path):
+    """/sessions/…/branch and /sessions/continue: the copy holds the private messages, so it
+    stays on the local model. The one-message choice stays where it was made."""
+    from agents import web
+
+    cloud = await Cloud().attach(hub.orch)
+    hub.orch.llm_router.set_cloud_fallback_mode("always")
+    monkeypatch.setenv("JARVIS_ADMIN_TOKEN", "owner-secret")
+    owner = {"X-Admin-Token": "owner-secret"}
+    with saved_conversations(hub, tmp_path) as checkpoints:
+        checkpoints.create_session_record("private-chat")
+        source = await hub.orch.memory.new_session("private-chat")
+        await hub.say(f"/model ollama:{SHARED}", session=source)
+        await hub.say("/personality concise", session=source)
+        await hub.say("my private diagnosis", session=source)
+        await hub.say("/personality formal --once", session=source)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=web.app),
+                                     base_url="http://localhost", headers=owner) as http:
+            view = (await http.get(f"/sessions/{source}/branch")).json()
+            branch = await http.post(f"/sessions/{source}/branch", json={
+                "revision": view["revision"], "project_id": None, "request_id": str(uuid.uuid4()),
+                "through_turn": view["turns"][-1]["turn"]})
+            onward = await http.post("/sessions/continue", json={
+                "source_session_id": source, "request_id": str(uuid.uuid4())})
+            for made in (branch, onward):
+                assert made.status_code == 201, made.text
+                child = made.json()["session_id"]
+                answer = await http.post("/chat", json={
+                    "message": "and the treatment?", "agent": "jarvis", "session_id": child})
+                assert "answer from ollama" in answer.json()["reply"], answer.text
+                assert "SESSION PERSONALITY: concise" in hub.last_prompt(hub.ollama)
+        assert cloud.wire == []
+        await hub.say("the message it was for", session=source)
+        assert "SESSION PERSONALITY: formal" in hub.last_prompt(hub.ollama)
+
+
+@on_the_hub
 async def test_a_server_that_drops_mid_conversation_is_reported_not_replaced(hub):
     cloud = await Cloud().attach(hub.orch)
     await hub.say(f"/model ollama:{SHARED}")
@@ -332,7 +492,7 @@ async def test_a_server_that_drops_mid_conversation_is_reported_not_replaced(hub
     assert cloud.wire == [] and hub.lm.requests == []
 
 
-@pytest.mark.asyncio
+@on_the_hub
 async def test_chat_cannot_choose_a_cloud_model_until_an_admin_setting_allows_it(hub):
     cloud = await Cloud().attach(hub.orch)
     refused = await hub.say("/model gemini:gemini-2.5-pro")
@@ -357,7 +517,7 @@ async def test_chat_cannot_choose_a_cloud_model_until_an_admin_setting_allows_it
     assert len(cloud.wire) == sent
 
 
-@pytest.mark.asyncio
+@on_the_hub
 @pytest.mark.parametrize("wall", ["never", "strict", "missing"])
 async def test_a_cloud_choice_stays_behind_the_hubs_other_walls(hub, monkeypatch, wall):
     cloud = Cloud() if wall == "missing" else await Cloud().attach(hub.orch)
@@ -375,7 +535,7 @@ async def test_a_cloud_choice_stays_behind_the_hubs_other_walls(hub, monkeypatch
     assert reason in await hub.say("hello") and cloud.wire == []
 
 
-@pytest.mark.asyncio
+@on_the_hub
 @pytest.mark.parametrize("agent", ["frigga", "ultron", "howard"])
 async def test_agents_that_only_work_locally_ignore_a_cloud_choice(hub, agent):
     cloud = await Cloud().attach(hub.orch)
@@ -390,7 +550,7 @@ async def test_agents_that_only_work_locally_ignore_a_cloud_choice(hub, agent):
     assert "answer from" in reply and "cloud" not in reply and cloud.wire == []
 
 
-@pytest.mark.asyncio
+@on_the_hub
 async def test_a_damaged_choice_file_holds_every_conversation_to_local_models(hub, tmp_path):
     cloud = await Cloud().attach(hub.orch)
     hub.orch.llm_router.set_cloud_fallback_mode("always")
@@ -404,7 +564,7 @@ async def test_a_damaged_choice_file_holds_every_conversation_to_local_models(hu
     assert "answer from the cloud" in await hub.say("public")
 
 
-@pytest.mark.asyncio
+@on_the_hub
 async def test_the_history_consent_names_the_conversations_own_model(hub, monkeypatch):
     """The web chat asks before earlier messages go to a cloud model; what it asks about is
     the model this conversation was set to, and a local choice has nothing to ask."""
@@ -423,7 +583,7 @@ async def test_the_history_consent_names_the_conversations_own_model(hub, monkey
     assert (turn.choice.provider, turn.choice.model) == ("gemini", "gemini-2.5-pro")
 
 
-@pytest.mark.asyncio
+@on_the_hub
 async def test_over_http_a_cloud_choice_never_carries_earlier_messages_without_consent(hub, monkeypatch, tmp_path):
     """The door the HUD and the CLI use. The owner's command is the owner's, a guest's is
     refused, and a cloud model chosen mid-conversation is not handed what was said before."""
@@ -433,33 +593,30 @@ async def test_over_http_a_cloud_choice_never_carries_earlier_messages_without_c
     hub.set("llm", chat_cloud_models=True)
     monkeypatch.setenv("JARVIS_ADMIN_TOKEN", "owner-secret")
     monkeypatch.setenv("JARVIS_USER_TOKEN", "guest-secret")
-    hub.orch.checkpoints.db_path = str(tmp_path / "checkpoints.db")
-    hub.orch.checkpoints.initialize()
-    hub.orch.memory.set_checkpoint_manager(hub.orch.checkpoints)
-    hub.orch.checkpoints.create_session_record("http-chat")
-    session = await hub.orch.memory.new_session("http-chat")
-    assert "answer from lm-studio" in await hub.say("the earlier private message", session=session)
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=web.app),
-                                 base_url="http://localhost") as http:
-        async def post(text, headers):
-            answer = await http.post("/chat", headers=headers, json={
-                "message": text, "agent": "jarvis", "session_id": session})
-            assert answer.status_code == 200, answer.text
-            return answer.json()["reply"]
+    with saved_conversations(hub, tmp_path) as checkpoints:
+        checkpoints.create_session_record("http-chat")
+        session = await hub.orch.memory.new_session("http-chat")
+        assert "answer from lm-studio" in await hub.say("the earlier private message", session=session)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=web.app),
+                                     base_url="http://localhost") as http:
+            async def post(text, headers):
+                answer = await http.post("/chat", headers=headers, json={
+                    "message": text, "agent": "jarvis", "session_id": session})
+                assert answer.status_code == 200, answer.text
+                return answer.json()["reply"]
 
-        owner, guest = {"X-Admin-Token": "owner-secret"}, {"X-User-Token": "guest-secret"}
-        assert "now answers" not in await post("/model gemini:gemini-2.5-pro", guest)
-        assert runtime.default_store().get("session", session) == {}
-        assert "gemini:gemini-2.5-pro now answers" in await post("/model gemini:gemini-2.5-pro", owner)
-        await post("/personality concise", owner)
-        assert "answer from the cloud" in await post("a new question", owner)
-    sent = json.dumps(cloud.wire)
-    assert "a new question" in sent and "the earlier private message" not in sent
-    assert "SESSION PERSONALITY: concise" in sent
-    hub.orch.checkpoints.close()
+            owner, guest = {"X-Admin-Token": "owner-secret"}, {"X-User-Token": "guest-secret"}
+            assert "now answers" not in await post("/model gemini:gemini-2.5-pro", guest)
+            assert runtime.default_store().get("session", session) == {}
+            assert "gemini:gemini-2.5-pro now answers" in await post("/model gemini:gemini-2.5-pro", owner)
+            await post("/personality concise", owner)
+            assert "answer from the cloud" in await post("a new question", owner)
+        sent = json.dumps(cloud.wire)
+        assert "a new question" in sent and "the earlier private message" not in sent
+        assert "SESSION PERSONALITY: concise" in sent
 
 
-@pytest.mark.asyncio
+@on_the_hub
 async def test_a_picture_in_a_conversation_kept_local_goes_to_its_local_model(hub):
     from agents.core.llm.vision_turn import prepare_selected_image_turn
 
@@ -473,10 +630,47 @@ async def test_a_picture_in_a_conversation_kept_local_goes_to_its_local_model(hu
     assert (turn.model, turn.route) == (SHARED, "local-ollama")
 
 
+@on_the_hub
+async def test_a_picture_is_refused_while_the_chosen_model_is_down(hub, monkeypatch):
+    from agents import web
+
+    await Cloud().attach(hub.orch)
+    hub.orch.llm_router.set_cloud_fallback_mode("always")
+    monkeypatch.setenv("JARVIS_ADMIN_TOKEN", "owner-secret")
+    await hub.orch.memory.new_session("chat-a")
+    await hub.say(f"/model ollama:{SHARED}")
+    hub.orch.llm_router._ollama_available = False
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=web.app), base_url="http://localhost",
+                                 headers={"X-Admin-Token": "owner-secret"}) as http:
+        answer = await http.post("/api/vlm/composer/selected-prepare", json={
+            "prompt": "What is this?", "agent": "jarvis", "session_id": "chat-a", "image_digests": ["0" * 64]})
+    assert (answer.status_code, answer.json()["reason"]) == (409, "vlm_selected_unavailable")
+
+
+@on_the_hub
+async def test_a_picture_is_the_message_a_one_message_choice_was_for(hub):
+    from agents.core.llm.vision_turn import prepare_selected_image_turn
+
+    await Cloud().attach(hub.orch)
+    hub.orch.llm_router.set_cloud_fallback_mode("always")
+    await hub.orch.memory.new_session("chat-a")
+    await hub.say(f"/model ollama:{SHARED} --once")
+    await hub.say("/personality concise --once")
+    ask = {"question": "What is in this picture?", "agent_id": "jarvis", "session_id": "chat-a"}
+    for _ in range(2):                                 # reviewed, then sent: only an answer uses it
+        turn = await prepare_selected_image_turn(hub.orch, **ask)
+        assert turn.route == "local-ollama" and "SESSION PERSONALITY: concise" in turn.prompt
+    await hub.orch.complete_selected_image_turn(
+        session_id="chat-a", agent_id="jarvis", question=ask["question"], answer="A cat.", image_count=1,
+        model=turn.model, backend="ollama", local=True, route_name=turn.route, latency=0.1)
+    assert "answer from the cloud" in await hub.say("something else")
+    assert hub.ollama.requests == []
+
+
 # ── persona, effort and thinking ─────────────────────────────────────────────
 
 
-@pytest.mark.asyncio
+@on_the_hub
 @both_doors
 async def test_a_personality_can_be_set_for_one_message(hub, stream):
     await hub.say("/personality formal")
@@ -492,7 +686,7 @@ async def test_a_personality_can_be_set_for_one_message(hub, stream):
     assert "SESSION PERSONALITY" not in hub.last_prompt(hub.lm)
 
 
-@pytest.mark.asyncio
+@on_the_hub
 async def test_reasoning_none_reaches_the_model_for_a_message_or_a_conversation(hub):
     await hub.say(f"/model ollama:{SHARED}")
     await hub.say("/reasoning none --once")
@@ -509,7 +703,7 @@ async def test_reasoning_none_reaches_the_model_for_a_message_or_a_conversation(
     assert hub.ollama.requests[-1].get("think") is None
 
 
-@pytest.mark.asyncio
+@on_the_hub
 async def test_a_cloud_model_gets_the_chosen_effort(hub):
     cloud = await Cloud().attach(hub.orch)
     hub.set("llm", chat_cloud_models=True)
@@ -521,7 +715,7 @@ async def test_a_cloud_model_gets_the_chosen_effort(hub):
     assert plain != hard
 
 
-@pytest.mark.asyncio
+@on_the_hub
 @both_doors
 @pytest.mark.parametrize("server", ["lm-studio", "ollama"])
 async def test_thinking_is_shown_to_the_owner_only_and_never_stored(hub, stream, server):
@@ -552,7 +746,7 @@ async def test_thinking_is_shown_to_the_owner_only_and_never_stored(hub, stream,
 # ── a channel's own model, persona and instructions ──────────────────────────
 
 
-@pytest.mark.asyncio
+@on_the_hub
 @both_doors
 async def test_a_channel_runs_with_its_own_model_persona_and_instructions(hub, stream):
     hub.set("llm", channel_overrides={
@@ -586,7 +780,7 @@ async def test_a_channel_runs_with_its_own_model_persona_and_instructions(hub, s
     assert "SESSION PERSONALITY: formal" in hub.last_prompt(hub.lm)
 
 
-@pytest.mark.asyncio
+@on_the_hub
 async def test_safe_mode_leaves_out_channel_instructions_and_cloud_choices(hub, monkeypatch):
     cloud = await Cloud().attach(hub.orch)
     hub.set("llm", chat_cloud_models=True, channel_overrides={"web": {
@@ -619,7 +813,7 @@ def test_a_channel_table_the_hub_cannot_use_is_refused_when_it_is_saved(value, s
     assert len(problems) == 1 and says in problems[0]
 
 
-@pytest.mark.asyncio
+@on_the_hub
 async def test_a_channel_table_edited_into_nonsense_holds_turns_local(hub):
     cloud = await Cloud().attach(hub.orch)
     hub.orch.llm_router.set_cloud_fallback_mode("always")
@@ -630,7 +824,7 @@ async def test_a_channel_table_edited_into_nonsense_holds_turns_local(hub):
 # ── what is in force, for a person to read ───────────────────────────────────
 
 
-@pytest.mark.asyncio
+@on_the_hub
 async def test_model_shows_what_is_in_force_and_what_the_last_reply_used(hub):
     from agents.core.turn_usage import turn_usage_scope
 
@@ -651,7 +845,41 @@ async def test_model_shows_what_is_in_force_and_what_the_last_reply_used(hub):
     assert "Nothing was sent: Ollama is not running" in await hub.say("/model status")
 
 
-@pytest.mark.asyncio
+@on_the_hub
+async def test_personality_shows_the_one_in_force_and_who_chose_it(hub):
+    async def here():
+        return (await hub.say("/personality")).splitlines()
+
+    assert (await here())[0] == "Personality here: none (plain SOUL)"
+    await hub.say("/personality global teacher")
+    assert (await here())[0] == "Personality here: teacher — the hub-wide default"
+    hub.set("llm", channel_overrides={"web": {"personality": "concise"}})
+    first = await here()
+    assert first[0] == "Personality here: concise — set for this channel" and "teacher" in first[1]
+    hub.set("llm", channel_overrides={"web": {"personality": "removed-one"}})
+    assert (await here())[0] == ("Personality here: removed-one (not applied: there is no usable preset "
+                                 "of that name) — set for this channel")
+    assert "Personality: none, there is no usable preset of that name (set for" in await hub.say("/model")
+    hub.set("llm", channel_overrides={"web": {"personality": "concise"}})
+    assert "it follows concise (set for this channel)" in await hub.say("/personality default")
+    assert "a conversation's own choice, or its channel's" in await hub.say("/personality global teacher")
+    await hub.say("/personality formal")
+    assert (await here())[0] == "Personality here: formal — this conversation's choice"
+    await hub.say("/personality technical --once")
+    first = await here()
+    assert first[0] == "Personality here: technical — for your next message only"
+    assert first[1] == "After it: formal — this conversation's choice"
+    assert "Your next message still runs with technical" in await hub.say("/personality concise")
+    assert "Personality: technical (for this message only)" in await hub.say("/model")
+    await hub.say("hello")
+    assert "SESSION PERSONALITY: technical" in hub.last_prompt(hub.lm)
+    await hub.say(f"/model ollama:{SHARED} --once")
+    assert f"Your next message still runs with ollama:{SHARED}" in await hub.say(f"/model lmstudio:{SHARED}")
+    await hub.say("/personality none")
+    assert (await here())[0] == "Personality here: none (plain SOUL) — this conversation's choice"
+
+
+@on_the_hub
 async def test_the_inspector_shows_a_channels_model_and_instructions(hub):
     from agents.cli.nerva import render_inspector
     from agents.core.inspector import build_inspector
@@ -669,7 +897,7 @@ async def test_the_inspector_shows_a_channels_model_and_instructions(hub):
     assert plain["status"]["runtime"]["source"] == "policy"
 
 
-@pytest.mark.asyncio
+@on_the_hub
 @both_doors
 async def test_the_model_reads_when_messages_were_sent_once_the_owner_asks(hub, monkeypatch, stream):
     import re
@@ -713,8 +941,42 @@ def test_only_one_of_many_simultaneous_turns_gets_the_one_message_choice(tmp_pat
     store = runtime.RuntimeChoiceStore(tmp_path / "choices.json")
     store.update("once", "s", reasoning="high")
     with ThreadPoolExecutor(8) as pool:
-        taken = list(pool.map(lambda _: store.take_once("s"), range(32)))
-    assert sum(1 for row in taken if row) == 1
+        taken = list(pool.map(lambda _: store.claim_once("s"), range(32)))
+    assert sum(1 for claim in taken if claim) == 1
+
+
+def test_what_the_owner_changes_while_a_message_is_out_is_not_undone_by_its_failure(tmp_path):
+    path = tmp_path / "choices.json"
+    store = runtime.RuntimeChoiceStore(path)
+    store.update("once", "s", model={"provider": "ollama", "model": "a"}, reasoning="high")
+    claim = store.claim_once("s")
+    assert store.get("once", "s") == {} and store.claim_once("s") is None
+    store.update("once", "s", model=None)              # /model default
+    store.update("once", "s", reasoning="low")
+    store.settle_once(claim, used=False)
+    assert store.get("once", "s") == {"reasoning": "low"}
+    assert runtime.RuntimeChoiceStore(path).get("once", "s") == {"reasoning": "low"}
+    claim = store.claim_once("s")
+    store.migrate("s", "t")                            # /new while it is out
+    store.settle_once(claim, used=False)
+    assert store.get("once", "s") == {} and store.get("once", "t") == {"reasoning": "low"}
+    claim = store.claim_once("t")
+    store.forget("t")                                  # the conversation is deleted
+    store.settle_once(claim, used=False)
+    assert runtime.RuntimeChoiceStore(path).get("once", "t") == {}
+
+
+def test_a_copy_keeps_its_model_when_the_disk_is_full(tmp_path, monkeypatch):
+    store = runtime.RuntimeChoiceStore(tmp_path / "choices.json")
+    store.update("session", "s", model={"provider": "ollama", "model": "a"})
+
+    def full():
+        raise OSError("disk full")
+
+    monkeypatch.setattr(store, "_save", full)
+    with pytest.raises(OSError):
+        store.migrate("s", "t", keep=True)
+    assert store.get("session", "t")["model"]["model"] == "a"
 
 
 def test_a_full_store_refuses_a_new_pin_and_never_drops_an_old_one(tmp_path, monkeypatch):

@@ -393,10 +393,12 @@ async def _run_tick_held(orch: Any, session_id: str, *, now: float | None = None
     if not message:
         return {"ran": False, "why": "not_due"}
     from .orchestrator import bind_turn_principal, reset_turn_principal
+    from .session_runtime import hub_started
 
     token = bind_turn_principal(principal)
     try:
-        reply = await orch.handle_input(message, channel=principal.channel, session_id=session_id)
+        with hub_started():
+            reply = await orch.handle_input(message, channel=principal.channel, session_id=session_id)
     except asyncio.CancelledError:
         # Cancelled mid-turn: the tick may have acted, so it counts; the loop is not left
         # waiting for a reply that will never come.

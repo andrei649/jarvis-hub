@@ -1066,11 +1066,10 @@ def _personality(ctx: CommandContext) -> str:
         for name, why in pp.ignored_files().items():
             instead = "; the built-in is used" if name in builtins else ""
             rows.append(f"- {name}.md [owner file] (ignored: {why}{instead})")
-        own = store.get_session(session) if session else None
-        current = store.effective(session) if session else store.get_global()
+        now, after = _personality_here(ctx, session), _personality_here(ctx, session, once=False)
         lines = [
-            f"Personality here: {current or 'none (plain SOUL)'}"
-            + (" — this conversation's choice" if own else (" — the hub-wide default" if current else "")),
+            f"Personality here: {_personality_label(*now, ' — {}')}",
+            *([f"After it: {_personality_label(*after, ' — {}')}"] if now[1] == "once" else []),
             f"Hub-wide default: {store.get_global() or 'none'}",
             "Presets:", *rows,
             f"Add your own as {pp.presets_dir()}/<name>.md. {usage}",
@@ -1094,27 +1093,57 @@ def _personality(ctx: CommandContext) -> str:
         if refusal:
             return refusal
         store.set_global(preset.name)
-        return (f"Hub-wide default personality is now {preset.name}; a conversation's own choice "
-                f"still wins. {untouched}")
+        return (f"Hub-wide default personality is now {preset.name}; a conversation's own choice, "
+                f"or its channel's, still wins. {untouched}")
     if not session:
         return "There is no conversation here to set a personality for."
     if once:
         return _personality_once(session, wanted, usage)
     if wanted in (pp.NONE, "off"):
         store.set_session(session, pp.NONE)
-        return f"This conversation now runs on the plain SOUL, with no personality overlay. {untouched}"
+        return (f"This conversation now runs on the plain SOUL, with no personality overlay. {untouched}"
+                + _personality_still_next(session))
     if wanted in (pp.DEFAULT, "reset"):
         store.set_session(session, None)
-        fallback = store.get_global()
-        return (f"This conversation's personality choice is cleared; it follows the hub-wide default "
-                f"({fallback or 'none'}). {untouched}")
+        follows = _personality_label(*_personality_here(ctx, session, once=False), " ({})")
+        return (f"This conversation's personality choice is cleared; it follows {follows}. {untouched}"
+                + _personality_still_next(session))
     preset = pp.resolve(wanted)
     refusal = _personality_refusal(preset, wanted, usage)
     if refusal:
         return refusal
     store.set_session(session, preset.name)
     return (f"Personality for this conversation is now {preset.name} ({preset.source}) — from the next "
-            f"reply. /personality none drops it. {untouched}")
+            f"reply. /personality none drops it. {untouched}" + _personality_still_next(session))
+
+
+_PERSONALITY_SOURCES = {"once": "for your next message only", "session": "this conversation's choice",
+                        "channel": "set for this channel", "global": "the hub-wide default"}
+
+
+def _personality_here(ctx: CommandContext, session, *, once: bool = True) -> tuple[str | None, str]:
+    """H076 — the preset the next message here runs with and who chose it, resolved as its
+    turn will. Without *once*: the message after that one."""
+    from . import session_runtime
+    from .cognition import personality_presets as pp
+
+    with session_runtime.peek(ctx.orch, channel=ctx.principal.channel, chat=ctx.principal.chat,
+                              session=session, once=once):
+        return pp.in_force(session)
+
+
+def _personality_label(name: str | None, source: str, by: str) -> str:
+    from .cognition import personality_presets as pp
+
+    who, problem = _PERSONALITY_SOURCES.get(source, ""), pp.not_applied(name) if name else ""
+    return (name or "none (plain SOUL)") + (f" (not applied: {problem})" if problem else "") + (by.format(who) if who else "")
+
+
+def _personality_still_next(session) -> str:
+    from .session_runtime import default_store
+
+    once = default_store().get("once", session).get("personality")
+    return f" Your next message still runs with {once}, set with --once." if once else ""
 
 
 def _personality_once(session, wanted: str, usage: str) -> str:

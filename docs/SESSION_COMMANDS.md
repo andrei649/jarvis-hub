@@ -370,10 +370,17 @@ configuration: in managed mode they cannot be changed here.
 
 Choices are kept in `<data home>/runtime_choices.json` and survive a restart. When several
 apply, the narrowest wins: your next message, then the conversation, then the channel
-(`llm.channel_overrides`), then the hub, then Nerva's own routing. A `--once` choice is used up
-by your next message to the model, not by a command and not by a guest, and it stays if that
-message was refused. The choices follow the conversation when it gets a new session id
-(`/undo`, `/new`, `/reset`, a chat's idle or daily rollover).
+(`llm.channel_overrides`), then the hub, then Nerva's own routing. `/model` and `/personality`
+alone say which of these is in force.
+
+A `--once` choice is used up when your next message is answered. If that message is refused,
+fails, times out or is stopped, the choice stays, so sending it again uses the same model; it
+stays through a restart too. A command, a guest's message, a `/loop` wakeup, a conversation's
+scheduled instruction and `/bg` do not use it up. A picture sent with your message does.
+
+The choices follow the conversation when it gets a new session id (`/undo`, `/new`, `/reset`, a
+chat's idle or daily rollover). A branch, a continuation or an editor's fork starts with the
+conversation's model, effort and personality; a `--once` choice stays with the original.
 
 **A chosen model answers or the message is refused.** If its server is down, Nerva says so and
 sends the message nowhere; it is never answered by another model or by the cloud instead.
@@ -392,6 +399,10 @@ go to a cloud model only for a message where you allow it.
 model takes only `none` (no thinking), on Ollama, when that model can switch thinking off; the
 other levels do not change it. Thinking shown with `/reasoning show` comes from LM Studio or
 Ollama, goes to you only, never to a group chat, and is not stored in the conversation.
+
+**Pictures.** The image tray shows which vision model gets a picture before you send it, and
+that is the model that reads it. It is this conversation's own model when the hub is set to use
+the main model for pictures.
 
 **Job pins win.** A scheduled job with its own model is not affected by any of these.
 

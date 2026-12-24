@@ -176,6 +176,7 @@ async def run_turn(orch, sid, state, principal, *, may_send=None, heading=""):
         is_failed_turn_reply,
         reset_turn_principal,
     )
+    from .session_runtime import hub_started
     from .turn_notices import open_turn_notices, reset_turn_notices, watch_saved_reply
 
     prompt, agent, channel = state["prompt"], state["agent"], state["channel"]
@@ -184,7 +185,7 @@ async def run_turn(orch, sid, state, principal, *, may_send=None, heading=""):
     token = bind_turn_principal(principal)
     notices, notice_token = open_turn_notices()
     try:
-        with child_turn_scope(sid), physical_local_scope(), web, watch_saved_reply(sid) as saved:
+        with hub_started(), child_turn_scope(sid), physical_local_scope(), web, watch_saved_reply(sid) as saved:
             reply = await orch.handle_input(prompt, channel=channel, session_id=sid, agent_override=agent)
     finally:
         reset_turn_notices(notice_token)

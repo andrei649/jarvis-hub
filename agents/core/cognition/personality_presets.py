@@ -269,19 +269,29 @@ def use_store(store: PersonalityOverlayStore | None) -> None:
         _default = store
 
 
-def _in_force(session: object, store: PersonalityOverlayStore) -> str | None:
-    """H076: this message's own preset, then the conversation's, the channel's
-    (``llm.channel_overrides``) and the hub-wide one."""
+def in_force(session: object, store: PersonalityOverlayStore | None = None) -> tuple[str | None, str]:
+    """H076: the preset in force and the layer that chose it, a key of
+    ``session_runtime.SOURCES``: this message's own, then the conversation's, the channel's
+    (``llm.channel_overrides``) and the hub-wide one. Inside a turn or a ``peek`` only do the
+    first and the third exist."""
     from ..session_runtime import current
 
-    turn = current()
-    if turn is not None and turn.once_personality:
-        name: str | None = turn.once_personality
-    elif turn is not None and turn.channel_personality and store.get_session(session) is None:
-        name = turn.channel_personality
-    else:
-        return store.effective(session)
-    return None if name == NONE else name
+    store, turn = store or default_store(), current()
+    for source, name in (("once", turn.once_personality if turn else None),
+                         ("session", store.get_session(session)),
+                         ("channel", turn.channel_personality if turn else None),
+                         ("global", store.get_global())):
+        if name:
+            return (None if name == NONE else name), source
+    return None, "policy"
+
+
+def not_applied(name: str) -> str:
+    """Why the chosen preset *name* changes nothing now, or ""."""
+    if safe_mode.enabled():
+        return "safe mode is on"
+    preset = resolve(name)
+    return "" if preset is not None and not preset.blocked and preset.text else "there is no usable preset of that name"
 
 
 def overlay_block(session: object, *, store: PersonalityOverlayStore | None = None) -> str:
@@ -290,15 +300,15 @@ def overlay_block(session: object, *, store: PersonalityOverlayStore | None = No
     In safe mode (H275) none applies: an owner file and a persisted choice (even of a
     built-in) are both owner customization, so the turn runs on the plain SOUL and the
     ``personality_overlays`` layer is noted on the status surfaces."""
-    name = _in_force(session, store or default_store())
+    name, _source = in_force(session, store)
     if not name:
         return ""
     if safe_mode.enabled():
         safe_mode.note("personality_overlays")
         return ""
-    preset = resolve(name)
-    if preset is None or preset.blocked or not preset.text:
+    if not_applied(name):
         return ""
+    preset = resolve(name)
     return (f"{HEADER}: {preset.name} — a style the owner chose for this conversation. "
             "It changes tone and form only; the identity, the rules and the contract in "
             f"the system prompt still apply.]\n{preset.text}\n{_FOOTER}")

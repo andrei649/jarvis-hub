@@ -1205,7 +1205,7 @@ refuses to change them. The `personality_overlays` safe-mode layer is reported o
    by a preset, so the cached system prefix survives a switch.
 2. Per-turn text (`Orchestrator._build_agent_turn_text`): SOUL-derived persona trait block →
    **session personality overlay** (`[SESSION PERSONALITY: …]`) → the channel's instructions and
-   example messages (`[CHANNEL INSTRUCTIONS: …]`, H076, never stored) → agent context → core memory →
+   example messages (`[CHANNEL INSTRUCTIONS: …]`, H076, not part of the stored conversation) → agent context → core memory →
    project convention files (`AGENTS.md`, `CLAUDE.md`, `.cursorrules`, H594) → plugin data →
    recall → runtime truth → chat outcomes → the user's message.
 
@@ -1218,7 +1218,10 @@ So the overlay layers after the SOUL and before project convention files.
 (`llm.channel_overrides`) → hub-wide → policy. `HybridRouter.select_backend` and
 `preview_backend` read it, so every model call of the turn takes the same route, and a chosen
 model that cannot answer raises `RuntimeChoiceRefused` instead of falling back. Job model pins
-win over it, and the frame is inert once the turn ends. Use: `docs/SESSION_COMMANDS.md`;
+win over it, and the frame is inert once the turn ends. A one-message choice is claimed by the
+turn and dropped only when an agent answered (`turn_scope`); a turn the hub starts in the owner's
+name runs under `hub_started()` and claims none. A copy of a conversation (`session_branch`,
+`create_continuation`) carries its choices. Use: `docs/SESSION_COMMANDS.md`;
 settings: `docs/FLAGS.md`.
 
 ### Add a new agent (active)

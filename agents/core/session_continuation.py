@@ -720,6 +720,10 @@ async def create_continuation(orch, source, request, *, child_id=None):
             except ForeignHistoryRefused as exc:
                 raise ContinuationRefused(exc.reason, exc.status) from exc
     await _inherit_standing(orch, source, created)
+    if isinstance(created, dict) and created.get("session_id"):
+        from .session_runtime import carry_choices
+
+        carry_choices(source, created["session_id"], keep=True, once=False)   # H076
     return created
 
 

@@ -135,16 +135,26 @@ def _key(session: object) -> str:
     return key
 
 
+@dataclass(eq=False)
+class OnceClaim:
+    """A next-message choice in use by the turn it was made for."""
+
+    key: str
+    row: dict[str, Any]
+
+
 class RuntimeChoiceStore(JsonStore):
     """``{"global": {...}, "sessions": {id: {...}}, "once": {id: {...}}}``.
 
     A change that cannot be saved is taken back, so a reply that said "nothing changed" is
-    true after a restart as well."""
+    true after a restart as well. A next-message choice stays in the file until its message
+    is answered: a hub that stops in between starts again with the choice still made."""
 
     def __init__(self, path: str | Path | None = None) -> None:
         self._global: dict[str, Any] = {}
         self._sessions: dict[str, dict] = {}
         self._once: dict[str, dict] = {}
+        self._claims: list[OnceClaim] = []
         #: The file is there and holds something else than this store's JSON.
         self.unreadable = False
         super().__init__(path if path is not None else data_path("runtime_choices.json"))
@@ -176,7 +186,10 @@ class RuntimeChoiceStore(JsonStore):
                    for row in rows)
 
     def _serialize(self) -> dict:
-        return {"global": self._global, "sessions": self._sessions, "once": self._once}
+        once = {claim.key: claim.row for claim in self._claims if claim.row}
+        for key, row in self._once.items():
+            once[key] = {**once.get(key, {}), **row}
+        return {"global": self._global, "sessions": self._sessions, "once": once}
 
     def _deserialize(self, raw) -> None:
         self._global = _clean_choice(raw.get("global"))
@@ -192,12 +205,16 @@ class RuntimeChoiceStore(JsonStore):
         with self._lock:
             if self.unreadable:
                 raise RuntimeChoiceError(UNREADABLE)
-            before = copy.deepcopy(self._serialize())
+            before = copy.deepcopy((self._global, self._sessions, self._once))
+            claims = [(claim, claim.key, dict(claim.row)) for claim in self._claims]
             try:
                 yield
                 self._save()
             except BaseException:
-                self._deserialize(before)
+                self._global, self._sessions, self._once = before
+                self._claims = [claim for claim, _key, _row in claims]
+                for claim, key, row in claims:
+                    claim.key, claim.row = key, row
                 raise
 
     def get(self, layer: str, session: object = None) -> dict[str, Any]:
@@ -216,6 +233,9 @@ class RuntimeChoiceStore(JsonStore):
                 table = self._sessions if layer == "session" else self._once
                 key = _key(session)
                 row = dict(table.get(key, {}))
+                for claim in self._claims if layer == "once" else ():
+                    if claim.key == key:   # the owner's newer word on these holds
+                        claim.row = {k: v for k, v in claim.row.items() if k not in fields}
                 if key not in table and len(table) >= MAX_SESSIONS:
                     # Dropping the oldest would silently unpin a conversation.
                     raise RuntimeChoiceError(
@@ -235,42 +255,61 @@ class RuntimeChoiceStore(JsonStore):
             else:
                 table.pop(key, None)
 
-    def take_once(self, session: object) -> dict[str, Any]:
-        """The next-message choice, removed: two turns never both have it."""
-        key = str(session or "")
+    def claim_once(self, session: object) -> OnceClaim | None:
+        """The next-message choice, for the turn that starts now: two turns never both have
+        it. The turn gives it to :meth:`settle_once` when it ends."""
         with self._lock:
-            if key not in self._once:
-                return {}
-        with self._change():
-            return self._once.pop(key, {})
+            row = self._once.pop(str(session or ""), None)
+            if row is None:
+                return None
+            claim = OnceClaim(str(session or ""), row)
+            self._claims.append(claim)
+            return claim
 
-    def give_back_once(self, session: object, row: dict[str, Any]) -> None:
-        """A turn that was refused did not use its choice. A newer one is kept."""
-        with self._change():
-            self._once.setdefault(_key(session), dict(row))
+    def settle_once(self, claim: OnceClaim, *, used: bool) -> None:
+        """Drop a choice whose message was answered, or keep it for the next one. What the
+        owner set, cleared or moved meanwhile holds."""
+        with self._lock:
+            if claim not in self._claims:
+                return   # its conversation was deleted, or the choices started over
+            self._claims.remove(claim)
+            if used:
+                self._save()
+            elif row := {**claim.row, **self._once.get(claim.key, {})}:
+                self._once[claim.key] = row   # the file still holds it
 
     def forget(self, session: object) -> bool:
         key = str(session or "")
         with self._lock:
-            if key not in self._sessions and key not in self._once:
+            if (key not in self._sessions and key not in self._once
+                    and all(claim.key != key for claim in self._claims)):
                 return False
         with self._change():
             self._sessions.pop(key, None)
             self._once.pop(key, None)
+            self._claims = [claim for claim in self._claims if claim.key != key]
         return True
 
-    def migrate(self, old: object, new: object, *, keep: bool = False) -> bool:
+    def migrate(self, old: object, new: object, *, keep: bool = False, once: bool = True) -> bool:
         """A conversation that continues under a new id keeps its choices; with *keep* the
-        old id, which another surface still uses, keeps them too."""
+        old id, which is still in use, keeps them too. Without *once* the next-message choice
+        stays with the old id. The move holds in this process even when it cannot be saved:
+        a conversation pinned to a local model does not lose its pin to a full disk."""
         old_key, new_key = _key(old), _key(new)
         with self._lock:
-            if old_key not in self._sessions and old_key not in self._once:
+            tables = (self._sessions, self._once) if once else (self._sessions,)
+            moving = [] if keep or not once else [c for c in self._claims if c.key == old_key]
+            if not moving and all(old_key not in table for table in tables):
                 return False
-        with self._change():
-            for table in (self._sessions, self._once):
+            if self.unreadable:
+                raise RuntimeChoiceError(UNREADABLE)
+            for table in tables:
                 row = table.get(old_key) if keep else table.pop(old_key, None)
                 if row is not None:
                     table.setdefault(new_key, dict(row))
+            for claim in moving:
+                claim.key = new_key
+            self._save()
         return True
 
     def start_over(self) -> str:
@@ -285,6 +324,7 @@ class RuntimeChoiceStore(JsonStore):
                 self.path.replace(aside)
                 kept = aside.name
             self._deserialize({})
+            self._claims = []
             self._save()
             self.unreadable = False
             return kept
@@ -310,14 +350,16 @@ def use_store(store: RuntimeChoiceStore | None) -> None:
         _default = store
 
 
-def carry_choices(old: object, new: object, *, keep: bool = False) -> None:
+def carry_choices(old: object, new: object, *, keep: bool = False, once: bool = True) -> None:
     """The conversation *old* continues as *new*: its model, effort and personality follow.
-    Never raises; a choice that could not follow is logged."""
+    A copy (*keep* without *once*) leaves the next-message choice where it was made. Never
+    raises; a choice that could not follow is logged."""
     from .cognition import personality_presets
 
-    for store in (default_store(), personality_presets.default_store()):
+    for move in (lambda: default_store().migrate(old, new, keep=keep, once=once),
+                 lambda: personality_presets.default_store().migrate(old, new, keep=keep)):
         try:
-            store.migrate(old, new, keep=keep)
+            move()
         except (OSError, ValueError):
             logger.warning("a conversation's choices could not follow it to its new id", exc_info=True)
 
@@ -416,7 +458,7 @@ def configuration_problem(value: object) -> str | None:
 @dataclass
 class TurnRuntime:
     """One turn's resolved choices. The fields do not change while the turn runs; only the
-    bookkeeping (``open``, ``refused``, ``thinking``) does, so tasks the turn started see
+    bookkeeping (``open``, ``answered``, ``thinking``) does, so tasks the turn started see
     its end. Once closed it selects nothing: work that outlives the turn follows the hub's
     routing again, and the router's own rules."""
 
@@ -432,12 +474,14 @@ class TurnRuntime:
     once_personality: str | None = None
     channel_personality: str | None = None
     channel: str = ""
+    session: str = ""
     instructions: str = ""
     prefill: tuple[tuple[str, str], ...] = ()
     stamps: bool = False
     pending: dict[str, Any] = field(default_factory=dict)
     open: bool = True
-    refused: bool = False
+    #: An agent of this turn (not a sub-agent it started) answered through a model.
+    answered: bool = False
     thinking: list[str] = field(default_factory=list)
 
     @property
@@ -482,7 +526,8 @@ def resolve(orch: Any, *, channel: str, chat: str | None, session: object,
     """What a turn of *session* on *channel* runs with. *once* is its one-turn choice."""
     store = default_store()
     own, hub_wide, once = store.get("session", session), store.get("global"), dict(once or {})
-    frame = TurnRuntime(channel=channel, cloud_allowed=_setting(orch, CLOUD_SETTING, False) is True,
+    frame = TurnRuntime(channel=channel, session=str(session or ""),
+                        cloud_allowed=_setting(orch, CLOUD_SETTING, False) is True,
                         stamps=_setting(orch, STAMPS_SETTING, False) is True,
                         show_thinking=own.get("show_thinking", False),
                         once_personality=once.get("personality"), pending=once)
@@ -515,10 +560,12 @@ def resolve(orch: Any, *, channel: str, chat: str | None, session: object,
 
 
 @contextlib.contextmanager
-def peek(orch: Any, *, channel: str, session: object, chat: str | None = None) -> Iterator[TurnRuntime]:
-    """Bind what the next message here would run with, without using up a one-turn choice."""
+def peek(orch: Any, *, channel: str, session: object, chat: str | None = None,
+         once: bool = True) -> Iterator[TurnRuntime]:
+    """Bind what the next message here would run with, without using up a one-turn choice.
+    Without *once*: what the messages after that one would."""
     frame = resolve(orch, channel=channel, chat=chat, session=session,
-                    once=default_store().get("once", session))
+                    once=default_store().get("once", session) if once else None)
     token = _frame.set(frame)
     try:
         yield frame
@@ -527,35 +574,83 @@ def peek(orch: Any, *, channel: str, session: object, chat: str | None = None) -
         _frame.reset(token)
 
 
+_hub_started: ContextVar[bool] = ContextVar("session_runtime_hub_started", default=False)
+
+
+@contextlib.contextmanager
+def hub_started() -> Iterator[None]:
+    """A turn the hub runs in the owner's name (a /loop wakeup, a scheduled instruction, /bg).
+    It is not the owner's next message, so it leaves a next-message choice alone."""
+    token = _hub_started.set(True)
+    try:
+        yield
+    finally:
+        _hub_started.reset(token)
+
+
 class _Turn:
     """The outer scope of one ``handle_input``; ``begin`` fills it once a model is needed."""
 
     def __init__(self) -> None:
         self.frame: TurnRuntime | None = None
-        self.session: object = None
+        self.claim: OnceClaim | None = None
+        #: The turn ended with a reply that is not a failure or a refusal.
+        self.replied = False
 
 
 _turn: ContextVar[_Turn | None] = ContextVar("session_runtime_scope", default=None)
 
 
 @contextlib.contextmanager
-def turn_scope() -> Iterator[None]:
+def turn_scope() -> Iterator[_Turn]:
+    """One turn. Its next-message choice is used up only by an answer: a turn that was
+    refused, failed, timed out or was stopped leaves the choice for the message sent again,
+    which would otherwise go wherever the routing policy sends it."""
     turn, outer = _Turn(), _frame.get()
     token = _turn.set(turn)
     try:
-        yield
+        yield turn
     finally:
         _turn.reset(token)
         frame = turn.frame
+        if turn.claim is not None:
+            _settle(turn.claim, used=turn.replied and frame is not None and frame.answered)
         if frame is not None:
             frame.open = False
             _frame.set(outer)
-            if frame.refused and frame.pending:
-                try:
-                    default_store().give_back_once(turn.session, frame.pending)
-                except (OSError, RuntimeChoiceError):
-                    logger.warning("a refused turn's one-message choice was not kept", exc_info=True)
             _show_thinking(frame)
+
+
+def _settle(claim: OnceClaim, *, used: bool) -> None:
+    try:
+        default_store().settle_once(claim, used=used)
+    except OSError:
+        logger.warning("a used one-message choice is still in its file; a restart would use it once more",
+                       exc_info=True)
+
+
+def use_up_once(session: object) -> None:
+    """A message answered outside ``handle_input`` (a picture) was this conversation's next."""
+    claim = default_store().claim_once(session)
+    if claim is not None:
+        _settle(claim, used=True)
+
+
+def note_answer(text: object, session: object) -> None:
+    """An agent's own reply came back from its model."""
+    from .llm.base import is_backend_failure_reply
+
+    frame = _frame.get()
+    if (frame is not None and str(session or "default") == frame.session and isinstance(text, str)
+            and text.strip() and not is_backend_failure_reply(text.lstrip())):
+        frame.answered = True
+
+
+def note_no_answer() -> None:
+    """The turn's agents answered but their answers never became a reply."""
+    frame = _frame.get()
+    if frame is not None:
+        frame.answered = False
 
 
 def begin(orch: Any, *, channel: str, chat: str | None, session: object, owner: bool,
@@ -563,7 +658,7 @@ def begin(orch: Any, *, channel: str, chat: str | None, session: object, owner: 
     """Resolve and bind this turn's choices, just before its first model call.
 
     Raises ``RuntimeChoiceRefused`` when the chosen route cannot answer, before anything of
-    the message has been sent anywhere. Only the owner's turn uses up a one-turn choice,
+    the message has been sent anywhere. Only a message the owner sent uses a one-turn choice,
     and the model's thinking is shown only to the owner where nobody else reads (*private*)."""
     from .llm import job_selection, request_context
     from .llm.hybrid_router import LOCAL_ONLY_AGENTS, HybridRouter
@@ -572,10 +667,12 @@ def begin(orch: Any, *, channel: str, chat: str | None, session: object, owner: 
     if (turn is None or turn.frame is not None or channel in INTERNAL_CHANNELS
             or job_selection.pinned() or request_context.job_reasoning_active()):
         return
-    once = _take_once(session) if owner else {}
-    frame = resolve(orch, channel=channel, chat=chat, session=session, once=once)
+    if owner and not _hub_started.get():
+        turn.claim = default_store().claim_once(session)
+    frame = resolve(orch, channel=channel, chat=chat, session=session,
+                    once=turn.claim.row if turn.claim else None)
     frame.show_thinking = frame.show_thinking and owner and private
-    turn.frame, turn.session = frame, session
+    turn.frame = frame
     _frame.set(frame)
     router = getattr(orch, "llm_router", None)
     if not frame.model:
@@ -584,16 +681,6 @@ def begin(orch: Any, *, channel: str, chat: str | None, session: object, owner: 
         refuse(frame, "this hub's model router cannot take a chosen model")
     if frame.local or agent not in LOCAL_ONLY_AGENTS:
         chosen_route(router, frame)
-
-
-def _take_once(session: object) -> dict[str, Any]:
-    store = default_store()
-    try:
-        return store.take_once(session)
-    except OSError:
-        # Not dropped: the owner asked for it. It stays for one more message instead.
-        logger.warning("the one-message choice was used but could not be removed", exc_info=True)
-        return store.get("once", session)
 
 
 def _show_thinking(frame: TurnRuntime) -> None:
@@ -613,7 +700,6 @@ def _show_thinking(frame: TurnRuntime) -> None:
 def refuse(frame: TurnRuntime, why: str):
     from .llm.hybrid_router import RuntimeChoiceRefused
 
-    frame.refused = True
     if frame.model:
         raise RuntimeChoiceRefused(
             f"⚠️ Nothing was sent: {why}. This message was set to use {frame.label} "
