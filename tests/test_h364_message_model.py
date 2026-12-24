@@ -173,7 +173,7 @@ async def test_no_effort_reaches_a_wire_that_would_refuse_it(door, hub, path, ef
     session = await door.conversation("efforts")
     said = await door.say(path, "think", session, model="gemini-2.5-pro", provider="google", reasoning=effort)
     # Gemini 2.5 Pro takes a token budget of 128 to 32,768 and cannot stop thinking.
-    assert len(cloud.wire) == (0 if effort in ("none", "minimal") else 1), said["reply"]
+    assert bool(cloud.wire) is (effort not in ("none", "minimal")), said["reply"]      # an empty answer is asked for again (H392)
     for body in cloud.wire:
         thinking = body.get("generationConfig", {}).get("thinkingConfig") or {}
         assert "thinkingLevel" not in thinking and 128 <= thinking.get("thinkingBudget", 0) <= 32_768, thinking

@@ -11,6 +11,7 @@ import asyncio
 import base64
 import contextlib
 import datetime
+import hashlib
 import json
 import logging
 import re
@@ -555,6 +556,25 @@ BUILT_OTHERWISE = {
     "agents/core/memory/second_brain.py": (1, "this computer, ProxyHandler({})"),
     "agents/core/outbound.py": (1, "the way out itself"),
 }
+
+
+def test_the_words_of_the_token_counter_are_fetched_once_the_declared_way_and_never_in_strict_local(world, monkeypatch, tmp_path):
+    from agents.core.llm import tokenizer
+
+    declared, address = world(), "https://words.outside.test/encodings/cl100k_base.tiktoken"
+    monkeypatch.setenv("JARVIS_STRICT_LOCAL", "1")
+    with pytest.raises(OSError, match="stays local"):
+        tokenizer._vocabulary(address)
+    assert declared.seen == []
+    monkeypatch.delenv("JARVIS_STRICT_LOCAL")
+    words = tokenizer._vocabulary(address)
+    assert declared.seen == ["CONNECT words.outside.test:443 HTTP/1.1"] and b"hello from outside" in words
+    assert not (tmp_path / tokenizer.VOCABULARY_FILE).exists()          # these are not the words, so they are not kept
+    monkeypatch.setattr(tokenizer, "VOCABULARY_SHA256", hashlib.sha256(words).hexdigest())
+    assert [tokenizer._vocabulary(address) for _ in range(3)] == [words] * 3 and len(declared.seen) == 2
+    (tmp_path / tokenizer.VOCABULARY_FILE).write_bytes(b"damaged")
+    assert tokenizer._vocabulary(address) == words and len(declared.seen) == 3
+    assert "download:token-vocabulary" in json.dumps(EGRESS_MONITOR.snapshot(), default=str)
 
 
 def test_a_client_that_is_new_takes_the_declared_way_or_says_why_not():

@@ -1280,6 +1280,8 @@ class Orchestrator:
             make_egress_kernel_hook(lambda: make_action_kernel(self)))
         # Governed local-model lifecycle control (start / load / unload) and the residency
         # manager on top of it: self.lmstudio, self.ollama, llm_router.model_manager.
+        self.lmstudio = None
+        self.ollama = None
         llm_control.wire_local_models(self)
         # Backing store for the shared/default session (see `session_id` property
         # below). Per-request turns override this via the `_active_session`
@@ -4695,7 +4697,7 @@ class Orchestrator:
         if retry is not None:
             record_turn_completion("command")
             return await out.finish(retry)
-        if elsewhere := self._conversation_elsewhere(text, session_id):
+        if elsewhere := Orchestrator._conversation_elsewhere(self, text, session_id):
             record_turn_completion("refused")
             return await out.finish(elsewhere)
         from .session_continuation import CONTINUATION_REFUSED_REPLY, ContinuationRefused

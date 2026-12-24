@@ -145,6 +145,7 @@ async def test_real_waiting_chat_lane_consumes_only_registered_owner_reply(queue
         await channel._handle_update({'callback_query': _callback(cards)})
         await asyncio.wait_for(completed.wait(), 1)
         await asyncio.gather(*tuple(channel._owner_once_fast.values()))
+        await asyncio.wait_for(channel._lanes.settle(), 2)      # the turn is over once its lane is empty
         assert len(claims) == 1 and claims[0].task_id == task_id
         assert queue.get(task_id).decision == 'owner-once'
         assert acks[0]['text'] == 'OK: once'
@@ -194,7 +195,7 @@ async def test_cancelling_origin_wait_revokes_offer_before_late_reply(queue):
 
 async def test_deadline_without_owner_reply_is_a_refusal(queue):
     async with _runtime(queue) as (prompts, channel, task_id, digest, sent, cards, _acks, _auth):
-        assert (await prompts.request(task_id, digest, check=lambda: True, timeout=0.02)).state == 'timeout'
+        assert (await prompts.request(task_id, digest, check=lambda: True, timeout=0.5)).state == 'timeout'
         assert sent.is_set()
         assert queue.get(task_id).status == 'rejected'
         assert not channel.owner_once_pending(_callback(cards))

@@ -190,7 +190,8 @@ def test_an_update_the_ledger_cannot_record_moves_nothing_and_says_why(pinned): 
     before = pinned.tree()
     break_the_ledger()
     answer = pinned.post_update()
-    assert (answer.status_code, answer.json()["reason"]) == (503, "ledger_unavailable"), answer.text
+    # Where the skill came from is read first, and that record is in the ledger too.
+    assert (answer.status_code, answer.json()["reason"]) == (503, "lock_unavailable"), answer.text
     assert "nothing was changed" in answer.json()["error"]
     assert pinned.tree() == before and [p.name for p in pinned.skills_dir.iterdir()] == ["lint"]
     assert not list(data_path(*pinned_update.BACKUP_PARTS).glob("lint/*"))

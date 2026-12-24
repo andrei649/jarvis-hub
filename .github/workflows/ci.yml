@@ -50,20 +50,20 @@ permissions:
 
 jobs:
   test-group:
-    # The ubuntu suite in three parts, each on a runner of its own. A test file belongs to the
+    # The ubuntu suite in four parts, each on a runner of its own. A test file belongs to the
     # group that the sha256 of its path says, so it stays there when others are added. To use
-    # another number of groups, change the list below and the /3 in the Test step.
+    # another number of groups, change the list below and the /4 in the Test step.
     # A label other than ci-full must not rerun the suite. synchronize/push still run.
     if: github.event.action != 'labeled' || github.event.label.name == 'ci-full'
-    # The whole suite took ~32 min in one job, 2026-12; a group is about a third of it. 45
-    # leaves headroom over that while still dying well before GitHub's 6-hour default when a
+    # Of three groups the slowest was over its 40 minutes on 2026-12-24 (the others took 27 and
+    # 32). 45 leaves headroom while still dying well before GitHub's 6-hour default when a
     # worker genuinely hangs.
     timeout-minutes: 45
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        group: [1, 2, 3]
+        group: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
@@ -77,6 +77,15 @@ jobs:
       - name: Lint (ruff)
         if: matrix.group == 1
         run: ruff check .
+      - name: Let this runner shut a program in (H645, H421)
+        # Ubuntu's default keeps an ordinary user out of a new namespace. The hub then refuses to start
+        # a program that has to be held to a list of hosts or shut into a folder, and the tests that try
+        # to break out of there are skipped. This runner allows it, and fails here if it still cannot,
+        # so those tests always run in this lane.
+        run: |
+          sudo apt-get install -y --no-install-recommends bubblewrap || { sudo apt-get update && sudo apt-get install -y --no-install-recommends bubblewrap; }
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          python -c "from agents.core.security import child_network; from agents.core.codeintel.lsp import confine; raise SystemExit(0 if child_network.can_hold() and confine.isolation() == 'bwrap' else 'this runner cannot shut a program in')"
       - name: Test
         # The runner adds -n auto (parallelize across runner cores) and --dist loadfile (each test
         # file on one worker; conftest gives each worker an isolated JARVIS_HOME so file stores
@@ -88,7 +97,7 @@ jobs:
         # Its limit is below that of the job, so that there is time left for the upload.
         timeout-minutes: 40
         run: >-
-          exec python scripts/test_shard.py run --shard ${{ matrix.group }}/3
+          exec python scripts/test_shard.py run --shard ${{ matrix.group }}/4
           --seed "$((GITHUB_RUN_ID % 4294967296))" --out "$RUNNER_TEMP/test-group"
           -- --timeout=90 -q --tb=short
         env:
@@ -108,7 +117,7 @@ jobs:
           retention-days: 14
 
   test:
-    # Reports the required check `test (ubuntu-latest)` for the three groups above. It runs no
+    # Reports the required check `test (ubuntu-latest)` for the groups above. It runs no
     # test: it joins their results, and is red unless every group is there and passed.
     # !cancelled(): without it a failed, timed-out or cancelled group would skip this job, and
     # GitHub counts a skipped required check as a pass.
@@ -197,15 +206,6 @@ jobs:
       - run: pip install --require-hashes -r requirements-dev.lock
       - name: Lint (ruff)
         run: ruff check .
-      - name: Let this runner hold a program to the owner's network lists (H645)
-        # Ubuntu's default keeps an ordinary user out of a new network namespace. The hub then
-        # refuses to start such a program, and the tests that show a held program cannot reach a
-        # refused website are skipped. This runner allows it, and fails here if it still cannot,
-        # so those tests always run in this lane.
-        if: runner.os == 'Linux'
-        run: |
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
-          python -c "from agents.core.security import child_network; raise SystemExit(0 if child_network.can_hold() else 'this runner cannot hold a program')"
       - name: Test
         # -n auto: parallelize across runner cores. --dist loadfile keeps each
         # test file on one worker, and conftest gives each worker an isolated

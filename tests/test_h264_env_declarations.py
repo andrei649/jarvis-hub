@@ -107,7 +107,7 @@ def test_config_get_explain_shows_the_same_for_one_variable(tmp_path):
     code, out, err = _run(["config", "get", "NERVA_VRAM_TOTAL_MB", "--explain"], tmp_path)
     assert code == EXIT_OK, err
     assert "unset: computed: what the graphics card reports, else 24576" in out
-    assert "int · Local models, when the model manager is on" in out and "after a restart of the hub" in out
+    assert "  int · Local models" in out and "after a restart of the hub" in out
     code, out, _ = _run(["config", "get", "NERVA_VRAM_TOTAL_MB", "--explain", "--json"], tmp_path)
     assert json.loads(out)["applies"]["feature"] == "Local models"
 

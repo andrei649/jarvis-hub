@@ -1898,6 +1898,8 @@ async def test_autonomy_coordinator_wires_one_live_governed_agent_tool_runtime()
     from agents.core.image_tool_dispatcher import INPUT_SCHEMA, NOT_SET_UP
     from agents.core.memory_tool import INPUT_SCHEMA as MEMORY_SCHEMA
     from agents.core.memory_tool import OFF_DESCRIPTION as MEMORY_OFF_DESCRIPTION
+    from agents.core.skills.isolated_run import DESCRIPTION as SKILL_RUN_DESCRIPTION
+    from agents.core.skills.isolated_run import INPUT_SCHEMA as SKILL_RUN_SCHEMA
     from agents.core.skills.tools import LIST_DESCRIPTION as SKILLS_LIST_DESCRIPTION
     from agents.core.skills.tools import LIST_SCHEMA as SKILLS_LIST_SCHEMA
     from agents.core.skills.tools import PROPOSE_DESCRIPTION as SKILL_PROPOSE_DESCRIPTION
@@ -2081,6 +2083,15 @@ async def test_autonomy_coordinator_wires_one_live_governed_agent_tool_runtime()
             "description": SKILL_PROPOSE_DESCRIPTION,
             "input_schema": SKILL_PROPOSE_SCHEMA,
             "capability_id": "tool:skill_propose",
+        },
+        {
+            # H342: a skill's own script in the closed container, a card for every run.
+            "name": "skill_run",
+            "gated": True,
+            "description": SKILL_RUN_DESCRIPTION,
+            "input_schema": SKILL_RUN_SCHEMA,
+            "capability_id": "tool:skill_run",
+            "untrusted_output": True,
         },
         {
             "name": "skill_view",

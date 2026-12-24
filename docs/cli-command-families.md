@@ -23,17 +23,18 @@ queues an action prints no answer and exits 1, and the action waits for `nerva a
 
 ## In both
 
-`acp`, `approvals`, `auth`, `backup`, `chat`, `checkpoints`, `completion`, `config`, `curator`, `desktop`,
+`acp`, `approvals`, `auth`, `backup`, `browser`, `chat`, `checkpoints`, `completion`, `config`, `curator`, `desktop`,
 `doctor`, `hooks`, `import`, `journey`, `kanban`, `learning`, `logs`, `lsp`, `mcp`, `memory`, `memory-graph`,
 `moa`, `model`, `pairing`, `pets`, `profile`, `project`, `prompt-size`, `secrets`, `security`, `send`,
 `sessions`, `skills`, `skin`, `status`, `sync`, `tools`, `uninstall`, `update`, `webhook`
 
 A shared name does not promise every action below it. `nerva FAMILY --help` lists what is there, and the
-[capability list](HERMES_CAPABILITIES.md#area-cli) records what is still missing. Three of these names do
+[capability list](HERMES_CAPABILITIES.md#area-cli) records what is still missing. Four of these names do
 another job:
 
 | Family | In Hermes | In Nerva | For the Hermes job |
 |---|---|---|---|
+| `browser` | closes the owner's own browser and copies its signed-in profile | lends approved plans a browser with a profile of its own, or one you started for that | nothing: Nerva never opens your own profile |
 | `desktop` | opens the desktop app | shows and grants the permissions for controlling this desktop | open the Command Center in a browser, or start the [desktop host](../desktop/README.md) |
 | `import` | restores a backup archive | brings skills, persona, memory and tokens from another agent | `nerva backup restore BACKUP` |
 | `tools` | switches tool groups per platform | shows what the tool loop just did | `nerva inspect jarvis --section tools` shows what an agent is offered; the setting `llm.platform_toolsets` chooses the tool groups of scheduled jobs |
@@ -42,7 +43,6 @@ another job:
 
 | Family | Why | Use instead |
 |---|---|---|
-| `browser` | It closes the owner's own browser to copy its signed-in profile. Nerva never opens that profile. | Nothing: browser work uses a separate profile. |
 | `bundles` | The commands sit under skills. | `nerva skills bundles list` |
 | `claw` | One command imports from every supported agent. | `nerva import plan --from openclaw`, then `nerva import apply --from openclaw` and `nerva import cleanup --from openclaw` |
 | `computer-use` | Nerva has its own desktop driver, so there is no foreign one to install. | `nerva desktop status` |

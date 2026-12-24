@@ -53,7 +53,7 @@ w secrets bitwarden setup --project-id p --region self-hosted --server-url https
 w secrets bitwarden token --token-stdin --no-verify
 - secrets bitwarden sync --fresh  # the helper is a program; what it answers stays in memory
 w secrets bitwarden disable
-! secrets bitwarden install
+f secrets bitwarden install  # nothing can be downloaded here, and the attempt is in the record of outgoing requests
 r secrets onepassword status
 w secrets onepassword setup --account a --binary-path bin/bws
 w secrets onepassword token --token-stdin --no-verify

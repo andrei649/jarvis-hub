@@ -27,7 +27,6 @@ from __future__ import annotations
 
 import json
 import sys
-from datetime import date
 from pathlib import Path
 
 import pytest
@@ -36,6 +35,7 @@ repo_root = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(repo_root))
 sys.path.insert(0, str(repo_root / "agents"))
 
+from agents.core import owner_clock  # noqa: E402
 from agents.core.autonomy.action_approvals import ActionApprovalQueue  # noqa: E402
 from agents.core.learning import memory_proposals as mp  # noqa: E402
 from agents.core.learning.memory_proposals import MemoryProposalStore  # noqa: E402
@@ -87,7 +87,7 @@ async def _nightly(hub, session, lessons=(LESSON,), entities=(ENTITY,), relation
 
 
 def _line(lesson=LESSON):
-    return f"{date.today().isoformat()}: {lesson}"
+    return f"{owner_clock.at().date().isoformat()}: {lesson}"
 
 
 def _held(record):

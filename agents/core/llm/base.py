@@ -4,6 +4,7 @@ Supports LM Studio (OpenAI-compatible API) and Ollama.
 """
 
 import asyncio
+import copy
 import inspect
 import json
 import logging
@@ -505,6 +506,10 @@ class ThinkingStreamFilter:
                     break
 
         return self._prose.feed("".join(out_parts))
+
+    def waiting(self) -> str:
+        """What :meth:`flush` would return, left where it is: the end of a text that may still become a tag."""
+        return copy.deepcopy(self).flush()
 
     def flush(self) -> str:
         """Return any remaining buffer after stream ends (skip if in think block)."""
@@ -1170,7 +1175,8 @@ class LMStudioBackend(LLMBackend):
                 response_cleanup_ok = True
                 if pending_status_error is not None:
                     raise pending_status_error
-                if not (completed or finish) and not emitted.strip() and (reasoning_full + content_full).strip():
+                if (not (completed or finish) and not (emitted + sf.waiting()).strip()
+                        and (reasoning_full + content_full).strip()):
                     # H415: the stream ended while the model was still thinking (a proxy closes
                     # a quiet connection this way), in a field of its own or inside its text.
                     raise ProviderSaidNo(kind="idle_timeout")
@@ -1588,7 +1594,8 @@ class OllamaBackend(LLMBackend):
                         except json.JSONDecodeError:
                             usage_failed = True
                             continue
-            if usage is None and not emitted.strip() and (thinking_full + reasoning_full + content_full).strip():
+            if (usage is None and not (emitted + sf.waiting()).strip()
+                    and (thinking_full + reasoning_full + content_full).strip()):
                 raise ProviderSaidNo(kind="idle_timeout")      # H415, as for LM Studio
         except Exception as e:
             err = local_backend_degraded_reply("Ollama", f"Ollama ({self.base_url})", e, model=model,

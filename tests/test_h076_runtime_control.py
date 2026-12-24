@@ -213,7 +213,7 @@ async def hub(running, monkeypatch, tmp_path):
 def saved_conversations(hub, folder):
     """The hub's conversation database, as the lifespan opens it."""
     cp, state = hub.orch.checkpoints, dict(vars(hub.orch.checkpoints))
-    cp.db_path = str(folder / "checkpoints.db")
+    cp.db_path, cp._reader = str(folder / "checkpoints.db"), None       # the reader of the other file stays open for later
     cp.initialize()
     try:
         yield cp

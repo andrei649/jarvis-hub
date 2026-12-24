@@ -103,11 +103,14 @@ class Chat:
         cp = self.orch.checkpoints
         return store.list_items(cp, sid, current_instance(cp, sid))["current"]["task"]
 
-    def slow_model(self):
+    def slow_model(self, about=""):
+        """A model that answers when told to. ``entered`` is set when it is asked *about* that: the hub also asks it on
+        its own, for the title of the first exchange say."""
         entered, release = asyncio.Event(), asyncio.Event()
 
         async def generate(*args, **kwargs):
-            entered.set()
+            if about in repr((args, kwargs)):
+                entered.set()
             await release.wait()
             return ANSWER
 
@@ -167,7 +170,7 @@ async def test_status_and_cancel_answer_from_the_same_chat_while_the_task_runs(c
 async def test_a_cancel_also_drops_an_instruction_that_still_waits_for_the_reply(chat, surface):
     await chat.say("hello")
     say = chat.say if surface == "telegram" else chat.say_on_the_desktop
-    entered, release = chat.slow_model()
+    entered, release = chat.slow_model("a long question")
     turn = asyncio.create_task(say("a long question"))
     waiting = None
     try:

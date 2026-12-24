@@ -1040,9 +1040,9 @@ def test_a_long_text_is_checked_in_time_that_grows_with_its_length():
     import time
 
     for text in ('password="' * 12_000, "\\" * 120_000 + "key", "curl -u" * 20_000, "-u a:" * 20_000, "a-" * 60_000 + "key", "token" * 30_000, "password " * 15_000, '\\"' * 60_000 + "secret"):
-        started = time.perf_counter()
+        started = time.process_time()           # its own time: other work of the machine is not counted
         scrub_stored_text(text)
-        assert time.perf_counter() - started < 5
+        assert time.process_time() - started < 5
 
 
 def test_a_scanner_that_fails_shows_and_stores_no_text(data, monkeypatch):
@@ -1120,7 +1120,7 @@ _WRITES_NO_TEXT = {
         autonomy/mediation_head_store.py autonomy/jobs_wake.py boot_refusal.py codeintel/lsp/trust.py cost_tracker.py extensions/activation_hints.py
         extensions/consent.py extensions/manifest_catalog.py extensions/submission.py first_action.py hub_update.py
         hub_update_apply.py image_generation_runtime.py cloud_image_runtime.py ingestion/embedder.py install_identity.py
-        kanban/dispatcher.py lifecycle_ledger.py llm/live_models.py llm/local_fitness.py llm/model_catalog.py llm/nous_models.py llm/providers/install_service.py mcp/process_guard.py migration_plan.py
+        kanban/dispatcher.py lifecycle_ledger.py llm/live_models.py llm/local_fitness.py llm/model_catalog.py llm/nous_models.py llm/providers/install_service.py llm/tokenizer.py mcp/process_guard.py migration_plan.py
         mcp/token_registry.py observability/benchmark.py observability/evidence_receipt.py
         observability/local_live_reality.py observability/operator_benchmark.py observability/reality_evidence.py
         profile_endpoint.py resource_pressure.py security/command_content_scanner.py security/credential_scope.py

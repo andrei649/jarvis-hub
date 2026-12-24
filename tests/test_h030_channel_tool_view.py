@@ -202,7 +202,7 @@ def _expected(o, principal, origin):
     resolver = tp.ToolProfileResolver(
         settings=o.get_setting, agent_patterns=lambda agent_id: None,
         principal=lambda: principal, origin=lambda: origin, shared_session=lambda: True,
-        check_fns={"execute_code": lambda: False})
+        check_fns=o.tool_rpc.availability_checks)        # H294: what the hub itself asks
     registry = [t for t in o.tool_rpc.tools() if allows(str(t.get("name") or ""))]
     offered, _decision = resolver("jarvis", registry)
     return [t["name"] for t in offered]

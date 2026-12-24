@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- **The hub fetches the token counter's vocabulary once (H281).** It used to come from the internet each time the computer had been started, past the declared proxy and also while everything had to stay local. It is kept in the data folder now, comes through the declared way out, and in strict local mode it is not fetched: tokens are then estimated.
+- A short answer of LM Studio or Ollama whose stream ends without its last line is shown again instead of an error (H415). The keys of the two local model servers are kept from sandboxed code like the other provider keys (H382).
 - **On a Mac the timer for scheduled jobs works more than once (H459).** The hub that launchd had started for a job set the next time by taking its own launch agent out, which ended it before the job ran. It sets the next one under a second name now.
 - What waits for a quiet conversation (the answer of another hub, a finished helper, a background task) is told even while a page with that conversation is open and reading it.
 - Stopping the hub no longer crashes when a message is still being saved at that moment.

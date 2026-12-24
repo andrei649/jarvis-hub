@@ -79,7 +79,7 @@ def test_openapi_schemas_media_and_handler_gaps_are_honest():
     )
     schemas = payload["components"]["schemas"]
     assert set(schemas) == {
-        "ChatRequest", "ChatAttachment", "ChatResponse", "TurnNotice", "TurnOutcome", "TurnCompletion",
+        "ChatRequest", "ChatAttachment", "ChatResponse", "TurnNotice", "TurnOutcome", "TurnCompletion", "TurnFailure",
         "TurnToolAccounting", "TurnOutputFlow", "TurnFileMutation", "TurnRecall", "TurnUsageDetail", "ModelCall",
         "HistoryReference", "HistoryChoice", "BoardReference", "BoardSource", "WorkshopChatSource",
     }

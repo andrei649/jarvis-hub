@@ -458,6 +458,7 @@ def test_a_rerun_that_cannot_start_never_says_that_the_failure_came_back(tmp_pat
 WORKFLOW = yaml.safe_load((ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))
 JOBS = WORKFLOW["jobs"]
 UBUNTU, WINDOWS, GROUPS = "test (ubuntu-latest)", "test (windows-latest)", "test-group"
+TOTAL = len(JOBS[GROUPS]["strategy"]["matrix"]["group"])
 FULL_MATRIX = ("github.event_name == 'push' || github.event_name == 'workflow_dispatch' || "
                "contains(github.event.pull_request.labels.*.name, 'ci-full')")
 NOT_AN_OTHER_LABEL = "github.event.action != 'labeled' || github.event.label.name == 'ci-full'"
@@ -612,7 +613,7 @@ def test_hangs():
     if "GITHUB_RUN_ID" in os.environ:
         time.sleep(25)
 """})
-    line = _step(JOBS[GROUPS], "test_shard.py run")["run"].replace("${{ matrix.group }}/3", "1/1")
+    line = _step(JOBS[GROUPS], "test_shard.py run")["run"].replace("${{ matrix.group }}" + f"/{TOTAL}", "1/1")
     argv, env = _step_process(tmp_path, line)
     out = tmp_path / "test-group"
     with subprocess.Popen(argv, cwd=repo, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
@@ -659,8 +660,8 @@ def test_the_groups_together_give_the_junit_file_of_one_whole_run(ci_run):
     records = [_manifest(path) for path in sorted(there.iterdir())]
     files = [name for record in records for name in record["files"]]
     assert sorted(files) == sorted(p.relative_to(repo).as_posix() for p in (repo / "tests").rglob("test_*.py"))
-    # One of the three got no file; it passes empty instead of running the whole suite.
-    assert len(files) == len(set(files)) and sorted(len(record["files"]) for record in records) == [0, 2, 4]
+    # One of them got no file; it passes empty instead of running the whole suite.
+    assert len(files) == len(set(files)) == 6 and len(records) == TOTAL and [] in [record["files"] for record in records]
     assert {record["seed"] for record in records} == {47723352071 % 2**32}
     done = _merge(ci_run)
     assert done.returncode == 0, done.stdout + done.stderr
@@ -682,9 +683,9 @@ def _edit(path: Path, **change) -> None:
 
 
 @pytest.mark.parametrize(("spoil", "said"), [
-    (lambda there, repo: shutil.rmtree(there / _artifact(2)), "shard 2 of 3 is missing"),
+    (lambda there, repo: shutil.rmtree(there / _artifact(2)), f"shard 2 of {TOTAL} is missing"),
     (lambda there, repo: shutil.rmtree(there), "cannot read"),
-    (lambda there, repo: (there / _artifact(3) / "manifest.json").unlink(), "shard 3 of 3 is missing"),
+    (lambda there, repo: (there / _artifact(3) / "manifest.json").unlink(), f"shard 3 of {TOTAL} is missing"),
     (lambda there, repo: (there / _artifact(1) / "junit.xml").unlink(), "no readable junit.xml"),
     (lambda there, repo: _edit(there / _artifact(1) / "manifest.json", exit_code=1), "exit code 1"),
     (lambda there, repo: _edit(there / _artifact(1) / "manifest.json", exit_code=None), "exit code None"),

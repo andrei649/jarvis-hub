@@ -57,6 +57,7 @@ _RUN_TIME: dict[str, tuple[str, ...]] = {
         "run_history.json", "cost_usage.json", "reply_pace.json", "cloud_requests.db", "problems.jsonl", "diagnostics.md", "support_reports", "trajectories",
         "security/audit.db", "security/intent_log.json", "security/transparency_log.json",
         "security/kernel_evidence.db", "security/h487_consent_head.json", "security/command_scanner_failure.json",
+        "ca-bundle.pem", "token_vocabulary.tiktoken",
         "verify/evidence.db", "subagents/spawns.jsonl", "environments/target-audit.jsonl", "hooks/run",
         "autonomy/tech_scout.json", "profile_import.json", "activation.json",
         "soul_versions.json", "learning/skill_usage.json",

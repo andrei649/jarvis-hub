@@ -5,19 +5,58 @@ Uses tiktoken cl100k_base when available, conservative Unicode fallback otherwis
 
 from __future__ import annotations
 
+import contextlib
+import hashlib
+
 _UNREAD = object()
 _ENCODING = _UNREAD
+#: The vocabulary in the data folder, and the digest the library itself holds it to.
+VOCABULARY_FILE = "token_vocabulary.tiktoken"
+VOCABULARY_SHA256 = "223921b76ee99bde995b7ff738513eef100fb51d18c93597a113bcffe865b2a7"
+_MAX_BYTES = 8 * 1024 * 1024
+
+
+def _vocabulary(address: str) -> bytes:
+    """What the library asks for when its cache in the temporary folder is empty, as it is each time the computer has
+    started. The hub keeps a copy of its own, and fetches it once: the declared way out (H281), and not at all while
+    everything has to stay local. Without it tokens are estimated."""
+    from agents.core import outbound
+    from agents.core.env_config import env_flag
+    from agents.core.paths import data_path
+    from agents.core.persistence.private_file import atomic_private_write
+
+    kept = data_path(VOCABULARY_FILE)
+    with contextlib.suppress(OSError):
+        words = kept.read_bytes()
+        if hashlib.sha256(words).hexdigest() == VOCABULARY_SHA256:
+            return words
+    if env_flag("JARVIS_STRICT_LOCAL", False):
+        raise OSError("not fetched: everything stays local")
+    words = b""
+    with outbound.download(address, "download:token-vocabulary", timeout=15.0) as body:
+        for piece in body:
+            words += piece
+            if len(words) > _MAX_BYTES:
+                raise OSError("this is not the vocabulary")
+    if hashlib.sha256(words).hexdigest() == VOCABULARY_SHA256:
+        with contextlib.suppress(OSError):
+            kept.parent.mkdir(parents=True, exist_ok=True)
+            atomic_private_write(kept, lambda stage: stage.write_bytes(words))
+    return words
 
 
 def load_encoding():
-    """tiktoken's vocabulary, or None without it. Read once, when it is first wanted: the library
-    fetches it from the network when its cache does not hold it, and a command that counts
+    """tiktoken's vocabulary, or None without it. Read once, when it is first wanted: it is fetched
+    from the network when no copy is here, and a command that counts
     nothing (an offline import, a backup) must not connect anywhere. The hub reads it while it
     starts (``orchestrator``), so no turn waits for it."""
     global _ENCODING
     if _ENCODING is _UNREAD:
         try:
             import tiktoken
+            import tiktoken.load
+
+            tiktoken.load.read_file = _vocabulary
             _ENCODING = tiktoken.get_encoding("cl100k_base")
         except Exception:
             _ENCODING = None
