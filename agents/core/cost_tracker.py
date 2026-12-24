@@ -350,6 +350,9 @@ def _session_row(data) -> dict | None:
             out[key] = value if isinstance(value, (int, float)) and not isinstance(value, bool) else 0
         if _unmeasured(part):
             out[UNMEASURED] = _unmeasured(part)
+        # Absent in a row from before calls without a price were counted: not known, never 0.
+        if type(part.get("unpriced_calls")) is int:
+            out["unpriced_calls"] = part["unpriced_calls"]
         return out
 
     row = counts(data)
@@ -647,7 +650,8 @@ def _record_unlocked(agent_name: str, input_tokens: int, output_tokens: int,
         row["cost_usd"] = round(row["cost_usd"] + call_cost, 6)
         if price is None:
             row["unpriced_calls"] += 1
-        _record_session_unlocked(session_id, purpose, input_tokens, output_tokens, call_cost)
+        _record_session_unlocked(session_id, purpose, input_tokens, output_tokens, call_cost,
+                                 priced=price is not None)
         _save_unlocked()
         return {"model": model, "locality": locality, "input_tokens": input_tokens,
                 "output_tokens": output_tokens, "cost_usd": call_cost, "priced": price is not None}
@@ -686,15 +690,16 @@ def _session_slot_unlocked(session_id, purpose) -> tuple[dict, dict] | None:
                     :len(_sessions) - _MAX_SESSIONS + 1]:
                 _sessions.pop(stale, None)
         row = _sessions[session_id] = {"input_tokens": 0, "output_tokens": 0, "calls": 0,
-                                       "cost_usd": 0.0, "purposes": {}, "updated_at": 0.0}
+                                       "cost_usd": 0.0, "unpriced_calls": 0, "purposes": {}, "updated_at": 0.0}
     slot = row["purposes"].setdefault(
         name, {"calls": 0, "input_tokens": 0, "output_tokens": 0, "cost_usd": 0.0})
     return row, slot
 
 
 def _record_session_unlocked(session_id, purpose, input_tokens: int, output_tokens: int,
-                             call_cost: float) -> None:
-    """Add one call to its session's row, under its purpose."""
+                             call_cost: float, *, priced: bool = True) -> None:
+    """Add one call to its session's row, under its purpose. H438: a call nobody here has a
+    price for is counted as ``unpriced_calls``, so its session's cost is not taken for all of it."""
     parts = _session_slot_unlocked(session_id, purpose)
     if parts is None:
         return
@@ -703,6 +708,8 @@ def _record_session_unlocked(session_id, purpose, input_tokens: int, output_toke
         part["input_tokens"] += input_tokens
         part["output_tokens"] += output_tokens
         part["cost_usd"] = round(part["cost_usd"] + call_cost, 6)
+        if not priced:
+            part["unpriced_calls"] = part.get("unpriced_calls", 0) + 1
     parts[0]["updated_at"] = time.time()
 
 

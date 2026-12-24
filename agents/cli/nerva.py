@@ -1313,8 +1313,12 @@ def build_parser() -> argparse.ArgumentParser:
     register_session_branch(session_verbs)
     from .session_prune import register as register_session_prune
     register_session_prune(session_verbs)
+    from .session_list import register as register_session_list
+    from .session_list import register_bulk_archive
+    register_session_list(session_verbs)
     history = session_verbs.add_parser(
-        "history", help="scan paginated owner history with client-side metadata filters",
+        "history", aliases=["browse"], help="scan paginated owner history with client-side metadata filters; "
+        "browse is the same as history --interactive",
         description="Read a bounded scan of owner session metadata, filtered client-side. "
                     "This is not a fixed snapshot or a completeness claim. Age uses started_at "
                     "and one UTC time per run; naive timestamps are interpreted as UTC.",
@@ -1352,7 +1356,12 @@ def build_parser() -> argparse.ArgumentParser:
         ("unarchive", "restore the whole conversation lineage to the active list"),
     ):
         stamp = session_verbs.add_parser(action, help=explanation, description=explanation)
-        stamp.add_argument("session_id")
+        if action == "archive":
+            # H438: without an ID, the conversations a filter means, after a review.
+            stamp.add_argument("session_id", nargs="?")
+            register_bulk_archive(stamp)
+        else:
+            stamp.add_argument("session_id")
         stamp.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
     continuation = session_verbs.add_parser("continue", help="create a new session carrying retained context; does not switch default")
     continuation.add_argument("source_session_id")
@@ -8436,10 +8445,13 @@ def cmd_jobs(ns: argparse.Namespace, ctx: Context) -> int:
 
 
 def cmd_sessions(ns: argparse.Namespace, ctx: Context) -> int:
+    from agents.core import session_words
+
     if getattr(ns, "archived", False) and getattr(ns, "session_action", None) is not None:
         ctx.err.write("--archived is only available when listing sessions.\n")
         return EXIT_USAGE
-    if getattr(ns, "session_action", None) == "history":
+    if getattr(ns, "session_action", None) in {"history", "browse"}:
+        ns.interactive = ns.interactive or ns.session_action == "browse"
         return _session_history(ns, ctx)
     if getattr(ns, "session_action", None) == "search":
         from .session_search import run as run_session_search
@@ -8447,9 +8459,16 @@ def cmd_sessions(ns: argparse.Namespace, ctx: Context) -> int:
     if getattr(ns, "session_action", None) in {"branch", "move"}:
         from .session_branch import run as run_session_branch
         return run_session_branch(ns, ctx)
-    if getattr(ns, "session_action", None) in {"prune", "undelete"}:
+    if getattr(ns, "session_action", None) in {"prune", "delete", "undelete"}:
         from .session_prune import run as run_session_prune
         return run_session_prune(ns, ctx)
+    if (getattr(ns, "session_action", None) in {"list", "pinned", "stats"}
+            or getattr(ns, "session_action", None) == "archive" and ns.session_id is None):
+        from .session_list import run as run_session_list
+        return run_session_list(ns, ctx)
+    if getattr(ns, "session_action", None) == "archive" and (ns.prune_apply or ns.visitors or session_words.fields(ns)):
+        ctx.err.write("Give a conversation id or a filter, not both.\n")
+        return EXIT_USAGE
     if getattr(ns, "session_action", None) in {"rename", "pin", "unpin", "archive", "unarchive"}:
         return _organize_session(ns, ctx)
     if getattr(ns, "session_action", None) == "transcript":

@@ -1301,6 +1301,7 @@ def _exercise(kind, spy, tmp_path, monkeypatch=None):
         "hub.update_rollback",
         "hub.update_trust",
         "lsp.install",
+        "session.purge",
         "settings.retention",
         "skills.tap_add",
     }:

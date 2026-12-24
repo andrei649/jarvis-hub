@@ -28,6 +28,12 @@ H141 adds the bulk delete (`POST /sessions/prune/review`, then `POST /sessions/p
 to what the review showed), the list of deletes that can be undone (`GET /sessions/deleted`)
 and the undo (`POST /sessions/deleted/{set_id}/restore`); all admin, never cached
 (``agents/core/session_prune.py``).
+
+H438 adds the shared filter (``agents/core/session_filter.py``): ``POST /sessions/find`` lists
+the chats it means, ``POST /sessions/stats`` counts them, and the review of a delete takes the
+same fields. H218 adds ``POST /sessions/deleted/{set_id}/purge``, which asks for an approval to
+erase the kept copies of a delete, and ``GET /sessions/defaults``, the automatic archive's
+age and the default project folder. All admin, never cached.
 """
 
 import base64
@@ -52,7 +58,7 @@ from pydantic import (
     model_validator,
 )
 
-from agents.core import chat_cloud_history, session_prune
+from agents.core import chat_cloud_history, session_filter, session_prune
 from agents.core.app_state import get_orch
 from agents.core.commands import Principal
 from agents.core.memory.session_search import CURSOR_PATTERN, MAX_AROUND_TURN
@@ -356,22 +362,29 @@ async def get_sessions_page(
                          **({"telegram": telegram} if telegram is not None else {})}, headers=_NO_STORE)
 
 
-class ReviewPruneRequest(BaseModel):
-    """The chats by id, or a rule; never both, and never neither."""
-    model_config = ConfigDict(extra="forbid")
+class ReviewPruneRequest(session_filter.FilterFields):
+    """The chats by id, or a rule (the shared filter, H438); never both, and never neither."""
     session_ids: list[Annotated[str, Field(pattern=_SESSION_ID)]] | None = Field(
         default=None, min_length=1, max_length=session_prune.MAX_CHATS)
-    older_than_days: StrictInt | None = Field(default=None, ge=1, le=session_prune.MAX_DAYS)
-    empty_only: StrictBool = False
-    source: Literal["native", "claude", "codex", "hermes", "nerva"] | None = None
-    archived: Literal["any", "active", "archived"] = "any"
+    visitors: StrictBool = False
 
     @model_validator(mode="after")
     def _says_which(self):
-        rule = self.older_than_days is not None or self.empty_only or self.source is not None
-        if rule == (self.session_ids is not None) or (self.session_ids and self.archived != "any"):
-            raise ValueError("name the chats, or give a rule (older_than_days, empty_only, source)")
+        if self.is_rule() == (self.session_ids is not None) or (
+                self.session_ids and (self.archived != "any" or self.visitors)):
+            raise ValueError("name the chats, or give a rule (older_than_days, empty_only, source, title, ...)")
         return self
+
+
+class FindSessionsRequest(session_filter.FilterFields):
+    pinned: StrictBool | None = None
+    visitors: StrictBool = False
+    limit: StrictInt = Field(default=20, ge=1, le=100)
+    offset: StrictInt = Field(default=0, ge=0, le=10**7)
+
+
+class SessionStatsRequest(session_filter.FilterFields):
+    visitors: StrictBool = False
 
 
 class PrunedChat(BaseModel):
@@ -394,13 +407,13 @@ class PruneRequest(BaseModel):
         return value
 
 
-async def _pruning(work):
+async def _pruning(work, *, status: int = 200):
     """Run one step of :mod:`agents.core.session_prune` and answer its refusals."""
     orch = get_orch()
     if orch is None:
         return JSONResponse({"error": "not initialized"}, status_code=503, headers=_NO_STORE)
     try:
-        return JSONResponse(await work(orch), headers=_NO_STORE)
+        return JSONResponse(await work(orch), status_code=status, headers=_NO_STORE)
     except session_prune.PruneRefused as exc:
         return JSONResponse({"error": exc.reason.replace("_", " "), "reason": exc.reason,
                              **exc.details},
@@ -411,14 +424,61 @@ async def _pruning(work):
                             status_code=503, headers=_NO_STORE)
 
 
+def _rule(body: session_filter.FilterFields) -> session_filter.FilterFields:
+    return session_filter.FilterFields(**{name: getattr(body, name) for name in session_filter.FilterFields.model_fields})
+
+
+@router.post("/sessions/find", dependencies=[Depends(admin_guard)])
+async def find_sessions(body: FindSessionsRequest):
+    """H438 — the chats one filter means, the one used last first, with how many there are.
+
+    The same filter fields as the review of a delete and the stats. Each row says what the
+    chat used: its models and providers, recorded tool calls, tokens and cost. ``tool_calls``
+    is null, and ``tokens_known`` or ``cost_known`` false, when not all of it was recorded.
+    A POST because a title to look for is the owner's own words, which stay out of the log."""
+    return await _pruning(lambda orch: session_prune.find(
+        orch, _rule(body), pinned=body.pinned, visitors=body.visitors, limit=body.limit, offset=body.offset))
+
+
+@router.post("/sessions/stats", dependencies=[Depends(admin_guard)])
+async def session_stats(body: SessionStatsRequest):
+    """H438 — how many chats the filter means and what they hold, the size of the store, and
+    what the automatic sweep is set to do. An empty body counts every chat."""
+    return await _pruning(lambda orch: session_prune.stats(orch, _rule(body), visitors=body.visitors))
+
+
+@router.get("/sessions/defaults", dependencies=[Depends(admin_guard)])
+async def session_defaults():
+    """H218 — what decides where chats go by themselves: after how many idle days one is
+    archived (0: never), and the default project folder with the folders that can be picked.
+    Both are written through ``PUT /api/admin/settings/{memory,llm}``."""
+    from agents.core import project_context, settings_db
+    from agents.core.session_archive import MAX_AUTO_DAYS, auto_archive_days
+
+    def read() -> dict:
+        folder = settings_db.get_value("llm", "project_dir", "")
+        folder = folder.strip() if isinstance(folder, str) else ""
+        return {"archive_after_days": auto_archive_days(settings_db.get_value("memory", "auto_archive_days", 0)),
+                "max_days": MAX_AUTO_DAYS, "project_dir": folder,
+                "project_problem": project_context.folder_problem(folder), **project_context.folder_choices()}
+
+    import asyncio
+    try:
+        return JSONResponse(await asyncio.to_thread(read), headers=_NO_STORE)
+    except (OSError, ValueError, sqlite3.Error):
+        _log.warning("the chat defaults could not be read", exc_info=True)
+        return JSONResponse({"error": "the settings are unavailable", "reason": "settings_unavailable"},
+                            status_code=503, headers=_NO_STORE)
+
+
 @router.post("/sessions/prune/review", dependencies=[Depends(admin_guard)])
 async def review_prune(body: ReviewPruneRequest):
     """H141 — which chats a delete would remove, each with the ``revision`` to confirm.
 
     Deletes nothing. ``skipped`` names the chats that match but are left: the one in use,
     and, for a rule, pinned ones and ones with a schedule."""
-    values = body.model_dump()
-    selection = session_prune.Selection(**{**values, "session_ids": tuple(values["session_ids"] or ())})
+    selection = (session_prune.Selection(session_ids=tuple(body.session_ids)) if body.session_ids
+                 else session_prune.Selection(rule=_rule(body), visitors=body.visitors))
     return await _pruning(lambda orch: session_prune.review(orch, selection))
 
 
@@ -451,6 +511,15 @@ async def get_deleted_sessions():
 async def restore_deleted_sessions(set_id: Annotated[str, Path(pattern=r"^[bc]-[0-9a-f]{16}$")]):
     """H141 — undo a delete: its chats come back under their own ids, as they were."""
     return await _pruning(lambda orch: session_prune.restore(orch, set_id))
+
+
+@router.post("/sessions/deleted/{set_id}/purge", dependencies=[Depends(admin_guard)], status_code=202)
+async def purge_deleted_sessions(set_id: Annotated[str, Path(pattern=r"^[bc]-[0-9a-f]{16}$")]):
+    """H218 — ask to erase the kept copies of a delete, after which it cannot be undone.
+
+    Erases nothing: the answer names the approval card (``pending``) that waits for the
+    owner's decision, the one already waiting when there is one."""
+    return await _pruning(lambda orch: session_prune.request_purge(orch, set_id), status=202)
 
 
 @router.get("/sessions", dependencies=[Depends(user_guard)])
@@ -705,6 +774,11 @@ async def delete_session(session_id: str, confirm: str = "", lineage: bool = Fal
     orch = get_orch()
     if not orch:
         return JSONResponse({"error": "not initialized"}, status_code=503)
+    from agents.core.data_purge import purge_contract_denial
+
+    denied = purge_contract_denial(source="api.sessions.delete", backup_first=True, memory=True, session_count=1)
+    if denied is not None:
+        return JSONResponse({"error": f"contract denied: {denied}", "reason": "contract_denied"}, status_code=403)
     try:
         # H262: the steps the lifecycle sweep's delete shares (session_archive.delete_leased).
         result = await (session_archive.delete_lineage(orch, session_id) if lineage
@@ -716,6 +790,9 @@ async def delete_session(session_id: str, confirm: str = "", lineage: bool = Fal
                 if exc.reason == "changed" else exc.reason.replace("_", " "))
         return JSONResponse({"error": said, "reason": exc.reason, **gone},
                             status_code=_DELETE_STATUS.get(exc.reason, 500))
+    from agents.core.lifecycle_sweep import compact_after_delete
+
+    await compact_after_delete(orch)
     return JSONResponse(result, headers=_NO_STORE)
 
 

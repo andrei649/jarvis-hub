@@ -2,6 +2,8 @@
 
 The hub decides what a selection means and what may be deleted; this module shows its
 review, sends back exactly what was reviewed, and prints what happened to each chat.
+H438: a rule is the filter every session verb shares (``session_words``). ``delete``
+is the same review for one conversation, confirmed with ``--yes``.
 """
 
 from __future__ import annotations
@@ -11,6 +13,7 @@ import re
 import uuid
 from typing import Any
 
+from agents.core import session_words
 from agents.core.validation import is_valid_session_id
 
 from .client import HubError, HubUnavailable
@@ -32,25 +35,31 @@ _WHY = {
 def register(verbs: Any) -> None:
     prune = verbs.add_parser(
         "prune", help="review and delete several conversations, with an undo (owner)",
-        description="Name the conversations, or give a rule: --older-than, --empty, --source. Without --apply "
+        description="Name the conversations, or give a rule: the filter below. Without --apply "
                     "this only shows what would be deleted. --apply takes the SHA-256 from that review and deletes "
                     "exactly those conversations; if any of them changed since, nothing is deleted. Each one is "
                     "backed up first; bring them back with nerva sessions undelete.")
     prune.add_argument("session_ids", nargs="*", metavar="ID")
-    prune.add_argument("--older-than", dest="prune_days", type=int, metavar="DAYS", help="not used for DAYS days, 1..36500")
-    prune.add_argument("--empty", action="store_true", help="only conversations with nothing in them")
-    prune.add_argument("--source", dest="prune_source", choices=("native", "hermes", "claude", "codex", "nerva"),
-                       help="only conversations from this source")
-    prune.add_argument("--only", dest="prune_only", choices=("active", "archived"),
-                       help="only conversations in the list, or only archived ones")
+    session_words.add_arguments(prune)
+    session_words.add_visitors(prune)
     prune.add_argument("--apply", dest="prune_apply", metavar="SHA256", help="delete the reviewed conversations")
     prune.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
+
+    delete = verbs.add_parser(
+        "delete", help="review and delete one conversation, every part of it, with an undo (owner)",
+        description="Show what goes, and with --yes delete it: the conversation with every part that continues it. "
+                    "It is backed up first; bring it back with nerva sessions undelete.")
+    delete.add_argument("session_ids", nargs=1, metavar="ID")
+    delete.add_argument("--yes", action="store_true", help="delete it")
+    delete.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
 
     undelete = verbs.add_parser(
         "undelete", help="list deletes that can be undone, or undo one (owner)",
         description="Without SET, list the deletes the hub still keeps copies of, newest first. With SET, put its "
-                    "conversations back under their own ids.")
+                    "conversations back under their own ids. With --erase, ask to erase the copies of SET instead: "
+                    "an approval waits for you, and once you accept it that delete cannot be undone.")
     undelete.add_argument("set_id", nargs="?", metavar="SET")
+    undelete.add_argument("--erase", dest="for_good", action="store_true", help="ask to erase the kept copies of SET for good")
     undelete.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
 
 
@@ -78,28 +87,27 @@ def _plural(count: int, word: str) -> str:
 
 
 def _selection(ns: argparse.Namespace) -> dict:
-    rule = {key: value for key, value in (("older_than_days", ns.prune_days), ("empty_only", ns.empty or None),
-                                          ("source", ns.prune_source)) if value is not None}
+    rule, visitors = session_words.fields(ns), getattr(ns, "visitors", False)
     if ns.session_ids:
-        if rule or ns.prune_only or not all(map(is_valid_session_id, ns.session_ids)):
+        if rule or visitors or not all(map(is_valid_session_id, ns.session_ids)):
             raise ValueError("Give conversation ids or a rule, not both.")
         return {"session_ids": list(dict.fromkeys(ns.session_ids))}
-    if not rule or (ns.prune_days is not None and not 1 <= ns.prune_days <= 36500):
-        raise ValueError("Give conversation ids, or --older-than DAYS (1..36500), --empty or --source.")
-    return {**rule, **({"archived": ns.prune_only} if ns.prune_only else {})}
+    days = [rule[key] for key in ("older_than_days", "newer_than_days") if key in rule]
+    if not rule.keys() - {"archived"} or not all(1 <= count <= 36500 for count in days):
+        raise ValueError("Give conversation ids, or a filter such as --older-than DAYS (1..36500), --empty or --source.")
+    return {**rule, **({"visitors": True} if visitors else {})}
 
 
 def _again(ns: argparse.Namespace, sha: str) -> str:
-    parts = [*ns.session_ids]
-    if ns.prune_days is not None:
-        parts += ["--older-than", str(ns.prune_days)]
-    parts += ["--empty"] if ns.empty else []
-    parts += ["--source", ns.prune_source] if ns.prune_source else []
-    parts += ["--only", ns.prune_only] if ns.prune_only else []
-    return " ".join(["nerva sessions prune", *parts, "--apply", sha])
+    if ns.session_action == "delete":
+        return f"nerva sessions delete {ns.session_ids[0]} --yes"
+    return " ".join([f"nerva sessions {ns.session_action}", *getattr(ns, "session_ids", ()),
+                     *session_words.again(session_words.fields(ns)),
+                     *(["--visitors"] if getattr(ns, "visitors", False) else []), "--apply", sha])
 
 
-def _show_review(ns: argparse.Namespace, ctx: Any, review: dict) -> None:
+def _show_review(ns: argparse.Namespace, ctx: Any, review: dict, done: str = "deleted") -> None:
+    verb = {"deleted": "delete", "archived": "archive"}[done]
     for row in review["chats"]:
         marks = [mark for mark in ("pinned", "archived", "scheduled", "empty") if row.get(mark)]
         more = f", {row['sessions']} parts" if row["sessions"] > 1 else ""
@@ -108,26 +116,48 @@ def _show_review(ns: argparse.Namespace, ctx: Any, review: dict) -> None:
     for row in review["skipped"]:
         ctx.say(f"kept: {_name(row)} ({_why(row)})")
     if not review["chats"]:
-        ctx.say("Nothing to delete.")
+        ctx.say(f"Nothing to {verb}.")
         return
     if review["more"]:
-        ctx.say(f"{review['more']} more match; delete these first, then review again.")
-    ctx.say(f"{_plural(len(review['chats']), 'conversation')} would be deleted. Nothing was deleted yet. To delete them:")
+        ctx.say(f"{review['more']} more match; {verb} these first, then review again.")
+    ctx.say(f"{_plural(len(review['chats']), 'conversation')} would be {done}. Nothing was {done} yet. To {verb} them:")
     ctx.say(f"  {_again(ns, review['review_sha256'])}")
 
 
-def _prune(ns: argparse.Namespace, ctx: Any) -> bool | None:
+def reviewed(ns: argparse.Namespace, ctx: Any, selection: dict, done: str) -> tuple[bool, dict | None]:
+    """The review of one selection: ``(ok, None)`` when it was only shown, or is not the one
+    ``--apply`` names; else ``(True, review)``, to be carried out."""
     if ns.prune_apply is not None and not _SHA.match(ns.prune_apply):
         raise ValueError("--apply takes the 64-character SHA-256 from the review.")
-    selection = _selection(ns)
-    client = ctx.client()
-    review = client.post("/sessions/prune/review", selection)
+    review = ctx.client().post("/sessions/prune/review", selection)
     if ns.prune_apply is None:
+        ctx.dump(review) if ns.json else _show_review(ns, ctx, review, done)
+        return True, None
+    if review["review_sha256"] != ns.prune_apply or not review["chats"]:
+        ctx.err.write(f"The conversations are not the ones you reviewed. Nothing was {done}; review again.\n")
+        return False, None
+    return True, review
+
+
+def _delete(ns: argparse.Namespace, ctx: Any) -> bool:
+    review = ctx.client().post("/sessions/prune/review", _selection(ns))
+    if not ns.yes:
         ctx.dump(review) if ns.json else _show_review(ns, ctx, review)
         return True
-    if review["review_sha256"] != ns.prune_apply or not review["chats"]:
-        ctx.err.write("The conversations are not the ones you reviewed. Nothing was deleted; review again.\n")
+    if not review["chats"]:
+        for row in review["skipped"]:
+            ctx.err.write(f"not deleted: {_name(row)} ({_why(row)})\n")
         return False
+    return _carry_out(ns, ctx, review)
+
+
+def _prune(ns: argparse.Namespace, ctx: Any) -> bool:
+    ok, review = reviewed(ns, ctx, _selection(ns), "deleted")
+    return ok if review is None else _carry_out(ns, ctx, review)
+
+
+def _carry_out(ns: argparse.Namespace, ctx: Any, review: dict) -> bool:
+    client = ctx.client()
     result = client.post("/sessions/prune", {
         "chats": [{"session_id": row["session_id"], "revision": row["revision"]} for row in review["chats"]],
         "confirm": "DELETE", "request_id": str(uuid.uuid4())})
@@ -144,6 +174,8 @@ def _prune(ns: argparse.Namespace, ctx: Any) -> bool | None:
 
 
 def _undelete(ns: argparse.Namespace, ctx: Any) -> bool:
+    if ns.for_good and ns.set_id is None:
+        raise ValueError("--erase needs the SET to erase.")
     client = ctx.client()
     if ns.set_id is None:
         found = client.get("/sessions/deleted")
@@ -160,6 +192,14 @@ def _undelete(ns: argparse.Namespace, ctx: Any) -> bool:
         return True
     if not _SET.match(ns.set_id):
         raise ValueError("SET is an id from nerva sessions undelete, such as b-0123456789abcdef.")
+    if ns.for_good:
+        asked = client.post(f"/sessions/deleted/{ns.set_id}/purge", {})
+        if ns.json:
+            ctx.dump(asked)
+        else:
+            ctx.say(f"Nothing is erased yet: approval {asked['pending']} waits for you. Accept it in the Decision "
+                    f"Inbox or with nerva approvals accept {asked['pending']}, and this delete cannot be undone any more.")
+        return True
     result = client.post(f"/sessions/deleted/{ns.set_id}/restore", {})
     if ns.json:
         ctx.dump(result)
@@ -176,9 +216,11 @@ def _undelete(ns: argparse.Namespace, ctx: Any) -> bool:
 def run(ns: argparse.Namespace, ctx: Any) -> int:
     from .nerva import EXIT_AUTH, EXIT_FAILED, EXIT_NO_HUB, EXIT_OK, EXIT_USAGE
 
-    applying = ns.session_action == "undelete" and ns.set_id or getattr(ns, "prune_apply", None)
+    applying = (ns.session_action == "undelete" and ns.set_id or getattr(ns, "prune_apply", None)
+                or getattr(ns, "yes", False))
+    work = {"prune": _prune, "delete": _delete, "undelete": _undelete}[ns.session_action]
     try:
-        return EXIT_OK if (_prune if ns.session_action == "prune" else _undelete)(ns, ctx) else EXIT_FAILED
+        return EXIT_OK if work(ns, ctx) else EXIT_FAILED
     except HubUnavailable:
         ctx.err.write("The hub did not answer." + (" The change may have been made; look at nerva sessions undelete "
                                                    "before trying again." if applying else "") + "\n")
@@ -188,7 +230,9 @@ def run(ns: argparse.Namespace, ctx: Any) -> int:
             ctx.err.write("Only the owner can do this.\n")
             return EXIT_AUTH
         ctx.err.write({409: "A conversation changed after the review. Nothing was deleted; review again.\n",
-                       404: "That delete is not kept any more.\n"}.get(exc.status, "The hub refused the request.\n"))
+                       404: "That delete is not kept any more.\n",
+                       422: "The hub did not accept that filter; check its numbers, or update the hub.\n",
+                       503: "The hub could not queue the approval or read its store. Nothing was changed.\n"}.get(exc.status, "The hub refused the request.\n"))
         return EXIT_FAILED
     except ValueError as exc:
         ctx.err.write(f"{exc}\n")

@@ -2160,6 +2160,18 @@ def _keep_reference(cat: str, key: str, value: Any, stored_json: Any) -> Any:
     return kept
 
 
+def _project_folder_problem(value: Any) -> str | None:
+    """H218 — a default project folder that could not be used is refused when it is set. The
+    stored one passes (a form sends every field back, and its disk may only be unplugged), and
+    so does one that names a variable, which is read later."""
+    from .project_context import folder_problem
+
+    if not isinstance(value, str) or "${" in value or value == get_value("llm", "project_dir", ""):
+        return None
+    problem = folder_problem(value)
+    return f"project_dir: {problem}" if problem else None
+
+
 def validate_category(cat: str, data: dict[str, Any], *, references: bool = True) -> list[str]:
     """Validate a settings write; return a list of human-readable errors (empty = ok).
 
@@ -2207,6 +2219,8 @@ def validate_category(cat: str, data: dict[str, Any], *, references: bool = True
             from .desktop_launchers import configuration_problem as _launchers_problem
 
             err = _launchers_problem(value)
+        if err is None and references and (cat, key) == ("llm", "project_dir"):
+            err = _project_folder_problem(value)
         if err is None and (cat, key) == ("commands", "user_allowed_commands"):
             from .slash_access import configuration_problem as access_problem
 

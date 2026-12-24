@@ -74,7 +74,51 @@ nerva sessions undelete
 nerva sessions undelete SET
 ```
 
+To delete one conversation with every part that continues it, `nerva sessions delete SESSION_ID` shows it and `--yes` deletes it.
+
 Without `--apply` the command only shows the review and prints the command that confirms it. The confirmation deletes the conversations of that review and refuses if the list has changed. If a continued chat goes only in part, the command says so and names the part to review next.
+
+**Erase for good.** The kept copies are what makes an undo possible. To erase them before newer deletes push them out, choose **erase for good** under **recently deleted**, or run `nerva sessions undelete SET --erase`. Nothing is erased then: a request waits in the Decision Inbox and names the chats. When you accept it, the copies of that delete are erased and it cannot be undone. If the copies changed in between, nothing is erased. A full backup of the data folder made while the chats were still there is not changed.
+
+## Find, count and archive conversations by a filter
+
+The list, the statistics, the bulk archive and the bulk delete take the same filter and mean the same chats by it. Every option you give must hold.
+
+| Option | The chats it means |
+| --- | --- |
+| `--older-than DAYS`, `--newer-than DAYS` | Not used for, or used within, that many days. A chat is as old as its latest message, or as the day you last brought it back. |
+| `--source`, `--telegram only\|hide` | Where the chat came from; whether a Telegram message is in it. |
+| `--title`, `--model`, `--provider` | The text is part of the title, or of the name of a model or provider that answered in it. |
+| `--min-cost`, `--max-cost`, `--min-tokens`, `--max-tokens`, `--min-tool-calls`, `--max-tool-calls` | What it used, from its saved replies and the cost ledger. |
+| `--empty`, `--only active\|archived` | Nothing in it; in the list or in the archive. |
+
+"At least" counts what was recorded. "At most" takes only chats whose figure is complete, so a chat with an unknown cost is never taken for a cheap one. These figures are not complete: all three for an imported chat, the cost of a model without a known price, and the cost and tokens of a chat with older replies that were saved without them. The cost is also not known when an older version recorded model calls for the chat that are in none of its replies.
+
+Chats of website visitors, webhooks and other people's MCP clients are never mixed with yours. `--visitors` on `list`, `stats`, `archive` and `prune` means those instead, and in **delete old chats** choose **Of: visitors**.
+
+```text
+nerva sessions list --model qwen --newer-than 30
+nerva sessions pinned
+nerva sessions stats
+nerva sessions stats --source hermes
+nerva sessions archive --older-than 60
+nerva sessions archive --older-than 60 --apply REVIEW_SHA256
+nerva sessions prune --older-than 180 --max-tool-calls 0 --only archived
+nerva sessions browse
+```
+
+`archive` and `prune` with a filter first show which chats they mean and which they keep: a pinned chat, the open one, and one with a schedule or a running task. In chat, the owner can type `/sessions find`, `/sessions stats` and `/sessions pinned` with the same options, and `/sessions pin`, `unpin`, `archive` or `unarchive` with a title or ID (without one, the chat it is typed in). Chat does not delete. In **Console → Sessions**, **delete old chats** has the filter, and its review can archive the chats instead; **statistics** shows the counts.
+
+## Archive by age, and the default project
+
+Under **Console → Sessions → automatic archive and default project** you set two things. Both are off until you set them. A website visitor's chat is archived after 7 days without use whatever you set.
+
+- **Archive chats not used for N days.** The sweep runs at most once in 24 hours (**Run the data lifecycle sweep at most every** in Settings), also when several Nerva processes share the data folder. It archives, and deletes nothing. It never takes a pinned chat or one that is open. **unarchive** brings a chat back, and its days count anew.
+- **Default project folder.** Pick one of the folders Nerva may open (`JARVIS_FILE_ROOTS`). A folder that is outside them or does not exist is refused. Your chats read that project's instruction files and trusted skills, and `/worktree`, `/diff`, `/review` and `/verify` work there. A relative path given to a file tool still starts at the first of the folders in `JARVIS_FILE_ROOTS`.
+
+Deleting archived chats by age is a separate setting (**Enable data-retention sweeps**). It needs your approval, waits at least 7 days after a chat was archived, and backs each chat up first, so **recently deleted** can bring it back.
+
+After you delete chats, their space is given back to the disk at most once every 30 days (**Compact the databases at most every** in Settings).
 
 ## Import from the CLI host
 

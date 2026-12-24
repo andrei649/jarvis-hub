@@ -392,6 +392,9 @@ _REFUSALS_BY_KIND: dict[str, tuple[str, ...]] = {
     # session_save.apply_approved returns ``refused`` for what declined before a write; a
     # write that broke is ``failed`` / ``write_failed``, a failure.
     "report.export": (),
+    # session_prune.apply_approved returns ``refused`` for what declined before a copy was
+    # erased; a copy that could not be removed is ``failed`` / ``copies_left``, a failure.
+    "session.purge": (),
     "memory.forget": (
         "human_decision_required", "decision_not_approval", "payload_required",
         "unchanged_human_approval_required", "payload_changed", "removal_not_allowed",

@@ -35,7 +35,7 @@ PRODUCER_KINDS = frozenset({
     "media.thumbnail", "media.video", "memory.forget", "model.pull", "monitor.alert", "monitor.log_daily",
     "monitor.log_spike", "monitor.log_trend", "monitor.recovery", "node.dispatch",
     "permission.grant", "plugin.egress", "prompt_optimization", "repo.sync", "report.export",
-    "restart_service", "roompeer.call", "roompeer.confirm", "roompeer.invite",
+    "restart_service", "roompeer.call", "roompeer.confirm", "roompeer.invite", "session.purge",
     "settings.retention", "settings.voice_command", "skills.tap_add", "social.postiz.schedule",
     "social.x.dm", "social.x.post", "social.x.reply", "tech_scout.finding", "tool.rpc",
     "toolrpc.a2a_call", "toolrpc.a2a_orchestrate", "toolrpc.browser_run", "toolrpc.channel_send",

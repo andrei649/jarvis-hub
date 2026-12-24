@@ -2391,26 +2391,14 @@ the seven required checks are unaffected and keep telling the truth.
 The adversarial review of the PR #1207 rows found two claims of equivalence that the code
 does not meet. The code findings are fixed; what is left is yours.
 
-### P30.1 — H218: route "delete a chat for good" through the approval queue
+### P30.1 — H218: route "delete a chat for good" through the approval queue — done 2026-12-24
 
-The row's governance asks for the permanent delete to go through data_purge's backup-first
-path **and the irreversible approval bucket** — an approval card the owner accepts before
-anything is deleted. What exists is `DELETE /sessions/{id}?confirm=DELETE` (admin only),
-holding the chat's lease, with an encrypted, verified backup outside the data root first.
-There is no Action Kernel mediation and no approval card. An approval-queue action needs a
-kernel action kind (e.g. `session.purge`) in `agents/core/kernel/registry.py`, a protected
-path, so it was not added here. Either add the kind (then the route can enqueue an
-irreversible-tier action and execute it on approval), or decide that admin + typed
-confirmation + backup is enough and say so on the row.
-
-The same gap holds four more rows (build-queue critic note 28): a settings reset (H259 made
-it reversible instead), a retention TTL write (H262), `memory.forget` (H425) and
-`system.uninstall` (H174). One shared irreversible-action kind family in the registry, with
-an executor registry on the worker side, would let all of them enqueue instead of writing at
-once. That registry entry is the only part that has to be yours.
-
-Since then a retention change and `memory.forget` have kinds of their own and wait as
-approval cards. `system.uninstall` and the permanent delete of a chat still have none.
+Deleting a chat is reversible: it is backed up first and can be brought back, so it asks for a
+typed confirmation of an admin and passes the `data.purge` contract. The step with no way back,
+erasing the kept copies, is a tier-3 approval card of the kind `session.purge`; nothing is
+erased on request before you accept it. Without a request a copy still goes when ten newer
+deletes were made (`NERVA_SESSION_BACKUP_KEEP`), as before. Nothing is left for you here. `system.uninstall` still has no
+approval card of its own.
 
 ### P30.2 — H427: what should a pre-compression checkpoint extract into memory?
 

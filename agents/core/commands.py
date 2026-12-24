@@ -682,7 +682,14 @@ def _status(ctx: CommandContext) -> str:
 
 
 async def _list_sessions(ctx: CommandContext) -> str:
-    """``/sessions``, then where this chat is: its conversation may be older than the five."""
+    """``/sessions``, then where this chat is: its conversation may be older than the five.
+    H438: with a verb, what ``session_verbs`` does with it, for the owner."""
+    if ctx.args.strip():
+        if ctx.principal.admin is not True:
+            return "Only the owner can manage conversations. /sessions alone lists the recent ones."
+        from . import session_verbs
+
+        return await _with_state(ctx, await session_verbs.run(ctx.orch, ctx.args) or "")
     return await _with_state(ctx, _sessions(ctx))
 
 
@@ -1832,6 +1839,8 @@ async def _memory_reply(ctx: CommandContext, shown: list[str]) -> str:
 
 
 def build_default_registry() -> CommandRegistry:
+    from agents.core.session_verbs import USAGE as session_verbs_usage
+
     from .agent_commands import agents_command
     from .blueprint_commands import blueprint_command, suggestions_command
     from .channel_directory_commands import channels_command, sethome_command
@@ -1872,7 +1881,8 @@ def build_default_registry() -> CommandRegistry:
                                    approve_command, tier=ADMIN, usage="[id] [code]", literal=True))
     registry.register(SlashCommand("deny", "refuse waiting requests; the reason goes back to what asked",
                                    deny_command, tier=ADMIN, usage="<id|all> [reason]", requires_args=True, literal=True))
-    registry.register(SlashCommand("sessions", "the five most recent sessions, and this one", _list_sessions))
+    registry.register(SlashCommand("sessions", "the five most recent sessions, and this one; find, pin and archive others",
+                                   _list_sessions, usage=session_verbs_usage))
     registry.register(SlashCommand("title", "show or rename this conversation", _rename,
                                    tier=ADMIN, usage="[new name]"))
     registry.register(SlashCommand("new", "start a fresh conversation and save this one", _session_change,

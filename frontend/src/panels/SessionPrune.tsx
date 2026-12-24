@@ -7,14 +7,21 @@
    up before it goes, and `POST /sessions/deleted/{set}/restore` brings a delete back. If the
    answer to a delete is lost, or a chat could not be deleted or only in part, "try again"
    sends the same request, which goes on where the first one stopped and deletes nothing else.
-   A continued chat that lost some of its parts is called that, never "not deleted". */
+   A continued chat that lost some of its parts is called that, never "not deleted".
+
+   H438 — a rule is the filter the hub shares between its list, its stats and this review
+   (agents/core/session_filter.py). The review can also put its chats in the archive instead.
+   H218 — "erase for good" asks for an approval to erase the kept copies of a delete; nothing
+   goes before the owner accepts that card. */
 import React, { useEffect, useRef, useState } from 'react';
 import { apiGet, apiPost } from '../api/client';
 import { refusalReason } from '../panel-kit';
 import { showDate } from '../clock';
 
 export type PruneSelection = { session_ids: string[] } | {
-  older_than_days?: number; empty_only?: true; source?: string; archived?: 'active' | 'archived' };
+  older_than_days?: number; empty_only?: true; visitors?: true; source?: string; archived?: 'active' | 'archived';
+  title?: string; model?: string; provider?: string; telegram?: 'only' | 'hide'; min_cost_usd?: number; max_cost_usd?: number;
+  min_tokens?: number; max_tokens?: number; min_tool_calls?: number; max_tool_calls?: number };
 type Chat = { session_id: string; title: string; revision: string; turns: number; last_activity: string | null;
   source: string; archived: boolean; pinned: boolean; scheduled: boolean; sessions: number; empty: boolean };
 type Left = { session_id: string; title?: string; reason: string };
@@ -45,6 +52,24 @@ const stopped = (row: Stopped) => {
   return row.sessions === row.parts ? `Deleted, with something left: ${name} (${whyLeft(row)})`
     : `Partly deleted: ${name}, ${row.sessions} of ${row.parts} parts (${whyLeft(row)})`;
 };
+/** The rest of the shared filter: the request field, its label, and whether it is a number. */
+const MORE: [keyof Exclude<PruneSelection, { session_ids: string[] }>, string, 'text' | 'whole' | 'money'][] = [
+  ['title', 'Title holds', 'text'], ['model', 'Model', 'text'], ['provider', 'Provider', 'text'],
+  ['min_cost_usd', 'Cost at least $', 'money'], ['max_cost_usd', 'Cost at most $', 'money'],
+  ['min_tokens', 'Tokens at least', 'whole'], ['max_tokens', 'Tokens at most', 'whole'],
+  ['min_tool_calls', 'Tool calls at least', 'whole'], ['max_tool_calls', 'Tool calls at most', 'whole'],
+];
+/** The typed fields as the hub reads them; null when a number is not one. */
+export function moreFilter(typed: Record<string, string>): Record<string, string | number> | null {
+  const out: Record<string, string | number> = {};
+  for (const [name, , kind] of MORE) {
+    const text = (typed[name] || '').trim();
+    if (!text) continue;
+    if (kind !== 'text' && !(kind === 'whole' ? /^\d{1,12}$/ : /^\d{1,9}(\.\d{1,6})?$/).test(text)) return null;
+    out[name] = kind === 'text' ? text : Number(text);
+  }
+  return out;
+}
 const chatCount = (n: number) => `${n} chat${n === 1 ? '' : 's'}`;
 const small = { fontSize: 'var(--n-fs-meta)' } as const;
 const quiet = { ...small, color: 'var(--ink-2)' } as const;
@@ -77,6 +102,10 @@ export function SessionPrune({ chosen, disabled, onOpen, onChanged }: Props) {
   const [days, setDays] = useState('90');
   const [source, setSource] = useState('');
   const [only, setOnly] = useState<'' | 'active' | 'archived'>('');
+  const [visitors, setVisitors] = useState(false);
+  const [telegram, setTelegram] = useState<'' | 'only' | 'hide'>('');
+  const [more, setMore] = useState<Record<string, string>>({});
+  const [erasing, setErasing] = useState('');     // the set whose erasing waits to be confirmed
   const [asked, setAsked] = useState<PruneSelection | null>(null);
   const [review, setReview] = useState<Review | null>(null);
   const [sent, setSent] = useState<{ request_id: string; chats: { session_id: string; revision: string }[] } | null>(null);
@@ -87,6 +116,7 @@ export function SessionPrune({ chosen, disabled, onOpen, onChanged }: Props) {
   const [result, setResult] = useState<Pruned | null>(null);
   const [sets, setSets] = useState<DeletedSet[] | null>(null);
   const [back, setBack] = useState<Restored | null>(null);
+  const [said, setSaid] = useState('');
   const running = useRef(false);
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
@@ -96,7 +126,7 @@ export function SessionPrune({ chosen, disabled, onOpen, onChanged }: Props) {
   const run = async (name: string, work: () => Promise<void>, failed: string) => {
     if (running.current) return;
     running.current = true;
-    setBusy(name); setError('');
+    setBusy(name); setError(''); setSaid('');
     try { await work(); }
     catch (err: any) { if (mounted.current) setError(`${failed} · ${refusalReason(err, 'the hub did not answer')}`); }
     finally { running.current = false; if (mounted.current) setBusy(''); }
@@ -138,6 +168,28 @@ export function SessionPrune({ chosen, disabled, onOpen, onChanged }: Props) {
     if ('session_ids' in asked && !left.length) { close(); setResult(null); setError(why); return; }
     await ask('session_ids' in asked ? { session_ids: left } : asked, `${why} This is what is here now.`);
   };
+  const archiveThem = () => run('archive', async () => {
+    const chats = (review?.chats || []).filter((chat) => !chat.archived);
+    const left: string[] = [];
+    for (const chat of chats) {
+      try { await apiPost(`/sessions/${encodeURIComponent(chat.session_id)}/archive`); }
+      catch (err: any) {
+        if (!err?.status) { if (mounted.current) onChanged(); throw err; }
+        left.push(`${chat.title || chat.session_id} (${refusalReason(err, 'refused')})`);
+      }
+    }
+    if (!mounted.current) return;
+    close(); onChanged();
+    setSaid(`Archived ${chatCount(chats.length - left.length)}. They are under archived, and nothing was deleted.`);
+    if (left.length) setError(`not archived · ${left.join(', ')}`);
+  }, 'not all archived');
+  const erase = (setId: string) => run(`erase ${setId}`, async () => {
+    const answer = await apiPost<{ pending: string }>(`/sessions/deleted/${encodeURIComponent(setId)}/purge`, {}, { admin: true });
+    if (!mounted.current) return;
+    if (!answer?.pending) throw new Error('invalid answer');
+    setErasing('');
+    setSaid(`Nothing is erased yet. Request ${answer.pending} waits in the Decision Inbox; when you accept it, this delete cannot be undone.`);
+  }, 'not asked');
   const showSets = () => run('sets', async () => {
     const answer = await apiGet<{ sets: DeletedSet[] }>('/sessions/deleted', { admin: true });
     if (mounted.current) setSets(Array.isArray(answer?.sets) ? answer.sets : []);
@@ -152,7 +204,10 @@ export function SessionPrune({ chosen, disabled, onOpen, onChanged }: Props) {
   }, 'not undone');
 
   const dayCount = Number(days);
-  const badDays = !/^\d+$/.test(days) || dayCount < 1 || dayCount > 36500;
+  const filter = moreFilter(more);
+  const narrowed = !!filter && (Object.keys(filter).length > 0 || !!telegram);
+  // Without another filter a rule needs its days; "every chat" is never one click away.
+  const badDays = days === '' ? !narrowed && !source : !/^\d+$/.test(days) || dayCount < 1 || dayCount > 36500;
   const blocked = disabled || !!busy;
   const undoLine = (keep: number) => `Undo works until ${keep} newer delete${keep === 1 ? ' is' : 's are'} made.`;
   return <section aria-label="Delete several chats" style={{ marginBottom: 6, overflowWrap: 'anywhere' }}>
@@ -173,11 +228,26 @@ export function SessionPrune({ chosen, disabled, onOpen, onChanged }: Props) {
       <label style={small}>In <select aria-label="Where old chats are" value={only} onChange={(event) => setOnly(event.target.value as typeof only)}>
         <option value="">chats and archived</option><option value="active">chats</option><option value="archived">archived</option>
       </select></label>
-      <button className="tool-btn" disabled={blocked || badDays} onClick={() => void ask({ older_than_days: dayCount,
-        ...(source ? { source } : {}), ...(only ? { archived: only } : {}) })}>review</button>
+      <label style={small}>Of <select aria-label="Whose old chats" value={visitors ? 'visitors' : ''} onChange={(event) => setVisitors(!!event.target.value)}>
+        <option value="">yours</option><option value="visitors">visitors</option>
+      </select></label>
+      <label style={small}>Telegram <select aria-label="Telegram in old chats" value={telegram} onChange={(event) => setTelegram(event.target.value as typeof telegram)}>
+        <option value="">with or without</option><option value="only">only with</option><option value="hide">only without</option>
+      </select></label>
+      <details style={{ ...small, flexBasis: '100%' }}>
+        <summary>More filters</summary>
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 4 }}>
+          {MORE.map(([name, label, kind]) => <label key={name}>{label} <input aria-label={label} value={more[name] || ''} maxLength={256}
+            inputMode={kind === 'text' ? 'text' : 'decimal'} onChange={(event) => setMore({ ...more, [name]: event.target.value })}
+            style={{ width: kind === 'text' ? '10em' : '6em' }} /></label>)}
+        </div>
+        <div style={quiet}>Every filter given must hold. “At most” never takes a chat whose cost, tokens or tool calls are not all recorded, such as an imported one.</div>
+      </details>
+      <button className="tool-btn" disabled={blocked || badDays || !filter} onClick={() => void ask({ ...(days === '' ? {} : { older_than_days: dayCount }),
+        ...(source ? { source } : {}), ...(only ? { archived: only } : {}), ...(telegram ? { telegram } : {}), ...(visitors ? { visitors: true as const } : {}), ...filter })}>review</button>
       <button className="tool-btn" onClick={close}>cancel</button>
     </div>}
-    {(busy === 'review' || busy === 'delete') && <div role="status" style={small}>{busy === 'review' ? 'Checking which chats…' : 'Deleting…'}</div>}
+    {(busy === 'review' || busy === 'delete' || busy === 'archive') && <div role="status" style={small}>{busy === 'review' ? 'Checking which chats…' : busy === 'archive' ? 'Archiving…' : 'Deleting…'}</div>}
     {review && busy !== 'review' && <div role="group" aria-label="Review before deleting" style={{ marginTop: 6, borderTop: '1px solid var(--panel-line)', paddingTop: 6 }}>
       {note && <div role="status" style={{ ...small, color: 'var(--amber)' }}>{note}</div>}
       <div style={{ fontSize: 'var(--n-fs-label)' }}>
@@ -202,6 +272,7 @@ export function SessionPrune({ chosen, disabled, onOpen, onChanged }: Props) {
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 5 }}>
         {review.chats.length > 0 && <button className="tool-btn" disabled={blocked} style={{ color: 'var(--red)' }} onClick={() => void remove()}>
           {lost ? 'try again' : `confirm: delete ${chatCount(review.chats.length)}`}</button>}
+        {!lost && review.chats.some((chat) => !chat.archived) && <button className="tool-btn" disabled={blocked} onClick={() => void archiveThem()}>archive them instead</button>}
         <button className="tool-btn" disabled={!!busy} onClick={() => { if (lost) onChanged(); close(); }}>{review.chats.length ? 'keep them' : 'close'}</button>
       </div>
     </div>}
@@ -227,8 +298,13 @@ export function SessionPrune({ chosen, disabled, onOpen, onChanged }: Props) {
               onClick={() => void undo(set.set_id)}>{busy === set.set_id ? 'bringing back…' : 'bring back'}</button>}
         {!set.back && set.other_version && <span style={quiet}>a different version is open</span>}
         {!set.readable && <span style={{ color: 'var(--red)' }}>a copy cannot be read</span>}
+        {erasing === set.set_id
+          ? <><button className="tool-btn" disabled={!!busy} style={{ color: 'var(--red)' }} onClick={() => void erase(set.set_id)}>ask to erase the copies</button>
+              <button className="tool-btn" disabled={!!busy} onClick={() => setErasing('')}>keep</button></>
+          : <button className="tool-btn" disabled={!!busy} aria-label={`erase ${set.titles.join(', ') || set.set_id} for good`} onClick={() => setErasing(set.set_id)}>erase for good…</button>}
       </div>)}
     </div>}
+    {said && <div role="status" style={{ ...small, marginTop: 5 }}>{said}</div>}
     {error && <div role="alert" style={{ ...small, color: 'var(--red)', marginTop: 4 }}>{error}</div>}
   </section>;
 }

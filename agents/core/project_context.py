@@ -364,6 +364,52 @@ def start_dir(scope, workdir: object = None) -> Path:
     return scope.roots[0]
 
 
+def folder_problem(value: object) -> str | None:
+    """H218 — why *value* cannot be the default project folder, or None. "" sets none. A
+    folder that cannot be used would be passed over in silence by :func:`start_dir`."""
+    from .file_tools import FileScopeError
+
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        folder = _scope().resolve(value.strip())
+    except FileScopeError as exc:
+        return {"outside_scope": "it is outside the folders Nerva may open (JARVIS_FILE_ROOTS)",
+                "symlink_escape": "it is a link to a place outside the folders Nerva may open (JARVIS_FILE_ROOTS)",
+                "secret_path": "it is a protected folder"}.get(str(exc), "it is not a folder path")  # nosec B105 - an error code of the file scope and its sentence, not a password
+    except (OSError, ValueError):
+        return "the folders Nerva may open could not be read"
+    return None if folder.is_dir() else "there is no such folder"
+
+
+#: Folders the default-project picker leaves out, and how many it offers.
+_NOT_PROJECTS = frozenset({"node_modules", "__pycache__", "venv"})
+MAX_FOLDER_CHOICES = 300
+
+
+def folder_choices(limit: int = MAX_FOLDER_CHOICES) -> dict:
+    """H218 — the folders the owner can pick as the default project: each root the file tools
+    may open and two levels below it, repositories marked. ``more`` when there are others."""
+    scope, out, more = _scope(), [], False
+    level = [(root, 0) for root in scope.roots]
+    while level:
+        folder, depth = level.pop(0)
+        try:
+            if not folder.is_dir() or scope.resolve(str(folder)) != folder:
+                continue
+            if len(out) >= limit:
+                more = True
+                break
+            out.append({"path": str(folder), "repository": (folder / ".git").exists()})
+            if depth < 2:
+                level += [(child, depth + 1) for child in sorted(folder.iterdir())
+                          if not child.name.startswith(".") and child.name not in _NOT_PROJECTS
+                          and not child.is_symlink() and child.is_dir()]
+        except (OSError, ValueError):       # not readable, or refused by the scope: not offered
+            continue
+    return {"folders": out, "more": more}
+
+
 def build_turn(session: str, *, scope=None, setting=None, workdir: object = None) -> TurnState | None:
     """This turn's state and block (the working directory's chain, then every noted
     directory's), or ``None`` when the feature is off. Pure file work: safe to run off

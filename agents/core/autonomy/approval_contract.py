@@ -368,7 +368,7 @@ def approve_elsewhere(card: dict) -> str:
         return "open it in the Decision Inbox, choose Show it whole and approve it there"
     args = card["args"]
     # The kinds the inbox draws on a card of their own, which has no Edit (gap.tsx).
-    if (card["tool"] in ("image_generate", "settings.voice_command", "memory.forget")
+    if (card["tool"] in ("image_generate", "settings.voice_command", "memory.forget", "session.purge")
             or (card["tool"] == "plugin.egress" and isinstance(args.get("image"), dict))
             or (card["tool"] == "tool.rpc" and args.get("tool") == "image_generate")):
         return "read it on its card in the Decision Inbox and approve it there"

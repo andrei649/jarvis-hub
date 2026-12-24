@@ -56,6 +56,7 @@ const SENTENCES = {
   'channel.reply': ['Replies in a channel.', 'Răspunde pe un canal.'],
   'call.outbound': ['Places a phone call.', 'Inițiază un apel telefonic.'],
   payment: ['Makes a payment.', 'Face o plată.'],
+  'session.purge': ['Erases the kept copies of deleted chats, so they cannot be brought back.', 'Șterge copiile păstrate ale chaturilor șterse, așa că nu mai pot fi aduse înapoi.'],
   'settings.retention': ['Changes how long data is kept.', 'Schimbă cât timp se păstrează datele.'],
   'settings.voice_command': ['Adds a voice command.', 'Adaugă o comandă vocală.'],
   'checkpoint.restore': ['Restores a checkpoint.', 'Restaurează un punct de salvare.'],

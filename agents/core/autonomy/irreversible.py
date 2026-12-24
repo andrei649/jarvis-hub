@@ -44,6 +44,8 @@ BUILTIN_KINDS: dict[str, tuple[str, str]] = {
     "settings.retention": ("agents.core.retention", "apply_approved"),   # H262
     "settings.voice_command": ("agents.core.voice.command_settings", "apply_approved"),   # H613
     "memory.forget": ("agents.core.memory.removal", "apply_approved"),
+    # H218: erasing the kept copies of deleted chats, the step after which no undo is left.
+    "session.purge": ("agents.core.session_prune", "apply_approved"),
     # H064: a conversation /save'd from chat while the Action Kernel is on.
     "report.export": ("agents.core.session_save", "apply_approved"),
     "backup.restore": ("agents.core.backup", "apply_approved"),   # H010: staged, then the hub restarts
@@ -75,6 +77,7 @@ _APPLY: dict[str, Apply] = {}
 #: function answering ``task`` with a reason to leave it APPROVED here, or None.
 BUILTIN_HOLDS: dict[str, tuple[str, str]] = {
     "memory.forget": ("agents.core.memory.removal", "held_here"),
+    "session.purge": ("agents.core.session_prune", "held_here"),
     "backup.restore": ("agents.core.backup", "restore_held_here"),   # H010 review r6
     # H624: only the hub can restart itself into the new (or previous) code.
     "hub.update": ("agents.core.hub_update_apply", "held_here"),

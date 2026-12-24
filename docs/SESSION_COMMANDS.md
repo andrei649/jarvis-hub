@@ -27,6 +27,8 @@ that the model answers is an exchange.
 | `/open <title or ID>` | Switch to a saved conversation. `latest` and a unique start of an id work too. |
 | `/compress [--keep N]` | Replace the older messages with a summary; see below. |
 | `/title [name]`, `/sessions`, `/status` | Name this conversation, list the five most recent ones, show the hub. Each ends with this conversation, also when it is not among the five. |
+| `/sessions find [filter]`, `/sessions stats [filter]`, `/sessions pinned` | The owner's: which conversations a filter means, and what they used, with [the same options as `nerva sessions`](foreign-session-resume.md#find-count-and-archive-conversations-by-a-filter). For example `/sessions find --older-than 90 --source hermes`. |
+| `/sessions pin`, `unpin`, `archive`, `unarchive` `[title or ID]` | The owner's: keep a conversation, or put it away and bring it back; without a name, this one. Deleting is not done from chat. |
 | `/save` | Write the conversation, with known secrets removed, to a JSON file under `reports/` in the data folder. On Telegram the file is also sent to the chat as a document. With the Action Kernel on, it first asks for your approval; see below. |
 | `/usage`, `/insights [days]` | What this conversation used; totals for the last days (7 unless you say, at most 30). No model is called. |
 | `/rollback`, `/rollback ID` | List checkpoints, preview a restore. `--execute` asks for an approval; nothing is restored before you approve it. |

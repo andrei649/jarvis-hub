@@ -230,7 +230,9 @@ h sessions move s --revision @sha --project-id p
 h sessions move s --revision @sha --detach
 - sessions history --interactive  # asks the hub once it has a terminal
 h sessions search x --cursor 1.@sha
-h sessions prune --empty --only archived
+h sessions prune --empty --only archived --visitors
+h sessions archive --older-than 30 --visitors --apply @sha
+h sessions undelete b-0123456789abcdef --erase
 h sessions import --from claude chat.jsonl
 h sessions restore transcript.json --confirm @sha
 - chat --interactive  # the same

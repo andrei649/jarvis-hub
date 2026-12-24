@@ -28,6 +28,7 @@ import { apiDelete, apiDownload, apiGet, apiPatch, apiPost, apiPut } from '../ap
 import { Card, Row, State, arr, asLive, mono, note as noteS, refusalReason } from '../panel-kit';
 import { LABEL, MONO } from '../theme/type';
 import { HermesReview } from './HermesReview';
+import { SessionOverview } from './SessionOverview';
 import { SessionPrune } from './SessionPrune';
 import { SessionRestore } from './SessionRestore';
 import { SessionBranch, type BranchReceipt } from './session-branch';
@@ -769,6 +770,7 @@ export function SessionsPanel() {
     <SessionRestore onImported={afterRestore} />
     {!paginationUnavailable && <SessionPrune chosen={chosen} disabled={!!busy || loading} onOpen={setPruning}
       onChanged={() => { clearPreview(); setTicked(new Set()); reload(); }} />}
+    {!paginationUnavailable && <SessionOverview />}
     <HermesReview />
     <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center', marginBottom: 6 }}>
       <button className="tool-btn" disabled={projectsLoading} onClick={() => void loadProjects()}>Choose Workshop project</button>

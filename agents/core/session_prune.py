@@ -27,6 +27,12 @@ skills; a schedule comes back paused, and a task that was running is not started
 
 A rule never matches a pinned chat, one with a schedule or one that is open; ticking a
 pinned chat is the owner's own choice, and the review marks it.
+
+H438: a rule is the shared filter (``session_filter.FilterFields``). :func:`find` lists the
+chats it means and :func:`stats` counts them; both only read. H218: :func:`request_purge` asks
+for the copies of a delete to be erased as well. That is the step with no way back, so it is a
+card the owner approves (``session.purge``), and :func:`apply_approved` erases exactly the
+copies the card named.
 """
 from __future__ import annotations
 
@@ -39,20 +45,23 @@ import os
 import sqlite3
 from collections.abc import Iterable
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from agents.core import session_archive as archive
-from agents.core.foreign_history import SOURCES
+from agents.core import session_filter
+from agents.core.checkpoint import CheckpointManager
+from agents.core.session_access import PUBLIC_ROWS_SQL
+from agents.core.session_filter import FilterFields
 from agents.core.session_titles import title_fields
 
 logger = logging.getLogger("jarvis.session_prune")
 
 #: The most chats one request reviews and deletes; a review says how many more match.
 MAX_CHATS = 200
-MAX_DAYS = 36500
-SOURCE_CHOICES = ("native", *sorted(SOURCES))
+#: The kernel's name for erasing the copies of a delete (H218).
+PURGE_KIND = "session.purge"
 #: What the list of deleted sets opens to show titles.
 _TITLES_PER_SET = 5
 _TITLE_BYTES = 64 * 1024 * 1024
@@ -71,16 +80,15 @@ class PruneRefused(RuntimeError):
 @dataclass(frozen=True)
 class Selection:
     session_ids: tuple[str, ...] = ()
-    older_than_days: int | None = None
-    empty_only: bool = False
-    source: str | None = None
-    archived: str = "any"          # any | active | archived
+    rule: FilterFields | None = None
+    visitors: bool = False         # a rule means the owner's chats, or the public doors'
 
 
 @dataclass
 class _Session:
     id: str
     instance: str
+    started: str | None
     activity: str | None
     turns: int
     metadata: str | None
@@ -89,6 +97,8 @@ class _Session:
     source: str | None
     seeded: bool
     scheduled: bool
+    telegram: bool = False
+    public: bool = False           # H435: a website visitor's, a webhook's or a foreign MCP client's
 
     @property
     def meta(self) -> dict:
@@ -106,6 +116,8 @@ class _Chat:
     shown: str = ""                # the session id this chat is reviewed under
     metas: list[dict] = field(default_factory=list)
     digests: dict[str, str] = field(default_factory=dict)      # by session id, from _seal
+    store: Any = None
+    _usage: session_filter.Usage | None = None
 
     def __post_init__(self) -> None:
         self.metas = [session.meta for session in self.sessions]
@@ -115,6 +127,33 @@ class _Chat:
     def title(self) -> str:
         titles = {s.id: title_fields(s.metadata)["title"] for s in self.sessions}
         return titles[self.shown] or next((title for title in titles.values() if title), "")
+
+    @property
+    def titles(self) -> list[str]:
+        return [title for title in (title_fields(s.metadata)["title"] for s in self.sessions) if title]
+
+    @property
+    def source(self) -> str:
+        return next((s.source for s in self.sessions if s.source), "native")
+
+    @property
+    def telegram(self) -> bool:
+        return any(session.telegram for session in self.sessions)
+
+    @property
+    def public(self) -> bool:
+        return all(session.public for session in self.sessions)
+
+    @property
+    def turns(self) -> int:
+        return max(session.turns for session in self.sessions)
+
+    @property
+    def usage(self) -> session_filter.Usage:
+        """Read from the saved replies and the ledger the first time a filter or an answer asks."""
+        if self._usage is None:
+            self._usage = session_filter.usage_of(self, self.store)
+        return self._usage
 
     def marked(self, key: str) -> bool:
         return any(meta.get(key) for meta in self.metas)
@@ -137,8 +176,7 @@ class _Chat:
 
     def row(self, *, empty: bool = False) -> dict:
         return {"session_id": self.shown, "title": self.title, "revision": self.revision,
-                "turns": max(s.turns for s in self.sessions), "last_activity": self.activity,
-                "source": next((s.source for s in self.sessions if s.source), "native"),
+                "turns": self.turns, "last_activity": self.activity, "source": self.source,
                 "archived": self.archived, "pinned": self.marked("pinned_at"), "scheduled": self.scheduled,
                 "sessions": len(self.sessions), "empty": empty}
 
@@ -147,20 +185,22 @@ def _digest(value: Any) -> str:
     return hashlib.sha256(json.dumps(value, ensure_ascii=True, separators=(",", ":")).encode()).hexdigest()
 
 
-_READ_SQL = """SELECT s.id, s.instance_id, s.started_at, s.ended_at, s.turn_count, s.metadata,
+_READ_SQL = f"""SELECT s.id, s.instance_id, s.started_at, s.ended_at, s.turn_count, s.metadata,
     COALESCE(c.root_id, s.id), COALESCE(c.created_at, ''), i.source, c.session_id IS NOT NULL OR i.session_id IS NOT NULL,
     COALESCE((SELECT 1 FROM session_heartbeats h WHERE h.session_id=s.id
               AND json_extract(h.state,'$.status') IN ('active','running')), 0)
       OR COALESCE((SELECT 1 FROM session_history_instances b WHERE b.session_id=s.id
-              AND json_extract(b.background_task,'$.status') IN ('queued','running')), 0)
+              AND json_extract(b.background_task,'$.status') IN ('queued','running')), 0),
+    EXISTS (SELECT 1 FROM sessions WHERE id=s.id AND {CheckpointManager.TELEGRAM_SQL}),
+    EXISTS (SELECT 1 FROM sessions WHERE id=s.id AND {PUBLIC_ROWS_SQL})
     FROM sessions s LEFT JOIN session_continuations c ON c.session_id=s.id
-    LEFT JOIN session_imports i ON i.session_id=s.id"""
+    LEFT JOIN session_imports i ON i.session_id=s.id"""  # nosec B608 - fixed SQL fragments
 
 
 def _session(row: tuple) -> _Session:
-    sid, instance, started, ended, turns, metadata, root, made, source, seeded, scheduled = row
-    session = _Session(sid, instance, None, int(turns or 0), metadata, root, made, source, bool(seeded),
-                       bool(scheduled))
+    sid, instance, started, ended, turns, metadata, root, made, source, seeded, scheduled, telegram, public = row
+    session = _Session(sid, instance, started, None, int(turns or 0), metadata, root, made, source, bool(seeded),
+                       bool(scheduled), bool(telegram), bool(public))
     kept = session.meta.get("kept_at")
     session.activity = max((at for at in (ended or started, kept) if isinstance(at, str)), default=None)
     return session
@@ -179,7 +219,7 @@ def _find(checkpoints: Any, session_id: str) -> _Chat | None:
     with checkpoints._lock:
         sessions = [_session(conn.execute(f"{_READ_SQL} WHERE s.id=?", (sid,)).fetchone())
                     for sid in checkpoints._lineage_locked(session_id)]
-    return _Chat(sessions, session_id) if sessions else None
+    return _Chat(sessions, session_id, store=checkpoints) if sessions else None
 
 
 def _all(checkpoints: Any) -> list[_Chat]:
@@ -190,7 +230,7 @@ def _all(checkpoints: Any) -> list[_Chat]:
     for row in rows:
         session = _session(row)
         chats.setdefault(session.root, []).append(session)
-    return [_Chat(sorted(sessions, key=lambda s: (s.made, s.id))) for sessions in chats.values()]
+    return [_Chat(sorted(sessions, key=lambda s: (s.made, s.id)), store=checkpoints) for sessions in chats.values()]
 
 
 def _record(orch: Any, session: _Session) -> dict:
@@ -247,6 +287,10 @@ def _has_content(orch: Any, session: _Session) -> bool:
     return False
 
 
+def _empty(orch: Any, chat: _Chat) -> bool:
+    return not any(_has_content(orch, session) for session in chat.sessions)
+
+
 def _placeholder(chat: _Chat) -> bool:
     """The blank session a start makes; the lists hide it, so a rule does not count it."""
     return all(meta.get("startup_placeholder") and not s.turns and not meta.get("title")
@@ -262,8 +306,9 @@ def _review(orch: Any, selection: Selection) -> dict:
         skipped.append({"session_id": chat.shown, "title": chat.title, "reason": reason})
 
     def empty(chat: _Chat) -> bool:
-        return not any(_has_content(orch, session) for session in chat.sessions)
+        return _empty(orch, chat)
 
+    empty_only = selection.rule is not None and selection.rule.empty_only
     if selection.session_ids:
         seen: set[str] = set()
         for sid in dict.fromkeys(selection.session_ids):
@@ -280,15 +325,10 @@ def _review(orch: Any, selection: Selection) -> dict:
                 continue
             found.append(chat)
     else:
-        cutoff = (None if selection.older_than_days is None
-                  else (datetime.now(UTC) - timedelta(days=selection.older_than_days)).isoformat())
+        now, rule = datetime.now(UTC), selection.rule or FilterFields()
         for chat in sorted(_all(checkpoints), key=lambda c: (c.activity or "", c.shown)):
-            if (_placeholder(chat)
-                    or (cutoff is not None and not (chat.activity and chat.activity < cutoff))
-                    or (selection.source and chat.row()["source"] != selection.source)
-                    or (selection.archived != "any" and chat.archived != (selection.archived == "archived"))):
-                continue
-            if selection.empty_only and not empty(chat):
+            if (_placeholder(chat) or chat.public != selection.visitors
+                    or not session_filter.matches(chat, rule, now=now, empty=empty)):
                 continue
             if {s.id for s in chat.sessions} & live:
                 skip(chat, "in_use")
@@ -306,7 +346,7 @@ def _review(orch: Any, selection: Selection) -> dict:
             continue
         # After the revision: what is written from here on is a change the delete refuses.
         blank = empty(chat)
-        if blank or not selection.empty_only:
+        if blank or not empty_only:
             rows.append(chat.row(empty=blank))
     return {"chats": rows, "total": len(rows) + more, "more": more,
             "skipped": skipped[:MAX_CHATS], "skipped_total": len(skipped), "undo": _window(),
@@ -316,6 +356,85 @@ def _review(orch: Any, selection: Selection) -> dict:
 async def review(orch: Any, selection: Selection) -> dict:
     """What a delete of ``selection`` would remove. Reads only."""
     return await asyncio.to_thread(_review, orch, selection)
+
+
+def _select(orch: Any, rule: FilterFields, *, pinned: bool | None = None,
+            visitors: bool = False) -> list[_Chat]:
+    """The chats the filter means, the one used last first. H435: the public doors' chats are
+    in a view of their own, so any number of strangers never fills the owner's."""
+    now = datetime.now(UTC)
+    chats = [chat for chat in _all(orch.checkpoints)
+             if not _placeholder(chat)
+             and chat.public == visitors
+             and (pinned is None or chat.marked("pinned_at") == pinned)
+             and session_filter.matches(chat, rule, now=now, empty=lambda c: _empty(orch, c))]
+    return sorted(chats, key=lambda c: (c.activity or "", c.shown), reverse=True)
+
+
+def _find_chats(orch: Any, rule: FilterFields, pinned: bool | None, visitors: bool, limit: int,
+                offset: int) -> dict:
+    live = _in_use(orch)
+    found = _select(orch, rule, pinned=pinned, visitors=visitors)
+    rows = []
+    for chat in found[offset:offset + limit]:
+        row = {key: value for key, value in chat.row().items() if key not in ("revision", "empty")}
+        rows.append({**row, "started_at": chat.sessions[0].started, "telegram": chat.telegram,
+                     "in_use": bool({s.id for s in chat.sessions} & live), **chat.usage.fields()})
+    after = offset + len(rows)
+    return {"chats": rows, "total": len(found), "next_offset": after if after < len(found) else None,
+            "filter": rule.chosen()}
+
+
+async def find(orch: Any, rule: FilterFields, *, pinned: bool | None = None, visitors: bool = False,
+               limit: int = 20, offset: int = 0) -> dict:
+    """H438 — one page of the chats the filter means, and how many there are."""
+    return await asyncio.to_thread(_find_chats, orch, rule, pinned, visitors, limit, offset)
+
+
+def _size(path: Path) -> int:
+    try:
+        return path.stat().st_size
+    except OSError:
+        return 0
+
+
+def _stats(orch: Any, rule: FilterFields, visitors: bool) -> dict:
+    from agents.core.lifecycle_sweep import sweep_summary
+
+    chats = _select(orch, rule, visitors=visitors)
+    used = [chat.usage for chat in chats]
+    by_source: dict[str, int] = {}
+    for chat in chats:
+        by_source[chat.source] = by_source.get(chat.source, 0) + 1
+    by_model: dict[str, int] = {}
+    for one in used:
+        for model in one.models:
+            by_model[model] = by_model.get(model, 0) + 1
+    known = sorted(chat.activity for chat in chats if chat.activity)
+    copies = archive.backup_sets(archive.default_backup_dir())
+    return {
+        "chats": len(chats), "sessions": sum(len(chat.sessions) for chat in chats),
+        "messages": sum(chat.turns for chat in chats),
+        "archived": sum(chat.archived for chat in chats), "pinned": sum(chat.marked("pinned_at") for chat in chats),
+        "telegram": sum(chat.telegram for chat in chats),
+        "by_source": dict(sorted(by_source.items(), key=lambda kv: (-kv[1], kv[0]))),
+        "by_model": dict(sorted(by_model.items(), key=lambda kv: (-kv[1], kv[0]))[:20]),
+        "oldest_activity": known[0] if known else None, "newest_activity": known[-1] if known else None,
+        "tokens": sum(one.tokens for one in used), "cost_usd": round(sum(one.cost_usd for one in used), 6),
+        # What the two totals leave out, never guessed.
+        "tokens_unknown": sum(not one.tokens_known for one in used),
+        "cost_unknown": sum(not one.cost_known for one in used),
+        "transcript_bytes": sum(_size(path) for chat in chats for session in chat.sessions
+                                for path in archive._files(session.id, None).values()),
+        "database_bytes": _size(Path(str(orch.checkpoints.db_path))),
+        "deletes_kept": len(copies), "deletes_kept_bytes": sum(_size(path) for one in copies for path in one),
+        "sweep": sweep_summary(orch), "filter": rule.chosen()}
+
+
+async def stats(orch: Any, rule: FilterFields, *, visitors: bool = False) -> dict:
+    """H438 — how many chats the filter means and what they hold and cost, how large the store
+    is, and what the automatic sweep is set to do."""
+    return await asyncio.to_thread(_stats, orch, rule, visitors)
 
 
 def _keep() -> int:
@@ -546,6 +665,9 @@ async def prune(orch: Any, chats: list[dict], request_id: str) -> dict:
         if any_gone:
             # Once, after the run, the usual few sets on top of this one (delete_lineage does the same).
             await asyncio.to_thread(archive.prune_backups, archive.default_backup_dir(), _keep() + 1)
+            from agents.core.lifecycle_sweep import compact_after_delete
+
+            await compact_after_delete(orch)
     logger.info("bulk delete: %d chat(s) deleted, %d left", len(deleted), len(failed))
     return {"ok": not failed, "set_id": f"b-{batch}" if any_gone else None, "deleted": deleted,
             "failed": failed, "undo": _window()}
@@ -777,5 +899,136 @@ async def restore(orch: Any, set_id: str) -> dict:
     return {"ok": not failed, "set_id": set_id, "restored": restored, "failed": failed}
 
 
-__all__ = ["MAX_CHATS", "MAX_DAYS", "SOURCE_CHOICES", "PruneRefused", "Selection", "deleted_sets", "prune",
-           "restore", "review", "revision_of"]
+# ── H218: erase the copies of a delete too ──────────────────────────────────────
+
+def held_here(_task: Any) -> str | None:
+    """Only the hub erases copies: it is the process that may be putting them back."""
+    from agents.core.install_identity import hub_lock_held_elsewhere
+
+    return "hub_erases_deleted_chats" if hub_lock_held_elsewhere() else None
+
+
+def _purge_payload(set_id: str) -> tuple[dict, dict, list[Path]]:
+    """``(what the approval names, the card, the copies)`` of one set; refused when it is not
+    kept. The names of the copies go in as a digest: a set can be larger than a signed card."""
+    files = _set_files(set_id)
+    copies = _newest_copies(files)
+    if not copies:
+        raise PruneRefused("not_found", 404)
+    chats: dict[str, Path] = {}
+    for path in files:
+        chats.setdefault(_key(path), path)
+    titles = []
+    for path in chats.values():
+        try:
+            titles.append(title_fields((archive.read_backup(path).get("session") or {}).get("metadata"))["title"]
+                          or "Untitled")
+        except Exception:  # noqa: BLE001 - a copy that does not open can still be erased, and the card says so
+            titles.append("a copy that cannot be read")
+    payload = {"set_id": set_id, "copies": len(files), "copies_sha256": _digest(sorted(p.name for p in files))}
+    shown = titles[:_TITLES_ON_CARD]
+    more = len(titles) - len(shown)
+    return payload, {
+        "action": "Erase the kept copies of deleted chats",
+        "set": set_id, "chats": len(chats), "copies": len(files),
+        "titles": shown + ([f"and {more} more"] if more else []),
+        "after": "These chats can no longer be brought back. One that is back already stays. A full backup of the data folder made while they "
+                 "were still there is not changed."}, files
+
+
+#: Titles a card names; it says how many more there are.
+_TITLES_ON_CARD = 50
+
+
+def _contract(set_id: str, count: int) -> None:
+    from agents.core.data_purge import purge_contract_denial
+
+    denied = purge_contract_denial(source="api.sessions.purge_copies", backup_first=False, memory=True,
+                                   session_count=count)
+    if denied is not None:
+        raise PruneRefused(f"contract denied: {denied}", 403)
+
+
+def _kernel_denies(orch: Any, payload: dict) -> bool:
+    from agents.core.autonomy import irreversible
+    from agents.core.kernel import Action, Verdict, kernel_enabled
+    from agents.core.kernel.binding import make_action_kernel
+
+    if not kernel_enabled():
+        return False
+    kernel = make_action_kernel(orch)
+    if kernel is None:
+        return True
+    return kernel(Action(kind=PURGE_KIND, agent="owner", title="Erase the kept copies of deleted chats",
+                         payload={**payload, "risk_tier": irreversible.RISK_TIER, "reversible": False},
+                         origin="manual")).verdict is Verdict.DENY
+
+
+def _request_purge(orch: Any, set_id: str) -> dict:
+    from agents.core.autonomy import irreversible
+
+    payload, card, _files = _purge_payload(set_id)
+    _contract(set_id, card["chats"])
+    if _kernel_denies(orch, payload):
+        raise PruneRefused("kernel_denied", 403)
+    for task in irreversible.pending(orch, PURGE_KIND):
+        if all(task.payload.get(key) == value for key, value in payload.items()):
+            return {"ok": True, "pending": str(task.id), "existing": True}
+    chats = card["chats"]
+    # A title is the owner's words: the card is not pushed to a channel.
+    queued = irreversible.enqueue(orch, PURGE_KIND, payload=payload, preview=card, private=True,
+                                  title=f"Erase the kept copies of {chats} deleted chat{'' if chats == 1 else 's'}")
+    if "pending" not in queued:
+        raise PruneRefused(queued["refused"], 503)
+    return {"ok": True, "pending": str(queued["pending"]), "existing": False}
+
+
+async def request_purge(orch: Any, set_id: str) -> dict:
+    """H218 — ask the owner to approve erasing the copies of one delete. Erases nothing."""
+    async with _lock(orch):
+        return await asyncio.to_thread(_request_purge, orch, set_id)
+
+
+def _erase(orch: Any, payload: dict) -> dict:
+    set_id = payload["set_id"]
+    try:
+        now, card, files = _purge_payload(set_id)
+    except PruneRefused:
+        return {"status": "refused", "reason": "copies_missing"}
+    if any(payload.get(key) != value for key, value in now.items()):
+        return {"status": "refused", "reason": "copies_changed"}
+    try:
+        _contract(set_id, card["chats"])
+    except PruneRefused:
+        return {"status": "refused", "reason": "purge_not_allowed"}
+    if _kernel_denies(orch, now):
+        return {"status": "refused", "reason": "purge_not_allowed"}
+    left = []
+    for path in files:                          # what the listing just read gave, and nothing else
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            left.append(path.name)
+    if left:
+        return {"status": "failed", "reason": "copies_left", "left": left, "erased": len(files) - len(left)}
+    logger.info("the copies of a delete were erased: %s (%d)", set_id, len(files))
+    return {"status": "ok", "set_id": set_id, "chats": card["chats"], "erased": len(files)}
+
+
+async def apply_approved(task: Any, orch: Any) -> dict:
+    """Called only by the irreversible executor, after its check that a person decided."""
+    from agents.core.autonomy import irreversible
+
+    payload = task.payload
+    if task.decision not in ("accept", "approve") or task.risk_tier != irreversible.RISK_TIER:
+        return {"status": "refused", "reason": "unchanged_human_approval_required"}
+    if not isinstance(payload.get("set_id"), str) or not isinstance(payload.get("copies_sha256"), str):
+        return {"status": "refused", "reason": "payload_changed"}
+    if held_here(task):
+        return {"status": "refused", "reason": "purge_not_allowed"}
+    async with _lock(orch):
+        return await asyncio.to_thread(_erase, orch, payload)
+
+
+__all__ = ["MAX_CHATS", "PURGE_KIND", "PruneRefused", "Selection", "apply_approved", "deleted_sets", "find", "prune",
+           "request_purge", "restore", "review", "revision_of", "stats"]

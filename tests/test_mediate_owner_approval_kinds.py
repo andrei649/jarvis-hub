@@ -45,7 +45,8 @@ COMMIT = "c" * 40
 #: ``report.export`` and ``settings.voice_command``, which have their own test files.
 OWNER_KINDS = (
     "backup.restore", "extensions.install", "files.delete", "files.rename", "hooks.define",
-    "hub.update_rollback", "hub.update_trust", "lsp.install", "settings.retention", "skills.tap_add",
+    "hub.update_rollback", "hub.update_trust", "lsp.install", "session.purge", "settings.retention",
+    "skills.tap_add",
 )
 
 
@@ -170,6 +171,17 @@ def _ask_retention(rig):
     return answer.json()["pending"], lambda: settings_db.get_value("retention", "audit_ttl_days") == 30
 
 
+def _ask_erase_chats(rig):
+    from agents.core import session_archive
+
+    folder = session_archive.default_backup_dir()
+    record = {"session_id": "s", "session": {"id": "s", "instance_id": "i", "metadata": '{"title": "Trip"}'}}
+    name = session_archive.backup_name("s", "20261201T000000000000Z", session_archive.conversation_key(record))
+    copy = session_archive._write_backup(record, folder / name)
+    task = _post(rig, f"/sessions/deleted/{session_archive.set_id(name)}/purge", {})["pending"]
+    return int(task), lambda: not copy.exists()
+
+
 def _ask_skill_source(rig):
     asked = _post(rig, "/api/skills/taps", {"repo": "example-org/skills", "commit": COMMIT})
     return asked["task_id"], lambda: any(
@@ -199,7 +211,7 @@ ASK = {
     "backup.restore": _ask_restore, "extensions.install": _ask_extension, "files.delete": _ask_delete,
     "files.rename": _ask_rename, "hooks.define": _ask_hook, "hub.update_rollback": _ask_rollback,
     "hub.update_trust": _ask_trust, "lsp.install": _ask_language_server,
-    "settings.retention": _ask_retention, "skills.tap_add": _ask_skill_source,
+    "session.purge": _ask_erase_chats, "settings.retention": _ask_retention, "skills.tap_add": _ask_skill_source,
 }
 
 

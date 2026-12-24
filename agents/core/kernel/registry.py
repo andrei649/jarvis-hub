@@ -95,6 +95,8 @@ ACTION_REGISTRY: dict[str, Mediation] = {
     "kg.write": Mediation.KERNEL,
     # Reviewed tracking and living memory removal has its own irreversible approval.
     "memory.forget": Mediation.KERNEL,
+    # H218: erasing the kept copies of deleted chats, after which they cannot come back.
+    "session.purge": Mediation.KERNEL,
     # ORIZONT 29 wave 1 — the Media Director's present() capability is mediated at
     # the CapabilityActionAPI facade (reversible tier; contract-gated before the
     # kernel; NullMediaDriver default until the owner wires real device drivers).
