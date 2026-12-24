@@ -212,6 +212,28 @@ def test_a_certificate_nobody_trusts_is_named_and_not_blamed_on_the_proxy(world,
     assert world.api.calls == []
 
 
+@pytest.mark.parametrize("own", [False, True])
+def test_the_root_certificate_the_refusal_asks_for_is_used_with_and_without_a_telegram_proxy(world, monkeypatch, own):
+    from agents.core.channels.telegram import TelegramChannel
+
+    monkeypatch.delenv("SSL_CERT_FILE")
+    monkeypatch.setenv("TELEGRAM_PROXY" if own else "HTTPS_PROXY", world.api.proxy)
+    assert test_it(world, {"token": GOOD})["kind"] == "tls_error"
+    monkeypatch.setenv("JARVIS_CA_BUNDLE", world.api.certificate)   # the name NERVA_CA_BUNDLE is read by
+    found = test_it(world, {"token": GOOD})
+    assert found["ok"] is True and found["via"] == ("proxy" if own else "environment"), found
+
+    async def bot_id():
+        channel = TelegramChannel(GOOD)
+        await channel.start()
+        try:
+            return channel._bot_id
+        finally:
+            await channel.stop()
+
+    assert asyncio.run(bot_id()) == found["bot"]["id"] and world.direct == []
+
+
 def test_the_terminal_command_sets_the_proxy_too(world):
     code, _out, err = nerva(world.client, "channels", "setup", "telegram", "--token-stdin", "--proxy-stdin",
                             "--owner-id", "7", typed=[GOOD, world.api.proxy])

@@ -90,10 +90,12 @@ def client_options(channel: str, *, proxy: str | None = None) -> dict[str, Any]:
         address = chosen_proxy(channel) if proxy is None else (check_proxy(proxy) if proxy.strip() else None)
     except InvalidProxy:
         return {"transport": _Refused(), "trust_env": False}
-    if address is None:
-        return {}
-    from agents.core.tls_trust import trust_context
+    from agents.core.tls_trust import tls_verify, trust_context
 
+    if address is None:
+        # httpx reads SSL_CERT_FILE and SSL_CERT_DIR on its own, but not the owner's NERVA_CA_BUNDLE.
+        anchor = tls_verify()
+        return {"verify": anchor} if isinstance(anchor, ssl.SSLContext) else {}
     trust = trust_context()
     return {"proxy": httpx.Proxy(address, ssl_context=trust if address.lower().startswith("https:") else None),
             "trust_env": False, "verify": trust}
