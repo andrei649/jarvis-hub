@@ -63,21 +63,28 @@
 ## 3. 60-second teaser video script
 
 > Format: screen-recording of the real interface, plain captions, a calm low synth bed. No voiceover
-> required — text-on-screen carries it. Every claim is real, so film each row off the running product.
+> required — text-on-screen carries it. "Take" is a clip of `node scripts/hud_footage.mjs` with its
+> source, or a recording made by hand. Record with `--seconds 16`, the longest use of one clip. Page names
+> are in italics; the words a page draws are in quotes; the phone's buttons are in bold. A demo
+> take keeps the demo notice in frame.
 
-| Time | On screen | Caption |
-|------|-----------|---------|
-| 0:00–0:04 | Black. A single cyan cursor blinks. | `Every AI assistant wants your data in someone else's cloud.` |
-| 0:04–0:08 | Today fades up: the day, the conversation, the docket. | `This one doesn't.` |
-| 0:08–0:16 | The agents page; names in view: Friday, Pepper, Vision, Frigga… | `16 specialist agents. One system, on YOUR hardware.` |
-| 0:16–0:24 | Morning brief slides in; a task auto-completes silently; one escalates. | `It works while you sleep — and asks you only when it matters.` |
-| 0:24–0:32 | Telegram card → *Arată cererea* shows the whole request → tap *Approve once* → the task clears. | `Read it, then approve it. You decide what goes ahead.` |
-| 0:32–0:40 | Trust Center: the record reads "Chain intact". | `Every action governed. Every action on the record.` |
-| 0:40–0:48 | Trust Center: the count of runs sent to local runners. | `No cloud model until you connect one.` |
-| 0:48–0:54 | Frigga's family page, "Local-only space". | `The family agent never uses a cloud model. Enforced in code.` |
-| 0:54–0:60 | Cut to the wordmark. | `Nerva. The AI that works while you sleep. — $0/month. Self-hosted. Yours.` |
+| Time | On screen | Take | Caption |
+|------|-----------|------|---------|
+| 0:00–0:04 | The caption alone, on plain Carbon. | title card | `Every AI assistant wants your data in someone else's cloud.` |
+| 0:04–0:08 | *Today* fades up: the day, the conversation, the docket. | `hero`, live | `This one doesn't.` |
+| 0:08–0:16 | The *Agents* page, *Roster*; names in view: Friday, Pepper, Vision, Frigga. | by hand | `16 specialist agents. One system, on YOUR hardware.` |
+| 0:16–0:24 | *Autonomy*: the "Morning brief", then the "Observer log". | `governed-autonomy`, demo | `It works while you sleep — and asks you only when it matters.` |
+| 0:24–0:32 | The phone: the Telegram card for a file delete, your tap on **Arată cererea**, the whole request, your tap on **Approve once**. Cut to *Files*: the file is gone. | by hand | `Read it, then approve it. You decide what goes ahead.` |
+| 0:32–0:40 | *Trust*: the record reads "Chain intact". | `trust-center`, live | `Every action governed. Every action on the record.` |
+| 0:40–0:48 | *Trust*: "Where work ran", the runs "sent to local runners". | `trust-center`, live | `No cloud model until you connect one.` |
+| 0:48–0:54 | *Frigga · Family*: the banner "Local-only space". | `strict-local`, demo | `The family agent never uses a cloud model. Enforced in code.` |
+| 0:54–0:60 | The wordmark. | title card | `Nerva. The AI that works while you sleep. — $0/month. Self-hosted. Yours.` |
 
-**15-second cut** (for vertical/Reels): use rows 0:00–0:08, 0:24–0:32, 0:54–0:60.
+`FOOTAGE_RUNBOOK.md` has the exact steps of the phone take (its section 6.3) and says why a clip needs the
+source given here.
+
+**15-second cut** (for vertical/Reels): rows 0:00–0:08, then five seconds of 0:24–0:32 and two of the
+wordmark.
 
 ---
 
@@ -129,12 +136,15 @@ Add a "Watch the 60s video" button only once the video exists.
 
 ## 6. Asset shot list (for whoever produces the visuals)
 
-Capture these from the running product (they read as "real product", which is the whole brand):
-1. **Hero** — Today at rest: the day, the conversation and the docket. (Social preview + README hero.)
-2. **Trust Center** — the record reading "Chain intact" + the count of runs sent to local runners.
-3. **A governed-autonomy moment** — the Telegram approve/reject card next to the task it gates.
-4. **The morning brief** — a prioritized digest, to sell proactivity.
-5. **Frigga / strict-local badge** — the privacy proof point.
+Capture these from the running product (they read as "real product", which is the whole brand). They are
+the five clips `node scripts/hud_footage.mjs` records, in its order; `FOOTAGE_RUNBOOK.md` says which need
+real data and which the demo sample:
+1. `hero` — *Today* at rest: the day, the conversation and the docket. (Social preview + README hero.)
+2. `trust-center` — *Trust*: the record reading "Chain intact" + the runs "sent to local runners".
+3. `governed-autonomy` — *Autonomy*: the "Morning brief", the "Observer log" and the "Autonomy mode". The
+   approval itself is recorded by hand: one delete waiting on *Home*, and its card on the phone.
+4. `morning-brief` — *Vision · Knowledge*: the "Research queue" and the "Daily digest".
+5. `strict-local` — *Frigga · Family*: the banner "Local-only space", the privacy proof point.
 
 > Reuse rule: never stage fake data for a shot. Demo mode is clearly badged; use it, or use real
 > data. The honesty *is* the marketing.

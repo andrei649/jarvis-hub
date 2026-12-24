@@ -66,7 +66,7 @@ if (args.seconds !== null && !(Number(args.seconds) >= 1)) {
   process.exit(2);
 }
 
-// The bundle is what gets filmed. Fail with the fix rather than recording six clips
+// The bundle is what gets filmed. Fail with the fix rather than recording five clips
 // of the "HUD v2 not built" page, which would look plausible in a file listing.
 const BUNDLE = join(REPO, 'agents', 'web', 'v2', 'index.html');
 if (!existsSync(BUNDLE)) {
@@ -102,7 +102,7 @@ if (run.error) {
 /* Collect whatever actually landed. This runs even on a non-zero exit: a run where
    four shots recorded and one failed should still leave a manifest describing the
    four, and the exit code below still reports the failure. A manifest that quietly
-   claimed six would be worse than none. */
+   claimed five would be worse than none. */
 const shots = [];
 if (existsSync(OUT)) {
   for (const f of readdirSync(OUT).sort()) {
@@ -113,22 +113,26 @@ if (existsSync(OUT)) {
 }
 
 if (shots.length) {
+  // Clips of an earlier run stay in the folder, and the guide films some shots live and some
+  // in demo: each clip keeps its own source, and the folder is called by one only when all agree.
+  const sources = [...new Set(shots.map((s) => s.source))];
   writeFileSync(join(OUT, 'manifest.json'), JSON.stringify({
     // Not a repo artifact: e2e/artifacts/ is gitignored, so this stamp records when a
     // particular producer's clips were made, for their own bookkeeping.
     captured_at: new Date().toISOString(),
-    source: args.source,
+    source: sources.length === 1 ? sources[0] : 'mixed',
     exit_code: run.status,
     shots,
   }, null, 2) + '\n');
   console.log(`\n${shots.length} clip(s) in ${OUT}`);
   for (const s of shots) {
-    console.log(`  ${s.id.padEnd(20)} ${String(Math.round(s.bytes / 1024)).padStart(6)} KB  ${s.title}`);
+    console.log(`  ${s.id.padEnd(20)} ${String(Math.round(s.bytes / 1024)).padStart(6)} KB  ${String(s.source).padEnd(4)}  ${s.title}`);
   }
   console.log('\nReuse rule (TEASER_PACK.md §6): never stage fake data for a shot.');
-  console.log(args.source === 'demo'
-    ? 'These are DEMO clips — keep the "Demo sample on screen" notice in frame when you cut.'
-    : 'These are LIVE clips — they show this machine\'s real state, empty surfaces included.');
+  const demo = 'keep the "Demo sample on screen" notice in frame when you cut.';
+  if (sources.length > 1) console.log(`This folder holds live and demo clips. In the demo ones, ${demo}`);
+  else if (sources[0] === 'demo') console.log(`These are DEMO clips — ${demo}`);
+  else console.log('These are LIVE clips — they show this machine\'s real state, empty surfaces included.');
 } else {
   console.error('\nno clips were produced.');
 }

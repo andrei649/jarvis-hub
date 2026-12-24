@@ -22,6 +22,8 @@ TEASER = ROOT / "docs" / "marketing" / "TEASER_PACK.md"
 DESIGN_BRIEF = ROOT / "docs" / "marketing" / "DESIGN_BRIEF.md"
 RUNBOOK = ROOT / "docs" / "marketing" / "FOOTAGE_RUNBOOK.md"
 FOOTAGE_RUNNER = ROOT / "scripts" / "hud_footage.mjs"
+FOOTAGE_SPEC = ROOT / "frontend" / "e2e" / "footage.spec.ts"
+HUD_SRC = ROOT / "frontend" / "src"
 STATUS = json.loads((ROOT / "project-status.json").read_text(encoding="utf-8"))
 
 # The one address the page may leave its own folder for.
@@ -489,29 +491,190 @@ def test_landing_page_uses_brand_tokens_and_verified_copy():
         assert stale not in html
 
 
-def test_demo_shot_list_matches_teaser_pack_owner_scope():
-    shot_list = _read(SHOT_LIST)
-    shots = [
-        "Hero cockpit at rest",
-        "Trust Center",
-        "Governed-autonomy moment",
-        "Morning brief",
-        "Frigga strict-local badge",
+def _filmed() -> dict[str, dict[str, str]]:
+    """The shots the capture tool records, read from its own list: clip id to title and page."""
+    spec = _read(FOOTAGE_SPEC)
+    listed = spec.split("const SHOTS")[1].split("\n];")[0]
+    shots = {}
+    for entry in re.split(r"\n  (?=\{ id: ')", listed)[1:]:
+        shot_id = re.match(r"\{ id: '([\w-]+)'", entry)[1]
+        way = re.search(r"query: '([^']+)', command: '[^']+', path: '([^']+)', area: '(\w+)', mode: '(\w+)'", entry)
+        query, path, area, mode = way.groups() if way else ("", "/v2", "home", "cockpit")
+        shots[shot_id] = {"title": re.search(r"title: '([^']+)'", entry)[1],
+                          "query": query, "path": path, "area": area, "mode": mode}
+    return shots
+
+
+def _pages() -> tuple[dict[str, str], set[str]]:
+    """The interface's own page names: mode id to label, and every area, page and panel label."""
+    areas = _read(HUD_SRC / "nav" / "areas.ts")
+    modes = dict(re.findall(r"\bmode\('(\w+)', '([^']+)'", areas))
+    overview = set(re.findall(r"\bmode\('(\w+)', OVERVIEW\[0\]", areas))
+    area_names = dict(re.findall(r"\bid: '(\w+)', en: '([^']+)'", areas))
+    # An area whose first page is called "Overview" is known by the area's name.
+    modes.update({mode: area_names[mode] for mode in overview if mode in area_names})
+    panels = set(re.findall(r"\bpanel\('[\w-]+', '([^']+)'", areas))
+    return modes, set(modes.values()) | set(area_names.values()) | panels
+
+
+def _drawn() -> str:
+    """Every word the interface can draw (its source without the tests), on one line."""
+    sources = [path for path in HUD_SRC.rglob("*.ts*")
+               if ".test." not in path.name and "test" not in path.relative_to(HUD_SRC).parts[:-1]]
+    return " ".join(_read(path) for path in sources if path.name != "schema.gen.ts").casefold()
+
+
+def _table(text: str, first: str) -> list[dict[str, str]]:
+    """The rows of the Markdown table whose first column is called *first*, by column name."""
+    lines = text[text.index(f"| {first} |"):].split("\n\n")[0].splitlines()
+    cells = [[cell.strip() for cell in line.strip().strip("|").split("|")] for line in lines]
+    return [dict(zip(cells[0], row, strict=True)) for row in cells[2:]]
+
+
+def _script() -> list[dict[str, str]]:
+    return _table(_read(TEASER).split("## 3.")[1].split("\n## ")[0], "Time")
+
+
+def _clip(cell: str) -> str:
+    return re.match(r"`([\w-]+)`", cell)[1]
+
+
+def _on_screen() -> list[tuple[str, str]]:
+    """What the three guides say is on screen: (guide, the sentence)."""
+    section = _read(TEASER).split("## 6.")[1].split("\n\n> ")[0]
+    return [
+        *(("runbook", row["On screen"]) for row in _table(_read(RUNBOOK), "Clip")),
+        *(("shot list", row["On screen"]) for row in _table(_read(SHOT_LIST), "Clip")),
+        *(("script", row["On screen"]) for row in _script()),
+        *(("asset list", item) for item in re.split(r"\n(?=\d+\. )", section)[1:]),
     ]
 
-    for shot in shots:
-        assert shot in shot_list
-    # The teaser pack numbers the same shots, and the capture script films each of them.
-    section = _read(TEASER).split("## 6.")[1]
-    assert len(re.findall(r"^\d+\. \*\*", section, re.M)) == len(shots)
-    spec = _read(ROOT / "frontend" / "e2e" / "footage.spec.ts")
-    filmed = re.findall(r"^  \{ id: '([\w-]+)'", spec, re.M)
-    assert len(filmed) == len(shots)
-    for shot_id in filmed:
-        assert f"| `{shot_id}` |" in _read(RUNBOOK)
 
-    assert "Owner records the actual footage in M4" in shot_list
-    assert "Demo mode must be clearly badged" in shot_list
+def test_every_guide_lists_exactly_the_shots_the_tool_records():
+    filmed = _filmed()
+    assert len(filmed) == 5
+    runbook, shot_list = _table(_read(RUNBOOK), "Clip"), _table(_read(SHOT_LIST), "Clip")
+    section = _read(TEASER).split("## 6.")[1]
+    assert re.findall(r"^\d+\. `([\w-]+)`", section, re.M) == list(filmed)
+    modes, _names = _pages()
+    for rows in (runbook, shot_list):
+        assert [_clip(row["Clip"]) for row in rows] == list(filmed)
+        for row in rows:
+            shot = filmed[_clip(row["Clip"])]
+            assert row["Page"].endswith(f"*{modes[shot['mode']]}*"), row
+            assert shot["title"].startswith(modes[shot["mode"]]), shot
+    for row in runbook:
+        shot = filmed[_clip(row["Clip"])]
+        assert f"`{shot['path']}`" in row["Reached by"], row
+        assert not shot["query"] or f"*{shot['query']}*" in row["Reached by"], row
+    assert "Owner records the actual footage in M4" in _read(SHOT_LIST)
+    assert "Demo mode must be clearly badged" in _read(SHOT_LIST)
+
+
+def test_every_page_and_every_quoted_word_in_the_guides_is_in_the_interface():
+    """In the "On screen" column a page name is in italics and what the page draws is in quotes."""
+    _modes, names = _pages()
+    drawn = _drawn()
+    sentences = _on_screen()
+    assert len(sentences) == 5 + 5 + 9 + 5
+    for guide, sentence in sentences:
+        for page in re.findall(r"(?<!\*)\*([^*]+)\*(?!\*)", sentence):
+            assert page in names, (guide, page)
+        for words in re.findall(r'"([^"]+)"', sentence):
+            assert words.casefold() in drawn, (guide, words)
+    for old in ("cockpit", "neural mesh", "network brain", "ticker", "amber", "demo data", "dashboard"):
+        for guide, sentence in sentences:
+            assert old not in sentence.lower(), (guide, old)
+    for path in (RUNBOOK, SHOT_LIST, TEASER, FOOTAGE_RUNNER):
+        assert "DEMO DATA" not in _read(path), path.name
+    notice = re.search(r"\bdemo: '(Demo sample on screen[^']+)'", _read(HUD_SRC / "frame" / "frame-strings.ts"))[1]
+    assert notice in re.sub(r"\s+", " ", _read(RUNBOOK))
+
+
+def test_the_script_films_only_recorded_clips_or_says_by_hand():
+    filmed = _filmed()
+    rows = _script()
+    assert [row["Time"][:4] for row in rows] == ["0:00", "0:04", "0:08", "0:16", "0:24", "0:32", "0:40", "0:48", "0:54"]
+    modes, _names = _pages()
+    seconds: dict[str, int] = {}
+    for row in rows:
+        if row["Take"] in ("title card", "by hand"):
+            continue
+        clip, source = re.fullmatch(r"`([\w-]+)`, (live|demo)", row["Take"]).groups()
+        assert f"*{modes[filmed[clip]['mode']]}*" in row["On screen"], row
+        assert source in _sources()[clip], row
+        start, end = (int(t.split(":")[0]) * 60 + int(t.split(":")[1]) for t in row["Time"].split("–"))
+        seconds[clip] = seconds.get(clip, 0) + end - start
+    # The phone's buttons are those of the runbook's recipe, whose own test presses them.
+    recipe = _read(RUNBOOK).split("### §6.3")[1].split("\n## ")[0]
+    (phone,) = [row["On screen"] for row in rows if row["Time"].startswith("0:24")]
+    buttons = re.findall(r"\*\*([^*]+)\*\*", phone)
+    assert buttons == ["Arată cererea", "Approve once"] and all(button in recipe for button in buttons)
+    # The takes have to be long enough for the script.
+    advised = int(re.search(r"--seconds (\d+)", _read(TEASER).split("## 3.")[1])[1])
+    assert advised == max(seconds.values())
+
+
+def _sources() -> dict[str, set[str]]:
+    """The sources in which a clip shows what the guides say, read from the interface's code.
+
+    A capability page is drawn on a real hub only when one of its keys is marked live
+    (frame/ModePage.tsx), so a key that nothing marks means the page films as its empty state.
+    """
+    live = _read(HUD_SRC / "api" / "live.ts")
+    keys = _read(HUD_SRC / "app.tsx").split("export const MODE_LIVE_KEYS")[1].split("};")[0]
+    keys += live.split("export const PREVIEW_MODE_LIVE_KEYS")[1].split("};")[0]
+    by_mode = {mode: re.findall(r"'(\w+)'", listed) for mode, listed in re.findall(r"(\w+): \[([^\]]+)\]", keys)}
+    marked = set(re.findall(r"\bmark\('(\w+)'\)", live))
+    trust = _read(HUD_SRC / "pages" / "TrustOverview.tsx")
+    assert "if (demo) { mark = 'idle'; word = s.chainDemo; line = s.demoLine; }" in trust
+    assert "{demo ? <p className=\"n-pgnote\">{s.whereDemo}</p>" in trust
+    # The hub answers the brief as one text and the observer as counts; the page wants lists.
+    assert "arr(brief, 'items', 'brief')" in live and "arr(obs, 'events', 'log', 'recent')" in live
+    # The knowledge page has no real research queue or digest: a real hub fills only "Saved".
+    knowledge = live.split("function kgToKnowledge")[1].split("\n}")[0]
+    assert "queue: []," in knowledge and "digest: []," in knowledge
+    sources = {}
+    for clip, shot in _filmed().items():
+        if shot["mode"] == "trust":
+            sources[clip] = {"live"}
+        elif shot["mode"] in ("autonomy", "knowledge") or not set(by_mode.get(shot["mode"], marked)) & marked:
+            sources[clip] = {"demo"}
+        else:
+            sources[clip] = {"live", "demo"}
+    return sources
+
+
+def test_the_guides_name_the_source_in_which_a_clip_shows_what_they_promise():
+    expected = _sources()
+    assert expected == {"hero": {"live", "demo"}, "trust-center": {"live"}, "governed-autonomy": {"demo"},
+                        "morning-brief": {"demo"}, "strict-local": {"demo"}}
+    for path in (RUNBOOK, SHOT_LIST):
+        for row in _table(_read(path), "Clip"):
+            assert set(row["Source"].split(" or ")) == expected[_clip(row["Clip"])], (path.name, row)
+
+
+async def test_a_real_hub_answers_neither_a_brief_nor_an_observer_list_to_the_autonomy_page(tmp_path, monkeypatch):
+    """Why the autonomy clip needs the demo source. When the hub answers lists, this fails."""
+    from types import SimpleNamespace
+
+    from agents.core.autonomy.observer import ProactiveObserver
+    from agents.core.autonomy.queue import TaskQueue
+    from agents.core.routers import autonomy as router
+
+    monkeypatch.setenv("JARVIS_HOME", str(tmp_path))
+    queue = TaskQueue(str(tmp_path / "queue.db"))
+    queue.initialize()
+    orch = SimpleNamespace(autonomy_queue=queue, observer=ProactiveObserver(None, probes=[]),
+                           get_setting=lambda _key, default=None: default)
+    monkeypatch.setattr(router, "get_orch", lambda: orch)
+    try:
+        brief = json.loads((await router.autonomy_brief()).body)
+        observer = json.loads((await router.autonomy_observer_status()).body)
+    finally:
+        queue.close()
+    assert brief["text"] and not {"items", "brief"} & set(brief)
+    assert "probes" in observer and not {"events", "log", "recent"} & set(observer)
 
 
 def test_landing_readme_documents_no_external_calls_contract():
@@ -551,3 +714,36 @@ def test_the_footage_runner_starts_playwright_without_npx(tmp_path):
     missing = film()
     assert missing.returncode == 1
     assert "npm ci" in missing.stderr
+
+
+def test_the_manifest_keeps_live_and_demo_clips_apart(tmp_path):
+    """The guides film some clips live and some in demo, into one folder: each keeps its source."""
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node is not installed")
+    runner = tmp_path / "scripts" / "hud_footage.mjs"
+    bundle = tmp_path / "agents" / "web" / "v2" / "index.html"
+    cli = tmp_path / "frontend" / "node_modules" / "@playwright" / "test" / "cli.js"
+    clips = tmp_path / "frontend" / "e2e" / "artifacts" / "footage"
+    for path in (runner, bundle, cli, clips / "manifest.json"):
+        path.parent.mkdir(parents=True)
+    shutil.copyfile(FOOTAGE_RUNNER, runner)
+    bundle.write_text("<html></html>", encoding="utf-8")
+    cli.write_text("const id = process.argv[process.argv.indexOf('-g') + 1];\n"
+                   "require('fs').writeFileSync(`e2e/artifacts/footage/${id}.json`, JSON.stringify("
+                   "{ id, title: id, source: process.env.FOOTAGE_SOURCE, bytes: 2048 }));\n", encoding="utf-8")
+
+    def film(shot, source):
+        done = subprocess.run([node, str(runner), "--source", source, "--shot", shot], capture_output=True,
+                              text=True, encoding="utf-8", timeout=60, check=False)
+        assert done.returncode == 0, done.stderr
+        return done.stdout, json.loads((clips / "manifest.json").read_text(encoding="utf-8"))
+
+    said, manifest = film("trust-center", "live")
+    assert manifest["source"] == "live" and "LIVE clips" in said
+    said, manifest = film("strict-local", "demo")
+    assert manifest["source"] == "mixed"
+    assert {shot["id"]: shot["source"] for shot in manifest["shots"]} == {"trust-center": "live", "strict-local": "demo"}
+    assert re.search(r"strict-local .*demo", said) and re.search(r"trust-center .*live", said)
+    assert "These are DEMO clips" not in said and "These are LIVE clips" not in said
+    assert "Demo sample on screen" in said

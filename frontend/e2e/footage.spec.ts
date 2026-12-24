@@ -30,7 +30,7 @@
  *
  * Gated behind FOOTAGE=1 — `playwright.config.ts` registers the `footage` project
  * only when that is set, and every other project ignores this file. It is never
- * part of `npm run e2e`, the PR lane, or the nightly soak: recording video for six
+ * part of `npm run e2e`, the PR lane, or the nightly soak: recording video for five
  * shots is minutes of wall clock and tens of MB of artifacts, and it gates nothing.
  */
 import { test, expect, type Page } from '@playwright/test';
@@ -75,17 +75,18 @@ const SHOTS: Array<{ id: string; find: Way | null; title: string; teaser: string
     teaser: '§6.1 Hero — Today at rest: the day, the conversation and the docket side by side. '
       + '(The agent network brain is Cinema\'s alone since the Ledger cutover.)' },
   { id: 'trust-center', find: { query: 'Trust', command: 'area:trust', path: '/v2/trust', area: 'trust', mode: 'trust' },
-    title: 'Trust Center',
+    title: 'Trust · the record',
     teaser: '§6.2 the record\'s verdict + how many runs went to local runners, a count with its basis '
       + '(the Ledger retired the "no tampering detected" line and the %-local meter).' },
   { id: 'governed-autonomy', find: { query: 'Autonomy', command: 'page:mode:autonomy', path: '/v2/autonomy', area: 'work', mode: 'autonomy' },
-    title: 'Autonomy · approval queue',
-    teaser: '§6.3 a governed-autonomy moment — the HUD half; the Telegram card is a device capture.' },
+    title: 'Autonomy · morning brief + observer log',
+    teaser: '§6.3 the brief, the log and the approval mode. No approval queue is on this page: the '
+      + 'approval is recorded by hand (docs/marketing/FOOTAGE_RUNBOOK.md §6.3).' },
   { id: 'morning-brief', find: { query: 'Knowledge', command: 'page:mode:knowledge', path: '/v2/knowledge', area: 'agents', mode: 'knowledge' },
-    title: 'Knowledge · research queue + daily digest',
-    teaser: '§6.4 the morning brief — a prioritized digest, to sell proactivity.' },
+    title: 'Vision · Knowledge · research queue + daily digest',
+    teaser: '§6.4 Vision\'s research. The morning brief itself is on Autonomy (§6.3).' },
   { id: 'strict-local', find: { query: 'Family', command: 'page:mode:family', path: '/v2/family', area: 'agents', mode: 'family' },
-    title: 'Family · local-only',
+    title: 'Frigga · Family · local-only',
     teaser: '§6.5 the strict-local / Frigga badge — the privacy proof point.' },
 ];
 

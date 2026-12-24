@@ -7,18 +7,25 @@ static landing page.
 Owner records the actual footage in M4. Demo mode must be clearly badged whenever the shot is not
 captured from real product data.
 
-| Shot | Capture | Notes |
-|------|---------|-------|
-| Hero cockpit at rest | Today at rest: the day, the conversation and the docket side by side | Use for the first landing/social hero image. |
-| Trust Center | The record reads "Chain intact", with the count of runs sent to local runners visible | This is the governance proof point. |
-| Governed-autonomy moment | One task waiting in the approval queue, you approving it, the task finishing | The action must visibly wait for approval. Recorded by hand: see `docs/marketing/FOOTAGE_RUNBOOK.md`. |
-| Morning brief | Prioritized digest, follow-ups, and one concrete next action | Sells proactivity without pretending the system did invisible magic. |
-| Frigga strict-local badge | Family page with the "Local-only space" banner visible | Privacy proof point; do not show personal family data unless owner-approved. |
+These are the five clips `node scripts/hud_footage.mjs` records. "On screen" gives the words the page
+draws, some of them in capitals. How to run it, and why each clip needs its source:
+`docs/marketing/FOOTAGE_RUNBOOK.md`.
+
+| Clip | Page | On screen | Source | Notes |
+|------|------|-----------|--------|-------|
+| `hero` | *Home*, *Today* | The day, the conversation and the docket side by side | live or demo | Use for the first landing/social hero image. |
+| `trust-center` | *Trust* | "Chain intact", and under "Where work ran" the runs "sent to local runners" | live | This is the governance proof point. |
+| `governed-autonomy` | *Work*, *Autonomy* | "Morning brief", "Observer log" and "Autonomy mode" | demo | Sells proactivity. It shows no approval; that one is filmed by hand, see below. |
+| `morning-brief` | *Agents*, *Vision · Knowledge* | "Research queue", "Daily digest" and "Saved" | demo | Vision's research, despite the clip's name. |
+| `strict-local` | *Agents*, *Frigga · Family* | The banner "Local-only space" | demo | Privacy proof point; do not show personal family data unless owner-approved. |
+
+Three more takes are recorded by hand: one action waiting for you, your approval on the phone, and the
+*Agents* page. The first two are in the runbook's section 6.3, step by step.
 
 ## Capture rules
 
-- Use real HUD data whenever possible.
+- Use real data wherever the table says live.
 - If demo mode is used, keep the "Demo sample on screen" notice visible for the entire shot.
 - Do not stage fake private data.
-- Do not crop away the approval, audit, local-runner, or strict-local proof points.
+- Do not crop away the demo notice or the approval, audit, local-runner, or strict-local proof points.
 - Keep captions calm and specific: no hype words, no claims that are not present in the repo.

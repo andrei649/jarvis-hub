@@ -81,9 +81,8 @@ Single page, top-to-bottom:
 6. Footer: `Self-host: INSTALL.bat / install.sh · github.com/andrei649/jarvis-hub · $0/month`.
 
 ### D. Teaser GIF / 60s video — storyboard is in `TEASER_PACK.md` §3
-Screen-record the real interface (Ledger, Carbon). The shot list is in `TEASER_PACK.md` §6 (its
-shots of the old cockpit, the network brain and the ticker need re-shooting on Today). Captions in
-Barlow, sentence case, appearing whole rather than typed on; vermilion only on the moment the owner
+Screen-record the real interface (Ledger, Carbon). The shot list is in `TEASER_PACK.md` §6 and
+the way to record it in [`FOOTAGE_RUNBOOK.md`](FOOTAGE_RUNBOOK.md). Captions in Barlow, sentence case, appearing whole rather than typed on; vermilion only on the moment the owner
 signs. Calm synth bed, no voiceover needed.
 
 ### E. Carousel (5 cards, `1080 × 1350` portrait) — for the launch-day thread
