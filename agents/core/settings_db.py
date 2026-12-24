@@ -746,8 +746,18 @@ class SettingsUnreadable(RuntimeError):
     """The persisted settings store could not be read safely."""
 
 
+#: The last ``DB_PATH`` and where it leads: every read asks several times, and following the path is
+#: half of what a read costs.
+_path_key: tuple[str, str] | None = None
+
+
 def _db_path_key() -> str:
-    return str(DB_PATH.resolve())
+    global _path_key
+    path = str(DB_PATH)
+    known = _path_key
+    if known is None or known[0] != path or not os.path.isabs(path):
+        known = _path_key = (path, str(DB_PATH.resolve()))
+    return known[1]
 
 
 def _read_persisted_values() -> dict[tuple[str, str], Any] | None:

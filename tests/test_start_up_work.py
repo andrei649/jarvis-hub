@@ -190,11 +190,16 @@ async def test_a_plain_probe_does_not_load_certificates_and_a_tls_probe_still_ve
 def test_forty_reads_cost_far_less_than_forty_whole_checks(store, monkeypatch):
     _settle(store, monkeypatch)
     settings_db.get_value("system", "autonomy_tick")
-    started = time.process_time()
-    for _ in range(40):
-        settings_db._read_persisted_values()
-    whole = time.process_time() - started
-    started = time.process_time()
-    for _ in range(40):
-        settings_db.get_value("system", "autonomy_tick")
-    assert time.process_time() - started < whole / 2
+
+    def cost(read):
+        """The cheapest of five rounds, in this thread's own time: a busy machine cannot decide it."""
+        rounds = []
+        for _ in range(5):
+            started = time.thread_time()
+            for _ in range(40):
+                read()
+            rounds.append(time.thread_time() - started)
+        return min(rounds)
+
+    whole = cost(settings_db._read_persisted_values)
+    assert cost(lambda: settings_db.get_value("system", "autonomy_tick")) < whole / 2
