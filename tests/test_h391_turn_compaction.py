@@ -238,7 +238,8 @@ def test_rolling_micro_summary_defrag_rebuilds_from_original_covered_turns():
     summary = compressor.micro_summary(turns, prior="stale " * 1000,
                                        new_turns=turns[-2:], defrag_threshold_tokens=100)
     assert "stale stale" not in summary
-    assert "new ask" in summary
+    assert "new ask" not in summary             # user messages stay in the prompt as they were sent
+    assert "first answer" in summary
     assert "new answer" in summary
 
 

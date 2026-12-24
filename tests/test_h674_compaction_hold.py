@@ -248,6 +248,36 @@ async def test_a_failure_within_the_hold_reaches_the_caller():
         await SummaryHold().wait("s", boom, 1.0, lambda _s: None)
 
 
+async def test_a_failure_pauses_the_conversation_it_happened_in_and_no_other():
+    now = [0.0]
+    hold, calls = SummaryHold(clock=lambda: now[0]), []
+
+    async def boom():
+        calls.append(1)
+        raise RuntimeError("HTTP 503")
+
+    with pytest.raises(RuntimeError, match="503"):
+        await hold.wait("s", boom, 1.0, lambda _s: None)
+    with pytest.raises(ch.SummaryPaused):
+        await hold.wait("s", boom, 1.0, lambda _s: None)
+    assert calls == [1]
+    assert await hold.wait("other", lambda: _slow(0, "theirs"), 1.0, lambda _s: None) == "theirs"
+    now[0] = ch.FAILURE_PAUSE
+    assert await hold.wait("s", lambda: _slow(0, "back"), 1.0, lambda _s: None) == "back"
+
+
+async def test_a_failure_after_the_turn_went_on_pauses_too():
+    hold = SummaryHold()
+
+    async def late_boom():
+        await asyncio.sleep(0.03)
+        raise RuntimeError("HTTP 503")
+
+    assert await hold.wait("s", late_boom, 0.0, lambda _s: None) is None
+    await asyncio.sleep(0.08)
+    assert hold.paused("s")
+
+
 async def test_aclose_stops_what_is_still_being_written():
     hold, late, closed = SummaryHold(), [], []
 
@@ -452,6 +482,63 @@ async def test_the_idle_setting_reaches_the_summarizer():
         reset_turn_notices(token)
     assert time.monotonic() - started < 1.5, "cut at 0.1 s quiet, well inside the 5 s hold"
     assert "[summary of earlier conversation]" in out and notices == [], "a failed summary is the digest, not a deferral"
+
+
+@pytest.mark.parametrize("status", [500, 503])
+async def test_a_local_server_error_leaves_no_digest_to_build_on_and_is_not_repeated_each_turn(status):
+    """D43, down to the wire: the real LM Studio adapter over a server that answers *status*."""
+    import httpx
+
+    from agents.core.llm.base import LMStudioBackend
+
+    asked, up = [], [False]
+
+    async def serve(request):
+        asked.append(json.loads(request.content)["messages"][-1]["content"])
+        if not up[0]:
+            return httpx.Response(status, json={"error": "down"})
+        frame = {"choices": [{"delta": {"content": "Historical context: back."}, "finish_reason": "stop"}]}
+        return httpx.Response(200, text=f"data: {json.dumps(frame)}\n\ndata: [DONE]\n\n")
+
+    now, backend = [0.0], LMStudioBackend("http://127.0.0.1:1234")
+    await backend.client.aclose()
+    backend.client = httpx.AsyncClient(base_url="http://127.0.0.1:1234", transport=httpx.MockTransport(serve))
+    try:
+        o = _orch(_long(10, "Old"), backend)
+        o._summary_holds = SummaryHold(clock=lambda: now[0])
+        for n in range(3):
+            out = await o._history_for_prompt(10)
+            assert "[summary of earlier conversation]" in out and o._ctx_summary_cache == {}
+            o.memory.turns = o.memory.turns + _long(2, f"Missed-{n}")
+        failed = len(asked)
+        up[0], now[0] = True, ch.FAILURE_PAUSE
+        out = await o._history_for_prompt(10)
+    finally:
+        await backend.client.aclose()
+    # The adapter may try one request again on its own; the turns after it asked nothing.
+    assert failed <= 2 and len(asked) == failed + 1
+    assert "Historical context: back." in out
+    # Every turn since the first missed one is read, those that left the window included.
+    assert all(f"Old {n}." in asked[-1] for n in range(10)) and "Missed-0 0." in asked[-1]
+
+
+async def test_a_summary_of_turns_that_were_undone_is_not_built_on():
+    backend = _Local(0.0)
+    o = _orch(_long(10, "Old"), backend)
+    await o._history_for_prompt(10)
+    assert o._ctx_summary_cache["s"]["summary"] == backend.text
+    o.memory.turns = _long(10, "New")
+    backend.text = "Historical context: the new one."
+    seen = []
+    real = backend.generate_stream
+
+    async def spy(model, prompt, **kwargs):
+        seen.append(prompt)
+        return await real(model, prompt, **kwargs)
+
+    backend.generate_stream = spy
+    assert backend.text in await o._history_for_prompt(10)
+    assert len(seen) == 1 and "the real summary" not in seen[0] and "New 0." in seen[0]
 
 
 async def test_a_summary_in_time_is_used_as_before():

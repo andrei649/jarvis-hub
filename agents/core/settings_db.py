@@ -436,7 +436,7 @@ DEFAULTS: list[dict[str, Any]] = [
     dict(category="memory",  key="compression_max_attempts", value=3,             label="Maximum compaction attempts before provider evidence (1-10)", kind="number"),
     dict(category="memory",  key="compression_preflight_timeout_seconds", value=120, label="Maximum seconds for one context compaction pass", kind="number"),
     dict(category="memory",  key="compression_idle_after_seconds", value=0,        label="Compact on session resume after idle seconds (0 = off)", kind="number"),
-    dict(category="memory",  key="compression_micro_compact", value=False,         label="Roll older exchanges into a durable prompt summary after a turn", kind="toggle"),
+    dict(category="memory",  key="compression_micro_compact", value=False,         label="Roll older replies into a durable prompt summary after a turn (your own messages stay word for word, up to half the compression budget)", kind="toggle"),
     dict(category="memory",  key="compression_micro_every_n_turns", value=1,       label="Post-turn micro-compaction cadence", kind="number"),
     dict(category="memory",  key="compression_micro_defrag_threshold_tokens", value=2000, label="Rolling summary defragmentation threshold (tokens)", kind="number"),
     # H427: fail closed when the pre-compression checkpoint did not land (Hermes compression.checkpoint_required).

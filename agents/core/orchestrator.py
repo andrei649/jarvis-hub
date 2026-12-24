@@ -7022,15 +7022,18 @@ class Orchestrator:
             if covered > len(turns) - 2:
                 return False
             threshold = self.get_setting("memory.compression_micro_defrag_threshold_tokens", 2000)
+            local = (self._compression_summarizer()
+                     if self.get_setting("memory.compression_summarizer", False) is True else None)
+            # Only replies are folded: the prompt takes the user's messages from the history.
             summary = ContextCompressor().micro_summary(
                 turns[protected:covered], prior=previous["summary"] if previous else "",
                 new_turns=turns[covered - 2:covered],
-                defrag_threshold_tokens=threshold,
+                defrag_threshold_tokens=threshold, keep_prior=local is not None,
             )
             summary_tier = "local-digest"
-            if self.get_setting("memory.compression_summarizer", False) is True:
-                local = self._compression_summarizer()
-                if local is not None:
+            if local is not None:
+                holds = self._summary_holder()
+                if not holds.paused(sid):
                     from .compaction_hold import HOLD_SETTING, hold_seconds
 
                     source = ContextCompressor(structured=True)
@@ -7045,7 +7048,9 @@ class Orchestrator:
                             summary_tier = getattr(local, "tier", "local-auxiliary")
                     except asyncio.CancelledError:
                         raise
-                    except Exception:
+                    except Exception as exc:
+                        if not isinstance(exc, TimeoutError):      # slow is not down
+                            holds.failed(sid)
                         logger.warning("micro summary used local digest after auxiliary failure")
             clock = await asyncio.to_thread(cp.clock_snapshot, sid)
             if clock is None or clock.instance_id != document.get("instance_id"):
@@ -7435,24 +7440,36 @@ class Orchestrator:
 
         return _summarize
 
-    def _summary_gate(self, sid: str, cache: dict, prior, *, tainted: bool = False):
-        """H674 — the bounded hold for this turn's LLM summary (see ``compaction_hold``).
-
-        A summary that lands after the turn went on seeds this session's merge prior —
-        only if no newer turn has replaced the prior this one started from — and is
-        never published through the compaction clock: no prompt was built from it."""
-        from .compaction_hold import HOLD_SETTING, SummaryHold, hold_seconds
+    def _summary_holder(self):
+        """This hub's one record of summaries being written and of conversations that wait
+        after a failed one (``compaction_hold``)."""
+        from .compaction_hold import SummaryHold
 
         holds = getattr(self, "_summary_holds", None)
         if holds is None:
             holds = self._summary_holds = SummaryHold()
+        return holds
+
+    def _summary_gate(self, sid: str, cache: dict, prior, *, tainted: bool = False, through=None):
+        """H674 — the bounded hold for this turn's LLM summary (see ``compaction_hold``).
+
+        A summary that lands after the turn went on seeds this session's merge prior —
+        only if no newer turn has replaced the prior this one started from — and is
+        never published through the compaction clock: no prompt was built from it.
+        *through* names the last turn a summary of that many older turns covers."""
+        from .compaction_hold import HOLD_SETTING, hold_seconds
+
+        holds = self._summary_holder()
         hold = hold_seconds(self.get_setting(HOLD_SETTING, 10))
 
         async def gate(make, covered):
+            last = through(covered) if through is not None else None
+
             def seed(summary: str) -> None:
                 if cache.get(sid) is prior:
-                    cache[sid] = {"summary": summary, "covered": covered,
+                    cache[sid] = {"summary": summary, "covered": covered, "through": last,
                                   "summary_tainted": tainted}
+                    self.__dict__.get("_ctx_summary_unread", {}).pop(sid, None)
                     logger.info("deferred compaction summary landed; it seeds the next turn")
 
             return await holds.wait(sid, make, hold, seed)
@@ -7591,6 +7608,7 @@ class Orchestrator:
         if not await session_access.still_the_guests(self, sid):
             return ""        # H435: the owner has written here since this guest's step was let in
         await prepare_continuation_turn(self, sid)
+        from .compaction_hold import reach_back, turn_mark
         from .foreign_history import render_summary, render_turn
         tainted_history = sid in getattr(getattr(self.memory, "conversation", None), "foreign_origins", {})
         manager = getattr(self, "checkpoints", None)
@@ -7624,12 +7642,6 @@ class Orchestrator:
                 f"{sid}:{len(source_turns)}:{current_user.get('timestamp', '')}:"
                 f"{current_user.get('content', '')}".encode()).hexdigest()
             source_turns[-1] = current_user
-        if micro is not None:
-            protected, covered = micro["protected_count"], micro["covered_count"]
-            turns = [*turns[:protected],
-                     {"role": "assistant", "agent_id": "summary",
-                      "content": micro["summary"], "synthetic_summary": True},
-                     *turns[covered:]]
         # H673 — where measurement stops and estimation resumes on the next turn.
         self._ctx_turns_at_build = len(turns)
         if not turns:
@@ -7644,16 +7656,28 @@ class Orchestrator:
         cache = getattr(self, "_ctx_summary_cache", None)
         if cache is None:
             cache = self._ctx_summary_cache = {}
-        prior = cache.get(sid) if summarizer is not None and micro is None else None
-        if tainted_history and prior is not None and prior.get("summary_tainted") is not True:
-            prior = None
+        entry = cache.get(sid) if summarizer is not None and micro is None else None
+        # D43: the first turn no summary covers, while a conversation has no good one yet.
+        unread = self.__dict__.setdefault("_ctx_summary_unread", {})
+        good = entry
+        if tainted_history and good is not None and good.get("summary_tainted") is not True:
+            good = None
+        rows_in_play: list[dict] = []      # what the summary being asked for was made from
+
+        def through(covered: int) -> str | None:
+            """The mark of the last turn a summary of *covered* older rows reaches."""
+            at = int(policy.protect_head) + covered - 1
+            if not 0 <= at < len(rows_in_play) or rows_in_play[at].get("synthetic_summary"):
+                return None
+            return turn_mark(rows_in_play[at])
         compressor = ContextCompressor(
             summarizer=summarizer,
             max_tokens=int(self.get_setting("memory.compression_max_tokens", 2000)),
             keep_first=int(self.get_setting("memory.compression_keep_first", 0) or 0),
             structured=summarizer is not None,
             checkpoint=_precompress_checkpoint(self, sid),   # H427
-            gate=self._summary_gate(sid, cache, prior, tainted=tainted_history) if summarizer is not None else None,   # H674
+            gate=(self._summary_gate(sid, cache, entry, tainted=tainted_history, through=through)
+                  if summarizer is not None else None),   # H674
             untrusted_history=tainted_history,
         )
         # The compaction path knows the model's own window, so a long run on a
@@ -7689,9 +7713,14 @@ class Orchestrator:
                 policy = replace(policy, output_reserve=cloud_cap(
                     self.get_setting("llm.max_tokens", 0)
                 ))
+        threshold = min(
+            compressor.max_tokens if compressor.max_tokens > 0 else policy.window(model),
+            max(1, int(policy.soft * policy.window(model))),
+        )
         if micro is not None:
-            policy = replace(policy, protect_head=max(policy.protect_head,
-                                                      micro["protected_count"] + 1))
+            turns, pinned = compressor.micro_view(turns, micro, threshold)
+            self._ctx_turns_at_build = len(turns)
+            policy = replace(policy, protect_head=max(policy.protect_head, pinned))
         anchor = (None if micro is not None else shared_anchor) if shared_budget is not None else (
             None if micro is not None or pinned_window is not None else self._usage_anchor(len(turns)))
         from .turn_compaction import (active_compaction, idle_should_compact,
@@ -7700,10 +7729,6 @@ class Orchestrator:
         turn_state = active_compaction()
         if turn_state is not None and turn_state.session_id != sid:
             turn_state = None
-        threshold = min(
-            compressor.max_tokens if compressor.max_tokens > 0 else policy.window(model),
-            max(1, int(policy.soft * policy.window(model))),
-        )
         pressure = compressor._used(turns, anchor)
         idle = False
         if turn_state is not None:
@@ -7726,6 +7751,17 @@ class Orchestrator:
                         floor_tokens=max(1, threshold // 2),
                         cooldown=turn_state.attempts.completed_pending,
                     )
+        prior = None
+        if summarizer is not None and micro is None and (
+                idle or policy.tier(pressure, model) == "summarize"
+                or 0 < compressor.max_tokens < pressure):
+            # A turn no summary has read may have left the window: it is compacted with it.
+            missed = unread.get(sid) if good is None else None
+            if good is not None or missed is not None:
+                turns, prior = reach_back(await self.memory.get_history(sid, None), turns, good, missed,
+                                          int(policy.protect_head))
+                pressure = compressor._used(turns, anchor)
+        rows_in_play = turns
         preflight = (turn_state is not None and turn_state.enabled
                      and preflight_worth_estimating(
                          turns, threshold_tokens=threshold,
@@ -7734,6 +7770,8 @@ class Orchestrator:
                      ) and pressure >= threshold)
         attempt_needed = bool(preflight or idle)
         async def bounded_compact(rows, *, retry=False, **kwargs):
+            nonlocal rows_in_play
+            rows_in_play = rows
             value = self.get_setting("memory.compression_preflight_timeout_seconds", 120)
             timeout = float(value) if type(value) in (int, float) and 0 < value <= 600 else 120.0
             args = ({**compact_args, "prior": None, "anchor": None} if retry else compact_args)
@@ -7836,7 +7874,9 @@ class Orchestrator:
             # may be); a prompt that cannot fit unsummarised is refused rather than sent over
             # the window.
             raise CompactionClockRefused(CONTEXT_REFUSED_REPLY)
+        original = turns
         def publish():
+            nonlocal rows_in_play
             if result["compressed"] and snapshot is not None:
                 # This synchronous CAS and publication have no cancellation point between
                 # them. A stale/failed commit cannot publish an unaccepted summary.
@@ -7858,14 +7898,26 @@ class Orchestrator:
                             "memory.compression_max_turn_hold_seconds",
                             "the digest" if result["summary"] else "its turns verbatim")
                 record_turn_notice(NOTICE_CODE, DEFERRED_NOTICE)
+            elif result.get("summary_failed"):
+                # D43 — this turn used a digest. It is not a summary to build on: the last
+                # good one stays, and the turns it does not cover are read again later.
+                logger.info("the conversation summary failed; the last good one is kept")
             elif summarizer is not None and result["compressed"]:
                 # Iterative merge state (bounded: one entry per live session key).
                 if not attempt_needed or accepted_on_original:
+                    rows_in_play = original
                     cache[sid] = {"summary": result["summary"],
                                   "covered": result["covered"],
+                                  "through": through(int(result["covered"])),
                                   "summary_tainted": tainted_history}
+                    unread.pop(sid, None)
                 else:
                     cache.pop(sid, None)  # Retry coverage is relative to its candidate.
+            if (micro is None and sid not in cache
+                    and (result.get("summary_failed") or result.get("summary_deferred"))):
+                first = int(policy.protect_head)
+                if sid not in unread and first < len(original):
+                    unread[sid] = turn_mark(original[first])
             if result["compressed"]:
                 # H672 — the commit is the boundary: the persona the next prompt is
                 # built from is re-read here, after the CAS above, never before it.

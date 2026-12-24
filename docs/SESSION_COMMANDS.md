@@ -215,6 +215,30 @@ without touching what is saved. `/compress --preview` tells you which of the thr
 next turn will do: nothing (below 60% of the window), drop older images (above 60%), or also
 summarise the older text (above 85%, keeping the first and the latest turns).
 
+### When the summary model does not answer
+
+With `memory.context_compression` and `memory.compression_summarizer` on, a model writes the
+summary of the older turns. If every model that may write it fails, the message is still
+answered: the request carries the last good summary and a short digest of the turns after it.
+Nerva then waits a minute before it asks for that conversation's summary again. The first
+summary after that starts from the last good one and reads the turns that were missed, also
+those that have left the `memory.context_window` meanwhile. When they do not fit the 12,000
+characters one summary request reads, long messages are cut to an equal share. The saved
+conversation is not touched. The last good summary is kept in memory only: after a restart
+the next summary starts again from the turns in the window.
+
+### Keep your own words, fold the older replies
+
+`memory.compression_micro_compact` folds one older exchange after each reply. Only the older
+replies become a summary. Your own older messages stay in the request word for word, newest
+first, in the room that the summary and the recent turns leave: at least an eighth and at most
+half of the compression budget (`memory.compression_max_tokens`, or less for a model with a
+small window). A message
+that does not fit is cut to its first 160 characters and marked `[message shortened]`. The
+summary says how many had no room even for that. Results of tools are not saved with a
+conversation, so there are none to fold here; inside a running turn the older ones are cut and
+the latest are kept.
+
 ### Keep what a summary replaces
 
 With `memory.context_compression` on, Nerva first copies the turns a summary is about to
