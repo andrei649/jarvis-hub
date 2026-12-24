@@ -3939,6 +3939,17 @@
    "required_when": "",
    "doc": ".env.example"
   },
+  "QDRANT_COLLECTION": {
+   "aliases": [],
+   "namespace": "other",
+   "type": "text",
+   "default": null,
+   "default_varies": false,
+   "section": "Search memory (optional)",
+   "purpose": "Each named profile has its own collection there. This names another one.",
+   "required_when": "",
+   "doc": ".env.example"
+  },
   "QDRANT_URL": {
    "aliases": [],
    "namespace": "other",
