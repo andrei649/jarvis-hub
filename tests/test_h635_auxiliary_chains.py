@@ -474,3 +474,21 @@ async def test_a_refused_request_lets_a_second_cloud_answer(desk):
     desk.answers["anthropic"] = answers_as(claude_sonnet_4_5="Adding small numbers")
     await desk.begin()
     assert desk.title() == "Adding small numbers"
+
+
+async def test_a_row_that_repeats_the_tasks_own_model_is_not_asked_again(desk):
+    await desk.save("oneshot", local("side-b"))
+    settings_db.put_category("llm", {"auxiliary_models": {"oneshot": "side-b"}})
+    for _ in range(2):                  # the second time it rests, and is asked once all the same
+        desk.sent.clear()
+        with pytest.raises(auxiliary_text.AuxiliaryBackendFailure):
+            await run_oneshot(desk.orch.llm_router, "text", purpose="h635")
+        assert desk.wires() == [("lm-studio", "side-b")]
+
+
+async def test_a_provider_that_refused_the_key_gets_the_text_once(desk):
+    await desk.save("session_title", claude_row(), claude_row("claude-sonnet-4-5"), local("side-b"))
+    desk.answers = {"anthropic": 401, "lm-studio": answers_as(side_b="Adding small numbers")}
+    await desk.begin()
+    assert desk.title() == "Adding small numbers" and "claude-sonnet-4-5" not in {row.model for row in desk.sent}
+    assert "refused the key" in (await desk.view("session_title"))["last"]["tried"][-1]["reason"]

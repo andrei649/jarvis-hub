@@ -3,6 +3,7 @@
 The order, the per-row checks and the consent are proven in ``test_h374_provider_chain.py``;
 this file proves the cooldown over the same real chat routes, adapters and quota file.
 """
+import asyncio
 import io
 import json
 
@@ -320,3 +321,59 @@ async def test_the_terminal_names_a_resting_model_and_asks_it_again(hub, monkeyp
     hub.sent.clear()
     hub.answers["anthropic"] = claude_answers
     assert (await hub.ask())["said"] == "claude answer" and hub.wires() == [("anthropic", CLAUDE)]
+
+
+@pytest.mark.parametrize("first", ["cloud", "local"])
+@pytest.mark.parametrize(("path", "tools"), [("/chat", False), ("/chat", True), ("/chat/stream", True)])
+async def test_a_model_the_turns_own_time_limit_cut_off_rests_too(hub, clock, monkeypatch, path, tools, first):  # noqa: F811
+    """The usual silence: the turn's limit is not longer than any provider's read timeout."""
+    if tools:
+        hub.tools([])
+    order(local_row())
+    if first == "local":
+        hub.orch.llm_router._claude_available = hub.orch.llm_router._cloud_available = False
+
+    async def silent(row):
+        if row.model == "backup":
+            return local_reply(stream=row.stream)
+        await asyncio.sleep(30)
+
+    hub.answers = {"anthropic": silent, "lm-studio": silent}
+    monkeypatch.setattr(type(hub.orch), "_agent_call_timeout", lambda self, **_: (limit, "flat"))
+    limit = 1.5
+    await hub.ask(path=path)
+    assert len(hub.sent) == 1                      # not asked twice for one message
+    limit = 60.0
+    hub.sent.clear()
+    second = await hub.ask(path=path)
+    assert second["said"] == "local answer" and hub.wires() == [("lm-studio", "backup")]
+
+
+async def test_a_turn_someone_stopped_starts_no_rest(hub, clock):  # noqa: F811
+    order(local_row())
+    asked = asyncio.Event()
+
+    async def silent(row):
+        asked.set()
+        await asyncio.sleep(30)
+
+    hub.answers = {"anthropic": silent}
+    turn = asyncio.create_task(hub.ask())
+    await asyncio.wait_for(asked.wait(), 20)
+    turn.cancel()
+    await asyncio.gather(turn, return_exceptions=True)
+    assert model_rests.Rests().names() == []
+
+
+async def test_a_model_cut_off_after_the_rest_of_the_turn_used_the_time_does_not_rest(hub, clock, monkeypatch):  # noqa: F811
+    hub.tools([])
+    order(local_row())
+
+    async def claude(row):
+        await asyncio.sleep(1.2 if len(hub.sent) == 1 else 30)
+        return claude_reply(call=("call-1", "stamp"))
+
+    hub.answers = {"anthropic": claude}
+    monkeypatch.setattr(type(hub.orch), "_agent_call_timeout", lambda self, **_: (2.0, "flat"))
+    await hub.ask()
+    assert len(hub.sent) == 2 and model_rests.Rests().names() == []

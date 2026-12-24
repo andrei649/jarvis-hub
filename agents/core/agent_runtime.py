@@ -948,6 +948,8 @@ class AgentToolRuntime:
                     exclude_human_wait=True,
                 )
             except _OwnedTimeout:
+                if local_order is not None:
+                    local_order.out_of_time = True      # H606: a model still being asked rests
                 return ToolLoopResult(_DEADLINE_REPLY, ToolLoopExitReason.DEADLINE)
             except ReplayRefused:
                 return ToolLoopResult(_CONTEXT_REPLY, ToolLoopExitReason.REPLAY_REFUSED)
@@ -1304,6 +1306,8 @@ class AgentToolRuntime:
                     # detached for good, their descriptors kept.
                     _bound_request_images(messages)
                     hidden = {"display_kind"} if images_supported else {"display_kind", "images"}
+                    if local_order is not None:
+                        local_order.asking()
                     turn = await backend.generate_tool_turn(
                         model=model,
                         messages=[{key: value for key, value in row.items() if key not in hidden}

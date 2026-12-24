@@ -69,6 +69,7 @@ from .model_roles import public_local_origin
 from .physical_local import physical_local_required, physical_local_scope
 from .provider_errors import (
     GEMINI_DEGRADED_REPLY,
+    ProviderFailure,
     moves_chain,
     note_provider_failure,
     provider_failure_scope,
@@ -365,6 +366,8 @@ class ModelOrder:
         self.unasked = True        # no model was chosen for a request yet
         self._last_round = False   # the models that rest are being asked after all
         self._started_at = ""      # why the primary was passed over, for the first notice
+        self.began, self.asked_at = time.monotonic(), None   # when the call still running was made
+        self.out_of_time = False   # the tool loop ran into its own time limit
         self._owned = []
 
     # The tool loop and the text loop read the current target through these.
@@ -625,6 +628,21 @@ class ModelOrder:
             self.failed_now.add(self.target.rest_name)
         return failure
 
+    def asking(self):
+        """A request to the current model is about to be sent."""
+        self.asked_at = time.monotonic()
+
+    def _note_silence(self):
+        """The turn's time limit ended a call before the provider's own timeout did: the model
+        did not answer in time, so it rests. Not when someone stopped the turn, and not when
+        earlier rounds and tools had used up most of the time."""
+        asked, self.asked_at = self.asked_at, None
+        now = time.monotonic()
+        if (asked is None or not (self.out_of_time or trajectory.limit_passed())
+                or now - asked < (now - self.began) / 2 or runs_on_own_key(self.target.backend)):
+            return
+        note(*self.target.rest_name, ProviderFailure(self.target.provider, self.target.model, None, "unreachable"))
+
     def answered(self):
         """The current model answered: it rests no longer."""
         self.rests.answered(*self.target.rest_name, failed=self.target.rest_name in self.failed_now)
@@ -687,6 +705,7 @@ class ModelOrder:
     def received(self, turn, answered):
         """One tool round came back. *answered*: the model wrote text or asked for tools, so
         the transcript now holds its work."""
+        self.asked_at = None
         calls = self.calls[-1]
         usage = turn.usage or TokenUsage(counts_complete=False)
         if answered or usage.reported:   # a refused call says nothing about the rounds before it
@@ -780,6 +799,7 @@ class ModelOrder:
     async def aclose(self):
         """End this generation: nothing more may be sent, and adapters built for it close."""
         self.active = False
+        self._note_silence()
         owned, self._owned = self._owned, []
         for native in owned:
             try:
@@ -844,7 +864,7 @@ async def _text_in_order(agent, stage_prompt, system, max_tokens, temperature,
         if failures and not emitted:
             held.append(piece)
             return None
-        emitted = True
+        emitted, order.asked_at = True, None
         result = on_token(piece)
         if inspect.isawaitable(result):
             await result
@@ -893,6 +913,7 @@ async def _text_in_order(agent, stage_prompt, system, max_tokens, temperature,
     order.begin(fits=fits)
     while True:
         held.clear()
+        order.asking()
         with provider_failure_scope() as failures:
             if order.index:
                 timer = asyncio.timeout_at(deadline)
@@ -907,6 +928,7 @@ async def _text_in_order(agent, stage_prompt, system, max_tokens, temperature,
                         await emit(reply)
             else:
                 reply = await primary(emit if on_token else None)
+        order.asked_at = None
         if emitted:
             break
         if deadline is not None and loop.time() >= deadline:

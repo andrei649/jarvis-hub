@@ -264,10 +264,7 @@ class TrajectoryRecorder:
         if self.exit_reason not in COMPLETED_EXITS:
             return
         if isinstance(exc, (asyncio.CancelledError, KeyboardInterrupt)):
-            limit = _cancelled_at.get()
-            # An event loop may fire a timer one clock step early (about 16 ms on Windows).
-            now = time.monotonic() + time.get_clock_info("monotonic").resolution
-            self.exit_reason = DEADLINE if limit is not None and now >= limit else INTERRUPTED
+            self.exit_reason = DEADLINE if limit_passed() else INTERRUPTED
         else:
             self.exit_reason = ERROR
 
@@ -381,6 +378,13 @@ def time_limit(seconds: float | None) -> Iterator[None]:
         yield
     finally:
         _cancelled_at.reset(token)
+
+
+def limit_passed() -> bool:
+    """Whether the :func:`time_limit` around this code ran out."""
+    limit = _cancelled_at.get()
+    # An event loop may fire a timer one clock step early (about 16 ms on Windows).
+    return limit is not None and time.monotonic() + time.get_clock_info("monotonic").resolution >= limit
 
 
 @contextmanager

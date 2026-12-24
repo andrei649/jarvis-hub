@@ -110,8 +110,8 @@ The desktop has the same list under Model Setup, Local conversation fallbacks.
 
 ### A model that failed rests
 
-A model that failed is passed over for 30 seconds. Each further failure doubles
-that, up to 15 minutes. If the provider names a wait itself, that wait is used,
+A model that failed is passed over for 30 seconds. If it fails again after its rest,
+the next rest is twice as long, up to 15 minutes. If the provider names a wait itself, that wait is used,
 within the same limit. A refused key or account rests every model of the provider.
 During a rest the next message starts at the first model in the list that does not
 rest, and the reply's notice names the model that answered, the one that rests, and
@@ -125,7 +125,8 @@ the desktop show them; `nerva config fallbacks retry`, or **Ask them again now**
 the desktop, ends them all.
 
 A provider that takes too long to answer is not asked twice for one message, but it
-rests, so the next message does not wait for it.
+rests, so the next message does not wait for it. That also holds when the turn's own
+time limit ends the wait first. A turn you stop yourself starts no rest.
 
 With an empty list nothing rests, and the chosen model is asked every time.
 
@@ -217,7 +218,8 @@ The model chosen for the task is asked first, then the list. When you gave the t
 cloud provider on the Model Panel, the order is that provider, the list, then the
 task's local model. The next model is asked only after a failure that produced
 nothing, under the same rules as above, and failed models rest in the same way, in
-both kinds of list. After a cloud request that may still be running, only local
+both kinds of list. One exception: rewording a memory search has only a few seconds
+of its own, and running out of them does not count as a failure. After a cloud request that may still be running, only local
 models are asked.
 
 Only three tasks can have a cloud row: `session_title`, `query_rewrite` and

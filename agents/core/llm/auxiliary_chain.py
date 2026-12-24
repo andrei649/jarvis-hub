@@ -174,6 +174,7 @@ async def in_order(router, task: str, steps: list[Step], *, on_token=None, on_mo
     rests = Rests() if resting else SimpleNamespace(of=lambda *_: None, answered=lambda *_: None)
     queue, waiting, last_round = list(steps), [], False
     tried, first_code, uncertain = [], "", False
+    asked, refused = set(), set()   # names that failed in this run; providers that refused the key
     kept, missing = None, None      # (cloud, answer, error, sink) to end with; why there was no server
     while queue or waiting:
         if not queue:
@@ -184,6 +185,11 @@ async def in_order(router, task: str, steps: list[Step], *, on_token=None, on_mo
             continue
         if step.cloud and uncertain:
             tried.append(_line(step, "not asked: an earlier cloud request may still be running"))
+            continue
+        if all(step.name) and step.name in asked:
+            continue        # a row that repeats the task's own model
+        if (step.provider, step.place) in refused:
+            tried.append(_line(step, "not asked: the provider refused the key or account"))
             continue
         sink = _Sink(on_token)
         with provider_failure_scope() as failures:
@@ -223,6 +229,9 @@ async def in_order(router, task: str, steps: list[Step], *, on_token=None, on_mo
                 on_cloud()
             return answer
         failure = failures[-1] if failures else None
+        asked.add(step.name)
+        if failure is not None and moves_chain(failure) == "provider":
+            refused.add((step.provider, step.place))
         if isinstance(error, SummaryStalled) and failure is None:
             failure = ProviderFailure(step.provider, step.model, None, "unreachable")
         if resting and failure is not None and failure_rests(failure) and all(step.name):
