@@ -67,7 +67,7 @@ With the hub running it asks for an approval, whose card says how many files wou
 
 - Before anything is removed, the rollback point that every restore makes is opened and checked, and only a file that it holds is removed. If it does not pass, nothing is removed and the command says so. Restore the rollback point to get those files back.
 - `backups/`, `security/`, `hooks/` and `update/` stay as they are. On the desktop you can ask for `security/` and `hooks/` to be replaced too.
-- `.env` and `kill_switch.json` (the halts you engaged) are put back when the archive holds them. When it does not, they stay.
+- `.env` and `kill_switch.json` (the halts you engaged) are put back when the archive holds them. When it does not, they stay. The one exception: if you asked for `security/` and `hooks/` to be replaced too, a `.env` that the archive does not hold goes as well.
 - Links, caches and lock files are in no archive. They stay.
 
 ## Repair chat search offline

@@ -17376,11 +17376,13 @@ export interface paths {
         put?: never;
         /**
          * Backup Restore
-         * @description Ask to restore a snapshot over the live data root. Body: {name, replace_credentials?}.
+         * @description Ask to restore a snapshot over the live data root. Body: {name, replace_credentials?, exact?}.
          *
          *     H162 review: ``replace_credentials`` (strictly ``true``) also replaces the credential
          *     store (security/) and the hooks (hooks/) with the archive's copies; by default they stay
          *     as they are. The choice is on the card, and an uploaded archive's card says so.
+         *     ``exact`` (strictly ``true``) also removes every file made since the backup; 422 for a quick
+         *     snapshot, which does not say what those are. The answer repeats it.
          *
          *     Answers 202 ``{"pending": task id}``: the restore waits for a human in the decision
          *     inbox at the irreversible tier (``nerva approvals accept <id>``); a card for the same

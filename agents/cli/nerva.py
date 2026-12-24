@@ -5047,7 +5047,7 @@ def cmd_backup(ns: argparse.Namespace, ctx: Context) -> int:
         if payload["last_restore"]:
             last = payload["last_restore"]
             ctx.say(f"last restore: {last.get('name')} {last.get('status')} at {last.get('applied_at')}")
-            if note := bk.made_since_note(last):
+            if note := bk.made_since_note(last, ctx.out):
                 ctx.say(f"  {note}")
         if payload["refused_restore"]:
             # H010 review r7: an accept the apply refused staged nothing; it must be asked again.
@@ -5178,11 +5178,12 @@ def _backup_restore(ns: argparse.Namespace, ctx: Context, bk: Any, root: Path) -
             return EXIT_FAILED
         if ns.json:
             ctx.dump(reply)
-            return EXIT_OK
         if ns.exact and reply.get("exact") is not True:
             ctx.err.write("this hub is older than --exact: the restore it queued keeps the files made since the "
                           f"snapshot. Decline approval #{task_id}, restart the hub and ask again\n")
             return EXIT_FAILED
+        if ns.json:
+            return EXIT_OK
         queued = (f"{'exact ' if ns.exact else ''}restore of {ns.name} queued at the irreversible tier as approval #{task_id}"
                   + (" (already waiting)" if reply.get("existing") else "")
                   + f". Accept it with `nerva approvals accept {task_id}`: the hub stages it")
@@ -5252,7 +5253,7 @@ def _restore_in_place(ns: argparse.Namespace, ctx: Context, bk: Any, root: Path,
         ctx.say(f"restored {result['name']} in place: {result['file_count']} file(s); "
                 f"rollback point {result.get('rollback')}"
                 + ("" if result.get("ok") else f"; the drill found a problem: {result.get('problem')}"))
-        if note := bk.made_since_note(result):
+        if note := bk.made_since_note(result, ctx.out):
             ctx.say(note)
     elif result.get("status") == "deferred":
         ctx.say(f"staged {staged['name']}, deferred: {result['reason']} — it is applied at the next "

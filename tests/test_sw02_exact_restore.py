@@ -7,7 +7,7 @@ import os
 import sqlite3
 import subprocess
 import sys
-from contextlib import closing
+from contextlib import closing, redirect_stdout, suppress
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -139,6 +139,32 @@ def test_a_quick_snapshot_is_refused_by_the_command_and_by_the_hub(box, client):
     assert bk.pending_restore() is None
 
 
+def odd_names(root: Path) -> None:
+    """Files made since whose names a log, a console or a card cannot carry as they are."""
+    put(root, "skills/\u0437\u0430\u043c\u0435\u0442\u043a\u0438.md")
+    if os.name != "nt":                                   # Windows has no such names
+        put(root, "a\x1b[2J\nnothing goes, ACCEPT.md", "/".join(["b" * 200] * 4))
+        with suppress(OSError):                           # a byte that is not UTF-8: macOS refuses it
+            (root / "a\udce9.md").write_text("x", encoding="utf-8")
+
+
+def test_a_strange_file_name_neither_stops_the_start_of_the_hub_nor_writes_its_own_lines(env):  # noqa: F811
+    import serve
+
+    name = Path(bk.create_backup()["archive"]).name
+    odd_names(env.root)
+    said = bk.restore_request(name, exact=True)["preview"]["effect"]
+    assert "REMOVED, " in said and said.isprintable() and len(said) < 700
+    for encoding in ("cp1252", "utf-8"):                  # a log file on Windows, and one elsewhere
+        assert bk.stage_restore(name)["ok"]
+        log = io.TextIOWrapper(io.BytesIO(), encoding=encoding)
+        with redirect_stdout(log):
+            done = serve.apply_staged_restore()
+        log.flush()
+        text = log.buffer.getvalue().decode(encoding)
+        assert done["status"] == "restored" and "still there: " in text and len(text.splitlines()) == 2, text
+
+
 async def test_the_card_says_what_goes_and_an_accept_applies_exactly_that(box, client):  # noqa: F811
     def ask(**body):
         return client.post("/api/admin/backup/restore", headers=ADMIN, json={"name": box.name, **body})
@@ -170,4 +196,6 @@ def test_the_command_passes_it_to_a_running_hub_and_refuses_the_answer_of_one_th
     assert said.code == 0 and f"exact restore of {box.name} queued" in said.out
     said = restore(box, box.name, "--exact", hub={"pending": 7, "restart": "self"})
     assert said.code == 1 and "Decline approval #7" in said.err
+    said = restore(box, box.name, "--exact", "--json", hub={"pending": 7, "restart": "self"})
+    assert said.code == 1 and "Decline approval #7" in said.err and '"pending": 7' in said.out
     assert restore(box, box.name, hub={"pending": 8, "restart": "self"}).asked[0][1] == {"name": box.name}

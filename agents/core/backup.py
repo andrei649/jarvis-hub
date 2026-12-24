@@ -1626,15 +1626,25 @@ def _remove_made_since(root: Path, rollback: Path, held: set, key: Optional[str]
                 folder.rmdir()
             except OSError:         # something is still in it
                 break
-    return removed, f"could not remove {_some(failed)}" if failed else None
+    # Printed at the hub's start with no regard for the encoding of its log.
+    names = _some(failed).encode("ascii", "backslashreplace").decode()
+    return removed, f"could not remove {names}" if failed else None
+
+
+def _shown(name: str) -> str:
+    """A file name as a card, a log and a console can carry it: a name may hold line ends, terminal
+    codes or bytes that are not text, and an imported skill's files were named by somebody else."""
+    text = "".join(c if c.isprintable() else c.encode("unicode_escape", "surrogatepass").decode() for c in name)
+    return text if len(text) <= 120 else f"{text[:60]}...{text[-57:]}"
 
 
 def _some(names: list[str]) -> str:
-    return ", ".join(names[:3]) + (f" and {len(names) - 3} more" if len(names) > 3 else "")
+    return ", ".join(map(_shown, names[:3])) + (f" and {len(names) - 3} more" if len(names) > 3 else "")
 
 
-def made_since_note(result: dict) -> str:
-    """One sentence on the files that were made after the restored backup, or ""."""
+def made_since_note(result: dict, out) -> str:
+    """One sentence on the files that were made after the restored backup, or "". It is for the
+    stream *out*: a character that its encoding does not have is written as its number."""
     said = []
     if removed := result.get("removed"):
         said.append(f"{removed} file(s) made since the backup were removed; the rollback point holds them")
@@ -1642,7 +1652,8 @@ def made_since_note(result: dict) -> str:
         said.append(f"{stayed} file(s) that the backup does not hold are still there: {result.get('stayed_such_as')}"
                     + ("" if result.get("exact") else
                        ". To remove what was made since as well, run the restore with --exact"))
-    return "; ".join(said)
+    encoding = getattr(out, "encoding", None) or "utf-8"
+    return "; ".join(said).encode(encoding, "backslashreplace").decode(encoding)
 
 
 # ── staged in-place restore (H010) ────────────────────────────────

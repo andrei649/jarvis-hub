@@ -258,7 +258,7 @@ def apply_staged_restore():
         print(f"Restored backup {result['name']} in place"
               + ("" if result.get("ok") else f" — the drill found a problem: {result.get('problem')}")
               + f" (rollback point: {result.get('rollback')})")
-        if note := backup.made_since_note(result):
+        if note := backup.made_since_note(result, sys.stdout):
             print(f"  {note}")
     elif result["status"] == "deferred":
         print(f"Staged restore of {result['name']} deferred: {result['reason']} "
