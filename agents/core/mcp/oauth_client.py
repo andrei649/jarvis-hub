@@ -95,6 +95,8 @@ class Flow:
     scope: str | None
     hub_origin: str | None = None
     iss_required: bool = False
+    #: H549 — what was held for the server when the sign-in began (:func:`catalog.staging`).
+    staged: Any = None
     created: float = field(default_factory=time.time)
 
     def expired(self, now: float | None = None) -> bool:
@@ -487,6 +489,7 @@ async def _client_identity(client, server: str, meta: dict, redirect_uri: str,
         secret = known.get("client_secret") or None
         return known["client_id"], secret, _auth_method(meta, secret)
     endpoint = meta.get("registration_endpoint")
+    staged = _staged(server)
     if not endpoint:
         raise OAuthError("client_registration_unavailable",
                          "the server offers no dynamic registration and no client id is pinned")
@@ -505,6 +508,7 @@ async def _client_identity(client, server: str, meta: dict, redirect_uri: str,
     if status not in (200, 201) or not client_id:
         raise OAuthError("registration_failed", f"dynamic client registration was refused ({status})", status=502)
     secret = body.get("client_secret") if isinstance(body.get("client_secret"), str) else None
+    _same_review(server, staged)
     _store().set(_name(server, "client"), json.dumps({
         "issuer": meta["issuer"], "redirect_uris": redirects, "client_id": client_id,
         **({"client_secret": secret} if secret else {}), "registered_at": int(time.time()),
@@ -522,6 +526,19 @@ def _auth_method(meta: dict, secret: str | None) -> str:
 
 
 # ── the flow ─────────────────────────────────────────────────────────────────
+
+def _staged(server: str) -> Any:
+    from agents.core.mcp.catalog import staging
+
+    return staging(server)
+
+
+def _same_review(server: str, staged: Any) -> None:
+    """A sign-in belongs to the server it was started for. When that server's review ended, or
+    it was installed meanwhile, nothing of the sign-in is kept."""
+    if _staged(server) is not staged:
+        raise OAuthError("review_closed", "this server's review ended meanwhile; start again", status=409)
+
 
 def _prune(now: float | None = None) -> None:
     for state in [s for s, f in _FLOWS.items() if f.expired(now)]:
@@ -544,6 +561,7 @@ async def start(server: str, server_url: str, *, redirect_uri: str, hub_base: st
                          f"this server accepts only {pinned_redirect} as the return address: "
                          "sign in with `nerva mcp login` on the machine with the browser")
     hub_origin = origin_of(hub_base) if hub_base else None
+    staged = _staged(server)
     problem = endpoint_problem(server_url, server_url=server_url, hub_origin=hub_origin)
     if problem:
         raise OAuthError("insecure_endpoint", f"the server: {problem}")
@@ -560,6 +578,7 @@ async def start(server: str, server_url: str, *, redirect_uri: str, hub_base: st
                              f"{urlsplit(meta['issuer']).hostname}; remove and add it again to trust that")
         client_id, client_secret, method = await _client_identity(client, server, meta, redirect_uri, pins or {},
                                                                   hub_origin=hub_origin, server_url=server_url)
+        _same_review(server, staged)
     except OAuthError:
         raise
     except Exception as exc:
@@ -580,7 +599,7 @@ async def start(server: str, server_url: str, *, redirect_uri: str, hub_base: st
                 issuer=meta["issuer"], revocation_endpoint=meta.get("revocation_endpoint"),
                 client_id=client_id, client_secret=client_secret, auth_method=method,
                 resource=meta["resource"], scope=str(wanted_scope) if wanted_scope else None,
-                hub_origin=hub_origin, iss_required=meta["iss_in_response"])
+                hub_origin=hub_origin, iss_required=meta["iss_in_response"], staged=staged)
     _FLOWS[state] = flow
     query = {"response_type": "code", "client_id": client_id, "redirect_uri": redirect_uri,
              "state": state, "code_challenge": challenge, "code_challenge_method": "S256",
@@ -688,6 +707,7 @@ def _save_tokens(flow: Flow, status: int, body: dict) -> None:
     token_type = str(body.get("token_type") or "Bearer")
     if token_type.lower() != "bearer":
         raise OAuthError("unsupported_token_type", "the server issued a token type Nerva does not send")
+    _same_review(flow.server, flow.staged)
     store = _store()
     store.set(_name(flow.server, "access"), access)
     refresh = body.get("refresh_token")

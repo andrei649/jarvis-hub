@@ -3,10 +3,13 @@
 * ``nerva mcp catalog [--search Q]`` lists the reviewed servers the hub can install
   (``GET /api/admin/mcp/catalog``).
 * ``nerva mcp install <name>`` asks the hub for the install plan, prints exactly what would
-  run, asks the owner to confirm (``--yes`` is that confirmation for a script), reads each
-  secret the plan names from the terminal without echo (or one line each from stdin), and
-  installs with the plan's digest (``POST /api/admin/mcp/catalog/{preview,install}``).
-  Nothing starts: the owner connects after.
+  run, asks the owner to confirm (``--yes`` is that confirmation for a script) and reads each
+  secret the plan names from the terminal without echo (or one line each from stdin). The hub
+  then starts the server to list its tools (``POST /api/admin/mcp/catalog/reviews``), signing in
+  first where the server needs it, and the owner chooses among them. Only that choice is
+  installed; until then the hub saves nothing.
+* ``nerva mcp add`` and ``nerva mcp choose`` (:mod:`.mcp_manage`) take the same way
+  (:func:`choose_tools`) for a server the owner types and for an installed one.
 * ``nerva mcp login <server>`` signs in to an OAuth-protected HTTP server when the browser is
   on this machine and the hub may be elsewhere (H692): a one-shot listener on this machine's
   loopback receives the browser's return and relays only its code and state, with the start's
@@ -17,6 +20,7 @@
 from __future__ import annotations
 
 import argparse
+import copy
 import getpass
 import hmac
 import http.server
@@ -27,7 +31,10 @@ from contextlib import suppress
 from urllib.parse import parse_qs, quote, urlsplit
 
 CATALOG = "/api/admin/mcp/catalog"
+REVIEWS = "/api/admin/mcp/reviews"
 LOGIN_TIMEOUT = 300
+#: The hub waits for the server's own connect timeout (at most 600 s).
+LOOK_TIMEOUT = 660.0
 
 
 def register_parser(verbs) -> None:
@@ -43,6 +50,7 @@ def register_parser(verbs) -> None:
                          help="a non-secret value the server declares (a server URL to type)")
     install.add_argument("--yes", action="store_true", help="confirm the plan without asking (you read it)")
     install.add_argument("--json", action="store_true")
+    choice_flags(install)
     login = actions.add_parser("login", help="sign in to an OAuth MCP server through this machine's browser")
     login.add_argument("server", help="the server's name on the hub")
     login.add_argument("--port", type=int, default=0, help="loopback port for the browser's return (0: any)")
@@ -50,6 +58,13 @@ def register_parser(verbs) -> None:
     from .mcp_manage import register_actions
 
     register_actions(actions)
+
+
+def choice_flags(parser) -> None:
+    parser.add_argument("--tools", default=None, metavar="A,B",
+                        help="the tools to take, by name, without asking")
+    parser.add_argument("--trust", choices=("read-only", "full"), default=None,
+                        help="full also allows tools the server does not mark read-only (they ask for approval)")
 
 
 def _inputs(pairs: list[str]) -> dict[str, str]:
@@ -94,7 +109,9 @@ def run(ns: argparse.Namespace, ctx) -> int:
             ctx.say("note: HTTP servers connect only once JARVIS_MCP_HTTP_CLIENT=1 is set on the hub")
         return EXIT_OK
     if action == "install":
-        return _install(ns, ctx, client)
+        from .mcp_manage import in_its_words
+
+        return in_its_words(lambda: _install(ns, ctx, client))
     if action == "login":
         return _login(ns, ctx, client)
     from . import mcp_manage
@@ -105,8 +122,9 @@ def run(ns: argparse.Namespace, ctx) -> int:
 
 
 def _install(ns, ctx, client) -> int:
-    from .nerva import EXIT_FAILED, EXIT_OK
+    from .nerva import EXIT_FAILED
 
+    dump, ctx = ctx.dump, _words_apart(ns, ctx)
     body = {"name": ns.name, **({"server_name": ns.server_name} if ns.server_name else {})}
     values = _inputs(ns.input)
     if values:
@@ -130,12 +148,12 @@ def _install(ns, ctx, client) -> int:
                 "(stored encrypted on the hub, never in the config)")
     ctx.say(f"  trust: {_clean(plan.get('trust'), 20)}; starts {_clean(plan.get('starts'), 60)}")
     if plan.get("auth") == "oauth":
-        ctx.say("  sign-in: OAuth in your browser after install (`nerva mcp login`)")
+        ctx.say("  sign-in: OAuth in your browser, before its tools are listed")
     if plan.get("name_taken"):
         ctx.err.write("a server with this name exists and is never overwritten: use --as NAME\n")
         return EXIT_FAILED
     if not ns.yes:
-        ctx.out.write("Install it? [y/N] ")
+        ctx.out.write("Start it and list its tools? [y/N] ")
         ctx.out.flush()
         if ctx.inp.readline().strip().lower() not in ("y", "yes"):
             ctx.say("not installed")
@@ -151,12 +169,126 @@ def _install(ns, ctx, client) -> int:
         if value:
             secrets[name] = value
     body.update({"confirm": plan["digest"], **({"secrets": secrets} if secrets else {})})
-    done = client.post(CATALOG + "/install", body)
-    if ns.json:
-        ctx.dump(done)
+    return choose_tools(ns, ctx, client, CATALOG + "/reviews", body, dump=dump)
+
+
+def _words_apart(ns, ctx):
+    """With ``--json`` only the hub's answer goes to standard output, the words to the other."""
+    if getattr(ns, "json", False):
+        ctx = copy.copy(ctx)
+        ctx.out = ctx.err
+    return ctx
+
+
+def _review(reply) -> dict:
+    review = reply.get("review") if isinstance(reply, dict) else None
+    return review if isinstance(review, dict) and review.get("id") else {}
+
+
+def _drop(client, review: dict) -> None:
+    from .client import HubError
+
+    with suppress(HubError):                     # it ends by itself when the hub is gone
+        client.request("DELETE", f"{REVIEWS}/{quote(str(review['id']), safe='')}")
+
+
+def choose_tools(ns, ctx, client, path: str, body: dict, *, dump=None) -> int:
+    """Have the hub look at the server, show its tools, and install the ones the owner takes.
+    Any other way out ends the review, so the hub keeps nothing of it."""
+    from .nerva import EXIT_FAILED, EXIT_OK
+
+    dump, ctx = dump or ctx.dump, _words_apart(ns, ctx)
+    ctx.say("Starting it to list its tools (nothing is saved yet)...")
+    review = _review(client.post(path, body, timeout=LOOK_TIMEOUT))
+    if not review:
+        ctx.err.write("unexpected reply from the hub: no review\n")
+        return EXIT_FAILED
+    installed, url = False, f"{REVIEWS}/{quote(str(review['id']), safe='')}"
+    try:
+        if review.get("state") == "sign_in":
+            ctx.say(_clean((review.get("failure") or {}).get("message"), 300))
+            if _login(argparse.Namespace(server=review["server"], port=0, no_browser=False), ctx, client) != EXIT_OK:
+                return EXIT_FAILED
+            review = _review(client.post(url + "/probe", {}, timeout=LOOK_TIMEOUT))
+        trust = getattr(ns, "trust", None)
+        if review.get("state") == "ready" and trust and trust != review.get("trust"):
+            review = _review(client.post(url + "/probe", {"trust": trust}, timeout=LOOK_TIMEOUT))
+        if review.get("state") != "ready":
+            from .mcp_manage import show_failure
+
+            ctx.err.write(f"'{_clean(review.get('server') or body.get('name'), 64)}' was not listed; nothing was saved\n")
+            show_failure(ctx.err, review.get("failure"), review.get("output"))
+            return EXIT_FAILED
+        rows = review.get("tools") or []
+        _list_tools(ctx, review, rows)
+        picked = _picked(ns, ctx, rows)
+        if picked is None:
+            ctx.say("nothing was saved")
+            return EXIT_FAILED
+        done = client.post(url + "/install", {"listing": review["listing"], "tools": picked,
+                                              "trust": review["trust"]}, timeout=LOOK_TIMEOUT)
+        installed = True
+    finally:
+        if not installed:
+            _drop(client, review or {"id": url.rsplit("/", 1)[-1]})
+    if getattr(ns, "json", False):
+        dump(done)
         return EXIT_OK
     ctx.say(_clean(done.get("message") if isinstance(done, dict) else done, 300))
+    if isinstance(done, dict) and done.get("tools"):
+        ctx.say(f"  tools: {_clean(', '.join(map(str, done['tools'])), 2000)}")
+        ctx.say(f"  about {done.get('prompt_tokens')} tokens of each prompt")
     return EXIT_OK
+
+
+def _list_tools(ctx, review: dict, rows: list[dict]) -> None:
+    ctx.say(f"'{_clean(review.get('server'), 64)}' answered in {review.get('connect_ms')} ms and offers "
+            f"{len(rows)} tool{'' if len(rows) == 1 else 's'} (trust: {_clean(review.get('trust'), 20)}):")
+    for number, row in enumerate(rows, 1):
+        if row.get("findings"):
+            note = "refused by the scan: " + ", ".join(map(str, row["findings"]))
+        elif row.get("read_only"):
+            note = "marked read-only by the server"
+        else:
+            note = "may make changes" + ("" if row.get("callable") else "; not callable at this trust")
+        ctx.say(f"  {number:>3} [{'x' if row.get('suggested') else ' '}] {_clean(row.get('name'), 200)}  "
+                f"({note}; about {row.get('prompt_tokens')} tokens)")
+        if row.get("description"):
+            ctx.say(f"          {_clean(row.get('description'), 200)}")
+    if review.get("tools_unusable"):
+        ctx.say(f"  {review['tools_unusable']} more cannot be used: they ask for a header the MCP specification forbids")
+    if review.get("holds_keys"):
+        ctx.say("  this server receives real keys: " + _clean(", ".join(map(str, review["holds_keys"])), 300))
+
+
+def _picked(ns, ctx, rows: list[dict]) -> list[str] | None:
+    """The chosen names: ``--tools``, the marked ones (``--yes`` or Enter), or typed numbers."""
+    marked = [str(row["name"]) for row in rows if row.get("suggested")]
+    if getattr(ns, "tools", None) is not None:
+        return [name.strip() for name in ns.tools.split(",") if name.strip()]
+    if ns.yes:
+        return marked
+    ctx.out.write("Tools to take [Enter: the marked ones; numbers like 1,3-5; none; q: stop] ")
+    ctx.out.flush()
+    line = ctx.inp.readline()
+    answer = line.strip().lower()
+    if not line or answer in ("q", "quit"):
+        return None
+    if not answer:
+        return marked
+    if answer == "none":
+        return []
+    chosen: list[str] = []
+    for part in answer.replace(" ", ",").split(","):
+        if not part:
+            continue
+        first, _, last = part.partition("-")
+        if not first.isdigit() or (last and not last.isdigit()) or not (
+                1 <= int(first) <= int(last or first) <= len(rows)):
+            ctx.err.write(f"'{_clean(part, 40)}' is not one of the numbers above\n")
+            return None
+        chosen += [str(row["name"]) for row in rows[int(first) - 1:int(last or first)]]
+    return list(dict.fromkeys(chosen))
 
 
 class _OneShot(http.server.BaseHTTPRequestHandler):

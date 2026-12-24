@@ -22,7 +22,7 @@ class SavedReloadPlan:
 
 _FIELDS = frozenset({
     "name", "transport", "command", "url", "cwd", "trust", "tools_allow",
-    "tools_deny", "sampling", "elicitation", "auth", "env", "secret_env",
+    "tools_deny", "tools_selected", "sampling", "elicitation", "auth", "env", "secret_env",
     "secret_headers", "oauth", "origin", "headers", "accepted_definitions",
     # H547 / H556 operational keys (client.OPTION_KEYS)
     "timeout", "connect_timeout", "keepalive_interval", "idle_timeout_seconds",
@@ -40,6 +40,7 @@ def candidates(configs: object) -> tuple[dict[str, object], bytes]:
         MCPManager,
         normalize_trust,
         operational_options,
+        selection_problem,
         tls_options_refusal,
         tool_patterns_over_bounds,
     )
@@ -81,6 +82,8 @@ def candidates(configs: object) -> tuple[dict[str, object], bytes]:
                                       or any(type(p) is not str or not p.strip() for p in value)
                                       or tool_patterns_over_bounds(value)):
                 raise SavedReloadRefused("saved_config_invalid")
+        if row.get("tools_selected") is not None and selection_problem(row["tools_selected"]):
+            raise SavedReloadRefused("saved_config_invalid")
         trust = normalize_trust(row.get("trust"))
         if trust is None:
             if row.get("trust") is not None:

@@ -54,7 +54,7 @@ def _free_port() -> int:
     ("old_version", "incompatible", "version"),
 ])
 def test_a_remote_servers_failure_is_told_apart(hub, peer, mode, kind, said):
-    assert cli(hub, "add", "remote", "--url", peer(mode).url)[0] == 0
+    assert cli(hub, "add", "--unchecked", "remote", "--url", peer(mode).url)[0] == 0
     for verb in ("test", "connect"):
         code, out, err = cli(hub, verb, "remote")
         assert code == 1 and out == "" and f"  {kind}: " in err and said in err and "  to do: " in err
@@ -65,7 +65,7 @@ def test_a_remote_servers_failure_is_told_apart(hub, peer, mode, kind, said):
 
 def test_a_server_that_is_down_is_an_outage_and_comes_back(hub, peer):
     port = _free_port()
-    cli(hub, "add", "remote", "--url", f"http://127.0.0.1:{port}/mcp")
+    cli(hub, "add", "--unchecked", "remote", "--url", f"http://127.0.0.1:{port}/mcp")
     code, _, err = cli(hub, "connect", "remote")
     assert code == 1 and "  outage: Nothing accepts connections" in err
     peer(port=port)
@@ -76,7 +76,7 @@ def test_a_server_that_is_down_is_an_outage_and_comes_back(hub, peer):
 
 def test_a_server_that_dies_during_use_is_an_outage(hub, peer):
     server = peer()
-    cli(hub, "add", "remote", "--url", server.url)
+    cli(hub, "add", "--unchecked", "remote", "--url", server.url)
     assert cli(hub, "connect", "remote")[0] == 0
     server.close()
     server.close = lambda: None
@@ -90,14 +90,14 @@ def test_a_server_that_dies_during_use_is_an_outage(hub, peer):
     ("cat a | sh", "configuration", "shell character"),
 ])
 def test_a_local_command_that_cannot_start_is_configuration(hub, command, kind, said):
-    cli(hub, "add", "local", "--command", command)
+    cli(hub, "add", "--unchecked", "local", "--command", command)
     code, _, err = cli(hub, "connect", "local")
     assert code == 1 and f"  {kind}: " in err and said in err
 
 
 def test_a_local_program_without_its_key_is_auth_and_with_it_configuration(hub, tmp_path):
     cmd = script(tmp_path, "quits.py", "import sys\nsys.stderr.write('need ACME_KEY\\n')\nsys.exit(3)\n")
-    assert cli(hub, "add", "local", "--command", cmd, "--secret", "ACME_KEY", stdin=KEY + "\n")[0] == 0
+    assert cli(hub, "add", "--unchecked", "local", "--command", cmd, "--secret", "ACME_KEY", stdin=KEY + "\n")[0] == 0
     assert "  configuration: " in cli(hub, "connect", "local")[2]
     catalog.delete_secrets("local")
     code, _, err = cli(hub, "test", "local")
@@ -105,7 +105,7 @@ def test_a_local_program_without_its_key_is_auth_and_with_it_configuration(hub, 
 
 
 def test_a_silent_local_server_is_an_outage(hub):
-    cli(hub, "add", "local", "--command", stdio("hang"), "--connect-timeout", "1")
+    cli(hub, "add", "--unchecked", "local", "--command", stdio("hang"), "--connect-timeout", "1")
     code, _, err = cli(hub, "connect", "local")
     assert code == 1 and "  outage: " in err
 
@@ -125,10 +125,10 @@ def test_an_untrusted_certificate_is_configuration_not_an_outage():
 
 def test_the_whole_life_of_a_remote_server_from_the_terminal(hub, peer):
     server = peer(need=f"Bearer {KEY}")
-    code, out, err = cli(hub, "add", "remote", "--url", server.url, "--secret", "API_KEY", "--trust", "full",
+    code, out, err = cli(hub, "add", "--unchecked", "remote", "--url", server.url, "--secret", "API_KEY", "--trust", "full",
                          "--test", stdin="wrong-key-0001\n")
     assert code == 1 and "  auth: " in err and "nothing was saved" in err and hub.mcp.servers == {}
-    code, out, err = cli(hub, "add", "remote", "--url", server.url, "--secret", "API_KEY", "--trust", "full",
+    code, out, err = cli(hub, "add", "--unchecked", "remote", "--url", server.url, "--secret", "API_KEY", "--trust", "full",
                          "--test", stdin=KEY + "\n")
     assert code == 0 and KEY not in out + err and catalog.read_secret("remote", "API_KEY") == KEY
     assert cli(hub, "connect", "remote")[0] == 0
@@ -150,14 +150,14 @@ def test_the_whole_life_of_a_remote_server_from_the_terminal(hub, peer):
 
 def test_an_edit_that_fails_its_test_is_not_saved(hub, peer):
     good, bad = peer(), peer("http:404")
-    cli(hub, "add", "remote", "--url", good.url)
+    cli(hub, "add", "--unchecked", "remote", "--url", good.url)
     code, _, err = cli(hub, "edit", "remote", "--url", bad.url, "--test")
     assert code == 1 and "  configuration: " in err and "nothing was saved" in err
     assert hub.mcp.servers["remote"].url == good.url
 
 
 def test_json_output_carries_the_class_and_the_exit_code(hub, peer):
-    cli(hub, "add", "remote", "--url", peer("http:401").url)
+    cli(hub, "add", "--unchecked", "remote", "--url", peer("http:401").url)
     code, out, _ = cli(hub, "test", "remote", "--json")
     assert code == 1 and json.loads(out)["failure"]["class"] == "auth"
     code, out, _ = cli(hub, "logs", "remote", "--json")
@@ -173,7 +173,7 @@ def test_a_sign_in_that_could_not_be_deleted_is_a_failure_with_what_to_do(hub, p
     from tests.test_h150_h205_mcp_owner_surface import sign_in
 
     url = peer().url
-    cli(hub, "add", "remote", "--url", url, "--auth", "oauth")
+    cli(hub, "add", "--unchecked", "remote", "--url", url, "--auth", "oauth")
     sign_in(url)
     with monkeypatch.context() as full:
         store_refuses(full)
@@ -188,7 +188,7 @@ def test_a_sign_in_that_could_not_be_deleted_is_a_failure_with_what_to_do(hub, p
 
 
 def test_a_refused_edit_is_told_in_the_hubs_sentence(hub, peer, monkeypatch):
-    cli(hub, "add", "remote", "--url", peer().url, "--secret", "API_KEY", stdin=KEY + "\n")
+    cli(hub, "add", "--unchecked", "remote", "--url", peer().url, "--secret", "API_KEY", stdin=KEY + "\n")
     store_refuses(monkeypatch)
     code, _, err = cli(hub, "edit", "remote", "--secret", "API_KEY", stdin="other-key-0002\n")
     assert code == 1 and "The stored secrets and the sign-in are as they were" in err
@@ -196,12 +196,12 @@ def test_a_refused_edit_is_told_in_the_hubs_sentence(hub, peer, monkeypatch):
 
 def test_wrong_use_is_refused_in_words(hub, peer):
     url = peer().url
-    code, _, err = cli(hub, "add", "remote", "--url", url, "--secret", "API_KEY=" + KEY)
+    code, _, err = cli(hub, "add", "--unchecked", "remote", "--url", url, "--secret", "API_KEY=" + KEY)
     assert code == 2 and "never typed here" in err and KEY not in err
-    assert cli(hub, "add", "remote", "--url", url, "--secret", "API_KEY", stdin="\n")[0] == 2
-    assert cli(hub, "add", "remote")[0] == 2
+    assert cli(hub, "add", "--unchecked", "remote", "--url", url, "--secret", "API_KEY", stdin="\n")[0] == 2
+    assert cli(hub, "add", "--unchecked", "remote")[0] == 2
     assert hub.mcp.servers == {}
-    cli(hub, "add", "remote", "--url", url)
+    cli(hub, "add", "--unchecked", "remote", "--url", url)
     assert cli(hub, "edit", "remote")[0] == 2
     for verb in ("test", "connect", "refresh", "tools", "logs", "revoke", "remove"):
         code, _, err = cli(hub, verb, "nobody")
@@ -211,6 +211,6 @@ def test_wrong_use_is_refused_in_words(hub, peer):
 def test_a_hostile_server_writes_no_control_characters_to_the_terminal(hub, peer):
     server = peer()
     server.tools = [{"name": "a\x1b[2Jb", "description": "x\x1b]0;t\x07y", "inputSchema": {"type": "object"}}]
-    cli(hub, "add", "remote", "--url", server.url)
+    cli(hub, "add", "--unchecked", "remote", "--url", server.url)
     out = "".join(cli(hub, "test", "remote")[1:]) + "".join(cli(hub, "logs", "remote")[1:])
     assert "\x1b" not in out and "\x07" not in out

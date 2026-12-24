@@ -3,20 +3,23 @@
 Nerva can talk to MCP servers (tools other programs and services offer). Since G9 (2026-11-10)
 you can pick one from a reviewed catalog instead of typing its details, install it after reading
 exactly what will run, and sign in to a remote server that uses OAuth. Rows: H549 (catalog,
-install, deep link), H550 (OAuth sign-in), H692 (sign-in when the browser and the hub are on
+install, deep link), H548 (tools shown and chosen before a server is saved), H550 (OAuth sign-in), H692 (sign-in when the browser and the hub are on
 different machines).
 
 ## Where
 
 - **HUD:** Console → Interop → **MCP Servers** (`/v2/console/mcp`). Your servers, each with its
   transport, how it signs in, which of its secrets are set (names only) and what keeps it down;
-  add, test, edit, connect, refresh tools, log, revoke, disconnect, remove, sign in and sign
-  out; below, the catalog with a search.
+  add, test, edit, choose its tools, connect, refresh tools, log, revoke, disconnect, remove, sign
+  in and sign out; below, the catalog with a search.
 - **CLI:** `nerva mcp catalog [--search Q]`, `nerva mcp install <name> [--as NAME] [--input K=V]
-  [--yes]`, `nerva mcp login <server> [--port N] [--no-browser]`, and the verbs under
-  "Managing a server" below. All need the admin token.
+  [--yes] [--tools A,B] [--trust read-only|full]`, `nerva mcp login <server> [--port N]
+  [--no-browser]`, and the verbs under "Managing a server" below. All need the admin token.
 - **Routes (admin):** `GET /api/admin/mcp/catalog?q=`, `POST /api/admin/mcp/catalog/preview`,
-  `POST /api/admin/mcp/catalog/install`, `GET|DELETE /api/admin/mcp/{name}/oauth`,
+  `POST /api/admin/mcp/catalog/reviews`, `POST /api/admin/mcp/catalog/install`,
+  `POST /api/admin/mcp/reviews` (a server you type), `POST /api/admin/mcp/{name}/review` (an installed
+  one), `POST /api/admin/mcp/reviews/{id}/probe|install`, `DELETE /api/admin/mcp/reviews/{id}`,
+  `GET|DELETE /api/admin/mcp/{name}/oauth`,
   `POST /api/admin/mcp/{name}/oauth/start`, `POST /api/admin/mcp/{name}/oauth/callback` (relay).
   The browser returns to `GET /api/oauth/mcp/callback` (no token on a redirect; see below).
 
@@ -26,9 +29,10 @@ The HUD panel and `nerva mcp` use the same routes.
 
 | What | HUD | CLI | Route |
 | --- | --- | --- | --- |
-| Test before saving | add a server → test | `add … --test` | `POST /api/admin/mcp/probe` |
+| Test before saving | add a server → test | choosing its tools is the test | `POST /api/admin/mcp/probe` |
 | Test a saved server, or an edit of it | edit or test → test | `test NAME`, `edit … --test` | `POST /api/admin/mcp/{name}/probe` |
-| Add | add a server | `add NAME --url U` or `--command C` | `POST /api/admin/mcp` |
+| Add, with the tools you choose | add a server → choose its tools… | `add NAME --url U` or `--command C`, `[--tools A,B]` | `POST /api/admin/mcp/reviews`, then `…/reviews/{id}/install` |
+| Choose its tools again | choose tools… | `choose NAME [--tools A,B] [--trust …]` | `POST …/{name}/review`, then `…/reviews/{id}/install` |
 | Edit | edit or test → save | `edit NAME …` (alias `configure`) | `PATCH /api/admin/mcp/{name}` |
 | Connect again | reconnect | `connect NAME` (alias `reconnect`) | `POST …/{name}/connect` |
 | Read the tool list again | refresh tools | `refresh NAME` | `POST …/{name}/refresh` |
@@ -72,7 +76,7 @@ guests' shares always end. On the same address, changing how the server signs in
 key or to nothing signs out and drops its OAuth client settings. A connected server is connected
 again. A key is accepted for a plain `http` address only on your own network.
 
-**What ends a grant.** Each server runs under a random grant id, which an edit, a revoke, a
+**What ends a grant.** Each server runs under a random grant id, which an edit, another choice of tools, a revoke, a
 sign-in, a sign-out and a remove-and-add-again change. An approval card names it, so a card approved before
 the change cannot run after it, even when the tool did not change. Revoke also disconnects the
 server and clears consents, released definitions and guest shares; `--credentials` deletes the
@@ -114,17 +118,17 @@ OAuth (n8n also asks for your instance's URL at install), 10 need no account.
    names of the secrets it needs, the trust tier (`read-only`: only tools the server marks
    read-only can be called; change it later), the tool filter the manifest suggests, and the
    vendor's notes. The plan has a digest.
-2. **Confirm.** The HUD's Install button stays off until you tick "I have read what will run";
-   the CLI asks `Install it? [y/N]` (`--yes` is that answer for a script you read). The install
+2. **Confirm.** The HUD's button stays off until you tick "I have read what will run"; the CLI
+   asks `Start it and list its tools? [y/N]` (`--yes` is that answer for a script you read). The
    request carries the plan's digest: if anything that would run differs from what you saw, the
-   hub answers `plan_changed` with the new plan and installs nothing.
-3. **Secrets.** Typed once (password field; the CLI reads them without echo), stored encrypted in
-   the hub's secret store as `mcp.secret.<server>.<NAME>`, given only to that server (its spawn
+   hub answers `plan_changed` with the new plan and starts nothing.
+3. **Secrets.** Typed once (password field; the CLI reads them without echo). The hub keeps them in
+   memory while you look, and stores them only when you install: encrypted, in its secret store, as `mcp.secret.<server>.<NAME>`, given only to that server (its spawn
    environment, or a header template such as `Bearer ${MCP_X_API_KEY}`), never written to the
    server config, never shown again, and deleted when you remove the server. The secret broker
    treats these names as internal: no `{{secret:…}}` handle reaches them.
    **A local server that would hold a real key is not started** (`raw_credential_refused`), so
-   before the first connect choose one of two ways (H493). It can use its key without holding it:
+   before you check it choose one of two ways (H493). It can use its key without holding it:
    bind the key in the setting
    `security.credential_bindings`, for example
    `WEATHER_API_KEY https://api.weather.example header=X-API-Key base_env=WEATHER_API_URL`. The
@@ -161,14 +165,41 @@ OAuth (n8n also asks for your instance's URL at install), 10 need no account.
    A key written in the command cannot be bound, because the program reads it from there. If the
    program can read it from a variable, take it out of the command, set the variable for the hub,
    name it in `JARVIS_MCP_STDIO_ALLOWED_ENV`, and bind it as above.
-4. **Nothing starts.** An installed server connects (a local one is spawned) only when you press
-   connect. A remote server needs `JARVIS_MCP_HTTP_CLIENT=1` on the hub, as before.
+4. **Look.** The hub starts the server (or connects to it) apart from your other servers, lists
+   its tools and stops it again. No conversation is offered it and nothing is saved. A remote
+   server needs `JARVIS_MCP_HTTP_CLIENT=1` on the hub, as before; one that needs a sign-in asks
+   for it here. For each tool you see what it says it does, its arguments, whether the server
+   marks it read-only, what it costs in the prompt, and what the definition scan found. The
+   answer says why when the server does not start, and you can check again.
+5. **Choose.** Ticked at first are the tools the manifest suggests that can be called at the
+   server's trust tier. A tool the scan flagged cannot be chosen. The other tier is `full`, which
+   also lets tools that make changes be called (their calls ask for approval).
+6. **Install.** The hub connects the server as it will be saved and checks that it still offers
+   exactly the list you saw (`tools_changed` with the new list otherwise) and that a conversation
+   would get exactly the tools you chose. Only then does it store the secrets and the sign-in,
+   save the server and keep it connected. If any step fails, nothing is left: no server, no saved
+   row, no stored secret. Your check stays open, so you can try again.
+
+The choice is saved as exact names (`tools_selected`), so a tool the server adds later stays
+hidden until you choose it under **choose tools…**. When you edit the server's command, address or
+working folder, none of its tools is offered until you choose again. A changed choice that cannot be saved leaves the
+earlier one. A check ends after 15 minutes, when you cancel it, or with the hub. Typed secrets are
+then gone and a sign-in made for it is revoked (a hub that is stopped meanwhile only forgets it).
+
+**A server you type** (HUD "add a server", `nerva mcp add`, `POST /api/admin/mcp/reviews`) takes the
+same steps 4 to 6. Its definition is checked before it is started: a command shaped like an
+attack (a shell that sends data out, a listener) is refused as `config_refused` with the
+findings. `POST /api/admin/mcp` alone saves nothing (428 `review_required`). For a server that is
+not running yet, `"unchecked": true` in the body (`nerva mcp add … --unchecked`) saves it without looking: its row then has no
+`tools_selected`, and its tools show when it connects. The catalog has no such way round.
 
 An install goes through the same path as adding a server by hand: refused in safe mode, for a
 name the load set holds, when an administrator pinned `mcp.servers` (managed configuration, 409
 `managed`, audited), under the emergency stop, and for a name already in use (never overwritten:
-install under another name). Every install writes an `mcp.install` row to the intent log (command
-or URL, environment names, secret names, digest; never a value). Writes must come from Nerva's own
+install under another name). The intent log gets `mcp.check` when a server is started for a look,
+`mcp.install` when it is installed (command or URL, environment names, secret names, digest, the
+chosen tools), `mcp.install_undone` with the reason when nothing was left of it, and
+`mcp.configure` for another choice; never a value. Writes must come from Nerva's own
 page (a cross-site request is refused, a non-JSON body is 415), because the admin guard trusts
 loopback on a default install.
 
@@ -256,8 +287,10 @@ anywhere itself, so the callback is not an open redirect.
 
 ## Limits
 
-- No tool checklist right after install: connect or test, then narrow tools with the trust tier
-  and filters.
+- The check lists what a server says about its tools; it calls none of them, so it does not show
+  that a tool works or that "read-only" is true.
+- A tool's cost in the prompt is the hub's estimate, not a provider's count.
+- `${NAME}` placeholders are not filled in for a server you type.
 - No `nerva://` link registered with the operating system; install links are HUD addresses.
 - No Client ID Metadata Document identity, no pinned loopback ports for a first-login exact match,
   no token-endpoint user-agent override.

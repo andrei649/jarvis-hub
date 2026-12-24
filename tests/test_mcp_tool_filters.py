@@ -99,6 +99,7 @@ def test_the_add_route_takes_filters_and_refuses_malformed_ones(api):
     client, orch = api
     resp = client.post("/api/admin/mcp", json={
         "name": "fs", "command": "fs-mcp", "tools_allow": ["read_*"], "tools_deny": ["delete_*"],
+        "unchecked": True,
     }, headers=_HDR)
     assert resp.status_code == 200
     assert orch.mcp.servers["fs"].tools_allow == ["read_*"] and orch.mcp.servers["fs"].tools_deny == ["delete_*"]
@@ -132,7 +133,7 @@ def test_the_add_route_refuses_a_filter_over_the_bounds(api, field, patterns):
 def test_the_add_route_still_takes_a_filter_exactly_at_the_bounds(api):
     client, orch = api
     deny = ["d" * 128] + [f"t{i}" for i in range(63)]
-    resp = client.post("/api/admin/mcp", json={"name": "edge", "command": "x", "tools_deny": deny},
+    resp = client.post("/api/admin/mcp", json={"name": "edge", "command": "x", "tools_deny": deny, "unchecked": True},
                        headers=_HDR)
     assert resp.status_code == 200
     assert orch.mcp.servers["edge"].tools_deny == deny

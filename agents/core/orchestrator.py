@@ -998,7 +998,7 @@ class Orchestrator:
             settings=self.get_setting,
             authorizer=lambda: make_action_kernel(self),
             secret_broker=lambda: getattr(self, "secret_broker", None),
-            configured=lambda: [pair for server in list(getattr(getattr(self, "mcp", None), "servers", {}).values())
+            configured=lambda: [pair for server in self._mcp_children()
                                 for pair in server.configured_values()],
         )
         self.mcp = MCPManager()
@@ -2352,6 +2352,12 @@ class Orchestrator:
             if not self._runtime_settings:
                 raise
             log_error(logger, E_INTERNAL_UNEXPECTED, component="settings_db", detail=str(e))
+
+    def _mcp_children(self) -> list:
+        """The MCP servers whose configured keys the credential boundary must know: the saved
+        ones, and one started for the owner's review before it is saved (H549)."""
+        manager = getattr(self, "mcp", None)
+        return [*getattr(manager, "servers", {}).values(), *getattr(manager, "under_review", [])]
 
     def get_setting(self, key: str, default=None):
         snap = getattr(self, "_env_ref_snapshot", None)

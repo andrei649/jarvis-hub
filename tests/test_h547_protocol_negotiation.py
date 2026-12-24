@@ -50,7 +50,7 @@ async def rig(monkeypatch, tmp_path):
             where = ({"command": peer.command(*args)} if kind == "stdio"
                      else {"transport": "streamable-http", "url": await peer.start(*args)})
             made = await client.post("/api/admin/mcp",
-                                     json={"name": "peer", "trust": "full", **where, **config})
+                                     json={"name": "peer", "trust": "full", "unchecked": True, **where, **config})
             assert made.status_code == 200, made.text
             return (await client.post("/api/admin/mcp/peer/connect")).json()
 

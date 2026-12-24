@@ -62,7 +62,7 @@ def test_add_still_accepts_stdio(monkeypatch):
     client = TestClient(web.app)
     resp = client.post(
         "/api/admin/mcp",
-        json={"name": "fs", "transport": "stdio", "command": "run-fs"},
+        json={"name": "fs", "transport": "stdio", "command": "run-fs", "unchecked": True},
         headers=_HDR,
     )
     assert resp.status_code == 200
@@ -162,7 +162,7 @@ def test_an_accepted_transport_is_persisted_normalised_not_raw():
     class _Orch:
         mcp = _MCP()
 
-    body = SimpleNamespace(name="probe", transport="  STDIO  ", command="echo hi", url=None)
+    body = SimpleNamespace(name="probe", transport="  STDIO  ", command="echo hi", url=None, unchecked=True)
 
     async def _run():
         return await mcp_router.admin_mcp_add(body)  # type: ignore[arg-type]

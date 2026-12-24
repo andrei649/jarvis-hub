@@ -123,6 +123,10 @@ class Hub:
         return self.orch.mcp
 
     def call(self, method: str, path: str = "", body=None, *, status: int | None = 200, headers=None):
+        if (method, path) == ("POST", "") and body:
+            # These tests are about a saved server; test_h549_mcp_reviewed_install.py saves one
+            # the way the owner does.
+            body = {"unchecked": True, **body}
         r = self.client.request(method, "/api/admin/mcp" + path, json=body,
                                 headers=HDR if headers is None else headers)
         assert status is None or r.status_code == status, (r.status_code, r.text)

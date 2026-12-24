@@ -3306,7 +3306,7 @@ def _save_mcp_config():
     # in the saved list exactly as it was, so switching it back on finds it again.
     live = {row.get("name") for row in config}
     config += [dict(row) for row in _MCP_HELD if row.get("name") not in live]
-    put_category("mcp", {"servers": config})  # return value intentionally unused
+    return put_category("mcp", {"servers": config})  # H549: an install that was not written is undone
 
 
 #: H285 — saved MCP servers the owner's load set switched off at boot: not registered,

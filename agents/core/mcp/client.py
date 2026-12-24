@@ -339,6 +339,19 @@ def _clean_tool_patterns(raw: object) -> list[str] | None:
     return out[:MAX_TOOL_PATTERNS]
 
 
+#: The most tools an owner's selection may name: each one costs prompt space on every turn.
+MAX_SELECTED_TOOLS = 512
+MAX_TOOL_NAME_CHARS = 200
+
+
+def selection_problem(raw: object) -> str | None:
+    """Why *raw* is no usable tool selection (exact names, never patterns), or None."""
+    if not isinstance(raw, list) or any(
+            not isinstance(n, str) or not n.strip() or len(n) > MAX_TOOL_NAME_CHARS for n in raw):
+        return "invalid_tools"
+    return "too_many_tools" if len(raw) > MAX_SELECTED_TOOLS else None
+
+
 def tool_patterns_over_bounds(raw: object) -> int:
     """How many usable patterns in *raw* the bounds would drop (0 when it fits).
 
@@ -780,6 +793,7 @@ class MCPServer:
         trust: str = TRUST_READ_ONLY,
         tools_allow: list[str] | None = None,
         tools_deny: list[str] | None = None,
+        tools_selected: list[str] | None = None,
         sampling: object = None,
         elicitation: object = None,
         auth: str | None = None,
@@ -821,6 +835,16 @@ class MCPServer:
                 "chars or past %d entries); every tool is hidden until the filter is fixed",
                 name, dropped, MAX_TOOL_PATTERN_CHARS, MAX_TOOL_PATTERNS,
             )
+        #: H548 / H549 — the exact tool names the owner confirmed from this server's list, or
+        #: None when no list was confirmed. A tool the server adds later is not among them, so
+        #: it stays hidden. A selection that cannot be read hides every tool.
+        self.tools_selected: list[str] | None = None
+        if tools_selected is not None:
+            problem = selection_problem(tools_selected)
+            self.tools_selected = [] if problem else list(dict.fromkeys(tools_selected))
+            if problem:
+                logger.warning("MCP server %s: its saved tool selection cannot be read (%s); "
+                               "every tool is hidden until it is chosen again", name, problem)
         self.name = name
         self.transport = normalize_transport(transport)
         self.command = command
@@ -856,6 +880,9 @@ class MCPServer:
         #: H547 — how many tools the server offers that :attr:`tools` leaves out: hidden by the
         #: owner's filter, and with a header annotation the specification forbids.
         self.tools_hidden = self.tools_unusable = 0
+        #: H549 — everything the server offered in its last listing, whatever the filter shows:
+        #: tool name → definition digest (:meth:`_list_tools`).
+        self.offered: dict[str, str] = {}
         #: H552 — list_resources / read_resource / list_prompts / get_prompt, offered only
         #: for the capabilities the server declared on ``initialize``.
         self.utility_tools: list[MCPTool] = []
@@ -1512,7 +1539,11 @@ class MCPServer:
         if self.secret_env:
             from agents.core.mcp.catalog import secret_env_values
 
-            found += list(secret_env_values(self.name, self.secret_env, read=self.secret_value).items())
+            stored = secret_env_values(self.name, self.secret_env, read=self.secret_value)
+            # Once installed these are known from the hub's store, whatever their variable is
+            # called (the broker's ``holds``, from 8 characters). While the server is under
+            # review only this knows them, and the answer must be the same (H549).
+            found += [*stored.items(), *(("STORED_KEY", v) for v in stored.values() if len(v) >= 8)]
         return found
 
     def _configured_value(self, name: str, given: dict[str, str]) -> str | None:
@@ -1728,12 +1759,21 @@ class MCPServer:
             listed.append(tool)
         return listed, len(hidden), len(unusable)
 
+    def _offered(self, rows: list[dict]) -> dict[str, str]:
+        """Every tool the server has, by name, with its definition: the ones left out here too (H548)."""
+        offered: dict[str, str] = {}
+        for t in rows:
+            offered.setdefault(t["name"], definition_digest(
+                t.get("description", ""), t.get("inputSchema", {}), t.get("annotations")))
+        # The resource and prompt tools are this client's own, offered for a capability.
+        return {**dict.fromkeys(utility_ops_for(self.server_capabilities), ""), **offered}
+
     def adopt_saved(self, listing: Listing, listed: list[MCPTool], hidden: int, unusable: int) -> None:
         """Offer a saved list without starting anything (H556)."""
         self.wanted = True
         self.listing = listing
         self.server_capabilities = dict(listing.capabilities)
-        self._replace_tools(listed, hidden=hidden, unusable=unusable)
+        self._replace_tools(listed, hidden=hidden, unusable=unusable, offered=self._offered(listing.rows))
         self._refresh_utilities()
         self.health.lazy()
 
@@ -1817,7 +1857,8 @@ class MCPServer:
             raise _RequestAbandoned(INPUT_REFUSED)
         return result
 
-    def _replace_tools(self, listed: list[MCPTool], *, hidden: int = 0, unusable: int = 0) -> None:
+    def _replace_tools(self, listed: list[MCPTool], *, hidden: int = 0, unusable: int = 0,
+                       offered: dict[str, str] | None = None) -> None:
         # A grant belongs to the reviewed definition. Removal must invalidate it
         # even if a later refresh restores the original name and schema.
         with self._consent_lock:
@@ -1827,6 +1868,7 @@ class MCPServer:
             self._session_grants = {k for k in self._session_grants if k[2] in keep}
             self.tools = listed
             self.tools_hidden, self.tools_unusable = hidden, unusable
+            self.offered = dict(offered or {})
 
     async def refresh_tools(self) -> bool:
         """List the tools again on the live connection. Consent stays only for a tool whose
@@ -1880,7 +1922,7 @@ class MCPServer:
                                    ttl=min(ttls, default=DEFAULT_TTL), listed_at=time.time())
             # A listing replaces the previous one (H557): appending made every reconnect
             # (or a tools/list refresh) duplicate each tool.
-            self._replace_tools(listed, hidden=hidden, unusable=unusable)
+            self._replace_tools(listed, hidden=hidden, unusable=unusable, offered=self._offered(tools))
             self._refresh_utilities()
             if hidden:
                 logger.info("MCP server %s: %d tool(s) hidden by the owner's filter", self.name, hidden)
@@ -1899,6 +1941,8 @@ class MCPServer:
     def tool_visible(self, name: str) -> bool:
         """Does the owner's include / exclude filter let *name* through?"""
         text = str(name or "")
+        if self.tools_selected is not None and text not in self.tools_selected:
+            return False
         if any(fnmatch.fnmatchcase(text, pattern) for pattern in self.tools_deny):
             return False
         if self.tools_allow is None:
@@ -2597,6 +2641,7 @@ def _saved_row(srv: MCPServer) -> dict:
         "url": srv.url, "cwd": srv.cwd, "trust": srv.trust,
         **({"grant_id": srv.grant_id} if srv.grant_id else {}),
         "tools_allow": srv.tools_allow, "tools_deny": srv.tools_deny,
+        **({"tools_selected": list(srv.tools_selected)} if srv.tools_selected is not None else {}),
         "sampling": srv.sampling.to_config(), "elicitation": srv.elicitation.to_config(),
         **({"auth": srv.auth} if srv.auth != "none" else {}),
         **({"env": dict(srv.env)} if srv.env and srv.origin else {}),
@@ -2626,6 +2671,9 @@ def _reload_tool_label(key: tuple[str, bool]) -> str:
 class MCPManager:
     def __init__(self, *, host: MCPHost | None = None, policy: ReconnectPolicy | None = None):
         self.servers: dict[str, MCPServer] = {}
+        #: H549 — servers started only to be looked at before they are saved (:mod:`.review`):
+        #: never in :attr:`servers`, so no turn is offered one and none is persisted.
+        self.under_review: list[MCPServer] = []
         #: Built-in governed tool names an MCP tool may never answer to (H557).
         self.reserved_names: frozenset[str] = frozenset()
         #: H553 — approval queue, model router and kill switch for server-initiated requests.
@@ -3559,7 +3607,7 @@ class MCPManager:
     async def close_all(self):
         """Stop everything within a few seconds (H556): connects in flight are cancelled,
         and each server gets SHUTDOWN_GRACE to stop before its processes are killed."""
-        servers = list(self.servers.values())
+        servers = [*self.servers.values(), *self.under_review]
         for srv in servers:
             srv.wanted = False
             srv.close_grace = min(getattr(srv, "close_grace", SHUTDOWN_GRACE), SHUTDOWN_GRACE)
@@ -3620,6 +3668,7 @@ class MCPManager:
                 trust=trust,
                 tools_allow=cfg.get("tools_allow"),
                 tools_deny=cfg.get("tools_deny"),
+                tools_selected=cfg.get("tools_selected"),
                 sampling=cfg.get("sampling"),
                 elicitation=cfg.get("elicitation"),
                 **_g9_fields(cfg),

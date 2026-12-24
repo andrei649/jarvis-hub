@@ -1612,7 +1612,8 @@ built on your Windows box:
 - [ ] **P21 — A real MCP server on a read-only tier** *(covers `HA-4b`)*
       The tier is proven against a scripted `tools/list`, never against a real server's
       annotations. Add a stdio server that has both kinds of tool — the reference filesystem
-      server is the usual one — with `POST /api/admin/mcp` and no `trust` field, connect it, and
+      server is the usual one — with `nerva mcp add` (or the MCP Servers panel) and no `--trust`,
+      choosing every tool with "Also allow tools the server does not mark read-only" off, and
       read `GET /api/admin/mcp`: the row must say `trust: read-only` and each tool must carry a
       `read_only` flag that matches what the server advertises. Then call a read tool and a
       write tool through whatever consumes `orch.mcp` on your box: the read must answer, the

@@ -128,6 +128,9 @@ async def admin_mcp_list():
             "conversation_only": bool(getattr(srv, "session_scope", None)),
             "tools_allow": _patterns_of(srv, "tools_allow"),
             "tools_deny": _patterns_of(srv, "tools_deny"),
+            # H548 — the exact tools the owner chose from the server's list; None: a server
+            # saved without that review.
+            "tools_selected": _patterns_of(srv, "tools_selected"),
             # H547 — tools the server offers that are not in the list: hidden by those two
             # filters, or marked in a way a stateless HTTP client may not call.
             "tools_hidden": getattr(srv, "tools_hidden", 0),
@@ -318,6 +321,9 @@ class MCPServerConfig(BaseModel):
     ssl_verify: Optional[bool | str] = None
     client_cert: Optional[str | list[str]] = None
     client_key: Optional[str] = None
+    #: H548 — save it without looking at it first (a server that is not running yet). Without
+    #: this, ``POST /api/admin/mcp`` saves nothing: look at it at ``/api/admin/mcp/reviews``.
+    unchecked: bool = False
 
 
 class MCPServerEdit(MCPServerConfig):
@@ -385,7 +391,10 @@ def _safe_mode_refusal():
 
 @router.post("/api/admin/mcp", dependencies=[Depends(admin_guard)])
 async def admin_mcp_add(req: MCPServerConfig):
-    """Add a new MCP server configuration."""
+    """Save a new MCP server without looking at it first, when ``unchecked`` says so.
+
+    Without it nothing is saved (428): ``POST /api/admin/mcp/reviews`` starts the server, shows
+    its tools and what the scan found, and the owner installs the ones they choose (H548)."""
     orch = get_orch()
     if not orch:
         return JSONResponse({"error": "not initialized"}, status_code=503)
@@ -398,6 +407,16 @@ async def admin_mcp_add(req: MCPServerConfig):
         srv, values, _dropped = _checked_server(req)
     except _ConfigRefused as exc:
         return exc.response
+    if getattr(req, "unchecked", False) is not True:
+        return JSONResponse({"error": "review_required",
+                             "message": "nothing was saved: look at the server first (POST /api/admin/mcp/reviews, "
+                                        "or `nerva mcp add`), then choose its tools. To save it without "
+                                        "looking, send unchecked: true"}, status_code=428)
+    from agents.core.mcp.catalog import staging
+    if staging(srv.name) is not None:
+        return JSONResponse({"error": "under_review",
+                             "message": f"'{srv.name}' is being checked; install it or cancel that first"},
+                            status_code=409)
     if values:
         import asyncio
 
@@ -407,7 +426,7 @@ async def admin_mcp_add(req: MCPServerConfig):
         except Exception:
             return JSONResponse({"error": "secret_store_unavailable"}, status_code=503)
     _register_server(orch, srv)
-    _audit(orch, "mcp.add", f"the owner added the MCP server {req.name}",
+    _audit(orch, "mcp.add", f"the owner added the MCP server {req.name} without looking at it first",
            {"server": req.name, "transport": srv.transport, "command": srv.command, "url": srv.url,
             "trust": srv.trust, "secret_names": sorted(values)})
     return {"ok": True, "server": req.name, "message": f"MCP server '{req.name}' added"}
@@ -524,6 +543,7 @@ def _checked_server(req, held=None):
         env=dict(held.env) if same_kind else None,
         origin=dict(held.origin) if held is not None else None,
         accepted_definitions=dict(held.accepted_definitions) if held is not None else None,
+        tools_selected=held.tools_selected if held is not None else None,
     )
     refused = srv.config_findings()
     if refused:
@@ -835,6 +855,9 @@ def _edited(srv, body: MCPServerEdit):
     new, values, dropped = _checked_server(config, held=srv)
     if not (new.command or new.url):
         raise _ConfigRefused("missing_target", "a local server needs a command, a remote one an address")
+    if new.tools_selected and any(getattr(new, k) != getattr(srv, k) for k in ("transport", "command", "url", "cwd")):
+        # H548: the tools were chosen from another program's (or address's) list.
+        new.tools_selected = []
     return new, values, dropped
 
 
@@ -867,7 +890,12 @@ async def _probe(orch, srv, source) -> JSONResponse:
 
     srv.secret_source = source
     stop = _safe_call(lambda: orch.mcp._halted(srv.name))
-    result = await manage.probe(srv, stop=stop if isinstance(stop, str) else None, host=orch.mcp.host)
+    watched = getattr(orch.mcp, "under_review", [])    # the credential boundary knows its typed keys from here
+    watched.append(srv)
+    try:
+        result = await manage.probe(srv, stop=stop if isinstance(stop, str) else None, host=orch.mcp.host)
+    finally:
+        watched.remove(srv)
     if result is None:
         return JSONResponse({"error": "busy", "message": "two tests are running; try again in a moment"},
                             status_code=429)
@@ -1013,7 +1041,9 @@ async def admin_mcp_edit(name: str, body: MCPServerEdit):
         "failure": _connect_failure(new) if connected is False else None,
         "message": (f"'{name}' " + ("saved" if saved else "changed, but " + _left(ended, ["settings"]))
                     + ("" if connected is None else " and connected again" if connected and saved
-                       else "; it connected again" if connected else "; it did not connect") + _vendor_note(ended)),
+                       else "; it connected again" if connected else "; it did not connect") + _vendor_note(ended)
+                    + ("; none of its tools is offered until you choose them again"
+                       if old.tools_selected and new.tools_selected == [] else "")),
     })
 
 
@@ -1258,8 +1288,14 @@ class CatalogRequest(BaseModel):
 class CatalogInstall(CatalogRequest):
     #: The digest of the plan the owner saw and confirmed (``preview``'s ``digest``).
     confirm: Optional[str] = Field(default=None, max_length=128)
-    #: The secret values the plan names. Stored encrypted; never echoed, never in the config.
+    #: The secret values the plan names, typed for the check. Held in memory until the install
+    #: stores them encrypted; never echoed, never in the config.
     secrets: Optional[dict[str, str]] = None
+    #: What the check answered and what the owner chose from it (:class:`ReviewChoice`).
+    review: Optional[str] = Field(default=None, max_length=64)
+    listing: Optional[str] = Field(default=None, max_length=128)
+    tools: Optional[list[str]] = Field(default=None, max_length=4096)
+    trust: Optional[str] = Field(default=None, max_length=32)
 
 
 def _catalog_error(exc) -> JSONResponse:
@@ -1330,85 +1366,281 @@ async def admin_mcp_catalog_preview(body: CatalogRequest):
     return nocache_json({"ok": True, "plan": plan_out})
 
 
-@router.post("/api/admin/mcp/catalog/install", dependencies=_WRITE)
-async def admin_mcp_catalog_install(body: CatalogInstall):
-    """H549 — install a catalog entry (or a deep link's server) through the add path.
-
-    Refused unless ``confirm`` is the digest of the plan as it is now (428 with the plan
-    when missing, 409 ``plan_changed`` when it differs), under the e-stop, in safe mode, for
-    a name the load set holds, when the managed configuration pins ``mcp.servers``, and for
-    a name already taken (never overwritten). Secrets go to the encrypted store; the saved
-    config keeps their names. Nothing starts: the owner connects (and signs in) after."""
+async def _confirmed_plan(body: CatalogInstall, orch):
+    """``(plan, server, secret values, None)`` for a plan the owner confirmed by its digest, or
+    ``(None, None, None, refusal)``. Nothing is stored or started."""
     import asyncio
     import hmac
 
-    from agents.core.mcp.catalog import CatalogError, store_secrets, validate_inputs
+    from agents.core.mcp.catalog import CatalogError, validate_inputs
 
-    orch = get_orch()
-    if not orch:
-        return JSONResponse({"error": "not initialized"}, status_code=503)
+    def no(content: dict, status: int):
+        return None, None, None, JSONResponse(content, status_code=status)
+
     try:
         plan, entry = await asyncio.to_thread(_resolve, body)
     except CatalogError as exc:
-        return _catalog_error(exc)
+        return None, None, None, _catalog_error(exc)
     if not body.confirm:
-        return JSONResponse({"error": "confirmation_required",
-                             "message": "show the plan to the owner and send its digest as confirm",
-                             "plan": plan}, status_code=428)
-    if not hmac.compare_digest(str(body.confirm), plan["digest"]):
-        return JSONResponse({"error": "plan_changed",
-                             "message": "what would be installed differs from what was confirmed",
-                             "plan": plan}, status_code=409)
+        return no({"error": "confirmation_required",
+                   "message": "show the plan to the owner and send its digest as confirm", "plan": plan}, 428)
+    if not hmac.compare_digest(str(body.confirm).encode(), plan["digest"].encode()):
+        return no({"error": "plan_changed",
+                   "message": "what would be installed differs from what was confirmed", "plan": plan}, 409)
     if plan["needs"]:
-        return JSONResponse({"error": "missing_input", "needs": plan["needs"]}, status_code=400)
+        return no({"error": "missing_input", "needs": plan["needs"]}, 400)
     refusal = (_estop_refusal() or _safe_mode_refusal() or _held_refusal(plan["name"])
                or await _managed_refusal())
     if refusal is not None:
-        return refusal
+        return None, None, None, refusal
     if plan["name"] in orch.mcp.servers:
-        return JSONResponse({"error": "name_taken",
-                             "message": f"an MCP server named '{plan['name']}' exists; it is never "
-                                        "overwritten — choose another server_name"}, status_code=409)
-    try:
-        values = validate_inputs(entry, body.secrets)
-    except CatalogError as exc:
-        return _catalog_error(exc)
+        return no({"error": "name_taken",
+                   "message": f"an MCP server named '{plan['name']}' exists; it is never "
+                              "overwritten — choose another server_name"}, 409)
     from core.mcp.client import MCPServer
 
     origin = {"kind": plan["origin"], "catalog": plan["catalog_name"], "commit": plan["commit"],
               "manifest_sha256": plan["manifest_sha256"]}
     srv = MCPServer(
         name=plan["name"], transport=plan["transport"], command=plan["command"], url=plan["url"],
-        env=plan["env"], trust=plan["trust"], tools_allow=plan["tools_allow"],
-        tools_deny=plan["tools_deny"], sampling={"mode": "off"}, elicitation=False,
+        env=plan["env"], trust=plan["trust"], sampling={"mode": "off"}, elicitation=False,
         auth=plan["auth"], secret_env=plan["secret_env"], secret_headers=plan["secret_headers"],
         oauth=plan["oauth"], origin=origin,
     )
     refused = srv.config_findings()
     if refused:
-        # H555: the same validator as the add path, before any secret is stored.
-        return JSONResponse({"error": "config_refused", "findings": refused,
-                             "message": "this server configuration matches a refused shape"},
-                            status_code=400)
+        # H555: the same validator as the add path, before the server is started.
+        return no({"error": "config_refused", "findings": refused,
+                   "message": "this server configuration matches a refused shape"}, 400)
     try:
-        stored = await asyncio.to_thread(store_secrets, plan["name"], values)
-    except Exception:
-        logger.warning("MCP install: the secret store refused the server's secrets")
-        return JSONResponse({"error": "secret_store_unavailable"}, status_code=503)
-    _register_server(orch, srv)
-    audited = _audit(orch, "mcp.install",
-                     f"the owner installed the MCP server {plan['name']} "
-                     + (f"from the Hermes catalog @{(plan['commit'] or '')[:8]}" if plan["origin"] == "catalog"
-                        else "from a link (not in the reviewed catalog)"),
-                     {"server": plan["name"], "origin": plan["origin"], "catalog": plan["catalog_name"],
-                      "commit": plan["commit"], "transport": plan["transport"], "command": plan["command"],
-                      "url": plan["url"], "env_names": sorted(plan["env"]), "secret_names": stored,
-                      "digest": plan["digest"]})
-    needs_sign_in = plan["auth"] == "oauth"
-    return {"ok": True, "server": plan["name"], "secrets_stored": stored, "audited": audited,
-            "next": "sign_in" if needs_sign_in else "connect",
-            "message": (f"'{plan['name']}' installed. Sign in, then connect." if needs_sign_in
-                        else f"'{plan['name']}' installed. It starts when you press connect.")}
+        values = validate_inputs(entry, body.secrets)
+    except CatalogError as exc:
+        return None, None, None, _catalog_error(exc)
+    return plan, srv, values, None
+
+
+@router.post("/api/admin/mcp/catalog/reviews", dependencies=_WRITE)
+async def admin_mcp_catalog_review(body: CatalogInstall):
+    """H549 — start a confirmed catalog entry (or link) to see its tools. Saves nothing.
+
+    Refused unless ``confirm`` is the digest of the plan as it is now (428 with the plan when
+    missing, 409 ``plan_changed`` when it differs), under the e-stop, in safe mode, for a name
+    the load set holds, when the managed configuration pins ``mcp.servers``, and for a name
+    already taken. The keys typed here are held in memory. Answers the review: the tools, what
+    the scan found, and the ``listing`` to install with."""
+    orch = get_orch()
+    if not orch:
+        return JSONResponse({"error": "not initialized"}, status_code=503)
+    plan, srv, values, refusal = await _confirmed_plan(body, orch)
+    if refusal is not None:
+        return refusal
+    return await _begin_review(orch, srv, kind=plan["origin"], values=values, plan=plan,
+                               suggest=_suggestion(plan["tools_allow"], plan["tools_deny"]))
+
+
+@router.post("/api/admin/mcp/catalog/install", dependencies=_WRITE)
+async def admin_mcp_catalog_install(body: CatalogInstall):
+    """H549 — install a catalog entry (or a deep link's server) with the tools the owner chose.
+
+    The confirmation is checked as at ``…/catalog/reviews``. ``review``, ``listing`` and ``tools``
+    name what that check showed and what was chosen; without them nothing is installed (428):
+    a server is never saved before its tools were seen."""
+    orch = get_orch()
+    if not orch:
+        return JSONResponse({"error": "not initialized"}, status_code=503)
+    if body.review is None:
+        _plan, _srv, _values, refusal = await _confirmed_plan(body, orch)
+        return refusal or JSONResponse(
+            {"error": "review_required",
+             "message": "nothing was installed: check the server first (POST /api/admin/mcp/catalog/reviews) "
+                        "and send its review, listing and the chosen tools"}, status_code=428)
+    import hmac
+
+    from agents.core.mcp.review import ReviewError, desk_for
+
+    try:
+        plan = desk_for(orch.mcp).get(body.review).plan
+    except ReviewError as exc:
+        return _review_error(exc)
+    if plan is None or not hmac.compare_digest(str(body.confirm or "").encode(), plan["digest"].encode()):
+        return JSONResponse({"error": "plan_changed",
+                             "message": "this review is of another plan than the one confirmed"}, status_code=409)
+    return await _install_review(orch, body.review, body)
+
+
+# ── H548 / H549: a server is looked at before it is saved (``mcp/review.py``) ──
+
+class ReviewChoice(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    #: The ``listing`` of the review the owner saw: another list of tools is not installed.
+    listing: Optional[str] = Field(default=None, max_length=128)
+    #: The exact names chosen from it.
+    tools: Optional[list[str]] = Field(default=None, max_length=4096)
+    #: ``read-only`` or ``full``; left out: as it was checked.
+    trust: Optional[str] = Field(default=None, max_length=32)
+
+
+class ReviewProbe(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    trust: Optional[str] = Field(default=None, max_length=32)
+
+
+def _review_error(exc) -> JSONResponse:
+    return JSONResponse({"error": exc.reason, "message": exc.message, **exc.extra}, status_code=exc.status)
+
+
+def _suggestion(allow, deny, base=None):
+    """Which tools start ticked: those a manifest's (or the typed) filter names, else all."""
+    from core.mcp.client import MCPServer
+
+    probe = base or MCPServer(name="suggestion", tools_allow=allow, tools_deny=deny)
+    return probe.tool_visible
+
+
+def _shown_command(srv) -> str:
+    from agents.core.security.log_redaction import scrub_credentials
+
+    return scrub_credentials(str(getattr(srv, "command", None) or getattr(srv, "url", None) or ""))
+
+
+async def _begin_review(orch, srv, *, kind: str, suggest, values=None, target=None, plan=None):
+    from core.mcp.client import _saved_row
+
+    from agents.core.mcp.review import ReviewError, desk_for
+
+    desk = desk_for(orch.mcp)
+    try:
+        review = await desk.begin(_saved_row(srv), kind=kind, values=values, suggest=suggest,
+                                  target=target, plan=plan)
+        _audit(orch, "mcp.check", f"the owner started the MCP server {srv.name} to look at its tools",
+               {"server": srv.name, "origin": kind, "transport": srv.transport, "runs": _shown_command(srv)})
+        await desk.probe(review.id)
+    except ReviewError as exc:
+        return _review_error(exc)
+    return nocache_json({"ok": review.state == "ready", "review": review.payload()})
+
+
+async def _review_refusal(name: str):
+    return (_estop_refusal() or _safe_mode_refusal() or _held_refusal(name) or await _managed_refusal())
+
+
+@router.post("/api/admin/mcp/reviews", dependencies=_WRITE)
+async def admin_mcp_review_new(req: MCPServerConfig):
+    """H548 — start a typed definition to see its tools and what the scan found. Saves nothing.
+
+    The definition passes the checks of ``POST /api/admin/mcp`` first. The answer's ``review``
+    is installed with ``POST /api/admin/mcp/reviews/{id}/install``."""
+    orch = get_orch()
+    if not orch:
+        return JSONResponse({"error": "not initialized"}, status_code=503)
+    refusal = await _review_refusal(req.name)
+    if refusal is not None:
+        return refusal
+    if req.name in orch.mcp.servers:
+        return JSONResponse({"error": "name_taken",
+                             "message": f"an MCP server named '{req.name}' exists; it is never overwritten"},
+                            status_code=409)
+    try:
+        srv, values, _dropped = _checked_server(req)
+    except _ConfigRefused as exc:
+        return exc.response
+    return await _begin_review(orch, srv, kind="typed", suggest=_suggestion(req.tools_allow, req.tools_deny),
+                               values=values)
+
+
+@router.post("/api/admin/mcp/{name}/review", dependencies=_WRITE)
+async def admin_mcp_review(name: str):
+    """H548 — list every tool an installed server offers now, chosen or not. The review's
+    install saves another choice; cancelling it changes nothing."""
+    orch, srv, refusal = _owned_server(name)
+    refusal = refusal or await _review_refusal(name)
+    if refusal is not None:
+        return refusal
+    return await _begin_review(orch, srv, kind="installed", target=srv, suggest=_suggestion(None, None, srv))
+
+
+@router.post("/api/admin/mcp/reviews/{review_id}/probe", dependencies=_WRITE)
+async def admin_mcp_review_probe(review_id: str, body: ReviewProbe):
+    """H549 — look again: after a sign-in, a key was bound, or the server came up."""
+    from core.mcp.client import normalize_trust
+
+    from agents.core.mcp.review import ReviewError, desk_for
+
+    orch = get_orch()
+    if not orch:
+        return JSONResponse({"error": "not initialized"}, status_code=503)
+    refusal = _estop_refusal()
+    if refusal is not None:
+        return refusal
+    if body.trust is not None and normalize_trust(body.trust) is None:
+        return JSONResponse({"error": "invalid_trust"}, status_code=400)
+    try:
+        review = await desk_for(orch.mcp).probe(review_id, trust=normalize_trust(body.trust))
+    except ReviewError as exc:
+        return _review_error(exc)
+    return nocache_json({"ok": review.state == "ready", "review": review.payload()})
+
+
+@router.post("/api/admin/mcp/reviews/{review_id}/install", dependencies=_WRITE)
+async def admin_mcp_review_install(review_id: str, body: ReviewChoice):
+    """H549 — save the reviewed server with exactly the chosen tools, or save nothing."""
+    orch = get_orch()
+    if not orch:
+        return JSONResponse({"error": "not initialized"}, status_code=503)
+    return await _install_review(orch, review_id, body)
+
+
+async def _install_review(orch, review_id: str, choice) -> JSONResponse | dict:
+    from core.mcp.client import normalize_trust
+
+    from agents.core.mcp.review import ReviewError, desk_for
+
+    desk = desk_for(orch.mcp)
+    trust = normalize_trust(choice.trust)
+    if choice.trust is not None and trust is None:
+        return JSONResponse({"error": "invalid_trust"}, status_code=400)
+    try:
+        review = desk.get(review_id)
+        refusal = await _review_refusal(review.server)
+        if refusal is not None:
+            return refusal
+        if review.server in _CHANGING:
+            return _busy(review.server)
+        web = _web()
+        held = getattr(web, "mcp_held_names", None)
+        _CHANGING.add(review.server)
+        try:
+            done = await desk.install(review_id, listing=choice.listing, tools=choice.tools, trust=trust,
+                                      save=lambda: web._save_mcp_config(),
+                                      held=lambda name: held is not None and name in held())
+        finally:
+            _CHANGING.discard(review.server)
+    except ReviewError as exc:
+        if exc.reason in ("install_failed", "tools_changed", "tool_set_differs", "not_saved",
+                          "secret_store_unavailable"):
+            _audit(orch, "mcp.install_undone", f"the MCP server {review.server} was not installed: {exc.reason}",
+                   {"server": review.server, "origin": review.kind, "reason": exc.extra.get("detail", exc.reason)})
+        return _review_error(exc)
+    name, plan, row = review.server, review.plan or {}, review.row
+    again = review.kind == "installed"
+    srv = orch.mcp.servers[name]
+    where = {"catalog": f"from the Hermes catalog @{(plan.get('commit') or '')[:8]}",
+             "link": "from a link (not in the reviewed catalog)"}.get(review.kind, "as typed")
+    audited = _audit(
+        orch, "mcp.configure" if again else "mcp.install",
+        f"the owner chose the tools of the MCP server {name}" if again
+        else f"the owner installed the MCP server {name} {where}",
+        {"server": name, "origin": review.kind, "catalog": plan.get("catalog_name"),
+         "commit": plan.get("commit"), "transport": srv.transport,
+         "command": _shown_command(srv) if srv.command else None,
+         "url": _shown_command(srv) if srv.url and not srv.command else None,
+         "env_names": sorted(row.get("env") or {}), "secret_names": done["secrets_stored"],
+         "digest": plan.get("digest"), "listing": review.listing, "tools": done["tools"],
+         "trust": done["trust"]})
+    count = f"{done['tools_count']} of {done['tools_offered']} tools"
+    return {"ok": True, **done, "audited": audited, "next": "ready",
+            "message": (f"'{name}' now offers {count}." if again
+                        else f"'{name}' installed and connected with {count}.")}
 
 
 # ── OAuth sign-in for a remote server (H550) and its callback relay (H692) ────
@@ -1437,7 +1669,11 @@ def _oauth_error(exc) -> JSONResponse:
 
 
 def _http_server(orch, name: str):
+    from agents.core.mcp.review import staged_server
+
     srv = (getattr(getattr(orch, "mcp", None), "servers", None) or {}).get(name)
+    if srv is None:
+        srv = staged_server(getattr(orch, "mcp", None), name)     # H549: signed in to before it is installed
     if srv is None:
         return None, JSONResponse({"error": f"MCP server '{name}' not found"}, status_code=404)
     if getattr(srv, "transport", "") != "streamable-http":
@@ -1859,3 +2095,19 @@ async def mcp_server_rpc(message: dict, request: Request):
         response = await w._build_mcp_server().handle(message, identity=identity)
     # JSON-RPC notifications produce no response body.
     return nocache_json(response) if response is not None else Response(status_code=202)
+
+
+# After ``DELETE …/{name}/oauth``: that one is answered first for a server named "reviews".
+@router.delete("/api/admin/mcp/reviews/{review_id}", dependencies=_WRITE)
+async def admin_mcp_review_cancel(review_id: str):
+    """H549 — drop a review: the typed keys go, and a sign-in made for it is revoked."""
+    from agents.core.mcp.review import ReviewError, desk_for
+
+    orch = get_orch()
+    if not orch:
+        return JSONResponse({"error": "not initialized"}, status_code=503)
+    try:
+        await desk_for(orch.mcp).cancel(review_id)
+    except ReviewError as exc:
+        return _review_error(exc)
+    return {"ok": True}

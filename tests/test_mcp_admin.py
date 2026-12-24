@@ -43,7 +43,7 @@ def test_list_returns_servers_shape(token_client):
 
 
 def test_add_server(token_client):
-    config = {"name": "test-server", "transport": "stdio", "command": "echo test", "url": None}
+    config = {"name": "test-server", "transport": "stdio", "command": "echo test", "url": None, "unchecked": True}
     resp = token_client.post("/api/admin/mcp", json=config, headers=HEADERS)
     assert resp.status_code == 200
     assert resp.json().get("ok") is True
@@ -54,14 +54,14 @@ def test_add_server(token_client):
 
 
 def test_add_duplicate_conflicts(token_client):
-    config = {"name": "test-server", "transport": "stdio", "command": "echo test", "url": None}
+    config = {"name": "test-server", "transport": "stdio", "command": "echo test", "url": None, "unchecked": True}
     assert token_client.post("/api/admin/mcp", json=config, headers=HEADERS).status_code == 200
     dup = token_client.post("/api/admin/mcp", json=config, headers=HEADERS)
     assert dup.status_code == 409
 
 
 def test_delete_server(token_client):
-    config = {"name": "test-server", "transport": "stdio", "command": "echo test", "url": None}
+    config = {"name": "test-server", "transport": "stdio", "command": "echo test", "url": None, "unchecked": True}
     token_client.post("/api/admin/mcp", json=config, headers=HEADERS)
 
     resp = token_client.delete("/api/admin/mcp/test-server", headers=HEADERS)
@@ -89,7 +89,7 @@ def test_list_row_reports_live_env_baseline_posture(token_client, monkeypatch):
     containment the running process is not applying: it is a live flag read per
     request, not a value stored on the server row.
     """
-    config = {"name": "test-server", "transport": "stdio", "command": "echo test", "url": None}
+    config = {"name": "test-server", "transport": "stdio", "command": "echo test", "url": None, "unchecked": True}
     assert token_client.post("/api/admin/mcp", json=config, headers=HEADERS).status_code == 200
 
     def _row():
@@ -153,7 +153,7 @@ def test_env_baseline_is_null_for_rows_that_spawn_no_subprocess(token_client, mo
         assert token_client.post(
             "/api/admin/mcp",
             json={"name": "test-server", "transport": "stdio", "command": "echo test",
-                  "url": None},
+                  "url": None, "unchecked": True},
             headers=HEADERS,
         ).status_code == 200
         rows = {s["name"]: s for s in

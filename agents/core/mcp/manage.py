@@ -238,15 +238,15 @@ async def probe(srv: Any, *, stop: str | None = None, host: Any = None) -> dict 
     started = time.monotonic()
     srv.host = host.for_test() if host is not None else None
     # The whole list is shown; the owner's filter only marks what would be offered.
-    allow, deny = srv.tools_allow, srv.tools_deny
+    allow, deny, selected = srv.tools_allow, srv.tools_deny, srv.tools_selected
     try:
         ok = False
         reason = stop
         if not stop:
-            srv.tools_allow, srv.tools_deny = None, []
+            srv.tools_allow, srv.tools_deny, srv.tools_selected = None, [], None
             ok = bool(await srv.connect())
             reason = srv.last_error
-        srv.tools_allow, srv.tools_deny = allow, deny
+        srv.tools_allow, srv.tools_deny, srv.tools_selected = allow, deny, selected
         unset = unset_secrets(srv)
         return {
             "ok": ok, "server": srv.name, "transport": srv.transport,

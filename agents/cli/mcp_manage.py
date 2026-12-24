@@ -19,7 +19,7 @@ from urllib.parse import quote
 BASE = "/api/admin/mcp"
 #: A test or a connect may wait for the server's own connect timeout (at most 600 s).
 WAIT = 660.0
-ACTIONS = frozenset({"list", "add", "test", "edit", "connect", "disconnect", "refresh", "tools", "logs",
+ACTIONS = frozenset({"list", "add", "choose", "test", "edit", "connect", "disconnect", "refresh", "tools", "logs",
                      "revoke", "remove", "logout"})
 _ALIASES = {"ls": "list", "configure": "edit", "reconnect": "connect", "rm": "remove"}
 
@@ -34,7 +34,17 @@ def register_actions(actions) -> None:
         return parser
 
     verb("list", "list your MCP servers and what keeps each one down", ("ls",), server=False)
-    _settings(verb("add", "add a server (--url or --command); it is not started"))
+    from .mcp_catalog import choice_flags
+
+    add = verb("add", "look at a server (--url or --command), choose its tools, then save it")
+    _settings(add)
+    add.add_argument("--tools", default=None, metavar="A,B", help="the tools to take, by name, without asking")
+    add.add_argument("--yes", action="store_true", help="take the suggested tools without asking")
+    add.add_argument("--unchecked", action="store_true",
+                     help="save it without starting it or seeing its tools (a server that is not running yet)")
+    choose = verb("choose", "list every tool an installed server offers and choose again")
+    choice_flags(choose)
+    choose.add_argument("--yes", action="store_true", help="keep the present choice without asking")
     edit = verb("edit", "change a server; only the options you give change", ("configure",))
     _settings(edit)
     edit.add_argument("--remove-secret", action="append", default=[], metavar="NAME", help="delete a stored secret")
@@ -116,7 +126,19 @@ def _read_secret(ctx, name: str) -> str:
     return value
 
 
-def _failure(out, failure) -> None:
+def in_its_words(call):
+    """*call*, with a refusal in the hub's sentence, not its code: it says what to do."""
+    from .client import HubError
+
+    try:
+        return call()
+    except HubError as exc:
+        if not exc.message:
+            raise
+        raise HubError(exc.status, _clean(exc.message, 900)) from None
+
+
+def show_failure(out, failure, output=()) -> None:
     """One failure: its class first, then what happened, what to do and the exact reason."""
     if not isinstance(failure, dict):
         out.write("  failed; the hub gave no reason\n")
@@ -125,6 +147,8 @@ def _failure(out, failure) -> None:
     out.write(f"  to do: {_clean(failure.get('fix'))}\n")
     detail = failure.get("detail") or failure.get("reason")
     out.write(f"  reason: {_clean(detail, 200)}\n")
+    for line in output or ():
+        out.write(f"  | {_clean(line)}\n")
 
 
 def _tool_lines(ctx, tools) -> None:
@@ -146,24 +170,15 @@ def _probed(ctx, reply) -> int:
         _tool_lines(ctx, reply.get("tools"))
         return EXIT_OK
     ctx.err.write(f"'{_clean(reply.get('server'), 64)}' did not connect\n")
-    _failure(ctx.err, reply.get("failure"))
-    for line in reply.get("output") or []:
-        ctx.err.write(f"  | {_clean(line)}\n")
+    show_failure(ctx.err, reply.get("failure"), reply.get("output"))
     return EXIT_FAILED
 
 
 def run(ns, ctx) -> int:
-    from .client import HubError
     from .nerva import EXIT_FAILED
 
     action = _ALIASES.get(ns.mcp_action, ns.mcp_action)
-    try:
-        reply = _DO[action](ns, ctx)
-    except HubError as exc:
-        if not exc.message:
-            raise
-        # The hub's sentence, not its code: it says what changed and what to do.
-        raise HubError(exc.status, _clean(exc.message, 900)) from None
+    reply = in_its_words(lambda: _DO[action](ns, ctx))
     if isinstance(reply, int):
         return reply
     if not isinstance(reply, dict):
@@ -193,11 +208,21 @@ def _add(ns, ctx):
     body = {"name": ns.server, **_body(ns, ctx)}
     if "secrets" in body and ns.url and "auth" not in body:
         body["auth"] = "api_key"
-    if ns.test:
+    if ns.test and ns.unchecked:                 # without --unchecked, choosing the tools is the test
         tested = _ask(ctx, "POST", BASE + "/probe", body)
         if not (isinstance(tested, dict) and tested.get("ok")):
             return _not_saved(ns, ctx, tested)
-    return _ask(ctx, "POST", BASE, body)
+    if ns.unchecked:
+        return _ask(ctx, "POST", BASE, {**body, "unchecked": True})
+    from .mcp_catalog import REVIEWS, choose_tools
+
+    return choose_tools(ns, ctx, ctx.client(), REVIEWS, body)
+
+
+def _choose(ns, ctx):
+    from .mcp_catalog import choose_tools
+
+    return choose_tools(ns, ctx, ctx.client(), _path(ns.server, "/review"), {})
 
 
 def _edit(ns, ctx):
@@ -237,6 +262,7 @@ def _one(ns, ctx):
 _DO = {
     "list": lambda ns, ctx: _ask(ctx, "GET", BASE),
     "add": _add,
+    "choose": _choose,
     "edit": _edit,
     "test": lambda ns, ctx: _ask(ctx, "POST", _path(ns.server, "/probe"), {}),
     "connect": lambda ns, ctx: _ask(ctx, "POST", _path(ns.server, "/connect"), {}),
@@ -256,7 +282,7 @@ def _show_message(ns, ctx, reply) -> int:
     said = {"disconnect": "disconnected", "logout": "signed out; its tokens are deleted"}.get(ns.mcp_action, "done")
     out.write(_clean(reply.get("message") or reply.get("error") or f"'{ns.server}': {said}", 900) + "\n")
     if done and reply.get("failure"):
-        _failure(out, reply["failure"])
+        show_failure(out, reply["failure"])
     return done
 
 
@@ -265,14 +291,14 @@ def _show_connect(ns, ctx, reply) -> int:
         ctx.say(f"'{_clean(ns.server, 64)}' connected, {reply.get('tools_count', 0)} tools")
         return 0
     ctx.err.write(f"'{_clean(ns.server, 64)}' did not connect\n")
-    _failure(ctx.err, reply.get("failure"))
+    show_failure(ctx.err, reply.get("failure"))
     return _code(reply)
 
 
 def _show_refresh(ns, ctx, reply) -> int:
     if _code(reply):
         ctx.err.write(f"the tools of '{_clean(ns.server, 64)}' were not read\n")
-        _failure(ctx.err, reply.get("failure"))
+        show_failure(ctx.err, reply.get("failure"))
         return _code(reply)
     ctx.say(f"'{_clean(ns.server, 64)}': {reply.get('tools_count')} tools, {reply.get('unchanged')} unchanged")
     for what in ("added", "removed", "changed"):
@@ -312,7 +338,7 @@ def _show_tools(ns, ctx, reply) -> int:
 def _show_logs(ns, ctx, reply) -> int:
     ctx.say(f"'{_clean(ns.server, 64)}': {_clean(reply.get('state'), 30)}")
     if reply.get("failure"):
-        _failure(ctx.out, reply["failure"])
+        show_failure(ctx.out, reply["failure"])
     for row in reply.get("events") or []:
         at = datetime.fromtimestamp(float(row.get("at") or 0)).strftime("%Y-%m-%d %H:%M:%S")
         why = row.get("failure") or {}

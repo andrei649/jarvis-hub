@@ -13,7 +13,7 @@ A server entry's `protocol` setting (`POST /api/admin/mcp`, or the saved list) p
 | `stateless` (also `modern`, `2026-07-28`) | `server/discover`, given five seconds; if the server is not stateless, `initialize` |
 | `legacy` (also `handshake`) | `initialize` only |
 
-Finding out what a server speaks sends only those two kinds of request, which have no effect. No tool is ever called to test compatibility. A server that answers the handshake with another, missing or malformed version, or shares no version, fails the connection before tool discovery with `unsupported_protocol_version`. The owner's MCP list shows the setting, the agreed version and the name the server gives itself. A server whose catalog is empty is connected and offers no tools; the list says how many tools your `tools_allow` and `tools_deny` filter hides, and how many are left out for the reason under [Headers](#headers-for-stateless-http-servers).
+Finding out what a server speaks sends only those two kinds of request, which have no effect. No tool is ever called to test compatibility. A server that answers the handshake with another, missing or malformed version, or shares no version, fails the connection before tool discovery with `unsupported_protocol_version`. The owner's MCP list shows the setting, the agreed version and the name the server gives itself. A server whose catalog is empty is connected and offers no tools; the list says how many tools your choice (or your `tools_allow` and `tools_deny` filter) hides, and how many are left out for the reason under [Headers](#headers-for-stateless-http-servers).
 
 ## Reconnecting
 

@@ -119,6 +119,7 @@ def test_mcp_router_wires_spend_options_and_consent_grant_revoke_routes(monkeypa
             "require_tool_consent": True,
             "max_chat_spend_usd": 2.5,
             "tool_costs": {"run_sql": 0.25},
+            "unchecked": True,
         },
     )
     assert added.status_code == 200, added.text

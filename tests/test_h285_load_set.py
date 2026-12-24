@@ -253,7 +253,7 @@ def test_adding_and_removing_other_servers_keeps_the_held_one(monkeypatch):
     web._load_mcp_config()
     client = TestClient(web.app)
     headers = {"X-Admin-Token": _TOKEN}
-    assert client.post("/api/admin/mcp", json={"name": "new", "command": "npx new"}, headers=headers).status_code == 200
+    assert client.post("/api/admin/mcp", json={"name": "new", "command": "npx new", "unchecked": True}, headers=headers).status_code == 200
     assert client.delete("/api/admin/mcp/fs", headers=headers).status_code == 200
     saved = {row["name"]: row for row in _saved()}
     assert set(saved) == {"git", "web", "new"} and saved["git"] == SAVED[1]

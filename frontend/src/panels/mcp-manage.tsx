@@ -6,13 +6,15 @@
      may be right; the server does not answer), `incompatible`, `stopped`.
    - Test (`POST …/probe`, or `…/{name}/probe` for a saved server): connects, lists the tools
      and closes. Nothing is saved and no tool is called.
-   - Save: `POST /api/admin/mcp`, or `PATCH …/{name}` with only the fields that changed and
+   - Add: `POST /api/admin/mcp/reviews` starts it and opens the review of its tools (ReviewCard in
+     ./mcp), which installs it with the ones the owner ticks. Nothing is saved before that.
+   - Save an edit: `PATCH …/{name}` with only the fields that changed and
      the revision this form was opened on, so it never overwrites a newer change.
    - A secret is typed into a password field, sent once, stored encrypted on the hub, and
      never read back here.
 */
 import React, { useEffect, useRef, useState } from 'react';
-import { apiGet, apiPatch, apiPost } from '../api/client';
+import { apiDelete, apiGet, apiPatch, apiPost } from '../api/client';
 import { Tag, inpS, mono, refusalReason } from '../panel-kit';
 
 const META = { fontSize: 'var(--n-fs-meta)' };
@@ -20,6 +22,16 @@ const META = { fontSize: 'var(--n-fs-meta)' };
 const WAIT_MS = 660_000;
 
 export type Failure = { class: string; reason: string; detail?: string; message: string; fix: string };
+
+type ReviewTool = {
+  name: string; description: string; description_cut?: boolean; arguments?: string[]; arguments_more?: number;
+  read_only: boolean; utility?: boolean; findings: string[]; prompt_tokens: number; callable: boolean; suggested: boolean;
+};
+export type Review = {
+  id: string; server: string; kind: string; state: 'ready' | 'sign_in' | 'failed'; failure: Failure | null; output?: string[]; trust: string;
+  tools: ReviewTool[]; listing: string | null; tools_unusable: number; connect_ms: number | null; protocol: string | null;
+  holds_keys?: string[];
+};
 
 const CLASS_WORDS: Record<string, string> = {
   auth: 'sign-in problem', configuration: 'settings problem', outage: 'server unavailable',
@@ -85,7 +97,7 @@ const keyName = (server: any): string => (server?.auth === 'api_key' && server.s
 
 const origin = (url: string) => { try { return new URL(url).origin; } catch { return url; } };
 
-export function ServerForm({ server, onDone, onCancel }: { server?: any; onDone: (msg: string) => void; onCancel: () => void }) {
+export function ServerForm({ server, onDone, onReview, onCancel }: { server?: any; onDone: (msg: string) => void; onReview?: (r: Review) => void; onCancel: () => void }) {
   const [d, setD] = useState<Draft>(() => draftOf(server));
   const [busy, setBusy] = useState('');
   const [msg, setMsg] = useState<string | null>(null);
@@ -106,12 +118,19 @@ export function ServerForm({ server, onDone, onCancel }: { server?: any; onDone:
     apiPost(server ? `/api/admin/mcp/${name}/probe` : '/api/admin/mcp/probe', body, { admin: true, timeoutMs: WAIT_MS })
       .then((r: any) => setTested(r)).catch((err: any) => setMsg(`not tested · ${said(err)}`)).finally(() => setBusy(''));
   };
+  /* A new server is saved from the review of its tools; one that does not answer keeps this form. */
+  const look = () => {
+    setBusy('save'); setMsg(null); setTested(null);
+    apiPost('/api/admin/mcp/reviews', body, { admin: true, timeoutMs: WAIT_MS }).then((r: any) => {
+      const review: Review = r.review;
+      if (review.state !== 'failed') { onReview?.(review); return; }
+      setTested({ ok: false, failure: review.failure, output: review.output });
+      void apiDelete(`/api/admin/mcp/reviews/${encodeURIComponent(review.id)}`, { admin: true }).catch(() => { /* it ends by itself */ });
+    }).catch((err: any) => setMsg(`not saved · ${said(err)}`)).finally(() => setBusy(''));
+  };
   const save = () => {
     setBusy('save'); setMsg(null);
-    const sent = server
-      ? apiPatch(`/api/admin/mcp/${name}`, { ...body, revision: server.revision }, { admin: true, timeoutMs: WAIT_MS })
-      : apiPost('/api/admin/mcp', body, { admin: true });
-    sent.then((r: any) => onDone(`${r?.message || 'saved'}${r?.failure ? ` · ${r.failure.message} ${r.failure.fix}` : ''}`))
+    apiPatch(`/api/admin/mcp/${name}`, { ...body, revision: server.revision }, { admin: true, timeoutMs: WAIT_MS }).then((r: any) => onDone(`${r?.message || 'saved'}${r?.failure ? ` · ${r.failure.message} ${r.failure.fix}` : ''}`))
       .catch((err: any) => setMsg(`not saved · ${said(err)}`)).finally(() => setBusy(''));
   };
 
@@ -185,15 +204,15 @@ export function ServerForm({ server, onDone, onCancel }: { server?: any; onDone:
       {msg && <div role="status" style={{ ...META, color: 'var(--amber)', marginTop: 4 }}>{msg}</div>}
       <div style={{ display: 'flex', gap: 6, marginTop: 6 }}>
         <button className="tool-btn" disabled={!ready || !!busy} onClick={test}>{busy === 'test' ? 'testing…' : 'test'}</button>
-        <button className="tool-btn" disabled={!ready || !!busy || (!!server && Object.keys(body).length === 0)} onClick={save}>{server ? 'save' : 'add'}</button>
+        <button className="tool-btn" disabled={!ready || !!busy || (!!server && Object.keys(body).length === 0)} onClick={server ? save : look}>{server ? 'save' : busy === 'save' ? 'asking the server…' : 'choose its tools…'}</button>
         <button className="tool-btn" onClick={onCancel}>cancel</button>
       </div>
-      {!server && !d.remote && <div style={{ ...META, color: 'var(--ink-2)', marginTop: 4 }}>Testing starts this program on the hub.</div>}
+      {!server && !d.remote && <div style={{ ...META, color: 'var(--ink-2)', marginTop: 4 }}>Both start this program on the hub. Nothing is saved until you install it with the tools you choose.</div>}
     </section>
   );
 }
 
-function Output({ lines }: { lines?: string[] }) {
+export function Output({ lines }: { lines?: string[] }) {
   if (!lines?.length) return null;
   return <>
     <div>Its error output, secrets masked:</div>

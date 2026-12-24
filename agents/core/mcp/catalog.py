@@ -520,7 +520,7 @@ def build_plan(entry: Entry, *, server_name: str | None = None, origin: str = "c
         "tools_allow": entry.tools_allow,
         "tools_deny": entry.tools_deny,
         "post_install": entry.post_install,
-        "starts": "only when you press connect",
+        "starts": "when you confirm, to list its tools; saved only with the ones you choose",
     }
     plan["will_run"] = (f"spawn on this hub: {command}" if command
                         else f"connect over HTTPS to {url}" if (url or "").startswith("https")
@@ -580,7 +580,104 @@ def validate_inputs(entry: Entry, values: dict | None) -> dict[str, str]:
 _STORES: dict[str, Any] = {}
 
 
+#: H549 — a server under review: its name → what the encrypted store would hold for it (typed
+#: secrets, a sign-in). In memory only, until :func:`commit_staged` writes it at install.
+_STAGED: dict[str, dict[str, str]] = {}
+
+
+def _server_of(name: str) -> str | None:
+    """The server a stored name belongs to (``mcp.secret.<server>.…``, ``mcp.oauth.<server>.…``)."""
+    from agents.core.mcp.oauth_client import TOKEN_PREFIX
+
+    for prefix in (SECRET_PREFIX, TOKEN_PREFIX):
+        if name.startswith(prefix):
+            return name[len(prefix):].split(".", 1)[0]
+    return None
+
+
+class _ReviewedStore:
+    """The secret store as the MCP client uses it: the names of a server under review are kept
+    in memory, so nothing about it is written before the owner installs it."""
+
+    def __init__(self, real) -> None:
+        self._real = real
+
+    def __getattr__(self, attr):
+        return getattr(self._real, attr)
+
+    @staticmethod
+    def _held(name: str) -> dict[str, str] | None:
+        return _STAGED.get(_server_of(name) or "") if _STAGED else None
+
+    def get(self, name, default=None):
+        held = self._held(name)
+        return self._real.get(name, default) if held is None else held.get(name, default)
+
+    def set(self, name, value) -> None:
+        held = self._held(name)
+        if held is None:
+            self._real.set(name, value)
+        else:
+            held[name] = value
+
+    def delete(self, name) -> bool:
+        held = self._held(name)
+        return self._real.delete(name) if held is None else held.pop(name, None) is not None
+
+    def update(self, values: dict[str, str], drop) -> list[str]:
+        """:meth:`SecretStore.update`; the names it is given all belong to one server."""
+        held = next((h for n in [*values, *drop] if (h := self._held(n)) is not None), None)
+        if held is None:
+            return self._real.update(values, drop)
+        gone = [n for n in dict.fromkeys(drop) if held.pop(n, None) is not None]
+        held.update(values)
+        return gone
+
+    def __contains__(self, name) -> bool:
+        held = self._held(name)
+        return name in (self._real if held is None else held)
+
+    def names(self) -> list[str]:
+        return [n for n in self._real.names() if self._held(n) is None] + [
+            n for held in list(_STAGED.values()) for n in list(held)]
+
+
+def stage(server: str, values: dict[str, str] | None = None) -> None:
+    _STAGED[server] = {secret_name(server, var): value for var, value in (values or {}).items()}
+
+
+def staging(server: str) -> dict[str, str] | None:
+    """What is held for *server* while it is under review (None: it is not). A sign-in that
+    began under one review compares this object, so it never lands in another place."""
+    return _STAGED.get(server)
+
+
+def unstage(server: str) -> None:
+    _STAGED.pop(server, None)
+
+
+def commit_staged(server: str):
+    """Write what is held for *server* to the encrypted store; the function that takes it back
+    out (and holds it again). A failure half way leaves the store as it was. What the store
+    still had under this name belonged to no configured server and is replaced."""
+    held, real = _STAGED[server], _real_store()
+    left = [name for name in real.names() if _server_of(name) == server]
+    before = {name: value for name in left if (value := real.get(name)) is not None}
+
+    def undo() -> None:
+        _STAGED[server] = held
+        real.update(before, list(held))
+
+    real.update(dict(held), left)
+    _STAGED.pop(server, None)
+    return undo
+
+
 def _store():
+    return _ReviewedStore(_real_store())
+
+
+def _real_store():
     """The hub's encrypted secret store (the file the secret broker and the Integrations panel
     use), one instance per path: opening one derives its key, and the store re-reads its file
     when another writer changed it."""

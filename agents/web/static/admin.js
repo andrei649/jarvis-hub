@@ -909,6 +909,10 @@ function MCPPage({ onToast }) {
   const [loading, setLoading] = useState(true);
   const [showForm, setShowForm] = useState(false);
   const [form, setForm] = useState({ name:'', transport:'stdio', command:'', url:'' });
+  // H548: the hub starts the server and lists its tools; it is saved only with the ones ticked here.
+  const [review, setReview] = useState(null);
+  const [chosen, setChosen] = useState([]);
+  const [asking, setAsking] = useState(false);
 
   const fetchServers = () => {
     setLoading(true);
@@ -922,10 +926,27 @@ function MCPPage({ onToast }) {
     const body = { name:form.name, transport:form.transport };
     if (form.transport === 'stdio') body.command = form.command;
     else body.url = form.url;
-    afetch('/api/admin/mcp', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)})
-      .then(r=>{if (!r.ok) return r.json().then(d=>{throw new Error(d.error)}); return r.json()})
-      .then(()=>{ onToast(_t('mcp.add_success')); setShowForm(false); setForm({name:'',transport:'stdio',command:'',url:''}); fetchServers(); })
-      .catch(e=>onToast(_t('admin.error_prefix')+e.message));
+    setAsking(true);
+    reviewCall('', body)
+      .then(d=>{
+        if (d.review.state === 'ready') { showReview(d.review); return; }
+        endReview(d.review);
+        onToast(_t('admin.error_prefix')+(d.review.failure ? d.review.failure.message+' '+d.review.failure.fix : ''));
+      })
+      .catch(e=>onToast(_t('admin.error_prefix')+e.message))
+      .finally(()=>setAsking(false));
+  };
+
+  const reviewCall = (path, body) => afetch('/api/admin/mcp/reviews'+path, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)})
+    .then(r=>r.json().then(d=>{ if (!r.ok) { const err = new Error(d.message||d.error); err.review = d.review; throw err; } return d; }));
+  const showReview = (r) => { setReview(r); setChosen(r.tools.filter(t=>t.suggested).map(t=>t.name)); };
+  const endReview = (r) => { setReview(null); afetch('/api/admin/mcp/reviews/'+encodeURIComponent(r.id), {method:'DELETE'}).catch(()=>{}); };
+  const installReview = () => {
+    setAsking(true);
+    reviewCall('/'+encodeURIComponent(review.id)+'/install', {listing:review.listing, tools:chosen, trust:review.trust})
+      .then(()=>{ onToast(_t('mcp.add_success')); setReview(null); setShowForm(false); setForm({name:'',transport:'stdio',command:'',url:''}); fetchServers(); })
+      .catch(e=>{ if (e.review && e.review.state === 'ready') showReview(e.review); onToast(_t('admin.error_prefix')+e.message); })
+      .finally(()=>setAsking(false));
   };
 
   const removeServer = (name) => {
@@ -981,7 +1002,21 @@ function MCPPage({ onToast }) {
           )),
         ),
 
-    showForm
+    review
+      ? h('div',{style:{background:'var(--bg-glass)',borderRadius:8,border:'1px solid var(--border-glass)',padding:12}},
+          h('div',{style:{fontSize:12,fontWeight:600,marginBottom:8}}, review.server+': '+_t('mcp.choose_tools')),
+          review.tools.map(t => h('label',{key:t.name,style:{display:'block',fontSize:12,padding:'3px 0',overflowWrap:'anywhere'}},
+            h('input',{type:'checkbox', checked:chosen.includes(t.name), disabled:asking || t.findings.length > 0,
+              onChange:()=>setChosen(chosen.includes(t.name) ? chosen.filter(n=>n!==t.name) : [...chosen, t.name])}),
+            ' ', t.name, ' · ', t.read_only ? _t('mcp.read_only') : _t('mcp.may_change'), t.description ? ' · '+t.description : '',
+            t.findings.length > 0 && h('span',{style:{color:'var(--red-alert)'}}, ' · '+_t('mcp.refused')+t.findings.join(', ')),
+          )),
+          h('div',{style:{display:'flex',gap:8,marginTop:8}},
+            h('button',{type:'button',className:'admin-btn is-primary',disabled:asking,onClick:installReview}, _t('mcp.install')+' ('+chosen.length+')'),
+            h('button',{type:'button',className:'admin-btn',disabled:asking,onClick:()=>endReview(review)}, _t('mcp.cancel')),
+          ),
+        )
+      : showForm
       ? h('form',{onSubmit:addServer, style:{background:'var(--bg-glass)',borderRadius:8,border:'1px solid var(--border-glass)',padding:12}},
           h('div',{style:{fontSize:12,fontWeight:600,marginBottom:8}}, _t('mcp.add_title')),
           h(InputRow,{label:_t('mcp.name'), value:form.name, onChange:v=>setForm({...form,name:v})}),
@@ -990,7 +1025,7 @@ function MCPPage({ onToast }) {
             ? h(InputRow,{label:_t('mcp.command'), value:form.command, onChange:v=>setForm({...form,command:v})})
             : h(InputRow,{label:_t('mcp.url'), value:form.url, onChange:v=>setForm({...form,url:v})}),
           h('div',{style:{display:'flex',gap:8,marginTop:8}},
-            h('button',{type:'submit',className:'admin-btn is-primary'}, _t('mcp.add_submit')),
+            h('button',{type:'submit',className:'admin-btn is-primary',disabled:asking}, _t('mcp.add_submit')),
             h('button',{type:'button',className:'admin-btn', onClick:()=>setShowForm(false)}, _t('oracle.sync_btn') ? 'Anulează' : 'Anulează'),
           ),
         )
