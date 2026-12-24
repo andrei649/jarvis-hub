@@ -30,7 +30,6 @@ import asyncio
 import json
 import logging
 import re
-import shlex
 import sqlite3
 import threading
 from collections.abc import Iterable, Sequence
@@ -253,6 +252,8 @@ def enumerate_mcp(
     configs: Sequence[Any] | None = None, *, db_path: Path | None = None,
 ) -> tuple[list[Component], list[dict[str, Any]]]:
     """Discover exact npx/uvx package refs from saved stdio commands; execute none."""
+    from agents.core.mcp.guard import split_command  # the words the server is started with
+
     if configs is None:
         configs, errors = _saved_mcp_rows(db_path)
     else:
@@ -269,7 +270,7 @@ def enumerate_mcp(
             continue
         command = row.get("command")
         try:
-            argv = shlex.split(command) if isinstance(command, str) else []
+            argv = split_command(command) if isinstance(command, str) else []
         except ValueError:
             argv = []
         launcher = PurePath(argv[0].replace("\\", "/")).name.lower() if argv else ""

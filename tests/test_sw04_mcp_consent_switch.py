@@ -12,6 +12,7 @@ import pytest
 
 from agents.core.mcp import guard
 from agents.core.mcp.client import MCPServer
+from agents.core.security.dep_audit import enumerate_mcp
 from tests.mcp_manage_world import cli, hub_app
 from tests.test_h150_h205_mcp_owner_surface import Cards
 
@@ -186,6 +187,13 @@ def test_the_launch_check_reads_the_same_words_as_the_start(monkeypatch):
     monkeypatch.setattr(guard, "WINDOWS", True)
     server = MCPServer(name="s", command=r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe -enc AAAA")
     assert "encoded_command" in server.config_findings()
+
+
+def test_the_package_audit_reads_the_same_words_as_the_start(monkeypatch):
+    """A pinned package behind a typed Windows path is looked up, not left out as unknown."""
+    monkeypatch.setattr(guard, "WINDOWS", True)
+    components, errors = enumerate_mcp([{"name": "s", "command": r"C:\nodejs\npx.cmd -y notes-server@1.2.3 D:\data"}])
+    assert errors == [] and [(c.name, c.version) for c in components] == [("notes-server", "1.2.3")]
 
 
 def test_elsewhere_a_command_is_read_as_before(monkeypatch):
