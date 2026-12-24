@@ -324,6 +324,36 @@ async def test_the_room_and_the_background_way_of_asking_hold_when_it_goes_on(bo
     assert mode_module.current_room() is None
 
 
+async def test_many_unanswered_requests_do_not_keep_an_answered_child_waiting(boot, monkeypatch):
+    monkeypatch.setattr("agents.core.subagent_approvals.PASS_LIMIT", 2)
+    hub = boot()
+    ids = []
+    for _ in range(5):                                          # the newest one is behind four
+        ids.append((await _asked(hub))["children"][0]["pending_approvals"][0]["task_id"])
+    await hub.orch.autonomy.apply_decision(ids[-1], "reject")
+    hub.children = [_Backend([], final="done without it")]
+    assert len(await hub.manager.resume_decided()) == 1
+    await _settled(hub)
+    assert [row["decisions"][0]["task_id"] for row in await _collected(hub)] == [ids[-1]]
+    assert len(hub.queue.delegations_waiting()) == 4
+
+
+async def test_a_child_of_an_outside_turn_does_not_go_on_as_the_hubs_own():
+    from agents.core import subagent_approvals
+    from agents.core.action_origin import current_action_origin
+    from agents.core.commands import Principal
+    from agents.core.orchestrator import bind_turn_principal, bound_principal, reset_turn_principal
+    from agents.core.tool_profiles import classify_turn
+
+    token = bind_turn_principal(Principal(channel="mcp"))       # an MCP client on one of the hub's own routes
+    try:
+        kept = json.loads(json.dumps(subagent_approvals.standing()))
+    finally:
+        reset_turn_principal(token)
+    with subagent_approvals.as_before(kept):
+        assert classify_turn(bound_principal(), current_action_origin()).key == "inbound/guest"
+
+
 # ── when it must not go on ───────────────────────────────────────────────────
 
 

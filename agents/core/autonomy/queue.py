@@ -5784,16 +5784,18 @@ class TaskQueue:
             self._conn.commit()
             return cursor.rowcount == 1
 
-    def delegations_waiting(self, limit: int = 50) -> list[dict]:
+    def delegations_waiting(self, limit: int = 50, after: tuple[float, str] | None = None) -> list[dict]:
         """H491 — the sub-agents that wait for the owner and nobody is continuing now, oldest
-        first, each with its ``waiting`` record. A claim of a process that died before it
-        started the continuation runs out."""
+        first, each with its ``waiting`` record; *after* is the ``(created_at, delegation_id)``
+        of the last one already seen. A claim of a process that died before it started the
+        continuation runs out."""
         stale = time.time() - DELEGATION_STALE_SECONDS
         with self._lock:
             rows = self._conn.execute(
                 "SELECT * FROM subagent_delegations WHERE status='waiting' "
-                "AND (resumed_at IS NULL OR resumed_at < ?) ORDER BY created_at LIMIT ?",
-                (stale, max(1, min(int(limit), 500)))).fetchall()
+                "AND (resumed_at IS NULL OR resumed_at < ?) AND (created_at, delegation_id) > (?, ?) "
+                "ORDER BY created_at, delegation_id LIMIT ?",
+                (stale, *(after or (-1.0, "")), max(1, min(int(limit), 500)))).fetchall()
         found = []
         for row in rows:
             try:

@@ -2802,6 +2802,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/rooms/{room_id}/approval-mode": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Rooms Approval Mode
+         * @description H484 — the least this room asks before an action: ``auto`` (it adds nothing), ``ask``
+         *     or ``off`` (everything waits). It raises the approval mode for every action asked in the
+         *     room, whatever the global mode or the agent's override says, and never lowers it. A room
+         *     that was deleted can still be set back to ``auto``.
+         */
+        post: operations["rooms_approval_mode_api_rooms__room_id__approval_mode_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/rooms/{room_id}/history": {
         parameters: {
             query?: never;
@@ -2871,6 +2894,8 @@ export interface paths {
         /**
          * Rooms Replicate
          * @description H657 — ingest a verbatim room log page onto a standby replica (idempotent, gap/epoch-safe).
+         *     The room's approval floor travels with it (H484): the page may raise this hub's, never lower
+         *     it, and a page whose floor cannot be kept here is not taken.
          */
         post: operations["rooms_replicate_api_rooms__room_id__replicate_post"];
         delete?: never;
@@ -7561,7 +7586,9 @@ export interface paths {
          *
          *     An agent absent from ``agents`` runs at the global mode; one present runs at its own
          *     AUTO/ASK/OFF — except under a global OFF, which no override loosens. ``looser`` names
-         *     the agents whose override lets them ask less than the global mode.
+         *     the agents whose override lets them ask less than the global mode. ``floor`` is the
+         *     least the hub may ask and who set it, already applied to ``global`` and ``agents``;
+         *     ``rooms`` the least each room asks.
          */
         get: operations["autonomy_get_policy_autonomy_policy_get"];
         put?: never;
@@ -24813,6 +24840,14 @@ export interface components {
             /** Target Revision */
             target_revision?: string | null;
         };
+        /** RoomApprovalModeBody */
+        RoomApprovalModeBody: {
+            /**
+             * Mode
+             * @enum {string}
+             */
+            mode: "auto" | "ask" | "off";
+        };
         /** RoomDemoteBody */
         RoomDemoteBody: {
             /** Proof */
@@ -31235,6 +31270,41 @@ export interface operations {
             cookie?: never;
         };
         requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    rooms_approval_mode_api_rooms__room_id__approval_mode_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                room_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RoomApprovalModeBody"];
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {

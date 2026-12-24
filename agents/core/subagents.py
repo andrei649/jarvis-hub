@@ -1745,18 +1745,20 @@ class SubAgentManager:
         store = self._get_store()
         if store is None or not callable(getattr(store, "delegations_waiting", None)):
             return []
-        started = []
-        for row in await self._store_call("delegations_waiting", subagent_approvals.PASS_LIMIT) or []:
-            if (self._active >= self.max_concurrent or (self.budget is not None and self.budget.remaining <= 0)
-                    or self._halt_refusal(await asyncio.to_thread(self._halt_state)) is not None):
-                break
-            try:
-                spawned = await self._go_on(store, row)
-            except Exception:  # noqa: BLE001 — one that cannot go on never holds the others
-                logger.warning("sub-agent %s could not be continued", row.get("spawn_id"), exc_info=True)
-                continue
-            if spawned:
-                started.append(spawned)
+        started, seen = [], None
+        while rows := await self._store_call("delegations_waiting", subagent_approvals.PASS_LIMIT, seen):
+            for row in rows:
+                if (self._active >= self.max_concurrent or (self.budget is not None and self.budget.remaining <= 0)
+                        or self._halt_refusal(await asyncio.to_thread(self._halt_state)) is not None):
+                    return started
+                try:
+                    spawned = await self._go_on(store, row)
+                except Exception:  # noqa: BLE001 — one that cannot go on never holds the others
+                    logger.warning("sub-agent %s could not be continued", row.get("spawn_id"), exc_info=True)
+                    continue
+                if spawned:
+                    started.append(spawned)
+            seen = (rows[-1]["created_at"], rows[-1]["delegation_id"])
         return started
 
     async def _go_on(self, store: Any, row: dict) -> Optional[str]:

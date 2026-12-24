@@ -31,7 +31,8 @@ WAITING, RESUMED = "waiting", "resumed"
 #: How many times one delegated task may stop for the owner. Each stop is a person's
 #: decision; past this many the task is ended rather than asked about again.
 MAX_ROUNDS = 8
-#: Waiting sub-agents looked at in one pass; the rest are looked at in the next.
+#: Waiting sub-agents read from the store at a time. A pass looks at all of them: any number
+#: of unanswered ones never keeps an answered one waiting.
 PASS_LIMIT = 50
 _RESULT_CHARS = 8000
 _REASON_CHARS = 500
@@ -54,18 +55,19 @@ _SAID = {
 
 def standing() -> dict[str, Any]:
     """Who and where the sub-agent in flight works for, as its continuation must find it.
-    Only a turn at an operator surface keeps its principal; any other continues as the hub's
-    own turn, which is offered less."""
-    from .action_origin import INBOUND_ACTION_ORIGIN, OPERATOR_TURN_CHANNELS, current_action_origin
+    Only a turn at an operator surface keeps its principal. One that came in from outside
+    continues as an outside turn nobody vouches for (a guest's); any other as the hub's own."""
+    from .action_origin import OPERATOR_TURN_CHANNELS, current_action_origin
     from .autonomy.mode import current_room
     from .orchestrator import current_principal
+    from .tool_profiles import SURFACE_INBOUND, classify_turn
 
     who = current_principal()
     return {
         "principal": {"channel": who.channel, "sender": who.sender, "admin": who.admin is True,
                       "chat": who.chat, "scope": who.scope}
         if who.channel in OPERATOR_TURN_CHANNELS else None,
-        "inbound": current_action_origin() == INBOUND_ACTION_ORIGIN,
+        "inbound": classify_turn(who, current_action_origin()).surface == SURFACE_INBOUND,
         "room": current_room(),
     }
 

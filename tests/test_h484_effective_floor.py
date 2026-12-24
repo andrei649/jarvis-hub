@@ -342,6 +342,17 @@ async def test_a_room_page_carries_its_policy_to_the_standby_and_never_loosens_i
         assert (await http.get("/api/rooms/standby")).json()["approval_mode"] == "ask"
 
 
+def test_a_board_stops_taking_approved_work_as_soon_as_the_mode_in_force_is_off(hub, ran, monkeypatch):
+    from agents.core.kanban.dispatcher import KanbanDispatcher
+
+    board = KanbanDispatcher(hub)
+    monkeypatch.setattr(board, "_runtime", lambda: (hub.autonomy, hub.autonomy_queue))
+    assert board._admission_limits(None)[0] > 0
+    for stored in ({"mode": "off"}, {"mode": "auto", "mode_floor": "off"}):      # written by another process
+        settings_db.put_category("autonomy", stored)
+        assert board._admission_limits(None)[0] == 0, stored
+
+
 def test_the_chat_command_says_which_rule_holds_the_mode(hub, ran, managed):
     managed("autonomy:\n  mode_floor: ask\n")
 

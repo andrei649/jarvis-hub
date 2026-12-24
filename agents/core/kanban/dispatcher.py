@@ -448,13 +448,15 @@ class KanbanDispatcher:
         """Fail closed on a changed gate and apply the current night tier to refills."""
         try:
             from agents.core import estop
-            from agents.core.autonomy.mode import read_mode
+            from agents.core.autonomy.mode import global_mode, read_mode
             from agents.core.autonomy.worker import night_tier_cap
 
             if estop.check_paused("autonomy", logger):
                 return 0, 0, max_tier
             runtime_worker, _ = self._runtime()
             if runtime_worker is None or read_mode(self.orch.get_setting("autonomy.mode", "auto")) == "off":
+                return 0, 0, max_tier
+            if global_mode(self.orch) == "off":      # H484: as stored now, raised to the hub's floor
                 return 0, 0, max_tier
             total = _bounded_worker_cap(self.orch.get_setting("llm.kanban_max_workers", 2))
             per_agent = min(total, _bounded_worker_cap(
