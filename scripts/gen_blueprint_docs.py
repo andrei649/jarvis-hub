@@ -32,7 +32,8 @@ Each automation below can be scheduled in four ways, with the same fields and th
 
 - **In the app:** open **Scheduled jobs**, choose it under **Arm a job**, fill in the form and press **arm**.
 - **In a chat with Nerva, Telegram included:** send its chat line. `/blueprint` lists the names and
-  `/blueprint <name>` shows the line to send. Only the owner can.
+  `/blueprint <name>` shows the line to send. In your direct conversation it also asks for each value: see
+  [Fill one in from a chat](automations-operations.md#fill-one-in-from-a-chat). Only the owner can.
 - **From a link:** open its link on your hub's address. The form opens filled in. Nothing is scheduled until
   you press **arm**. A link fills in nothing and says why when it has an unknown or repeated field, a text that
   is too long, or a time, day, choice or number the hub would refuse. Someone else may have written the link,

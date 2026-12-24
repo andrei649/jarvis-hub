@@ -2193,6 +2193,12 @@ class JobRunner:
     def propose(self, blueprint: str, params: dict, *, agent: str) -> dict:
         return self.store.proposals.propose(blueprint, params, agent=agent)
 
+    def check_proposal(self, blueprint: str, params: dict, *, agent: str) -> dict:
+        """What :meth:`propose` would save, or ValueError naming what is wrong. Saves nothing."""
+        details = self.store.proposals.check(blueprint, params, agent=agent)
+        self._check_chosen_agent(details["action"], {})
+        return details
+
     def propose_change(self, operation: str, job: str, changes: dict, *, agent: str) -> dict:
         return self.store.proposals.propose_change(operation, job, changes, agent=agent)
 
@@ -2250,16 +2256,21 @@ class JobRunner:
         # Resolve relative times only when proposing. An expired instant fails normal validation.
         at = run_at(proposal["cron"])
         return self.arm(name=proposal["name"], schedule_text=at.isoformat() if at else proposal["schedule_text"],
-                        action=proposal["action"], blueprint=proposal["blueprint"], options={"deliver": []},
+                        action=proposal["action"], blueprint=proposal["blueprint"],
+                        options={} if proposal.get("deliver") == "owner" else {"deliver": []},
                         first_run=False, create_key=key, payload_hash=proposal_id, proposal=proposal)
 
     def suggestions(self) -> list[dict]:
         """The suggested automations waiting for the owner, each with where its result goes."""
+        delivery = self.owner_targets()
+        return [{**row, "delivery": delivery} for row in self.store.suggestions.list()]
+
+    def owner_targets(self) -> list[dict]:
+        """Where a job's result goes when nobody chose a place: each with whether it is ready."""
         from .jobs_text import text_targets
 
         targets = {row["id"]: row for row in self.text_delivery.targets()}
-        return [{**row, "delivery": [targets[name] for name in text_targets({}, None) if name in targets]}
-                for row in self.store.suggestions.list()]
+        return [targets[name] for name in text_targets({}, None) if name in targets]
 
     def accept_suggestion(self, key: str, revision: str, *, origin: dict | None = None) -> tuple[Job, bool, str]:
         """Schedule a suggestion the owner has read, once: (job, already scheduled, confirmation).

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import secrets
+import time
 
 from .jobs import (
     MAX_NAME,
@@ -17,6 +18,10 @@ from .jobs_guard import guard_job
 MAX_PENDING = 32
 #: What the chat may ask for on an existing job. Each waits for the owner's decision.
 CHANGES = ("edit", "pause", "resume", "remove", "run")
+#: Who proposed a blueprint the owner filled in themselves, and where its result goes.
+OWNER = "owner"
+#: A blueprint half filled in from a chat is kept this long after the last answer.
+DRAFT_SECONDS = 3600
 
 
 class ProposalConflict(ValueError):
@@ -55,6 +60,9 @@ class JobProposals:
                 profile TEXT NOT NULL, id TEXT NOT NULL, job_id TEXT NOT NULL,
                 operation TEXT NOT NULL, complete INTEGER NOT NULL,
                 PRIMARY KEY(profile, id))""")
+            store._conn.execute("""CREATE TABLE IF NOT EXISTS job_blueprint_drafts (
+                profile TEXT NOT NULL, session TEXT NOT NULL, blueprint TEXT NOT NULL,
+                params TEXT NOT NULL, expires_at REAL NOT NULL, PRIMARY KEY(profile, session))""")
 
     @staticmethod
     def _view(row):
@@ -74,16 +82,70 @@ class JobProposals:
                                   (s.profile, proposal_id)).fetchone()
         return self._view(row) if row else None
 
+    def match(self, reference):
+        """The pending proposals whose id starts with *reference*."""
+        return [row for row in self.list() if row["id"].startswith(reference)]
+
+    def settled(self, reference):
+        """``(id, operation)`` of accepted proposals whose id starts with *reference*; the
+        operation is None for one that made a job."""
+        s, size = self.store, len(reference)
+        with s._lock:
+            made = s._conn.execute("SELECT payload_hash FROM job_create_keys WHERE profile=? "
+                                   "AND length(payload_hash)=32 AND substr(payload_hash,1,?)=?",
+                                   (s.profile, size, reference)).fetchall()
+            changed = s._conn.execute("SELECT id, operation FROM job_change_receipts WHERE profile=? "
+                                      "AND substr(id,1,?)=?", (s.profile, size, reference)).fetchall()
+        return [(row[0], None) for row in made] + [(row[0], row[1]) for row in changed]
+
+    # ── a blueprint being filled in, one per conversation ──
+
+    def draft(self, session):
+        """The blueprint and the answers so far, or None. ``expired`` marks one left too long:
+        it is given once, so the owner can be told, and forgotten."""
+        s = self.store
+        with s._lock, s._conn:
+            row = s._conn.execute("SELECT * FROM job_blueprint_drafts WHERE profile=? AND session=?",
+                                  (s.profile, session)).fetchone()
+            if row is None:
+                return None
+            expired = row["expires_at"] <= time.time()
+            if expired:
+                s._conn.execute("DELETE FROM job_blueprint_drafts WHERE profile=? AND expires_at<=?",
+                                (s.profile, time.time()))
+        return {"blueprint": row["blueprint"], "params": json.loads(row["params"]), "expired": expired}
+
+    def save_draft(self, session, blueprint, params):
+        s = self.store
+        with s._lock, s._conn:
+            s._conn.execute("DELETE FROM job_blueprint_drafts WHERE profile=? AND expires_at<=?",
+                            (s.profile, time.time()))
+            s._conn.execute("INSERT OR REPLACE INTO job_blueprint_drafts VALUES (?,?,?,?,?)",
+                            (s.profile, session, blueprint, json.dumps(params), time.time() + DRAFT_SECONDS))
+
+    def drop_draft(self, session):
+        s = self.store
+        with s._lock, s._conn:
+            return s._conn.execute("DELETE FROM job_blueprint_drafts WHERE profile=? AND session=?",
+                                   (s.profile, session)).rowcount == 1
+
     def propose(self, blueprint, params, *, agent):
+        return self._save(self.check(blueprint, params, agent=agent))
+
+    def check(self, blueprint, params, *, agent):
+        """What a proposal of this blueprint would hold, or ValueError. Nothing is saved."""
         if not isinstance(blueprint, str) or not isinstance(params, dict):
             raise ValueError("provide a template name and its parameters")
         name, schedule, action = instantiate_blueprint(blueprint, params)
         if len(schedule) > 200 or action.get("type") not in {"remind", "brief", "ask"}:
             raise ValueError("unsupported proposal action or schedule")
-        # The editor changes options.deliver. A second switch here would silently
-        # override a later, explicit change of destination.
-        action.pop("deliver", None)
-        options = {"deliver": []}
+        # What the owner filled in delivers like the same blueprint sent in one line.
+        own = agent == OWNER
+        if not own:
+            # The editor changes options.deliver. A second switch here would silently
+            # override a later, explicit change of destination.
+            action.pop("deliver", None)
+        options = {} if own else {"deliver": []}
         errors = validate_action(action, options)
         if errors:
             raise ValueError("; ".join(errors))
@@ -91,9 +153,8 @@ class JobProposals:
         s = self.store
         zone = s._schedule_zone()
         cron, _ = resolve_schedule(schedule, zone=zone)
-        details = {"blueprint": blueprint, "name": name, "agent": agent, "schedule_text": schedule,
-                   "cron": cron, "timezone": str(zone), "action": action}
-        return self._save(details)
+        return {"blueprint": blueprint, "name": name, "agent": agent, "schedule_text": schedule,
+                "cron": cron, "timezone": str(zone), "action": action, **({"deliver": OWNER} if own else {})}
 
     def propose_change(self, operation, target, changes, *, agent):
         if not isinstance(target, str) or not target.strip():

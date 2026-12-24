@@ -85,6 +85,24 @@ accepting is refused and you review it again. You can still set up a dismissed a
 with `/blueprint`. Results go to your owner channel. If Telegram is not set up yet, the suggestion says so.
 
 The suggestions come from this fixed list. Nerva does not add suggestions of its own from what you do.
+`/suggestions` also lists what an agent proposed and what you filled in from a chat, under
+**Proposed automations**.
+
+## Fill one in from a chat
+
+In your direct Telegram conversation or in desktop Chat, `/blueprint price_watch` shows the line that schedules a
+price watch, and also asks for each value it still needs:
+
+1. Answer with `/blueprint set product Desk lamp`. The answer lists every value as it stands. Change any of
+   them the same way, for example `/blueprint set time 7:30`. A wrong value is refused with the reason and the others stay.
+2. `/blueprint done` shows the finished automation: its schedule and time zone, the full instruction and where
+   the result goes. Nothing is scheduled yet.
+3. `/suggestions accept <id>` schedules exactly that; `/suggestions dismiss <id>` drops it. Both lines are in the
+   answer, ready to send. It also waits in **Scheduled jobs** in the app. `/blueprint cancel` drops the answers before that.
+
+An ordinary message is never taken as an answer. The answers belong to that conversation and are kept for an
+hour after the last one, also when the hub restarts. A one-line `/blueprint` that lacks only a required value
+keeps the others and asks for it.
 
 ## What the weekly review reads
 
@@ -122,6 +140,7 @@ in Chat alone does not schedule anything.
 
 1. Open **Options → Scheduled jobs → Refresh proposals** (Romanian **Opțiuni → Sarcini programate → Actualizează propunerile**). Check the active profile. If the list is empty, check tool availability or create the task manually.
 2. Check who proposed it, the full message or prompt, the executing agent, time and zone. For a one-time reminder check the exact UTC instant. A relative delay starts when proposed. Dismiss an incorrect or expired suggestion and request a replacement.
+   In a chat, `/suggestions` shows the same, whole and unformatted, with the lines that accept and dismiss it by its id. An edit shows each value before and after. Your direct Telegram conversation can decide this way too; a group cannot.
 3. **Dismiss** removes the suggestion. **Accept** asks for confirmation, then schedules the reviewed action. There is no immediate test run. Check the scheduler and next run in the job list.
 
 Results start with external delivery off. An agent task can still use its
@@ -136,6 +155,10 @@ accepting the same suggestion share one creation receipt. If a reply is lost,
 refresh and inspect the job list. A retry of that suggestion cannot recreate
 a deleted job. A fresh request such as “in two hours” can propose a different
 instant. Compare pending times before accepting.
+
+A proposal that holds something that looks secret is not shown whole in a chat, so it can be dismissed there but
+accepted only in the app. A `/loop` wakeup or a scheduled instruction cannot decide on a proposal: only a message you
+send yourself can.
 
 ## Change or pause a job from Chat
 

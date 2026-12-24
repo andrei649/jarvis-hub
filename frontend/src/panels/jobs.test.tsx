@@ -265,6 +265,22 @@ describe('JobsPanel', () => {
     } finally { confirm.mockRestore(); }
   });
 
+  it('says where the result of a proposal goes: an agent\'s stays in Jobs, the owner\'s own is delivered', async () => {
+    mockFetch({
+      'GET /api/jobs/blueprints': BLUEPRINTS,
+      'GET /api/jobs': {jobs: [], proposals: [proposal, {...proposal, id: 'p-2', name: 'Water', agent: 'owner', deliver: 'owner'}],
+        scheduler: {alive: true}},
+    });
+    const {container} = render(<JobsPanel ro={false} />);
+    await screen.findByRole('button', {name: 'Accept Water'});
+    const text = container.textContent;
+    expect(text.match(/Results stay in Jobs\./g)).toHaveLength(1);
+    expect(text.match(/Results go to your owner channel\./g)).toHaveLength(1);
+    expect(text).toContain('Proposed by friday');
+    expect(text).toContain('Filled in by you in a chat');
+    expect(text).not.toContain('Proposed by owner');
+  });
+
   it('refreshes an edit conflict without applying the stale proposal again', async () => {
     const edit = {...proposal, id: 'p-edit', operation: 'edit', blueprint: null, job_id: JOB.id,
       before: {...JOB, options: {}, created_at: '2026-09-01T08:00:00Z'}};

@@ -392,6 +392,8 @@ function DeliveryReview({ro, jobs}: {ro: boolean; jobs: any[]}) {
 
 type JobProposal = {id: string; operation?: 'create' | 'edit' | 'pause' | 'resume' | 'remove' | 'run'; job_id?: string; blueprint: string | null;
   name: string; agent: string; schedule_text: string; cron: string; timezone: string;
+  /** 'owner': filled in by the owner in a chat; its result goes to their channel. */
+  deliver?: 'owner';
   action: Record<string, unknown>; created_at: string; before?: {name: string; schedule_text: string; delivery?: string[] | null;
     cron: string; action: Record<string, unknown>; options: Record<string, unknown>; enabled: boolean;
     paused_reason: string | null; created_at: string; runnable: boolean}};
@@ -498,7 +500,7 @@ function ProposalReview({ro, proposals, loading, unavailable, reload}: {
       const target = proposal.before?.name || proposal.name;
       const delivery = proposal.before?.delivery;
       return <div key={proposal.id} style={{borderTop: '1px solid var(--panel-line)', paddingTop: 6, marginTop: 6, overflowWrap: 'anywhere'}}>
-      <strong>{plain ? label(...plain.title) : change ? label(proposal.operation === 'edit' ? 'Proposed edit' : 'Proposed pause', proposal.operation === 'edit' ? 'Modificare propusă' : 'Pauză propusă') : proposal.name}</strong> · {label('Proposed by', 'Propusă de')} {proposal.agent}
+      <strong>{plain ? label(...plain.title) : change ? label(proposal.operation === 'edit' ? 'Proposed edit' : 'Proposed pause', proposal.operation === 'edit' ? 'Modificare propusă' : 'Pauză propusă') : proposal.name}</strong> · {proposal.deliver === 'owner' ? label('Filled in by you in a chat', 'Completată de tine într-un chat') : <>{label('Proposed by', 'Propusă de')} {proposal.agent}</>}
       {change ? <>
         <div>{label('Job ID', 'ID sarcină')}: <code>{proposal.job_id}</code> · {label('Time zone', 'Fus orar')}: {proposal.timezone}</div>
         <div><strong>{label('Before', 'Înainte')}</strong> · {proposal.before?.name} · {proposal.before?.schedule_text} · <code>{proposal.before?.cron}</code></div>
@@ -534,7 +536,10 @@ function ProposalReview({ro, proposals, loading, unavailable, reload}: {
           <summary>{label('Template and reference', 'Șablon și identificator')}</summary>
           <div>{proposal.blueprint} · {proposal.created_at} · {proposal.id}</div>
         </details>
-        <Note>{label('Accepting schedules this task with no immediate first run. Results stay in Jobs. Agent tasks can use enabled models and tools.',
+        <Note>{proposal.deliver === 'owner'
+          ? label('Accepting schedules this task with no immediate first run. Results go to your owner channel. Agent tasks can use enabled models and tools.',
+            'Acceptarea programează sarcina fără o primă rulare imediată. Rezultatele ajung în canalul tău. Agentul poate folosi modelele și instrumentele activate.')
+          : label('Accepting schedules this task with no immediate first run. Results stay in Jobs. Agent tasks can use enabled models and tools.',
           'Acceptarea programează sarcina fără o primă rulare imediată. Rezultatele rămân în Nerva. Agentul poate folosi modelele și instrumentele activate.')}</Note>
       </>}
       <Row>

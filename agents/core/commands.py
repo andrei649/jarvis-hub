@@ -124,6 +124,13 @@ def reply_form():
         _REPLY_FORM.reset(token)
 
 
+def mark_reply_literal() -> None:
+    """The answer being composed repeats words exactly: send this one as it stands too."""
+    form = _REPLY_FORM.get()
+    if form is not None:
+        form["literal"] = True
+
+
 def reply_is_literal() -> bool:
     return bool((_REPLY_FORM.get() or {}).get("literal"))
 
@@ -1900,10 +1907,11 @@ def build_default_registry() -> CommandRegistry:
                                    tier=ADMIN))
     registry.register(SlashCommand("jobs", "your scheduled jobs and whether the scheduler is alive", _jobs))
     registry.register(SlashCommand("remind", "arm a reminder: /remind <when> | <message>", _remind, tier=ADMIN, usage="<when> | <message>"))
-    registry.register(SlashCommand("blueprint", "schedule a ready-made automation; a name alone shows the line to send",
-                                   blueprint_command, tier=ADMIN, usage="[<name> [field=value …]]"))
-    registry.register(SlashCommand("suggestions", "automations Nerva suggests; accept one or dismiss it for good",
-                                   suggestions_command, tier=ADMIN, usage="[accept <name> | dismiss <name>]"))
+    registry.register(SlashCommand("blueprint", "schedule a ready-made automation; a name alone asks for each value",
+                                   blueprint_command, tier=ADMIN, usage="[<name> [field=value …] | set <field> <value> | done | cancel]"))
+    registry.register(SlashCommand("suggestions", "automations Nerva suggests or an agent proposed; accept or dismiss each",
+                                   suggestions_command, tier=ADMIN, usage="[accept <name> | dismiss <name>]",
+                                   literal=True))
     registry.register(SlashCommand("voice", "spoken replies in this chat: off, voice-for-voice, or always", _voice, usage="[off|voice|always]"))
     registry.register(SlashCommand("personality", "switch this conversation's personality preset", _personality,
                                    tier=ADMIN, usage="[<name>|none [--once]|default|global <name|none>]"))

@@ -10,7 +10,7 @@ from typing import Any
 from .capability_manifests import RollbackContract
 
 TOOL_NAME = "propose_job"
-REVIEW = "Review in Chat → Options → Scheduled jobs. Nothing is scheduled until you approve it. Results stay in Jobs."
+REVIEW = "Review in Chat → Options → Scheduled jobs, or send /suggestions. Nothing is scheduled until you approve it. Results stay in Jobs."
 ROLLBACK = RollbackContract(
     mode="cancel",
     description="The pending proposal can be rejected in Chat → Options → Scheduled jobs; no job is armed before approval.",
@@ -142,7 +142,7 @@ def register_job_proposal_tool(server: Any, *, runner: Callable[[], Any]) -> str
         description=("Propose a new scheduled job with blueprint and params, or request an edit, pause, resume, "
                      "removal or one run now of an existing job with operation and its exact name or ID. Only "
                      "edit takes changes. Every request waits for owner review and does not apply or run a job. "
-                     "The owner reviews it in Chat → Options → Scheduled jobs; results stay in Jobs. "
+                     "The owner reviews it in Chat → Options → Scheduled jobs, or with /suggestions; results stay in Jobs. "
                      + descriptions),
         input_schema=_schema(catalog), capability_id="tool:propose_job",
         parallel_safe=False, risk="reversible", rollback=ROLLBACK,
