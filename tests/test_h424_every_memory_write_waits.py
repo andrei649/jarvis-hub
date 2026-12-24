@@ -1065,10 +1065,6 @@ NOT_MEMORY = {
     "agents/core/routers/skills.py: getattr(orch, 'intent_log', None)",
     "agents/core/skills/curator_operations.py: entry['pending_archive_ids']",
     "agents/core/skills/curator_operations.py: state['leftovers']",
-    "agents/cli/client.py: had",
-    "agents/cli/trial.py: daily_trial",                                    # the log of a trial's days
-    "agents/core/chat_wire.py: _open_wires",
-    "agents/core/skills/package_scan.py: store",                           # what a skill scan found
     "agents/web.py: HTTP_METRICS",
     "agents/web.py: queue",
 }

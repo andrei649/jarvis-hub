@@ -53,7 +53,7 @@ import sys
 import tempfile
 import tomllib
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -663,8 +663,7 @@ class ImportRunner:
     # -- read side (shared by plan and apply; never writes) --
 
     def memory_facts(self) -> tuple[MemoryFact, ...]:
-        facts: list[MemoryFact] = []
-        seen: set[str] = set()
+        facts: dict[str, MemoryFact] = {}
         self.memory_left_out = []
         for path in self.source.memory_files:
             try:
@@ -676,10 +675,10 @@ class ImportRunner:
             if left_out:
                 self.memory_left_out.append({"file": str(path), "lines": left_out})
             for fact in found:
-                if fact.fingerprint not in seen:
-                    seen.add(fact.fingerprint)
-                    facts.append(fact)
-        return tuple(facts)
+                known = facts.setdefault(fact.fingerprint, fact)
+                if str(path) not in known.origin_file.split("\n"):    # one name per line
+                    facts[fact.fingerprint] = replace(known, origin_file=f"{known.origin_file}\n{path}")
+        return tuple(facts.values())
 
     def _importer(self) -> SkillImporter | None:
         return SkillImporter(str(self.skills_dir)) if self.skills_dir else None

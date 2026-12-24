@@ -217,6 +217,19 @@ def test_the_same_line_from_two_installs_is_one_question_with_both_files(hub):  
     assert _texts(hub) == {} and _rings(hub) == ([], [])
 
 
+def test_the_same_line_in_two_projects_of_one_assistant_names_both_files(hub):  # noqa: F811
+    files = [hub.tmp / "copy" / ".claude" / "projects" / name / "memory" / "MEMORY.md" for name in ("one", "two")]
+    for file in files:
+        file.parent.mkdir(parents=True)
+        file.write_text(f"- {KEEP}\n- {KEEP}\n", encoding="utf-8")
+    assert "1 queued" in _apply(dict(os.environ), hub.tmp / "copy", "--from", "claude-code")
+    (row,) = _body(hub)["pending"]
+    assert sorted(item["file"] for item in row["imported"]) == [str(file) for file in files]
+    said = _say(hub, "/memory pending")
+    assert all(f"from claude-code: {file}" in said for file in files)
+    assert _decide(hub, row["id"], False)["status"] == "rejected" and _texts(hub) == {}
+
+
 def test_a_decision_the_import_queue_did_not_hear_of_is_not_asked_again(hub, monkeypatch):  # noqa: F811
     from agents.core.learning import imported_memory
 

@@ -220,7 +220,8 @@ def _offer(store: Any, queue: Any, path: Path) -> dict:
         rec = store.propose([{"target": "memory", "text": piece} for piece in pieces],
                             origin=ORIGIN, session_id="", reason=REASON, tainted=True,
                             imported=[{"fingerprint": row["fingerprint"], "source": row["source"],
-                                       "file": row["origin_file"] or "unknown file"} for row in waiting[text]])
+                                       "file": file or "unknown file"}
+                                      for row in waiting[text] for file in row["origin_file"].split("\n")])
         if rec is None:             # the review is full: it stays in the file
             break
         del waiting[text]

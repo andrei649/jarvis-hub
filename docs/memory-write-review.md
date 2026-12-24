@@ -84,9 +84,9 @@ At most 50 proposals wait at once. Of those, at most 40 can come from untrusted 
 - At most 20 imported lines are listed at once. The next ones come as you decide those, and the list says how many are left. `/memory approve all` leaves imported lines out, because the next ones are lines you have not read. `/memory reject all` rejects every line in the list at that moment, also ones that came in since you last read it.
 - Agent notes hold 20 entries and 2,200 characters. When they are full, or curated memory is off, an approved line is not saved: the answer says why, and the line waits again under a new ID. Make room or turn memory on, then approve it again.
 - A line of more than 300 characters is saved as several entries, all or none. An import reads at most 200 facts from a file, each up to 2,000 characters. It says how many lines it left out.
-- The same line found in two files of one import is one question that names both files.
+- The same line found in two files of one import is one question that names both files. The same line imported later from another assistant is a new question, also when you rejected it before.
 - A line nobody decides for 14 days is listed again under a new ID. A line that reads like an instruction to the model is refused at the import and never listed.
-- If you list the lines with `/memory pending` in a chat, that chat keeps their text, also of those you reject. Decide them in **Long-Term Memory** or in a terminal to avoid that.
+- If you list the lines with `/memory pending` in a chat, that chat keeps their text, also of those you reject, and a search of past conversations finds it there. Decide them in **Long-Term Memory** or in a terminal to avoid that.
 
 ## Clean conversations
 
