@@ -70,9 +70,17 @@ With the hub running it asks for an approval, whose card says how many files wou
 - `.env` and `kill_switch.json` (the halts you engaged) are put back when the archive holds them. When it does not, they stay. The one exception: if you asked for `security/` and `hooks/` to be replaced too, a `.env` that the archive does not hold goes as well.
 - Links, caches and lock files are in no archive. They stay.
 
+## When a search index is damaged
+
+Nerva keeps a word index beside the saved conversations and another beside the facts. Both are made from the text, so a damaged one loses no message and no fact, and saving goes on without it.
+
+- Each search first compares the index with the text it was made from. When entries are missing, or SQLite cannot read the index, the search reads the saved text itself and says so: in **Search saved messages**, in `nerva sessions search`, and as `index` in the answer of `POST /sessions/search`.
+- The next search makes the chats' index again. On a long history this takes several searches; until it is done they read the rest from the saved conversations and say that the index is still being filled.
+- `nerva doctor` has a row `search_indexes` with the state of both. It only reads. The facts' index is made again when the hub starts.
+
 ## Repair chat search offline
 
-Use this when an older conversation opens but search misses its words. The saved conversations and the search database are separate. A verified **full** backup lets you rehearse on a copy. Quick database backups can omit the conversation files.
+Use this to check every stored word against a fresh build, or when an older conversation opens but search misses its words. The saved conversations and the search database are separate. A verified **full** backup lets you rehearse on a copy. Quick database backups can omit the conversation files.
 
 1. Stop the hub, background coordinator and other writers for the profile. Keep the original and the verified archive. Restore into a new empty directory as above. Use the absolute path of that directory for `PROFILE_DIRECTORY`.
 2. From the repository with the project environment active, run the commands below. The first check can report `missing` in a fresh restore. If it reports `current`, you can skip rebuilding.

@@ -170,7 +170,7 @@ def _hit(scanner, row, terms, role, for_model):
 async def search_page(orch, query, *, limit, cursor=None, session_id=None, role=None, for_model=False,
                       saved_only=False, local_reader=True):
     """Return one page, rechecking candidates against redacted current history."""
-    from agents.core.memory.session_search import owner_candidates, preflight
+    from agents.core.memory.session_search import INDEX_TOLD, owner_candidates, preflight
 
     clean = preflight({"query": query, "limit": limit, "session_id": session_id, "role": role})
     settled = await asyncio.to_thread(earlier_turns.settle_all, orch.checkpoints, seconds=_SETTLE_SECONDS)
@@ -225,6 +225,8 @@ async def search_page(orch, query, *, limit, cursor=None, session_id=None, role=
         "history_unavailable" if unavailable else page_stop
     )
     result = {"hits": hits, "truncated": stopped_by is not None, "stopped_by": stopped_by}
+    if (state := candidates.get("index")) in INDEX_TOLD:
+        result["index"] = state                  # H693: the saved chats answered, not the index alone
     if next_cursor:
         result["next_cursor"] = next_cursor
     return result

@@ -316,6 +316,15 @@ def _scan(root: Path, terms: list[str], role: str | None, session_id: str | None
     return ranked, scanned, skipped, stopped_by
 
 
+#: H693 — what a search says about the index: it was in step, it is still being filled (the
+#: rest was read from the saved chats), it was damaged (every match comes from the saved chats
+#: and it is made again), this computer or another program keeps it from being used, or the
+#: words asked for do not need it.
+INDEX_STATES = ("current", "filling", "damaged", "unavailable", "unused")
+#: The states a reader is told about.
+INDEX_TOLD = ("filling", "damaged", "unavailable")
+
+
 def match_for_terms(terms: list[str]) -> str | None:
     """The FTS5 ``MATCH`` that narrows to turns that can hold every term, or None when no
     term gives the index anything to match on (punctuation only): then the scan answers.
@@ -336,10 +345,10 @@ def match_for_terms(terms: list[str]) -> str | None:
 
 def _search_index(root: Path, terms: list[str], role: str | None,
                   session_id: str | None, open_only: bool = False,
-                  ) -> tuple[str, Ranked, int, int, str | None] | None:
+                  ) -> tuple[tuple[str, Ranked, int, int, str | None] | None, str]:
     """The FTS5 path: ``(match, ranked, scanned, skipped, stopped_by)``, or None when the
-    index cannot answer (no FTS5, a busy lock, no matchable term, an SQLite error) and the
-    scan must.
+    index cannot answer (no FTS5, a busy lock, no matchable term, an SQLite error, lost rows)
+    and the scan must; and what the index was good for (:data:`INDEX_STATES`).
 
     The sync that brings the index in step is bounded by :data:`MAX_INDEX_SECONDS`: the
     snapshots it did not reach (a first search over a large history) are answered by the
@@ -347,17 +356,22 @@ def _search_index(root: Path, terms: list[str], role: str | None,
     rows, and ``stopped_by="indexing"`` says when even that scan could not cover them."""
     match = match_for_terms(terms)
     if match is None:
-        return None
+        return None, "unused"
     started = time.monotonic()
     try:
         conn = session_index.open_index(root, timeout=INDEX_BUSY_SECONDS)
     except session_index.IndexUnavailable as exc:
         logger.info("session index unavailable, scanning instead: %s", exc)
-        return None
+        return None, "unavailable"
     if conn is None:
-        return None
+        return None, "unused"
+    state = "damaged" if conn.replaced else "current"
     try:
         synced = session_index.sync(conn, root, deadline=started + MAX_INDEX_SECONDS)
+        if session_index.lost_rows(conn):
+            logger.warning("the session index lost rows; scanning instead, and it is made again")
+            session_index.condemn(conn)
+            return None, "damaged"
         rows = conn.execute(
             "SELECT t.stem, t.session_id, t.turn_idx, t.role, t.content, t.ts, t.agent_id, t.media,"
             " s.mtime_ns FROM turn_fts JOIN turns t ON t.id = turn_fts.rowid"
@@ -374,7 +388,10 @@ def _search_index(root: Path, terms: list[str], role: str | None,
         ).fetchall()
     except sqlite3.Error as exc:
         logger.warning("session index query failed (%s); scanning instead", type(exc).__name__)
-        return None
+        if not session_index.is_corrupt_error(exc):
+            return None, "unavailable"
+        session_index.condemn(conn)
+        return None, "damaged"
     finally:
         conn.close()
     pending = [stem for stem in synced["pending"] if session_id is None or stem == session_id]
@@ -416,14 +433,15 @@ def _search_index(root: Path, terms: list[str], role: str | None,
         skipped += extra_skipped
         if scan_stop is not None:
             stopped_by = "indexing"
-    return match, ranked, scanned, skipped, stopped_by
+        state = "filling" if state == "current" else state
+    return (match, ranked, scanned, skipped, stopped_by), state
 
 
 def _ranked_search(clean: Mapping, directory: Path | None, *, open_only: bool = False) -> tuple[Ranked, dict]:
     terms = _terms(clean["query"])
     role = clean.get("role")
     root = Path(directory) if directory is not None else memory_dir()
-    indexed = _search_index(root, terms, role, clean.get("session_id"), open_only)
+    indexed, state = _search_index(root, terms, role, clean.get("session_id"), open_only)
     if indexed is not None:
         engine = "fts5"
         match, ranked, scanned, skipped, stopped_by = indexed
@@ -435,6 +453,7 @@ def _ranked_search(clean: Mapping, directory: Path | None, *, open_only: bool = 
     out = {
         "ok": True,
         "engine": engine,
+        "index": state,
         "query": clean["query"],
         "terms": terms,
         "total_matches": len(ranked),
@@ -459,6 +478,7 @@ def owner_candidates(query: str, *, session_id: str | None = None, role: str | N
                                     open_only=open_only)
     return {
         "terms": result["terms"],
+        "index": result["index"],
         "stopped_by": result["stopped_by"] or ("history_unavailable" if result["sessions_skipped"] else None),
         "hits": [{key: hit[key] for key in ("session_id", "turn", "role", "injection_flagged") if key in hit}
                  for _, _, _, hit in ranked],

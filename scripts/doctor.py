@@ -180,7 +180,7 @@ LOOPBACK_HOSTS = frozenset({"", "127.0.0.1", "::1", "localhost", "::ffff:127.0.0
 REQUIRED = ("python", "venv", "locks_in_sync", "bind_is_loopback", "data_root_writable")
 ADVISORY = ("runtimes", "readyz", "running_hub", "runtime_resolves", "provider_keys", "voice", "config_sources", "model_roles",
             "task_mediation", "smoke",
-            "data_root_private", "host_resources", "ocr", "ai_graph", "no_compromised_pkg",
+            "data_root_private", "host_resources", "ocr", "search_indexes", "ai_graph", "no_compromised_pkg",
             "host_not_root", "sshd_no_passwords", "container_storage")
 
 OK, FAIL, WARN, SKIP = "ok", "fail", "warn", "skip"
@@ -213,6 +213,7 @@ HELP_SECTIONS = {
     "host_resources": "symptom-cause-fix",
     "ocr": "symptom-cause-fix",
     "ai_graph": "symptom-cause-fix",
+    "search_indexes": "symptom-cause-fix",
     "no_compromised_pkg": "symptom-cause-fix",
     # `--local-pilot` rows (#1254)
     "hub": "local-pilot-check",
@@ -1887,6 +1888,25 @@ def check_ocr(env=None, *, which=shutil.which) -> Check:
                    "install tesseract-ocr and poppler-utils for scanned document OCR")
 
 
+def check_search_indexes(root: Path, env=None) -> Check:
+    """H693 — whether the word indexes beside the saved chats and the facts are in step. Never a
+    FAIL: both are made from the text, no message is lost with them, and a search that finds
+    one out of step reads the text itself."""
+    try:
+        target = resolve_data_root(root, env)
+        from agents.core.memory import index_health
+        found = index_health.report(target)
+    except Exception as exc:  # noqa: BLE001 — a broken install has rows of its own above
+        return Check("search_indexes", SKIP, "skipped:unreadable", type(exc).__name__)
+    said = ", ".join(f"{name} {state}" for name, state in found.items())
+    if not {index_health.STALE, index_health.DAMAGED} & set(found.values()):
+        return Check("search_indexes", OK, "current", said)
+    return Check("search_indexes", WARN, "search_index_not_current", said, data={"indexes": found, "steps": [
+        "nothing you saved is lost: until the index is made again, a search reads the saved text itself",
+        "the chats' index is made again by the next search, the facts' index when the hub starts",
+        "to do it now for the chats: stop the hub, then python -m scripts.chat_index rebuild <data root>"]})
+
+
 def check_ai_graph(root: Path) -> Check:
     """Advisory code-graph sync check against docs/ai_graph.json when present."""
     graph_path = Path(root) / "docs" / "ai_graph.json"
@@ -1960,6 +1980,7 @@ def run_doctor(root: Path = REPO_ROOT, *, env=None, opener=None,
         check_data_root_private(root, env),
         check_host_resources(root, env),
         check_ocr(env),
+        check_search_indexes(root, env),
         check_ai_graph(root),
         check_installed_advisories(root, env),   # H500: advisory, never a FAIL
         *check_host_posture(root, env),   # H501: advisory, never a FAIL

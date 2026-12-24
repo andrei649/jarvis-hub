@@ -32,11 +32,21 @@ def register(verbs) -> None:
     search.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
 
 
+#: H693: what the hub says about its search index when the index did not answer alone.
+_INDEX_SAYS = {
+    "damaged": "The search index was damaged. These matches come from the saved conversations themselves, and "
+               "Nerva makes the index again.",
+    "filling": "The search index is still being filled; the rest was read from the saved conversations.",
+    "unavailable": "The search index cannot be used now; these matches come from the saved conversations themselves.",
+}
+
+
 def _page(raw: object, limit: int) -> dict:
     """The public contract of one page; anything else is refused rather than printed."""
     if (not isinstance(raw, dict) or not isinstance(raw.get("hits"), list) or len(raw["hits"]) > limit
             or type(raw.get("truncated")) is not bool
-            or not isinstance(raw.get("stopped_by"), (str, type(None)))):
+            or not isinstance(raw.get("stopped_by"), (str, type(None)))
+            or raw.get("index") not in (None, *_INDEX_SAYS)):
         raise ValueError(_INVALID)
     cursor = raw.get("next_cursor")
     if cursor is not None and (not isinstance(cursor, str) or not _CURSOR.fullmatch(cursor)):
@@ -50,11 +60,12 @@ def _page(raw: object, limit: int) -> dict:
             raise ValueError(_INVALID)
         hits.append({key: hit.get(key) for key in
                      ("session_id", "turn", "role", "timestamp", "agent_id", "snippet")})
-    return {"hits": hits, "truncated": raw["truncated"], "stopped_by": raw["stopped_by"], "next_cursor": cursor}
+    return {"hits": hits, "truncated": raw["truncated"], "stopped_by": raw["stopped_by"], "next_cursor": cursor,
+            "index": raw.get("index")}
 
 
 def collect(client, query: str, *, limit: int, cursor: str | None, all_pages: bool) -> dict:
-    hits, pages, seen, incomplete = [], 0, {cursor}, None
+    hits, pages, seen, incomplete, index = [], 0, {cursor}, None, None
     for _ in range(MAX_PAGES):
         page = _page(client.post("/sessions/search", {"query": query, "limit": limit,
                                                       **({"cursor": cursor} if cursor else {})}), limit)
@@ -64,6 +75,7 @@ def collect(client, query: str, *, limit: int, cursor: str | None, all_pages: bo
         # second is still true once the next page is read.
         if page["stopped_by"] not in (None, "limit", "page_budget"):
             incomplete = page["stopped_by"]
+        index = index or page["index"]
         cursor = page["next_cursor"]
         if cursor is None or not all_pages:
             break
@@ -72,7 +84,7 @@ def collect(client, query: str, *, limit: int, cursor: str | None, all_pages: bo
         seen.add(cursor)
     stopped_by = incomplete or page["stopped_by"]
     return {"hits": hits, "pages": pages, "truncated": stopped_by is not None,
-            "stopped_by": stopped_by, "next_cursor": cursor}
+            "stopped_by": stopped_by, "next_cursor": cursor, **({"index": index} if index else {})}
 
 
 def run(ns, ctx) -> int:
@@ -113,4 +125,6 @@ def run(ns, ctx) -> int:
         ctx.err.write(f"More to search. Resume with --cursor {found['next_cursor']} and the same words.\n")
     if found["stopped_by"] not in (None, "limit", "page_budget"):
         ctx.err.write(f"Some conversations could not be searched ({display_text(found['stopped_by'])}).\n")
+    if found.get("index"):
+        ctx.err.write(_INDEX_SAYS[found["index"]] + "\n")
     return EXIT_OK

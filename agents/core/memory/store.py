@@ -467,6 +467,20 @@ class MemoryStore:
         except sqlite3.DatabaseError as exc:
             self._fts_failed(exc)
 
+    def _in_step(self) -> bool:
+        """H693 — whether each fact has its row in the word index. One lost behind the store would
+        be missed by a search that says nothing about it: then the facts themselves are read, and
+        the next open fills the index again."""
+        try:
+            with self._lock, contextlib.closing(self._conn()) as conn:
+                same = cjk_fts.same_rows(conn, "memory", "memory_fts")
+        except sqlite3.DatabaseError as exc:
+            self._fts_failed(exc)
+            return False
+        if not same:
+            self._fts_failed(sqlite3.DatabaseError("rows are missing"))
+        return same
+
     def _fts_failed(self, exc: sqlite3.Error) -> None:
         """The index broke under a live store: stop using it (LIKE answers); the next
         open rebuilds it."""
@@ -709,7 +723,7 @@ class MemoryStore:
         """Rank matching facts in ``memory_fts`` by SQLite FTS5 BM25 score."""
         if not query or not str(query).strip():
             return []
-        if self._fts:
+        if self._fts and self._in_step():
             cjk_expr = cjk_fts.match_expression(query)
             if cjk_expr is not None:
                 try:
@@ -753,6 +767,8 @@ class MemoryStore:
 
     def _search_sync(self, query: str, limit: int) -> list[dict]:
         match = cjk_fts.match_expression(query) if self._fts else None
+        if match is not None and not self._in_step():
+            match = None
         if match is not None:
             try:
                 return self._search_fts(query, match, limit)

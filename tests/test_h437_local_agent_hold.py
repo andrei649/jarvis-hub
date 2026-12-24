@@ -444,7 +444,7 @@ def test_a_question_is_judged_by_its_own_answer_when_two_are_asked_at_once(hub, 
     if not indexed:
         from agents.core.memory import session_search
 
-        monkeypatch.setattr(session_search, "_search_index", lambda *_, **__: None)
+        monkeypatch.setattr(session_search, "_search_index", lambda *_, **__: (None, "unavailable"))
     assert hub.hides(sid, "ibexclinic", "biopsyresult")
     # Jarvis's own exchange is read, except after Howard's answer in one run: what a run says next is held.
     read = [] if (way, first) == ("steps", "howard") else ["Plan the lynxgarden", SAYS["jarvis"]]
@@ -493,8 +493,9 @@ def test_nothing_in_a_page_tells_that_held_messages_contain_the_word(hub, monkey
     # The same without the search index.
     from agents.core.memory import session_search
 
-    monkeypatch.setattr(session_search, "_search_index", lambda *_, **__: None)
-    assert hub.look(query="quagga", limit=1) == before
+    monkeypatch.setattr(session_search, "_search_index", lambda *_, **__: (None, "unavailable"))
+    slow = hub.look(query="quagga", limit=1)
+    assert slow.pop("index") == "unavailable" and slow == before     # H693: said of every word alike
     assert hub.look(query="secretquagga") == hub.look(query="neversaidquagga")
 
 

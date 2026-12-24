@@ -144,6 +144,9 @@ class SearchSessionsResponse(BaseModel):
     truncated: bool
     stopped_by: str | None
     next_cursor: str | None = None
+    index: str | None = Field(default=None, description=(
+        "Named when the search index did not answer alone: filling, damaged (being made again) or "
+        "unavailable. The matches then come from the saved conversations too."))
 
 
 @router.post("/sessions/search", dependencies=[Depends(admin_guard)], response_model=SearchSessionsResponse)

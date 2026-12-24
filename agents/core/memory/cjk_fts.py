@@ -171,6 +171,15 @@ def _ident(table: str) -> str:
     return table
 
 
+def same_rows(conn: sqlite3.Connection, table: str, index: str) -> bool:
+    """Whether the FTS5 table *index* holds as many rows as *table*, whose text it was made from
+    (H693). Both are counted by their row numbers, never by reading the text."""
+    text, words = conn.execute(
+        f"SELECT (SELECT count(*) FROM {_ident(table)}), (SELECT count(*) FROM {_ident(index + '_docsize')})"  # nosec B608
+    ).fetchone()
+    return text == words
+
+
 def secure_delete_enabled(conn: sqlite3.Connection, table: str) -> bool:
     """Whether *table*'s FTS5 ``secure-delete`` option is on."""
     try:
@@ -208,5 +217,5 @@ def purge_deleted(conn: sqlite3.Connection, table: str) -> None:
 __all__ = [
     "SEGMENTER_VERSION", "TOKENIZE", "cjk_runs", "enable_secure_delete", "has_cjk",
     "index_text", "is_cjk", "match_expression", "normalize", "purge_deleted", "query_grams",
-    "secure_delete_enabled", "split_script_boundaries",
+    "same_rows", "secure_delete_enabled", "split_script_boundaries",
 ]

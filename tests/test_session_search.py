@@ -43,7 +43,7 @@ def test_owner_can_page_tied_candidates_without_expanding_model_output(tmp_path,
         path = _write(tmp_path, sid, [_turn("user", f"needle {i}") for i in range(12)])
         os.utime(path, (1700000000, 1700000000))
     indexed = session_search.owner_candidates("needle")
-    monkeypatch.setattr(session_search, "_search_index", lambda *args: None)
+    monkeypatch.setattr(session_search, "_search_index", lambda *args: (None, "unavailable"))
     scanned = session_search.owner_candidates("needle")
     assert indexed["hits"] == scanned["hits"]
     assert len(scanned["hits"]) == 24

@@ -25375,6 +25375,11 @@ export interface components {
             stopped_by: string | null;
             /** Next Cursor */
             next_cursor?: string | null;
+            /**
+             * Index
+             * @description Named when the search index did not answer alone: filling, damaged (being made again) or unavailable. The matches then come from the saved conversations too.
+             */
+            index?: string | null;
         };
         /** SecretBody */
         SecretBody: {

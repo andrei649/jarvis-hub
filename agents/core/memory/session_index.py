@@ -115,6 +115,8 @@ class _IndexConnection(sqlite3.Connection):
 
     secure_fts: bool = False
     purge_pending: bool = False
+    #: H693: this open met a file SQLite could not read and started an empty index in its place.
+    replaced: bool = False
 
 
 def index_path(root: Path) -> Path:
@@ -163,12 +165,34 @@ OPEN_TURN = (
     f"(t.disclosure = {local_hold.OPEN} OR (t.disclosure = {local_hold.ASKED}"
     f" AND EXISTS ({_REPLY} AND a.disclosure = {local_hold.OPEN})"
     f" AND NOT EXISTS ({_REPLY} AND a.disclosure != {local_hold.OPEN})))")
+#: The schema of an index a search found damaged: no version's own, so it is made again.
+_CONDEMNED = "damaged"
 _DROPS = ("DROP TABLE IF EXISTS turn_fts", "DROP TABLE IF EXISTS turns",
           "DROP TABLE IF EXISTS sessions")
 
 
 def _versions(conn: sqlite3.Connection) -> dict[str, str]:
     return {row[0]: row[1] for row in conn.execute("SELECT name, value FROM meta")}
+
+
+def is_current(conn: sqlite3.Connection) -> bool:
+    """Whether this version of Nerva made the index as it is."""
+    return _current(_versions(conn))
+
+
+def lost_rows(conn: sqlite3.Connection) -> bool:
+    """H693 — whether the word table no longer holds one row for each indexed message. Then a
+    search over it would miss some messages without saying so."""
+    return not cjk_fts.same_rows(conn, "turns", "turn_fts")
+
+
+def condemn(conn: sqlite3.Connection) -> None:
+    """H693 — have the next open drop every table and fill the index again from the saved chats.
+    Best effort: an index that cannot even be marked is found out again by the next search."""
+    try:
+        conn.execute("UPDATE meta SET value = ? WHERE name = 'schema'", (_CONDEMNED,))
+    except sqlite3.Error as exc:
+        logger.info("the damaged session index could not be marked (%s)", type(exc).__name__)
 
 
 def _current(rows: dict[str, str]) -> bool:
@@ -268,9 +292,11 @@ def open_index(root: Path, *, create: bool = True,
     logger.warning("session index corrupt (%s); rebuilding it", type(failure).__name__)
     _remove_files(path)
     try:
-        return _drain_pending(_connect_once(path, wait), root)
+        conn = _drain_pending(_connect_once(path, wait), root)
     except sqlite3.Error as exc:
         raise IndexUnavailable(str(exc), busy=is_busy_error(exc)) from exc
+    conn.replaced = True
+    return conn
 
 
 def _record_pending(root: Path, stems: list[str]) -> None:

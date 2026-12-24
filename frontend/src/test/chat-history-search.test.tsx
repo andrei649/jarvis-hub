@@ -290,3 +290,24 @@ it('allows a short contiguous selection from a source longer than the excerpt ca
   expect(onUse.mock.calls[0]?.[0].excerpt).toBe('exact old decision');
   view.unmount(); view.opener.remove();
 });
+
+it.each([
+  ['en', 'damaged', /The search index was damaged\. These results come from the saved conversations themselves/],
+  ['ro', 'damaged', /Indexul de căutare era deteriorat/],
+  ['en', 'filling', /still being filled/],
+  ['en', 'unavailable', /cannot be used now/],
+])('says in %s that a %s search index did not answer alone, and nothing for a state it does not know', async (lang, index, text) => {
+  vi.mocked(apiPost).mockResolvedValue({ hits: [hit], truncated: false, stopped_by: null, index });
+  const view = open({ lang });
+  const search = async () => {
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'old decision' } });
+    fireEvent.click(screen.getByRole('button', { name: lang === 'ro' ? 'Caută' : 'Search' }));
+    await screen.findByText('…the exact old decision…');
+  };
+  await search();
+  expect(screen.getByText(text)).toBeTruthy();
+  vi.mocked(apiPost).mockResolvedValue({ hits: [hit], truncated: false, stopped_by: null, index: 'renamed' });
+  await search();
+  await waitFor(() => expect(screen.queryByText(text)).toBeNull());
+  view.unmount(); view.opener.remove();
+});
