@@ -28,8 +28,10 @@ from ..connector_failures import (
     ConnectorRefused,
     describe,
     log_failure,
+    may_be_done,
     next_step,
 )
+from ..env_config import env_str
 
 logger = logging.getLogger("jarvis.oauth")
 
@@ -369,7 +371,8 @@ _GOOGLE_ENV = {"gmail": "GMAIL_ACCESS_TOKEN", "google_calendar": "GOOGLE_CALENDA
 def _google_renewal(service: str) -> str:
     label = LABELS[service]
     variable = _GOOGLE_ENV[service]
-    first = f"Remove {variable} from .env and restart the hub. Then in" if os.environ.get(variable) else "In"
+    first = (f"Remove {variable} from .env, or from where this hub gets it, and restart the hub. Then in"
+             if env_str(variable) else "In")
     return (f"{first} Connect, Integrations, Accounts you sign in to, connect {label} again "
             "and leave every box ticked.")
 
@@ -388,6 +391,12 @@ async def ask_google(client, method: str, url: str, service: str, **kwargs):
         return await client.request(method, url, **kwargs)
     except PluginEgressError as exc:
         raise describe(exc, service=service, account="google", renew=_google_renewal(service)) from None
+
+
+def may_ask_again(exc: Exception, _plugin, method: str, *_args, **_kwargs) -> bool:
+    """A change that may have been made is not sent a second time: it could make another event or
+    mail, and what stops the second attempt would hide that the first one may have arrived."""
+    return method == "GET" or not may_be_done(exc)
 
 
 def check_google_answer(resp, service: str, method: str) -> None:
@@ -417,22 +426,28 @@ def require_google_permission(service: str, permission: str, data: Optional[dict
 
 async def refresh_google_token(*, asked_by: str = "") -> Optional[str]:
     """A new access token, or None when Google does not renew the sign-in. With *asked_by* (a
-    service) a Google that is down raises a temporary failure of that service instead."""
+    service) a Google that is down or cannot be asked raises a failure of that service instead."""
     token_data = load_token("google")
     if not token_data or "refresh_token" not in token_data:
         logger.log(logging.DEBUG if asked_by else logging.WARNING, "Google sign-in cannot be refreshed")
         return None
-    resp = await PluginHTTPClient.for_plugin("google-calendar").post(
-        "https://oauth2.googleapis.com/token",
-        data={
-            "refresh_token": token_data["refresh_token"],
-            "client_id": GOOGLE_CLIENT_ID,
-            "client_secret": GOOGLE_CLIENT_SECRET,
-            "grant_type": "refresh_token",
-        },
-        timeout=15.0,
-        follow_redirects=False,
-    )
+    try:
+        resp = await PluginHTTPClient.for_plugin("google-calendar").post(
+            "https://oauth2.googleapis.com/token",
+            data={
+                "refresh_token": token_data["refresh_token"],
+                "client_id": GOOGLE_CLIENT_ID,
+                "client_secret": GOOGLE_CLIENT_SECRET,
+                "grant_type": "refresh_token",
+            },
+            timeout=15.0,
+            follow_redirects=False,
+        )
+    except Exception as exc:  # noqa: BLE001 - a plugin's own request was refused, not carried out
+        if not asked_by:
+            raise
+        raise describe(exc, service=asked_by, account="google", renew=_google_renewal(asked_by),
+                       writes=False) from None
     if resp.is_success:
         data = resp.json()
         if not _token_path("google").exists():

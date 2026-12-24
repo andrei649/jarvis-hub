@@ -82,6 +82,21 @@ class EndedKeyRefused(PluginEgressError):
     circuit breaker does not count it: the next key must not find the breaker open."""
 
 
+def name_lookup_failed(exc: BaseException) -> bool:
+    """Whether a refusal only says that the name could not be looked up: a network fault."""
+    said = str(exc)
+    return "DNS resolution failed" in said or "empty DNS answer" in said
+
+
+def _stopped_here(exc: Exception) -> bool:
+    """A rule of this hub, or an ended key, stopped the request: the service did not fail. Counted
+    by the breaker, it would make later requests look like a busy service (D24)."""
+    if isinstance(exc, EndedKeyRefused):
+        return True
+    return (isinstance(exc, PluginEgressError) and not name_lookup_failed(exc)
+            and "redirect cap" not in str(exc))
+
+
 @dataclass(frozen=True, slots=True)
 class PinnedTarget:
     """A logical URL and the one resolver-validated IP that may receive its bytes."""
@@ -639,10 +654,9 @@ class PluginHTTPClient:
             resp = await self._request_pinned(method, url, **kwargs)
             self.circuit_breaker.record_success()
             return resp
-        except EndedKeyRefused:
-            raise
-        except Exception:
-            self.circuit_breaker.record_failure()
+        except Exception as exc:
+            if not _stopped_here(exc):
+                self.circuit_breaker.record_failure()
             raise
 
     async def get(self, url: str, **kwargs) -> httpx.Response:
@@ -676,10 +690,9 @@ class PluginHTTPClient:
             resp = await self._request_pinned(method, url, **kwargs)
             self.circuit_breaker.record_success()
             return resp
-        except EndedKeyRefused:
-            raise
-        except Exception:
-            self.circuit_breaker.record_failure()
+        except Exception as exc:
+            if not _stopped_here(exc):
+                self.circuit_breaker.record_failure()
             raise
 
     @asynccontextmanager

@@ -16,7 +16,7 @@ import httpx
 import pytest
 from cryptography.fernet import Fernet
 
-from agents.core import connector_failures, http_client, plugin_gate, resilience
+from agents.core import connector_failures, env_config, http_client, plugin_gate, resilience
 from agents.core.autonomy.call_broker import CallBroker
 from agents.core.autonomy.queue import TaskQueue
 from agents.core.autonomy.worker import AutonomyWorker, InterruptBudget
@@ -313,10 +313,87 @@ async def test_a_stop_by_this_hub_does_not_turn_into_a_busy_service(caplog, wire
     for name in ("gmail", "google-calendar"):
         wire(name, http_client.PluginEgressError("egress blocked by kernel: no"))
     mail, calendar = GmailPlugin(), GoogleCalendarPlugin()
-    for _tick in range(4):
+    for _tick in range(8):                    # more than any breaker's threshold
         for read in (mail.list_messages(), calendar.list_events()):
             [row] = await read
             assert row["failure"]["class"] == "other" and "network rule" in row["failure"]["next_step"]
+
+
+async def test_an_approved_write_stopped_by_this_hub_does_not_turn_into_a_busy_service_either(
+        monkeypatch, tmp_path, wire):
+    wire("writeback_github", http_client.PluginEgressError("egress blocked: website_blocked"))
+    steps = []
+    for turn in range(7):
+        (tmp_path / str(turn)).mkdir()
+        steps.append((await _approved_write(monkeypatch, tmp_path / str(turn), "github"))["failure"]["next_step"])
+    assert all("network rule" in step for step in steps), steps
+
+
+@pytest.mark.parametrize("stopped, failure_class", [
+    (http_client.PluginEgressError("egress blocked by kernel: no"), "other"),
+    (httpx.ReadTimeout("slow"), "temporary_fault"),
+])
+async def test_a_sign_in_that_cannot_be_renewed_now_keeps_its_reason_and_made_no_event(
+        wire, google, stopped, failure_class):
+    google()
+
+    def serve(request):
+        if request.headers["host"] == "oauth2.googleapis.com":
+            raise stopped
+        return httpx.Response(401)
+
+    wire("google-calendar", serve)
+    calendar = GoogleCalendarPlugin()
+    with pytest.raises(connector_failures.ConnectorFailure) as failed:
+        await calendar.create_event(TEXT, "a", "b")
+    assert failed.value.failure_class == failure_class
+    assert "carried out" not in failed.value.next_step       # Google refused the only request it got
+    if failure_class == "other":
+        for _tick in range(8):
+            [row] = await calendar.list_events()
+            assert row["failure"]["class"] == "other"
+
+
+@pytest.mark.parametrize("cut", [httpx.ReadTimeout("slow"), TimeoutError(), httpx.RemoteProtocolError("gone"),
+                                 httpx.Response(502)])
+async def test_a_write_that_may_have_been_made_is_sent_once_and_says_so(wire, google, cut):
+    """Sent again, it could make a second event or mail; and the breaker that opens on the way
+    would hide that the first one may have arrived."""
+    google()
+    asked = wire("google-calendar", cut)
+    wire("gmail", cut)
+    # Reads failed just before: one more failure opens the breaker of the client.
+    calendar, mail = GoogleCalendarPlugin(), GmailPlugin()
+    for plugin in (calendar, mail):
+        plugin.client.circuit_breaker.failure_count = 4
+    for write, label in ((lambda: calendar.create_event(TEXT, "a", "b"), "Google Calendar"),
+                         (lambda: calendar.delete_event(TEXT), "Google Calendar"),
+                         (lambda: mail.send_email(TEXT, TEXT, TEXT), "Gmail")):
+        asked.clear()
+        resilience._circuit_breakers.clear()
+        calendar.client.circuit_breaker.state = mail.client.circuit_breaker.state = "closed"
+        with pytest.raises(connector_failures.ConnectorFailure) as failed:
+            await write()
+        assert failed.value.failure_class == "temporary_fault"
+        assert f"It may have been carried out: look in {label}" in failed.value.next_step
+        assert len(asked) == 1
+
+
+async def test_a_write_that_did_not_arrive_is_still_tried_again(wire, google):
+    google()
+    answers = [httpx.ConnectError("no"), httpx.Response(503), httpx.Response(200, json={"id": "1"})]
+    asked = wire("google-calendar", lambda _request: answers.pop(0))
+    assert (await GoogleCalendarPlugin().create_event(TEXT, "a", "b"))["id"] == "1"
+    assert len(asked) == 3
+
+
+async def test_the_next_step_names_the_variable_that_holds_the_sign_in_wherever_it_was_set(
+        monkeypatch, wire, google):
+    wire("gmail", httpx.Response(401))
+    monkeypatch.setattr(env_config, "_PINNED", {"GMAIL_ACCESS_TOKEN": KEY})   # by an administrator
+    [row] = await GmailPlugin(access_token=env_config.env_str("GMAIL_ACCESS_TOKEN")).list_messages()
+    assert row["failure"]["class"] == "sign_in_expired"
+    assert "Remove GMAIL_ACCESS_TOKEN" in row["failure"]["next_step"]
 
 
 async def test_google_not_renewing_because_it_is_down_is_not_an_expired_sign_in(wire, google):

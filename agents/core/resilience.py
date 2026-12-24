@@ -22,6 +22,7 @@ def resilient_call(
     metrics_agent_id: Optional[str] = None,
     metrics_backend: Optional[str] = None,
     final: tuple[type[Exception], ...] = (),
+    may_repeat: Optional[Callable[..., bool]] = None,
 ):
     """
     Decorator that adds retry logic with exponential backoff, circuit breaker, and metrics.
@@ -36,6 +37,9 @@ def resilient_call(
 
     ``final`` names the failures that another attempt cannot change (the service answered
     with a refusal): they are raised at once, and count in the metrics but not for the breaker.
+
+    ``may_repeat`` is asked after any other failure, with the exception and the call's own
+    arguments; False ends the attempts. It is for calls that must not be made twice.
     """
     def decorator(func: Callable) -> Callable:
         @functools.wraps(func)
@@ -83,6 +87,8 @@ def resilient_call(
                     if metrics:
                         metrics.record_failure(metrics_agent_id, metrics_backend, "timeout")
                         
+                    if attempt < max_retries and may_repeat and not may_repeat(e, *args, **kwargs):
+                        raise
                     if attempt < max_retries:
                         delay = min(backoff_base * (2 ** attempt), backoff_max)
                         logger.warning(
@@ -116,6 +122,8 @@ def resilient_call(
                     if metrics:
                         metrics.record_failure(metrics_agent_id, metrics_backend, error_type)
                         
+                    if attempt < max_retries and may_repeat and not may_repeat(e, *args, **kwargs):
+                        raise
                     if attempt < max_retries:
                         delay = min(backoff_base * (2 ** attempt), backoff_max)
                         logger.debug(

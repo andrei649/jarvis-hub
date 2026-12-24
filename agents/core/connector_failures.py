@@ -23,7 +23,7 @@ from contextvars import ContextVar
 
 import httpx
 
-from .http_client import EndedKeyRefused, PluginEgressError
+from .http_client import EndedKeyRefused, PluginEgressError, name_lookup_failed
 
 SIGN_IN_EXPIRED = "sign_in_expired"
 SCOPE_MISSING = "scope_missing"
@@ -161,9 +161,7 @@ def _classify(exc: BaseException) -> tuple[str, int | None, bool]:
         return SIGN_IN_EXPIRED, None, False
     if isinstance(exc, PluginEgressError):
         # A name that cannot be looked up is a network fault; any other stop is a rule of this hub.
-        said = str(exc)
-        offline = "DNS resolution failed" in said or "empty DNS answer" in said
-        return (TEMPORARY_FAULT if offline else OTHER), None, False
+        return (TEMPORARY_FAULT if name_lookup_failed(exc) else OTHER), None, False
     if isinstance(exc, RuntimeError) and str(exc).startswith("Circuit breaker open"):
         return TEMPORARY_FAULT, None, False
     return OTHER, None, False
@@ -174,12 +172,13 @@ class ConnectorFailure(RuntimeError):
     answer or key."""
 
     def __init__(self, failure_class: str, *, service: str, account: str = "default",
-                 status: int | None = None, next_step: str = "") -> None:
+                 status: int | None = None, next_step: str = "", may_be_done: bool = False) -> None:
         self.failure_class = failure_class
         self.service = service
         self.account = account
         self.status = status
         self.next_step = next_step
+        self.may_be_done = may_be_done
         code = f" (HTTP {status})" if status else ""
         super().__init__(f"{LABELS.get(service, service)}: "
                          f"{failure_class.replace('_', ' ')}{code}. {next_step}".strip())
@@ -224,10 +223,16 @@ def describe(exc: BaseException, *, service: str, account: str = "default", rene
     if isinstance(exc, ConnectorFailure):
         return exc
     failure_class, status, may_be_done = _classify(exc)
+    may_be_done = may_be_done and writes
     kind = ConnectorFailure if failure_class == TEMPORARY_FAULT else ConnectorRefused
-    return kind(failure_class, service=service, account=account, status=status, next_step=next_step(
-        failure_class, service, renew, may_be_done=may_be_done and writes,
-        stopped_here=isinstance(exc, PluginEgressError)))
+    return kind(failure_class, service=service, account=account, status=status, may_be_done=may_be_done,
+                next_step=next_step(failure_class, service, renew, may_be_done=may_be_done,
+                                    stopped_here=isinstance(exc, PluginEgressError)))
+
+
+def may_be_done(exc: BaseException) -> bool:
+    """Whether the request that met *exc* may have reached the service and been carried out."""
+    return exc.may_be_done if isinstance(exc, ConnectorFailure) else _classify(exc)[2]
 
 
 # ── the log ─────────────────────────────────────────────────────────────────

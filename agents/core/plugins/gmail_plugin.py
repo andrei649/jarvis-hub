@@ -21,6 +21,7 @@ from .oauth import (
     google_grants,
     load_token,
     log_not_authenticated,
+    may_ask_again,
     refresh_google_token,
     report_google_failure,
     require_google_permission,
@@ -76,6 +77,7 @@ class GmailPlugin:
         metrics_agent_id="gmail",
         metrics_backend="google-api",
         final=(ConnectorRefused,),
+        may_repeat=may_ask_again,
     )
     async def _do_request(self, method: str, path: str, **kwargs):
         url = f"{self.api_base}{path}"
