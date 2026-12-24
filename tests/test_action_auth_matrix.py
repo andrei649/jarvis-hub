@@ -1,13 +1,13 @@
 """Action-auth matrix gate (ORIZONT-24 Gate K seed; mirrors test_route_auth_matrix).
 
 Routes have a runtime registry (app.routes) that the route-auth matrix introspects;
-privileged *actions* don't, so this gates a curated registry whose enumeration is
-runtime-derived from the brokers' KIND constants. Three tests, same shape as the
-route-auth suite:
+privileged *actions* don't, so this gates a curated registry against the kinds the source
+names (tests/support/task_kind_producers.py). Three parts, same shape as the route-auth suite:
 
   1. registry matches its snapshot (a change must be conscious);
-  2. every broker action kind is classified (a new privileged broker fails CI) —
-     acceptance criterion 5;
+  2. every kind in an ``Action``, a queue intake, a gated tool, an executor handler or
+     ``irreversible.kinds()`` anywhere under agents/ or scripts/ is classified, or justified by name
+     (a new privileged module fails CI) — acceptance criterion 5;
   3. honest mediation: KERNEL kinds actually invoke the kernel; PENDING kinds don't.
 """
 
@@ -21,11 +21,14 @@ import pytest
 from agents.core.kernel import Decision, Verdict
 from agents.core.kernel.registry import (
     ACTION_REGISTRY,
+    UNREGISTERED_KINDS,
     Mediation,
     classify,
     known_broker_action_kinds,
 )
 from tests.platform_marks import checkpoint_history_posix
+from tests.support import action_kind_accounts, task_kind_producers
+from tests.support.task_kind_producers import action_kind_sites, handler_kind_sites, task_kind_sites
 
 SNAP = Path(__file__).parent / "_snapshots" / "action_auth.json"
 
@@ -59,6 +62,140 @@ def test_every_broker_kind_classified():
     assert not unclassified, (
         "Privileged broker action kind(s) with no classification:\n" + "\n".join(unclassified)
     )
+
+
+def test_every_kind_the_source_names_is_classified_or_justified():
+    """A new module anywhere under agents/ or scripts/ shows up here by itself."""
+    found = action_kind_accounts.findings(task_kind_sites(), action_kind_sites(), handler_kind_sites())
+    assert not found, (
+        "Classify each kind in ACTION_REGISTRY (agents/core/kernel/registry.py), or say in "
+        "UNREGISTERED_KINDS there why it is not. Say which kinds a run-time choice can name in "
+        "tests/support/action_kind_accounts.py.\n" + "\n".join(found))
+
+
+def test_the_source_scan_still_sees_every_kind_the_program_declares():
+    """A scan that finds less would pass the test above for the wrong reason."""
+    from agents.core.autonomy import irreversible
+
+    seen = set(action_kind_accounts.kinds_of([*task_kind_sites(), *action_kind_sites()]))
+    declared = {kind for kind in known_broker_action_kinds() if not kind.endswith(".*")}
+    missed = (declared | set(irreversible.kinds())) - seen
+    assert missed == set()
+    assert {site.where.partition("/")[0] for site in action_kind_sites()} == {"agents", "scripts"}
+    for family in known_broker_action_kinds() - declared:
+        assert any(kind.startswith(family[:-1]) for kind in seen), family
+
+
+def test_every_justified_kind_is_still_in_the_source_and_still_refused_by_the_queue():
+    sites = [*task_kind_sites(), *action_kind_sites(), *handler_kind_sites()]
+    assert set(UNREGISTERED_KINDS) - set(action_kind_accounts.unclassified(sites)) == set(), (
+        "gone from the source, or classified by now: take these lines out of UNREGISTERED_KINDS")
+    assert [kind for kind, reason in UNREGISTERED_KINDS.items() if len(reason.split()) < 5] == []
+    keys = {site.key for site in sites}
+    accounts = {*action_kind_accounts.CHOSEN_AT_RUN_TIME, *action_kind_accounts.PASSED_ON}
+    assert sorted(accounts - keys) == [], "run-time choices that are gone from the source"
+    # A run-time choice may only name classified kinds; none of them is excused by its account.
+    for choose in action_kind_accounts.CHOSEN_AT_RUN_TIME.values():
+        assert [kind for kind in choose() if kind in UNREGISTERED_KINDS] == []
+
+
+@pytest.fixture
+def new_module(tmp_path, monkeypatch):
+    """What the matrix says about a program that is this one new module."""
+    folder = tmp_path / "agents" / "core"
+    folder.mkdir(parents=True)
+    monkeypatch.setattr(task_kind_producers, "ROOT", tmp_path)
+
+    def findings(source):
+        path = folder / "brand_new_module.py"
+        path.write_text(source, encoding="utf-8")
+        return action_kind_accounts.findings(
+            task_kind_sites(path), action_kind_sites(path), handler_kind_sites(path))
+    return findings
+
+
+_ACTION = "from agents.core.kernel import Action\n"
+_NEW_KIND = {
+    "action": _ACTION + "def f(k):\n    k(Action(kind='brand.new'))\n",
+    "action by position": _ACTION + "def f(k):\n    k(Action('brand.new', 'jarvis'))\n",
+    "action under another name": (
+        "def f(k):\n    from .kernel import Action as Ask\n    k(Ask(kind='brand.new'))\n"),
+    "action of the kernel module": (
+        "from agents.core import kernel as gate\ndef f(k):\n    k(gate.Action(kind='brand.new'))\n"),
+    "action by its full path": (
+        "import agents.core.kernel\ndef f(k):\n    k(agents.core.kernel.Action(kind='brand.new'))\n"),
+    "a choice": _ACTION + "def f(k, x):\n    k(Action(kind='tool.rpc' if x else 'brand.new'))\n",
+    "a local name": (
+        _ACTION + "def f(k, x):\n    kind = 'tool.rpc'\n    if x:\n        kind = 'brand.new'\n"
+        "    k(Action(kind=kind))\n"),
+    "a joined text": _ACTION + "def f(k):\n    for x in ('new',):\n        k(Action(kind=f'brand.{x}'))\n",
+    "a parameter": (
+        _ACTION + "def ask(k, kind):\n    return k(Action(kind=kind))\n"
+        "def f(k):\n    ask(k, 'tool.rpc')\n    ask(k, kind='brand.new')\n"),
+    "a parameter's default": (
+        _ACTION + "def ask(k, kind='brand.new'):\n    return k(Action(kind=kind))\ndef f(k):\n    ask(k)\n"),
+    "an inner function": (
+        _ACTION + "def gate(k, kind):\n    def ask():\n        return k(Action(kind=kind))\n    return ask\n"
+        "def f(k):\n    gate(k, 'brand.new')()\n"),
+    "enqueue": "def f(q):\n    q.enqueue('a', 'brand.new', 'T', {})\n",
+    "govern_enqueue": "def f(w):\n    w.govern_enqueue(agent='a', kind='brand.new', title='T')\n",
+    "submit": "async def f(w):\n    await w.submit('jarvis', 'brand.new', 'T')\n",
+    "irreversible.enqueue": (
+        "from agents.core.autonomy import irreversible\ndef f(o):\n"
+        "    irreversible.enqueue(o, 'brand.new', title='T', payload={}, preview={})\n"),
+    "an intake under another name": (
+        "def f(w):\n    put = getattr(w, 'govern_enqueue', None)\n    put('a', 'brand.new', 'T')\n"),
+    "an intake handed on": (
+        "class Broker:\n    def __init__(self, propose):\n        self._propose = propose\n"
+        "    def f(self):\n        self._propose('a', 'brand.new', 'T')\n"
+        "def wire(w):\n    return Broker(propose=w.govern_enqueue)\n"),
+    "a route's intake": (
+        "from agents.core.routers._component import task_intake\ndef f(o):\n"
+        "    task_intake(o)('a', 'brand.new', 'T')\n"),
+    "a handler": "def f(executor, run):\n    executor.register('brand.new', run)\n",
+    "irreversible.register": (
+        "from agents.core.autonomy import irreversible\nirreversible.register('brand.new', print)\n"),
+}
+
+
+@pytest.mark.parametrize("source", _NEW_KIND.values(), ids=_NEW_KIND)
+def test_a_new_module_with_an_unknown_kind_is_reported_by_name_and_place(new_module, source):
+    (finding,) = new_module(source)
+    assert finding.startswith("brand.new: named in agents/core/brand_new_module.py::"), finding
+
+
+@pytest.mark.parametrize("source", [
+    _ACTION + "def f(k, row):\n    k(Action(kind=row['kind']))\n",
+    _ACTION + "def f(k, fields):\n    k(Action(**fields))\n",
+    _ACTION + "def f(k, name):\n    k(Action(kind=f'brand.{name}'))\n",
+    _ACTION + "from functools import partial\nask = partial(Action, kind='brand.new')\n",
+    _ACTION + "class Ask(Action):\n    pass\n",
+    _ACTION + "class A:\n    def ask(self, k, kind):\n        k(Action(kind=kind))\n",
+    "def f(q, task):\n    q.enqueue('a', task.kind, 'T', {})\n",
+    "def f(q, card):\n    q.enqueue(**card)\n",
+    "async def f(w, kind):\n    await w.submit('jarvis', kind, 'T')\n",
+    "def f(executor, names, run):\n    for name in names:\n        executor.register(name, run)\n",
+], ids=range(10))
+def test_a_kind_chosen_at_run_time_has_to_be_accounted_for(new_module, source):
+    (finding,) = new_module(source)
+    assert finding.startswith("a kind chosen at run time: agents/core/brand_new_module.py::"), finding
+
+
+def test_a_kind_is_found_where_another_module_hands_the_intake_over(new_module, tmp_path):
+    new_module("def wire(w, broker):\n    return broker(propose=w.govern_enqueue)\n")
+    path = tmp_path / "agents" / "core" / "brand_new_broker.py"
+    path.write_text("class Broker:\n    def f(self):\n        self._propose('a', 'brand.new', 'T')\n",
+                    encoding="utf-8")
+    both = (path, path.with_name("brand_new_module.py"))
+    assert set(action_kind_accounts.unclassified(task_kind_sites(*both))) == {"brand.new"}
+
+
+def test_a_new_module_that_names_only_classified_kinds_is_quiet(new_module):
+    assert new_module(
+        "from argparse import Action as Option\n" + _ACTION +
+        "def f(k, q, pool, executor, run):\n    k(Action(kind='kg.write'))\n"
+        "    q.enqueue('a', 'toolrpc.file_write', 'T', {})\n    pool.submit(run, 'brand.new', 'T')\n"
+        "    executor.register('social', run)\n    Option('brand.new', 'x')\n") == []
 
 
 def test_desktop_step_is_registered_as_kernel_mediated():

@@ -1,13 +1,13 @@
 """registry.py — the action-auth mediation registry (ORIZONT-24 Gate K seed).
 
 Routes have a runtime registry (``app.routes``) that ``test_route_auth_matrix``
-introspects; privileged **actions** do not, and AST-scanning call sites is
-fragile. So we mirror the route-auth pattern with a registry whose *enumeration*
-is runtime-derived (broker ``KIND`` constants) and whose *classification* is
-curated + snapshotted:
+introspects; privileged **actions** do not. So their kinds are read from the source
+(``tests/support/task_kind_producers.py``: every ``Action``, queue intake, gated tool and
+executor handler of the program), and their *classification* is curated + snapshotted:
 
-  * ``known_broker_action_kinds()`` reads the brokers' own ``KIND`` / ``KIND_PREFIX``
-    — a new broker surfaces here automatically, so it can't be added unclassified.
+  * a kind the source names that is in neither ``ACTION_REGISTRY`` nor
+    ``UNREGISTERED_KINDS`` fails ``tests/test_action_auth_matrix.py`` by name. A kind chosen at
+    run time needs an entry in ``tests/support/action_kind_accounts.py``.
   * ``ACTION_REGISTRY`` pins each kind to a ``Mediation`` state, snapshotted in
     ``tests/_snapshots/action_auth.json`` and gated by ``tests/test_action_auth_matrix.py``.
 
@@ -232,6 +232,28 @@ ACTION_REGISTRY: dict[str, Mediation] = {
     "lsp.install": Mediation.KERNEL,
     "settings.retention": Mediation.KERNEL,
     "skills.tap_add": Mediation.KERNEL,
+}
+
+
+# Kinds the source names that have no classification, each with the reason. This list is read
+# by the tests alone: ``classify`` answers None for them, so a task of such a kind is refused
+# under ``JARVIS_TASK_MEDIATION=enforce``. A kind that starts to reach the queue belongs above.
+UNREGISTERED_KINDS: dict[str, str] = {
+    "identity.change": "Nothing in the hub proposes one yet. The change that wires it registers "
+                       "the kind together with its handler.",
+    "desktop.control": "DesktopControl asks the kernel about each planned step. Nothing in the hub "
+                       "builds one (only the module's plan, allowlist and app list are used); the "
+                       "live desktop path asks under desktop.step. It is never a task.",
+    "room.remote_call": "RoomPeerService asks the kernel about each call of a remote room member "
+                        "before the tool server sees it. A call that waits for the owner becomes "
+                        "a roompeer.call task, which is registered.",
+    "creative.draft": "The export renderer asks the kernel before it starts ffmpeg and renders on "
+                      "a GRANT alone. It is never a task.",
+    "task.create": "A second name the write-back handler accepts for create_task, which is "
+                   "registered. No producer uses it.",
+    "market.monitor": "Made up by a reality check, which asks a kernel of its own.",
+    "trade.buy": "Made up by a reality check, which asks a kernel of its own.",
+    "release.publish": "Made up by a reality check, which asks a kernel of its own.",
 }
 
 

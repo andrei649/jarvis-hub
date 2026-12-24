@@ -10,13 +10,13 @@ from __future__ import annotations
 import json
 import re
 import sys
-from importlib import import_module
 
 import pytest
 
 from agents.core.autonomy.mediation import MediationReceipt
 from agents.core.autonomy.queue import TaskQueueError, TaskStatus
 from agents.core.security import taint
+from tests.support.action_kind_accounts import kinds_of, unaccounted, unclassified
 from tests.support.task_kind_producers import ROOT, task_kind_sites
 from tests.test_h287_desktop_caller_identity import DESKTOP_FLAGS, RAN, STEPS, _Driver
 from tests.test_mediate_owner_approval_kinds import ADMIN, owner  # noqa: F401 — fixture
@@ -235,99 +235,9 @@ async def test_an_ambient_monitors_card_is_signed_and_touches_nothing(rig, rung,
 
 # ── no producer without a classification ─────────────────────────────────────────────────
 
-def _registered(module, name):
-    return lambda: getattr(import_module(module), name)
-
-
-def _tools(names):
-    return {f"toolrpc.{name}" for name in names}
-
-
-def _irreversible_kinds():
-    from agents.core.autonomy import irreversible
-
-    return irreversible.kinds()
-
-
-def _remediations():
-    from agents.core.autonomy.observer import ServiceProbe, ServiceSpec
-
-    (signal,) = ServiceProbe([ServiceSpec("web", 1, restart_cmd="x")], checker=lambda *_a: False)()
-    return {signal.remediation.kind}
-
-
-def _media_kinds():
-    from agents.core.media_gen import KINDS
-
-    return {f"media.{kind}" for kind in KINDS}
-
-
-def _brokered(module, name):
-    def kinds():
-        broker = getattr(import_module(module), name)
-        return {target["kind"] for target in broker(enqueue=lambda *a, **k: 1).targets()}
-    return kinds
-
-
-def _file_tools():
-    from agents.core.file_tools import FILE_TOOL_SPECS
-
-    return _tools(name for name, spec in FILE_TOOL_SPECS.items() if spec["gated"])
-
-
-def _a2a_tools():
-    from agents.core.a2a_outbound import SENDING_TOOLS
-
-    return _tools(SENDING_TOOLS)
-
-
-#: Producers that choose their kind while they run, and every kind they can choose.
-CHOSEN_AT_RUN_TIME = {
-    "agents/core/a2a_outbound.py::register_a2a_tools": _a2a_tools,
-    "agents/core/autonomy/irreversible.py::enqueue": _irreversible_kinds,
-    "agents/core/autonomy/observer.py::ProactiveObserver._submit": _remediations,
-    "agents/core/autonomy_coordinator.py::AutonomyCoordinator._wire_agent_tool_runtime"
-    "._file_mutation_intake": _file_tools,
-    "agents/core/checkpoint_controller.py::CheckpointController.request":
-        _registered("agents.core.checkpoint_controller", "CHECKPOINT_KINDS"),
-    # The names come from the MCP servers the owner connects, so none is known here: the queue
-    # asks the running tool server (test_mediate_remaining_producers.py).
-    "agents/core/mcp/model_bridge.py::MCPModelBridge.sync": set,
-    "agents/core/media_gen.py::MediaGenManager._queue_cloud": _media_kinds,
-    "agents/core/routers/files.py::_queue": lambda: {"files.delete", "files.rename"},
-    "agents/core/social.py::SocialBroker.request": _brokered("agents.core.social", "SocialBroker"),
-    "agents/core/writeback.py::WriteBackBroker.request":
-        _brokered("agents.core.writeback", "WriteBackBroker"),
-}
-
-#: Calls that pass on a kind somebody else named; an unclassified one is refused at intake.
-PASSED_ON = {
-    "agents/core/autonomy/company_runtime.py::_governed_intake": "looks the intake up",
-    "agents/core/autonomy/company_supervisor.py::CompanySupervisor._arrange":
-        "a step of the goal the owner approved",
-    "agents/core/autonomy/jobs.py::JobRunner._task": "the kind written in the owner's job",
-    "agents/core/autonomy_coordinator.py::AutonomyCoordinator._governed_enqueue": "the brokers' intake",
-    "agents/core/autonomy_coordinator.py::AutonomyCoordinator._submit_job_task": "the jobs' intake",
-    "agents/core/routers/autonomy.py::autonomy_submit": "the kind the administrator posted",
-    "agents/core/tool_rpc.py::ToolRPCServer._handle": "each gated tool, found where it registers",
-}
-
-#: Real producers that ``enforce`` still refuses, by name, with the reason. Nothing is added
-#: here to make the test pass: classify the kind (``kernel/registry.py``), and take the line out.
-STILL_REFUSED = {
-    "identity.change": "nothing in the hub asks for one yet (see the test below)",
-}
-
-
-def _unclassified(sites):
-    from agents.core.autonomy.queue import _canonical_mediation_classification as classification
-
-    kinds = {}
-    for site in sites:
-        named = site.kinds if site.kinds is not None else CHOSEN_AT_RUN_TIME.get(site.where, tuple)()
-        for kind in named:
-            kinds.setdefault(kind, f"{site.where}:{site.line}")
-    return kinds, {kind: where for kind, where in kinds.items() if classification(kind) is None}
+#: Real producers that ``enforce`` still refuses, by name. Nothing is added here to make the test
+#: pass: classify the kind (``kernel/registry.py``), and take it out.
+STILL_REFUSED = {"identity.change"}     # nothing in the hub asks for one yet (see the test below)
 
 
 def test_every_kind_the_program_can_queue_is_classified():
@@ -338,21 +248,19 @@ def test_every_kind_the_program_can_queue_is_classified():
     from agents.core.permission_ledger import KIND as PERMISSION_KIND
 
     sites = task_kind_sites()
-    chosen = {site.where for site in sites if site.kinds is None}
-    unknown = sorted(chosen - set(CHOSEN_AT_RUN_TIME) - set(PASSED_ON))
+    unknown = unaccounted(sites)
     assert not unknown, f"say which kinds these can queue (CHOSEN_AT_RUN_TIME): {unknown}"
-    assert sorted((set(CHOSEN_AT_RUN_TIME) | set(PASSED_ON)) - chosen) == [], "gone from the source"
 
-    kinds, unclassified = _unclassified(sites)
+    kinds, refused = kinds_of(sites), unclassified(sites)
     known = {*irreversible.kinds(), *_TRUSTED_TOOL_RPC_KINDS, *NOTICE_KINDS, PERMISSION_KIND,
              goal_contract.KIND}
     assert known <= set(kinds) | {"toolrpc.browser_run"}, "the scan lost a producer it used to see"
-    assert set(unclassified) - set(STILL_REFUSED) == set(), (
-        f"enforce refuses these; classify them in kernel/registry.py: {unclassified}")
-    assert set(STILL_REFUSED) - set(unclassified) == set(), "classified by now: take these lines out"
+    assert set(refused) - STILL_REFUSED == set(), (
+        f"enforce refuses these; classify them in kernel/registry.py: {refused}")
+    assert STILL_REFUSED - set(refused) == set(), "classified by now: take these lines out"
     # ``nerva doctor`` checks the same kinds on an install, which has no source to scan.
-    assert set(kinds) - set(STILL_REFUSED) == PRODUCER_KINDS, (
-        f"bring mediation_preflight.PRODUCER_KINDS up to date: {(set(kinds) - set(STILL_REFUSED)) ^ PRODUCER_KINDS}")
+    assert set(kinds) - STILL_REFUSED == PRODUCER_KINDS, (
+        f"bring mediation_preflight.PRODUCER_KINDS up to date: {(set(kinds) - STILL_REFUSED) ^ PRODUCER_KINDS}")
 
 
 def test_no_part_of_the_hub_asks_for_an_identity_change_yet():
@@ -387,12 +295,12 @@ def test_the_scan_sees_a_new_producer(tmp_path, monkeypatch, source, kinds):
         assert [site.kinds for site in found] == [None]
         return
     assert set().union(*(site.kinds for site in found)) == kinds
-    assert set(_unclassified(found)[1]) == kinds
+    assert set(unclassified(found)) == kinds
 
 
 def test_every_gated_tool_of_the_running_hub_is_found_by_the_scan(hub):
     """What is registered while the hub runs, against what was read from the source."""
-    kinds, _open = _unclassified(task_kind_sites())
+    kinds = kinds_of(task_kind_sites())
     gated = {name: spec for name, spec in hub.orch.tool_rpc._tools.items() if spec["gated"]}
     assert {"desktop_run", "speak"} <= set(gated)
     assert [name for name, spec in gated.items()
