@@ -1287,7 +1287,7 @@ could not run (it says which), and with 2 for a `--min-score` that is not a numb
 |---|---|---|---|
 | `JARVIS_EVAL_LIVE_MODEL` | `--model` | none | The model id. Without one the gate fails and says so. |
 | `JARVIS_EVAL_LIVE_URL` | `--base-url` | `http://127.0.0.1:1234/v1` (LM Studio) | An OpenAI-compatible server. Ollama is `http://127.0.0.1:11434/v1`. The dialogues are sent there, so a remote address sends them out; they are made up and contain nothing of yours. |
-| `JARVIS_EVAL_LIVE_MIN_SCORE` | `--min-score` | `0.5` | The mean score a run needs. One canned sentence for every question scores 0.46. A variable that is not a number, or is negative, counts as not set; with one above 1 the gate does not run and says so. |
+| `JARVIS_EVAL_LIVE_MIN_SCORE` | `--min-score` | `0.5` | The mean score a run needs. One canned sentence for every question scores 0.46. A variable that is text, or is negative, counts as not set; with one above 1, or `nan`, the gate does not run and says so. |
 | `JARVIS_EVAL_LIVE` | none | off | `1` makes the scheduled gate (`--ci-gate`) run the live gate too and fail when it fails. |
 
 The command reads these variables from the shell that starts it, not from `.env`.

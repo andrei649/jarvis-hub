@@ -635,6 +635,27 @@ def test_the_golden_row_does_not_start_a_live_run_that_nobody_records(monkeypatc
     assert gate.check_companion_gate()["status"] == "PASS"
 
 
+@pytest.mark.parametrize("found", [{"NERVA_EVAL_LIVE": "1"}, {"JARVIS_EVAL_LIVE": "1"},
+                                   {"NERVA_EVAL_LIVE": "1", "JARVIS_EVAL_LIVE": "yes"}])
+def test_the_golden_row_hands_the_eval_one_spelling_of_the_live_switch_and_it_is_off(monkeypatch, found):
+    """Both spellings are one variable: a second one with another value is a refused pair."""
+    for name in ("NERVA_EVAL_LIVE", "JARVIS_EVAL_LIVE"):
+        monkeypatch.setenv(name, "")
+        monkeypatch.delenv(name)
+    for name, value in found.items():
+        monkeypatch.setenv(name, value)
+    handed = {}
+
+    def run(argv, **options):
+        handed.update(options["env"])
+        return gate.subprocess.CompletedProcess(argv, 0)
+
+    monkeypatch.setattr(gate.subprocess, "run", run)
+    assert gate.check_companion_gate()["status"] == "PASS"
+    assert {name: value for name, value in handed.items() if name.endswith("_EVAL_LIVE")} == {"JARVIS_EVAL_LIVE": "0"}
+    assert handed["PATH"]                             # the rest of the environment is still there
+
+
 def test_live_eval_evidence_ignores_the_deterministic_lane(tmp_path):
     lane = tmp_path / "datasets" / "companion_v1"
     lane.mkdir(parents=True)

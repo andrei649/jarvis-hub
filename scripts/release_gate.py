@@ -139,7 +139,11 @@ def check_companion_gate(*, runner=None) -> dict:
     verdict in a store that is thrown away would be lost, and the live-eval-evidence
     row would go on naming an older one.
     """
-    env = {**os.environ, "JARVIS_EVAL_LIVE": "0", "NERVA_EVAL_LIVE": "0"}
+    from agents.core.env_alias import canonical
+
+    # Both spellings are one variable (RB-2): the child gets one, or it holds a contradiction.
+    env = {name: value for name, value in os.environ.items() if canonical(name) != "JARVIS_EVAL_LIVE"}
+    env["JARVIS_EVAL_LIVE"] = "0"
     runner = runner or (
         lambda args: (
             subprocess.run(  # noqa: S603  # nosec B603
