@@ -21,11 +21,13 @@ def _outbound_safe(send):
     """H069: *send* with the transport gate in front of it — the agent's silence token is
     not sent (and counts as delivered), except already-policy-checked job output;
     every delivered text is sanitized first
-    (:mod:`.outbound_safety`)."""
+    (:mod:`.outbound_safety`), and copied to the inbox thread of its chat
+    (:mod:`.turn_answers`)."""
 
     @functools.wraps(send)
     async def safe_send(self, message, *args, **kwargs):
-        from . import outbound_safety
+        from . import outbound_safety, turn_answers
+        from .manager import _delivery_target
 
         # JobRunner already applied the agent-silence policy. Script-only output
         # is literal data, even when it happens to equal the agent's token.
@@ -35,7 +37,11 @@ def _outbound_safe(send):
             logger.info("Channel %s: the reply was the agent's silence token; nothing sent",
                         getattr(self, "channel_id", "?"))
             return True
-        return await send(self, outbound_safety.sanitize_outbound(message), *args, **kwargs)
+        clean = outbound_safety.sanitize_outbound(message)
+        channel = getattr(self, "channel_id", "?")
+        target = args[0] if args else _delivery_target(channel, self, kwargs)
+        return await turn_answers.reported(channel, target, clean,
+                                           lambda: send(self, clean, *args, **kwargs))
 
     safe_send.__outbound_safe__ = True
     return safe_send

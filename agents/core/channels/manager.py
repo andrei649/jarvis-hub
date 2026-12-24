@@ -18,7 +18,7 @@ from typing import Any, Literal
 from ..automation_contracts import ContractTemplate, contract_denial, predicate
 from ..errors import E_CHANNEL_START_FAIL
 from ..log import log_error
-from . import delivery_ledger
+from . import delivery_ledger, turn_answers
 from . import escalation as escalation_policy
 from .base import ChannelAdapter
 
@@ -725,11 +725,12 @@ class ChannelManager:
 
     async def _ledgered(self, channel: str, adapter, response, kwargs: dict,
                         delivery_key, send, *, require_ack: bool = False,
-                        card_attempt: CardAttempt | None = None) -> bool:
+                        card_attempt: CardAttempt | None = None, answer: bool = True) -> bool:
         """H081 — one send with its ledger row: pending, attempting, then sent / failed /
         partial / unknown. A dead target or a duplicate ``delivery_key`` is not sent (a
         duplicate of a delivered send answers True). A keyed send needs a durable
-        claim before transport; unkeyed sends retain best-effort receipts."""
+        claim before transport; unkeyed sends retain best-effort receipts. *answer* False:
+        the caller records the message in its inbox thread itself."""
         keyed = delivery_key is not None
         if not delivery_ledger.valid_delivery_key(delivery_key):
             return False
@@ -779,7 +780,8 @@ class ChannelManager:
                     # An exception inside the adapter may follow a completed POST.
                     # Keep the conservative state until the adapter returns.
                     card_attempt.disposition = "unknown"
-                ok = bool(await send())
+                with turn_answers.claimed():
+                    ok = bool(await send())
                 if (require_ack and not ok and outcome.kind is None and not outcome.partial
                         and not outcome.ambiguous and not outcome.dead and not outcome.fatal):
                     # A card transport returned no usable native receipt. It may have
@@ -791,6 +793,8 @@ class ChannelManager:
                     card_attempt.disposition = "unknown"
                 if delivery is not None:
                     delivery.raised(exc)
+                if answer and isinstance(exc, asyncio.CancelledError):
+                    turn_answers.note(channel, target, response, confirmed=False)
                 raise
         finally:
             delivery_ledger.end_outcome(token)
@@ -801,6 +805,8 @@ class ChannelManager:
             )
         if delivery is not None:
             delivery.finished(ok, outcome)
+        if answer and (ok or outcome.partial or outcome.ambiguous):
+            turn_answers.note(channel, target, response, confirmed=ok)
         try:
             if store is not None and ok:
                 store.clear_dead(channel, target)
@@ -863,7 +869,7 @@ class ChannelManager:
             return False
         if channel in _SUPPORTED_REPLY_CHANNELS:
             return await self._ledgered(channel, ch, response, kwargs, delivery_key,
-                                        lambda: ch.send(response, **kwargs))
+                                        lambda: ch.send(response, **kwargs), answer=False)
         return False
 
     @staticmethod

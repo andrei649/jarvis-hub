@@ -108,6 +108,18 @@ export async function queueChannelReply(threadId: string, text: string, agent = 
   });
 }
 
+/* GET /api/channels/inbox/{thread_id} → { thread, messages } — the messages themselves, oldest
+   first; the list only carries a preview of the last one. 200 is the most the route returns.
+   `automatic`: Nerva answered in the chat by itself. `unconfirmed`: the channel did not confirm the
+   answer. `answers_kept` false: stored before such answers were kept. */
+export type ChannelMessage = {
+  id: string; direction: string; text: string; ts: number; sender?: string; truncated?: boolean;
+  automatic?: boolean; unconfirmed?: boolean; answers_kept?: boolean;
+};
+export async function getChannelThread(threadId: string): Promise<{ thread?: { count?: number; reply?: { chat_id?: number | string } }; messages?: ChannelMessage[] }> {
+  return apiGet('/api/channels/inbox/' + encodeURIComponent(threadId) + '?limit=200');
+}
+
 /* ── Dossier · agent soul + history (modes.tsx) ──────────────────
    GET /api/agents/{id}/soul             → { agent_id, soul }
    GET /api/agents/{id}/history          → { agent_id, runs:[...] } */

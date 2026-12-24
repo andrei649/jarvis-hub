@@ -260,6 +260,20 @@ def begin_outcome() -> tuple[SendOutcome, contextvars.Token]:
     return outcome, _OUTCOME.set(outcome)
 
 
+@contextlib.contextmanager
+def outcome_scope():
+    """The outcome the caller already watches, or one of its own when nobody does."""
+    current = _OUTCOME.get()
+    if current is not None:
+        yield current
+        return
+    outcome, token = begin_outcome()
+    try:
+        yield outcome
+    finally:
+        end_outcome(token)
+
+
 def end_outcome(token: contextvars.Token) -> None:
     try:
         _OUTCOME.reset(token)
@@ -670,7 +684,7 @@ __all__ = [
     "Delivery", "IDEMPOTENCY_WINDOW_S", "KeyedDeliveryCapacity", "MAX_ATTEMPTS",
     "MAX_PROTECTED_KEYED_ROWS", "MAX_ROWS", "ReliabilityStore",
     "RETENTION_S", "STATES", "SendOutcome", "begin_outcome", "classify_send_failure",
-    "end_outcome", "note_partial", "note_send_failure", "note_unconfirmed_ack",
+    "end_outcome", "outcome_scope", "note_partial", "note_send_failure", "note_unconfirmed_ack",
     "set_store", "store",
     "valid_delivery_key",
 ]

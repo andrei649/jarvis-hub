@@ -324,6 +324,7 @@ function roomsToComms(rooms: any[], inboxThreads: any[] = []) {
       subj: text(thread.subj, `${channel} thread`),
       preview: text(thread.preview, 'Live channel message'),
       ts: formatCommsTs(thread.ts),
+      newest_id: text(thread.newest_id, ''),   // a new one: the open thread is read again
       unread: thread.unread !== false,
       dir: 'in',
       local: true,

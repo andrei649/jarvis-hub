@@ -17,7 +17,7 @@ from typing import Callable, NamedTuple, Optional
 
 import httpx
 
-from . import audio_container, delivery_ledger, media_delivery
+from . import audio_container, delivery_ledger, media_delivery, turn_answers
 from .credentials import credential_is_configured
 from .connect_deadline import DEFAULT_CONNECT_TIMEOUT, channel_connect_timeout
 from .backfill import (
@@ -280,13 +280,19 @@ class TelegramDraft:
         if self.finished:
             return False
         self.finished = True
-        if self._uncertain:
-            return False
+        sent = False
         try:
-            return await self._finish_delivery(final_text)
+            with turn_answers.claimed():
+                sent = not self._uncertain and await self._finish_delivery(final_text)
+            return sent
         except asyncio.CancelledError:
             self._uncertain = True
             raise
+        finally:
+            # A draft bypasses the manager; once started, a part of it is in the chat either way.
+            if sent or self.started:
+                turn_answers.note(self._channel.channel_id, self._chat_id,
+                                  self._text if final_text is None else final_text, confirmed=sent)
 
     async def _finish_delivery(self, final_text: Optional[str]) -> bool:
         """One final delivery attempt; the wrapper owns cancellation fencing."""
@@ -977,11 +983,15 @@ class TelegramChannel(ChannelAdapter):
         target = self._scheduled_target(chat_id, message_thread_id)
         if not isinstance(text, str) or not 0 < len(text) <= 2000 or target is None:
             return False
-        response = await self._post(self.api_base + '/sendMessage',
-                                          json={**target, 'text': text})
-        if not response.is_success:
-            delivery_ledger.note_send_failure(status=response.status_code)
-        return self._scheduled_ack(response)
+
+        async def post() -> bool:
+            response = await self._post(self.api_base + '/sendMessage',
+                                              json={**target, 'text': text})
+            if not response.is_success:
+                delivery_ledger.note_send_failure(status=response.status_code)
+            return self._scheduled_ack(response)
+
+        return await turn_answers.reported(self.channel_id, chat_id, text, post)
 
     @staticmethod
     def _scheduled_ack(response) -> bool:
@@ -1009,10 +1019,14 @@ class TelegramChannel(ChannelAdapter):
                 return False
         except ValueError:
             return False
-        response = await self._post(self.api_base + '/sendDocument',
-            data={key: str(value) for key, value in target.items()},
-            files={'document': (filename, data, mime)})
-        return self._scheduled_ack(response)
+
+        async def post() -> bool:
+            response = await self._post(self.api_base + '/sendDocument',
+                data={key: str(value) for key, value in target.items()},
+                files={'document': (filename, data, mime)})
+            return self._scheduled_ack(response)
+
+        return await turn_answers.reported(self.channel_id, chat_id, f"[file: {mime}]", post)
 
     # ── G16 (H070): files a turn produced, attached to its reply ─────────────────
 
@@ -1164,6 +1178,10 @@ class TelegramChannel(ChannelAdapter):
 
     async def send_file(self, cid, item: "media_delivery.DeliverableFile") -> bool:
         """Post one checked file: a photo, a voice note for audio, a video, else a document."""
+        return await turn_answers.reported(self.channel_id, cid, f"[file: {item.name}]",
+                                           lambda: self._post_file(cid, item))
+
+    async def _post_file(self, cid, item: "media_delivery.DeliverableFile") -> bool:
         topic = {k: str(v) for k, v in self._topic_args(cid).items()}
         try:
             if item.kind == "audio":

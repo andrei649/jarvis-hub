@@ -1293,6 +1293,12 @@ with plugin-configured checks instead of seeded success. Still open:
   channel inbox transport v0 for telegram/web: inbound threads persist through
   `GET /api/channels/inbox*`, live rows show a governed reply composer, and replies queue through
   `POST /api/channels/inbox/{thread_id}/reply` before approved sends use the live channel manager.
+  An open thread shows up to its last 200 kept messages from `GET /api/channels/inbox/{thread_id}`,
+  each as long as it was stored (16,000 characters), with what Nerva sent to the chat (answers, the
+  reply to a `/bg` or `/loop`, a reminder, the brief) and the replies approved from the page. Approval
+  requests with buttons, the reason asked for and given after a refusal, answers given by pressing a
+  button, messages refused by the rate limit, and messages to a whole group are not in the inbox, and
+  the page says so. Handing a thread to an agent and archiving one have no route, and their buttons say so.
 - **Finance / Health / Knowledge / Family**: base mode switching is plugin-gated. Finance reads saved
   watchlist/payments and keeps `balance` mock payloads as SEED; Health waits for the Apple Health LAN
   bridge; Knowledge waits for configured websearch backend; Family has no live source

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import time
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
@@ -16,8 +17,10 @@ from .persistence import JsonStore
 
 DEFAULT_PATH = data_path("channel_inbox.json")
 SUPPORTED_INBOX_CHANNELS = frozenset({"telegram", "web"})
-_MAX_TEXT = 4_000
+_MAX_TEXT = 16_000          # Telegram sends up to 4096 at once, and quick pieces are joined
+_OLD_MAX_TEXT = 4_000       # the cut before `truncated` was recorded
 _PREVIEW = 240
+_ROWS_PER_MESSAGE = 4       # the most rows stored, answers included, per message allowed
 _REPLY_KEYS = {
     "telegram": ("chat_id",),
     "web": ("client_id",),
@@ -25,6 +28,11 @@ _REPLY_KEYS = {
 
 
 class ChannelInboxStore(JsonStore):
+    """*max_messages* counts what people wrote, to Nerva or from the page; what Nerva
+    sent since the oldest of those comes on top (three for each on average), so storing it
+    pushes no one's words out. When that is too much, the thread with the most of it loses
+    its oldest."""
+
     def __init__(self, path: str | Path | None = DEFAULT_PATH, *,
                  max_messages: int = 500) -> None:
         self.max_messages = max(1, int(max_messages))
@@ -40,9 +48,22 @@ class ChannelInboxStore(JsonStore):
             messages = raw
         else:
             messages = []
-        self._messages = [
-            self._public(m) for m in messages if isinstance(m, dict)
-        ][-self.max_messages:]
+        self._messages = self._kept([self._public(m) for m in messages if isinstance(m, dict)])
+
+    def _kept(self, messages: list[dict]) -> list[dict]:
+        people = 0
+        start = 0
+        for index in range(len(messages) - 1, -1, -1):
+            people += not messages[index].get("automatic")
+            if people == self.max_messages:
+                start = index
+                break
+        kept = messages[start:]
+        while len(kept) > _ROWS_PER_MESSAGE * self.max_messages:
+            told = Counter(m["thread_id"] for m in kept if m.get("automatic"))
+            busiest = told.most_common(1)[0][0]
+            kept.pop(next(i for i, m in enumerate(kept) if m.get("automatic") and m["thread_id"] == busiest))
+        return kept
 
     def record_inbound(self, channel: str, text: str, *, sender: str = "",
                        metadata: dict | None = None, now: float | None = None) -> dict | None:
@@ -60,10 +81,13 @@ class ChannelInboxStore(JsonStore):
 
     def record_outbound(self, channel: str, text: str, *, thread_id: str,
                         reply_to: str = "", metadata: dict | None = None,
-                        now: float | None = None, message_id: str | None = None) -> dict | None:
+                        now: float | None = None, message_id: str | None = None,
+                        automatic: bool = False, unconfirmed: bool = False) -> dict | None:
         """Record a reply that was sent. *message_id* names it once (H081: a governed
         reply keyed to its task): recording the same id again adds nothing and only
-        writes the inbox again, in case the earlier write failed."""
+        writes the inbox again, in case the earlier write failed. *automatic*: Nerva
+        answered in the chat by itself, so the thread still waits for a person.
+        *unconfirmed*: the channel did not confirm it, so it may not have arrived."""
         channel = (channel or "").strip().lower()
         if channel not in SUPPORTED_INBOX_CHANNELS:
             return None
@@ -77,7 +101,25 @@ class ChannelInboxStore(JsonStore):
             thread_id=thread_id,
             reply_to=reply_to,
             message_id=message_id,
+            automatic=automatic,
+            unconfirmed=unconfirmed,
         )
+
+    def record_to_chat(self, channel: str, target: str, text: str, *,
+                       unconfirmed: bool = False) -> dict | None:
+        """Record what Nerva sent to a direct chat without answering a message of it (a
+        reminder, a background reply), in the thread of the person who writes there. A chat
+        nobody wrote from has no thread, and a group's message belongs to no one's."""
+        key = _REPLY_KEYS.get(channel, ("",))[0]
+        if not key or str(target).startswith("-"):
+            return None
+        with self._lock:
+            wrote = next((m for m in reversed(self._messages) if m["channel"] == channel
+                          and m["direction"] == "in" and str(m["reply"].get(key, "")) == str(target)), None)
+        if wrote is None:
+            return None
+        return self.record_outbound(channel, text, thread_id=wrote["thread_id"], metadata=wrote["reply"],
+                                    automatic=True, unconfirmed=unconfirmed)
 
     def get_message(self, message_id: str) -> dict | None:
         with self._lock:
@@ -95,6 +137,7 @@ class ChannelInboxStore(JsonStore):
     def threads(self, *, limit: int = 50) -> list[dict]:
         n = max(1, int(limit or 50))
         grouped: dict[str, dict] = {}
+        answered: dict[str, dict] = {}      # Nerva's newest automatic answer in each thread
         with self._lock:
             for message in self._messages:
                 tid = message["thread_id"]
@@ -102,8 +145,8 @@ class ChannelInboxStore(JsonStore):
                     "id": tid,
                     "thread_id": tid,
                     "channel": message["channel"],
-                    "sender": message.get("sender", ""),
-                    "from": message.get("sender", "") or message["channel"],
+                    "sender": "",
+                    "from": message["channel"],
                     "subj": f"{message['channel']} thread",
                     "preview": "",
                     "ts": 0.0,
@@ -111,21 +154,34 @@ class ChannelInboxStore(JsonStore):
                     "unread": False,
                     "reply": {},
                     "last_message_id": "",
+                    "newest_id": "",
                 })
                 row["count"] += 1
-                if message["ts"] >= row["ts"]:
-                    row.update({
-                        "preview": message.get("preview", ""),
-                        "ts": message["ts"],
-                        "unread": message.get("direction") == "in",
-                        "reply": dict(message.get("reply") or row.get("reply") or {}),
-                        "last_message_id": message.get("id", ""),
-                    })
+                row["newest_id"] = message.get("id", "")
+                if message.get("direction") == "in" and message.get("sender") and not row["sender"]:
+                    row["sender"] = row["from"] = message["sender"]
+                if message.get("automatic"):
+                    answered[tid] = message
+                elif message["ts"] >= row["ts"]:
+                    self._roll_up(row, message)
+        for tid, message in answered.items():
+            if not grouped[tid]["last_message_id"]:     # the messages it answered are gone
+                self._roll_up(grouped[tid], message)
         rows = sorted(grouped.values(), key=lambda r: r["ts"], reverse=True)
         return rows[:n]
 
+    @staticmethod
+    def _roll_up(row: dict, message: dict) -> None:
+        row.update({
+            "preview": message.get("preview", ""),
+            "ts": message["ts"],
+            "unread": message.get("direction") == "in",
+            "reply": dict(message.get("reply") or row.get("reply") or {}),
+            "last_message_id": message.get("id", ""),
+        })
+
     def thread(self, thread_id: str) -> dict | None:
-        return next((t for t in self.threads(limit=self.max_messages)
+        return next((t for t in self.threads(limit=len(self._messages))
                      if t["thread_id"] == thread_id), None)
 
     def stats(self) -> dict:
@@ -139,7 +195,7 @@ class ChannelInboxStore(JsonStore):
         publishing, so it keeps its key; the measurement is a separate field, and a
         supported-but-silent channel is ABSENT from it rather than reported as a zero.
         """
-        threads = self.threads(limit=self.max_messages)
+        threads = self.threads(limit=len(self._messages))
         by_channel: dict[str, int] = {}
         for m in self._messages:
             ch = str(m.get("channel") or "")
@@ -157,7 +213,8 @@ class ChannelInboxStore(JsonStore):
 
     def _record(self, channel: str, text: str, *, direction: str, sender: str = "",
                 metadata: dict | None = None, now: float | None = None,
-                thread_id: str = "", reply_to: str = "", message_id: str | None = None) -> dict:
+                thread_id: str = "", reply_to: str = "", message_id: str | None = None,
+                automatic: bool = False, unconfirmed: bool = False) -> dict:
         ts = time.time() if now is None else float(now)
         clean_text = str(text or "")[:_MAX_TEXT]
         reply = _reply_metadata(channel, metadata or {})
@@ -178,10 +235,14 @@ class ChannelInboxStore(JsonStore):
             "direction": direction,
             "sender": sender,
             "text": clean_text,
+            "truncated": len(str(text or "")) > _MAX_TEXT,
             "preview": clean_text[:_PREVIEW],
             "reply": reply,
             "reply_to": reply_to,
             "ts": ts,
+            "automatic": automatic,
+            "unconfirmed": unconfirmed,
+            "answers_kept": True,
             **taint_fields,
         })
         with self._lock:
@@ -189,23 +250,30 @@ class ChannelInboxStore(JsonStore):
                             None) if named else None
             if existing is None:
                 self._messages.append(rec)
-                self._messages = self._messages[-self.max_messages:]
+                self._messages = self._kept(self._messages)
             self._save()
         return dict(existing if existing is not None else rec)
 
     @staticmethod
     def _public(message: dict) -> dict:
+        text = str(message.get("text", ""))
         out = {
             "id": str(message.get("id", "")),
             "thread_id": str(message.get("thread_id", "")),
             "channel": str(message.get("channel", "")),
             "direction": str(message.get("direction", "")),
             "sender": str(message.get("sender", "")),
-            "text": str(message.get("text", ""))[:_MAX_TEXT],
+            "text": text[:_MAX_TEXT],
+            # A row without the mark was stored under the old cut: at that length, it was cut.
+            "truncated": bool(message.get("truncated", len(text) >= _OLD_MAX_TEXT)),
             "preview": str(message.get("preview", ""))[:_PREVIEW],
             "reply": dict(message.get("reply") or {}),
             "reply_to": str(message.get("reply_to", "")),
             "ts": float(message.get("ts") or 0.0),
+            "automatic": bool(message.get("automatic")),
+            "unconfirmed": bool(message.get("unconfirmed")),
+            # False on a row from before Nerva's answers were stored: one may be missing.
+            "answers_kept": bool(message.get("answers_kept")),
             "tainted": bool(message.get("tainted")),
             "taint_source": str(message.get("taint_source", "")),
             "injection_flags": _injection_flags(message.get("injection_flags")),

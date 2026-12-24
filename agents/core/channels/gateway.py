@@ -13,6 +13,7 @@ from ..action_origin import origin_for_channel
 from ..log_safe import log_safe
 from ..security import taint
 from ..security.quarantine import detect_injection_normalized
+from . import turn_answers
 from .pairing import HeldReply
 
 logger = logging.getLogger("jarvis.gateway")
@@ -60,6 +61,7 @@ class Gateway:
         # handler. None → unchanged behavior.
         self.pairing = pairing
         self.inbox_store = inbox_store
+        turn_answers.follow(inbox_store)
         self._channels: dict[str, dict] = {}
         self._rate_limits: dict[str, list[float]] = {}
         self._max_rate = 10
@@ -237,7 +239,8 @@ class Gateway:
             from .. import code_interruptions
             admission_token = code_interruptions.bind_admitted_channel(channel)
             try:
-                with source_scope:
+                with source_scope, turn_answers.keeping(
+                        channel, self._answer_target(channel, kwargs), self._answer_keeper(recorded)):
                     result = await self.handler(text, channel=channel, **kwargs)
             finally:
                 code_interruptions.reset_admitted_channel(admission_token)
@@ -281,7 +284,10 @@ class Gateway:
             if self.pairing is not None and self.pairing.is_allowed(
                     channel, str(kwargs["sender"])) is not True:
                 return False
-            consumed = await self.pending_handler(text, channel=channel, **kwargs)
+            told: list[tuple[str, bool]] = []       # filed under the message, once that is known
+            with turn_answers.keeping(channel, self._answer_target(channel, kwargs),
+                                      lambda reply, confirmed: told.append((reply, confirmed))):
+                consumed = await self.pending_handler(text, channel=channel, **kwargs)
         except Exception:
             logger.warning("Gateway: pending reply not applied on '%s'", log_safe(channel))
             return False
@@ -291,6 +297,12 @@ class Gateway:
             self.register_channel(channel)
         self._channels[channel]["message_count"] += 1
         self._channels[channel]["last_activity"] = time.time()
+        # The answer to a question Nerva asked is a message of the thread like any other.
+        recorded = self._record_inbox(channel, text, sender=kwargs["sender"], metadata={
+            **kwargs, **self._inbound_meta(channel, text, origin=origin_for_channel(channel))})
+        with turn_answers.keeping(channel, self._answer_target(channel, kwargs), self._answer_keeper(recorded)):
+            for reply, confirmed in told:
+                turn_answers.note(channel, self._answer_target(channel, kwargs), reply, confirmed=confirmed)
         return True
 
     async def route_pending_callback(self, callback: dict, channel: str = "telegram"):
@@ -442,3 +454,22 @@ class Gateway:
             )
         except Exception:
             logger.debug("Gateway: channel inbox record failed", exc_info=True)
+
+    @staticmethod
+    def _answer_target(channel: str, kwargs: dict) -> str:
+        from .manager import _delivery_target
+
+        return _delivery_target(channel, None, kwargs)
+
+    def _answer_keeper(self, recorded: dict | None) -> Callable[[str, bool], Any] | None:
+        """What adds the answers to *recorded* to its inbox thread; None when it has none."""
+        record = getattr(self.inbox_store, "record_outbound", None)
+        if not isinstance(recorded, dict) or not callable(record):
+            return None
+
+        def keep(text: str, confirmed: bool):
+            return record(recorded["channel"], text, thread_id=recorded["thread_id"],
+                          reply_to=recorded["id"], metadata=recorded.get("reply"), automatic=True,
+                          unconfirmed=not confirmed)
+
+        return keep
