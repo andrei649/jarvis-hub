@@ -11,16 +11,21 @@
    the sign-in screen for the rest (H162). While signed in, a small corner control offers
    sign-out and sign-out everywhere.
 
+   Another device does not need the owner secret (H159): it takes a one-time code that a
+   signed-in browser shows (panels/device-sign-in.tsx, also behind the corner control), or
+   the owner's account at the identity provider the hub was given.
+
    On loopback, a hub that asks for a user token and refused the one this page had (or got none)
    is asked again here: the first question was a browser prompt, and that comes once. */
 import React, { useEffect, useState } from 'react';
 import {
   dismissSignIn, isNetworkedOrigin, loadOwnerSession, onOwnerSession, ownerSession, signIn, signInWanted,
-  requireSignIn, signOut, signOutEverywhere, type OwnerSession,
+  outsideProvider, requireSignIn, signInAtProvider, signOut, signOutEverywhere, type OwnerSession,
 } from './api/owner-session';
 import {
   getAdminToken, getToken, onTokenWanted, ownerTokenWorks, setToken, tokenRefused, tokenWanted,
 } from './api/client';
+import { DeviceSignIn } from './panels/device-sign-in';
 import { LABEL } from './theme/type';
 
 /** `tokenWorks`: the hub accepts the owner token kept here; null while it is being asked. */
@@ -79,7 +84,9 @@ export function OwnerSignIn() {
   const [wanted, setWanted] = useState<boolean>(signInWanted());
   const [tokenWorks, setTokenWorks] = useState<boolean | null>(getAdminToken() ? null : false);
   const [secret, setSecret] = useState('');
-  const [guest, setGuest] = useState(false);
+  const [way, setWay] = useState<'secret' | 'code' | 'guest'>('secret');
+  const [outside, setOutside] = useState<{ name: string } | null>(null);
+  const guest = way === 'guest';
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [menu, setMenu] = useState(false);
@@ -94,6 +101,14 @@ export function OwnerSignIn() {
     return () => { shown = false; off(); };
   }, [networked]);
 
+  const asking = networked && needsSignIn(session, wanted, tokenWorks) && !session?.reason;
+  useEffect(() => {
+    if (!asking) return undefined;
+    let shown = true;
+    void outsideProvider().then((found) => { if (shown) setOutside(found); });
+    return () => { shown = false; };
+  }, [asking]);
+
   if (!networked) return <UserTokenAsk />;
 
   if (session?.signed_in) {
@@ -101,7 +116,9 @@ export function OwnerSignIn() {
       <div data-testid="owner-session-chip" style={{ ...LABEL, position: 'fixed', left: 12, bottom: 12, zIndex: 900,
         fontSize: 'var(--n-fs-meta)' }}>
         {menu ? (
-          <div style={{ display: 'flex', gap: 6 }}>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, maxWidth: 'calc(100vw - 24px)', padding: 8,
+            background: 'var(--surface)', border: '1px solid var(--panel-line)', borderRadius: 4 }}>
+            <DeviceSignIn />
             <button className="tool-btn" type="button" onClick={() => { void signOut(); setMenu(false); }}>SIGN OUT</button>
             <button className="tool-btn" type="button"
               onClick={() => { void signOutEverywhere(); setMenu(false); }}>SIGN OUT EVERYWHERE</button>
@@ -137,12 +154,22 @@ export function OwnerSignIn() {
       window.location.reload();
       return;
     }
-    const result = await signIn(secret.trim());
+    const result = await signIn(secret.trim(), way === 'code' ? 'code' : 'secret');
     setBusy(false);
     setSecret('');
     if (!('message' in result)) { window.location.reload(); return; }
     setError(result.message);
   };
+
+  const choose = (next: 'secret' | 'code' | 'guest') => { setWay(next); setError(''); setSecret(''); };
+  const atProvider = async () => {
+    setBusy(true); setError('');
+    const problem = await signInAtProvider();
+    if (problem) { setBusy(false); setError(problem); }
+  };
+  const link = { background: 'none', border: 0, color: 'var(--ink-2)', fontSize: 'var(--n-fs-meta)', cursor: 'pointer',
+    textDecoration: 'underline' } as const;
+  const asked = { secret: 'Owner secret', code: 'One-time code', guest: 'Guest token' }[way];
 
   return (
     <div role="dialog" aria-modal="true" aria-labelledby="owner-sign-in-title" data-testid="owner-sign-in"
@@ -158,25 +185,26 @@ export function OwnerSignIn() {
         <div style={{ fontSize: 'var(--n-fs-label)', lineHeight: 1.45, color: 'var(--ink-2)' }}>
           {refused || (guest
             ? 'Paste the user token the owner gave you. It is kept in this browser only.'
-            : 'This hub is reached over the network. Enter the owner secret (the admin token) to open a session in this browser.')}
+            : way === 'code'
+              ? 'Where you are already signed in, choose “Sign in another device”. Enter the code it shows. It works once, for five minutes.'
+              : 'This hub is reached over the network. Enter the owner secret (the admin token) to open a session in this browser.')}
         </div>
-        {refused ? null : <input type="password" autoFocus autoComplete="current-password" value={secret}
-          aria-label={guest ? 'Guest token' : 'Owner secret'}
-          placeholder={guest ? 'guest token' : 'owner secret'}
+        {refused ? null : <input key={way} type={way === 'code' ? 'text' : 'password'} autoFocus value={secret}
+          autoComplete={way === 'code' ? 'one-time-code' : 'current-password'} autoCapitalize={way === 'code' ? 'characters' : 'none'}
+          spellCheck={false} aria-label={asked} placeholder={way === 'code' ? 'XXXXX-XXXXX' : asked.toLowerCase()}
           onChange={(e) => setSecret(e.target.value)}
           style={{ padding: '9px 10px', background: 'var(--void-2)', color: 'inherit',
             border: '1px solid var(--panel-line)', borderRadius: 4, fontFamily: 'var(--font-mono)' }} />}
         {error ? <div role="alert" style={{ fontSize: 'var(--n-fs-label)', color: 'var(--red)' }}>{error}</div> : null}
         {refused ? null : <button className="tool-btn" type="submit" disabled={busy || !secret.trim()}
           style={{ justifyContent: 'center' }}>{busy ? 'SIGNING IN…' : guest ? 'USE TOKEN' : 'SIGN IN'}</button>}
-        {guestToken || guest ? <button type="button" onClick={() => { setGuest(!guest); setError(''); setSecret(''); }}
-          style={{ background: 'none', border: 0, color: 'var(--ink-2)', fontSize: 'var(--n-fs-meta)', cursor: 'pointer',
-            textDecoration: 'underline' }}>
-          {guest ? 'Sign in as the owner instead' : 'I have a guest token'}
-        </button> : null}
-        {keepsToken ? <button type="button" onClick={() => dismissSignIn()}
-          style={{ background: 'none', border: 0, color: 'var(--ink-2)', fontSize: 'var(--n-fs-meta)', cursor: 'pointer',
-            textDecoration: 'underline' }}>Keep using the owner token</button> : null}
+        {outside && !refused && !guest ? <button className="tool-btn" type="button" disabled={busy}
+          style={{ justifyContent: 'center' }} onClick={() => { void atProvider(); }}>{`Sign in with ${outside.name}`}</button> : null}
+        {way !== 'secret' ? <button type="button" onClick={() => choose('secret')} style={link}>
+          {guest ? 'Sign in as the owner instead' : 'Use the owner secret instead'}</button>
+          : refused ? null : <button type="button" onClick={() => choose('code')} style={link}>I have a one-time code</button>}
+        {guestToken && !guest ? <button type="button" onClick={() => choose('guest')} style={link}>I have a guest token</button> : null}
+        {keepsToken ? <button type="button" onClick={() => dismissSignIn()} style={link}>Keep using the owner token</button> : null}
       </form>
     </div>
   );

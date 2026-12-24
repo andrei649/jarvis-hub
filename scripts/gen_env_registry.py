@@ -196,6 +196,11 @@ PURPOSES = {
                  "microphone off itself.",
     "MODEL_INFO": "Note which exact model file (version, quantization, hash) answered each traced turn.",
     "MODEL_MANAGER": "Let Nerva unload the local model used longest ago when a new one would not fit in the graphics memory.",
+    "OIDC_CLIENT_ID": "The client you registered for this hub at the OpenID Connect provider the owner signs in with.",
+    "OIDC_CLIENT_SECRET": "Secret of that client, when the provider gave it one.",  # nosec B105 - what it is, not a value
+    "OIDC_ISSUER": "Address of the OpenID Connect provider the owner may sign in with from another device (https).",
+    "OIDC_NAME": "Name of that provider on the sign-in screen (default: its host name).",
+    "OIDC_OWNER": "The owner's account there: its subject or a verified e-mail address, comma-separated.",
     "OLLAMA_URL": "Address of the Ollama server; it wins over the llm.ollama_url setting.",
     "OS_REPOSITORY_DOCS": "Show Nerva's own documentation beside your vault in the /os interface (0 shows the vault alone).",
     "OS_VAULT_INBOX": "Vault folder that receives notes captured in the /os interface, when NERVA_OS_INBOX_SUBDIR is not set.",

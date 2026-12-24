@@ -41,6 +41,9 @@ Workspace session (``agents/core/workspace/auth.py``) cut down to the single own
   ``Origin``, or :data:`PAGE_ORIGIN_HEADER`) must be a loopback one too. The same
   rule decides whether a cookie counts on each request, and Nerva Workspace sign-in
   (``agents/core/workspace/auth.py``) follows it.
+* **Other ways in (H159).** A session also opens with a one-time code that a signed-in owner
+  asked for (``sign_in_code.py``), or with the owner's account at an identity provider
+  (``oidc_sign_in.py``). Transport, throttle, cookie and CSRF are the same for all three.
 * **Throttling.** Failed sign-ins are counted per client address: the 6th within 15
   minutes from one address is refused before its secret is checked. Failures from all
   addresses together (30 per 15 minutes) never refuse a *correct* secret — that would
@@ -88,6 +91,9 @@ CSRF_HEADER = "x-csrf-token"
 #: docstring). An ``EventSource`` and a download or image the browser fetches itself cannot
 #: carry it, so over plain HTTP those reads have no evidence and no cookie counts for them.
 PAGE_ORIGIN_HEADER = "x-nerva-page-origin"
+#: The sealed half of a sign-in under way at an identity provider (``oidc_sign_in``). ``Lax``: the
+#: provider's redirect back is a cross-site navigation, which a ``Strict`` cookie would miss.
+FLOW_COOKIE = "nerva_signin"
 MUTATING_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 
 ABSOLUTE_SECONDS = 7 * 86400
@@ -159,12 +165,13 @@ class BrowserSessionStore:
     # ── sessions ──────────────────────────────────────────────────────────────────
 
     def create(self, *, cred_hash: str, ip: str = "", user_agent: str = "",
-               now: float | None = None) -> dict[str, Any]:
-        """Open a session; returns ``{"token", "csrf", "expires_at"}`` (token in clear once)."""
+               now: float | None = None, ends_by: float | None = None) -> dict[str, Any]:
+        """Open a session; returns ``{"token", "csrf", "expires_at"}`` (token in clear once).
+        With *ends_by* it lasts no longer than that (the session a one-time code came from)."""
         stamp = now if now is not None else time.time()
         token = secrets.token_urlsafe(32)
         csrf = secrets.token_urlsafe(32)
-        expires_at = stamp + ABSOLUTE_SECONDS
+        expires_at = min(stamp + ABSOLUTE_SECONDS, ends_by if ends_by is not None else math.inf)
         with self._lock:
             self._conn.execute(
                 "INSERT INTO sessions (id_hash, csrf_token, cred_hash, created_at, last_seen_at, "
@@ -292,6 +299,13 @@ class BrowserSessionStore:
     def settle_success(self, attempt_id: int) -> None:
         with self._lock:
             self._conn.execute("UPDATE login_attempts SET ok = 1 WHERE id = ?", (attempt_id,))
+            self._conn.commit()
+
+    def withdraw_attempt(self, attempt_id: int) -> None:
+        """An attempt that judged nothing (the identity provider did not answer) is no failure,
+        and no success either: that would wipe the failures of this address before it."""
+        with self._lock:
+            self._conn.execute("DELETE FROM login_attempts WHERE id = ?", (attempt_id,))
             self._conn.commit()
 
     def close(self) -> None:
@@ -590,6 +604,24 @@ def set_session_cookie(response, request, token: str) -> None:
         cookie_name(request), token, max_age=ABSOLUTE_SECONDS, path=cookie_path(request),
         secure=is_https(request), httponly=True, samesite="strict",
     )
+
+
+def _flow_cookie(request) -> str:
+    return "__Host-" + FLOW_COOKIE if is_https(request) and not _root_path(request) else FLOW_COOKIE
+
+
+def set_flow_cookie(response, request, sealed: str, max_age: int) -> None:
+    response.set_cookie(_flow_cookie(request), sealed, max_age=max_age, path=cookie_path(request),
+                        secure=is_https(request), httponly=True, samesite="lax")
+
+
+def flow_cookie(request) -> str:
+    return request.cookies.get(_flow_cookie(request)) or ""
+
+
+def clear_flow_cookie(response, request) -> None:
+    response.delete_cookie(_flow_cookie(request), path=cookie_path(request), secure=is_https(request),
+                           httponly=True, samesite="lax")
 
 
 def clear_session_cookies(response, request) -> None:

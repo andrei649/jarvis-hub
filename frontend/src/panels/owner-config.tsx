@@ -19,6 +19,7 @@ import React, { useState } from 'react';
 import { apiPost, apiPut } from '../api/client';
 import { ConfirmAction, RISK_TIER } from '../confirm';
 import { Card, State, arr, asLive, inpS, mono, note as noteS, refusalReason, useApi } from '../panel-kit';
+import { DeviceSignIn } from './device-sign-in';
 import { docHref } from './docs';
 
 export const NAMES_PATH = '/api/admin/config/names';
@@ -126,6 +127,7 @@ export function OwnerConfig() {
       restart the hub to apply: {waiting.join(', ')}</div>}
     <button type="button" className="tool-btn" style={{ marginTop: 6 }} title="after a change made in a terminal or an editor"
       onClick={rereadFiles}>reload files and keys</button>
+    <div style={{ marginTop: 6 }}><DeviceSignIn /></div>
     <EffectiveView e={view.e} d={view.d} />
   </Card>;
 }

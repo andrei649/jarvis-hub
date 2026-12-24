@@ -27,7 +27,7 @@ beforeEach(() => {
   vi.mocked(api.fetchAssignees).mockResolvedValue({ assignees: [] });
   vi.mocked(api.fetchOrchestration).mockRejectedValue(new Error('503 adapter unavailable'));
   vi.mocked(api.fetchActiveWorkers).mockResolvedValue({ workers: [], count: 0, checked_at: 1 });
-  vi.mocked(api.createKanbanSocket).mockReturnValue({ close: vi.fn(), socket: {} as WebSocket });
+  vi.mocked(api.createKanbanSocket).mockReturnValue({ close: vi.fn() });
 });
 afterEach(() => { cleanup(); vi.clearAllMocks(); });
 

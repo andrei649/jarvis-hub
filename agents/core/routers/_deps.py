@@ -23,6 +23,7 @@ from fastapi.responses import JSONResponse
 
 from agents.core import own_messages
 from agents.core.host_policy import direct_loopback
+from agents.core.security import socket_tickets
 from agents.core.security.auth_audit import submit_auth_event
 
 logger = logging.getLogger(__name__)
@@ -182,6 +183,16 @@ def refuse_upgrade(ws, reason: str, detail: str) -> HTTPException:
     submit_auth_event("auth_failure", tier="admin", reason=reason,
                       client=audit_client(ws), surface="websocket")
     return HTTPException(403, detail)
+
+
+def issue_owner_ticket(request: Request, socket: str, protocol: str) -> JSONResponse:
+    """The answer of a ticket route of an owner's WebSocket (H159), after the owner guard."""
+    ticket = socket_tickets.issue(socket, "owner", request.scope.get("headers", ()))
+    if ticket is None:
+        return JSONResponse({"error": "ticket_unavailable"}, status_code=429,
+                            headers={"Cache-Control": "no-store", "Retry-After": "5"})
+    return JSONResponse({"ticket": ticket, "expires_in": socket_tickets.TICKET_SECONDS, "protocol": protocol},
+                        headers={"Cache-Control": "no-store"})
 
 
 def refused_to_guests(detail: str) -> JSONResponse | None:

@@ -334,7 +334,7 @@ def _pairing_link(rig):
     return lambda: store.redeem_deeplink(CANARY, "telegram", "7")
 
 
-def _socket(path, protocol, secret=f"nerva-admin.{CANARY}"):
+def _socket(path, protocol, secret=f"nerva-ticket.{CANARY}"):
     def setup(_rig):
         c = TestClient(web.app, base_url="http://127.0.0.1:8080", client=PHONE)
 

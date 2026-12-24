@@ -97,6 +97,7 @@ from agents.core.security.auth_audit import (
 )
 from agents.core.routers._deps import route_tier
 from agents.core.security import browser_session as _browser_session
+from agents.core.security import oidc_sign_in as _oidc_sign_in
 
 
 def _admin_env_token() -> str:
@@ -289,8 +290,11 @@ def _owner_credential_hash_valid(cred_hash: str) -> bool:
     if get_token_store().scope_of_hash(cred_hash) == "admin":
         return True
     env = _admin_env_token()
-    return bool(env) and _env_admin_active() and secrets.compare_digest(
-        _browser_session.token_hash(env), cred_hash)
+    if env and _env_admin_active() and secrets.compare_digest(_browser_session.token_hash(env), cred_hash):
+        return True
+    # H159: opened by the owner's account at an identity provider, which stands beside an owner
+    # credential and never in place of one (``sign_in_refusal`` says the same).
+    return _live_credential("admin")[0] and _oidc_sign_in.credential_valid(cred_hash)
 
 
 def _owner_session(request) -> str:

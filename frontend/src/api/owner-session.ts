@@ -75,14 +75,14 @@ export function loadOwnerSession(force = false): Promise<OwnerSession> {
 
 export type SignInResult = { ok: true } | { ok: false; status: number; message: string; retryAfter?: number };
 
-/** Exchange the owner secret for the session cookie. The secret is never stored. */
-export async function signIn(secret: string): Promise<SignInResult> {
+/** Exchange the owner secret, or a one-time code (H159), for the session cookie. Neither is stored. */
+export async function signIn(entered: string, as: 'secret' | 'code' = 'secret'): Promise<SignInResult> {
   let res: Response;
   try {
     res = await fetch(appUrl('/api/auth/login'), {
       method: 'POST', credentials: 'same-origin', cache: 'no-store', redirect: 'error',
       headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
-      body: JSON.stringify({ secret }),
+      body: JSON.stringify({ [as]: entered }),
     });
   } catch {
     return { ok: false, status: 0, message: 'The hub could not be reached.' };
@@ -98,10 +98,32 @@ export async function signIn(secret: string): Promise<SignInResult> {
     return { ok: true };
   }
   const retryAfter = Number(res.headers.get('Retry-After')) || body?.retry_after_seconds || undefined;
-  const message = res.status === 401 ? "That is not this hub's owner secret."
+  const message = res.status === 401 && as === 'secret' ? "That is not this hub's owner secret."
     : res.status === 429 ? `Too many failed attempts. Try again in ${Math.max(1, Math.ceil((retryAfter || 60) / 60))} min.`
     : (typeof body?.message === 'string' && body.message) || `Sign-in failed (${res.status}).`;
   return { ok: false, status: res.status, message, retryAfter };
+}
+
+/** The identity provider the owner may sign in with from here, or null (H159). */
+export async function outsideProvider(): Promise<{ name: string } | null> {
+  try {
+    const res = await fetch(appUrl('/api/auth/providers'), { credentials: 'same-origin', cache: 'no-store',
+      headers: { Accept: 'application/json', ...pageOriginHeaders() } });
+    const listed = res.ok ? (await res.json())?.providers : null;
+    const row = Array.isArray(listed) ? listed.find((p) => p?.id === 'oidc') : null;
+    return row ? { name: String(row.name || 'identity provider') } : null;
+  } catch { return null; }
+}
+
+/** Leave for the provider's own page. It sends the browser back to the hub, which opens the session. */
+export async function signInAtProvider(): Promise<string> {
+  try {
+    const res = await fetch(appUrl('/api/auth/oidc/start'), { method: 'POST', credentials: 'same-origin', cache: 'no-store',
+      redirect: 'error', headers: { Accept: 'application/json' } });
+    const body = await res.json();
+    if (res.ok && /^https?:\/\//.test(String(body?.url))) { window.location.assign(body.url); return ''; }
+    return String(body?.message || `Sign-in failed (${res.status}).`);
+  } catch { return 'The hub could not be reached.'; }
 }
 
 async function post(path: string, csrf?: string): Promise<boolean> {

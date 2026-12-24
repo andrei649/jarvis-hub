@@ -1,5 +1,6 @@
 /** Local Kanban transport. All ordinary mutations pass through the HUD failure sink. */
 import { apiGet, apiPost, apiPatch, apiDelete, editedProfileHeader, getAdminToken, getToken, namedWrite, profileReading } from '../../api/client';
+import { openOwnerSocket } from '../../api/owner-socket';
 import { pageOriginHeaders } from '../../api/page-origin';
 import { appUrl } from '../../base-path';
 import type {
@@ -105,27 +106,23 @@ export interface DispatchResult {
 }
 export const dispatch = (slug: string) => apiPost<DispatchResult>(scopedPath('/dispatch', slug), {}, { admin: true });
 
-export function kanbanEventsUrl(slug: string, since: number): string {
-  const url = new URL(appUrl(root + '/events'), window.location.href);
-  url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
+export function kanbanEventsQuery(slug: string, since: number): string {
   const query = new URLSearchParams();
   if (slug) query.set('board', slug);
   query.set('since', String(since));
-  url.search = query.toString();
-  return url.toString();
+  return query.toString();
 }
 export type KanbanEventsFrame = { cursor?: number; events?: Array<{id: number; task_id?: string}> };
 export function createKanbanSocket(slug: string, since: number, onFrame: (frame: KanbanEventsFrame) => void, onDisconnect?: () => void) {
-  const token = getAdminToken();
-  const protocols = ['nerva-kanban', ...(token ? [`nerva-admin.${token}`] : [])];
-  const ws = new WebSocket(kanbanEventsUrl(slug, since), protocols);
   let active = true;
-  ws.onclose = () => { if (active) onDisconnect?.(); };
-  ws.onmessage = event => {
-    if (!active) return;
-    try { const frame = JSON.parse(event.data) as KanbanEventsFrame; if (frame && Array.isArray(frame.events)) onFrame(frame); } catch { /* ignore malformed frame */ }
-  };
-  return { close: () => { active = false; ws.close(); }, socket: ws };
+  const close = openOwnerSocket(root + '/events', '/api/kanban/events/ticket', kanbanEventsQuery(slug, since), 'nerva-kanban', ws => {
+    ws.onclose = () => { if (active) onDisconnect?.(); };
+    ws.onmessage = event => {
+      if (!active) return;
+      try { const frame = JSON.parse(event.data) as KanbanEventsFrame; if (frame && Array.isArray(frame.events)) onFrame(frame); } catch { /* ignore malformed frame */ }
+    };
+  }, () => { if (active) onDisconnect?.(); });
+  return { close: () => { active = false; close(); } };
 }
 
 function adminHeaders(): Record<string, string> {

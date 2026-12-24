@@ -293,7 +293,8 @@ def test_websocket_replays_bounded_board_events_and_rechecks_revocation(active, 
 def test_websocket_browser_subprotocol_auth_does_not_reflect_credential(active):
     client, _ = active
     client.post("/api/kanban/tasks", headers=OWNER, json={"title": "Stream", "triage": True})
-    protocols = ["nerva-kanban", "nerva-admin.synthetic-kanban-owner"]
+    ticket = client.post("/api/kanban/events/ticket", headers=OWNER).json()["ticket"]
+    protocols = ["nerva-kanban", "nerva-ticket." + ticket]
     with client.websocket_connect("/api/kanban/events?since=0", subprotocols=protocols,
                                   headers={"Host": "127.0.0.1", "Origin": "http://127.0.0.1"}) as ws:
         assert ws.accepted_subprotocol == "nerva-kanban"

@@ -83,6 +83,9 @@ INTENTIONALLY_OPEN = {
     # sign-out can only revoke the session cookie it is shown, same-origin only.
     "POST /api/auth/login",
     "POST /api/auth/logout",
+    # H159: asks the identity provider the owner set up for a page to sign in on. It opens
+    # nothing (tests/test_h159_identity_provider.py proves what the way back takes).
+    "POST /api/auth/oidc/start",
 }
 
 # Open mutating routes still awaiting a guard — SEC-3 backlog. Listed explicitly
@@ -182,6 +185,11 @@ PUBLIC_READS = {
     # H509: signed_in false + whether an owner credential exists for an anonymous caller;
     # the CSRF token only for a live same-origin owner session cookie.
     "GET /api/auth/session",
+    # H159: the names of the ways to sign in, which the sign-in screen shows; and the way back
+    # from the identity provider, which opens a session only for the owner's account in the
+    # browser that asked (tests/test_h159_identity_provider.py).
+    "GET /api/auth/providers",
+    "GET /api/auth/oidc/callback",
 }
 # (The widget capability-token reads are open too, but their handler checks a
 # credential, so they are listed in IN_HANDLER_GUARDED below and folded in there.)
@@ -244,6 +252,9 @@ PUBLIC_BY_DESIGN = {
     # cookie's session — both proved in tests/test_g13_browser_signin.py.
     "POST /api/auth/login",
     "POST /api/auth/logout",
+    # H159: asks the identity provider the owner set up for a page to sign in on. It opens
+    # nothing (tests/test_h159_identity_provider.py proves what the way back takes).
+    "POST /api/auth/oidc/start",
 }
 
 # WebSocket upgrades whose guard runs in the handler body (an upgrade has no

@@ -130,6 +130,51 @@ the phone opened. If Voice still says that the microphone needs HTTPS, look at t
 it must begin with `https://`. The ten checks to do on a real phone are in the
 [physical phone check sheet](MANUAL_TESTING.md#physical-phone-check-sheet).
 
+## Sign in as the owner without the owner secret on the phone
+
+The owner secret (the admin token) lasts until you rotate it, so it is better not typed or kept
+on a phone. Over HTTPS (either proxy above) the sign-in screen takes two other things. For both,
+the hub needs an owner token (`JARVIS_ADMIN_TOKEN`, or one from `scripts/token_recover.py`) and
+`JARVIS_USER_TOKEN`, without which the assistant's own pages stay closed to other devices.
+
+**A one-time code.** In a browser where you are already the owner, press **SIGN IN ANOTHER
+DEVICE**: under **Settings**, **Configuration**, or behind **OWNER · SIGNED IN** in the corner.
+On the phone choose **I have a one-time code** and enter the ten characters. The code works once,
+within five minutes, and follows the same rules as the owner secret (HTTPS, five wrong tries). The
+phone then has a session of its own: it lasts as long as the first browser's could still have
+lasted (seven days at most, one day without use), it stays when that browser signs out, and it ends
+with **SIGN OUT EVERYWHERE** or when the owner token behind it is rotated or revoked. A code that
+was not used yet ends when the browser that asked for it signs out, or the hub restarts.
+
+### Sign in with an identity provider
+
+You can also sign in with your own account at an OpenID Connect provider, for example Google,
+Authelia, Authentik or Keycloak. It is off until you set it up:
+
+1. At the provider, register a web client for Nerva with the redirect address
+   `https://<the name the phone opens>/api/auth/oidc/callback`.
+2. Set in the hub's `.env`, and restart Nerva:
+   ```bash
+   NERVA_OIDC_ISSUER=https://auth.home.arpa          # as the provider writes its issuer
+   NERVA_OIDC_CLIENT_ID=nerva
+   NERVA_OIDC_CLIENT_SECRET=...                      # leave out for a public client
+   NERVA_OIDC_OWNER=you@example.com                  # or the account's subject
+   NERVA_OIDC_NAME=Home login                        # optional, the text on the button
+   ```
+3. On the phone press **Sign in with Home login**.
+
+Only the accounts in `NERVA_OIDC_OWNER` get in, each as the owner; everybody else at that provider
+is refused. An e-mail address counts only when the provider says in the ID token that it verified
+it. Some, such as Authelia by default, leave it out: the refusal page then shows the account's
+subject, which you can put in `NERVA_OIDC_OWNER` instead. Take the account out and restart, and its
+sessions on the hub end; signing out at the provider alone does not end them. The hub keeps nothing
+the provider sends. It asks the provider only when somebody signs in, over `https` (`http` only for
+a provider on the same machine), and the provider may be in your own network.
+
+The live connections of a page (the Kanban board, the Hermes runtime, two-way chat) open with a
+ticket that works once, within 30 seconds. The owner token is never in the list of protocol names,
+which proxies write to their logs, and the hub refuses it there.
+
 ## What stays closed even after this
 
 - **The kernel's approval floor is unchanged.** Money, locks, security disablement and
@@ -140,7 +185,8 @@ it must begin with `https://`. The ten checks to do on a real phone are in the
   local networks on purpose; beyond a trusted LAN put TLS in front (a reverse proxy
   such as Caddy/Tailscale Serve) and keep the tokens.
 - **Browser sign-in needs HTTPS from another device.** The HUD's sign-in screen, which
-  exchanges the admin token for a session cookie, answers `https_required` over plain HTTP
+  exchanges the admin token, a one-time code or your account at an identity provider for a
+  session cookie, answers `https_required` over plain HTTP
   unless you set `JARVIS_ALLOW_INSECURE_SIGNIN=1` on a network you trust. A port forward on
   the hub's own machine does not make a phone local. An SSH or socat forward, or Windows
   netsh portproxy in front of WSL, makes the phone's requests arrive from loopback, but the

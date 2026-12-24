@@ -14,11 +14,8 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import hashlib
 import json
 import re
-import secrets
-import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -30,10 +27,11 @@ from starlette.requests import Request
 from starlette.websockets import WebSocket, WebSocketDisconnect, WebSocketState
 
 from . import chat_reconnect
+from .security import socket_tickets
+from .security.socket_tickets import CALLER_HEADERS, TICKET_PROTOCOL
 
 PROTOCOL = "nerva.chat.v1"
-TICKET_PROTOCOL = "nerva-ticket."
-TICKET_SECONDS = 30
+SOCKET = "chat"
 HEARTBEAT_SECONDS = 2.0
 #: A client that answered no heartbeat for this long is gone, whatever TCP still says.
 SILENCE_SECONDS = 10.0
@@ -42,15 +40,9 @@ MAX_WIRES = 32
 MAX_WIRES_EACH = 16
 MAX_FRAME_BYTES = 1024 * 1024
 MAX_REPLY_BYTES = 4 * 1024 * 1024
-_MAX_TICKETS = 256
-_MAX_TICKETS_EACH = 16
 _MAX_CALLS = 16
-#: What a ticket keeps from the request that asked for it. The browser's session cookie is
-#: not kept: the socket has to bring its own, so such a ticket is no use to anyone else.
-#: The profile the page showed goes along, so a command that edits settings is checked as over HTTP.
-_CALLER_HEADERS = (b"x-admin-token", b"x-user-token", b"x-csrf-token", b"x-nerva-profile")
 _NOT_FORWARDED = frozenset({b"connection", b"upgrade", b"content-length", b"content-type", b"accept",
-                            b"last-event-id", b"transfer-encoding", *_CALLER_HEADERS})
+                            b"last-event-id", b"transfer-encoding", *CALLER_HEADERS})
 
 #: ``turn.event`` carries one of these, exactly as ``POST /chat/stream`` sends it.
 TURN_EVENTS = ("start", "token", "tool", "outcome_progress", "clarify", "end", "session_replaced",
@@ -72,48 +64,12 @@ class WireError(Exception):
 
 # ── tickets ──────────────────────────────────────────────────────────────────────
 
-@dataclass(frozen=True)
-class _Ticket:
-    actor: str
-    headers: tuple[tuple[bytes, bytes], ...]
-    expires: float
-
-
-_tickets: dict[bytes, _Ticket] = {}
-_tickets_lock = threading.Lock()
-
-
-def _digest(ticket: str) -> bytes:
-    return hashlib.sha256(ticket.encode("ascii", "replace")).digest()
-
-
 def issue_ticket(request: Request) -> str | None:
     """A ticket for the caller of *request*, or None when it names no one or too many wait."""
     from .routers.chat_pending import http_actor
 
     actor = http_actor(request)
-    if not actor:
-        return None
-    ticket = secrets.token_hex(32)
-    now = time.monotonic()
-    kept = tuple((name, value) for name, value in request.scope.get("headers", ()) if name in _CALLER_HEADERS)
-    with _tickets_lock:
-        for key in [key for key, row in _tickets.items() if row.expires <= now]:
-            del _tickets[key]
-        own = [key for key, row in _tickets.items() if row.actor == actor]
-        for key in own[:max(0, len(own) - _MAX_TICKETS_EACH + 1)]:   # the oldest makes way for its own successor
-            del _tickets[key]
-        if len(_tickets) >= _MAX_TICKETS:
-            return None
-        _tickets[_digest(ticket)] = _Ticket(actor, kept, now + TICKET_SECONDS)
-    return ticket
-
-
-def _spend_ticket(ticket: str) -> _Ticket | None:
-    """The ticket's row, removed whether or not the socket is then admitted."""
-    with _tickets_lock:
-        row = _tickets.pop(_digest(ticket), None)
-    return row if row is not None and row.expires > time.monotonic() else None
+    return socket_tickets.issue(SOCKET, actor, request.scope.get("headers", ())) if actor else None
 
 
 # ── the methods ──────────────────────────────────────────────────────────────────
@@ -352,7 +308,7 @@ class Wire:
         """The HTTP request *call* stands for, from the same peer with the same credentials."""
         base = self.request.scope
         headers = [(name, value) for name, value in base["headers"]
-                   if name in _CALLER_HEADERS or not (name in _NOT_FORWARDED or name.startswith((
+                   if name in CALLER_HEADERS or not (name in _NOT_FORWARDED or name.startswith((
                        b"sec-websocket-", b"x-nerva-")))]
         headers += [(name.encode(), value.encode()) for name, value in (call.headers or {}).items()]
         headers += [(b"accept", b"application/json, text/event-stream")]
@@ -472,11 +428,11 @@ async def _ticketed_request(ws: WebSocket) -> tuple[Request, str]:
         raise _refuse(ws, "malformed")
     protocols = ws.scope.get("subprotocols", [])
     offered = [p[len(TICKET_PROTOCOL):] for p in protocols if p.startswith(TICKET_PROTOCOL)]
-    row = _spend_ticket(offered[0]) if len(offered) == 1 and PROTOCOL in protocols else None
+    row = socket_tickets.spend(offered[0], SOCKET) if len(offered) == 1 and PROTOCOL in protocols else None
     if row is None:
         raise _refuse(ws, supplied=bool(offered))
     headers = [(name, value) for name, value in ws.scope.get("headers", ())
-               if name not in _CALLER_HEADERS and name != b"sec-websocket-protocol"]
+               if name not in CALLER_HEADERS and name != b"sec-websocket-protocol"]
     scheme = "https" if ws.url.scheme == "wss" else "http"
     request = Request({**ws.scope, "type": "http", "method": "GET", "scheme": scheme,
                        "headers": [*headers, *row.headers], AUDIT_SURFACE_KEY: "websocket"})

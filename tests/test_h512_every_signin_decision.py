@@ -748,7 +748,7 @@ def test_a_refused_socket_is_a_row_marked_websocket(trail, name):
     attempts = (
         ({**own, "Origin": "https://evil.example"}, [protocol]),
         (own, [f"nerva-admin.{CANARY}"]),                      # without the socket's protocol
-        (own, [protocol, f"nerva-admin.{CANARY}"]),
+        (own, [protocol, f"nerva-ticket.{CANARY}"]),
         (own, [protocol]),
         ({**own, "Host": "rebound.attacker.example"}, [protocol]),
     )

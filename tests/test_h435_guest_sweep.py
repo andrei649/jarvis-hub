@@ -95,7 +95,7 @@ SILENT = {
         /api/security-skills/technique/{tid} /api/security-skills/techniques /api/security/audit/anchors
         /api/security/audit/verify /api/security/capabilities/check /api/security/governance
         /api/security/kill-switch /api/security/loop-breaker /security /security/status""",
-    "only what belongs to the caller": """/api/auth/session /api/browser/broker
+    "only what belongs to the caller": """/api/auth/session /api/auth/providers /api/auth/oidc/callback /api/browser/broker
         /api/browser/broker/commands/{command_id} /chat/pending /chat/stream/live /sessions/todo""",
     "names and scores, and closed to guests": "/api/eval/datasets",
     "attachments: test_an_attachment_of_the_owners_is_not_there_for_a_guest": """/api/artifacts

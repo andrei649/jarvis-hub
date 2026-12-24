@@ -14,14 +14,15 @@ from starlette.websockets import WebSocketDisconnect
 
 from agents.core.autonomy.decision_reasons import Responder, responder_scope
 from agents.core.host_policy import connection_host_accepted
+from agents.core.security import socket_tickets
 from agents.core.security.auth_audit import AUDIT_SURFACE_KEY
 
-from ._deps import admin_guard, refuse_upgrade
+from ._deps import admin_guard, issue_owner_ticket, refuse_upgrade
 
 MAX_FRAME_BYTES = 128 * 1024
 MAX_RPC_IDS = 1024
 MAX_ACTIVE_RPC = 8
-PROTOCOL = "hermes-runtime-v1"
+SOCKET, PROTOCOL = "hermes", "hermes-runtime-v1"
 router = APIRouter(prefix="/api/hermes", tags=["hermes-runtime"])
 
 
@@ -148,21 +149,13 @@ def _upgrade_request(ws: WebSocket) -> tuple[Request, str | None]:
                 raise ValueError
         except ValueError as exc:
             raise refuse_upgrade(ws, "origin", "origin not allowed") from exc
-    protocols = ws.scope.get("subprotocols", [])
-    credentials = [p[len("nerva-admin."):] for p in protocols if p.startswith("nerva-admin.")]
-    if len(credentials) > 1 or (credentials and PROTOCOL not in protocols):
-        raise refuse_upgrade(ws, "malformed", "invalid Hermes authentication")
-    headers = list(ws.scope.get("headers", []))
-    if credentials:
-        if ws.headers.get("x-admin-token") or not credentials[0] or len(credentials[0]) > 4096:
-            raise refuse_upgrade(ws, "malformed", "invalid Hermes authentication")
-        try:
-            headers.append((b"x-admin-token", credentials[0].encode("ascii")))
-        except UnicodeError as exc:
-            raise refuse_upgrade(ws, "malformed", "invalid Hermes authentication") from exc
+    try:
+        headers = socket_tickets.owner_headers(ws, SOCKET, PROTOCOL)
+    except socket_tickets.Refused as exc:
+        raise refuse_upgrade(ws, exc.reason, "invalid Hermes authentication") from exc
     scope = {**ws.scope, "type": "http", "method": "GET", "scheme": scheme, "headers": headers,
              AUDIT_SURFACE_KEY: "websocket"}
-    return Request(scope), PROTOCOL if PROTOCOL in protocols else None
+    return Request(scope), PROTOCOL if PROTOCOL in ws.scope.get("subprotocols", []) else None
 
 
 def _valid_id(value: Any) -> bool:
@@ -221,6 +214,12 @@ async def _handle_frame(ws: WebSocket, service: Any, raw: str, send_lock: asynci
             or not 0 < len(frame["generation"]) <= 128):
         raise ValueError("invalid Hermes server-request reply")
     await service.reply(frame)
+
+
+@router.post("/ws/ticket", dependencies=[Depends(admin_guard)])
+async def websocket_ticket(request: Request):
+    """A ticket that opens ``/api/hermes/ws`` once, within 30 seconds (H159)."""
+    return issue_owner_ticket(request, SOCKET, PROTOCOL)
 
 
 @router.websocket("/ws")

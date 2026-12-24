@@ -20,12 +20,14 @@ from agents.core.kanban.cli_upstream.board_selection import selected_board
 from agents.core.kanban.context import KanbanContext, kanban_scope
 from agents.core.kanban.projects_cli import execute_command as execute_project_command
 from agents.core.paths import data_path
+from agents.core.security import socket_tickets
 from agents.core.security.auth_audit import AUDIT_SURFACE_KEY
 
 from ..web_helpers import MaskedRoute
-from ._deps import admin_guard, owner_web_principal, refuse_upgrade
+from ._deps import admin_guard, issue_owner_ticket, owner_web_principal, refuse_upgrade
 
 router = APIRouter(tags=["kanban"])
+SOCKET, PROTOCOL = "kanban", "nerva-kanban"
 
 
 def _enabled():
@@ -125,21 +127,19 @@ def _upgrade_request(ws: WebSocket) -> tuple[Request, str | None]:
                 raise ValueError
         except ValueError as exc:
             raise refuse_upgrade(ws, "origin", "origin not allowed") from exc
-    protocols = ws.scope.get("subprotocols", [])
-    credentials = [p[len("nerva-admin."):] for p in protocols if p.startswith("nerva-admin.")]
-    if len(credentials) > 1 or (credentials and "nerva-kanban" not in protocols):
-        raise refuse_upgrade(ws, "malformed", "invalid event authentication")
-    headers = list(ws.scope.get("headers", []))
-    if credentials:
-        if ws.headers.get("x-admin-token") or not credentials[0] or len(credentials[0]) > 4096:
-            raise refuse_upgrade(ws, "malformed", "invalid event authentication")
-        try:
-            headers.append((b"x-admin-token", credentials[0].encode("ascii")))
-        except UnicodeError as exc:
-            raise refuse_upgrade(ws, "malformed", "invalid event authentication") from exc
+    try:
+        headers = socket_tickets.owner_headers(ws, SOCKET, PROTOCOL)
+    except socket_tickets.Refused as exc:
+        raise refuse_upgrade(ws, exc.reason, "invalid event authentication") from exc
     scope = {**ws.scope, "type": "http", "method": "GET", "scheme": scheme, "headers": headers,
              AUDIT_SURFACE_KEY: "websocket"}
-    return Request(scope), "nerva-kanban" if "nerva-kanban" in protocols else None
+    return Request(scope), PROTOCOL if PROTOCOL in ws.scope.get("subprotocols", []) else None
+
+
+@router.post("/api/kanban/events/ticket", dependencies=[Depends(admin_guard)])
+async def events_ticket(request: Request):
+    """A ticket that opens ``/api/kanban/events`` once, within 30 seconds (H159)."""
+    return issue_owner_ticket(request, SOCKET, PROTOCOL)
 
 
 @router.websocket("/api/kanban/events")

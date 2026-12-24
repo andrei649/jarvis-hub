@@ -3,6 +3,7 @@ from fastapi import APIRouter, Depends, Request, WebSocket
 from fastapi.responses import JSONResponse
 
 from .. import chat_wire
+from ..security import socket_tickets
 from ._deps import user_guard
 
 router = APIRouter(tags=["chat"])
@@ -15,7 +16,7 @@ async def wire_ticket(request: Request):
     if ticket is None:
         return JSONResponse({"error": "ticket_unavailable"}, status_code=429,
                             headers={"Cache-Control": "no-store", "Retry-After": "5"})
-    return JSONResponse({"ticket": ticket, "expires_in": chat_wire.TICKET_SECONDS, "protocol": chat_wire.PROTOCOL},
+    return JSONResponse({"ticket": ticket, "expires_in": socket_tickets.TICKET_SECONDS, "protocol": chat_wire.PROTOCOL},
                         headers={"Cache-Control": "no-store"})
 
 

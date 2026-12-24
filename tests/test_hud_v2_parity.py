@@ -56,6 +56,7 @@ RULES = [
     ("/api/os/brain/retrieve", "cockpit"),
     ("/api/os/brain/note", "cockpit"),
     ("/api/kanban/board-note/preview", "cockpit"),
+    ("/api/kanban/events/ticket", "build"),  # H159: opens the board's live events (KanbanView)
     ("/api/os/workshop/project", "cockpit"),  # GET project and projects; saving stays in /os.
     # Separate /os client owns the 3D galaxy (/api/os/brain) and live 3D workshop editor:
     # docs/design/HUD_V2_REMAINING.md and mobile/PARITY.md.
@@ -638,6 +639,7 @@ MACHINE_FACING: dict[str, str] = {
     "/api/plugins/extensions/install": "owner submission of a local author folder or pack, via `nerva extensions install|pack install`",
     "/api/oauth/auth-url": "OAuth dance, driven by the provider/browser",
     "/api/oauth/callback": "OAuth redirect target",
+    "/api/auth/oidc/callback": "the identity provider sends the owner's browser back here (H159)",
     "/api/oauth/chatgpt/callback": "ChatGPT redirects the owner's browser here after account sign-in",
     "/api/oauth/mcp/callback": "MCP sign-in redirect target: the browser returns here from the server's "
                                "authorization page (G9 / H692)",
@@ -813,7 +815,7 @@ def test_mounted_kanban_composed_callers_are_accounted_for():
     drawer = files["frontend/src/panels/kanban/drawer.tsx"]
     assert re.search(r"<KanbanView\b", host) and "createKanbanSocket(" in view
     assert "const root = '/api/kanban'" in transport
-    assert "root + '/events'" in transport and "new WebSocket(kanbanEventsUrl" in transport
+    assert "openOwnerSocket(root + '/events', '/api/kanban/events/ticket'," in transport
     assert "unlinkPath(" in transport and re.search(r"\bremoveLink\(", drawer)
     assert re.search(r"\bunsubscribeTaskChannel\(", drawer)
     routes = set(_snapshot_routes())

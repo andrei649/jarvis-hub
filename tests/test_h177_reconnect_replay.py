@@ -28,7 +28,7 @@ from agents.core import chat_wire
 from agents.core.checkpoint import CheckpointManager
 from agents.core.observability import tool_events
 from agents.core.routers import _deps, chat_pending
-from agents.core.security import token_store
+from agents.core.security import socket_tickets, token_store
 from tests._route_introspect import iter_websocket_routes
 
 TURN, KEY = "a" * 32, "b" * 64
@@ -99,7 +99,7 @@ async def hub(monkeypatch, tmp_path):
     monkeypatch.setattr(persistence, "MEMORY_DIR", tmp_path / "memory")
     monkeypatch.setattr(conversation, "MEMORY_DIR", tmp_path / "memory")
     monkeypatch.setattr(chat_wire, "HEARTBEAT_SECONDS", 0.05)
-    monkeypatch.setattr(chat_wire, "_tickets", {})
+    monkeypatch.setattr(socket_tickets, "_tickets", {})
     orch = MagicMock(session_id="test_session", agents={}, observer=None, notes=None)
     orch.checkpoints = CheckpointManager(":memory:")
     orch.checkpoints.initialize()
@@ -546,7 +546,7 @@ async def test_a_ticket_opens_one_socket_once_and_soon(hub, monkeypatch):
         assert await refused(state, used) == 403
     assert await refused(state, used) == 403
     assert await refused(state, "0" * 64) == 403
-    monkeypatch.setattr(chat_wire, "TICKET_SECONDS", -1)
+    monkeypatch.setattr(socket_tickets, "TICKET_SECONDS", -1)
     assert await refused(state, await ticket(state)) == 403
     with pytest.raises(InvalidStatus):
         async with connect(f"{state.relay.ws}/chat/wire", proxy=None):
@@ -555,7 +555,7 @@ async def test_a_ticket_opens_one_socket_once_and_soon(hub, monkeypatch):
         async with connect(f"{state.relay.ws}/chat/wire?ticket=x", proxy=None,
                            subprotocols=[chat_wire.PROTOCOL]):
             pass
-    assert not chat_wire._tickets
+    assert not socket_tickets._tickets
 
 
 @pytest.mark.asyncio
@@ -680,8 +680,8 @@ def _cookies(browser):
 @pytest.mark.asyncio
 async def test_one_caller_cannot_take_every_ticket_or_socket_from_the_others(hub, credentials, monkeypatch):
     monkeypatch.setattr(chat_wire, "MAX_WIRES_EACH", 1)
-    monkeypatch.setattr(chat_wire, "_MAX_TICKETS", 4)
-    monkeypatch.setattr(chat_wire, "_MAX_TICKETS_EACH", 2)
+    monkeypatch.setattr(socket_tickets, "MAX_TICKETS", 4)
+    monkeypatch.setattr(socket_tickets, "MAX_EACH", 2)
     state = hub
     first, *_, last = [await ticket(state, credentials["guest"]) for _ in range(6)]
     assert await refused(state, first) == 403                  # it made way for the guest's own later ones
