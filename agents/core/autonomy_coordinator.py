@@ -1603,7 +1603,11 @@ class AutonomyCoordinator:
             if args.get("background_minutes") is not None:
                 from .subagents import conversation_origin
 
-                self._orch.processes.asked_in(task_id, conversation_origin())
+                from .environments.local_transport import default_roots
+                from .verify.project import app_root
+
+                self._orch.processes.asked_in(task_id, conversation_origin(),
+                                              app_root(args["command"], args.get("cwd") or default_roots()[0]))
             return task_id
 
         async def _terminal_review(actor, args, task_id):

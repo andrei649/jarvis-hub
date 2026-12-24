@@ -405,26 +405,27 @@ def record_terminal(task_id: object, args: dict, result: dict, *, audit=None, no
 
 def record_start(record: dict, tail: str, *, audit=None, now: float | None = None, scope=None) -> dict[str, Any] | None:
     """H023: a program in the background (``environments/processes``) answered on its port, or ended before
-    it did. Recorded when it is the start command of its project's recipe; it proves that the project
-    starts and nothing about its tests, so it is never a full check."""
+    it did. Recorded when it was started as its project's app, or is the start command of the recipe now; it
+    proves that the project starts and nothing about its tests, so it is never a full check."""
     from .project import facts_for, load_recipe
 
-    facts = facts_for(record["cwd"], scope)
-    if facts is None:
-        return None
-    recipe, _source = load_recipe(Path(facts.root))
-    if recipe is None or not recipe.start or _tokens(recipe.start) != _tokens(record["command"]):
-        return None
+    root = record.get("project") or ""
+    if not root:
+        facts = facts_for(record["cwd"], scope)
+        recipe = load_recipe(Path(facts.root))[0] if facts is not None else None
+        if recipe is None or not recipe.start or _tokens(recipe.start) != _tokens(record["command"]):
+            return None
+        root = facts.root
     with _lock:
         session = _tasks.pop(record["task_id"], "")
     answered = bool(record["ready_at"])
     code = record["exit_code"]
     return _insert({
         "created_at": float(now if now is not None else time.time()), "session_id": session, "task_id": record["task_id"],
-        "root": facts.root, "cwd": record["cwd"], "command": record["command"][:1000], "canonical": recipe.start,
+        "root": root, "cwd": record["cwd"], "command": record["command"][:1000], "canonical": record["command"][:1000],
         "kind": "start", "scope": "start", "status": "passed" if answered else "failed",
         "exit_code": 0 if answered else code if isinstance(code, int) and code else 1,
-        "output_tail": tail[-MAX_OUTPUT_CHARS:], "tree": tree_fingerprint(facts.root),
+        "output_tail": tail[-MAX_OUTPUT_CHARS:], "tree": tree_fingerprint(root),
     }, audit)
 
 

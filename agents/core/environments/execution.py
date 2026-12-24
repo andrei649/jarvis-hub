@@ -610,7 +610,7 @@ class GovernedTargetRunner:
             from .processes import ProcessRefused, port_taken
 
             try:
-                self._processes.room()
+                self._processes.room(ready_port)
             except ProcessRefused as refused:
                 return {"ok": False, "reason": refused.reason, "detail": str(refused), **base}
             if ready_port is not None and await port_taken(ready_port):

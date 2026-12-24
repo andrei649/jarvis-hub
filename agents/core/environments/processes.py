@@ -34,6 +34,7 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
+from agents.core.persistence.shared_file import one_writer
 from agents.core.security.store_seal import SealedConnection
 
 logger = logging.getLogger("jarvis.processes")
@@ -65,7 +66,9 @@ _ID = re.compile(r"proc_[0-9a-f]{4,12}")
 _READY_PATH = re.compile(r"/[!-~]{0,200}")
 _COLUMNS = ("id", "task_id", "agent", "origin", "target", "command", "cwd", "minutes", "ready_port", "ready_path", "pid",
             "start", "ns", "boot", "started_at", "ends_at", "status", "why", "exit_code", "ended_at", "ready_at",
-            "dropped", "told")
+            "dropped", "told", "project")
+#: This computer under its two names: some servers listen on the second one only.
+LOOPBACK = ("127.0.0.1", "::1")
 
 
 class ProcessRefused(RuntimeError):
@@ -90,10 +93,14 @@ async def answers(port: int, path: str = "/", *, timeout: float = 2.0) -> bool:
     error, or the *path* its project names for this with a success or a redirect."""
     if _READY_PATH.fullmatch(path) is None:
         return False
+    return any(await asyncio.gather(*(_answers(host, port, path, timeout) for host in LOOPBACK)))
+
+
+async def _answers(host: str, port: int, path: str, timeout: float) -> bool:
     writer = None
     try:
         async with asyncio.timeout(timeout):
-            reader, writer = await asyncio.open_connection("127.0.0.1", port)
+            reader, writer = await asyncio.open_connection(host, port)
             writer.write(f"GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n".encode("ascii"))
             await writer.drain()
             line = await reader.readline()
@@ -107,10 +114,13 @@ async def answers(port: int, path: str = "/", *, timeout: float = 2.0) -> bool:
 
 
 async def port_taken(port: int) -> bool:
-    writer = None
+    return any(await asyncio.gather(*(_listens(host, port) for host in LOOPBACK)))
+
+
+async def _listens(host: str, port: int) -> bool:
     try:
         async with asyncio.timeout(1.0):
-            _, writer = await asyncio.open_connection("127.0.0.1", port)
+            _, writer = await asyncio.open_connection(host, port)
     except (OSError, TimeoutError):
         return False
     writer.close()
@@ -202,6 +212,9 @@ class Processes:
         self._estop, self._clock = estop, clock
         self._identity, self._probe = identity or default_proc_identity, probe or default_pid_probe
         self._live: dict[str, _Live] = {}
+        self._ports: dict[str, int] = {}            # the port each of them was started for, from before it listens
+        #: Held from the look for a start that waits until a new one is asked for.
+        self.asking = asyncio.Lock()
         self._born, self._ready = clock(), False
         #: Called with the record, in the hub's loop: after a start, once a server answers, after an end.
         self.on_start: list[Callable[[dict], Any]] = []
@@ -220,22 +233,40 @@ class Processes:
         conn.row_factory = sqlite3.Row
         if not known:
             conn.execute(f"CREATE TABLE IF NOT EXISTS processes ({_COLUMNS[0]} TEXT PRIMARY KEY, {', '.join(_COLUMNS[1:])})")
-            conn.execute("CREATE TABLE IF NOT EXISTS asked (task_id INTEGER PRIMARY KEY, origin TEXT, at REAL)")
+            conn.execute("CREATE TABLE IF NOT EXISTS asked (task_id INTEGER PRIMARY KEY, origin TEXT, at REAL, project TEXT)")
+            for table in ("processes", "asked"):   # written before a program knew its project
+                with one_writer(conn):
+                    if "project" not in {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}:
+                        conn.execute(f"ALTER TABLE {table} ADD COLUMN project TEXT")
             self._ready = True
         return conn
 
-    def asked_in(self, task_id: int, origin: Mapping | None) -> None:
-        """Remember the chat a start was asked for in, until it is approved: it hears of the end."""
-        if not origin:
+    def asked_in(self, task_id: int, origin: Mapping | None, project: str = "") -> None:
+        """Remember, until a start is approved, the chat it was asked for in, which hears of the end, and the
+        root of the *project* whose app it is. Its recipe may name another command by the time it runs."""
+        if not origin and not project:
             return
         with contextlib.closing(self._connect()) as conn:
-            conn.execute("INSERT OR REPLACE INTO asked VALUES (?,?,?)", (task_id, json.dumps(dict(origin)), self._clock()))
+            conn.execute("INSERT OR REPLACE INTO asked (task_id, origin, at, project) VALUES (?,?,?,?)",
+                         (task_id, json.dumps(dict(origin)) if origin else "", self._clock(), project))
             conn.execute("DELETE FROM asked WHERE at<?", (self._clock() - 30 * 86_400,))
 
-    def _origin(self, task_id: int | None) -> str:
+    def asked_for(self, task_id: int, project: str) -> None:
+        """The start asked for as *task_id* is the app of *project*, whatever its recipe says today."""
         with contextlib.closing(self._connect()) as conn:
-            row = conn.execute("DELETE FROM asked WHERE task_id=? RETURNING origin", (task_id,)).fetchone()
-        return row["origin"] if row else ""
+            conn.execute("INSERT INTO asked (task_id, origin, at, project) VALUES (?,'',?,?) "
+                         "ON CONFLICT(task_id) DO UPDATE SET project=excluded.project", (task_id, self._clock(), project))
+
+    def asked(self) -> list[dict]:
+        """The starts of a project's app that did not run yet, newest first: ``task_id`` and ``project``.
+        One that was refused is among them; its task says so."""
+        with contextlib.closing(self._connect()) as conn:
+            return [dict(row) for row in conn.execute("SELECT task_id, project FROM asked WHERE project!='' ORDER BY task_id DESC")]
+
+    def _asked(self, task_id: int | None) -> tuple[str, str]:
+        with contextlib.closing(self._connect()) as conn:
+            row = conn.execute("DELETE FROM asked WHERE task_id=? RETURNING origin, project", (task_id,)).fetchone()
+        return (row["origin"] or "", row["project"] or "") if row else ("", "")
 
     def _rows(self, where: str = "1", values: tuple = (), limit: int = MAX_RECORDS + MAX_RUNNING) -> list[dict]:
         with contextlib.closing(self._connect()) as conn:
@@ -278,6 +309,7 @@ class Processes:
 
     def view(self, row: Mapping) -> dict:
         shown = {key: row[key] for key in _COLUMNS if key not in ("start", "ns", "boot", "told", "dropped", "origin")}
+        shown["project"] = shown["project"] or ""
         shown["origin"] = json.loads(row["origin"]) if row["origin"] else None
         shown["said"] = said(shown, self._clock())
         return shown
@@ -295,38 +327,48 @@ class Processes:
 
     # ── one starts ───────────────────────────────────────────────────────
 
-    def room(self) -> None:
+    def room(self, port: int | None = None) -> None:
+        """Refuse one more program than may run, and a second one for the same *port*: the first may not listen
+        on it yet, and the one that comes second would end and look like a project that does not start."""
         if len(self._live) >= MAX_RUNNING:
             raise ProcessRefused("process_limit", f"{MAX_RUNNING} background programs are running already. Stop one first.")
+        holder = next((ident for ident, held in self._ports.items() if port is not None and held == port), "")
+        if holder:
+            raise ProcessRefused("port_in_use", f"The background program {holder} was started for port {port} already. "
+                                                "Stop that one first. This one does not run.")
 
     async def adopt(self, proc: Any, *, command: str, cwd: str, target: str, minutes: int, task_id: int | None = None,
                     agent: str = "", ready_port: int | None = None, ready_path: str | None = None,
                     network: Any = None) -> dict:
         """Keep *proc*, just started in a process group of its own with one pipe for all its output.
         One that cannot be recorded is ended and refused: nothing runs that nobody can find."""
+        ident, now = f"proc_{secrets.token_hex(4)}", self._clock()
         try:
-            self.room()                              # two starts may have been approved at once
+            self.room(ready_port)                    # two starts may have been approved at once
             _hold(proc)
         except ProcessRefused:
             await _end_group(proc, 0)
             raise
-        ident, now = f"proc_{secrets.token_hex(4)}", self._clock()
         identity = self._identity(proc.pid) or {}
         row = {"id": ident, "task_id": task_id, "agent": agent, "origin": "",
                "target": target, "command": command, "cwd": cwd, "minutes": minutes, "ready_port": ready_port,
                "ready_path": ready_path or "/", "pid": proc.pid, "start": identity.get("start") or "", "ns": identity.get("ns") or "",
                "boot": identity.get("boot") or "", "started_at": now, "ends_at": now + minutes * 60, "status": RUNNING,
-               "why": "", "exit_code": None, "ended_at": None, "ready_at": None, "dropped": 0, "told": 0}
+               "why": "", "exit_code": None, "ended_at": None, "ready_at": None, "dropped": 0, "told": 0,
+               "project": ""}
 
         def record() -> None:
-            row["origin"] = self._origin(task_id)
+            row["origin"], row["project"] = self._asked(task_id)      # what `asked_in` kept
             with contextlib.closing(self._connect()) as conn:
                 conn.execute(f"INSERT INTO processes ({', '.join(row)}) VALUES ({', '.join('?' * len(row))})",  # nosec B608 - our own names
                              tuple(row.values()))
 
+        if ready_port is not None:
+            self._ports[ident] = ready_port         # nothing was awaited since `room` looked
         try:
             await asyncio.to_thread(record)
         except BaseException as exc:
+            self._ports.pop(ident, None)
             await _end_group(proc, 0)
             if not isinstance(exc, Exception):
                 raise
@@ -411,6 +453,7 @@ class Processes:
 
     def _settle(self, live: _Live, row: dict) -> None:
         self._live.pop(live.id, None)
+        self._ports.pop(live.id, None)
         code = live.proc.returncode
         row.update(status=STOPPED if live.asked else EXITED, why=live.asked, ended_at=self._clock(),
                    exit_code=code if isinstance(code, int) else None)

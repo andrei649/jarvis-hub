@@ -25,7 +25,9 @@ once approved it runs from the queue and its result lands in the ledger, and
 The ``start`` command (Hermes's fourth phase, H023) is :func:`boot`: a ``terminal_run`` that stays in
 the background (``environments/processes.py``), approved like the others. The hub polls the port and
 the readiness path of the recipe, records in the ledger that the app answered or ended before it did,
-and ``/verify stop`` ends it with everything it started. ``/verify run`` never starts it.
+and ``/verify stop`` ends it with everything it started. The start keeps the project it is for
+(``Processes.asked_in``), so the app is still found when the recipe has changed. ``/verify run`` never
+starts it.
 """
 from __future__ import annotations
 

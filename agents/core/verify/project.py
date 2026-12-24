@@ -22,6 +22,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import stat
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -304,6 +305,19 @@ def load_recipe(root: Path):
         return load_or_detect(VPath(root))
 
 
+def app_root(command: str, cwd: object, scope=None) -> str:
+    """The root of the project in *cwd* when *command* is what its recipe starts it with, else ``""``."""
+    try:
+        found = workspace_root(cwd, scope)
+        if found is None or _admit(cwd, scope or file_scope()) != found[0]:
+            return ""                       # a start command is relative to the project's own folder
+        recipe, _source = load_recipe(found[0])
+        same = recipe is not None and recipe.start and shlex.split(recipe.start) == shlex.split(command)
+    except (OSError, ValueError):
+        return ""
+    return str(found[0]) if same else ""
+
+
 def detect_recipe(root: Path):
     """Fresh static detection only (``/verify detect``), ignoring a saved manifest."""
     from agents.vendor.hermes.agent.verify.recipes import detect_recipe as _detect
@@ -340,6 +354,6 @@ def verify_commands(facts: ProjectFacts, recipe=None) -> list[str]:
 
 __all__ = [
     "CONTEXT_FILES", "ConfinedFS", "MANIFEST_RELPATH", "PROJECT_MARKERS", "ProjectFacts", "VERIFY_TARGETS",
-    "detect_facts", "detect_recipe", "facts_for", "file_scope", "load_recipe", "manifest_path",
+    "app_root", "detect_facts", "detect_recipe", "facts_for", "file_scope", "load_recipe", "manifest_path",
     "save_recipe", "verify_commands", "workspace_root",
 ]

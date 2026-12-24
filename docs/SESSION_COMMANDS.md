@@ -416,9 +416,18 @@ file never stands in for the suite).
 approve it, the hub asks the port and the readiness path of the recipe (`port` and `readinessPath` in
 `.hermes/environment.json`) until the app answers, and writes what happened in the evidence ledger:
 passed when it answered, failed when it ended before it did. That says the project starts and nothing
-about its tests, so an edit still waits for those. A port that something else answers on refuses the
-start, so another program is never taken for yours. `/verify status` shows the app while it runs, and
-`/verify stop` ends it. A start command that needs a shell (`&&`, pipes) is refused: put it in a script.
+about its tests, so an edit still waits for those. The port is asked on `127.0.0.1` and `::1`. When something
+listens on it already, or another background program was started for it, the app is not started, so
+another program is not taken for yours. A recipe without a port starts too, but nothing tells when the app is
+ready: write `port` in the saved recipe.
+
+`/verify status` shows the app while it runs, and `/verify stop` ends it. The app is known by the project it
+was started for, so both still find it after you changed its start command, removed the saved recipe or
+added a script that detection prefers. An agent's start of the recipe's command in the project's folder, and
+`/processes restart` of the app, count as the project's app too. Another background program in the folder is named
+by `/verify stop` and left alone. While a start still waits for your answer, `/verify start` shows that
+request again instead of filing another. A start command that needs a shell (`&&`, pipes) is refused: put it
+in a script.
 
 **Evidence.** Every finished test, lint or build command of a project — yours or the model's —
 is recorded with its result in an evidence ledger (`<data>/verify/evidence.db`). Each row is
@@ -470,7 +479,8 @@ approval. Then:
 - its output is kept with credentials masked, the newest two megabytes of it. The records of the last 200
   programs stay.
 
-Eight run at once at most, on this computer only. The same is in **Build → Automate → Background
+Eight run at once at most, on this computer only, and no two for the same port when their requests name
+one (`ready_port`). The same is in **Build → Automate → Background
 programs**, with `nerva processes` (`show <id> --follow` prints as it comes), and `/agents` lists the
 running ones. A program that moves itself into a session of its own (a daemon) is not followed on Linux
 and macOS: start it in the foreground instead.

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import sqlite3
 import subprocess
 import sys
 import time
@@ -202,6 +203,20 @@ def test_only_the_newest_output_is_kept_and_a_reader_is_told_what_it_missed(tmp_
     assert log.read(found["next"], 100)["text"] == "" and log.read(found["next"] - 4, 100)["text"] == "line"
     tail = log.read(None, 60)["text"]
     assert everything.endswith(tail) and tail.startswith(("SERVICE_PASSWORD", "line", "no end"))
+
+
+def test_records_written_before_a_program_knew_its_project_are_still_read(tmp_path):
+    columns = [name for name in processes._COLUMNS if name != "project"]
+    with sqlite3.connect(tmp_path / "processes.db") as old:
+        old.execute(f"CREATE TABLE processes (id TEXT PRIMARY KEY, {', '.join(columns[1:])})")
+        old.execute("CREATE TABLE asked (task_id INTEGER PRIMARY KEY, origin TEXT, at REAL)")
+        old.execute("INSERT INTO processes (id, task_id, status, why, started_at, ended_at, exit_code) VALUES ('proc_12345678', 4, 'exited', '', 1, 2, 0)")
+        old.execute("INSERT INTO asked VALUES (5, '{\"kind\": \"chat\"}', 1)")
+    old.close()
+    held = Processes(tmp_path, clock=lambda: 10.0)
+    assert (held.get("proc_12345678")["exit_code"], held.get("proc_12345678")["project"], held.asked()) == (0, "", [])
+    held.asked_for(5, "/shop")
+    assert held.asked() == [{"task_id": 5, "project": "/shop"}] and held._asked(5) == ('{"kind": "chat"}', "/shop")
 
 
 def test_a_readiness_path_is_only_a_path():

@@ -113,40 +113,101 @@ def _ledger_text(ctx: Any) -> str:
     return "\n".join(lines)
 
 
-async def _running(ctx: Any, root: Path, recipe) -> list[dict]:
-    """The start command of this project as it runs in the background now, newest first."""
+def _asked_place(ctx: Any, path: str | None) -> Path | None:
+    """Where *path* points, or the working folder, inside the file roots; it need not exist any more."""
+    from agents.core.file_tools import FileScopeError
+
+    from .project import file_scope
+
+    scope = file_scope()
+    try:
+        return scope.resolve(path) if path else _workdir(ctx, scope)
+    except (FileScopeError, OSError):
+        return None
+
+
+async def _background(ctx: Any) -> list[dict]:
     held = getattr(ctx.orch, "processes", None)
-    if held is None or recipe is None or not recipe.start:
-        return []
-    return [row for row in await asyncio.to_thread(held.list, running=True)
-            if row["command"] == recipe.start and Path(row["cwd"]) == root]
+    return await asyncio.to_thread(held.list, running=True) if held is not None else []
 
 
-async def _apps(ctx: Any, root: Path, recipe) -> list[str]:
+async def _running(ctx: Any, root: Path | None, place: Path | None) -> list[dict]:
+    """The app of this project as it runs in the background now, newest first. It is known by the project it
+    was started for: the files that named its command, or made its folder a project, may have changed since."""
+    def its(project: Path) -> bool:
+        if root is None or root in project.parents:
+            return place is not None and (place == project or project in place.parents)
+        return project == root
+
+    return [row for row in await _background(ctx) if row["project"] and its(Path(row["project"]))]
+
+
+async def _waiting(ctx: Any, root: Path) -> tuple[int, str, str] | None:
+    """The start of this project's app that was asked for and did not run yet: its task, its command, and how it is."""
+    from agents.core.autonomy.queue import TERMINAL, TaskStatus
+
+    held, queue = getattr(ctx.orch, "processes", None), getattr(ctx.orch, "autonomy_queue", None)
+    if held is None or queue is None:
+        return None
+
+    def look() -> tuple[int, str, str] | None:
+        for row in held.asked():
+            task = queue.get(row["task_id"]) if row["project"] == str(root) else None
+            if task is not None and task.kind == "toolrpc.terminal_run" and TaskStatus(task.status) not in TERMINAL:
+                how = "is approved and about to start" if task.status in ("approved", "running") else "waits for your approval"
+                return task.id, str((task.payload.get("args") or {}).get("command") or ""), f"{how} (task {task.id})"
+        return None
+
+    return await asyncio.to_thread(look)
+
+
+def _lines(rows: list[dict]) -> list[str]:
     from agents.core.process_commands import line
 
-    return [line(row) for row in await _running(ctx, root, recipe)]
+    return [line(row) for row in rows]
 
 
-async def _start(ctx: Any, root: Path, recipe, session: str | None) -> str:
+def _runs(rows: list[dict]) -> str:
+    return "\n".join([*_lines(rows), "/verify stop ends it; /processes show <id> reads its output."])
+
+
+async def _start(ctx: Any, root: Path, recipe, session: str | None, place: Path | None) -> str:
     from .runner import boot
 
-    if running := await _apps(ctx, root, recipe):
-        return "\n".join([*running, "/verify stop ends it; /processes show <id> reads its output."])
-    answer = await boot(getattr(ctx.orch, "tool_rpc", None), root=root, recipe=recipe, session=session)
+    held = getattr(ctx.orch, "processes", None)
+    if held is None:
+        return "Background programs are not available on this hub."
+    async with held.asking:                      # two /verify start at once ask for one card
+        if running := await _running(ctx, root, place):
+            return _runs(running)
+        if waits := await _waiting(ctx, root):
+            task, command, how = waits
+            said = f"/verify start in {root}: waiting. {_shown(command)!r} {how}; it was asked for before."
+            if how.startswith("waits") and (recipe is None or recipe.start != command):
+                now = f"is {_shown(recipe.start)!r} now" if recipe is not None and recipe.start else "is not known now"
+                said += f"\nThe start command of the project {now}: to ask for that, reject task {task} and use /verify start again."
+            return said
+        answer = await boot(getattr(ctx.orch, "tool_rpc", None), root=root, recipe=recipe, session=session)
     said = f"/verify start in {root}: {answer['status']}. {answer['reason'][:1].upper()}{answer['reason'][1:]}."
     if answer["status"] == "waiting":
         said += (f" The ledger gets a row when port {recipe.port} answers, or when the app ends before it does."
-                 if recipe.port else " The recipe names no port, so nothing tells when it is ready.")
+                 if recipe.port else " The recipe names no port, so nothing tells when it is ready: write `port` in "
+                                     ".hermes/environment.json (/verify save creates it) before you start it.")
     return said
 
 
-async def _stop(ctx: Any, root: Path, recipe, _session: str | None) -> str:
-    running = await _running(ctx, root, recipe)
-    if not running:
-        return f"No app of {root} runs in the background."
-    ended = [await ctx.orch.processes.stop(row["id"], by="owner") for row in running]
-    return "\n".join(f"{row['id']}: {row['said']}" for row in ended)
+async def _stop(ctx: Any, root: Path, place: Path | None) -> str:
+    running = await _running(ctx, root, place)
+    if running:
+        ended = [await ctx.orch.processes.stop(row["id"], by="owner") for row in running]
+        return "\n".join(f"{row['id']}: {row['said']}" for row in ended)
+    said = [f"No app of {root} runs in the background."]
+    if waits := await _waiting(ctx, root):
+        said.append(f"A start of it {waits[2]}, so it can still start.")
+    others = [row for row in await _background(ctx) if root in (cwd := Path(row["cwd"]), *cwd.parents)]
+    if others:
+        said += ["These run in its folder and were not started as its app; /processes stop <id> ends one:", *_lines(others)]
+    return "\n".join(said)
 
 
 def _blocked(session: str | None) -> str:
@@ -196,6 +257,14 @@ async def verify_command(ctx: Any) -> str:
     if len(paths) > 1:
         return USAGE
     root, facts = await asyncio.to_thread(_project, ctx, paths[0] if paths else None)
+    place, running = None, []
+    if action in {"status", "start", "stop"}:
+        place = await asyncio.to_thread(_asked_place, ctx, paths[0] if paths else None)
+        running = await _running(ctx, root, place)
+    if root is None and running:                 # its files are gone, and it still runs
+        if action == "stop":
+            return await _stop(ctx, Path(running[0]["project"]), place)
+        return _runs(running) if action == "start" else "\n".join(f"Running: {line}" for line in _lines(running))
     if root is None:
         return ("No project found there: a project is a git repository or a folder with a manifest "
                 "(package.json, pyproject.toml, go.mod …) inside your file roots.")
@@ -203,10 +272,14 @@ async def verify_command(ctx: Any) -> str:
     if action == "status":
         recipe, source = await asyncio.to_thread(load_recipe, root)
         text = await asyncio.to_thread(_status_text, root, facts, recipe, source)
-        return "\n".join([text, *(f"Running: {line}" for line in await _apps(ctx, root, recipe))])
-    if action in {"start", "stop"}:
+        waits = None if running else await _waiting(ctx, root)
+        return "\n".join([text, *(f"Running: {line}" for line in _lines(running)),
+                          *([f"Waiting: {_shown(waits[1])!r} {waits[2]}"] if waits else [])])
+    if action == "start":
         recipe, _source = await asyncio.to_thread(load_recipe, root)
-        return await (_start if action == "start" else _stop)(ctx, root, recipe, session)
+        return await _start(ctx, root, recipe, session, place)
+    if action == "stop":
+        return await _stop(ctx, root, place)
     if action == "detect":
         recipe = await asyncio.to_thread(detect_recipe, root)
         payload = {"root": str(root), "facts": facts.to_dict(), "recipe": recipe.to_dict() if recipe else None}

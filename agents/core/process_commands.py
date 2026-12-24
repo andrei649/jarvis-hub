@@ -49,6 +49,8 @@ async def start_again(orch: Any, record: Mapping) -> dict[str, Any]:
         answer = await server.handle({"tool": "terminal_run", "args": args}, actor=record["agent"] or "jarvis")
     answer = answer if isinstance(answer, dict) else {}
     if answer.get("reason") == "approval_required" and type(answer.get("task_id")) is int:
+        if record["project"]:                 # still that project's app, also when its recipe has changed since
+            await asyncio.to_thread(orch.processes.asked_for, answer["task_id"], record["project"])
         return {"task_id": answer["task_id"], "said": f"Request {answer['task_id']} waits in Approvals to start it again."}
     raise ProcessRefused(str(answer.get("reason") or "refused"),
                          str(answer.get("detail") or f"The new start was refused: {answer.get('reason') or 'no answer'}."))
@@ -157,7 +159,7 @@ async def processes_command(ctx: Any) -> str:
 
 def note_server(orch: Any, record: Mapping) -> None:
     """A program that serves (``ready_port``) answered, or ended before it did: evidence that the project
-    starts, or that it does not, when it is the start command of its recipe."""
+    starts, or that it does not, when it was started as the app of its project."""
     if not record["ready_port"] or (record["status"] != RUNNING and record["ready_at"]):
         return                                          # it answered once, and that is recorded
     if record["status"] != RUNNING and record["why"] in ("owner", "agent", "estop", "hub_stop", "hub_lost"):
