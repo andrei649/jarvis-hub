@@ -131,7 +131,8 @@ def systemd_user_unit(python: str, root: Path, env: dict[str, str] | None = None
         *[_systemd_env(name, value) for name, value in sorted((env or {}).items())],
         "Restart=on-failure",
         "RestartSec=5",
-        "# 78: the configuration is refused and no restart can cure it (H089).",
+        "# 78: the configuration is refused and no restart can cure it (H089), or it crashed",
+        "# five times in a row (H082).",
         "RestartPreventExitStatus=78",
         "KillSignal=SIGTERM",
         "TimeoutStopSec=20",
@@ -341,7 +342,19 @@ def show(*, kind: str, say, root: Path | None = None) -> int:
     else:
         say(f"installed: {target}" + ("" if _ours(existing, root or repo_root(), kind)
                                        else " (not written by nerva service install for this checkout)"))
+    lines = run_lines()
+    if lines:   # H082: read from the data root, so it answers with the hub down too
+        say("last runs, newest first:")
+        for line in lines:
+            say(f"  {line}")
     return EXIT_OK
+
+
+def run_lines(limit: int = 6) -> list[str]:
+    """H082 — why the hub's last runs ended, one line each; empty when none is on record."""
+    from agents.core import lifecycle_ledger
+
+    return [lifecycle_ledger.describe(record) for record in lifecycle_ledger.history(limit)]
 
 
 def register(verbs) -> None:
@@ -354,7 +367,7 @@ def register(verbs) -> None:
     inst.add_argument("--now", action="store_true", help="also enable and start it")
     uninst = service_verbs.add_parser("uninstall", help="stop it and remove the file this command wrote")
     uninst.add_argument("--dry-run", action="store_true")
-    service_verbs.add_parser("show", help="whether it is installed, and where")
+    service_verbs.add_parser("show", help="whether it is installed, and why its last runs ended")
 
 
 def run(ns: argparse.Namespace, ctx, *, platform: str | None = None, python: str | None = None,

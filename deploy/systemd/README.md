@@ -37,12 +37,13 @@ On a desktop or a single-user box the hub can run as a **systemd user unit** ins
 nerva service install --dry-run   # print the unit and the commands; write nothing
 nerva service install --now       # ~/.config/systemd/user/jarvis-hub.service, enabled and started
 loginctl enable-linger "$USER"    # keep it running after you log out
-nerva service show                # installed or not
+nerva service show                # installed or not, and why the last runs ended
 nerva service uninstall           # stop it and remove the file the install wrote
 ```
 
 The unit runs this checkout's `serve.py` with the interpreter `nerva` runs under, as you,
-with your data root. It does not restart on exit 78 (a refused configuration). On macOS the
+with your data root. It does not restart on exit 78 (a refused configuration, or a crash
+cycle, below). On macOS the
 same verbs write a launchd agent (`~/Library/LaunchAgents/ai.nerva.hub.plist`, logs in the
 data root's `logs/`). `install` never replaces a file it did not write unless `--force`.
 
@@ -61,6 +62,25 @@ from one started by hand while the unit is installed (`… is installed but stop
 hub runs outside it`, or `… installed and active but not managing this hub` when the unit
 runs another one). With no hub answering on this machine it still says whether the unit
 is installed and stopped.
+
+## Crashes
+
+`Restart=on-failure` starts a hub that crashed again after 5 seconds.
+
+Every run records why it ended, in `lifecycle/` under the data root (H082): `nerva service
+show` lists the last ones, and the hub names the previous one in the journal as it starts.
+After two runs in a row that systemd started and that ended abnormally, the next starts wait
+first: 30, 90 and 180 seconds, so a cause that passes by itself has time to pass. After five,
+the next start stops with status 78 instead of crashing again, and prints the five causes.
+Nothing is deleted. Fix the cause, then `sudo systemctl start jarvis-hub`: that start is let
+through. A `systemctl stop`, a restart, or a run that lasted ten minutes ends the count.
+A start that hangs until systemd gives up on it (`TimeoutStartSec=300`) counts as a crash:
+its record says `its start timed out`. The hub cannot see who stopped it, so your own
+`systemctl stop` more than four minutes into such a start is recorded the same way.
+
+A port another program holds, a LAN or VPN address that is not up yet and a data root another
+hub runs on are not crashes: systemd keeps trying every few seconds until the hub gets them,
+and `nerva service show` lists those starts as one line with a count.
 
 ## Uninstall
 

@@ -99,6 +99,7 @@ from agents.core.archive_safe import ArchiveLimits
 from agents.core.env_config import env_float, env_int, env_str
 from agents.core.estop import SENTINEL_NAME as ESTOP_SENTINEL
 from agents.core.estop import SPAWN_PAUSE_SENTINEL
+from agents.core.lifecycle_ledger import DIR_NAME as LIFECYCLE_DIR
 from agents.core.paths import data_root
 from agents.core.profile_endpoint import FILE as PROFILE_ENDPOINT_FILE
 from agents.core.secrets import SecretStore, SecretStoreError, _looks_like_fernet_key
@@ -796,14 +797,16 @@ def _in_exec_cache(path: Path, root: Path, owner_root: tuple[str, ...] | None = 
 
 
 def _is_process_mark(path: Path, root: Path) -> bool:
-    """A process mark at the top of the data root, a lock file of the job store, or a
-    provider-selection lease file at any depth."""
+    """A process mark at the top of the data root, a lock file of the job store, the run
+    records, or a provider-selection lease file at any depth."""
     try:
         parts = Path(path).relative_to(root).parts
     except ValueError:
         return False
     if is_job_lock(parts) or (parts and _is_selection_lease(parts[-1])):
         return True
+    if parts and parts[0] == LIFECYCLE_DIR:
+        return True   # H082: why each run of *this* process ended says nothing on another root
     return len(parts) == 1 and parts[0] in _PROCESS_MARKS
 
 

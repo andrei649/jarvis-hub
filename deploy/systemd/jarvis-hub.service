@@ -58,6 +58,7 @@ Restart=on-failure
 # open bind without a token, an unguarded channel, a mistyped posture flag), one variable
 # under both the NERVA_ and the JARVIS_ spelling in this unit's environment, or a .env
 # refusal that persists (exit 1 and retried until it has lasted 60 s or three starts).
+# Also the start after five crashes in a row (H082); `systemctl start` tries again.
 RestartPreventExitStatus=78
 RestartSec=5
 

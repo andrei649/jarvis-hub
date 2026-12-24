@@ -93,6 +93,7 @@ Write-Host "Installing service '$ServiceName' -> $python $serve"
 & $nssm set $ServiceName AppExit 0 Exit
 # RB-2/H089: 78 = the configuration is refused (a boot guard, one variable under both the
 # NERVA_ and the JARVIS_ spelling, a .env refusal that persists 60 s or 3 starts): restarting cannot help.
+# H082: or five crashes in a row; starting the service again tries once more.
 & $nssm set $ServiceName AppExit 78 Exit
 & $nssm set $ServiceName AppRestartDelay 5000
 

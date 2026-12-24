@@ -2162,9 +2162,15 @@ def cmd_status(ns: argparse.Namespace, ctx: Context) -> int:
         # H019: say what this box's service unit is doing; the no-hub error follows (exit 3).
         line = (None if ns.json or not is_loopback_url(str(getattr(client, "base_url", "")))
                 else _local_service_line())
-        if line:
+        # H082: and why the last run ended, from this machine's own data root.
+        last = ([] if ns.json or not is_loopback_url(str(getattr(client, "base_url", "")))
+                else service_install.run_lines(1))
+        if line or last:
             ctx.say(f"nerva — no hub answered at {client.base_url}")
+        if line:
             ctx.say(f"  service:     {line}")
+        for run_line in last:
+            ctx.say(f"  last run:    {run_line}")
         raise
     if not isinstance(status, dict):
         raise HubError(0, "malformed /status reply")

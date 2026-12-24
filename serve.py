@@ -58,6 +58,56 @@ def apply_safe_mode_switch(argv=None) -> bool:
 
 apply_safe_mode_switch()
 
+
+def keep_run_record():
+    """H082: open this run's record, say how the last one ended, and stop here when this
+    start is one more turn of a crash cycle (``agents.core.lifecycle_ledger``). It comes
+    before the dependency check and every import that can fail, so those endings are kept
+    too. Returns the ledger, or None when the install is too broken to import it: the next
+    import names what is missing."""
+    try:
+        from agents.core import lifecycle_ledger as ledger
+    except ImportError:
+        return None
+    found = ledger.begin()
+    if found.previous:
+        print(f"Nerva: the previous run {found.previous}", file=sys.stderr)
+    if not found.refused:
+        ledger.install_hooks()
+        if found.wait_s:
+            print(f"Nerva: the last starts ended abnormally, so this one waits {found.wait_s:g} s before it "
+                  "goes on", file=sys.stderr, flush=True)
+            ledger.wait_before_going_on(found.wait_s)
+        return ledger
+    print(f"Nerva: the last {len(found.cycle)} starts all ended abnormally, so this one stops here "
+          "instead of crashing again:", file=sys.stderr)
+    for line in found.cycle:
+        print(f"  - {line}", file=sys.stderr)
+    print("Nothing was deleted, and approved work that had not started waits in its queue. `nerva doctor` checks the install "
+          "and `python serve.py --safe-mode` starts without your customizations. The next start is let "
+          "through.", file=sys.stderr, flush=True)
+    ledger.ended(ledger.HELD, f"did not start: the {len(found.cycle)} runs before it all ended abnormally")
+    if found.holds:
+        _hold()
+    # 78: the systemd and NSSM units do not start the hub again on it. launchd only has "0".
+    raise SystemExit(0 if found.manager == "launchd" else 78)
+
+
+def _hold() -> None:
+    """In a container every exit is answered by another start: stay, serving nothing (its
+    health check fails), until the container is stopped or restarted."""
+    import signal
+    import time
+
+    for signum in (signal.SIGTERM, signal.SIGINT):   # no Event: a handler that sets one can deadlock
+        signal.signal(signum, lambda *_args: sys.exit(0))
+    print("Staying stopped: restart the container to try again.", file=sys.stderr, flush=True)
+    while True:
+        time.sleep(3600)
+
+
+LEDGER = keep_run_record() if __name__ == "__main__" else None
+
 import importlib.util
 
 # Dependency availability probes (find_spec checks without importing the module).
@@ -72,6 +122,8 @@ missing = [pkg for mod, pkg in (
 if missing:
     print(f"Missing dependencies: {', '.join(missing)}")
     print("Run: pip install -r requirements-beta.txt")
+    if LEDGER:
+        LEDGER.ended(LEDGER.EXIT, f"missing dependencies: {', '.join(missing)}", status=1)
     sys.exit(1)
 
 if importlib.util.find_spec("numpy") is None:
@@ -114,6 +166,7 @@ if _profile_refusal:
         raise
 
     print(_profile_refusal, file=sys.stderr)
+    # H082: no record of this one: a refused or retired profile has no data root to keep it in.
     sys.exit(_refusal_status(ConfigurationRefused(_profile_refusal, permanent=True)))
 
 
@@ -219,7 +272,10 @@ def _leave_refused(refused) -> None:
     from agents.core.boot_refusal import exit_status
 
     print(refused, file=sys.stderr)
-    raise SystemExit(exit_status(refused)) from None
+    status = exit_status(refused)
+    if LEDGER:   # the reason stays in the log: a refusal quotes the owner's settings
+        LEDGER.ended(LEDGER.REFUSED, "the configuration was refused; the log says why", status=status)
+    raise SystemExit(status) from None
 
 
 def update_boot_guard() -> bool:
@@ -240,6 +296,8 @@ def update_boot_guard() -> bool:
     if not moved:
         return False
     print("Nerva: the updated code did not start; rolled back to the previous commit", file=sys.stderr)
+    if LEDGER:
+        LEDGER.ended(LEDGER.RESTART, "rolled the update back to the previous commit")
     if os.name != "nt":
         os.execv(sys.executable, list(sys.orig_argv))  # nosec B606 - this process's own argv
     return True
@@ -343,6 +401,8 @@ try:
 except ImportError as exc:
     _report_first_party_import(exc)
     raise
+if LEDGER:   # after the restore, which must not find a file open under the data root
+    LEDGER.watch_faults()
 
 # O26-P0.6 (F6): the boot guards moved to agents/core/boot_guards.py so the
 # raw-uvicorn entry (`python -m uvicorn agents.web:app`) enforces the same
@@ -552,8 +612,12 @@ def main():
         try:
             install_identity.acquire_hub_lock()
         except install_identity.ProfileRetired as exc:
+            if LEDGER:
+                LEDGER.ended(LEDGER.BLOCKED, "its profile was deleted or renamed", status=1)
             raise SystemExit(f"Nerva did not start: {exc}") from None
         except install_identity.HubAlreadyRunning as exc:
+            if LEDGER:
+                LEDGER.ended(LEDGER.BLOCKED, "another hub already runs on this data root", status=1)
             raise SystemExit(f"Nerva is already running on this data root: {exc}") from None
         from agents.core import boot_refusal
 
@@ -602,6 +666,12 @@ RESTART_EXIT_CODE = 75
 #: own STARTUP_FAILURE). A ``server.run()`` that returns before startup used to leave 0.
 STARTUP_FAILED_EXIT = 3
 SERVICE_WRAPPER_ENV = "NERVA_SERVICE_WRAPPER"
+#: H082: what a run record says about this launcher's own exit statuses.
+_EXIT_WORDS = {
+    EXIT_PORT_IN_USE: "its port was already in use",
+    EXIT_PORT_DENIED: "the system refused it its port",
+    STARTUP_FAILED_EXIT: "the application failed to start; the log says why",
+}
 _OS_NAME = os.name
 
 
@@ -702,7 +772,11 @@ def run_server(server) -> None:
     path = _restart_path()
     if path is not None:
         hub_restart.install(lambda: setattr(server, "should_exit", True))
-    server.run()
+    try:
+        server.run()
+    except SystemExit:   # uvicorn leaves by itself, with its own status, when a start fails
+        if getattr(server, "started", True):
+            raise
     if getattr(server, "started", True) is False:
         # H089: the app refused to start. A boot guard in the lifespan refused the
         # configuration (uvicorn caught it): leave with that refusal's status. Any other
@@ -754,6 +828,14 @@ if __name__ == "__main__":
         main()
     except ConfigurationRefused as refused:
         _leave_refused(refused)
-    except KeyboardInterrupt:
+    except KeyboardInterrupt as stopped:
+        if LEDGER:
+            LEDGER.ended_by_exception(stopped)
         print("Nerva interrupted.", file=sys.stderr)
         raise SystemExit(130) from None
+    except SystemExit as leaving:
+        if LEDGER:
+            status = leaving.code if type(leaving.code) is int else 1 if leaving.code else 0
+            held = status in (EXIT_PORT_IN_USE, EXIT_PORT_DENIED)
+            LEDGER.ended(LEDGER.BLOCKED if held else LEDGER.EXIT, _EXIT_WORDS.get(status, "left; the log says why"), status=status)
+        raise
