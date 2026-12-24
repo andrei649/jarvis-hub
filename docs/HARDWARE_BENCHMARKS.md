@@ -35,8 +35,8 @@ and writes down no user name, computer name or folder.
   `split` means that part of the model ran on the processor, which is much slower than the card.
 
 **LM Studio** does not report how much of the model is on the card. Add the layers from its load
-settings, for example `--gpu-layers 28/28`. If the card holds less than the size of the model file, the
-row says `split` whatever was typed. Turn LM Link off first: it can run the model on another computer.
+settings, for example `--gpu-layers 28/28`. If the card holds clearly less than the size of the model file,
+the row never says `100% GPU`, whatever was typed. Turn LM Link off first: it can run the model on another computer.
 
 **A card that is not detected** (for example AMD on Windows) is named with
 `--card "Radeon RX 7800 XT" --vram-gb 16`. A server on another port needs `--url http://127.0.0.1:<port>`;

@@ -56,8 +56,9 @@ TOO_SLOW = "too slow to chat"
 #: is on it, so a card that holds nearly the whole file proves no split.
 WHOLE_FILE = 0.95
 TYPED = "typed by the tester"
-#: The folders of a path, up to the last name in it: C:\a b\, /a/b/, ~/a/, \\host\share\.
-FOLDERS = re.compile(r"""(?:(?<![A-Za-z0-9])[A-Za-z]:|~|\.{1,2}|(?<=[\s'"(])|^)[\\/]+(?:[^\\/:*?"<>|]+[\\/]+)*""")
+#: The folders of a path, up to the last name in it: C:\a b\, /a/b/, ~/a/, \\host\share\, file:///a/.
+#: A web address such as https://host/v2 is no folder.
+FOLDERS = re.compile(r"""(?:(?<![A-Za-z0-9])[A-Za-z]:|~|\.{1,2}|(?<=[\s'"(\[<=,])|(?<=:)(?!//)|(?<=file://)|^)[\\/]+(?:[^\\/:*?"<>|]+[\\/]+)*""")
 
 _clock = time.perf_counter
 
@@ -517,7 +518,7 @@ def measure(args: argparse.Namespace) -> dict:
     record["table_row"] = _row(record)
     if rate["max"] - rate["min"] > 0.1 * rate["p50"]:
         _say("The runs differ by more than 10%. Close other programs that use the card and repeat.")
-    if not cards:
+    if not cards and record["gpu"]["percent"] != 0:
         _say('The card was not detected. Repeat with its name and memory: --card "Radeon RX 7800 XT" --vram-gb 16')
     if record["gpu"]["percent"] is None or record["gpu"]["at_most"] and not args.gpu_layers:
         _say(f"{server.label} does not say how much of the model is on the GPU. Repeat with the layers its load "

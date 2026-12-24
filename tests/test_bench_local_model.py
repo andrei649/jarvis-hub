@@ -25,6 +25,14 @@ GB = 10**9
 RTX_3060_TI = "NVIDIA GeForce RTX 3060 Ti, 8192, 7100, 560.94\n"
 
 
+class _QuietServer(ThreadingHTTPServer):
+    """The command may hang up in the middle of a reply; the fake must not print that as its own error."""
+
+    def handle_error(self, request, client_address):
+        if not isinstance(sys.exc_info()[1], ConnectionError):
+            super().handle_error(request, client_address)
+
+
 class Fake:
     """A model server that keeps its own time: ``now`` moves only when a reply says so."""
 
@@ -119,7 +127,7 @@ class Fake:
                 self.wfile.write(f"{len(data):x}\r\n".encode() + data + b"\r\n")
                 self.wfile.flush()
 
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.server = _QuietServer(("127.0.0.1", 0), Handler)
         self.url = f"http://127.0.0.1:{self.server.server_port}"
         threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
 
@@ -232,6 +240,16 @@ def test_a_model_that_ran_on_the_processor_is_a_cpu_only_row(fake, capsys):
     assert record["gpu"]["percent"] == 0 and record["cards"]
 
 
+def test_a_computer_without_a_card_is_not_asked_for_its_name(fake, capsys, monkeypatch):
+    monkeypatch.setattr(bench, "_nvidia_smi", lambda: "")
+    monkeypatch.setattr(bench, "_other_card", list)
+    server = fake()
+    server.running[0]["size_vram"] = 0
+    code, said, _ = _run(capsys, server)
+    assert code == 0 and _row(said).startswith("| **CPU-only** (")
+    assert "--card" not in said.err
+
+
 def test_a_share_ollama_does_not_report_is_not_called_all_on_the_gpu(fake, capsys):
     server = fake()
     server.running = []
@@ -342,11 +360,20 @@ def test_a_model_name_that_is_a_path_keeps_only_its_file_name(fake, capsys):
     assert record["model"] == "qwen.gguf" and "private folder" not in said.out + said.err
 
 
-def test_a_folder_in_the_servers_error_is_left_out_and_the_reason_stays(fake, capsys):
+@pytest.mark.parametrize(("error", "shown"), [
+    (r"unable to load model: C:\Users\some one\.ollama\blobs\sha256-1 (out of memory)",
+     "unable to load model: sha256-1 (out of memory)"),
+    ("open path=/home/some one/x.gguf", "open path=x.gguf"),
+    ("open:/home/some one/x.gguf", "open:x.gguf"),
+    ("open [/home/some one/x.gguf]", "open [x.gguf]"),
+    ("open file:///home/some one/x.gguf", "open file://x.gguf"),
+    ("no answer from https://registry.example/v2", "no answer from https://registry.example/v2"),
+])
+def test_a_folder_in_the_servers_error_is_left_out_and_the_reason_stays(fake, capsys, error, shown):
     server = fake()
-    server.lines = [{"error": r"unable to load model: C:\Users\some one\.ollama\blobs\sha256-1 (out of memory)"}]
+    server.lines = [{"error": error}]
     _, said, _ = _run(capsys, server)
-    assert "Ollama failed: unable to load model: sha256-1 (out of memory)" in said.err
+    assert f"Ollama failed: {shown}\n" in said.err
 
 
 def test_a_second_run_keeps_the_first_file(fake, capsys):
