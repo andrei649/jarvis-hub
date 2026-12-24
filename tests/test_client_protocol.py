@@ -113,8 +113,10 @@ def test_openapi_schemas_media_and_handler_gaps_are_honest():
     assert set(schemas["TurnRecall"]["properties"]) == {
         "schema", "provider", "basis", "recalled", "withheld", "untrusted"}
     assert schemas["ChatRequest"]["additionalProperties"] is False
-    assert "model" not in schemas["ChatRequest"]["properties"]
-    assert "provider" not in schemas["ChatRequest"]["properties"]
+    # H364: the model and provider of one message, by name only; whether the caller may choose is the route's to say.
+    for choice in ("model", "provider"):
+        assert schemas["ChatRequest"]["properties"][choice]["anyOf"][0]["pattern"].startswith("^[A-Za-z")
+    assert schemas["ChatRequest"]["required"] == ["message"]
     assert routes[("POST", "/sessions/resume")]["request"]["source"] == "handler"
     assert routes[("POST", "/sessions/resume")]["request"]["required"] is True
     assert routes[("POST", "/sessions/resume")]["request"]["schema"]["required"] == ["session_id"]

@@ -1079,7 +1079,8 @@ _UNSEALED = {
     "paused_clone.py": "edits a copy", "retention.py": "deletes", "routers/admin.py": "reads",
     "security/audit.py": "scrubs each row before it is hashed", "security/browser_session.py": "digests",
     "security/token_store.py": "digests", "settings_db.py": "encrypts its credential settings",
-    "skills/marketplace.py": "skill packages, scanned before they are kept", "voice/provider_store.py": "names and commands",
+    "skills/marketplace.py": "skill packages, scanned before they are kept",
+    "skills/publish_targets.py": "repositories, digests, numbers and the name of a key", "voice/provider_store.py": "names and commands",
     "workspace/db.py": "the Workspace product",
 }
 #: ``JsonStore`` seals unless a store turns it off. These do, and why.

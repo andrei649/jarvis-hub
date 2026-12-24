@@ -54,6 +54,7 @@ from agents.core.llm.tokenizer import estimate_tokens  # noqa: E402
 from agents.core.llm.tool_protocol import ToolCall, ToolSpec, ToolTurn  # noqa: E402
 from agents.core.orchestrator import bind_turn_principal, reset_turn_principal  # noqa: E402
 from agents.core.tool_loop_result import ToolLoopExitReason  # noqa: E402
+from agents.core.tool_rpc import offer_for_model  # noqa: E402
 from agents.core.tool_search import (  # noqa: E402
     BRIDGE_TOOL_NAMES,
     CARD_TOOLS,
@@ -128,7 +129,9 @@ def _isolated(monkeypatch, tmp_path):
 def widest():
     """The coordinator's real registry, every default-off tool on, and the server."""
     with tempfile.TemporaryDirectory() as root, widest_orchestrator(root) as orch:
-        yield orch.tool_rpc, [dict(row) for row in orch.tool_rpc.tools()]
+        with offer_for_model("local-model"):          # some tools speak to one family of models in its own form (H296)
+            rows = [dict(row) for row in orch.tool_rpc.tools()]
+        yield orch.tool_rpc, rows
 
 
 def _posture(rows, surface, principal, settings=DEFAULTS):

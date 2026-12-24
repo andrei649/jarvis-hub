@@ -120,7 +120,7 @@ def test_every_file_that_does_not_travel_is_named_even_one_no_version_of_nerva_k
         assert kind in left, kind
     # and neither what did travel nor what the hub of this profile wrote while it ran is on that list
     named = [item for item in left if item.startswith(("file ", "folder ", "link ", "table ")) and " of board " not in item]
-    assert len(named) == 12, named
+    assert len(named) == 12, "\n".join(named)
 
 
 def test_what_the_owner_made_in_a_database_or_a_field_is_named_as_what_it_is(studio):

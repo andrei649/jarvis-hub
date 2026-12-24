@@ -421,6 +421,7 @@ def test_a_command_nobody_looked_at_cannot_pass_as_harmless(tmp_path, tmp_path_f
     verbs.add_parser("tidy").add_argument("--offline", action="store_true")
     for name in ("look", "ask"):
         verbs.add_parser(name)
+    studio_source(tmp_path_factory.getbasetemp())           # made once a run, with the real commands
     monkeypatch.setattr(nerva, "_VERBS", {
         "tidy": lambda ns, ctx: data_path("tidy.json").write_text("{}", encoding="utf-8") and 0 if ns.offline
         else ctx.client().get("/api/tidy"),

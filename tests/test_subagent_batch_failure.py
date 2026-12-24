@@ -390,7 +390,7 @@ async def test_the_claude_backend_notes_its_failure():
                               request=request)
 
     backend = ClaudeBackend.__new__(ClaudeBackend)
-    backend.profile = DEFAULT_REGISTRY.get("anthropic")
+    backend.provider, backend.profile = "anthropic", DEFAULT_REGISTRY.get("anthropic")
     backend._signed_base = ANTHROPIC_API_BASE
     backend.api_key, backend.model, backend.auth_pool = "sk-ant-test", "claude-nope", None
     backend.reasoning_effort, backend.effort_overrides = "", {}

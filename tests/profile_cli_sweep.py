@@ -242,6 +242,8 @@ h jobs create --name n --when daily --action '{"type": "remind"}' --no-first-run
 h jobs create --name n --when daily --action {} --options {} --toolsets none --reasoning-effort low --workdir w --no-continuity --confirm-expensive --acknowledge-training
 h jobs edit 1 --action '{"type": "remind"}' --media-id m
 h jobs edit 1 --options {} --toolsets none --reasoning-effort low --workdir w --confirm-expensive --acknowledge-training
+- jobs wake --file x  # starts the hub of the folder this file names, and it names none
+- jobs wake --now  # starts the hub of this folder
 h sessions branch s --from-turn 0
 h sessions branch s --through-turn 1 --revision @sha --request-id 6f9619ff-8b86-4011-b42d-00c04fc964ff --project-id p
 h sessions move s --revision @sha --project-id p
@@ -391,6 +393,11 @@ def work_folder(base: Path) -> Path:
     return work
 
 
+def _not_replaced(*_args) -> None:
+    """A command that turns into another program would take the test run with it."""
+    raise OSError("no program is started here")
+
+
 class _Said(io.StringIO):
     """stderr; keeps what the folders held when the profile was named."""
 
@@ -435,8 +442,9 @@ class Sweep:
         context = nerva.Context(environ=dict(self.environ), out=out, err=err, inp=io.StringIO(typed),
                                 secret_reader=lambda *_: "x",
                                 client_factory=lambda _: HubClient("http://127.0.0.1:9", opener=no_hub))
-        with (contextlib.redirect_stdout(out), contextlib.redirect_stderr(err),
-              mock.patch.object(nerva, "build_parser", lambda: self.parser)):       # half a second each time
+        with (contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), contextlib.chdir(os.getcwd()),
+              mock.patch.object(nerva, "build_parser", lambda: self.parser),        # half a second each time
+              mock.patch.object(os, "execv", _not_replaced), mock.patch.object(os, "execve", _not_replaced)):
             try:
                 code: object = nerva.main(words, context=context)
             except Exception as exc:                # a crash is not this test's question

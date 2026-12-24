@@ -185,8 +185,12 @@ def test_openai_failed_stream_never_replays_provisional_text(
 
 def test_openai_opaque_redactor_failure_withholds_stream_prose(
         enabled, store, hub, client, monkeypatch):
-    def broken(_text):
-        raise RuntimeError("redactor offline")
+    real = outbound_safety._known_redactor
+
+    def broken(text):
+        if "unclassified" in str(text):            # the hub's own rows about the key are masked with it too
+            raise RuntimeError("redactor offline")
+        return real(text)
 
     monkeypatch.setattr(outbound_safety, "_known_redactor", broken)
     hub.reply = "private unclassified credential"

@@ -310,8 +310,8 @@ async def test_the_answer_of_a_fallback_model_survives_when_the_merge_model_is_d
     payload = await hub.ask("jarvis", path, message=ASK)
     if path == "/chat":
         assert payload["said"] == "joined answer"
-        assert hub.wires() == [("lm-studio", "first"), ("gemini", GEMINI),
-                               ("lm-studio", "first"), ("lm-studio", "backup")]
+        # The model that was down a moment ago rests (H606), so joining starts with the next one.
+        assert hub.wires() == [("lm-studio", "first"), ("gemini", GEMINI), ("lm-studio", "backup")]
         # A web chat approved the message for the cloud, not other agents' answers.
         assert f"gemini/{GEMINI}: a web chat joins answers on this computer only" in notices(payload)
         assert "four" in json.dumps(hub.sent[-1].body)
@@ -401,8 +401,7 @@ async def test_a_telegram_merge_moves_down_the_list_and_its_cost_is_counted(hub,
                    "anthropic": lambda row: httpx.Response(200, json=big)}
     payload = await ask_telegram(hub, ASK)
     assert payload["said"] == "It is four."
-    assert hub.wires() == [("lm-studio", "first"), ("gemini", GEMINI),
-                           ("lm-studio", "first"), ("gemini", GEMINI), ("anthropic", CLAUDE)]
+    assert hub.wires() == [("lm-studio", "first"), ("gemini", GEMINI), ("gemini", GEMINI), ("anthropic", CLAUDE)]
     spent, rows = ledger()
     assert rows[CLAUDE]["cost_usd"] == pytest.approx(CLAUDE_ROUND_USD)
     assert rows[GEMINI]["calls"] == 1 and spent == pytest.approx(CLAUDE_ROUND_USD, abs=0.001)
@@ -503,7 +502,13 @@ async def test_a_sub_agent_on_the_fallback_list_leaves_the_bill_of_its_parent_al
     assert audit == ["steve: lm-studio/backup after lm-studio/first (HTTP 503)"]
 
 
-async def test_what_a_sub_agent_spent_is_counted_once_and_already_while_its_parent_works(hub, ledger, monkeypatch):
+@pytest.fixture
+def no_rests(monkeypatch):
+    """A model that failed is asked again at once: which one answers is not the question here (test_h606)."""
+    monkeypatch.setattr("agents.core.llm.local_fallback.note", lambda *_args: None)
+
+
+async def test_what_a_sub_agent_spent_is_counted_once_and_already_while_its_parent_works(hub, ledger, monkeypatch, no_rests):
     from agents.core.llm import cloud_spend
 
     hub.tools([])
@@ -582,7 +587,7 @@ async def test_a_free_or_refused_background_completion_writes_no_cost_row(hub, l
     assert hub.wires() == [("anthropic", CLAUDE), ("lm-studio", "first")] and ledger() == (0, {})
 
 
-async def test_an_agent_that_hands_over_to_itself_is_billed_for_both_of_its_answers(hub, ledger):
+async def test_an_agent_that_hands_over_to_itself_is_billed_for_both_of_its_answers(hub, ledger, no_rests):
     effect = []
     hub.tools(effect)
     order(local_row())

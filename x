@@ -1,0 +1,23 @@
+{
+  "schema": "nerva.chat.usage.v1",
+  "status": "no_hub",
+  "completed": false,
+  "exit_code": 3,
+  "started_at": "2026-12-24T18:59:30.342063+00:00",
+  "finished_at": "2026-12-24T18:59:30.342162+00:00",
+  "duration_ms": 0,
+  "session_id": null,
+  "requested_session_id": null,
+  "agent": null,
+  "model": null,
+  "provider": null,
+  "api_calls": null,
+  "input_tokens": null,
+  "output_tokens": null,
+  "estimated_cost_usd": null,
+  "usage_basis": "unavailable",
+  "cost_basis": "unavailable",
+  "runtime_stops": [],
+  "pending_approvals": [],
+  "reason": "no hub is reachable"
+}

@@ -90,6 +90,7 @@ Hermes plugins can add families of their own (`hermes honcho`, `hermes meet`, `h
 | `inspect` | shows what an agent can do right now |
 | `jobs` | manages scheduled jobs |
 | `kernel` | explains what the Action Kernel would decide |
+| `processes` | reads, stops and restarts the programs that an approved command left running |
 | `provider` | manages the owner's own compatible endpoint |
 | `rooms` | shares tools between two hubs |
 | `service` | starts the hub with the computer |

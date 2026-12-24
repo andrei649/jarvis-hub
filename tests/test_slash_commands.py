@@ -316,6 +316,7 @@ def test_the_default_registry_names_the_first_wave(monkeypatch, tmp_path):
         "commands",                    # H079: paginated, caller-filtered discovery
         "steer",                       # H395: mid-turn owner guidance
         "queue",                       # H060: what waits unsent after a Stop, an owner command
+        "processes",                   # H302: programs left running, an owner command
         "blueprint", "suggestions",    # H458: ready-made automations, owner commands
         "sethome", "channels",         # H062: the home channel and channel names, owner commands
         "model", "reasoning",          # H076: the model and effort of a message or conversation
