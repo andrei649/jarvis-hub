@@ -162,9 +162,17 @@ MESSAGE_ARRIVED: contextvars.ContextVar[float | None] = contextvars.ContextVar(
 def side_question_command_name(text: str) -> str | None:
     """Identify a command answered beside a running turn: a raw ``/btw`` side question,
     ``/steer`` mid-turn guidance (H414/H395), a look at (or a stop of) background work (H072),
-    which would otherwise wait for the very turn it asks about, or the owner's ``/approve`` and
-    ``/deny`` (H065), which the running turn may be waiting for. Recognition grants no authority."""
+    which would otherwise wait for the very turn it asks about, the owner's ``/approve`` and
+    ``/deny`` (H065), which the running turn may be waiting for, or (H060) a stop, its release and
+    a look at what waits, which must not queue behind that turn. Recognition grants no authority."""
     name = _raw_command_name(text)
+    parsed = CommandRegistry.parse(text) if name is not None else None
+    if parsed is not None and parsed[0] in BRAKES:
+        return parsed[0]
+    if parsed is not None and parsed[0] == "queue":
+        from .held_input import queue_words
+
+        return None if queue_words(text)[0] == "send" else "queue"     # sending one is a turn
     if name == "bg":
         words = (_COMMAND_RE.fullmatch(text.strip()).group(2) or "").strip().lower()
         return name if words in BACKGROUND_CONTROLS else None
@@ -177,6 +185,9 @@ def side_question_command_name(text: str) -> str | None:
     return target if target in {"approve", "deny"} else None
 
 
+#: H060: the emergency stop, its release and ``/stop``'s own: also as ``/estop`` or ``/nerva stop``.
+BRAKES = frozenset({"pause", "stop", "resume"})
+
 #: H061: commands that only show or control what the hub does and make no model call. They
 #: take none of the hub's turn places, so a full hub can still be inspected and stopped.
 #: Leave a command out when its handler asks a model, builds something or changes sessions.
@@ -184,7 +195,7 @@ CONTROL_COMMANDS = frozenset({
     "help", "commands", "whoami", "status", "approvals", "sessions", "title", "recap", "steer", "usage",
     "pause", "stop", "resume", "restart", "update", "jobs", "remind", "memory", "checkpoints", "rollback",
     "goal", "loop", "proactive", "heartbeat", "bg", "delegations", "context", "platform", "egress", "version",
-    "agents", "approve", "deny",
+    "agents", "approve", "deny", "queue",
 })
 
 
@@ -196,6 +207,8 @@ def control_command_name(text: str) -> str | None:
     if parsed is None:
         return None
     name = parsed[0] if parsed[0] in CONTROL_COMMANDS else side_question_command_name(text)
+    if name == "queue" and side_question_command_name(text) is None:
+        return None                        # ``/queue send N`` is that message's own turn
     return name if name in CONTROL_COMMANDS else None
 
 
@@ -304,7 +317,7 @@ class CommandOutcome:
 OWN_WORDS = frozenset({
     "help", "commands", "whoami", "status", "approvals", "title", "new", "reset", "topic", "undo", "retry",
     "branch", "open", "save", "recap", "btw", "steer", "usage", "pause", "stop", "resume", "restart", "remind",
-    "voice", "personality", "model", "reasoning", "refine", "bundles", "bundle", "reload_skills", "debug",
+    "voice", "personality", "model", "queue", "reasoning", "refine", "bundles", "bundle", "reload_skills", "debug",
     "version", "profile", "plan", "loop", "proactive", "sethome", "context", "compress", "skin"})
 
 
@@ -755,10 +768,63 @@ async def _usage(ctx: CommandContext) -> str:
 
 
 async def _resume_hub(ctx: CommandContext) -> str:
-    return await _with_state(ctx, _resume(ctx))
+    session = str(getattr(ctx.orch, "session_id", None) or "")
+    return await _with_state(ctx, _resume(ctx) + await _held_input_back(ctx, session))
 
 
-def _pause(ctx: CommandContext) -> str:
+async def _pause(ctx: CommandContext) -> str:
+    """``/pause`` is the emergency stop. ``/stop`` also ends the turn running in this
+    conversation and holds what is written after it (H060)."""
+    from agents.core import held_input
+
+    session = str(getattr(ctx.orch, "session_id", None) or "")
+    if ctx.name != "stop":
+        reply = _engage(ctx)
+        if not reply.startswith("Emergency stop lifted"):
+            return reply
+        return reply + await _held_input_back(ctx, session)
+    stopped, held = _stop_here(ctx, session)          # first: the brake must not wait for the sentinel
+    reply = _engage(ctx)
+    if stopped:
+        await held_input.record(ctx.orch, "chat.stop", session=session, surface=ctx.principal.channel,
+                                stopped=stopped, held=held)
+        reply = ("Emergency stop engaged: no new autonomous work starts, and work already in flight finishes; "
+                 "/resume lifts it. The reply being written in this chat was stopped; a step it had already "
+                 "started may still finish, so check what changed.")
+    if held:
+        reply += " New messages here wait unsent until /resume, or /queue resume to lift only that. /queue lists them."
+    return reply
+
+
+def _stop_here(ctx: CommandContext, session: str) -> tuple[int, bool]:
+    """Stop every turn of this conversation, whoever started it: ``/stop`` is the owner's."""
+    from . import code_interruptions, held_input, turn_interrupts
+
+    if not session:
+        return 0, False
+    scope, surface = held_input.scope_for(ctx.principal), ctx.principal.channel
+    held_input.stopped_now(session, MESSAGE_ARRIVED.get())
+    out = turn_interrupts.stop_and_hold(
+        turn_interrupts.in_conversations([session]),
+        lambda sid: held_input.pause(ctx.orch, sid, scope, surface=surface), named=False)
+    code_interruptions.interrupt(session)
+    return out
+
+
+async def _held_input_back(ctx: CommandContext, session: str) -> str:
+    """Lifting the stop also lets this conversation's new messages run again."""
+    from . import held_input
+
+    scope = held_input.scope_for(ctx.principal)
+    lifted = held_input.resume(ctx.orch, session, scope)
+    if lifted:
+        await held_input.record(ctx.orch, "chat.resume", session=session, surface=ctx.principal.channel)
+    waiting = len(held_input.listing(ctx.orch, session, scope)["items"])
+    return ((" New messages in this chat run again." if lifted else "")
+            + (f" {waiting} still {'waits' if waiting == 1 else 'wait'} unsent: /queue lists them." if waiting else ""))
+
+
+def _engage(ctx: CommandContext) -> str:
     from agents.core import estop
 
     # H084: the donor's in-band recovery spelling is scoped to /pause itself.
@@ -793,6 +859,69 @@ def _resume(ctx: CommandContext) -> str:
 #: The handlers as :func:`build_default_registry` registers them (``channel_handler`` compares
 #: identity, so a command of the owner's that took one of these names gets no such lane).
 RECOVERY_HANDLERS = (_pause, _resume_hub)
+
+
+_QUEUE_USAGE = ("Use /queue to list what waits, /queue send N or /queue drop N for one message, /queue hold <message> "
+                "to keep one unsent, and /queue resume to let new messages run again.")
+
+
+async def _queue(ctx: CommandContext) -> str:
+    """H060 — the messages that wait unsent in this conversation, and what to do with each.
+    ``/queue send N`` runs as that message's own turn; it gets here only when it cannot."""
+    from . import held_input
+
+    session, scope = str(getattr(ctx.orch, "session_id", None) or ""), held_input.scope_for(ctx.principal)
+    surface = ctx.principal.channel
+    verb, rest = held_input.queue_words(f"/queue {ctx.args}")
+    if verb == "resume":
+        lifted = held_input.resume(ctx.orch, session, scope)
+        if lifted:
+            await held_input.record(ctx.orch, "chat.resume", session=session, surface=surface)
+        waiting = len(held_input.listing(ctx.orch, session, scope)["items"])
+        return ("New messages in this chat run again." if lifted else "This chat was not paused.") + (
+            f" {waiting} still {'waits' if waiting == 1 else 'wait'} unsent: /queue lists them." if waiting else "")
+    if verb == "hold":
+        # The whole message as typed: ``args`` is cut to a command's length.
+        typed = re.fullmatch(r"/(?:nerva\s+)?\S+\s+hold\s+(.+)", ctx.raw_text.strip(), re.DOTALL | re.IGNORECASE)
+        if typed is None:
+            return _QUEUE_USAGE
+        if not held_input.waits(ctx.orch, typed.group(1)):
+            return "A command does not wait; send it on its own. Nothing was kept."
+        return held_input.hold(ctx.orch, session, scope, typed.group(1), agent=ctx.agent, surface=surface).text
+    if verb in {"send", "drop"}:
+        number = held_input.number_in(rest)
+        if number is None:
+            return _QUEUE_USAGE
+        found = held_input.find(ctx.orch, session, scope, number=number)
+        if found is None:
+            return f"No message #{number} waits in this chat. Nothing was sent or dropped. /queue lists them."
+        if verb == "send":
+            return f"Message #{number} was not sent from here; it still waits. Send /queue send {number} on its own in the chat."
+        receipt = held_input.drop(ctx.orch, session, scope, found["id"])
+        if receipt.state == "dropped":
+            await held_input.record(ctx.orch, "chat.held.drop", session=session, surface=surface, number=number)
+        return receipt.text
+    if verb:
+        return _QUEUE_USAGE
+    shown = held_input.listing(ctx.orch, session, scope)
+    head = ("This chat is paused since you stopped a reply: new messages wait. /queue resume lets them run again."
+            if shown["paused"] else "")
+    lines = [head] if head else []
+    for item in shown["items"]:
+        text = item["text"]
+        if held_input.private_to_hub(item["agent"], surface):
+            text = f"(for {item['agent']}; shown only in Nerva's own window or terminal)"
+        cut = " ".join(text.split())
+        cut = cut if len(cut) <= 300 else cut[:300] + "… (cut here; all of it is sent)"
+        mark = "" if item["state"] == "held" else " (was sent, its reply was cut off: check what it did; it is not sent again)"
+        lines.append(f"#{item['number']}{mark} {cut}")
+    if not shown["items"]:
+        lines.append("Nothing waits in this chat.")
+    else:
+        lines.append("/queue send N sends one, /queue drop N removes it.")
+    for other, count in held_input.elsewhere(ctx.orch, session, scope):
+        lines.append(f"{count} more in another conversation, {other}: open that one to send it.")
+    return "\n".join(lines)
 
 
 def _jobs(ctx: CommandContext) -> str:
@@ -1762,8 +1891,10 @@ def build_default_registry() -> CommandRegistry:
                                    _steer, tier=ADMIN, usage="<instruction>"))
     registry.register(SlashCommand("usage", "cloud provider quota left, any 429 hold, and what this conversation used", _usage, tier=ADMIN))
     registry.register(SlashCommand("pause", "engage the emergency stop", _pause, tier=ADMIN, usage="[reason|off]"))
-    registry.register(SlashCommand("stop", "engage the emergency stop; in-flight work still finishes", _pause,
+    registry.register(SlashCommand("stop", "engage the emergency stop and stop the reply being written in this chat", _pause,
                                    tier=ADMIN, usage="[reason]"))
+    registry.register(SlashCommand("queue", "messages that wait unsent in this chat; send or drop one", _queue,
+                                   tier=ADMIN, usage="[send N|drop N|hold <message>|resume]", literal=True))
     registry.register(SlashCommand("resume", "lift the emergency stop", _resume_hub, tier=ADMIN))
     registry.register(SlashCommand("restart", "request a human-approved hub restart", restart_command,
                                    tier=ADMIN))

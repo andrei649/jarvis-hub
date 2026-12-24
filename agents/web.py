@@ -1604,6 +1604,21 @@ class ChatRequest(BaseModel):
     preload_skills: list[Annotated[str, Field(pattern=r"^[a-z][a-z0-9_-]{0,63}$")]] | None = Field(
         default=None, min_length=1, max_length=5,
     )
+    # H060: send this waiting message (GET /chat/held), once. `message` and `agent` are the
+    # ones the person was shown; the hub refuses when it holds something else.
+    held_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
+
+    @property
+    def plain(self) -> bool:
+        """Text alone: what can wait in a paused chat."""
+        return not (self.attachments or self.history_reference or self.board_references
+                    or self.workshop_source or self.cloud_history)
+
+    @model_validator(mode="after")
+    def _held_message_is_sent_as_it_is(self):
+        if self.held_id is not None and (not self.plain or self.preload_skills or self.reasoning):
+            raise ValueError("a held message is sent as it was written; nothing can be added to it")
+        return self
 
     @model_validator(mode="after")
     def _validate_preload(self):
@@ -1756,6 +1771,8 @@ class ChatResponse(BaseModel):
     # was still being written), one per kind: {"code", "text"}.
     notices: list[TurnNotice] = []
     outcome: TurnOutcome | None = None
+    # H060: the message was not run (it waits, or was sent before): its receipt.
+    held: dict | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 # ── mount static files ────────────────────────────────────────────
@@ -1980,6 +1997,7 @@ async def chat(req: ChatRequest, request: Request):
             raise HTTPException(status_code=503, detail="board_reference_unavailable")
         return ChatResponse(reply="Jarvis not initialized.")
     req = _pin_sourced_destination(req, request)
+    req = _held_request(req, request)
     if req.expected_session_instance is not None:
         state = await _guard_chat_request(req, request)
         if state != "current":
@@ -1989,6 +2007,43 @@ async def chat(req: ChatRequest, request: Request):
     disclosure = await chat_cloud_history.prepare(orch, req, owner=_web_principal(request).admin)
     with chat_cloud_history.web_turn(disclosure), turn_usage_scope() as collector, turn_stops_scope() as stops:
         return await _chat_with_usage(req, request, collector, stops)
+
+
+def _held_request(req: ChatRequest, request: Request) -> ChatRequest:
+    """H060 — the request a held message is sent with: a ``held_id``, or the owner typing
+    ``/queue send N``, becomes a request for that message as it was written. Only a look: the
+    turn claims it under the conversation's lease (``held_input.take``)."""
+    from agents.core import held_input
+    from agents.core.routers.chat_pending import http_actor
+
+    scope = held_input.scope_for(_web_principal(request), http_actor(request))
+    session = req.session_id or getattr(orch, "session_id", None)
+    words = held_input.queue_words(req.message)
+    number = held_input.number_in(words[1]) if words and words[0] == "send" and scope == held_input.OWNER else None
+    if req.held_id is None and number is None:
+        return req
+    found = held_input.find(orch, session, scope, **({"ident": req.held_id} if req.held_id else {"number": number}))
+    if found is None or found["state"] != "held":
+        return req                          # the turn answers with what became of it
+    if req.held_id is not None and (found["text"][:4096] != req.message
+                                    or (found["agent"] or "jarvis") != req.agent):
+        raise HTTPException(status_code=409, detail="held_message_changed")
+    return req.model_copy(update={"message": found["text"], "agent": found["agent"] or "jarvis",
+                                  "held_id": found["id"], **found["options"]})
+
+
+def _held_entry(req: ChatRequest, request: Request):
+    """This request as ``held_input`` sees it, at either chat door."""
+    from agents.core import held_input
+    from agents.core.routers.chat_pending import http_actor
+    from agents.core.turn_interrupts import TURN_ID_HEADER, turn_id_from
+
+    options = {key: value for key, value in (("reasoning", req.reasoning), ("preload_skills", req.preload_skills))
+               if value}
+    return held_input.Entry(
+        orch, held_input.scope_for(_web_principal(request), http_actor(request)), req.message, surface="web",
+        agent=req.agent, options=options, plain=req.plain, ident=req.held_id,
+        request_id=turn_id_from(request.headers.get(TURN_ID_HEADER)))
 
 
 async def _busy_command_refusal(request: Request, session_id, message) -> str | None:
@@ -2254,6 +2309,18 @@ async def _chat_with_usage(req: ChatRequest, request: Request, collector, stops)
             return ChatResponse(reply=refused, history_source_used=False if verified_history else None,
                                 board_sources=[] if verified_boards else None,
                                 usage=collector.snapshot(), runtime_stops=stops.snapshot())
+        entry = _held_entry(req, request)                     # H060
+
+        def held_answer(receipt, session):
+            return ChatResponse(reply=receipt.text, held=receipt.public(), session_id=session,
+                                session_instance=_session_instance(session),
+                                history_source_used=False if verified_history else None,
+                                board_sources=[] if verified_boards else None,
+                                usage=collector.snapshot(), runtime_stops=stops.snapshot())
+
+        waiting = entry.early(req.session_id or getattr(orch, "session_id", None))
+        if waiting is not None:
+            return held_answer(waiting, req.session_id or getattr(orch, "session_id", None))
         from agents.core import code_interruptions
         from agents.core.commands import side_question_command_name
         side_question = side_question_command_name(req.message) is not None
@@ -2326,6 +2393,11 @@ async def _chat_with_usage(req: ChatRequest, request: Request, collector, stops)
                         return JSONResponse({"error": "session_replaced"}, status_code=409)
                     bound_session = req.session_id or getattr(orch, "session_id", None)
                     bound_instance = _session_instance(bound_session)
+                    waiting = entry.admit(bound_session)
+                    if waiting is not None:
+                        return held_answer(waiting, bound_session)
+                    if live is not None:
+                        live.session_id, live.began = str(bound_session or ""), True
                     from agents.core.routers.chat_pending import http_chat_binding
                     async with http_chat_binding(orch, request, req.session_id or getattr(orch, "session_id", None)):
                         await _bind_status_scope(collector, orch, req.session_id or getattr(orch, "session_id", None))
@@ -2345,10 +2417,11 @@ async def _chat_with_usage(req: ChatRequest, request: Request, collector, stops)
                                          owner=_web_principal(request).admin is True,
                                      ))
                         try:
-                            with steer_ctx:
+                            with steer_ctx, entry.running():
                                 try:
                                     if not _instance_matches(req.session_id, req.expected_session_instance):
                                         return JSONResponse({"error": "session_replaced"}, status_code=409)
+                                    await entry.note_sent(bound_session)
                                     reply = await orch.handle_input(
                                         message, channel="web",
                                         agent_override=req.agent if req.preload_skills or req.agent != "jarvis" else None,
@@ -2420,7 +2493,7 @@ async def _chat_event_stream(orch, message: str, agent: str, agent_override, pri
                              attached=None, own_words=None, pending_actor=None, pending_current=None, refused=None,
                              tool_events=False, turn_id=None, pending_poll=False, pending_owner=None, board_sources=None,
                              disclosure=None, local_projects=False, still_bound=None, expected_session_instance=None,
-                             save_partial=False, save_tool_outcomes=False):
+                             save_partial=False, save_tool_outcomes=False, entry=None):
     """SSE producer for /chat/stream — cancellation-safe (AUD-7 / F8).
 
     The model turn runs in a background ``runner`` task feeding a queue; this
@@ -2547,7 +2620,7 @@ async def _chat_event_stream(orch, message: str, agent: str, agent_override, pri
         # A queued stop or refusal can finish before the handler binds the requested chat.
         session = session_id or getattr(orch, "session_id", None)
         bound_session = bound_instance = None
-        steer_entry = None
+        steer_entry = waiting = None
 
         async def end(text: str, *, queued_stop: bool = False) -> None:
             from agents.core.turn_outcome import record_visible_output
@@ -2569,7 +2642,8 @@ async def _chat_event_stream(orch, message: str, agent: str, agent_override, pri
                                                             session_id=session), collector.snapshot(),
                                      stops.snapshot(), transition_sink.finish(session),
                                      collector.reply_model_calls(session), collector.reply_usage(session),
-                                     steer_entry.receipt() if steer_entry is not None else None)))
+                                     steer_entry.receipt() if steer_entry is not None else None,
+                                     waiting.public() if waiting is not None else None)))
 
         from agents.core import turn_interrupts
         from agents.core import turn_notices as turn_notices_mod
@@ -2579,6 +2653,11 @@ async def _chat_event_stream(orch, message: str, agent: str, agent_override, pri
                 # H058: the endpoint already refused this command on the busy path (and
                 # audited it); it ends here, without waiting for the running turn's lease.
                 await end(refused)
+                return
+            waiting = entry.early(session) if entry is not None else None      # H060
+            if waiting is not None:
+                bound_session, bound_instance = session, _session_instance(session)
+                await end(waiting.text)
                 return
             live = turn_interrupts.register(pending_actor, session, turn_id)
             from agents.core import code_interruptions
@@ -2606,6 +2685,12 @@ async def _chat_event_stream(orch, message: str, agent: str, agent_override, pri
                         still_bound.begin()
                     bound_session = session_id or getattr(orch, "session_id", None)
                     bound_instance = _session_instance(bound_session)
+                    waiting = entry.admit(bound_session) if entry is not None else None
+                    if waiting is not None:
+                        await end(waiting.text)
+                        return
+                    if live is not None:
+                        live.session_id, live.began = str(bound_session or ""), True
                     pending_service = getattr(orch, "_pending_input_service", None)
                     runtime = (pending_service() if pending_actor is not None and callable(pending_service) else None)
                     bound_session = session_id or getattr(orch, "session_id", None)
@@ -2637,11 +2722,14 @@ async def _chat_event_stream(orch, message: str, agent: str, agent_override, pri
                                 from agents.core.memory.interrupted import Capture
                                 draft = Capture(orch.checkpoints, bound_session, bound_instance,
                                                 tools=save_tool_outcomes)
-                            with steer_ctx as steer_entry, draft or nullcontext():
+                            with (steer_ctx as steer_entry, draft or nullcontext(),
+                                  entry.running() if entry is not None else nullcontext()):
                                 try:
                                     if not _instance_matches(session_id, expected_session_instance):
                                         await queue.put(("session_replaced", None))
                                         return
+                                    if entry is not None:
+                                        await entry.note_sent(bound_session)
                                     full = await orch.handle_input_stream(
                                         message, channel="web", on_token=on_token, agent_override=agent_override,
                                         **({"preload_skills": disclosure.preload_skills}
@@ -2742,11 +2830,13 @@ async def _chat_event_stream(orch, message: str, agent: str, agent_override, pri
                 if not acknowledged.done():
                     acknowledged.set_result(True)
             elif kind == "end":
-                full, actual_session, session_instance, outcome, usage, stops, transition, model_calls, reply_usage, steering = data
+                full, actual_session, session_instance, outcome, usage, stops, transition, model_calls, reply_usage, steering, held = data
                 turn_notices[:] = safe_notices(turn_notices)
                 extra = {"session_transition": transition} if transition is not None else {}
                 if steering is not None:
                     extra["steering"] = steering
+                if held is not None:
+                    extra["held"] = held
                 if model_calls:
                     extra["model_calls"] = model_calls
                     if reply_usage is not None:
@@ -2791,6 +2881,7 @@ async def chat_stream(req: ChatRequest, request: Request):
     if not orch:
         return JSONResponse({"error": "not initialized"}, status_code=503)
     req = _pin_sourced_destination(req, request)
+    req = _held_request(req, request)
     reconnect = "x-nerva-reconnect" in request.headers
     binding = None
     if reconnect:
@@ -2857,6 +2948,7 @@ async def chat_stream(req: ChatRequest, request: Request):
                            pending_poll=pending_poll, pending_owner=lambda: http_owner(request),
                             local_projects=direct_local_owner(request), still_bound=binding,
                             expected_session_instance=req.expected_session_instance,
+                            entry=_held_entry(req, request),
                             save_tool_outcomes=request.headers.get("x-nerva-save-tool-outcomes") == "1",
                             save_partial=(request.headers.get("x-nerva-save-partial") == "1"
                                           and expansion is not None and not expansion.block

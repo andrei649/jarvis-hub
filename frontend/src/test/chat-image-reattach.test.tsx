@@ -116,7 +116,7 @@ it('nothing else is sent beside an image question, and Stop reaches the hub', as
   expect([hub.paths('/chat/stream'), hub.paths('/chat/steer')]).toEqual([[], []]);
   fireEvent.click(screen.getByRole('button', { name: 'Stop this reply' }));
   await waitFor(() => expect(hub.paths('/chat/interrupt')).toHaveLength(1));
-  expect(hub.paths('/chat/interrupt')[0].body).toEqual({ turn_id: hub.paths(ROUTE)[0].headers.get('X-Nerva-Turn-Id') });
+  expect(hub.paths('/chat/interrupt')[0].body).toEqual({ turn_id: hub.paths(ROUTE)[0].headers.get('X-Nerva-Turn-Id'), hold: true });
   hub.send(2, { ...END, text: 'Stopped.', image: undefined, notices: [{ code: 'turn_interrupted', text: 'Interrupted' }] });
   await screen.findByText('Stopped.');
   // The composer is free again.

@@ -189,8 +189,10 @@ def _discard(params: dict) -> _Call:
 
 
 def _stop(params: dict) -> _Call:
-    _only(params, "turn")
-    return _Call("POST", "/chat/interrupt", {"turn_id": _named(params, "turn", _TURN)})
+    _only(params, "turn", "hold")
+    if not isinstance(params.get("hold", False), bool):
+        raise WireError(-32602, "invalid hold")
+    return _Call("POST", "/chat/interrupt", {"turn_id": _named(params, "turn", _TURN), "hold": params.get("hold", False)})
 
 
 def _steer(params: dict) -> _Call:

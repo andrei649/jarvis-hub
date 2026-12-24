@@ -84,6 +84,8 @@ from . import cognition_trace  # CLN-2: builds + persists the per-turn cognition
 from . import plugin_gatherer  # live-plugin data gathering (CLN-2)
 from . import session_commands  # H064: conversation changes from chat
 from . import own_messages  # H064: which stored messages the owner sent
+from . import held_input  # H060: what waits unsent after a Stop
+from . import turn_interrupts  # H060: the turns a Stop can end
 from . import project_context  # H594: the project's convention files
 from . import power  # H182: keep awake while a turn runs
 from . import mem_trim  # H448: give freed heap pages back after a turn
@@ -333,6 +335,8 @@ def _finite_seconds(value: object, default: float) -> float:
 
 _TURN_LEASE_MAX_WAIT_SECONDS = 180.0
 _TURN_LEASE_TABLE_LIMIT = 1024
+#: H060: the last words of a channel reply that ``/stop`` ended.
+CHANNEL_STOPPED = "⏹ Stopped. A step that was already running may still finish."
 TURN_BUSY_REPLY = (
     "I'm still working on your previous message — send that again in a moment."
 )
@@ -2813,7 +2817,7 @@ class Orchestrator:
             # H414: a /btw side question asks beside the running work; it must not interrupt it.
             if (not observe_only and denied is None and code_interruptions.is_admitted_channel(channel)
                     and side_question_command_name(text) is None):
-                self._interrupt_for_channel_source(source, cross_channel=cross_channel)
+                self._interrupt_for_channel_source(source, cross_channel=cross_channel, principal=principal)
             form = pending_scope.enter_context(reply_form())    # H065: how the answer must be sent
             draft = (None if observe_only or denied is not None
                      else self._begin_channel_draft(channel, source, kwargs))
@@ -2962,9 +2966,10 @@ class Orchestrator:
             thread_id = f"{thread_id}:topic:{message_thread_id}"
         source = SessionSource(channel=channel, sender=sender, thread_id=thread_id)
         return self._interrupt_for_channel_source(
-            source, cross_channel=self.get_setting("memory.cross_channel_sessions", False))
+            source, cross_channel=self.get_setting("memory.cross_channel_sessions", False),
+            principal=self._channel_principal(channel, sender, chat_id))
 
-    def _interrupt_for_channel_source(self, source: SessionSource, *, cross_channel: bool) -> bool:
+    def _interrupt_for_channel_source(self, source: SessionSource, *, cross_channel: bool, principal=None) -> bool:
         from . import code_interruptions
         from .channels.session import build_session_key
 
@@ -2974,6 +2979,8 @@ class Orchestrator:
         selected = self.__dict__.get("_channel_sessions", {}).get(base)
         if selected is None and base == self._session_id_default:
             selected = base
+        if held_input.paused(self, selected, held_input.scope_for(principal)):
+            return False      # H060: the message waits, so it does not disturb one that was sent
         return code_interruptions.interrupt(str(selected or ""))
 
     async def channel_pending_handler(self, text: str, channel: str = "telegram", **kwargs) -> bool:
@@ -3417,6 +3424,9 @@ class Orchestrator:
             await asyncio.shield(session_commands.discard(self, sid))
             raise
         session_commands.follow(base, sid, prepared)   # G2: its loop and plan mode
+        if prepared.continues:
+            # H060: what waits unsent goes along; the pause too, unless this is a new conversation.
+            held_input.follow(self, base, sid, fresh=change.kind in {"new", "reset", "topic"})
         if base == self._session_id_default:
             self._session_id_default = sid
         record_new_session(base, sid, command="new" if change.kind == "topic" else change.kind)
@@ -3450,6 +3460,7 @@ class Orchestrator:
     async def _run_retry(self, retry, turn: Callable, out: "_ReplyOut") -> str:
         """Run a ``/retry``'s message as its own turn, in the session it was moved to. What
         is said about it comes last, also when the turn was stopped: the move stands."""
+        held_input.went_on(self, retry.session_id, held_input.scope_for(current_principal()))   # H060
         try:
             async with self.turn_lease(retry.session_id) as acquired:
                 return await turn() if acquired else await out.finish(turn_runtime.refusal_reply(TURN_BUSY_REPLY))
@@ -3493,6 +3504,22 @@ class Orchestrator:
             if WARMUP.warming:   # H677: named, so a slow first reply is not a mystery
                 logger.info("%s turn served while the local model is still warming up", channel)
             from .channels.session_lifecycle import note_session_activity
+            # H060: in a chat paused by a Stop the message waits; ``/queue send N`` runs as the
+            # message it names. No await between the answer and the registration below, so a
+            # Stop either finds this turn or comes before it.
+            entry = held_input.Entry(self, held_input.scope_for(current_principal()), text, surface=channel,
+                                     arrived=MESSAGE_ARRIVED.get())
+            waiting = None
+            if session_commands.retry_lead.get():
+                held_input.went_on(self, self.session_id, entry.scope)     # /retry is asked for by name
+            else:
+                waiting = entry.admit(self.session_id)
+            if waiting is not None:
+                return waiting.text
+            live = turn_interrupts.register(f"channel:{self.session_id}", self.session_id)
+            if live is not None:
+                live.began = True
+            text = entry.text
             from .turn_notices import open_turn_notices, reset_turn_notices
             from . import code_interruptions
             note_session_activity()
@@ -3518,17 +3545,18 @@ class Orchestrator:
                 outcome_sink.observe_progress(
                     lambda: draft.show_footer(describe_recalls(outcome_sink.recall())))
             try:
-                if draft is not None:
-                    async def push(token):
-                        note_session_activity()
-                        if not reply_is_literal():      # H065: a draft formats; this is sent whole
-                            await draft.push(token)
-                    reply = await self.handle_input_stream(text, channel, on_token=push)
-                else:
-                    reply = await self.handle_input(text, channel)
+                with entry.running():
+                    try:
+                        reply = await Orchestrator._channel_reply(self, entry, channel, draft)
+                    except asyncio.CancelledError:
+                        if not turn_interrupts.absorb(live):
+                            raise
+                        written = getattr(draft, "text", "") if getattr(draft, "started", False) else ""
+                        reply = (f"{written.rstrip()}\n\n" if written.strip() else "") + CHANNEL_STOPPED
                 if session_commands.retry_lead.get():
                     await session_commands.note_retry(self, self.session_id, session_commands.retry_lead.get())
             finally:
+                turn_interrupts.unregister(live)
                 recall = outcome_sink.recall() if outcome_sink is not None else []
                 if outcome_token is not None:
                     outcome_sink.close()
@@ -3550,6 +3578,27 @@ class Orchestrator:
                 logger.warning("%s turn produced no reply text; the sender is told", channel)
                 reply = outbound_safety.EMPTY_TURN_REPLY
             return self._with_channel_notices(reply, notices, recall=recall)
+
+    async def _channel_reply(self, entry, channel: str, draft):
+        """The model's part of a channel turn. A message that waited runs as it was written:
+        for the agent, and with the effort and skills, chosen then (H060)."""
+        from .channels.session_lifecycle import note_session_activity
+        from .llm.request_context import reasoning_scope
+
+        await entry.note_sent(self.session_id)
+        chosen = {} if entry.agent in ("", "jarvis") else {"agent_override": entry.agent}
+        if entry.options.get("preload_skills"):
+            chosen["preload_skills"] = tuple(entry.options["preload_skills"])
+        effort = entry.options.get("reasoning")
+        with reasoning_scope(effort) if effort else nullcontext():
+            if draft is None:
+                return await self.handle_input(entry.text, channel, **chosen)
+
+            async def push(token):
+                note_session_activity()
+                if not reply_is_literal():      # H065: a draft formats; this is sent whole
+                    await draft.push(token)
+            return await self.handle_input_stream(entry.text, channel, on_token=push, **chosen)
 
     @staticmethod
     def _with_channel_notices(reply, notices: list, *, recall: list | None = None) -> Optional[str]:
@@ -7266,9 +7315,8 @@ class Orchestrator:
 
         Stated cost of the floor: a reasoning turn longer than the turn lease's wait
         (``_TURN_LEASE_MAX_WAIT_SECONDS``) makes a second message on the same channel
-        session — ``/stop`` included — answer ``TURN_BUSY_REPLY`` until the deep turn
-        ends; the e-stop stays reachable through ``nerva estop`` and the API. Dispatching
-        the admin slash commands ahead of the lease is the named follow-up.
+        session answer ``TURN_BUSY_REPLY`` until the deep turn
+        ends. ``/stop`` and the other brakes do not wait for the lease (H060).
         """
         base = _finite_seconds(
             self.get_setting("agents.agent_timeout_seconds", DEFAULT_AGENT_TIMEOUT),

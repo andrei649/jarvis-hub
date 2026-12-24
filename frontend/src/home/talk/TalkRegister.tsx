@@ -83,7 +83,8 @@ export function TalkRegister(props: TalkRegisterProps) {
       reconnectChat={talk.reconnectChat} reconnectingChat={talk.reconnectingChat} reconnectKept={talk.reconnectKept} onReconnectChatChange={talk.onReconnectChatChange}
       draftInstance={talk.draftInstance} saveInterruptedText={talk.saveInterruptedText} onSaveInterruptedTextChange={talk.onSaveInterruptedTextChange}
       holdFollowups={talk.holdFollowups} heldFollowups={talk.heldFollowups} heldBusy={talk.heldBusy} holdAfterStop={talk.holdAfterStop} heldProblem={talk.heldProblem}
-      onHoldFollowupsChange={talk.onHoldFollowupsChange} onReleaseHeld={talk.onReleaseHeld} onDiscardHeld={talk.onDiscardHeld} />
+      onHoldFollowupsChange={talk.onHoldFollowupsChange} onReleaseHeld={talk.onReleaseHeld} onDiscardHeld={talk.onDiscardHeld}
+      hubHeld={talk.hubHeld} onSendHubHeld={talk.onSendHubHeld} />
   </>);
 
   if (variant === 'floating') {

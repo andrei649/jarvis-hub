@@ -1313,8 +1313,10 @@ class MemoryManager:
                 await self.conversation.clear()
             cp = getattr(self, "_checkpoint_mgr", None)
             if cp is not None and getattr(cp, "_conn", None) is not None:
+                from ..held_input import clear as clear_held
                 from .interrupted import clear
                 await asyncio.to_thread(clear, cp, session_id)
+                await asyncio.to_thread(clear_held, cp, session_id)     # H060: unsent words go too
 
     def _vector_count(self) -> Optional[int]:
         """Number of stored vectors, or None if the backend could not be reached.

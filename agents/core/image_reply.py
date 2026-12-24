@@ -11,7 +11,7 @@ import asyncio
 import json
 import logging
 
-from starlette.responses import StreamingResponse
+from starlette.responses import JSONResponse, StreamingResponse
 
 _PING_SECONDS = 10
 
@@ -69,6 +69,8 @@ async def _answer(turn, work, actor, turn_id, session, agent, instance):
     end = {"agent": agent, "session_id": session, "session_instance": instance}
     try:
         live = turn.live = turn_interrupts.register(actor, session, turn_id)
+        if live is not None:
+            live.began = True
         response = await work(turn)
         result = json.loads(response.body)
         if response.status_code == 200 and result.get("ok") is True:
@@ -105,6 +107,19 @@ async def _events(*args, agent):
             await asyncio.gather(task, return_exceptions=True)
 
 
+def _paused(orch, request, session, actor):
+    """H060: an image question cannot wait in a paused chat, so it is refused there, unsent."""
+    from .held_input import paused, scope_for
+    from .routers._deps import _web
+
+    if orch is None or not paused(orch, session or getattr(orch, "session_id", None),
+                                  scope_for(_web()._web_principal(request), actor)):
+        return None
+    return JSONResponse({"error": "Not sent: you stopped a reply in this chat, so new messages wait, and an image "
+                                  "question cannot. Resume the chat, then ask again."}, status_code=409,
+                        headers={"Cache-Control": "no-store"})
+
+
 async def respond(request, work, *, session, question, agent, saves):
     """Run *work* (an ``ImageTurn`` in, a JSON response out) for one image question.
 
@@ -114,9 +129,12 @@ async def respond(request, work, *, session, question, agent, saves):
     from .routers.chat_pending import http_actor
     from .turn_interrupts import TURN_ID_HEADER, turn_id_from
 
+    orch, actor = get_orch(), http_actor(request)
+    waits = _paused(orch, request, session, actor)
+    if waits is not None:
+        return waits
     if "x-nerva-reconnect" not in request.headers:
         return await work(ImageTurn(request))
-    orch, actor = get_orch(), http_actor(request)
     session = session or getattr(orch, "session_id", None)
     if orch is None or not session or not actor:
         return await work(ImageTurn(request))

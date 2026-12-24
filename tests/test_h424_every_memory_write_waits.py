@@ -1112,6 +1112,7 @@ NOT_MEMORY = {
     "agents/core/routers/workspace_chat.py: queue",
     "agents/core/skills/consolidation.py: ledger",
     "agents/core/skills/curator.py: self._run_store",
+    "agents/core/held_input.py: getattr(orch, 'intent_log', None)",      # H060: the signed log of stops and sends
     "agents/core/skills/switch_approval.py: intent_log",
     "agents/core/skills/taps.py: audit",
     "agents/core/todo_tool.py: TOOL_EVENTS",

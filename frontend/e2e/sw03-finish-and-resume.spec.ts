@@ -65,7 +65,7 @@ const TOKENIZER_WORDS = 'openaipublic.blob.core.windows.net';
 
 const composer = (page: Page) => page.locator('[data-composer]').first();
 const send = (page: Page) => page.locator('[data-composer-send]').first();
-const held = (page: Page) => page.locator('[data-staged="held-followups"]');
+const held = (page: Page) => page.locator('[data-staged="held-on-hub"] [data-held-message="held"]');   // H060
 const transcript = (page: Page) => page.locator('[data-transcript]');
 const asked = (page: Page) => transcript(page).locator('[data-turn="owner"] [data-turn-body]');
 const replies = (page: Page) => transcript(page).locator('[data-turn="reply"]');
@@ -164,7 +164,7 @@ test('a piece of work outlives a Stop, a killed hub and a missing model, and not
     await composer(page).fill(text);
     await send(page).click();
   }
-  await expect(held(page).locator('summary')).toHaveCount(2);
+  await expect(held(page)).toHaveCount(2);
   await attach(page, LATER);
   await composer(page).fill(DRAFT);
   const stopped = page.waitForResponse(response => new URL(response.url()).pathname === '/chat/interrupt');
@@ -192,7 +192,7 @@ test('a piece of work outlives a Stop, a killed hub and a missing model, and not
   await workshop.close();
 
   // The open tab still has everything that was not sent, the file too.
-  await expect(held(page).locator('summary')).toHaveCount(2);
+  await expect(held(page)).toHaveCount(2);
   await expect(composer(page)).toHaveValue(DRAFT);
   await expect(page.locator('.office-attached')).toContainText(LATER.name);
   await expect(page.locator('.office-attached')).toContainText('water: 90');
@@ -207,15 +207,14 @@ test('a piece of work outlives a Stop, a killed hub and a missing model, and not
     expect(now.others).toBe(since.others);
     return now;
   };
-  await held(page).locator('summary').first().click();
-  await expect(held(page)).toContainText(FIRST);
-  await held(page).getByRole('button', { name: 'Send this follow-up' }).click();
+  await held(page).filter({ hasText: FIRST }).getByRole('button', { name: 'Send this message' }).click();
   const released = await oneMore(FIRST, before);
-  await expect(held(page).locator('summary')).toHaveCount(1);
+  await expect(held(page)).toHaveCount(1);
   await expect(composer(page)).toHaveValue(DRAFT);
   await expect(page.getByText('Unsent text saved', { exact: true })).toBeVisible();
 
-  // The tab is closed and the chat opened again: the saved words are there, the rest is in the copy.
+  // The tab is closed and the chat opened again: the saved words and the waiting question come from
+  // the hub, the draft is in the copy.
   await page.close();
   page = await context.newPage();
   await page.goto('/v2/chat', { waitUntil: 'domcontentloaded' });
@@ -228,15 +227,13 @@ test('a piece of work outlives a Stop, a killed hub and a missing model, and not
   await recovery.getByLabel('Local passphrase').fill(PASSPHRASE);
   await recovery.getByRole('button', { name: 'Unlock' }).click();
   await expect(recovery.getByRole('textbox', { name: 'Saved draft' })).toHaveValue(DRAFT);
-  const waiting = recovery.getByRole('textbox', { name: 'Held follow-up 1' });
-  await expect(waiting).toHaveValue(SECOND);
+  await expect(recovery.getByRole('textbox', { name: /^Held follow-up/ })).toHaveCount(0);
   await expect(recovery).toContainText('These attachments of the draft are lost.');
   await expect(recovery.getByRole('listitem')).toHaveText([LATER.name]);
-  const text = await waiting.inputValue();
   await recovery.getByRole('button', { name: 'Close' }).click();
   expect((await seen()).questions).toEqual(released.questions);   // opening it again asked nothing
-  await composer(page).fill(text);
-  await send(page).click();
+  await expect(held(page)).toHaveCount(1);
+  await held(page).filter({ hasText: SECOND }).getByRole('button', { name: 'Send this message' }).click();
   const caught = await oneMore(SECOND, released);
 
   // The program that serves the model ends. The chat says so and offers what to do; nothing else is asked.

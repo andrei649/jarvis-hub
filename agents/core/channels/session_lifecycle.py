@@ -15,8 +15,8 @@ from contextlib import AsyncExitStack, asynccontextmanager, contextmanager
 from datetime import UTC, datetime
 from time import time
 
-from .. import session_commands
-from ..commands import side_question_command_name
+from .. import held_input, session_commands
+from ..commands import MESSAGE_ARRIVED, side_question_command_name
 from ..paths import data_path
 from ..session_runtime import carry_choices
 from ..turn_runtime import SessionState, TurnStopped, note_turn_progress, refusal_reply
@@ -125,9 +125,12 @@ class ChannelSessionLifecycle:
 
     def _unanswered(self, session: str) -> bool:
         """Whether *session* holds nothing a person wrote: it is empty, or has only messages
-        Nerva sent. A reset by time passes it over. There is nothing to forget in it, each
+        Nerva sent. A reset by time passes it over, as it does one where messages wait unsent
+        (H060): those are still the person's to send. There is nothing to forget in it, each
         sweep would otherwise open one more conversation for a silent chat, and an answer to
         the last of those messages must still find it."""
+        if held_input.unfinished(self.orch, session):
+            return True
         conversation = self._conversation()
         turns = (getattr(conversation, "sessions", None) or {}).get(session)
         if turns is not None:
@@ -302,6 +305,8 @@ class ChannelSessionLifecycle:
                     # message Nerva sent is not one.
                     self._follow(current, selected, source.channel,
                                  once=text is not None and current_principal().admin is True)
+                    held_input.follow(self.orch, str(current), str(selected), fresh=explicit,      # H060
+                                      messages=current != self.orch._session_id_default)
                 yield selected, current, (fresh.text if fresh else "") if explicit else None
 
     async def append(self, source: SessionSource, text: str, *, shared: bool, channel: str | None) -> bool:
@@ -377,12 +382,16 @@ class ChannelSessionLifecycle:
         none_yet = {
             "steer": "No turn is running in this conversation right now; send your message directly.",
             "bg": "No background task here. Use /bg <instruction> to start one.",
+            "queue": "Nothing waits in this chat.",
         }.get(name, "There is no conversation here to ask about yet.")
         state = self.store.state(base)
         default = self.orch._session_id_default
         selected = self.orch._channel_sessions.get(base)
         if selected is None:
             selected = self.session_key(base, state, shared=shared)
+        if name == "stop":
+            # H060: also for a chat whose first message is still on its way to its turn.
+            held_input.stopped_now(selected, MESSAGE_ARRIVED.get())
         sessions = getattr(getattr(self.orch.memory, "conversation", None), "sessions", {})
         if selected not in sessions and side_question_command_name(text) in {"approve", "deny"}:
             # H065: what waits for the owner is not about this conversation; the owner may
@@ -392,7 +401,8 @@ class ChannelSessionLifecycle:
         if selected not in sessions:
             known = state.active or selected == default or base in self.orch._channel_sessions
             if not known or not await self.orch.memory.resume_session(selected):
-                if name != "agents":
+                # H060: the emergency stop and its release answer from any chat.
+                if name not in {"agents", "stop", "pause", "resume"}:
                     return none_yet
                 selected = default
         return await self.orch._run_side_question(selected, text, source.channel)
@@ -449,6 +459,10 @@ class ChannelSessionLifecycle:
                 self.orch._channel_sessions[base] = selected
                 if prepared.continues:
                     self._follow(actual, selected, source.channel, once=True)
+                    # H060: so does what waits unsent, and the pause. The owner's own shared
+                    # conversation keeps its messages: the desktop still shows it.
+                    held_input.follow(self.orch, str(actual), str(selected),
+                                      messages=actual != self.orch._session_id_default)
                 else:
                     session_commands.follow(str(actual), str(selected), prepared, channel=source.channel)
                 if prepared.retry is None:

@@ -47,6 +47,8 @@ import { hasDesktopBridge, notifyDesktopConversation, showFloatingChat, useDeskt
 import { useListeningIndicator } from './listening';
 import { SessionRecovery } from './session-recovery';
 import { ChatSessionDialog, type ChatCommand } from './chat-session-dialog';
+import { useHeldOnHub } from './home/talk/held-on-hub';
+import { HubRefusal, postStop, stopWhenBack } from './stop-turn';
 import { CHAT_RECIPIENT_KEY, CHAT_SESSION_KEY, endPopout, hadChat, isPopout, noteChatOwner, readChatView, savedReconnect, saveReconnect, saveSelection, sessionChange, startsNewChat, windowInstance, windowCommand } from './chat-window';
 import { floatingChat, popOutChat, popoutProblem, receivePopout, type PopoutProblem } from './chat-popout';
 import { chatIsMissing, watchChat } from './session-presence';
@@ -308,6 +310,10 @@ function App({ floating = false }: {
   const sessionGeneration = useRef(0);
   const sessionInstance = useRef<string | null>(null);
   const [activeInstance, setActiveInstance] = useState<string | null>(null);
+  const [heldIdentity, setHeldIdentity] = useState(0);
+  const hubHeld = useHeldOnHub(activeSessionId, activeInstance, !demo, heldIdentity);   // H060
+  const hubHeldNow = useRef(hubHeld);
+  hubHeldNow.current = hubHeld;
   const [unconfirmed,setUnconfirmed] = useHistoryRecovery();
   const [chatCommand,setChatCommand] = useState<ChatCommand|null>(null);
   const [windowNotice, setWindowNotice] = useState<PopoutProblem|'retry'|'updated'|'opened'|'held'|'away'|null>(null);
@@ -430,6 +436,7 @@ function App({ floating = false }: {
       if (next === credential) return;
       credential = next;
       updateHeld(() => []);
+      setHeldIdentity(value => value + 1);
       setHeldProblem(null);
       holdAfterStop.current = false;
       recoveryAttempt.current++;
@@ -943,6 +950,7 @@ function App({ floating = false }: {
     const reconnectTurn = !!resumed || (reconnectChat && secureRandom && !demo);
     const savePartial = saveInterruptedText && ordinaryTextTurn && !text.trimStart().startsWith('/');
     const streamBody = image ? image.body : { message: text, agent: turnAgent, tool_events: true,
+      ...(released?.hub ? { held_id: released.hub } : {}),
       ...(source==='typed' && directReply && !text.trim().startsWith('/') ? { reasoning: 'none' } : {}),
       ...(excerpts?.length ? { attachments: excerpts } : {}),
       ...(onAdmitted && excerpts?.length ? { require_full_attachments: true } : {}),
@@ -952,11 +960,24 @@ function App({ floating = false }: {
       ...(history ? { history_reference: history.reference } : {}),
       ...(cloudHistory ? { cloud_history: cloudHistory } : {}),
       ...(requestedSession ? { session_id: requestedSession, expected_session_instance: requestedInstance } : {}) };
+    // H060: the hub did not run this message. It waits there, or it was sent before.
+    const notRun = (receipt: { state?: string }, said: string) => {
+      const kept = receipt.state === 'held' || receipt.state === 'already_held';
+      const line = { role: 'agent', who: 'system', role_label: '', ts: fmtTimeShort(new Date()), text: said };
+      setMessages(messages => [...messages.filter(message => message._turnId !== id &&
+        // A message the hub neither ran nor kept stays readable here.
+        (message._draftTurnId !== id || (!kept && !released && !onAdmitted))), ...(kept ? [] : [line])]);
+      if (submission === lastTypedSubmit.current) lastTypedSubmit.current = { text: '', at: 0 };
+      reportReference(false);
+      hubHeldNow.current.refresh();
+      settle(source === 'voice' ? said : '');
+    };
     const refusedSession = (replaced: boolean) => {
       if (source === 'voice') voiceRef.current?.refuse?.('This chat was replaced or removed, so what you said was not sent. Open a chat and say it again.');
       reportReference(false);
       if (submission===lastTypedSubmit.current) lastTypedSubmit.current={text:'',at:0};
-      if (released && samePrincipal()) {
+      if (released?.hub) hubHeldNow.current.refresh();
+      else if (released && samePrincipal()) {
         updateHeld(items => items.includes(released) ? items : [...items, released].sort((a,b) => a.id-b.id));
         setHeldProblem('stale');
       }
@@ -1012,6 +1033,9 @@ function App({ floating = false }: {
         updateBubble(message=>({...message,tools:mergeToolEvent(message.tools,evt.event)}));
       } else if (evt.type === 'outcome_progress') {
         if (id === latestTextTurn.current) setCurrentOutcome(turnOutcome(evt.outcome));
+      } else if (evt.type === 'end' && evt.held && typeof evt.held === 'object') {
+        if (typeof evt.session_id === 'string' && !requestedSession) selectSession(evt.session_id, undefined, false, evt.session_instance);
+        notRun(evt.held, typeof evt.text === 'string' ? evt.text : '');
       } else if (evt.type === 'end' && evt.image) {
         const ts = fmtTimeShort(new Date());
         let shown: any;
@@ -1141,6 +1165,11 @@ function App({ floating = false }: {
       if(!closed && epoch===turnEpoch.current && id===latestTextTurn.current)setCurrentOutcome(null);
       if (requestedSession && err?.status===409 && err?.body?.error==='session_replaced') { refusedSession(true); return; }
       if (requestedSession && err?.status===404 && err?.body?.error==='session_not_found') { refusedSession(false); return; }
+      if (released?.hub && err?.status === 409 && err?.body?.detail === 'held_message_changed') {
+        notRun({}, lang === 'ro' ? 'Mesajul reținut s-a schimbat pe hub, așa că nu a fost trimis. Verifică lista de mai jos.'
+          : 'The held message changed on the hub, so it was not sent. Check the list below.');
+        return;
+      }
       if (err?.reconnectEnd === 'moved') {
         settle('');
         markIncomplete(lang === 'ro' ? 'Răspunsul continuă în altă fereastră.' : 'This reply continues in another window.');
@@ -1206,7 +1235,7 @@ function App({ floating = false }: {
         : '⚠ No reply — the model backend is unreachable or no model is loaded. Load a model (Settings › Model setup), or turn the demo sample on from search (Ctrl K) to preview the interface.' }]);
       settle('');
     });
-  }).finally(() => { if (!demo) { void showSavedReplies(); notifyDesktopConversation(); chatClaim.current?.changed(); } }), [t, activeId, agents, recipientReady, runMock, demo, thinking, selectSession, lang, clearRecipient, reconnectChat, saveInterruptedText, updateHeld, warnReplacement, acceptsSnapshot, showSavedReply, showSavedReplies]);
+  }).finally(() => { if (!demo) { hubHeldNow.current.refresh(); void showSavedReplies(); notifyDesktopConversation(); chatClaim.current?.changed(); } }), [t, activeId, agents, recipientReady, runMock, demo, thinking, selectSession, lang, clearRecipient, reconnectChat, saveInterruptedText, updateHeld, warnReplacement, acceptsSnapshot, showSavedReply, showSavedReplies]);
 
   /** Continues the replies of this conversation that no page is reading: after a reload, or when
    *  the window that had them closed. One that another page still reads is offered, not taken. */
@@ -1362,18 +1391,30 @@ function App({ floating = false }: {
       turn.markStop(confirmed);
     };
     turn.stopTimeout=window.setTimeout(()=>{interrupt.abort();finish(turn.stopConfirmed===true);},2500);
-    void apiFetchOnce('/chat/interrupt',{method:'POST',body:{turn_id:turn.wireTurnId},admin:turn.admin,signal:interrupt.signal})
-      .then(async response=>{
-        if(!response.ok)return false;
-        const answer=await response.json();
-        return answer?.ok===true && Number.isInteger(answer.interrupted) && answer.interrupted>0;
-      }).catch(()=>false).then(confirmed=>{
+    const stop = (signal?: AbortSignal) => postStop(turn.wireTurnId, turn.admin, signal).then(result => {
+      if (result.held) hubHeldNow.current.refresh();
+      return result.stopped;
+    });
+    void stop(interrupt.signal).catch(error => {
+        // No answer from the hub. It goes on with a reply nobody reads, so the Stop is offered
+        // again until it answers (H060); a page that closes meanwhile gives that up.
+        if (error instanceof HubRefusal || demo) return false;
+        void stopWhenBack(stop).then(stopped => {
+          if (stopped !== null) setMessages(messages => messages.map(message => message._turnId === id ? { ...message,
+            _turnNotice: lang === 'ro'
+              ? stopped ? 'Hubul a răspuns din nou și a oprit răspunsul. Un pas deja început se poate totuși încheia.'
+                : 'Hubul a răspuns din nou; nu mai era nimic de oprit. Verifică istoricul și activitatea.'
+              : stopped ? 'The hub answered again and stopped this reply. An already running step may still finish.'
+                : 'The hub answered again; there was nothing left to stop. Check history and activity.' } : message));
+        });
+        return false;
+      }).then(confirmed=>{
         if(epoch!==turnEpoch.current || textTurns.current.get(id)!==turn)return;
         if(confirmed){turn.stopConfirmed=true;return;} // wait for a queued terminal end
         if(turn.stopTimeout)clearTimeout(turn.stopTimeout);
         turn.stopTimeout=window.setTimeout(()=>finish(false),250);
       });
-  },[holdFollowups]);
+  },[holdFollowups, demo, lang]);
   // Whom the owner may choose: the hub's roster offers them (selectableChatAgents); without that
   // roster, Jarvis alone — App's own default, which needs none (runTurn and submit take it so). The
   // To reads the same rule (home/talk/RecipientPicker.tsx recipientChoosable) to hold its switch.
@@ -1449,12 +1490,27 @@ function App({ floating = false }: {
       if (text.trim()) {
         if (!activeId || recipientPrincipalAtChoice.current !== recipientPrincipal()) { setHeldProblem('stale'); return false; }
         const principal = recipientPrincipal();
-        updateHeld(items => [...items, { id: ++heldSerial.current, text, agent: activeId, session: sessionId.current, instance: sessionInstance.current,
-          samePrincipal: () => recipientPrincipal() === principal, originTurn: latestTextTurn.current }]);
-        holdAfterStop.current = false;
-        setHeldProblem(null);
-        return true;
+        const inThisTab = { text, agent: activeId, session: sessionId.current, instance: sessionInstance.current,
+          samePrincipal: () => recipientPrincipal() === principal, originTurn: latestTextTurn.current };
+        const keepHere = () => {
+          updateHeld(items => [...items, { id: ++heldSerial.current, ...inThisTab }]);
+          holdAfterStop.current = false;
+          setHeldProblem(null);
+          return true;
+        };
+        // The hub keeps it for every window (H060). A chat it has not named yet, an older hub or
+        // one out of reach leaves it in this tab.
+        if (!inThisTab.session || !inThisTab.instance || !hubHeldNow.current.list) return keepHere();
+        return hubHeldNow.current.hold(text, activeId).then(kept => {
+          if (kept === null) return keepHere();
+          if (kept) { holdAfterStop.current = false; setHeldProblem(null); }
+          return kept;
+        });
       }
+    }
+    if (!demo && !releasing && hubHeldNow.current.list?.paused && (vision || excerpts?.length || options)) {
+      setHeldProblem('unsupported');      // it cannot wait on the hub, which would refuse it
+      return false;
     }
     const history = options && 'reference' in options ? options : undefined;
     if (recipientSelected.current && recipientPrincipalAtChoice.current !== recipientPrincipal()) { clearRecipient({ reason: 'signin' }); return false; }
@@ -1536,6 +1592,20 @@ function App({ floating = false }: {
     updateHeld(items => [...items, question]);
     void releaseHeld(question.id);
   }, [unanswered, updateHeld, releaseHeld]);
+  /** H060: sends one message the hub keeps. The hub decides whether it still waits, once. */
+  const sendHubHeld = useCallback(async (hub: string): Promise<boolean> => {
+    const { list } = hubHeldNow.current;
+    const item = list?.items.find(entry => entry.id === hub && entry.state === 'held');
+    if (!item || !list || list.session !== sessionId.current || list.instance !== sessionInstance.current) return false;
+    if (item.agent !== activeId || turnBusy.current || textTurns.current.size > 0 || !!thinking || reconnectingTurns.size > 0) {
+      setHeldProblem(item.agent !== activeId ? 'stale' : 'busy');
+      return false;
+    }
+    setHeldProblem(null);
+    const principal = recipientPrincipal();
+    return await submit(item.text, undefined, undefined, false, undefined, { id: -1, hub, text: item.text, agent: item.agent,
+      session: list.session, instance: list.instance, samePrincipal: () => recipientPrincipal() === principal, originTurn: -1 }) === true;
+  }, [activeId, thinking, reconnectingTurns, submit]);
   // Hands-free voice loop: mic → local Whisper → runTurn → speak the reply, repeat.
   const voice = useVoice({ lang: voiceCfg.lang === 'auto' ? lang : voiceCfg.lang, mode: voiceCfg.mode, ttsSource: voiceCfg.tts, micMuted: trust.mic === 'off', barge: voiceCfg.barge === 'on', wakeWord: voiceCfg.wake === 'on', onTurn: (text:string)=>runTurn(text,'voice') });
   useListeningIndicator(demo, voice.active && voice.micLive !== false);   // H222: the tray says when Nerva is listening
@@ -1909,7 +1979,7 @@ function App({ floating = false }: {
     holdAfterStop: holdAfterStop.current,
     heldBusy: !!thinking || textTurns.current.size > 0 || turnBusy.current || reconnectingTurns.size > 0,
     heldProblem, onHoldFollowupsChange: enabled => { holdEnabledNow.current = enabled; setHoldFollowups(enabled); if (!enabled) holdAfterStop.current = false; setHeldProblem(null); },
-    onReleaseHeld: releaseHeld, onDiscardHeld: id => { updateHeld(items => items.filter(item => item.id !== id)); setHeldProblem(null); },
+    hubHeld, onSendHubHeld: sendHubHeld, onReleaseHeld: releaseHeld, onDiscardHeld: id => { updateHeld(items => items.filter(item => item.id !== id)); setHeldProblem(null); },
     motion, demo, agent: activeId, agents, recipientStatus, sessionId: activeSessionId || '', selectedTurn: !demo,
     outcome: currentOutcome, unanswered: unanswered && { turn: unanswered.turn, acted: unanswered.acted, resend: !!unanswered.question }, onAskAgain: askAgain, power, projectForChat, onProjectReviewed: () => setProjectForChat(null),
     workshopCard, onDismissWorkshopCard: () => setWorkshopCard(null),

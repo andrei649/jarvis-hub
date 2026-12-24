@@ -1828,10 +1828,11 @@ A stored value that is not in range is read as the default, never as unlimited. 
 status` shows the places in use.
 
 Outside this number, on purpose: commands answered without a model (`/status`, `/stop`,
-`/pause`, `/approvals`, `/steer`, `/goal stop` and the others in `CONTROL_COMMANDS`,
+`/pause`, `/queue`, `/approvals`, `/steer`, `/goal stop` and the others in `CONTROL_COMMANDS`,
 `agents/core/commands.py`), so a full hub can still be inspected and stopped; and `/btw` side
 questions, of which two run at the same time beside the cap. A command is still answered after
-the message its own chat is working on. Sub-agents, autonomy jobs and Nerva Workspace are not
+the message its own chat is working on, except `/stop`, `/pause`, `/resume`, `/queue`, `/approve`,
+`/deny`, `/btw`, `/steer` and `/agents`, which are answered beside it. Sub-agents, autonomy jobs and Nerva Workspace are not
 conversation turns and keep their own limits.
 
 **`sessions.stale_turn_seconds`** (default 1800; 0 = off, else 60..86400). A turn that showed

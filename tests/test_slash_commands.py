@@ -215,8 +215,10 @@ async def test_the_telegram_owner_is_the_admin_principal_and_a_guest_is_not(esto
 
     reply = await orch.channel_handler("/resume", channel="telegram", chat_id=1, sender="7")
     assert "owner command" in reply
-    assert seen["principal"].admin is False
     assert estop_state["engaged"] is not None  # the guest changed nothing
+    # H060: the refusal comes before any turn; their next message shows who they are.
+    await orch.channel_handler("hello", channel="telegram", chat_id=1, sender="7")
+    assert seen["principal"].admin is False
 
     # An explicit owner may still administer the configured group destination.
     reply = await orch.channel_handler("/resume", channel="telegram", chat_id=-500, sender="42")
@@ -237,9 +239,9 @@ async def test_group_destination_does_not_make_a_stranger_an_admin(estop_state, 
     orch.channels["telegram"].allowed_users = allowed
     reply = await orch.channel_handler("/pause", channel="telegram", chat_id=-500, sender="7")
     assert "owner command" in reply
-    assert seen["principal"].admin is False
     assert estop_state["engaged"] is None
     assert await orch.channel_handler("hello", channel="telegram", chat_id=-500, sender="7") == "model reply"
+    assert seen["principal"].admin is False
 
 
 @pytest.mark.asyncio
@@ -313,6 +315,7 @@ def test_the_default_registry_names_the_first_wave(monkeypatch, tmp_path):
         "pet", "hatch", "skin",        # H214/H238/H590/H052/H591: Petdex, Hatch-a-Pet & CLI skins (owner)
         "commands",                    # H079: paginated, caller-filtered discovery
         "steer",                       # H395: mid-turn owner guidance
+        "queue",                       # H060: what waits unsent after a Stop, an owner command
         "blueprint", "suggestions",    # H458: ready-made automations, owner commands
         "sethome", "channels",         # H062: the home channel and channel names, owner commands
         "model", "reasoning",          # H076: the model and effort of a message or conversation

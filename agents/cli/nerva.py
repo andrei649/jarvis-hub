@@ -9624,6 +9624,9 @@ def cmd_chat(ns: argparse.Namespace, ctx: Context) -> int:
             (reply or {}).get("pending_approvals") if isinstance(reply, dict) else None)
         observed_pending = list(pending)
         refusal = _not_an_answer(answer)
+        if refusal is None and isinstance(reply, dict) and isinstance(reply.get("held"), dict):
+            # H060: the hub's receipt for a message it did not run, not the model's answer.
+            refusal = "the message was not run: " + _plain(answer, 300)
         queued = bool(pending or pending_unreadable or "approval_required" in observed_stops
                       or (refusal and "approval" in refusal))
         incomplete = bool(refusal or queued or not answer.strip() or observed_stops or stops_unreadable)

@@ -258,7 +258,7 @@ test('stopping one pending reply targets its wire ID and leaves the other reply 
     await expect(stop).toHaveCount(1);
     expect(ids.get('first')).toMatch(/^[a-f0-9]{32}$/);
     expect(ids.get('second')).not.toBe(ids.get('first'));
-    expect(interrupted).toEqual([{ turn_id: ids.get('first') }]);
+    expect(interrupted).toEqual([{ turn_id: ids.get('first'), hold: true }]);
   } finally {
     release();
   }

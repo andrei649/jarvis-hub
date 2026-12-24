@@ -29,11 +29,14 @@ paste                  bracketed paste: a multi-line paste is one draft, not N t
 Client commands (never sent to the hub): ``/edit``, ``/image PATH``, ``/paste-image``,
 ``/switch [N|id|new]`` (your sessions, ``GET /sessions``), ``/model [N|id]`` (the hub's
 local models; switching is the owner's admin route and is refused otherwise),
-``/queue [clear|drop N]``, ``/copy`` (the last answer, OSC 52), ``/where`` (directory, git
+``/queue [clear|drop N|send N|hold TEXT|resume]``, ``/copy`` (the last answer, OSC 52), ``/where`` (directory, git
 branch, battery), ``/keys``, ``/exit``. Everything else — ``/help``, ``/recap``,
 any hub command — goes to the hub as a message, where the command plane judges it.
 
-A message typed while a turn runs is queued and sent, in order, when the turn ends.
+A message typed while a turn runs is queued and sent, in order, when the turn ends. After
+Ctrl+C the hub keeps what is sent to that conversation unsent (H060): each message is answered
+with its number, ``/queue`` lists them, ``/queue send N`` sends one and ``/queue resume`` lets
+new messages run again. An older hub has no such list; there the messages wait here.
 
 H223 — the turn is streamed (``POST /chat/stream``): the answer is drawn line by line as
 its tokens arrive, with a one-line tool trail, while the prompt stays open. The turn's
@@ -77,7 +80,8 @@ LOCAL_COMMANDS: dict[str, str] = {
     "/preload": "show selected preload skills; /preload clear removes them",
     "/model": "list the hub's local models; /model N or /model <id> switches the hub (owner only); "
               "/model status, default, --once or <provider>:<model> are this conversation's",
-    "/queue": "messages waiting for the running turn; /queue clear, /queue drop N, /queue edit N",
+    "/queue": "messages waiting here for the running turn (/queue clear, drop N, edit N) and unsent on the hub "
+              "(/queue send N, drop #N, hold <message>, resume)",
     "/copy": "copy the last answer to the clipboard (OSC 52; the terminal must allow it)",
     "/where": "this terminal: working directory, git branch and battery",
     "/keys": "the keyboard reference",
@@ -106,6 +110,10 @@ COPY_LIMIT = 64_000
 BATTERY_WARN = 15
 BATTERY_POLL_SECONDS = 60.0
 EXIT_ARM_SECONDS = 3.0
+#: H060: how long a Stop that found no hub is offered to it again, and how often. The hub
+#: keeps a reply nobody reads for longer, so it would go on writing.
+STOP_RETRY_SECONDS = 300.0
+STOP_RETRY_EVERY = 2.0
 #: Tab asks the hub for ``@file:`` paths with this budget; an unreachable hub is not
 #: asked again for COMPLETION_BACKOFF seconds, so Tab never freezes the prompt.
 COMPLETION_TIMEOUT = 1.0
@@ -630,7 +638,7 @@ class Repl:
                      "it finishes on its own")
             return
         try:
-            reply = self.ctx.client().post("/chat/interrupt", body)
+            reply = self._post_stop(body)
         except HubError as exc:
             if isinstance(exc, HubUnavailable):
                 # H177: the reply may be waiting for the connection to come back; that wait ends here.
@@ -638,7 +646,10 @@ class Repl:
                     if self.inflight is not None and self.inflight.get("turn_id") == turn.get("turn_id"):
                         self.inflight["stopped"] = True
                 self.say("no hub is reachable, so the turn was not stopped there; "
-                         "this terminal no longer waits for a lost connection")
+                         "this terminal no longer waits for a lost connection"
+                         + (" and offers the Stop again until the hub answers" if body.get("turn_id") else ""))
+                if body.get("turn_id"):          # a session alone could name a later turn by then
+                    threading.Thread(target=self._stop_later, args=(body,), name="nerva-chat-stop", daemon=True).start()
             elif exc.status in (404, 405):
                 self.say("this hub cannot stop a turn; it will finish on its own")
             elif exc.status in (401, 403):
@@ -655,13 +666,55 @@ class Repl:
                 kept = [ask for ask in self.asks if ask[0] != "question"]
                 self.asks.clear()
                 self.asks.extend(kept)
-                held = len(self.queue)
+                on_hub = reply.get("held") is True
+                held = 0 if on_hub else len(self.queue)
                 self.queue_held = held > 0
             self.say("(stopping the turn… a step that is already running may still finish)")
+            if on_hub:
+                self.say("(new messages in this conversation wait unsent on the hub: /queue lists them, "
+                         "/queue send N sends one, /queue resume lets new ones run again)")
             if held:
                 self.say(f"({held} queued message(s) held: Enter sends them, /queue clear drops them)")
         else:
             self.say("(nothing to stop: the turn had already finished)")
+
+    def _post_stop(self, body: dict[str, Any]) -> Any:
+        """Stop the turn and hold what comes after it; an older hub knows only the first."""
+        from .client import HubError
+
+        client = self.ctx.client()
+        try:
+            return client.post("/chat/interrupt", {**body, "hold": True})
+        except HubError as exc:
+            if exc.status != 422:
+                raise
+            return client.post("/chat/interrupt", body)
+
+    def _stop_later(self, body: dict[str, Any]) -> None:
+        """H060: the hub was out of reach when the turn was stopped here, and it goes on with a
+        reply nobody reads. Offer it the same Stop until it answers."""
+        from .client import HubError, HubUnavailable
+
+        until = time.monotonic() + STOP_RETRY_SECONDS
+        while not self.stopped and time.monotonic() < until:
+            time.sleep(STOP_RETRY_EVERY)
+            try:
+                reply = self._post_stop(body)
+            except HubUnavailable:
+                continue
+            except HubError as exc:
+                self.say(f"(the hub answers again but refused the Stop (HTTP {exc.status}); the turn may still be running)")
+                return
+            count = reply.get("interrupted") if isinstance(reply, dict) else None
+            if type(count) is int and count > 0:
+                self.say("(the hub answers again: the turn was stopped there"
+                         + ("; new messages wait unsent on the hub, /queue lists them)" if reply.get("held") is True
+                            else ")"))
+            else:
+                self.say("(the hub answers again: there was no turn left to stop. It may have finished, "
+                         "so check the conversation)")
+            return
+        self.say("(the turn could not be stopped: the hub did not answer. It may still finish there)")
 
     # client commands --------------------------------------------------------
     def local(self, line: str) -> None:
@@ -793,6 +846,17 @@ class Repl:
     def queue_command(self, rest: str) -> None:
         from .nerva import _plain
 
+        verb, _, words = rest.partition(" ")
+        words = words.strip()
+        if verb in ("send", "hold", "resume"):      # the hub's own list (H060)
+            self.submit(f"/queue {rest}")
+            return
+        if verb == "drop" and (words.startswith("#") or (words.isdigit() and int(words) > len(self.queue))):
+            self.submit(f"/queue drop {words}")
+            return
+        if not rest:
+            self.waiting_lines()
+            return
         with self._lock:
             if rest == "clear":
                 dropped = len(self.queue)
@@ -822,10 +886,33 @@ class Repl:
                 else:
                     self.say("usage: /queue drop N")
                 return
-            if not self.queue:
-                self.say("nothing queued")
-            for index, item in enumerate(self.queue, 1):
-                self.say(f"  {index}. {_plain(item.message, 100)}")
+        self.say("usage: /queue [clear|drop N|edit N|send N|hold <message>|resume]")
+
+    def waiting_lines(self) -> None:
+        """What waits in this terminal for the running turn, then what waits unsent on the hub."""
+        from .client import HubError
+        from .nerva import _plain
+
+        with self._lock:
+            here = [f"  {index}. {_plain(item.message, 100)}" for index, item in enumerate(self.queue, 1)]
+            session = self.session_id
+        hub: Any = None
+        if session:
+            with contextlib.suppress(HubError):           # an older hub, or none
+                hub = self.ctx.client().get(f"/chat/held?session_id={quote(session, safe='')}")
+        items = [item for item in (hub.get("items") or [] if isinstance(hub, dict) else []) if isinstance(item, dict)]
+        for line in here:
+            self.say(line)
+        if isinstance(hub, dict) and hub.get("paused") is True:
+            self.say("this conversation is paused since you stopped a reply: new messages wait. /queue resume lets them run")
+        for item in items:
+            cut = " (was sent, its reply was cut off: check what it did; it is not sent again)" \
+                if item.get("state") == "unconfirmed" else ""
+            self.say(f"  #{_plain(item.get('number'), 10)} on the hub{cut}: {_plain(item.get('text'), 100)}")
+        if items:
+            self.say("/queue send N sends one, /queue drop #N removes it")
+        elif not here:
+            self.say("nothing queued")
 
     def switch(self, rest: str) -> None:
         from .chat_prompts import card_safe

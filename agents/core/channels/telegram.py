@@ -2444,6 +2444,8 @@ class TelegramChannel(ChannelAdapter):
                 # H065: an approval never waits behind a side question's model call.
                 lane = ("approval" if side_question in {"approve", "deny"}
                         else "background" if side_question in {"bg", "agents"}
+                        # H060: a stop never waits behind the turn it stops, nor behind a /btw.
+                        else "control" if side_question in {"stop", "pause", "resume", "queue"}
                         else "side-question" if side_question else "refused")
                 self._lanes.submit((lane, chat_id), lambda: run(False))
             return

@@ -30,7 +30,9 @@ that the model answers is an exchange.
 | `/save` | Write the conversation, with known secrets removed, to a JSON file under `reports/` in the data folder. On Telegram the file is also sent to the chat as a document. With the Action Kernel on, it first asks for your approval; see below. |
 | `/usage`, `/insights [days]` | What this conversation used; totals for the last days (7 unless you say, at most 30). No model is called. |
 | `/rollback`, `/rollback ID` | List checkpoints, preview a restore. `--execute` asks for an approval; nothing is restored before you approve it. |
-| `/resume` | Lifts the emergency stop. It does not switch conversations: use `/open`. |
+| `/stop [reason]` | Engages the emergency stop, ends the reply being written in this conversation and pauses it: [what you write next waits](chat-reconnect.md#after-stop-new-messages-wait). It does not wait for that reply. `/pause` engages the emergency stop only. |
+| `/queue` | The messages that wait unsent here. `/queue send N` sends one, once; `/queue drop N` removes it; `/queue hold <message>` keeps one unsent; `/queue resume` lets new messages run again. |
+| `/resume` | Lifts the emergency stop and the pause of this conversation. It sends nothing that waits. It does not switch conversations: use `/open`. |
 
 - **Nothing is edited in place.** `/undo N`, `/retry`, `/branch` and `/compress` write what
   they keep into a new session and switch to it, so `/open` with the old id takes you back.

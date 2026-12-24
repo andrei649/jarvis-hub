@@ -3,7 +3,8 @@
 `nerva chat` uses these two routes to answer a turn's questions mid-turn (H226). A
 secret prompt is listed with its name only; its value is stored through the secret
 broker route, and the answer here is the marker ``"stored"``, never the value.
-``POST /chat/interrupt`` (H224) stops the caller's own running turn."""
+``POST /chat/interrupt`` (H224) stops the caller's own running turn, and ``/chat/held``
+(H060) is what waits in a chat after that."""
 
 import asyncio
 import hashlib
@@ -199,6 +200,8 @@ class TurnInterrupt(BaseModel):
         "Stop the caller's turn in this conversation.")
     turn_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$", description=
         "Stop the caller's turn sent with this X-Nerva-Turn-Id header (before a session id is known).")
+    hold: bool = Field(default=False, description=
+        "Also hold the caller's later messages in that conversation until it is resumed (H060).")
 
     @model_validator(mode="after")
     def names_a_turn(self):
@@ -215,15 +218,142 @@ async def interrupt_turn(request: Request, body: TurnInterrupt):
     another credential's turn is simply not found. The body names which of the caller's
     turns (its session, or the turn id sent with ``POST /chat``); one naming neither is
     refused (422), so a client cannot stop every turn of a shared credential by accident. The stopped turn answers its own
-    request with the interrupted reply and a ``turn_interrupted`` notice."""
+    request with the interrupted reply and a ``turn_interrupted`` notice.
+
+    With ``hold`` (H060) what the caller writes there afterwards, and what already waited
+    behind the turn, is kept unsent until they send it or resume the chat; ``held`` says
+    whether that is so. The hold is saved before the turn is stopped."""
+    from .. import held_input, turn_interrupts
     from ..session_continuation import is_valid_session_id
-    from ..turn_interrupts import interrupt
 
     if body.session_id is not None and not is_valid_session_id(body.session_id):
         return JSONResponse({"error": "invalid_session_id"}, status_code=422,
                             headers={"Cache-Control": "no-store"})
-    stopped = interrupt(http_actor(request), body.session_id, body.turn_id)
-    return JSONResponse({"ok": True, "interrupted": stopped}, headers={"Cache-Control": "no-store"})
+    orch, actor = get_orch(), http_actor(request)
+    turns = turn_interrupts.matching(actor, body.session_id, body.turn_id)
+    sessions = sorted({turn.session_id for turn in turns})
+    if body.hold:
+        scope = _held_scope(request)
+        stopped, held = turn_interrupts.stop_and_hold(
+            turns, lambda session: held_input.pause(orch, session, scope, surface="web"),
+            named=body.turn_id is not None)
+    else:
+        stopped, held = turn_interrupts.interrupt(actor, body.session_id, body.turn_id), False
+    if stopped:
+        for session in sessions:
+            await held_input.record(orch, "chat.stop", session=session, surface="web", stopped=stopped, held=held)
+    return JSONResponse({"ok": True, "interrupted": stopped, "held": held}, headers={"Cache-Control": "no-store"})
+
+
+# ── H060: what waits in a chat after Stop ────────────────────────────────────
+
+
+def _held_scope(request: Request) -> str | None:
+    from ..held_input import scope_for
+
+    return scope_for(_web()._web_principal(request), http_actor(request))
+
+
+async def _held_session(request: Request, session_id: str):
+    """``(refusal, scope)``: the caller may read this conversation and has a name of its own."""
+    from ..foreign_history import http_owner_guard
+
+    refused = _live_session(session_id)
+    if refused is None:
+        await http_owner_guard(getattr(get_orch(), "checkpoints", None), session_id, request)
+        scope = _held_scope(request)
+        if scope is not None:
+            return None, scope
+        refused = JSONResponse({"error": "unavailable"}, status_code=404, headers={"Cache-Control": "no-store"})
+    return refused, None
+
+
+def _held_answer(session_id: str, scope: str, status: int = 200, **extra) -> JSONResponse:
+    from .. import held_input
+    from ..session_continuation import current_instance
+
+    orch = get_orch()
+    return JSONResponse({**extra, **held_input.listing(orch, session_id, scope), "session_id": session_id,
+                         "session_instance": current_instance(getattr(orch, "checkpoints", None), session_id)},
+                        status_code=status, headers={"Cache-Control": "no-store"})
+
+
+@router.get("/chat/held", dependencies=[Depends(user_guard)])
+async def list_held(request: Request, session_id: str = Query(max_length=128)):
+    """The caller's own messages that wait in this conversation, whichever window, terminal or
+    chat they were written in, and whether the conversation is paused. An ``unconfirmed``
+    one was sent and its reply was cut off: it is not sent again."""
+    refused, scope = await _held_session(request, session_id)
+    return refused or _held_answer(session_id, scope)
+
+
+class HoldMessage(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    session_id: str = Field(max_length=128)
+    expected_session_instance: str = Field(min_length=1, max_length=128)
+    text: str = Field(min_length=1, max_length=4096)
+    agent: str = Field(default="jarvis", pattern=r"^[A-Za-z0-9_-]{1,64}$")
+    request_id: str = Field(pattern=r"^[0-9a-f]{32}$", description="The same id keeps the message once.")
+
+
+@router.post("/chat/held", dependencies=[Depends(user_guard)])
+async def hold_message(request: Request, body: HoldMessage):
+    """Keep a message unsent in this conversation. It is sent by ``POST /chat/stream`` or
+    ``POST /chat`` with its ``held_id``, once."""
+    from .. import held_input
+    from ..session_continuation import current_instance
+
+    refused, scope = await _held_session(request, body.session_id)
+    if refused is not None:
+        return refused
+    orch = get_orch()
+    if current_instance(getattr(orch, "checkpoints", None), body.session_id) != body.expected_session_instance:
+        return JSONResponse({"error": "session_replaced"}, status_code=409, headers={"Cache-Control": "no-store"})
+    if not body.text.strip() or not held_input.waits(orch, body.text):
+        return JSONResponse({"error": "not_a_message"}, status_code=422, headers={"Cache-Control": "no-store"})
+    receipt = held_input.hold(orch, body.session_id, scope, body.text, agent=body.agent, surface="web",
+                              request_id=body.request_id)
+    kept = receipt.state not in {"refused", "full"}
+    return _held_answer(body.session_id, scope, 200 if kept else 409, ok=kept, held=receipt.public(),
+                        message=receipt.text)
+
+
+class HeldSession(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    session_id: str = Field(max_length=128)
+
+
+@router.post("/chat/held/resume", dependencies=[Depends(user_guard)])
+async def resume_held(request: Request, body: HeldSession):
+    """New messages run again. Nothing that waits is sent by this."""
+    from .. import held_input
+
+    refused, scope = await _held_session(request, body.session_id)
+    if refused is not None:
+        return refused
+    lifted = held_input.resume(get_orch(), body.session_id, scope)
+    if lifted:
+        await held_input.record(get_orch(), "chat.resume", session=body.session_id, surface="web")
+    return _held_answer(body.session_id, scope, ok=True, resumed=lifted)
+
+
+@router.post("/chat/held/{held_id}/drop", dependencies=[Depends(user_guard)])
+async def drop_held(request: Request, body: HeldSession, held_id: str = Path(pattern=r"^[0-9a-f]{32}$")):
+    """Remove a message that waits, or one that reads as unconfirmed. One that is being
+    answered is not touched."""
+    from .. import held_input
+
+    refused, scope = await _held_session(request, body.session_id)
+    if refused is not None:
+        return refused
+    receipt = held_input.drop(get_orch(), body.session_id, scope, held_id)
+    if receipt.state == "unknown":
+        return JSONResponse({"error": "not_found"}, status_code=404, headers={"Cache-Control": "no-store"})
+    if receipt.state == "dropped":
+        await held_input.record(get_orch(), "chat.held.drop", session=body.session_id, surface="web",
+                                number=receipt.number)
+    return _held_answer(body.session_id, scope, 200 if receipt.state == "dropped" else 409,
+                        ok=receipt.state == "dropped", held=receipt.public(), message=receipt.text)
 
 
 class TurnSteer(BaseModel):

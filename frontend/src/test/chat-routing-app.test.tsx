@@ -462,7 +462,7 @@ it('stops only the selected text reply using its exact wire turn id, preserving 
   fireEvent.click(within(first).getByRole('button', { name: 'Stop this reply' }));
   await waitFor(() => expect(stream.signals[0].aborted).toBe(true), { timeout: 3500 });
   expect(stream.signals[1].aborted).toBe(false);
-  expect(interrupts.calls).toEqual([{ body: { turn_id: stream.headers[0]['X-Nerva-Turn-Id'] }, admin: false }]);
+  expect(interrupts.calls).toEqual([{ body: { turn_id: stream.headers[0]['X-Nerva-Turn-Id'], hold: true }, admin: false }]);
   expect(composerField().value).toBe('My next draft');
   expect(document.querySelectorAll('[data-turn="reply"][data-working]')).toHaveLength(1);
   expect(document.querySelector('[data-turn="reply"] [data-turn-body]')?.textContent).toContain('Partial result');

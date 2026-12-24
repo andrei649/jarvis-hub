@@ -254,7 +254,9 @@ for (const interruption of ['Stop', 'reload']) {
     await expect(saved).toHaveCount(1);
     expect(sent).toBe(1);
     await to(page).selectOption('frigga');
-    await ask(page, 'Check the next question.');
+    if (interruption === 'Stop') await page.getByRole('button', {name: 'Resume chat'}).click();   // H060
+    const next = await ask(page, 'Check the next question.');
+    expect(next.end).not.toHaveProperty('held');
     expect((await routing(page)).local.fragment_in_followup).toBe(false);
     await ask(page, '/new');
   });
@@ -959,17 +961,12 @@ test('a short stream resumes the same reply without a second prompt', async ({pa
   await expect(option).toHaveAttribute('aria-pressed', 'true');
 });
 
-test('Stop during a broken stream keeps both follow-ups until one is released', async ({page}) => {
+test('Stop during a broken stream keeps both follow-ups on the hub, in every tab, until one is released', async ({page, context}) => {
   const before = await routing(page);
   await page.goto('/v2/chat');
   await expect(to(page)).toBeVisible();
   const session = (await ask(page, '/new')).end.session_id;
   await to(page).selectOption('frigga');
-  for (const name of ['Hold follow-ups']) {
-    await page.getByRole('button', {name: 'Options', exact: true}).click();
-    await page.getByRole('button', {name, exact: true}).click();
-    await page.keyboard.press('Escape');
-  }
   await page.getByRole('button', {name: 'Options', exact: true}).click();
   await page.getByRole('button', {name: 'Recover unsent text', exact: true}).click();
   const recovery = page.getByRole('dialog', {name: 'Recover unsent text'});
@@ -1025,37 +1022,40 @@ test('Stop during a broken stream keeps both follow-ups until one is released', 
   for (const prompt of [other, chosen]) {
     await field(page).fill(prompt);
     await send(page).click();
+    await expect(field(page)).toHaveValue('');
   }
+  await expect.poll(() => attempts).toEqual([first, other, chosen]);   // they wait behind the reply on the hub
   await field(page).fill(draft);
   await expect(page.getByText('Unsent text saved', {exact: true})).toBeVisible();
   await expect.poll(encryptedCopies).not.toBe('');
   const beforeRelease = await encryptedCopies();
   for (const text of [first, chosen, other, draft]) expect(beforeRelease).not.toContain(text);
-  const held = page.locator('[data-staged="held-followups"]');
-  const reviews = held.locator('summary');
-  await expect(reviews).toHaveCount(2);
-  await reviews.last().click();
-  await expect(held.getByText(chosen, {exact: true})).toBeVisible();
-  const release = held.getByRole('button', {name: 'Send this follow-up'});
-  await expect(release).toBeDisabled();
+  const waiting = (tab: Page) => tab.locator('[data-staged="held-on-hub"] [data-held-message="held"]');
+  const release = (tab: Page) => waiting(tab).filter({hasText: chosen}).getByRole('button', {name: 'Send this message'});
   const interrupted = page.waitForResponse(r => new URL(r.url()).pathname === '/chat/interrupt');
   const resumed = page.waitForResponse(r => new URL(r.url()).pathname === '/chat/stream/resume');
-  await page.getByRole('button', {name: 'Stop this reply'}).click();
+  await page.getByRole('button', {name: 'Stop this reply'}).first().click();
   const stopReceipt = await (await interrupted).json();
-  expect(stopReceipt.interrupted).toBe(1);
+  expect(stopReceipt).toMatchObject({interrupted: 1, held: true});
   const replay = await resumed;
   expect(replay.status()).toBe(200);
-  await expect(release).toBeEnabled();
+  await expect(waiting(page)).toHaveCount(2);
+  await expect(release(page)).toBeEnabled();
   const frames = await page.evaluate(() => (window as Window & { stopFrames?: Promise<string> }).stopFrames);
   expect(frames).toContain('turn_interrupted');
-  expect(attempts).toEqual([first]);
-  await release.click();
-  await expect(reviews).toHaveCount(1);
-  await expect(release).toHaveCount(0);
-  await reviews.click();
-  await expect(held.getByText(other, {exact: true})).toBeVisible();
+  expect((await routing(page)).local.recovered).toBe(before.local.recovered);
+  // Another tab shows the same two, and both send the chosen one: one turn runs.
+  const second = await context.newPage();
+  await second.goto('/v2/chat');
+  await expect(waiting(second)).toHaveCount(2);
+  await to(second).selectOption('frigga');
+  await expect(release(second)).toBeEnabled();
+  await Promise.all([release(page).click(), release(second).click()]);
+  await expect(waiting(page)).toHaveCount(1);
+  await expect(waiting(page)).toContainText(other);
+  await expect(waiting(second)).toHaveCount(1, {timeout: 15_000});
+  await second.close();
   await expect(field(page)).toHaveValue(draft);
-  expect(attempts).toEqual([first, chosen]);
   await expect.poll(async () => (await routing(page)).local.recovered).toBe(before.local.recovered + 1);
   expect((await routing(page)).cloud.count).toBe(before.cloud.count);
   await expect.poll(async () => {
@@ -1065,7 +1065,6 @@ test('Stop during a broken stream keeps both follow-ups until one is released', 
     expect(JSON.stringify(snapshot.turns)).not.toContain(other);
     return snapshot.turns.filter((turn: {content:string}) => turn.content === chosen).length;
   }).toBe(1);
-  await expect.poll(encryptedCopies).not.toBe(beforeRelease);
   await expect(page.getByText('Unsent text saved', {exact: true})).toBeVisible();
   const afterRelease = await encryptedCopies();
   for (const text of [first, chosen, other, draft]) expect(afterRelease).not.toContain(text);
@@ -1079,20 +1078,24 @@ test('Stop during a broken stream keeps both follow-ups until one is released', 
   await recovery.getByLabel('Local passphrase').fill(passphrase);
   await recovery.getByRole('button', {name: 'Unlock'}).click();
   const savedDraft = recovery.getByRole('textbox', {name: 'Saved draft'});
-  const savedFollowup = recovery.getByRole('textbox', {name: 'Held follow-up 1'});
   await expect(savedDraft).toHaveValue(draft);
-  await expect(savedFollowup).toHaveValue(other);
   await expect(savedDraft).toHaveJSProperty('readOnly', true);
-  await expect(savedFollowup).toHaveJSProperty('readOnly', true);
   await expect(recovery).not.toContainText(chosen);
-  await expect(recovery.getByRole('textbox', {name: /^Held follow-up/})).toHaveCount(1);
   await recovery.getByRole('button', {name: 'Delete copy'}).click();
   await recovery.getByRole('button', {name: 'Confirm deletion'}).click();
   await expect(recovery.getByText('No saved copies.')).toBeVisible();
   expect(await encryptedCopies()).toBe('');
   await recovery.getByRole('button', {name: 'Close'}).click();
   await expect(field(page)).toHaveValue(newDraft);
-  expect(attempts).toEqual([first, chosen]);
+  // The reload lost nothing, and nothing was sent by itself: the other one still waits.
+  await expect(waiting(page)).toHaveCount(1);
+  await expect(waiting(page)).toContainText(other);
+  expect(attempts.filter(message => message === other)).toHaveLength(1);
+  await waiting(page).getByRole('button', {name: 'Discard'}).click();
+  await expect(waiting(page)).toHaveCount(0);
+  await page.getByRole('button', {name: 'Resume chat'}).click();
+  await expect(page.locator('[data-staged="held-on-hub"]')).toHaveCount(0);
+  expect((await routing(page)).local.recovered).toBe(before.local.recovered + 1);
 });
 
 test('an approved file change appears on the original question after reopening', async ({page}) => {
@@ -1825,6 +1828,7 @@ test('Steer is consumed by a local fallback, and unconsumed guidance stays edita
     await expect(field(page)).toHaveValue(correction);
     const edited = 'Use the amber ending instead.';
     await field(page).fill(edited);
+    await page.getByRole('button', {name: 'Resume chat'}).click();     // new messages wait after Stop (H060)
     const sentEdited = await streamAfter(page, () => send(page).click());
     expect(sentEdited.request).toMatchObject({agent: 'frigga'});
     expect(outgoing.filter(message => message === edited)).toHaveLength(1);

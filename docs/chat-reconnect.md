@@ -374,24 +374,108 @@ warning. Desktop history opens the latest 20 turns. Clearing history or
 deleting the conversation removes its live recovery records. A backup can
 still contain earlier copies.
 
-### Keep follow-ups unsent
+### After Stop, new messages wait
+
+Pressing **Stop** ends the reply and pauses that chat for you. What you write
+there next, and any message that was still waiting behind the reply, is kept on
+the hub instead of being run. Nerva answers each one once: *Held, not sent
+(#1)*. Nothing is sent until you say so.
+
+Above the message box, **Messages waiting on the hub** lists them:
+
+- **Send this message** sends one, once. The others keep waiting. Sending the
+  last one ends the pause.
+- **Discard** removes one without sending it.
+- **Resume chat** lets new messages run again. It sends nothing: what waits
+  stays until you send or discard it.
+
+The list is kept with the conversation on the hub, so another window, a reload,
+the terminal, Telegram and a restarted hub all show the same one. If two
+windows send the same message at the same moment, one turn runs and the other
+window is told that it was already sent. A message goes to the agent it was
+written for, with the words you saw. If you chose another recipient meanwhile,
+the page asks you to choose that agent again first.
+
+| Where | Stop and pause | List | Send one | Drop one | Resume |
+| --- | --- | --- | --- | --- | --- |
+| Desktop Chat | **Stop** | above the message box | **Send this message** | **Discard** | **Resume chat** |
+| `nerva chat -i` | `Ctrl+C` | `/queue` | `/queue send 1` | `/queue drop #1` | `/queue resume` |
+| Telegram, or typed in Chat | `/stop` | `/queue` | `/queue send 1` | `/queue drop 1` | `/queue resume` |
+
+`/stop` also engages the emergency stop for autonomous work, and it does not
+wait for the reply it is meant to stop. `/resume` lifts that and the pause
+together. `/queue hold <message>` keeps a message unsent on purpose, without a
+Stop. In a group, `/stop` pauses the chat for you; other people's messages
+still get an answer.
+
+A few things to know:
+
+- **Commands still work in a paused chat**: `/status`, `/title` or `/approve`
+  act at once. `/plan` with an instruction, a skill and a bundle ask the model,
+  so they wait. `/retry` sends the stopped message again and, when nothing
+  waits, ends the pause.
+- **A message with an attachment, an image or a reviewed source cannot wait.**
+  It is not sent, and the answer says so. Resume the chat first.
+- **If a message was sent and its reply was cut off**, for example because the
+  hub stopped, the list says so. It may have had effects. Check the
+  conversation and activity; it is never sent again by itself.
+- **Pressing Stop while the hub is out of reach**: the page and the terminal
+  offer the Stop again until the hub answers, then say what happened. The page
+  does so while it stays open, the terminal for up to 5 minutes. Until then the
+  hub can go on with the reply.
+- At most 32 messages wait per conversation, each up to 32 KB. A further one is
+  neither sent nor kept, and Nerva says so.
+- `/undo`, `/retry`, `/compress` and `/new` move a chat to another conversation,
+  and what waits goes along. After `/new` the chat is no longer paused. If you
+  type one of them in Telegram while Telegram shares the desktop's conversation, the
+  messages stay in the one the desktop shows. `/branch` and `/open` leave them
+  where they are; `/queue` names conversations where more of yours wait.
+- A chat where messages wait, or that is paused, is not reset by time. Deleting
+  or forgetting a conversation removes what waits in it.
+- A message for a strictly local agent is neither shown nor sent through
+  Telegram. It waits in Nerva's own window or terminal.
+- Only you see and send your messages. Another sign-in has its own list and is
+  not paused by yours.
+- **Stop** in an editor connected through `nerva acp` ends the turn without a
+  pause. `/loop`, reminders and jobs follow their own controls and the
+  emergency stop.
+
+To go back to a Stop that only stops, turn off **After Stop, keep new messages
+in that chat waiting** in the channel settings (`channels.hold_after_stop`).
+
+Stop, send, discard and resume are written to the signed intent log with the
+conversation and the door they came from, without the words of any message.
+
+### Hold follow-ups while a reply runs
 
 In **Options**, enable **Hold follow-ups** before typing a second question.
-It works with or without reconnect. When the button says **Hold**, the
-message stays in this tab. The first message after Stop also waits. Open a
-held message to check its text, agent and conversation. Once the active
-reply ends, choose **Send this follow-up** or discard it. Sending one leaves
-the others waiting and preserves a separate draft in the composer.
+Then a message typed while a reply runs is not sent after it; it waits in the
+same list, for every window. Only plain typed text can wait. This option starts
+off in each new tab.
 
-Only plain typed text can wait. If a message needs attachments, a command,
-a direct reply or reviewed context, finish the held items first. Voice,
-steering and other clients have separate controls. Messages already sent
-before enabling this option may still run. Check activity after Stop.
+In a new chat that has no saved conversation yet, or with a hub that cannot
+keep messages, they wait in this tab instead, under **Held follow-ups**. That
+list is lost on reload, when the tab closes and when the sign-in changes, so
+copy what you need. If the recipient or conversation changed, review and copy
+the text before discarding it.
 
-Copy anything you need before reloading, closing the tab or changing
-accounts. Those actions lose the held list. If the recipient or conversation
-changed, or the first turn never established a session, review and copy the
-text before discarding it. This option starts off in each new tab.
+### Hold messages from a client
+
+`POST /chat/interrupt` takes `hold: true` beside `turn_id` or `session_id`, and
+answers `held`. The hold is saved before the turn is stopped. Without it, Stop
+works as before. In a paused conversation `POST /chat` and the `end` event of
+`POST /chat/stream` answer with `held`: `state`, `id`, `number` and `waiting`.
+`held` and `already_held` mean that the message waits; `already_sent`,
+`unconfirmed`, `dropped`, `full` and `refused` say why nothing ran. Sending the
+same text with the same `X-Nerva-Turn-Id` again returns the first receipt.
+
+| Request | What it does |
+| --- | --- |
+| `GET /chat/held?session_id=` | Your own waiting messages in this conversation, and whether it is `paused`. |
+| `POST /chat/held` | Keeps `text` for `agent` unsent. The same `request_id` keeps it once. |
+| `POST /chat/stream` or `/chat` with `held_id` | Sends that message. `message` and `agent` must be the ones listed, else 409 `held_message_changed`. |
+| `POST /chat/held/{id}/drop` | Removes one. A message being answered is not touched. |
+| `POST /chat/held/resume` | New messages run again. |
 
 ### Recover unsent text
 
@@ -526,19 +610,23 @@ trial breaks the stream before the first word appears. These cover
 short interruptions for H140 and H177. The [socket regressions](../tests/test_h177_reconnect_replay.py)
 cut a real TCP connection under the two-way connection, `nerva chat` and
 `nerva acp`, or lose the hub's bytes without closing it, and compare the reply
-event by event. A separate H060 and H395 trial holds
-two questions, cuts the reply during Stop, checks the interruption receipt
-and releases only the second question. Its model and history each see that
-question once. The same trial reloads, unlocks the remaining question and
-draft, then deletes the copy with new typing intact. The
+event by event. A separate H060 and H395 trial sends
+two questions behind a running reply, cuts the reply during Stop, checks the
+interruption receipt and finds both waiting on the hub in two tabs. Both tabs
+send the same one; the model and history each see it once. The trial then
+reloads, finds the other one still waiting, and unlocks the encrypted copy of
+the draft. The [hold tests](../tests/test_h060_hold_after_stop.py) do the same
+over the chat routes, Telegram and the terminal, with a second hub started on
+the same files. The
 [SW-03 trial](../frontend/e2e/sw03-finish-and-resume.spec.ts) kills the hub after
 a Stop with two questions waiting, an unfinished draft and an attached file, and
-starts it again on the same address. The open tab keeps all four. A chat opened
-again shows the saved conversation and the fragment, recovers the text and names
+starts it again on the same address. The open tab and a chat opened again both
+show the two questions, which the hub kept. The open tab also keeps the draft and
+the file. A chat opened again shows the saved conversation and the fragment,
+recovers the draft and names
 the lost file. The model server counts one request for each question that was
 released by hand and none for the restart, besides the single token the hub asks
-for to have the model loaded. Attachment contents,
-already submitted queues, actions outside ToolRPC and native
+for to have the model loaded. Attachment contents, actions outside ToolRPC and native
 mobile remain open. Further trials reload the page, open another window and
 move to the floating window with one reply running and one question waiting,
 and compare both replies with the saved text. Another reloads the page during

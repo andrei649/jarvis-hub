@@ -1,5 +1,7 @@
 # Mobile ⇄ Browser parity ledger
 
+**After Stop, new messages wait on the hub until you send them (`H060`, mobile: frozen, 2026-11-25).**
+Desktop Chat (`frontend/src/home/talk/HeldOnHub.tsx`, `/chat/held`), `nerva chat -i` and Telegram (`/stop`, `/queue`) show one list; each message is sent once. Mobile: frozen, 2026-11-25.
 **Every message of a long conversation is found, read and saved (`H640`, mobile: frozen, 2026-11-25).**
 Desktop Sessions preview turns pages (`frontend/src/panels/sessions.tsx`, `from_turn` on `GET /sessions/{session_id}/transcript`), a search result opens at its own message, and `nerva sessions transcript ID --all` writes the whole conversation. Mobile: frozen, 2026-11-25.
 **Show only Telegram chats, or hide them (`D45`, mobile: frozen, 2026-11-25).**

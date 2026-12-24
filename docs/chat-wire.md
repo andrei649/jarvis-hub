@@ -50,7 +50,7 @@ reply itself goes on.
 | `turn.list` | `session_id` | Lists your kept replies in a conversation. | `GET /chat/stream/live` |
 | `turn.take` | `turn`, `key`, `session_id`, `session_instance`, optional `take` | Takes over a reply with a new key, from its start. | `POST /chat/stream/attach` |
 | `turn.discard` | `turn`, `key` | Ends a running reply, or lets a finished one go. | `POST /chat/stream/discard` |
-| `turn.stop` | `turn` | Stops a running reply and keeps what was written. | `POST /chat/interrupt` |
+| `turn.stop` | `turn`, optional `hold` | Stops a running reply and keeps what was written. With `hold: true` later messages in that conversation [wait unsent](chat-reconnect.md#after-stop-new-messages-wait). | `POST /chat/interrupt` |
 | `turn.steer` | `turn`, `message` | Sends a correction to a running reply. | `POST /chat/steer` |
 | `question.list` | optional `session_id` | Lists what Nerva is asking you. | `GET /chat/pending` |
 | `question.answer` | `id`, and the fields of the HTTP route | Answers it. | `POST /chat/pending/{id}/answer` |
