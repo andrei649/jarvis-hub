@@ -106,6 +106,9 @@ class Source:
     reason: str = ""
     carries_code: bool = False
     about: dict = field(default_factory=dict)
+    #: Where each path is served; empty for a repository at a commit.
+    urls: dict[str, str] = field(default_factory=dict)
+    kind: str = "github"
 
 
 def locate(tap: str, skill: str) -> Source:
@@ -123,6 +126,11 @@ def locate(tap: str, skill: str) -> Source:
         return Source(tap, skill, "official", pin.repository, pin.commit, _folder(entry.path),
                       ((entry.path, entry.content_sha256), *entry.files))
     row, pin = taps.install_pin(tap, skill)
+    if not isinstance(pin, dict):                       # a website or a registry (site_sources)
+        listed = next(e for e in row["index"] if e.get("slug") == skill)
+        return Source(tap, skill, row["trust"], pin.repo, pin.commit, _folder(pin.entry_path),
+                      ((pin.entry_path, pin.content_sha256), *pin.references), urls=dict(pin.urls), kind=pin.kind,
+                      carries_code=bool(listed.get("carries_code")))
     listed = next((e for e in row.get("index") or [] if isinstance(e, dict) and e.get("slug") == skill), {})
     return Source(tap, skill, row["trust"], pin["repo"], pin["commit"], _folder(pin["entry_path"]),
                   ((pin["entry_path"], pin["content_sha256"]),
@@ -161,7 +169,8 @@ async def read(source: Source, fetch: taps.Fetch) -> dict[str, bytes]:
     row, budget = {"repo": source.repository, "commit": source.commit}, [_MAX_REMOTE_SKILL_BYTES]
     out: dict[str, bytes] = {}
     for path, digest in source.pinned:
-        raw = await taps._fetch_checked(fetch, taps._raw_url(row, path), _MAX_REMOTE_FILE_BYTES, budget)
+        url = source.urls.get(path) or taps._raw_url(row, path)
+        raw = await taps._fetch_checked(fetch, url, _MAX_REMOTE_FILE_BYTES, budget)
         if not hmac.compare_digest(hashlib.sha256(raw).hexdigest(), digest):
             raise taps.TapRefused("digest_mismatch", f"{taps._one_line(path)} is not the file the source's list "
                                                      "names; an install would refuse it too")

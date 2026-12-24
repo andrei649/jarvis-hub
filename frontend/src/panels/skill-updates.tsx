@@ -9,12 +9,13 @@ import { ConfirmAction, RISK_TIER } from '../confirm';
 
 export const UPDATES_PATH = '/api/skills/updates';
 const META: React.CSSProperties = { ...noteS, fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' };
-type Outcome = { ok: boolean; text: string; edited?: string[] };
+type Outcome = { ok: boolean; text: string; edited?: string[]; unsure?: boolean };
 
 const UNCHECKED: Record<string, (r: any) => string> = {
   no_repository: () => 'its install record names no repository, so there is nothing to compare it with',
   source_unavailable: (r) => `the built-in source ${r.source} cannot be read`,
-  no_source: (r) => `no active source follows ${r.repository}: add it below, or name the commit to move to`,
+  no_source: (r) => (r.address ? `its source ${r.address} is not on your list: add it below to see whether it moved on`
+    : `no active source follows ${r.repository}: add it below, or name the commit to move to`),
 };
 
 async function updateOne(row: any, force = false): Promise<Outcome> {
@@ -34,7 +35,9 @@ async function updateOne(row: any, force = false): Promise<Outcome> {
     const edited = err?.body?.reason === 'local_edits' ? arr(err.body, 'files').map(String) : undefined;
     return edited
       ? { ok: false, edited, text: `not updated · you changed, added or deleted ${edited.join(', ') || 'its files'}` }
-      : { ok: false, text: `not updated · ${refusalReason(err, String(err?.status || 'the hub did not answer'))}` };
+      // H335: the hub cannot vouch for where the skill came from, and the owner may.
+      : { ok: false, unsure: ['not_locked', 'unconfirmed'].includes(err?.body?.reason),
+        text: `not updated · ${refusalReason(err, String(err?.status || 'the hub did not answer'))}` };
   }
 }
 
@@ -66,6 +69,8 @@ export function SkillUpdates({ demo, api, onChanged }: { demo: boolean; api: { d
       <span style={mono}>{skill}</span> · {o.text}
       {o.edited && <>{' '}<ConfirmAction tier={RISK_TIER.REVERSIBLE} label="replace my changes (a copy is kept)" disabled={demo || !!busy}
         ariaLabel={`replace my changes to ${skill}`} onConfirm={() => run([last[skill]], true)} /></>}
+      {o.unsure && <>{' '}<ConfirmAction tier={RISK_TIER.REVERSIBLE} label="it is right, update it (a copy is kept)" disabled={demo || !!busy}
+        ariaLabel={`update ${skill} from the source it names`} onConfirm={() => run([last[skill]], true)} /></>}
     </div>;
   };
   if (e) return <div role="alert" style={{ ...META, color: 'var(--amber)' }}>the update list could not be read · {String(e)}</div>;

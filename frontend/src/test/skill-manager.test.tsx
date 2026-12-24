@@ -267,6 +267,49 @@ describe('Skills page — H147', () => {
     expect(screen.queryByRole('button', { name: /replace my changes/ })).toBeNull();
   });
 
+  it('asks before it updates a skill whose origin the hub cannot vouch for, and never offers that for a changed record', async () => {
+    const row = { kind: 'tap', source: 'acme--skills', installed_commit: OLD, source_commit: NEW, opted_out: false, identifier: null, read_source_first: false };
+    routes['GET /api/skills/updates'] = () => reply(200, { behind: [{ ...row, skill: 'lint' }, { ...row, skill: 'odd' }],
+      unchecked: [{ skill: 'site', reason: 'no_source', repository: null, address: 'https://docs.example.com/x', installed_commit: OLD }], pinned: 3, opted_out: [] });
+    const locked = { from: 'acme/skills', revision: OLD, files: [{ path: 'SKILL.md', sha256: 'c' }], differs: [] };
+    routes['GET /api/skills/lock'] = () => reply(200, { skills: [{ ...locked, skill: 'fine', state: 'verified' },
+      { ...locked, skill: 'lint', state: 'not_locked' }, { ...locked, skill: 'odd', state: 'mismatch', differs: ['source_repository'] }] });
+    routes['POST /api/skills/taps/install'] = (body) => (body.skill === 'odd' ? reply(409, { ok: false, reason: 'lock_mismatch', error: 'another program changed the install record' })
+      : body.force ? reply(200, { ok: true, quarantined: true }) : reply(409, { ok: false, reason: 'not_locked', error: 'the folder says it came from acme/skills' }));
+    render(<SkillManagerPanel />);
+    await screen.findByText(/1 of 3 skills are locked to their source · 2 to look at/);
+    expect(screen.getByText(/changed its install record \(source_repository\)/)).toBeTruthy();
+    expect(screen.getByText(/its source https:\/\/docs.example.com\/x is not on your list/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'update all (2)' }));
+    const sure = await screen.findByRole('button', { name: 'update lint from the source it names' });
+    await screen.findByText(/another program changed the install record/);
+    expect(screen.queryByRole('button', { name: 'update odd from the source it names' })).toBeNull();
+    expect(sent('/api/skills/taps/install').every((b) => b.force === false)).toBe(true);
+    await waitFor(() => expect(sure.disabled).toBe(false));
+    fireEvent.click(sure);
+    const armed = screen.getAllByRole('button').filter((b) => /it is right|confirm/i.test(b.textContent || ''));
+    fireEvent.click(armed[armed.length - 1]);
+    await waitFor(() => expect(sent('/api/skills/taps/install').at(-1)).toMatchObject({ skill: 'lint', force: true }));
+  });
+
+  it('asks to add a website source by its address, and a registry find by what the hub names', async () => {
+    routes['POST /api/skills/taps'] = (body) => (body.kind === 'clawhub' ? reply(409, { error: 'exists', detail: 'on your list already' })
+      : reply(202, { ok: true, task_id: 9, tap: { address: body.address, skills: 2, revision: 'ab'.repeat(32) } }));
+    routes['POST /api/skills/registries/search'] = () => reply(200, { results: [{ registry: 'clawhub', name: 'lint', from: 'acme', description: '<b>x</b>', installs: 5, add: { kind: 'clawhub', address: 'acme/lint' } }] });
+    render(<SkillManagerPanel />);
+    fireEvent.change(await screen.findByLabelText('address of the source'), { target: { value: ' https://docs.example.com ' } });
+    fireEvent.click(screen.getByRole('button', { name: 'ask to add source' }));
+    await screen.findByText(/approval card #9 queued for https:\/\/docs.example.com · 2 skills · sha256 abababababab/);
+    fireEvent.change(screen.getByLabelText('registry'), { target: { value: 'clawhub' } });
+    fireEvent.change(screen.getByLabelText('search a public registry'), { target: { value: 'lint' } });
+    fireEvent.click(screen.getByRole('button', { name: 'search registry' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'ask to add lint from acme' }));
+    await screen.findByText(/not asked · on your list already/);
+    expect(sent('/api/skills/registries/search')).toEqual([{ registry: 'clawhub', q: 'lint' }]);
+    expect(sent('/api/skills/taps')).toEqual([{ kind: 'well-known', address: 'https://docs.example.com', trust: 'community' },
+      { kind: 'clawhub', address: 'acme/lint', trust: 'community' }]);
+  });
+
   it('previews and scans a skill of one source before it installs it', async () => {
     const found = { tap: 'acme--skills', slug: 'lint', trust: 'community', commit: NEW, installable: true, install: 'import', description: 'checks' };
     routes['GET /api/skills/taps/search'] = () => reply(200, { matched: 60, results: [found] });

@@ -119,6 +119,8 @@ def _origin(record: dict | None) -> str:
     repo, commit = record.get("source_repository"), record.get("source_commit")
     if valid_repo(repo) and isinstance(commit, str) and _SHA40.fullmatch(commit):
         return f"{repo}@{commit}"
+    if isinstance(record.get("source_origin"), str) and isinstance(record.get("source_snapshot"), str):
+        return _cut(f"{record['source_origin']} (sha256 {record['source_snapshot']})", 400)
     return "another source, with no commit recorded"
 
 

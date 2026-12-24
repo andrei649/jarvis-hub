@@ -42,6 +42,7 @@ declaring them (``undeclared_env_mentions``), so the owner sees both before inst
 
 from __future__ import annotations
 
+import asyncio
 import functools
 import hashlib
 import hmac
@@ -53,7 +54,7 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from . import package_scan
+from . import package_scan, source_lock
 
 VENDOR_ROOT = Path(__file__).resolve().parents[2] / "vendor" / "hermes"
 INDEX_NAME = "SKILLS_CATALOG.json"
@@ -441,7 +442,7 @@ async def install(importer, slug: str, *, root: Path | None = None) -> tuple[boo
     except CatalogError as exc:
         return False, InstallRefusal("catalog_unavailable", str(exc))
     target = Path(importer.skills_dir) / clean
-    refused = _update_opted_out(target, catalog)
+    refused = await asyncio.to_thread(_may_not_move, target, catalog)
     if refused is not None:
         return False, refused
     record = catalog_record(target, entry)
@@ -464,10 +465,11 @@ async def install(importer, slug: str, *, root: Path | None = None) -> tuple[boo
     return bool(ok), None
 
 
-def _update_opted_out(target: Path, catalog: Catalog) -> InstallRefusal | None:
+def _may_not_move(target: Path, catalog: Catalog, *, force: bool = False) -> InstallRefusal | None:
     """H024 — why ``target`` may not move to the catalog's commit: the owner opted that skill
-    out of updates (or the list of those choices cannot be read). None when it may, or when
-    it is at that commit already, where a write is a repair and not an update."""
+    out of updates (or the list of those choices cannot be read), or its install record is not
+    the one the hub locked (H335, ``source_lock``). None when it may, or when it is at that
+    commit already, where a write is a repair and not an update."""
     from .pinned_update import UpdateRefused, refuse_opted_out
 
     if not target.is_dir():
@@ -482,6 +484,10 @@ def _update_opted_out(target: Path, catalog: Catalog) -> InstallRefusal | None:
         refuse_opted_out(target)
     except UpdateRefused as exc:
         return InstallRefusal(exc.reason, exc.message)
+    if isinstance(data, dict) and data.get("source_catalog"):
+        refused = source_lock.refusal(target, data, force=force)
+        if refused is not None:
+            return InstallRefusal(*refused)
     return None
 
 
@@ -721,7 +727,7 @@ async def repair(importer, ident: str, *, force: bool = False, backup_dir: Path 
     if record is None:
         return None, InstallRefusal("not_from_catalog",
                                     "this folder was not written by a catalog install of this skill")
-    refused = _update_opted_out(target, catalog)
+    refused = await asyncio.to_thread(_may_not_move, target, catalog, force=force)
     if refused is not None:
         return None, refused
     state = file_state(target, record)

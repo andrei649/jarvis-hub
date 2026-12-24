@@ -15,6 +15,7 @@ import { NewSkill, SkillDetail } from './skill-editor';
 import { PIN_PATH, SKILLS_PATH, SWITCH_PATH, originLabel, usageCounts } from './skill-switches';
 import { BatchReferences } from './skill-batches';
 import { SkillUpdates, UPDATES_PATH } from './skill-updates';
+import { LOCK_PATH, SkillLock } from './skill-sites';
 import { SkillTaps } from './skills-import';
 import { ToolsetsGrid } from './toolsets';
 
@@ -53,6 +54,7 @@ function LearnSkill({ demo }: { demo: boolean }) {
 export function SkillManagerPanel() {
   const { d, e, loading, reload } = useApi(SKILLS_PATH);
   const updates = useApi(UPDATES_PATH, true, true);
+  const lock = useApi(LOCK_PATH, true, true);
   const demo = readDemoMode(window.location.search);
   const [query, setQuery] = useState('');
   const [category, setCategory] = useState('');
@@ -67,7 +69,7 @@ export function SkillManagerPanel() {
   const inCategory = (n: string) => !category || (category === NO_CATEGORY ? !map[n]?.category : map[n]?.category === category);
   const shown = names.filter((n) => inCategory(n) && skillMatches(n, map[n], query));
   const held = new Set(arr(updates.d, 'opted_out').map(String));
-  const changed = () => { reload(); updates.reload(); };
+  const changed = () => { reload(); updates.reload(); lock.reload(); };
 
   const post = (key: string, path: string, body: any, done: (r: any) => string) => {
     if (busy) return;
@@ -147,6 +149,7 @@ export function SkillManagerPanel() {
 
       <H>UPDATES</H>
       <SkillUpdates demo={demo} api={updates} onChanged={changed} />
+      <SkillLock api={lock} />
 
       <H>FIND NEW SKILLS</H>
       <div style={META}>Preview reads a skill whole and scans it before anything is installed. A skill from outside waits for{' '}

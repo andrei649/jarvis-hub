@@ -31,7 +31,7 @@ from agents.core.autonomy.policy import AutonomyPolicy
 from agents.core.security.capability import KillSwitch
 from agents.core.skills import importer as importer_module
 from agents.core.skills import loader as loader_module
-from agents.core.skills import pinned_update
+from agents.core.skills import mutation_ledger, pinned_update
 from agents.core.skills.approval import SkillApprovalStore
 from agents.core.skills.importer import SkillImporter
 from agents.core.skills.loader import SkillLoader
@@ -165,6 +165,13 @@ class Hub:
 
     def manifest(self):
         return json.loads((self.target / "manifest.json").read_text(encoding="utf-8"))
+
+
+def installed_as(target, record):
+    """``record`` as an install that wrote it would have left it: in the folder and on the skill
+    ledger, which is what an update checks it against (H335)."""
+    with mutation_ledger.mutation(target, "import", actor="owner"):
+        (target / "manifest.json").write_text(json.dumps(record), encoding="utf-8")
 
 
 def tree(root):
@@ -538,7 +545,7 @@ def test_a_legacy_skill_whose_built_text_was_not_recorded_needs_force(monkeypatc
     hub = _imported(monkeypatch, tmp_path, "a legacy manifest")
     assert hub.manifest().get("skill_md_sha256") == hashlib.sha256((hub.target / "SKILL.md").read_bytes()).hexdigest()
     old = {k: v for k, v in hub.manifest().items() if k != "skill_md_sha256"}
-    (hub.target / "manifest.json").write_text(json.dumps(old), encoding="utf-8")
+    installed_as(hub.target, old)
     code, text = hub.cli("update", "lint", "--commit", NEW)
     assert code == EXIT_FAILED and "cannot tell" in text and "--force" in text
     assert hub.cli("update", "lint", "--commit", NEW, "--force")[0] == EXIT_OK
@@ -792,7 +799,7 @@ def test_an_opted_out_catalog_skill_stays_at_its_commit(monkeypatch, tmp_path):
     data = json.loads(sidecar.read_text(encoding="utf-8"))
     current = data["source_commit"]
     # As the hub would find it after an upgrade that carries a newer catalog.
-    sidecar.write_text(json.dumps({**data, "source_commit": OLD}), encoding="utf-8")
+    installed_as(target, {**data, "source_commit": OLD})
     assert hub.cli("opt-out", "agentmail")[0] == EXIT_OK
     before = tree(target)
     assert "nerva skills opt-in agentmail" in hub.cli("update", "agentmail")[1]
@@ -803,12 +810,12 @@ def test_an_opted_out_catalog_skill_stays_at_its_commit(monkeypatch, tmp_path):
         assert answer.status_code == 409 and answer.json()["reason"] == "opted_out", (path, answer.text)
     assert tree(target) == before
     # Restoring a deleted file at the same commit is a repair, not an update.
-    sidecar.write_text(json.dumps(data), encoding="utf-8")
+    installed_as(target, data)
     skill_md = (target / "SKILL.md").read_bytes()
     (target / "SKILL.md").unlink()
     assert hub.cli("catalog", "repair", "agentmail")[0] == EXIT_OK
     assert (target / "SKILL.md").read_bytes() == skill_md
-    sidecar.write_text(json.dumps({**data, "source_commit": OLD}), encoding="utf-8")
+    installed_as(target, {**data, "source_commit": OLD})
     assert hub.cli("opt-in", "agentmail")[0] == EXIT_OK
     monkeypatch.setattr(loader_module, "_writable_skills_dir", lambda: hub.skills_dir)
     code, text = hub.cli("update", "agentmail")

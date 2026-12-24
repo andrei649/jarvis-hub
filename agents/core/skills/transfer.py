@@ -68,7 +68,8 @@ _WINDOWS_NAMES = re.compile(r"(?i)(con|prn|aux|nul|com[0-9]|lpt[0-9])(\..*)?\Z")
 _ENV_FILE = re.compile(r"(?i)\.env(\..+)?\Z")
 _KEY_FILE = re.compile(r"(?i)(.+\.(pem|key|p12|pfx|keystore)|id_(rsa|dsa|ecdsa|ed25519)|\.netrc|\.npmrc|\.pypirc)\Z")
 #: What an import record may tell the receiver about where the sender got the skill.
-_PROVENANCE = ("source_repository", "source_commit", "source_release_tag", "source_path", "content_sha256")
+_PROVENANCE = ("source_repository", "source_commit", "source_release_tag", "source_path", "content_sha256",
+               "source_origin", "source_snapshot", "source_version")
 #: Files the hub writes about a skill, never part of one.
 _RESERVED = frozenset(name.casefold() for name in (*signing._CONTROL_METADATA, "ACQUIRED_SANDBOX_ONLY"))
 

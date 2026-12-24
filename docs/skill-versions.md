@@ -100,7 +100,7 @@ Your approval of a skill counts for the exact files you reviewed. When one of th
 
 ## Skills from a tap or the import pin
 
-These have a source of their own and no entry in the archive above. `nerva skills check` lists the ones whose source moved to another commit. `nerva skills update NAME` replaces the folder in place, keeps the old one as a copy and asks for your review again. `nerva skills update NAME --commit SHA` does the same with a commit you name, for a skill of a repository or folder that no tap lists. `nerva skills opt-out NAME` holds one at its commit. The [Skills page](SKILLS_CATALOG.md#the-skills-page) has the same list with a button for each. [How it works](SKILLS_CATALOG.md#see-what-you-changed-move-a-skill-set-add-a-source).
+These have a source of their own and no entry in the archive above. `nerva skills check` lists the ones whose source moved to another commit. `nerva skills update NAME` replaces the folder in place, keeps the old one as a copy and asks for your review again. `nerva skills update NAME --commit SHA` does the same with a commit you name, for a skill of a repository or folder that no tap lists. `nerva skills opt-out NAME` holds one at its commit. Before it moves a skill, the hub checks the folder's record of where it came from against [its own](SKILLS_CATALOG.md#the-lock). The [Skills page](SKILLS_CATALOG.md#the-skills-page) has the same list with a button for each. [How it works](SKILLS_CATALOG.md#see-what-you-changed-move-a-skill-set-add-a-source).
 
 ## The package check
 

@@ -10,7 +10,9 @@ What this module adds is the replacement:
   install, one that is at another commit than the owner looked at, one the owner opted out and
   (unless forced) one the owner edited or that came from another folder of the repository. The
   repository decides, not the label an install wrote: one repository has several (``openclaw``
-  and ``skills`` for ``openclaw/skills``), and two repositories can share one;
+  and ``skills`` for ``openclaw/skills``), and two repositories can share one. What the folder
+  says about that is checked against the skill's lock (:mod:`.source_lock`), the hub's own copy
+  of the record, held in the hash-chained audit;
 * :meth:`UpdatePlan.publish` asks the same again when the new files are ready, copies the old
   folder outside every skills folder and swaps the two. The staged folder already carries
   ``PENDING_REVIEW`` and no signature, so the new bytes are never loadable unreviewed. When
@@ -37,13 +39,14 @@ import hmac
 import json
 import logging
 import os
-import re
 import shutil
 import tempfile
 import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
+
+from . import source_lock
 
 logger = logging.getLogger("jarvis.skills.pinned_update")
 
@@ -54,7 +57,6 @@ BACKUP_PARTS = ("skill-update-backups",)
 _HOLDING_PREFIX = ".update-"
 CHOICES_PARTS = ("skills", "source-updates.json")
 _FORMAT = "nerva-skill-source-updates/1"
-_SHA40 = re.compile(r"[0-9a-f]{40}\Z")
 #: A folder with more entries than this is reported as edited without reading the rest: an
 #: install writes at most a SKILL.md and 64 references.
 _MAX_ENTRIES = 2000
@@ -171,11 +173,15 @@ def _record(target: Path) -> dict | None:
         data = json.loads(sidecar.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError):
         return None
-    if not (isinstance(data, dict) and data.get("imported") is True
-            and isinstance(data.get("source_commit"), str) and _SHA40.fullmatch(data["source_commit"])
+    if not (isinstance(data, dict) and data.get("imported") is True and source_lock.revision_of(data)
             and isinstance(data.get("source_path"), str)):
         return None
     return data
+
+
+def _same_source(recorded: str, asked: str) -> bool:
+    """GitHub ignores case in ``owner/repo``; an address is the same only letter for letter."""
+    return recorded.casefold() == asked.casefold() if "://" not in asked else recorded == asked
 
 
 def _folder(record: dict) -> str:
@@ -231,6 +237,8 @@ class UpdatePlan:
     """One prepared replacement. ``backup`` is set once :meth:`publish` has swapped."""
 
     target: Path
+    #: The repository, or the address a site or registry skill is served at (``site_sources``);
+    #: ``commit`` is then the digest of what that address served, not a git commit.
     repo: str
     commit: str
     previous_commit: str
@@ -254,12 +262,15 @@ class UpdatePlan:
             raise _not_installed(slug)
         record = _record(self.target)
         if (record is None or record.get("source_catalog")
-                or str(record.get("source_repository") or "").casefold() != self.repo.casefold()
+                or not _same_source(source_lock.source_of(record), self.repo)
                 or _folder(record).rpartition("/")[2] != slug):
             raise UpdateRefused("not_from_source", f"'{slug}' was not installed from this source; it was left "
                                                    "as it is")
         refuse_opted_out(self.target)
-        if record["source_commit"] != self.previous_commit:
+        refused = source_lock.refusal(self.target, record, force=self.force or self.current)
+        if refused is not None:
+            raise UpdateRefused(*refused, 503 if refused[0] == "lock_unavailable" else 409)
+        if source_lock.revision_of(record) != self.previous_commit:
             raise UpdateRefused("changed_since_check", f"'{slug}' is at another commit than the one you looked "
                                                        "at; run nerva skills check again")
         if self.current:
@@ -399,6 +410,10 @@ def recorded_source(skills_dir: Path, slug: str) -> tuple[str, str]:
     if record is not None and record.get("source_catalog"):
         raise UpdateRefused("catalog_skill", f"'{slug}' comes from the hub's own catalog, which holds one commit; "
                                              f"run nerva skills update {slug} without --commit")
+    if record is not None and record.get("source_origin"):
+        raise UpdateRefused("no_repository", f"'{slug}' comes from {record['source_origin']}, which has no commits to "
+                                             "name; add that address again as a source to approve what it serves now, "
+                                             f"then run nerva skills update {slug}")
     if record is None or not valid_repo(record.get("source_repository")):
         raise UpdateRefused("no_source", f"'{slug}' was not installed from a pinned repository; it was left as it is")
     return record["source_repository"], _folder(record)

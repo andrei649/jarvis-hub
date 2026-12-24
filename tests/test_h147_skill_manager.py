@@ -19,7 +19,7 @@ import pytest
 from agents.core import job_toolsets, settings_db
 from agents.core.skills import hermes_catalog, taps
 from tests.platform_marks import make_reparse_link
-from tests.test_h024_pinned_update import ADMIN, COMMITS, NEW, OLD, REPO, Hub, _md
+from tests.test_h024_pinned_update import ADMIN, COMMITS, NEW, OLD, REPO, Hub, _md, installed_as
 
 ROOT = Path(__file__).resolve().parent.parent
 INSTALLED = "/api/skills/installed"
@@ -552,7 +552,7 @@ def catalog_skill_behind(hub, *, unknown=False):
     if unknown:
         (folder / extra).unlink()
         record["source_files"] = [f for f in record["source_files"] if f["path"] != extra]
-    (folder / "manifest.json").write_text(json.dumps({**record, "source_commit": OLD}), encoding="utf-8")
+    installed_as(folder, {**record, "source_commit": OLD})
     hub.orch.skills.discover()
     return entry, folder, extra
 

@@ -1035,11 +1035,12 @@ async def skills_import(req: Request):
 
 
 async def _import_remote(orch, source: str, skill_name: str, body: dict, *,
-                         update_from: str | None = None, force: bool = False):
+                         update_from: str | None = None, force: bool = False, site_pin=None):
     """The one remote import: an exact pin, ``skill.install`` crossed before and after the
     fetch, governed egress per request, a quarantined copy pending review. ``POST
     /skills/import`` and a skill tap's install (H025, routers/skill_taps.py) both end here.
-    ``update_from`` (H024, the update routes) is the commit the owner saw installed: the skill
+    ``site_pin`` (H335) is the pin of an approved website or registry source; a request body
+    cannot carry one. ``update_from`` (H024, the update routes) is the commit the owner saw installed: the skill
     this source put there is then replaced in place, the old folder kept as a copy."""
     from agents.core.action_origin import current_action_origin
     from agents.core.kernel import Action, Verdict
@@ -1070,7 +1071,7 @@ async def _import_remote(orch, source: str, skill_name: str, body: dict, *,
         decided, why = hermes_catalog.decision(slug)
         if decided == hermes_catalog.EXCLUDED and update_from is None:
             return JSONResponse({"ok": False, "error": why, "reason": "excluded"}, status_code=422)
-    else:
+    elif site_pin is None:
         if "pin" not in body:
             return JSONResponse({"error": "immutable source pin required", "reason": "missing_pin"}, status_code=422)
         try:
@@ -1082,12 +1083,12 @@ async def _import_remote(orch, source: str, skill_name: str, body: dict, *,
             return JSONResponse({"error": "source and pin disagree", "reason": "invalid_pin"}, status_code=422)
     expected_pin = (RemoteSkillPin(pin.repository, pin.commit, entry.path,
                                    entry.content_sha256, entry.files)
-                    if pin is not None and entry is not None else remote_pin)
+                    if pin is not None and entry is not None else site_pin or remote_pin)
     expected_files = [{"path": path, "content_sha256": digest} for path, digest in expected_pin.references]
     expected_source = source if source in {"hermes", "openclaw"} else source.rsplit("/", 1)[-1]
     expected_install = {
         "kind": "skill.install", "action": "import", "name": slug, "source": expected_source,
-        "source_repository": expected_pin.repo, "source_commit": expected_pin.commit,
+        **expected_pin.identity(),
         "commit": expected_pin.commit, "source_path": expected_pin.entry_path,
         "content_sha256": expected_pin.content_sha256, "files": expected_files,
         "pinned": True, "requested_by": "owner", "approval_mode": "owner",
@@ -1155,6 +1156,8 @@ async def _import_remote(orch, source: str, skill_name: str, body: dict, *,
         if source == "hermes":
             ok = await orch.skill_importer.import_from_hermes(skill_name, pin=pin, entry=entry,
                                                                authorization=auth, **replacing)
+        elif site_pin is not None:
+            ok = await orch.skill_importer.import_from_site(skill_name, pin=site_pin, authorization=auth, **replacing)
         elif source == "openclaw":
             ok = await orch.skill_importer.import_from_openclaw(skill_name, pin=remote_pin,
                                                                  authorization=auth, **replacing)
@@ -1185,9 +1188,24 @@ async def _import_remote(orch, source: str, skill_name: str, body: dict, *,
             return await _pinned_update_done(orch, source, skill_name, plan, gate_verdicts[-1])
         await _rediscover(orch)
         return {"ok": True, "source": source, "skill": skill_name,
-                "kernel": gate_verdicts[-1],
+                "kernel": gate_verdicts[-1], "lock": await _lock_state(orch, slug),
                 "quarantined": True, "status": "installed_review_required"}
     return _import_refused(orch.skill_importer, skill_name, source)
+
+
+async def _lock_state(orch, slug: str) -> str:
+    """How the skill just written stands against its lock (H335)."""
+    from agents.core.skills import source_lock
+
+    folder = getattr(orch.skill_importer, "skills_dir", None)
+    if folder is None:
+        return ""
+    try:
+        rows = await asyncio.to_thread(source_lock.listing, folder)
+    except OSError:
+        logger.warning("the lock of a skill just installed could not be read", exc_info=True)
+        return "unavailable"
+    return next((row["state"] for row in rows if row["skill"] == slug), "not_locked")
 
 
 async def _pinned_update_done(orch, source: str, skill_name: str, plan, verdict: str) -> dict:
@@ -1206,6 +1224,7 @@ async def _pinned_update_done(orch, source: str, skill_name: str, plan, verdict:
         {"skill": plan.target.name, "source_repository": plan.repo, **change})
     return {"ok": True, "source": source, "skill": skill_name, "kernel": verdict, "changed": True,
             "quarantined": True, "status": "updated_review_required", "backup": str(plan.backup),
+            "lock": await _lock_state(orch, plan.target.name),
             **change, "audited": audited}
 
 
@@ -1316,9 +1335,10 @@ def _catalog_refusal(skill_name, refused) -> JSONResponse:
         return JSONResponse({"ok": False, "reason": "not_from_catalog",
                              "error": f"the folder of '{skill_name}' was not written by a catalog install of "
                                       "that skill; it was left as it is"}, status_code=409)
-    if refused.reason in ("opted_out", "choices_unavailable"):
+    if refused.reason in ("opted_out", "choices_unavailable") or "lock" in refused.reason \
+            or refused.reason == "unconfirmed":
         return JSONResponse({"ok": False, "reason": refused.reason, "error": refused.detail},
-                            status_code=409 if refused.reason == "opted_out" else 503)
+                            status_code=503 if refused.reason.endswith("_unavailable") else 409)
     if refused.reason == "local_edits":
         return JSONResponse({"ok": False, "reason": "local_edits", "files": list(refused.files),
                              "error": f"the installed files of '{skill_name}' were edited; nothing was written. "

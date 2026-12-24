@@ -16,6 +16,7 @@ import { useApi, arr, mono, note as noteS, asLive, Card, State, Row, Tag, Btn, a
 import { apiDelete, apiGet, apiPost, apiPut } from '../api/client';
 import { readDemoMode } from '../demo-mode';
 import { SourcePreview } from './skill-files';
+import { SkillSites } from './skill-sites';
 import { LABEL, MONO, IDENT } from '../theme/type';
 
 const IMPORTED_PATH = '/skills/imported';
@@ -298,7 +299,7 @@ export function SkillTaps({ onInstalled }: { onInstalled?: (skill: string) => vo
     setBusy(id); setNote(null);
     actA(`/api/skills/taps/${encodeURIComponent(id)}/refresh`, {}, (r: any) => {
       setBusy('');
-      setNote({ ok: true, text: `${id}: index read at its commit · ${Number(r?.tap?.skills) || 0} skills · ${Number(r?.tap?.refused) || 0} refused` });
+      setNote({ ok: true, text: `${id}: read again, as you approved it · ${Number(r?.tap?.skills) || 0} skills · ${Number(r?.tap?.refused) || 0} refused` });
       reload();
     }, fail(`refresh ${id}`));
   };
@@ -357,12 +358,13 @@ export function SkillTaps({ onInstalled }: { onInstalled?: (skill: string) => vo
               <Tag c={TRUST_COLOR[t.trust] || 'var(--ink-2)'}>{String(t.trust)}</Tag>
               <Tag c={t.status === 'active' ? 'var(--green)' : 'var(--amber)'}>{t.status === 'pending' ? 'awaiting approval' : String(t.status)}</Tag>
               {t.release_tag ? <Tag>{String(t.release_tag)}</Tag> : null}
-              {t.commit ? <Tag><span title={String(t.commit)}>@{String(t.commit).slice(0, 8)}</span></Tag> : null}
+              {t.revision || t.commit ? <Tag><span title={String(t.revision || t.commit)}>@{String(t.revision || t.commit).slice(0, 8)}</span></Tag> : null}
+              {t.kind && t.kind !== 'github' && !t.builtin ? <Tag>{String(t.kind)}</Tag> : null}
               {t.skills != null ? <Tag>{Number(t.skills) || 0} skills</Tag> : null}
               {t.refused ? <Tag c="var(--red)">{Number(t.refused)} refused</Tag> : null}
             </div>
             <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginTop: 2 }}>
-              {String(t.repo || '')}{t.path ? `/${String(t.path)}` : ''}{t.note ? ` · ${String(t.note)}` : ''}
+              {String(t.address || t.repo || '')}{t.version ? ` · ${String(t.version)}` : ''}{t.path ? `/${String(t.path)}` : ''}{t.note ? ` · ${String(t.note)}` : ''}
             </div>
           </div>
           {!t.builtin && t.status === 'active' && (
@@ -398,6 +400,7 @@ export function SkillTaps({ onInstalled }: { onInstalled?: (skill: string) => vo
           accepted (a branch or tag can move). After you accept the card, refresh reads the tap’s index at that
           commit, through the kernel’s egress gate; entries that fail validation are listed as refused.</Note>
       </div>
+      <SkillSites demo={demo} onAsked={reload} />
       <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap', marginTop: 8 }}>
         <input aria-label="search all skill sources" placeholder="search every source" value={q}
           onChange={(ev) => setQ(ev.target.value)} onKeyDown={(ev) => { if (ev.key === 'Enter') search(); }}

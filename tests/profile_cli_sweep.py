@@ -228,6 +228,8 @@ r skills lint skill --strict
 - skills config  # asks the hub once it has a terminal
 h skills bundles create pack --skill Weather --description d --instruction i --force
 h skills tap add owner/repo --commit 0123456789012345678901234567890123456789 --path skills --trust community
+h skills tap add https://docs.example.com --kind well-known --snapshot 0000000000000000000000000000000000000000000000000000000000000000
+h skills search weather --registry clawhub
 h skills snapshot import snapshot.json --dry-run
 h skills snapshot import snapshot.json --yes
 - skills diff x --no-color  # reads an installed skill

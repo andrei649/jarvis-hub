@@ -67,7 +67,8 @@ logger = logging.getLogger("jarvis.skills.ledger")
 MAX_FILES = 5_000
 MAX_TREE_BYTES = 256 * 1024 * 1024
 #: Retention: past either bound the oldest entries go, down to three quarters of it. The
-#: newest entry of each skill and the newest snapshot of each skills folder always stay.
+#: newest entry of each skill, the newest one that placed it from its source and the newest
+#: snapshot of each skills folder always stay.
 MAX_ENTRIES = 2_000
 MAX_STORE_BYTES = 1024 * 1024 * 1024
 _STORE_CHECK_EVERY = 25
@@ -84,6 +85,9 @@ _PENDING = "PENDING_REVIEW"
 #: The operations that write skill text, recorded as the kernel kind they belong to; every
 #: other one (an install, a removal, a restore) is a ``skill.install``.
 _GENERATION = frozenset({"generate", "create", "patch", "approve"})
+#: The operations that place a skill from its source: what each skill's lock is read from
+#: (``source_lock``), so retention keeps the newest one of every skill.
+PLACING = frozenset({"import", "reimport", "update", "install"})
 
 
 class PerThread:
@@ -745,6 +749,22 @@ class SkillMutationLedger:
         return {"entries": [self._public(e, e["id"] not in doubted) for e in rows[:max(1, int(limit))]],
                 "total": len(rows), "chain": chain}
 
+    def trail(self, root: str | Path) -> dict[str, list[tuple[dict, bool]]]:
+        """Every recorded change to each skill folder of ``root``, oldest first, each with
+        whether the audit log confirms all the lines that tell it."""
+        log, _chain, audited = self._checked_log()
+        doubted, where = self._doubted(log, audited), str(Path(root).resolve())
+        out: dict[str, list[tuple[dict, bool]]] = {}
+        for entry in log.entries.values():
+            if entry["type"] == "mutation" and entry["root"] == where:
+                out.setdefault(entry["folder"], []).append((entry, entry["id"] not in doubted))
+        return out
+
+    def recorded_file(self, state: dict | None, rel: str) -> bytes | None:
+        """The bytes the file ``rel`` had in a recorded ``state`` of a folder; None without it."""
+        row = (self._tree(_tree_of(state)) or {"files": {}})["files"].get(rel)
+        return None if row is None else self._get(row[0])
+
     # ── restore ──────────────────────────────────────────────────────────────────────
 
     def _steps(self, entry: dict) -> tuple[list[dict], str]:
@@ -1011,7 +1031,9 @@ class SkillMutationLedger:
                 return
             order = list(log.entries.values())
             newest = {(e["root"], e.get("folder")): e["id"] for e in order}
-            must = {*newest.values(), *log.unfinished.values()}
+            placed = {(e["root"], e["folder"]): e["id"] for e in order
+                      if e["type"] == "mutation" and e["operation"] in PLACING and e["status"] == "applied"}
+            must = {*newest.values(), *placed.values(), *log.unfinished.values()}
             keep_from = max(0, len(order) - MAX_ENTRIES * 3 // 4) if over else 0
             while True:
                 kept = [e for i, e in enumerate(order) if i >= keep_from or e["id"] in must]
@@ -1217,5 +1239,5 @@ def _audited() -> list[tuple[str, str, int]] | None:
         return None
 
 
-__all__ = ["ABSENT", "PerThread", "SkillLedgerError", "SkillMutationLedger", "file_changes", "ledger", "mutation",
+__all__ = ["ABSENT", "PLACING", "PerThread", "SkillLedgerError", "SkillMutationLedger", "file_changes", "ledger", "mutation",
            "note_erased", "skill_folder_of", "tree_changes"]

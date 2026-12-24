@@ -45,6 +45,7 @@ from .remote_pin import RemoteImportAuthorization, RemoteImportRefused, RemoteSk
 
 if TYPE_CHECKING:
     from .pinned_update import UpdatePlan
+    from .site_sources import SitePin
 
 logger = logging.getLogger("jarvis.skills.importer")
 
@@ -392,8 +393,7 @@ class SkillImporter:
             "kind": "skill.install", "action": "import", "name": slug,
             "source": source, "pinned": True, "requested_by": "owner",
             "risk_tier": 3, "reversible": True, "approval_mode": "owner",
-            "quarantined": True, "source_repository": remote_pin.repo,
-            "source_commit": remote_pin.commit, "commit": remote_pin.commit,
+            "quarantined": True, **remote_pin.identity(), "commit": remote_pin.commit,
             "source_path": remote_pin.entry_path,
             "content_sha256": remote_pin.content_sha256,
             "files": [{"path": path, "content_sha256": digest}
@@ -591,6 +591,18 @@ class SkillImporter:
             source=repo.rsplit("/", 1)[-1], **({} if update is None else {"update": update}),
         )
 
+    async def import_from_site(
+        self, skill_name: str, *, pin: "SitePin",
+        authorization: RemoteImportAuthorization | None = None,
+        update: Optional["UpdatePlan"] = None,
+    ) -> bool:
+        """One skill of an approved website or registry source (H335): the same import, each
+        file taken from the address the approved list names and only with its digest."""
+        return await self._import_from_github(
+            pin.repo, skill_name, pin=pin, authorization=authorization, source=pin.kind,
+            **({} if update is None else {"update": update}),
+        )
+
     @staticmethod
     async def _fetch_verified_hermes_skill(client, pin: _HermesPin, entry: _HermesPinEntry):
         paths = ((entry.path, entry.content_sha256), *entry.files)
@@ -629,14 +641,16 @@ class SkillImporter:
         }
 
     async def _import_from_github(
-        self, repo: str, skill_name: str, *, pin: RemoteSkillPin | None,
+        self, repo: str, skill_name: str, *, pin: "RemoteSkillPin | SitePin | None",
         authorization: RemoteImportAuthorization | None, source: str,
         update: Optional["UpdatePlan"] = None,
     ) -> bool:
         self.last_refusal = []
         if pin is None:
             raise RemoteImportRefused("missing_pin")
-        if not isinstance(pin, RemoteSkillPin) or pin.repo != repo:
+        from .site_sources import SitePin
+
+        if not isinstance(pin, (RemoteSkillPin, SitePin)) or pin.repo != repo:
             raise RemoteImportRefused("invalid_pin")
         authorization = self._require_authorization(authorization)
         skill_slug = _safe_slug(skill_name)
@@ -646,13 +660,11 @@ class SkillImporter:
         self._check_install(authorization, payload)
         budget = [_MAX_REMOTE_SKILL_BYTES]
         async with self._remote_client(authorization) as client:
-            url = f"{GITHUB_RAW}/{pin.repo}/{pin.commit}/{pin.entry_path}"
-            raw = await self._fetch_exact_bytes(client, url, pin.content_sha256,
+            raw = await self._fetch_exact_bytes(client, pin.url_of(pin.entry_path), pin.content_sha256,
                                                 budget=budget)
             references = {}
             for path, digest in pin.references:
-                ref_url = f"{GITHUB_RAW}/{pin.repo}/{pin.commit}/{path}"
-                content = await self._fetch_exact_bytes(client, ref_url, digest,
+                content = await self._fetch_exact_bytes(client, pin.url_of(path), digest,
                                                         budget=budget)
                 references[path.removeprefix(pin.entry_path.rsplit("/", 1)[0] + "/")] = content
         if pin.entry_path.endswith("/SKILL.md"):
@@ -678,7 +690,7 @@ class SkillImporter:
         self._check_install(authorization, payload)
         return await self._save_skill(
             skill_slug, source, skill_md_text=skill_md, manifest=manifest,
-            provenance={"source_repository": pin.repo, "source_commit": pin.commit,
+            provenance={**pin.identity(),
                         "source_path": pin.entry_path,
                         "content_sha256": pin.content_sha256,
                         "source_files": payload["files"], "quarantined": True,

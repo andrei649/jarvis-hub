@@ -1,5 +1,10 @@
 """H025/H335 — skill taps: the owner's list of trusted skill sources.
 
+This module holds the list, its approval cards and the GitHub kind (a repository folder at an
+exact commit). A website or a registry has no commit; :mod:`.site_sources` reads those and pins
+them by the digest of what they served. Both kinds share the list, the card, search and the
+one import.
+
 Hermes keeps ``hermes skills tap add|list|remove`` (extra GitHub sources) and a hub that
 searches across sources ranked by trust (``tools/skills_hub*.py``). Nerva's version, written
 natively (see "Why not adopted" below):
@@ -40,7 +45,8 @@ purpose; :func:`pin_alignment` measures the difference and the HUD shows it.
 and browse.sh adapters) fetches mutable URLs with no commit pin, follows redirects, keeps a
 disk memo cache through ``skills_hub_models.hub()`` and imports ``utils``; none of that maps
 onto the exact-pin import, and wrapping it would need edits to the vendored text, which the
-Adopt lane forbids (docs/hermes/ADOPT_LANE.md, "What may be adopted").
+Adopt lane forbids (docs/hermes/ADOPT_LANE.md, "What may be adopted"). Nerva's own adapters for
+those kinds are in :mod:`.site_sources`.
 """
 
 from __future__ import annotations
@@ -162,6 +168,10 @@ def _read() -> dict:
 
 
 def _row_ok(row: object) -> bool:
+    from . import site_sources
+
+    if isinstance(row, dict) and row.get("origin") is not None:
+        return row.get("status") in ("pending", "active") and site_sources.row_ok(row)
     return (isinstance(row, dict) and row.get("status") in ("pending", "active")
             and valid_repo(row.get("repo")) and row.get("id") == tap_id(row["repo"])
             and isinstance(row.get("commit"), str) and bool(_SHA40.fullmatch(row["commit"]))
@@ -270,15 +280,22 @@ def pin_alignment() -> dict:
 # ── listing ─────────────────────────────────────────────────────────────────────
 
 def _public(row: dict) -> dict:
+    """``address`` and ``revision`` are there for every kind; ``repo`` and ``commit`` only for GitHub's."""
     out = {k: row.get(k) for k in ("id", "repo", "commit", "path", "trust", "status", "task_id",
                                    "requested_at", "approved_by", "approved_at", "refreshed_at",
-                                   "index_error", "truncated")}
+                                   "index_error", "truncated", "origin", "version")}
     index = row.get("index") or []
-    out.update({"builtin": False, "kind": "github", "install": "import",
-                "source_url": source_url(row["repo"], row["commit"], row["path"]),
+    out.update({"builtin": False, "kind": row.get("kind") or "github", "install": "import",
+                "address": row.get("origin") or row["repo"], "revision": revision(row),
+                "source_url": row.get("origin") or source_url(row["repo"], row["commit"], row["path"]),
                 "skills": sum(1 for e in index if not e.get("refused")),
                 "refused": sum(1 for e in index if e.get("refused"))})
     return out
+
+
+def revision(row: dict) -> str:
+    """The exact state of a source the owner approved: a commit, or a snapshot's sha256."""
+    return str(row.get("snapshot") or row.get("commit") or "")
 
 
 def source_url(repo: str, commit: str, path: str) -> str:
@@ -295,6 +312,9 @@ def listing() -> dict:
 # ── add (an approval card), apply, remove ───────────────────────────────────────
 
 def _payload(row: dict) -> dict:
+    if row.get("origin"):
+        return {"operation": APPROVAL_KIND, "tap_id": row["id"], "kind": row["kind"], "source_url": row["origin"],
+                "snapshot": row["snapshot"], "version": row["version"], "trust": row["trust"]}
     return {"operation": APPROVAL_KIND, "tap_id": row["id"], "repo": row["repo"],
             "commit": row["commit"], "path": row["path"], "trust": row["trust"],
             "source_url": source_url(row["repo"], row["commit"], row["path"])}
@@ -303,8 +323,6 @@ def _payload(row: dict) -> dict:
 def request_add(orch: Any, *, repo: str, commit: str, path: str = "skills", trust: str = "community",
                 requested_by: str = "owner") -> dict:
     """Queue the card. ``{"pending": task_id, "tap": …}`` or raise :class:`TapRefused`."""
-    from agents.core.autonomy import irreversible
-
     if not valid_repo(repo):
         raise TapRefused("invalid_repo")
     if not isinstance(commit, str) or not _SHA40.fullmatch(commit):
@@ -316,23 +334,58 @@ def request_add(orch: Any, *, repo: str, commit: str, path: str = "skills", trus
     ident = tap_id(repo)
     if ident in (BUILTIN_CATALOG, BUILTIN_PIN):
         raise TapRefused("reserved")
+    row = {"id": ident, "repo": repo, "commit": commit, "path": path, "trust": trust}
+    return _ask(orch, row, requested_by, title=f"Trust skill source {repo}@{commit[:8]} ({trust})", about={
+        "action": "Trust a new skill source (tap)", "source_url": source_url(repo, commit, path),
+        "repository": repo, "commit": commit, "path": path, "trust": trust,
+        "effect": ("skills in this repository at this exact commit become searchable and "
+                   "installable; each install still crosses skill.install and lands "
+                   "quarantined for your review")})
+
+
+def request_site(orch: Any, reading: Any, *, trust: str = "community", expected: str = "",
+                 requested_by: str = "owner") -> dict:
+    """Queue the card for a website or registry source, as it was just read (H335). The card
+    names the snapshot, and only those bytes can be installed once a person accepts it.
+    ``expected`` is a snapshot the owner has already: anything else is refused."""
+    from . import site_sources
+
+    if trust not in OWNER_TRUST or (trust != "community" and reading.kind in site_sources.REGISTRIES):
+        raise TapRefused("invalid_trust", "" if trust not in OWNER_TRUST else
+                         f"anyone can publish on {reading.kind}, so its skills are always community")
+    if expected and expected != reading.snapshot:
+        raise TapRefused("source_moved", f"{reading.origin} serves other files than the snapshot you named: "
+                                         f"sha256 {reading.snapshot}")
+    ident = site_sources.ident(reading.kind, reading.origin)
+    offered = [entry["slug"] for entry in reading.index if not entry.get("refused")]
+    more = f" and {len(offered) - 20} more" if len(offered) > 20 else ""
+    row = {"id": ident, "kind": reading.kind, "origin": reading.origin, "snapshot": reading.snapshot,
+           "version": reading.version, "trust": trust, "index": reading.index, "truncated": reading.truncated,
+           "refreshed_at": time.time()}
+    if not _row_ok({**row, "status": "pending"}):
+        raise TapRefused("bad_index")
+    return _ask(orch, row, requested_by, title=f"Trust skill source {reading.origin} @{reading.snapshot[:8]} ({trust})", about={
+        "action": "Trust a new skill source", "source_url": reading.origin, "kind": reading.kind,
+        "snapshot_sha256": reading.snapshot, **({"version": reading.version} if reading.version else {}),
+        "skills": ", ".join(offered[:20]) + more, "trust": trust,
+        "effect": ("these skills, exactly as this address served them just now, become searchable and "
+                   "installable; if it serves anything else later, that is refused until you approve it. "
+                   "Each install still crosses skill.install and lands quarantined for your review")})
+
+
+def _ask(orch: Any, row: dict, requested_by: str, *, title: str, about: dict) -> dict:
+    """The card for one new source and its waiting row, written together."""
+    from agents.core.autonomy import irreversible
+
     with _LOCK:
         data = _read()
-        if _find(data, ident) is not None:
-            raise TapRefused("exists")
+        if _find(data, row["id"]) is not None:
+            raise TapRefused("exists", f"{row['id']} is on your list already; remove it first to approve another state of it")
         if len(data["taps"]) >= MAX_TAPS:
             raise TapRefused("too_many_taps")
-        row = {"id": ident, "repo": repo, "commit": commit, "path": path, "trust": trust,
-               "status": "pending", "requested_by": requested_by, "requested_at": time.time()}
+        row = {**row, "status": "pending", "requested_by": requested_by, "requested_at": time.time()}
         payload = _payload(row)
-        preview = {"action": "Trust a new skill source (tap)", "source_url": payload["source_url"],
-                   "repository": repo, "commit": commit, "path": path, "trust": trust,
-                   "effect": ("skills in this repository at this exact commit become searchable and "
-                              "installable; each install still crosses skill.install and lands "
-                              "quarantined for your review")}
-        queued = irreversible.enqueue(orch, APPROVAL_KIND,
-                                      title=f"Trust skill source {repo}@{commit[:8]} ({trust})",
-                                      payload=payload, preview=preview)
+        queued = irreversible.enqueue(orch, APPROVAL_KIND, title=title, payload=payload, preview=about)
         if "pending" not in queued:
             raise TapRefused(str(queued.get("refused") or "approval_queue_unavailable"))
         row["task_id"] = queued["pending"]
@@ -366,8 +419,8 @@ async def apply_approved(task: Any, orch: Any) -> dict:
         row["approved_at"] = time.time()
         _write(data)
     _audit(orch, row["approved_by"], "skill.tap.add",
-           f"skill source {row['repo']}@{row['commit'][:8]} trusted as {row['trust']} (task {task_id})",
-           {"tap": row["id"], "commit": row["commit"], "trust": row["trust"]})
+           f"skill source {row.get('origin') or row['repo']} @{revision(row)[:8]} trusted as {row['trust']} (task {task_id})",
+           {"tap": row["id"], "commit": revision(row), "trust": row["trust"]})
     return {"status": "ok", "tap": row["id"]}
 
 
@@ -381,7 +434,7 @@ def remove(orch: Any, ident: str, *, actor: str = "owner") -> dict:
             raise TapRefused("not_found")
         data["taps"] = [t for t in data["taps"] if t["id"] != ident]
         _write(data)
-    _audit(orch, actor, "skill.tap.remove", f"skill source {row['repo']} removed", {"tap": ident})
+    _audit(orch, actor, "skill.tap.remove", f"skill source {row.get('origin') or row['repo']} removed", {"tap": ident})
     return {"removed": ident}
 
 
@@ -402,6 +455,17 @@ def _tree_url(row: dict) -> str:
 
 def _raw_url(row: dict, path: str) -> str:
     return f"https://raw.githubusercontent.com/{row['repo']}/{row['commit']}/{path}"
+
+
+def hosts(ident: str) -> frozenset[str]:
+    """The only hosts a request for this source may reach (GitHub's, unless it is a website or a registry)."""
+    with _LOCK:
+        row = _find(_read(), ident)
+    if row is not None and row.get("origin"):
+        from . import site_sources
+
+        return site_sources.hosts_of(row["kind"], row["origin"])
+    return frozenset({"api.github.com", "raw.githubusercontent.com"})
 
 
 def _candidates(tree: object, prefix: str) -> tuple[dict[str, dict], bool]:
@@ -446,11 +510,28 @@ async def _fetch_checked(fetch: Fetch, url: str, limit: int, budget: list[int]) 
     return bytes(raw)
 
 
-async def _entry(fetch: Fetch, row: dict, slug: str, cand: dict, budget: list[int]) -> dict:
-    """One validated index entry, or a refusal row (never installable)."""
+def described(slug: str, raw: bytes, *, carries_code: bool) -> dict:
+    """What a list says about the skill in the SKILL.md ``raw``, or a refusal row."""
     from .hermes_catalog import _entry_metadata, _frontmatter
     from .validate import validate_skill_md
 
+    try:
+        text = raw.decode("utf-8")
+        fm = _frontmatter(text)
+    except (UnicodeDecodeError, ValueError):
+        return {"slug": slug, "refused": "invalid_skill_md"}
+    if validate_skill_md(raw):
+        return {"slug": slug, "refused": "invalid_skill_md"}
+    if fm.get("name") != slug:
+        return {"slug": slug, "refused": "name_mismatch"}
+    meta = _entry_metadata(text, fm)
+    return {"slug": slug, "description": _one_line(meta["description"]),
+            "required_env": [n for n in meta["required_env"] if isinstance(n, str)][:32],
+            "injection_flags": list(meta["injection_flags"])[:8], "carries_code": bool(carries_code)}
+
+
+async def _entry(fetch: Fetch, row: dict, slug: str, cand: dict, budget: list[int]) -> dict:
+    """One validated index entry, or a refusal row (never installable)."""
     def refused(reason: str) -> dict:
         return {"slug": slug[:64], "refused": reason}
 
@@ -463,24 +544,14 @@ async def _entry(fetch: Fetch, row: dict, slug: str, cand: dict, budget: list[in
     if len(cand["refs"]) > MAX_REFERENCES:
         return refused("too_many_references")
     raw = await _fetch_checked(fetch, _raw_url(row, cand["entry"]), MAX_FILE_BYTES, budget)
-    try:
-        text = raw.decode("utf-8")
-        fm = _frontmatter(text)
-    except (UnicodeDecodeError, ValueError):
-        return refused("invalid_skill_md")
-    if validate_skill_md(raw):
-        return refused("invalid_skill_md")
-    if fm.get("name") != slug:
-        return refused("name_mismatch")
-    meta = _entry_metadata(text, fm)
+    about = described(slug, raw, carries_code=cand["code"])
+    if about.get("refused"):
+        return about
     refs = []
     for ref in sorted(cand["refs"]):
         content = await _fetch_checked(fetch, _raw_url(row, ref), MAX_FILE_BYTES, budget)
         refs.append({"path": ref, "content_sha256": hashlib.sha256(content).hexdigest()})
-    return {"slug": slug, "entry_path": cand["entry"], "content_sha256": hashlib.sha256(raw).hexdigest(),
-            "references": refs, "description": _one_line(meta["description"]),
-            "required_env": [n for n in meta["required_env"] if isinstance(n, str)][:32],
-            "injection_flags": list(meta["injection_flags"])[:8], "carries_code": bool(cand["code"])}
+    return {**about, "entry_path": cand["entry"], "content_sha256": hashlib.sha256(raw).hexdigest(), "references": refs}
 
 
 async def refresh(orch: Any, ident: str, fetch: Fetch) -> dict:
@@ -493,6 +564,8 @@ async def refresh(orch: Any, ident: str, fetch: Fetch) -> dict:
         raise TapRefused("not_found")
     if row["status"] != "active":
         raise TapRefused("not_approved")
+    if row.get("origin"):
+        return await _reread(orch, row, fetch)
     budget = [MAX_REFRESH_BYTES]
     raw_tree = await _fetch_checked(fetch, _tree_url(row), MAX_TREE_BYTES, budget)
     try:
@@ -519,6 +592,29 @@ async def refresh(orch: Any, ident: str, fetch: Fetch) -> dict:
     return _public(current)
 
 
+async def _reread(orch: Any, row: dict, fetch: Fetch) -> dict:
+    """A website or registry source read again: it still serves what the owner approved, or
+    the refusal names what it serves now. The approved list stays as it is either way."""
+    from . import site_sources
+
+    now = await site_sources.read(row["kind"], site_sources.address_of(row), fetch)
+    if now.origin != row["origin"] or now.snapshot != row["snapshot"]:
+        what = f" ({now.version})" if now.version and now.version != row.get("version") else ""
+        raise TapRefused("source_moved", f"{row['origin']} now serves other files{what} than you approved. What you "
+                                         f"approved stays listed, and installed skills stay as they are. To approve what "
+                                         f"it serves now, remove {row['id']} and add the address again")
+    with _LOCK:
+        data = _read()
+        current = _find(data, row["id"])
+        if current is None or current.get("snapshot") != row["snapshot"] or current["status"] != "active":
+            raise TapRefused("changed_during_refresh")
+        current["refreshed_at"] = time.time()
+        _write(data)
+    _audit(orch, "owner", "skill.tap.refresh", f"skill source {row['origin']} read again, unchanged", {
+        "tap": row["id"], "commit": row["snapshot"]})
+    return _public(current)
+
+
 # ── search and install pins ─────────────────────────────────────────────────────
 
 def _valid_entry(entry: object) -> bool:
@@ -535,8 +631,8 @@ def _valid_entry(entry: object) -> bool:
                     for r in refs))
 
 
-def install_pin(ident: str, slug: str) -> tuple[dict, dict]:
-    """``(tap row, pin dict)`` for ``POST /skills/import``; :class:`TapRefused` otherwise."""
+def install_pin(ident: str, slug: str) -> tuple[dict, Any]:
+    """``(tap row, pin dict)`` (for a website or registry source a ``SitePin``) for ``POST /skills/import``; :class:`TapRefused` otherwise."""
     with _LOCK:
         data = _read()
         row = _find(data, ident)
@@ -551,6 +647,10 @@ def install_pin(ident: str, slug: str) -> tuple[dict, dict]:
         raise TapRefused("refused_entry", str(entry["refused"]))
     if not _valid_entry(entry):
         raise TapRefused("refused_entry", "invalid_index_entry")
+    if row.get("origin"):
+        from . import site_sources
+
+        return row, site_sources.pin_of(row, entry)
     pin = {"repo": row["repo"], "commit": row["commit"], "entry_path": entry["entry_path"],
            "content_sha256": entry["content_sha256"],
            "references": [{"path": r["path"], "content_sha256": r["content_sha256"]} for r in entry["references"]]}
@@ -677,7 +777,7 @@ def search(query: str = "", *, tap: str = "", limit: int = 40, imported: list | 
                 continue
             ok = _valid_entry(entry)
             results.append({"tap": row["id"], "trust": row["trust"], "slug": slug,
-                            "description": _one_line(entry.get("description")), "commit": row["commit"],
+                            "description": _one_line(entry.get("description")), "commit": revision(row),
                             "installable": ok, "install": "import",
                             "reason": str(entry.get("refused") or ("" if ok else "invalid_index_entry")),
                             "required_env": list(entry.get("required_env") or [])[:32],
@@ -691,4 +791,4 @@ def search(query: str = "", *, tap: str = "", limit: int = 40, imported: list | 
 
 __all__ = ["APPROVAL_KIND", "BUILTIN_CATALOG", "BUILTIN_PIN", "OWNER_TRUST", "TRUST_LEVELS", "SourceMissing",
            "TapRefused", "apply_approved", "builtin_taps", "install_pin", "listing", "pin_alignment", "pin_at",
-           "refresh", "remove", "request_add", "search"]
+           "refresh", "remove", "request_add", "request_site", "revision", "search"]

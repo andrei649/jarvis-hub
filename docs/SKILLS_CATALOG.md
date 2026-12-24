@@ -163,12 +163,18 @@ nerva skills snapshot import skills.json --dry-run
 nerva skills snapshot import skills.json          # asks first; --yes when not on a terminal
 nerva skills tap list
 nerva skills tap add owner/repo --commit <40-hex sha> [--path skills] [--trust community|trusted]
+nerva skills tap add https://docs.example.com --kind well-known   # a website's own skill list
+nerva skills tap add https://example.com/SKILL.md --kind url      # one skill at an address
+nerva skills tap add owner/repo/skill --kind skills.sh            # one skill skills.sh lists
+nerva skills tap add owner/skill --kind clawhub                   # one skill published on ClawHub
 nerva skills tap refresh owner--repo              # after you accept the card
 nerva skills tap remove owner--repo
 nerva skills search mail                          # every trusted source, ranked
+nerva skills search mail --registry skills.sh     # ask a public registry (your words go to it)
 nerva skills inspect agentmail --from hermes-catalog
 nerva skills install lint --from owner--repo      # lands quarantined
 nerva skills check                                # installed skills behind their source
+nerva skills lock [--json]                        # what each of them is locked to
 nerva skills update [name ...] [--force]          # move them to that commit, in place
 nerva skills update lint --commit <40-hex sha>    # move one pinned skill to a commit you name
 nerva skills opt-out lint                         # hold a skill at its commit (opt-in undoes it)
@@ -234,7 +240,59 @@ tap or in a folder no tap can list, are named as not exported. Importing one onl
 *requests* a missing tap (your approval card, never trusted by the file), installs each skill
 through its own owner route one at a time, waits on taps whose card is still open, skips a
 source that is at another commit on this hub, and checks every installed SKILL.md against the
-snapshot. `tap add` only queues the card; nothing is fetched until you accept it.
+snapshot. For a GitHub source `tap add` only queues the card; nothing is fetched until you accept
+it. Skills of a website or a registry are named as not exported: a snapshot file holds GitHub
+sources only.
+
+### Websites and registries as sources
+
+A website or a registry has no commit, so the hub pins what it serves (H335). `tap add --kind ...`
+reads the source once, through the same governed egress as every other fetch and only on the
+hosts of that kind, and the approval card names a *snapshot*: one sha256 over the source's
+address and the address and sha256 of every file an install could take. After you accept the card
+you search, preview, install and update from it like from a tap; there is no refresh to run first.
+Each file is fetched again at that moment and taken only when its sha256 is the approved one.
+
+| `--kind` | What the hub reads |
+|---|---|
+| `well-known` | the list a site serves at `/.well-known/agent-skills/index.json` or, when it has none, `/.well-known/skills/index.json`. A digest the list states must match. Skills packed as an archive are refused. |
+| `url` | one SKILL.md, and the files under `references/` its text names and the site has |
+| `skills.sh` | the skill skills.sh lists, from its GitHub repository at the commit the default branch is at now |
+| `clawhub` | the latest version that owner published on ClawHub |
+
+When the source serves something else later, `tap refresh ID` says so, an install or update of a
+changed file is refused, and what you installed stays as it is. To take the new state, remove the
+source, add the address again and accept the new card; then `nerva skills update`. With
+`--snapshot SHA256` the hub asks for your approval only if the source still serves exactly that.
+
+Anyone can publish on skills.sh and ClawHub, so their skills are always `community`. A registry
+search trusts nothing and stores nothing: it prints the `tap add` command for each result. What
+the limits of a tap are holds here too: at most 100 skills, 16 references a skill, 256 KB a file.
+Code is named and never copied. Addresses are https with a public host name, and a redirect is not
+followed.
+
+### The lock
+
+The hub records what it installs in the skill ledger: the source, the commit or snapshot, the path
+and the sha256 of every file. The digest of each ledger line is in the hash-chained audit log. This
+is the lockfile; `nerva skills lock` and `GET /api/skills/lock` print it. The `manifest.json` in the
+skill's folder says the same, but any program can change that file. So an update of a tap, website,
+registry, import-pin or catalog skill compares the two before it fetches or writes anything:
+
+- **locked**: they agree, and the update goes on.
+- **changed**: another program changed the record in the folder. The update is refused, and
+  `--force` does not help. Remove the skill (uninstall it on the Skills page, or discard it while it
+  waits for your review) and install it again.
+- **not locked**: the hub has no record of installing it: it was copied in by hand, or installed
+  before the ledger was kept. The refusal names the source the folder claims; `--force` updates
+  from there, keeps a copy and records it from then on.
+- **not confirmed**: the audit log does not have the line. That happens to an install older than
+  the audit log's retention (365 days unless you change it), and to a line that was added by
+  someone else. `--force` works as above.
+
+Your edits of the skill's own files are not a changed record: they refuse an update as before, and
+`--force` replaces them. Undoing an update from the history takes the lock back with the files. A
+skill installed from the marketplace has versions of its own and no entry here.
 
 ## What it does not do
 

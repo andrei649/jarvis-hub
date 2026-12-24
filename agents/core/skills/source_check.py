@@ -12,7 +12,7 @@ from collections.abc import Mapping
 from pathlib import PurePosixPath
 from typing import Any
 
-from . import taps
+from . import source_lock, taps
 
 OPTIONAL_SOURCE = "nerva-optional"
 MAX_RECORDS = 5000
@@ -22,7 +22,7 @@ NO_REPOSITORY = "no_repository"
 NO_SOURCE = "no_source"
 SOURCE_UNAVAILABLE = "source_unavailable"
 
-_SHA40 = re.compile(r"[0-9a-f]{40}\Z")
+_REVISION = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?\Z")
 _SLUG = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}\Z")
 
 
@@ -40,11 +40,20 @@ def held(imported_reply: Any) -> list[str] | None:
 
 
 def pinned_manifests(imported_reply: Any) -> list[Mapping]:
-    """The install records that name a commit and a path: catalog, tap, import-pin and pinned imports."""
+    """The install records that name an exact revision and a path: catalog, tap, import-pin and
+    pinned imports, and skills of a website or registry source."""
     manifests = imported_reply.get("imported") if isinstance(imported_reply, Mapping) else None
     return [m for m in (manifests if isinstance(manifests, list) else [])[:MAX_RECORDS]
             if isinstance(m, Mapping) and m.get("source") != OPTIONAL_SOURCE and isinstance(m.get("source_path"), str)
-            and isinstance(m.get("source_commit"), str) and _SHA40.fullmatch(m["source_commit"])]
+            and source_lock.revision_of(m)]
+
+
+def site_of(manifest: Mapping) -> str:
+    """The id of the website or registry source a skill came from; "" for any other skill."""
+    from . import site_sources
+
+    kind, origin = manifest.get("source"), manifest.get("source_origin")
+    return site_sources.ident(kind, origin) if kind in site_sources.KINDS and isinstance(origin, str) else ""
 
 
 def tap_of(label: Any, repo: str) -> str:
@@ -64,26 +73,30 @@ def compare(imported_reply: Any, taps_reply: Any) -> tuple[list[dict], list[dict
     """``(behind, unchecked)`` for the installed pinned skills: those whose source now names
     another commit, and those with no commit to compare with (``reason``). Every pinned
     skill in neither is at its source's current commit."""
-    from . import hermes_catalog
+    from . import hermes_catalog, site_sources
 
     hub_taps = {str(row.get("id")): row for row in tap_rows(taps_reply)}
     opted_out = set(held(imported_reply) or [])
     behind, unchecked = [], []
     for manifest in pinned_manifests(imported_reply):
-        commit, entry = manifest["source_commit"], PurePosixPath(manifest["source_path"])
+        commit, entry, site = source_lock.revision_of(manifest), PurePosixPath(manifest["source_path"]), site_of(manifest)
         slug, folder, repo = entry.parent.name, entry.parent.as_posix(), manifest.get("source_repository")
-        base = {"skill": slug, "installed_commit": commit, "opted_out": slug in opted_out, "folder": folder, "entry": entry.name,
+        base = {"skill": slug, "address": manifest["source_origin"] if site else None,
+                "add_address": site_sources.address_of({"kind": manifest["source"], "origin": manifest["source_origin"]})
+                if site else None, "installed_commit": commit, "opted_out": slug in opted_out, "folder": folder, "entry": entry.name,
                 "repository": repo if taps.valid_repo(repo) else None}
         if manifest.get("source_catalog"):
             source, kind = taps.BUILTIN_CATALOG, "catalog"
+        elif site:
+            source, kind = site, "tap"
         elif base["repository"] is None:
             unchecked.append({**base, "reason": NO_REPOSITORY, "source": None, "listed": False})
             continue
         else:
             source, kind = tap_of(manifest.get("source"), repo), "tap"
         tap = hub_taps.get(source) or {}
-        now = tap.get("commit")
-        if tap.get("status") == "active" and isinstance(now, str) and _SHA40.fullmatch(now):
+        now = tap.get("revision") or tap.get("commit")
+        if tap.get("status") == "active" and isinstance(now, str) and _REVISION.fullmatch(now):
             if now != commit:
                 behind.append({**base, "kind": kind, "source_commit": now,
                                "source": hermes_catalog.REQUEST_SOURCE if kind == "catalog" else source,

@@ -1991,4 +1991,5 @@ Updating a tap or import-pin skill in place and [opting a skill out of updates](
 pending skills panel. The update of one skill or of all, the choice, and the commit you name are
 buttons of the Skills page (`/v2/console/skills`, H147). The page's other reads are
 `GET /api/skills/installed`, `GET /api/skills/updates`, `POST /api/skills/taps/preview` and
-`GET /api/tools/toolsets`; all four are the owner's. Native mobile has none of them.
+`GET /api/tools/toolsets`; all four are the owner's. So are `GET /api/skills/lock` and
+`POST /api/skills/registries/search` (H335). Native mobile has none of them.

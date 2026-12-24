@@ -69,6 +69,13 @@ class RemoteSkillPin:
                 raise RemoteImportRefused("invalid_pin")
             seen.add(reference[0])
 
+    def url_of(self, path: str) -> str:
+        return f"https://raw.githubusercontent.com/{self.repo}/{self.commit}/{path}"
+
+    def identity(self) -> dict[str, str]:
+        """What the install action and the skill's lock say about where it came from."""
+        return {"source_repository": self.repo, "source_commit": self.commit}
+
     @classmethod
     def from_dict(cls, value: object) -> RemoteSkillPin:
         if type(value) is not dict or not {

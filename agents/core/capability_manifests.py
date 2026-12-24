@@ -1002,9 +1002,10 @@ ACTION_CAPABILITY_MANIFESTS: dict[str, CapabilityManifest] = {
              "Remove the target. Pull requests already opened there stay.",
              "Allow skills to be published to one GitHub repository after a person accepts."),
             ("skills.tap_add", "register", "agents.core.skills.taps:apply_approved",
-             ("tap_id", "repo", "commit", "path", "trust"), "revoke",
+             ("tap_id", "source_url", "trust"), "revoke",
              "Remove the source. Skills already installed from it stay.",
-             "Trust one skill repository at one exact commit after a person accepts."),
+             "Trust one skill source (a repository at a commit, or a website or registry at the sha256 of what it "
+             "served) after a person accepts."),
         )
     },
     "restart_service": _action(

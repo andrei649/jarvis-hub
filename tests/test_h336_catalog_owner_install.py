@@ -34,6 +34,7 @@ from agents.core.skills import hermes_catalog  # noqa: E402
 from agents.core.skills import loader as loader_mod  # noqa: E402
 from agents.core.skills.importer import SkillImporter  # noqa: E402
 from agents.core.skills.usage import SkillUsageStore  # noqa: E402
+from tests.test_h024_pinned_update import installed_as  # noqa: E402
 from tests.test_h349_skill_provenance_pin import ADMIN, _md, hub  # noqa: E402,F401
 
 VENDOR = hermes_catalog.VENDOR_ROOT
@@ -201,8 +202,7 @@ def test_repair_follows_a_new_catalog_commit_as_an_update(owner):
     folder, _entry_ = _installed(owner)
     sidecar = folder / "manifest.json"
     data = json.loads(sidecar.read_text(encoding="utf-8"))
-    data["source_commit"] = "0" * 40
-    sidecar.write_text(json.dumps(data), encoding="utf-8")
+    installed_as(folder, {**data, "source_commit": "0" * 40})
     reply = owner.client.post(INSTALL, json={"skill": SKILL, "repair": True}, headers=ADMIN)
     assert reply.status_code == 200, reply.text
     body = reply.json()

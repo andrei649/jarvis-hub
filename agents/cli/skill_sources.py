@@ -3,7 +3,9 @@ and what the owner changed in a stock skill.
 
 * ``nerva skills tap list|add|remove|refresh`` drive the hub's taps routes (G20,
   ``agents/core/routers/skill_taps.py``). ``add`` only queues the owner's irreversible-tier
-  approval card (``skills.tap_add``) with the source URL on it; ``remove`` narrows trust and
+  approval card (``skills.tap_add``) with the source URL on it. With ``--kind`` the source is a
+  website, one SKILL.md address or a registry skill (H335): the hub reads it once, and the
+  card names the sha256 of what it served; ``remove`` narrows trust and
   is immediate; ``refresh`` reads an approved tap's index at its pinned commit through the
   hub's governed egress.
 * ``nerva skills snapshot export FILE|-`` writes the installed catalog and tap skills (with
@@ -13,6 +15,8 @@ and what the owner changed in a stock skill.
   routes one install at a time — a missing tap is *requested* (a card, never trusted by the
   file), each skill crosses its own install path (``skill.install``, quarantine) — and is
   resumable: what is installed already is skipped, what waits for a card is named.
+* ``nerva skills lock`` prints the lockfile: what each installed skill of a pinned source is
+  locked to, and whether its folder still says the same.
 * ``nerva skills diff NAME`` (offline, same data root) prints a unified diff of a stock skill
   the owner installed — from the vendored Hermes catalog (against its byte-verified copy) or
   one of Nerva's shipped optional skills (against ``optional-skills/<slug>``).
@@ -56,6 +60,11 @@ TAP_INSTALL = "/api/skills/taps/install"
 IMPORTED = "/skills/imported"
 IMPORTED_UPDATE = "/api/skills/imported/update"
 UPDATES = "/api/skills/updates"
+LOCK = "/api/skills/lock"
+REGISTRY_SEARCH = "/api/skills/registries/search"
+#: The kinds of a source that is no GitHub folder, as the hub names them.
+SITE_KINDS = ("well-known", "url", "skills.sh", "clawhub")
+REGISTRIES = ("skills.sh", "clawhub")
 CATALOG_INSTALL = "/api/skills/catalog/install"
 OPTIONAL_INSTALL = "/api/skills/optional/install"
 OPTIONAL_CATALOG = "/api/skills/optional/catalog"
@@ -101,15 +110,21 @@ def _dump(ctx, payload: Any) -> None:
 
 def register(skills_verbs) -> None:
     tap = skills_verbs.add_parser(
-        "tap", help="extra skill sources (GitHub repositories pinned to one commit); adding one waits "
-                    "for your approval card (admin)")
+        "tap", help="extra skill sources (GitHub repositories pinned to one commit; websites and registries pinned "
+                    "to the sha256 of what they serve); adding one waits for your approval card (admin)")
     tap_verbs = tap.add_subparsers(dest="tap_action", required=True, metavar="action")
     tap_verbs.add_parser("list", help="the built-in sources and your taps, with trust and status").add_argument(
         "--json", action="store_true")
-    add = tap_verbs.add_parser("add", help="ask to trust a repository at one exact commit (an approval card)")
-    add.add_argument("repo", help="owner/repo on GitHub")
-    add.add_argument("--commit", required=True, metavar="SHA", help="the exact 40-hex commit; branches move")
-    add.add_argument("--path", default="skills", help="the folder holding one folder per skill (default skills)")
+    add = tap_verbs.add_parser("add", help="ask to trust a source at one exact state (an approval card)")
+    add.add_argument("repo", metavar="source", help="owner/repo on GitHub; with --kind: https://site (well-known), "
+                                                    "https://.../SKILL.md (url), owner/repo/skill (skills.sh) or "
+                                                    "owner/skill (clawhub)")
+    add.add_argument("--kind", choices=("github", *SITE_KINDS), default="github",
+                     help="what the source is (default github)")
+    add.add_argument("--commit", metavar="SHA", help="GitHub: the exact 40-hex commit; branches move")
+    add.add_argument("--path", help="GitHub: the folder holding one folder per skill (default skills)")
+    add.add_argument("--snapshot", metavar="SHA256",
+                     help="a website or registry: ask only if it still serves exactly this")
     add.add_argument("--trust", choices=("community", "trusted"), default="community")
     add.add_argument("--json", action="store_true")
     remove = tap_verbs.add_parser("remove", help="stop trusting a tap (immediate; installed skills stay)")
@@ -144,11 +159,18 @@ def register(skills_verbs) -> None:
         "search", help="search every active skill source (the catalog, the import pin, your approved taps)")
     search.add_argument("query", nargs="?", default="", help="text in the slug or description")
     search.add_argument("--tap", default="", help="only this source (a tap id, hermes-catalog or hermes)")
+    search.add_argument("--registry", choices=REGISTRIES, default="",
+                        help="ask this public registry instead (your words go to it; admin); what it finds must be "
+                             "added as a source before it can be installed")
     search.add_argument("--limit", "-n", type=int, default=40, help=f"at most this many rows (1-{SEARCH_MAX})")
     search.add_argument("--json", action="store_true")
     check = skills_verbs.add_parser(
         "check", help="installed pinned skills whose source has moved to another commit since the install")
     check.add_argument("--json", action="store_true")
+    lock = skills_verbs.add_parser(
+        "lock", help="what each installed skill of a pinned source is locked to: source, revision and the sha256 of "
+                     "every file (admin; fails when a folder no longer says the same)")
+    lock.add_argument("--json", action="store_true")
     update = skills_verbs.add_parser(
         "update", help="move installed pinned skills to their source's current commit, in place (admin; "
                        "your edits are kept and refuse the update; a tap or import-pin skill waits for "
@@ -192,7 +214,7 @@ def register(skills_verbs) -> None:
 
 
 VERBS = ("tap", "snapshot", "diff", "search", "check", "update", "list-modified", "reset", "install", "inspect",
-         "opt-out", "opt-in")
+         "opt-out", "opt-in", "lock")
 
 
 def run(ns: argparse.Namespace, ctx) -> int:
@@ -204,6 +226,8 @@ def run(ns: argparse.Namespace, ctx) -> int:
         return _search(ns, ctx)
     if ns.action in ("check", "update"):
         return _check(ns, ctx)
+    if ns.action == "lock":
+        return _lock(ns, ctx)
     if ns.action in ("opt-out", "opt-in"):
         return _opt(ns, ctx)
     if ns.action == "list-modified":
@@ -250,7 +274,8 @@ def _tap(ns: argparse.Namespace, ctx) -> int:
             ctx.err.write("unexpected reply from the hub: no skill sources listed\n")
             return EXIT_FAILED
         for row in rows:
-            where = f"{_plain(row.get('repo'), 80)}@{_plain(str(row.get('commit') or '')[:8], 8)}"
+            where = (f"{_plain(row.get('address') or row.get('repo'), 80)}"
+                     f"@{_plain(str(row.get('revision') or row.get('commit') or '')[:8], 8)}")
             if row.get("path"):
                 where += f" {_plain(row.get('path'), 60)}"
             skills = row.get("skills")
@@ -260,17 +285,23 @@ def _tap(ns: argparse.Namespace, ctx) -> int:
         if not any(not row.get("builtin") for row in rows):
             ctx.say("no taps of your own; add one: nerva skills tap add owner/repo --commit <sha>")
         return EXIT_OK
+    if action == "add" and ns.kind != "github":
+        return _add_site(ns, ctx)
     if action == "add":
+        if ns.snapshot:
+            ctx.err.write("--snapshot goes with --kind; a GitHub source takes --commit\n")
+            return EXIT_USAGE
         if not taps.valid_repo(ns.repo):
             ctx.err.write("repo must be owner/repo\n")
             return EXIT_USAGE
         if not _SHA40.fullmatch(ns.commit or ""):
             ctx.err.write("--commit must be an exact 40-hex commit (lowercase); branches and tags move\n")
             return EXIT_USAGE
-        if not taps.valid_path(ns.path):
+        path = "skills" if ns.path is None else ns.path
+        if not taps.valid_path(path):
             ctx.err.write("--path must be a relative folder like skills or packs/skills\n")
             return EXIT_USAGE
-        reply = ctx.client().post(TAPS, {"repo": ns.repo, "commit": ns.commit, "path": ns.path,
+        reply = ctx.client().post(TAPS, {"repo": ns.repo, "commit": ns.commit, "path": path,
                                          "trust": ns.trust})
         if not isinstance(reply, Mapping) or reply.get("status") != "pending_approval":
             ctx.err.write("unexpected reply from the hub: the request was not confirmed\n")
@@ -308,6 +339,37 @@ def _tap(ns: argparse.Namespace, ctx) -> int:
     tap = reply.get("tap") if isinstance(reply.get("tap"), Mapping) else reply
     ctx.say(f"{ident}: {_plain(tap.get('skills'), 10)} installable skills, "
             f"{_plain(tap.get('refused'), 10)} refused" + (" (index truncated)" if tap.get("truncated") else ""))
+    return EXIT_OK
+
+
+def _add_site(ns: argparse.Namespace, ctx) -> int:
+    """``tap add ADDRESS --kind K``: the hub reads the source once and queues the card for it."""
+    from .nerva import EXIT_FAILED, EXIT_OK, EXIT_USAGE
+
+    if ns.commit or ns.path is not None:
+        ctx.err.write(f"--commit and --path are for a GitHub source; a {ns.kind} source is pinned to what it serves\n")
+        return EXIT_USAGE
+    if ns.snapshot and not _SHA64.fullmatch(ns.snapshot):
+        ctx.err.write("--snapshot takes the 64-hex sha256 that `nerva skills tap list --json` names (revision)\n")
+        return EXIT_USAGE
+    body = {"kind": ns.kind, "address": ns.repo.strip(), "trust": ns.trust}
+    if ns.snapshot:
+        body["snapshot"] = ns.snapshot
+    reply = ctx.client().post(TAPS, body, timeout=_UPDATE_WAIT)
+    tap = reply.get("tap") if isinstance(reply, Mapping) else None
+    if not isinstance(tap, Mapping) or reply.get("status") != "pending_approval":
+        ctx.err.write("unexpected reply from the hub: the request was not confirmed\n")
+        return EXIT_FAILED
+    if ns.json:
+        _dump(ctx, reply)
+        return EXIT_OK
+    ident, refused = _plain(tap.get("id"), 200), tap.get("refused")
+    ctx.say(f"approval pending #{_plain(reply.get('task_id'), 20)}: trust {_plain(tap.get('address'), 300)} "
+            f"({_plain(tap.get('trust'), 10)}) as a skill source")
+    ctx.say(f"  pinned to what it served now: sha256 {_plain(tap.get('revision'), 64)}")
+    ctx.say(f"  {_plain(tap.get('skills'), 10)} installable skill(s)"
+            + (f", {_plain(refused, 10)} refused" if refused else "") + (" (its list was cut)" if tap.get("truncated") else ""))
+    ctx.say(f"  accept it in the owner inbox or `nerva approvals list`, then `nerva skills search --tap {ident}`")
     return EXIT_OK
 
 
@@ -349,6 +411,9 @@ def _skill_record(manifest: Mapping) -> tuple[dict | None, str]:
                 and _OPTIONAL_SLUG.fullmatch(slug) and isinstance(sha, str) and _SHA64.fullmatch(sha)):
             return None, "its recorded optional-skill source is not valid"
         return {"name": slug, "kind": "optional", "slug": slug, "content_sha256": sha}, ""
+    if isinstance(manifest.get("source_origin"), str):
+        return None, (f"a snapshot file holds no website or registry sources; it came from "
+                      f"{_plain(manifest['source_origin'], 200)}")
     if not (isinstance(commit, str) and _SHA40.fullmatch(commit) and isinstance(sha, str)
             and _SHA64.fullmatch(sha) and isinstance(path, str)):
         return None, "no pinned source (a local import or your own skill)"
@@ -1090,6 +1155,8 @@ def _search(ns: argparse.Namespace, ctx) -> int:
     if len(ns.query) > 100:
         ctx.err.write("the query is at most 100 characters\n")
         return EXIT_USAGE
+    if ns.registry:
+        return _search_registry(ns, ctx)
     tap = ns.tap.strip()
     if tap and tap not in ("hermes-catalog", "hermes"):
         tap = _tap_ident(tap) or ""
@@ -1123,6 +1190,65 @@ def _search(ns: argparse.Namespace, ctx) -> int:
     return EXIT_OK
 
 
+def _search_registry(ns: argparse.Namespace, ctx) -> int:
+    from .nerva import EXIT_FAILED, EXIT_OK, EXIT_USAGE
+
+    if ns.tap or len(ns.query.strip()) < 2:
+        ctx.err.write("--registry takes a query of at least 2 characters, and no --tap\n")
+        return EXIT_USAGE
+    reply = ctx.client().post(REGISTRY_SEARCH, {"registry": ns.registry, "q": ns.query.strip(),
+                                                "limit": min(ns.limit, 50)}, timeout=60.0)
+    rows = reply.get("results") if isinstance(reply, Mapping) else None
+    if not isinstance(rows, list):
+        ctx.err.write("unexpected reply from the hub: no results list\n")
+        return EXIT_FAILED
+    rows = [row for row in rows[:50] if isinstance(row, Mapping) and isinstance(row.get("add"), Mapping)]
+    if ns.json:
+        _dump(ctx, {"registry": ns.registry, "query": ns.query, "results": rows})
+        return EXIT_OK
+    ctx.say(f"{ns.registry} finds {len(rows)}; none of it is trusted or installable yet")
+    for row in rows:
+        count = f"{row['installs']} installs" if type(row.get("installs")) is int else ""
+        ctx.say(f"  {_plain(row.get('name'), 64):<32} {count:<18} {_plain(row.get('description'), 80)}".rstrip())
+        ctx.say(f"    nerva skills tap add {_plain(row['add'].get('address'), 200)} --kind {_plain(row['add'].get('kind'), 12)}")
+    return EXIT_OK
+
+
+#: What a lock's state means to the owner.
+_LOCK_STATES = {
+    "verified": "locked",
+    "mismatch": "CHANGED: its folder no longer says what the hub recorded; updates refuse it",
+    "not_locked": "not locked: the hub has no record of installing it; an update needs --force",
+    "unconfirmed": "not confirmed by the audit log; an update needs --force",
+}
+
+
+def _lock(ns: argparse.Namespace, ctx) -> int:
+    from .nerva import EXIT_FAILED, EXIT_OK
+
+    reply = ctx.client().get(LOCK)
+    rows = reply.get("skills") if isinstance(reply, Mapping) else None
+    if not isinstance(rows, list) or not all(isinstance(row, Mapping) for row in rows):
+        ctx.err.write("unexpected reply from the hub: no lock\n")
+        return EXIT_FAILED
+    changed = any(row.get("state") == "mismatch" for row in rows)
+    if ns.json:
+        _dump(ctx, {"skills": rows})
+        return EXIT_FAILED if changed else EXIT_OK
+    if not rows:
+        ctx.say("no installed skill comes from a pinned source")
+    for row in rows:
+        state, files = str(row.get("state")), row.get("files") if isinstance(row.get("files"), list) else []
+        ctx.say(f"  {_plain(row.get('skill'), 64):<28} {_plain(row.get('from'), 200)}@{_plain(str(row.get('revision'))[:8], 8)}"
+                f"  {_LOCK_STATES.get(state, _plain(state, 40))}")
+        if row.get("differs"):
+            ctx.say("    changed: " + ", ".join(_plain(name, 40) for name in row["differs"][:20]))
+        for item in files[:70]:
+            if isinstance(item, Mapping):
+                ctx.say(f"    {_plain(item.get('sha256'), 64)}  {_plain(item.get('path'), 200)}")
+    return EXIT_FAILED if changed else EXIT_OK
+
+
 def _held(imported_reply: Any) -> list[str] | None:
     """The skills the hub says the owner opted out of updates; None when it cannot say."""
     from agents.core.skills import source_check
@@ -1148,6 +1274,10 @@ def compare_with_sources(imported_reply: Any, taps_reply: Any) -> tuple[list[dic
             unchecked[slug] = "the record of its install names no repository"
         elif row["reason"] == source_check.SOURCE_UNAVAILABLE:
             unchecked[slug] = f"the hub's built-in source {row['source']} is unavailable"
+        elif row["address"]:
+            kind = "well-known" if row["source"].startswith("site--") else row["source"].partition("--")[0]
+            unchecked[slug] = (f"its source is not on your list, so the hub knows no newer state of it; add it again: "
+                               f"nerva skills tap add {_plain(row['add_address'], 300)} --kind {kind}")
         else:
             why = (f"no active tap of {repo}, so the hub knows no newer commit; name one: nerva skills update "
                    f"{slug} --commit <sha>")
@@ -1191,6 +1321,8 @@ def _say_update(ctx, item: Mapping) -> None:
 
 def _update_to_commit(ns: argparse.Namespace, ctx, client, imported_reply: Any, hub_taps: Mapping) -> int:
     """``update NAME --commit SHA [--path FOLDER]``: one skill, to a commit the owner names."""
+    from agents.core.skills import source_lock
+
     from .nerva import EXIT_FAILED, EXIT_OK, EXIT_USAGE
 
     if len(ns.names) != 1 or not _SHA40.fullmatch(ns.commit):
@@ -1203,7 +1335,7 @@ def _update_to_commit(ns: argparse.Namespace, ctx, client, imported_reply: Any, 
     if found is None:
         ctx.err.write(f"{_plain(name, 80)}: not an installed pinned skill\n")
         return EXIT_USAGE
-    body = {"skill": name, "commit": ns.commit, "expected_commit": found["source_commit"], "force": bool(ns.force)}
+    body = {"skill": name, "commit": ns.commit, "expected_commit": source_lock.revision_of(found), "force": bool(ns.force)}
     if ns.path is not None:
         folder = ns.path.rstrip("/")
         # The hub's own rule for a folder (ImportedUpdateBody), said here with an example.
@@ -1307,7 +1439,7 @@ def _check(ns: argparse.Namespace, ctx) -> int:
         except HubError as exc:
             failed += 1
             results.append({"skill": row["skill"], "result": "failed", "code": exc.code,
-                            "reason": _plain(exc.reason, 200)})
+                            "reason": _plain(exc.reason, 600)})
     for row in [r for r in stale if r["kind"] == "tap"]:
         # The hub judges the edits itself here: it compares and swaps the folder in one step.
         result = _update_in_place(client, row, bool(ns.force), hub_taps.get(row["source"]) or {})
@@ -1337,14 +1469,14 @@ _UPDATE_REFUSALS = {
     "refused_entry": "its tap lists it but it cannot be installed ({reason})",
     "not_found": "its tap is gone",
     "not_approved": "its tap waits for your approval",
-    "egress_denied": "the hub was not allowed to reach GitHub for it",
-    "fetch_failed": "GitHub did not give the hub its files",
+    "egress_denied": "the hub was not allowed to reach its source for it",
+    "fetch_failed": "its source did not give the hub its files",
     "refresh_budget": "its files are larger than the hub reads",
 }
 
 
 def _update_refusal(exc) -> str:
-    reason = _plain(exc.reason, 300)
+    reason = _plain(exc.reason, 600)
     if exc.code in _UPDATE_REFUSALS:
         return _UPDATE_REFUSALS[exc.code].format(reason=reason) + "; your copy was left as it is"
     return reason + (f" ({exc.code})" if exc.code and reason == "remote skill import refused" else "")
@@ -1358,6 +1490,9 @@ def _tap_refusal(exc, row: Mapping, tap: Mapping) -> str:
     cannot = exc.code == "refused_entry" and exc.reason in ("no_skill_md", "too_many_references", "unsafe_path")
     if exc.code != "skill_not_in_tap" and not cannot:
         return _update_refusal(exc)
+    if not tap.get("path"):                     # a website or a registry: it has no folder or commit to name
+        return ("its source cannot deliver it" + (f" ({_plain(exc.reason, 60)})" if cannot else ": it no longer lists it")
+                + "; your copy was left as it is")
     folder, listed = PurePosixPath(row["folder"]).parent.as_posix(), str(tap.get("path") or "")
     helps = ""
     if cannot:
@@ -1405,7 +1540,7 @@ def _confirmed_update(client, route: str, body: dict, refusal) -> dict:
         return {**out, "result": "current"}
     commits = [reply.get(k) for k in ("previous_commit", "commit")] if isinstance(reply, Mapping) else []
     if not (commits and reply.get("ok") is True and reply.get("status") == "updated_review_required"
-            and all(isinstance(c, str) and _SHA40.fullmatch(c) for c in commits)):
+            and all(isinstance(c, str) and (_SHA40.fullmatch(c) or _SHA64.fullmatch(c)) for c in commits)):
         return {**out, "result": "failed", "reason": "the hub did not confirm the update"}
     return {**out, "result": "updated", "review_required": True, "previous_commit": commits[0],
             "commit": commits[1], "backup": str(reply.get("backup") or ""),
