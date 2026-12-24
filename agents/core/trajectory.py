@@ -22,7 +22,8 @@ was sent — steering folded into it included.
 it reached, ``completed: false``, ``reply: null`` and one of these reasons, and the
 cancellation or error then goes on to the caller unchanged:
 
-* ``interrupted`` — cancelled: the owner's Stop, a dropped connection, a shutdown;
+* ``interrupted`` — cancelled from outside: the owner's Stop, a dropped connection, a
+  shutdown, or the time limit of a longer task it was part of (a job, a workflow step);
 * ``deadline`` — cancelled because the agent's time limit (:func:`time_limit`) ran out; the
   tool loop's own time limit ends with the same reason and a reply that says so;
 * ``error`` — an exception ended it (its text is not kept: it can quote a request).
@@ -374,7 +375,7 @@ def note_exit(reason: Any) -> None:
 @contextmanager
 def time_limit(seconds: float | None) -> Iterator[None]:
     """Around an agent call its caller cancels after *seconds*, so that a turn cut there is
-    saved as ``deadline``, not as one somebody stopped. ``None``: no such limit."""
+    saved as ``deadline``, not as ``interrupted``. ``None``: no such limit."""
     token = _cancelled_at.set(None if seconds is None else time.monotonic() + seconds)
     try:
         yield

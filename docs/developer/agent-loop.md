@@ -154,8 +154,9 @@ When the budget runs out: `ITERATION_LIMIT`, with a reply that says so.
   one redacted record per turn under `<data root>/trajectories/<session>.jsonl`. A turn
   that ends in a cancellation or an error is saved with the steps it reached and no
   reply, then the exception goes on: `completed` is false, `exit_reason` is
-  `interrupted` (somebody stopped it), `deadline`
-  (`agents/core/trajectory.py::time_limit` ran out) or `error`, and a call the model got
+  `interrupted` (cancelled from outside: a Stop, a dropped connection, a shutdown, or the
+  time limit of the job or workflow step it was part of), `deadline` (the agent's own limit,
+  `agents/core/trajectory.py::time_limit`, ran out) or `error`, and a call the model got
   no result for has `unanswered: true` (the tool itself may have run). In an export
   those calls are listed under `unanswered_tool_calls`, and `--completed-only` leaves
   every unfinished turn out. Export
