@@ -326,6 +326,25 @@ function reportActionFailure(method: string, path: string, status: number, messa
   _failureSubs.forEach((fn) => { try { fn(actionFailures()); } catch { /* a bad subscriber must not eat the report */ } });
 }
 
+async function answered(method: string, path: string, sent: Promise<Response>): Promise<Response> {
+  try { return await sent; } catch (error) {
+    reportActionFailure(method, path, 0, `${method} ${path} -> no answer`, { reason: 'unreachable' });
+    throw error;
+  }
+}
+
+/** H210: a write a panel sends with its own `fetch` (a file, a Workspace call) is recorded like every
+ *  other one when it fails. The caller still reads the answer. */
+export async function namedWrite(method: string, path: string, sent: Promise<Response>): Promise<Response> {
+  const res = await answered(method, path, sent);
+  if (!res.ok) {
+    let body: unknown;
+    try { body = await res.clone().json(); } catch { /* not JSON */ }
+    recordRefusal(method, path, res, body);
+  }
+  return res;
+}
+
 /** Record a mutation failure, then rethrow so existing callers behave unchanged.
 
    The refusal BODY rides along on the thrown error (`err.body`) because the routes
@@ -351,12 +370,15 @@ function saidIn(body: unknown): string | undefined {
   return typeof words === 'string' ? words.trim().slice(0, 300) : undefined;
 }
 
-function failWithBody(method: string, path: string, res: Response, body: unknown): never {
-  const status = res.status;
-  const message = `${method} ${path} -> ${status}`;
+function recordRefusal(method: string, path: string, res: Response, body: unknown): string {
+  const message = `${method} ${path} -> ${res.status}`;
   const said = saidIn(body);
-  reportActionFailure(method, path, status, message, { ...(storageFull(res) && { reason: 'storage_full' as const }), ...(said && { said }) });
-  throw Object.assign(new Error(message), { status, body });
+  reportActionFailure(method, path, res.status, message, { ...(storageFull(res) && { reason: 'storage_full' as const }), ...(said && { said }) });
+  return message;
+}
+
+function failWithBody(method: string, path: string, res: Response, body: unknown): never {
+  throw Object.assign(new Error(recordRefusal(method, path, res, body)), { status: res.status, body });
 }
 
 /** A refusal the caller names as its expected answer. ToolRPC queues a gated tool's
@@ -481,10 +503,10 @@ export async function apiExportBlender(source: string): Promise<Blob> {
   const headers = buildHeaders(true, 'POST');
   headers.Accept = 'application/x-blender';
   headers['Content-Type'] = 'text/plain; charset=utf-8';
-  const res = await fetch(appUrl('/api/canvas/blender-export'), {
+  const res = await answered('POST', '/api/canvas/blender-export', fetch(appUrl('/api/canvas/blender-export'), {
     method: 'POST', headers, body: source, credentials: 'same-origin',
     cache: 'no-store', redirect: 'error',
-  });
+  }));
   if (!res.ok) await failMutation('POST', '/api/canvas/blender-export', res);
   if (res.headers.get('Content-Type')?.split(';', 1)[0].trim().toLowerCase() !== 'application/x-blender'
       || !/^attachment;\s*filename="?[\w .-]+\.blend"?$/i.test(res.headers.get('Content-Disposition') || '')) {
@@ -573,7 +595,7 @@ export async function apiPostZip<T = unknown>(path: string, data: Blob): Promise
   if (needsOwnerSession('POST')) await loadOwnerSession();
   const headers = buildHeaders(true, 'POST');
   headers['Content-Type'] = 'application/zip';
-  const res = await fetch(appUrl(path), { method: 'POST', headers, body: data, credentials: 'same-origin', cache: 'no-store', redirect: 'error' });
+  const res = await answered('POST', path, fetch(appUrl(path), { method: 'POST', headers, body: data, credentials: 'same-origin', cache: 'no-store', redirect: 'error' }));
   if (!res.ok) await failMutation('POST', path, res);
   return res.json() as Promise<T>;
 }

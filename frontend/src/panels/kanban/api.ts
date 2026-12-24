@@ -1,5 +1,5 @@
 /** Local Kanban transport. All ordinary mutations pass through the HUD failure sink. */
-import { apiGet, apiPost, apiPatch, apiDelete, editedProfileHeader, getAdminToken, getToken, profileReading } from '../../api/client';
+import { apiGet, apiPost, apiPatch, apiDelete, editedProfileHeader, getAdminToken, getToken, namedWrite, profileReading } from '../../api/client';
 import { pageOriginHeaders } from '../../api/page-origin';
 import { appUrl } from '../../base-path';
 import type {
@@ -135,7 +135,8 @@ function adminHeaders(): Record<string, string> {
   return h;
 }
 async function checkedFetch(path: string, init: RequestInit): Promise<Response> {
-  const response = await fetch(appUrl(path), { ...init, credentials: 'same-origin', redirect: 'error', cache: 'no-store' });
+  const sent = fetch(appUrl(path), { ...init, credentials: 'same-origin', redirect: 'error', cache: 'no-store' });
+  const response = await (init.method === 'POST' ? namedWrite('POST', path, sent) : sent);
   if (!response.ok) {
     let detail = '';
     try { const body = await response.json() as {detail?: string}; detail = body.detail || ''; } catch { /* non-JSON refusal */ }

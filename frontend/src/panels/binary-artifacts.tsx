@@ -1,14 +1,15 @@
 import { appUrl } from '../base-path';
 import React, { useEffect, useRef, useState } from 'react';
-import { getToken } from '../api/client';
+import { getToken, namedWrite } from '../api/client';
 import { pageOriginHeaders } from '../api/page-origin';
 
 type BinaryItem = { id: string; mime: string; size: number; agent: string; pinned: boolean; validation?: 'on_download'; filename?: string };
 const LIMIT = 16 * 1024 * 1024;
 async function request(path: string, init: RequestInit = {}) {
   const token = getToken();
-  const response = await fetch(appUrl(path), { ...init, headers: token ? { 'X-User-Token': token } : pageOriginHeaders(),
+  const sent = fetch(appUrl(path), { ...init, headers: token ? { 'X-User-Token': token } : pageOriginHeaders(),
     credentials: 'same-origin', redirect: 'error', cache: 'no-store' });
+  const response = await (init.method ? namedWrite(init.method, path, sent) : sent);
   if (!response.ok) throw new Error(`Attachment request failed (${response.status})`);
   return response;
 }
@@ -104,7 +105,7 @@ export function BinaryArtifacts() {
 
 export async function downloadMediaBundle(ids: string[]) {
   const token = getToken();
-  const response = await fetch(appUrl('/api/media/export'), {method:'POST', credentials:'same-origin', redirect:'error', cache:'no-store', headers:{'Content-Type':'application/json', ...(token ? {'X-User-Token':token} : {})}, body:JSON.stringify({ids})});
+  const response = await namedWrite('POST', '/api/media/export', fetch(appUrl('/api/media/export'), {method:'POST', credentials:'same-origin', redirect:'error', cache:'no-store', headers:{'Content-Type':'application/json', ...(token ? {'X-User-Token':token} : {})}, body:JSON.stringify({ids})}));
   if (!response.ok) throw new Error(`Export failed (${response.status})`);
   const blob = await response.blob();
   if (blob.size > 129 * 1024 * 1024 || blob.type !== 'application/zip') throw new Error('Invalid export response');

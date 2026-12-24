@@ -41,14 +41,15 @@
       }
       var api = {
         reload: function () { window.location.reload(); },
-        /* Whether the hub that serves this page answers at all, within five seconds. */
+        /* Whether the hub that serves this page answers, within five seconds. A proxy in front of a
+           stopped hub answers too, with an error. */
         answers: function () {
           return new Promise(function (done) {
             var late = setTimeout(function () { done(false); }, 5000);
             function end(up) { clearTimeout(late); done(up); }
             try {
               window.fetch((window.__NERVA_BASE_PATH__ || '') + '/healthz', { cache: 'no-store', credentials: 'omit' })
-                .then(function () { end(true); }, function () { end(false); });
+                .then(function (res) { end(res.ok); }, function () { end(false); });
             } catch (e) { end(false); }
           });
         },

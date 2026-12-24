@@ -70,10 +70,10 @@ export function keepUnsent(read: () => Unsent): () => void {
   return () => { keepers.delete(read); };
 }
 
-const NOT_TYPED = /^(?:button|checkbox|color|file|hidden|image|password|radio|range|reset|submit)$/;
+const NOT_TYPED = /^(?:button|checkbox|color|file|hidden|image|radio|range|reset|submit)$/;
 
 /** What the app holds, and what any form on the page shows. A page that prefills a field counts as
-    typed: then the owner is asked, which is the safe side. */
+    typed: then the owner is asked, which is the safe side. A secret is held, but never shown. */
 export function unsentNow(): Unsent {
   let busy = false;
   const texts = new Set<string>();
@@ -85,7 +85,10 @@ export function unsentNow(): Unsent {
     } catch { busy = true; }   // it cannot be read, so it may hold something
   }
   document.querySelectorAll('textarea').forEach((field) => { if (field.value.trim()) texts.add(field.value); });
-  document.querySelectorAll('input').forEach((field) => { if (!NOT_TYPED.test(field.type) && field.value.trim()) busy = true; });
+  document.querySelectorAll('input').forEach((field) => {
+    if (NOT_TYPED.test(field.type) || !field.value.trim()) return;
+    if (field.type === 'password') busy = true; else texts.add(field.value);
+  });
   document.querySelectorAll('[contenteditable="true"]').forEach((field) => { if (field.textContent?.trim()) texts.add(field.textContent); });
   return { busy, texts: [...texts] };
 }
@@ -119,8 +122,9 @@ export function ReloadButton({ lang }: { lang: Lang }) {
     const page = window.__nervaRecovery;
     if (state === 'offline' || !page) { page ? page.reload() : window.location.reload(); return; }
     setState('asking');
-    if (await page.answers()) page.reload();
-    else setState('offline');
+    if (!await page.answers()) { setState('offline'); return; }
+    page.reload();
+    setState('idle');   // the browser may ask, and the owner may stay
   };
   return <>
     <button type="button" className="tool-btn" disabled={state === 'asking'} onClick={() => { void press(); }}>
@@ -147,7 +151,7 @@ export function KeptTexts({ texts, lang }: { texts: readonly string[]; lang: Lan
     <p>{s.kept}</p>
     {texts.map((text, i) => (
       <div key={i}>
-        <textarea readOnly rows={4} value={text} aria-label={fmt(s.keptLabel, { n: i + 1 })} style={{ width: '100%' }} />
+        <textarea readOnly rows={text.length > 80 || text.includes('\n') ? 4 : 1} value={text} aria-label={fmt(s.keptLabel, { n: i + 1 })} style={{ width: '100%' }} />
         <CopyButton text={text} label={s.copyText} lang={lang} />
       </div>
     ))}

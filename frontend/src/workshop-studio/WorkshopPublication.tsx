@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { appUrl } from '../base-path';
-import { getAdminToken } from '../api/client';
+import { getAdminToken, namedWrite } from '../api/client';
 import { pageOriginHeaders } from '../api/page-origin';
 import './WorkshopPublication.css';
 
@@ -27,9 +27,10 @@ async function workspaceRequest<T>(path: string, method = 'GET', body?: unknown)
     headers['Content-Type'] = 'application/json';
     headers['X-CSRF-Token'] = session.csrf_token || '';
   }
-  const response = await fetch(appUrl(path), { method, credentials: 'same-origin', cache: 'no-store',
+  const sent = fetch(appUrl(path), { method, credentials: 'same-origin', cache: 'no-store',
     headers,
     body: body === undefined ? undefined : JSON.stringify(body) });
+  const response = await (method === 'GET' ? sent : namedWrite(method, path, sent));
   if (!response.ok) {
     const error = await response.json().catch(() => ({})) as { error?: string };
     throw new Error(error.error || `HTTP ${response.status}`);

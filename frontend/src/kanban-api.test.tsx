@@ -3,7 +3,7 @@ import { boardPath, kanbanEventsUrl, uploadAttachment, downloadAttachment, creat
 
 vi.mock('./api/client', () => ({
   apiGet: vi.fn(), apiPost: vi.fn(), apiPatch: vi.fn(), apiDelete: vi.fn(), getAdminToken: () => 'test-admin', getToken: () => 'test-user',
-  editedProfileHeader: () => ({}), profileReading: () => null,
+  editedProfileHeader: () => ({}), profileReading: () => null, namedWrite: (_method: string, _path: string, sent: unknown) => sent,
 }));
 vi.mock('./base-path', () => ({ appUrl: (path: string) => `/v2${path}` }));
 

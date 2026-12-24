@@ -15,6 +15,7 @@ const HTML = readFileSync(resolve(__dirname, '../../index.html'), 'utf-8');
 const SCRIPT = /<script id="nerva-recovery">([\s\S]*?)<\/script>/.exec(HTML)![1];
 
 let hubUp = true;
+let healthz = 200;
 let reload: ReturnType<typeof vi.fn>;
 let listening: Array<[string, any, any]> = [];
 let roots: Array<{ unmount: () => void }> = [];
@@ -57,12 +58,12 @@ const root = () => document.getElementById('root')!;
 const Broken = () => { throw new TypeError('cannot read the frame'); };
 
 beforeEach(() => {
-  hubUp = true;
+  hubUp = true; healthz = 200;
   sessionStorage.clear(); localStorage.clear();
   vi.spyOn(console, 'error').mockImplementation(() => {});
   vi.stubGlobal('fetch', vi.fn(async (url: string) => {
     if (!hubUp) throw new TypeError('Failed to fetch');
-    return new Response(String(url).endsWith('/healthz') ? 'ok' : '{}', { status: 200 });
+    return String(url).endsWith('/healthz') ? new Response('ok', { status: healthz }) : new Response('{}', { status: 200 });
   }));
 });
 afterEach(async () => {
@@ -125,6 +126,38 @@ describe('the app breaks while it is open or as it opens', () => {
     fireEvent.click(within(alert).getByRole('button', { name: 'Reload anyway' }));
     expect(reload).toHaveBeenCalledTimes(1);
     expect(sessionStorage.getItem('nerva:auto-reloads')).toBeNull();   // the owner's own reload costs nothing
+  });
+
+  it('gives back what was typed in a single line too, but never shows a secret', async () => {
+    let breakIt = () => {};
+    const Form = () => {
+      const [broken, setBroken] = React.useState(false);
+      breakIt = () => setBroken(true);
+      if (broken) throw new Error('later');
+      return <><input defaultValue="Dentist on Friday" /><input type="password" defaultValue="hush-hush" /></>;
+    };
+    openPage();
+    await start(Form);
+    await act(async () => breakIt());
+    const alert = await screen.findByRole('alert');
+    expect(reload).not.toHaveBeenCalled();
+    expect((within(alert).getByLabelText('Text to keep 1') as HTMLTextAreaElement).value).toBe('Dentist on Friday');
+    expect(within(alert).queryByLabelText('Text to keep 2')).toBeNull();
+    expect(alert.innerHTML).not.toContain('hush-hush');
+  });
+
+  it('can be asked to reload again after the browser was told to stay', async () => {
+    hubUp = false;
+    openPage();
+    await start(Broken);
+    const alert = await screen.findByRole('alert');
+    hubUp = true;
+    for (const times of [1, 2]) {   // the stand-in for reload leaves the page open, as "Stay" does
+      const button = await within(alert).findByRole('button', { name: 'Reload page' });
+      await waitFor(() => expect((button as HTMLButtonElement).disabled).toBe(false));
+      fireEvent.click(button);
+      await waitFor(() => expect(reload).toHaveBeenCalledTimes(times));
+    }
   });
 
   it('never reloads by itself where the count cannot be kept', async () => {
@@ -201,6 +234,26 @@ describe('one page file does not load', () => {
     expect(reload).not.toHaveBeenCalled();
   });
 
+  it.each([['text', 'Dentist on Friday'], ['password', 'hush-hush']])('does not reload over a %s field that went away with the page', async (type, typed) => {
+    const { RouteBoundary } = await import('../route-boundary');
+    openPage();
+    let breakIt = () => {};
+    const Page = () => {
+      const [broken, setBroken] = React.useState(false);
+      breakIt = () => setBroken(true);
+      if (broken) throw missing();
+      return <input type={type} defaultValue={typed} />;
+    };
+    render(<RouteBoundary><Page /></RouteBoundary>);
+    await act(async () => breakIt());
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain('text on this page may not be saved');
+    expect(reload).not.toHaveBeenCalled();
+    const kept = within(alert).queryByLabelText('Text to keep 1') as HTMLTextAreaElement | null;
+    expect(kept?.value).toBe(type === 'password' ? undefined : typed);
+    expect(alert.innerHTML).not.toContain('hush-hush');
+  });
+
   it('gives back the text typed on the page that broke, and only that', async () => {
     const { RouteBoundary } = await import('../route-boundary');
     openPage();
@@ -262,6 +315,14 @@ describe('the page never starts', () => {
 
   it('says that the hub does not answer instead of reloading into nothing', async () => {
     hubUp = false;
+    openPage();
+    await scriptFails();
+    expect((await screen.findByRole('alert')).textContent).toContain('The hub does not answer. Start Nerva on its machine');
+    expect(reload).not.toHaveBeenCalled();
+  });
+
+  it('does not take a proxy in front of a stopped hub for the hub', async () => {
+    healthz = 502;
     openPage();
     await scriptFails();
     expect((await screen.findByRole('alert')).textContent).toContain('The hub does not answer. Start Nerva on its machine');

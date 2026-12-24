@@ -1,6 +1,6 @@
 import React, { Suspense } from 'react';
 import {
-  CRASH_STRINGS, CopyButton, KeptTexts, ReloadButton, describeError, isPageFileFailure, losesNothing, pageLang, recoverPage, unsentNow, type RecoveryEnd,
+  CRASH_STRINGS, CopyButton, KeptTexts, ReloadButton, describeError, isPageFileFailure, losesNothing, pageLang, recoverPage, unsentNow, type RecoveryEnd, type Unsent,
 } from './crash-recovery';
 import { pick } from './frame/strings';
 
@@ -11,20 +11,21 @@ export function RouteFallback({ overlay = false }: { overlay?: boolean }) { retu
 /* One page or overlay that failed; the frame around it still works. A page file that did not load
    (after an update its name changed) can only come back with a fresh page, so that one reloads by
    itself within the budget of crash-recovery.tsx. Any other error stays here and says so. */
-type Failure = { error: unknown; end: RecoveryEnd | null; before: readonly string[]; lost: readonly string[] };
+type Failure = { error: unknown; end: RecoveryEnd | null; before: Unsent; lost: readonly string[] };
 class RouteError extends React.Component<{ children: React.ReactNode; overlay?: boolean }, { failure: Failure | null }> {
   state: { failure: Failure | null } = { failure: null };
   private gone = false;
-  static getDerivedStateFromError(error: unknown) { return { failure: { error, end: null, before: unsentNow().texts, lost: [] } }; }
+  static getDerivedStateFromError(error: unknown) { return { failure: { error, end: null, before: unsentNow(), lost: [] } }; }
   componentDidMount() { this.gone = false; }
   componentWillUnmount() { this.gone = true; }
   componentDidCatch(error: unknown) {
     // What was typed on the part that is gone now, and is held nowhere else (the composer, a form).
-    const still = unsentNow().texts;
-    const lost = (this.state.failure?.before ?? []).filter((text) => !still.includes(text));
-    const say = (end: RecoveryEnd | null) => { if (!this.gone) this.setState({ failure: { error, end, before: [], lost } }); };
+    const before = this.state.failure?.before ?? { busy: false, texts: [] }, still = unsentNow();
+    const lost = before.texts.filter((text) => !still.texts.includes(text));
+    const lostSecret = before.busy && !still.busy;   // it cannot be given back, so the owner is told
+    const say = (end: RecoveryEnd | null) => { if (!this.gone) this.setState({ failure: { error, end, before, lost } }); };
     if (!isPageFileFailure(error)) say(null);
-    else void recoverPage(error, () => !this.gone && !lost.length && losesNothing()).then(say);
+    else void recoverPage(error, () => !this.gone && !lost.length && !lostSecret && losesNothing()).then(say);
   }
   render() {
     const { failure } = this.state;

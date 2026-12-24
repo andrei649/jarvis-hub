@@ -1,7 +1,9 @@
 import React from 'react';
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { apiFetchOnce, apiGet, apiPost, apiPut, clearActionFailures } from '../api/client';
+import { apiFetchOnce, apiGet, apiPost, apiPostZip, apiPut, clearActionFailures } from '../api/client';
+import { BinaryCard } from '../panels/binary-artifacts';
+import { uploadAttachment } from '../panels/kanban/api';
 import { pageForRoute } from '../nav/routes';
 import { POWER_UNKNOWN } from '../power-chip';
 import { readSafeMode } from '../safe-mode-banner';
@@ -166,6 +168,23 @@ describe('Notices', () => {
     expect(line.textContent).toContain('POST /api/jobs → fără răspuns');
     expect(line.textContent).toContain('Hubul nu a răspuns. Verifică dacă rulează');
     expect(line.textContent).toContain('1 acțiune a eșuat sau nu a primit răspuns.');
+  });
+
+  it('names a file that could not be kept, though those writes do not go through the shared client', async () => {
+    stubHub((_method, path) => path.includes('/attachments')
+      ? { status: 507, body: { code: 'JARVIS-STORAGE-FULL', message: 'The hub ran out of storage space.' }, headers: { 'X-Nerva-Storage-Full': '1' } }
+      : 'down', vi.stubGlobal);
+    render(<><Notices lang="en" hub={hubWith()} page={page} demo={false} />
+      <BinaryCard item={{ id: 'ba-1', mime: 'image/png', size: 1, agent: 'jarvis', pinned: false }} refresh={() => {}} /></>);
+    await act(async () => {
+      await uploadAttachment('main', 't-1', new File(['x'], 'plan.txt')).catch(() => {});
+      await apiPostZip('/api/admin/profile-bundle/import', new Blob(['x'])).catch(() => {});
+      fireEvent.click(screen.getByRole('button', { name: 'Delete attachment' }));
+    });
+    const line = notice('failures') as HTMLElement;
+    expect(line.querySelectorAll('li')).toHaveLength(3);
+    expect(line.textContent).toContain('Free some space on the machine that runs it');
+    expect(line.textContent?.match(/The hub did not answer\./g)).toHaveLength(2);
   });
 
   it('never repeats what was sent when the hub refuses it', async () => {
