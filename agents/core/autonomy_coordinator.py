@@ -2164,6 +2164,13 @@ class AutonomyCoordinator:
             environment_registry=code_environment,
             principal=_turn_principal, shared_session=_on_shared_session,
         )
+        # H342 — a skill's own script in the closed sandbox, with the values the owner stored
+        # for it. Gated: every run is a card that names all of it.
+        from .skills.isolated_run import register_skill_run_tool
+
+        register_skill_run_tool(server, loader=lambda: getattr(self._orch, "skills", None),
+                                sandbox=lambda: getattr(self._orch, "sandbox", None),
+                                audit=lambda: getattr(self._orch, "intent_log", None))
         # H309 — the model points at the owner's HUD (a tip, or a short tour) through
         # the canvas; ungated, named anchors only, marked when an untrusted turn wrote it.
         from .pointer_tool import register_pointer_tool

@@ -9,6 +9,7 @@ actions. Reuses the H17.1 irreversibility classification.
 
 from __future__ import annotations
 
+import json
 import re
 from typing import Union
 
@@ -93,6 +94,26 @@ def outgoing_message(task: Union[dict, object]) -> tuple[str, str] | None:
     else:
         return None
     return (sanitize_text(to), sanitize_text(text)) if isinstance(text, str) and text else None
+
+
+def script_request(task: Union[dict, object]) -> list[tuple[str, str]] | None:
+    """All that a card to run a skill's own script approves (H342), one ``(name, text)`` a line,
+    else None. An argument is written as a quoted string, so that no character in it, a space
+    or an invisible one, reads as another; the stored values are named, never shown."""
+    t = _as_dict(task)
+    payload = t.get("payload")
+    args = payload.get("args") if isinstance(payload, dict) and t.get("kind") == "toolrpc.skill_run" else None
+    if not isinstance(args, dict):
+        return None
+
+    def many(key: str) -> list:
+        return args[key] if isinstance(args.get(key), list) else []
+
+    return [("skill", json.dumps(args.get("skill"))), ("script", json.dumps(args.get("script"))),
+            *((f"argument {index}", json.dumps(arg)) for index, arg in enumerate(many("args"), 1)),
+            *(("is given the stored value", json.dumps(name)) for name in many("values")),
+            *(("is given the credential file", json.dumps(path)) for path in many("credential_files")),
+            ("the skill's files", str(args.get("fingerprint") or "not named"))]
 
 
 def _tier_of(raw) -> int:

@@ -214,6 +214,7 @@ def _canonical_mediation_classification(kind: str) -> bool | None:
             "toolrpc.browser_run": "browser.step",
             "toolrpc.desktop_run": "desktop.step",
             "toolrpc.speak": "media.present",
+            "toolrpc.skill_run": "tool.rpc",
             "toolrpc.channel_send": "channel_send",
             "toolrpc.a2a_call": "a2a.outbound",
             "toolrpc.a2a_orchestrate": "a2a.outbound",

@@ -148,7 +148,7 @@ KINDS: tuple[dict, ...] = (
      "where": "<data root>/security/tokens.db (hashes only)",
      "set_with": "`python scripts/token_recover.py rotate admin` (or `issue user`)", "reload": "at once"},
     {"id": "skill", "what": "A value one skill asks for", "secret": _HIDDEN,
-     "where": "<data root>/security/secrets.enc", "set_with": "the Skills screen; only that skill's own commands get it",
+     "where": "<data root>/security/secrets.enc", "set_with": "the Skills screen; only that skill's own commands and scripts get it",
      "reload": "at once"},
     {"id": "mcp", "what": "An MCP server's credentials", "secret": _HIDDEN,
      "where": "<data root>/security/secrets.enc", "set_with": "MCP in Settings, or `nerva mcp`",

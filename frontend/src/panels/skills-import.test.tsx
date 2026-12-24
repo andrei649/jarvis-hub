@@ -397,6 +397,55 @@ describe('SkillSetup — H342 declared variables, values never shown', () => {
   });
 });
 
+describe('SkillSetup — H342 a skill’s own scripts', () => {
+  const SETUP = { skill: 'letters', ready: true, missing: [], requirements: [] };
+  const REVISION = 'e'.repeat(64);
+  const scripts = (over = {}) => ({ skill: 'letters', ready: true, scripts: [{ script: 'scripts/count.py', bytes: 120 }],
+    values: ['LETTERS_KEY'], credential_files: ['account.json'], withheld: [{ name: 'LETTERS_NOTE', why: 'not_set', optional: true }],
+    revision: REVISION, reason: null, detail: null, approve_fingerprint: null, ...over });
+
+  it('says what a script is given and runs exactly what was shown', async () => {
+    const fn = mockRoutes((u, method) => {
+      if (u === '/api/skills/setup/letters') return { status: 200, body: SETUP };
+      if (u === '/api/skills/scripts/letters' && method === 'GET') return { status: 200, body: scripts() };
+      if (u === '/api/skills/scripts/letters/run' && method === 'POST') {
+        return { status: 200, body: { ok: false, script: 'scripts/count.py', exit_code: 3, timed_out: false, stdout: 'two letters', stderr: 'one lost' } };
+      }
+      return null;
+    });
+    localStorage.setItem('hud.admin_token', 'owner-token');
+    render(<SkillSetup skill="letters" />);
+    await waitFor(() => expect(screen.getByText('LETTERS_KEY, account.json')).toBeTruthy());
+    expect(screen.getByText('LETTERS_NOTE').parentElement?.textContent).toContain('is not given: not set');
+    fireEvent.change(screen.getByLabelText('script arguments, one per line'), { target: { value: '--since\nlast monday\n' } });
+    fireEvent.click(btn('run scripts/count.py'));
+    await waitFor(() => expect(screen.getByText('two letters')).toBeTruthy());
+    expect(bodyOf(posts(fn)[0])).toEqual({ script: 'scripts/count.py', args: ['--since', 'last monday'], revision: REVISION });
+    expect(screen.getByText('scripts/count.py ended with exit code 3')).toBeTruthy();
+    expect(screen.getByText('one lost')).toBeTruthy();
+  });
+
+  it('runs nothing while the files are not approved, and approves exactly the files it names', async () => {
+    let approved = false;
+    const fn = mockRoutes((u, method) => {
+      if (u === '/api/skills/setup/letters') return { status: 200, body: SETUP };
+      if (u === '/api/skills/scripts/letters' && method === 'GET') {
+        return { status: 200, body: approved ? scripts()
+          : scripts({ ready: false, revision: null, reason: 'not_approved', detail: 'the owner has not approved the files', approve_fingerprint: 'sha256:' + 'a'.repeat(64) }) };
+      }
+      if (u === '/api/skills/letters/approve' && method === 'POST') { approved = true; return { status: 200, body: { approved: true } }; }
+      return null;
+    });
+    localStorage.setItem('hud.admin_token', 'owner-token');
+    render(<SkillSetup skill="letters" />);
+    await waitFor(() => expect(screen.getByText('the owner has not approved the files')).toBeTruthy());
+    expect(btn('run scripts/count.py').disabled).toBe(true);
+    fireEvent.click(btn('approve this skill’s files as they are'));
+    await waitFor(() => expect(btn('run scripts/count.py').disabled).toBe(false));
+    expect(bodyOf(posts(fn)[0])).toEqual({ expected_fingerprint: 'sha256:' + 'a'.repeat(64) });
+  });
+});
+
 describe('SkillTaps — H025 trusted sources behind an approval card', () => {
   const TAPS = {
     taps: [

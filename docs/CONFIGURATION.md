@@ -39,7 +39,7 @@ Where several places are named, the first one that exists is used.
 | A plain variable (port, log level, timeouts) | no | `<data home>/.env`, or `<install>/.env` without a data home | `nerva config set NERVA_PORT 9000`, or Settings → Configuration | the answer says it: at once, or at the next start |
 | The hub's security switches, limits and folders | no | `<data home>/.env` or the process environment | your editor, on purpose: `nerva config set` and the HUD refuse them | restart the hub |
 | The hub's own sign-in tokens | yes | `<data root>/security/tokens.db` (hashes only) | `python scripts/token_recover.py rotate admin` (or `issue user`) | at once |
-| A value one skill asks for | yes | `<data root>/security/secrets.enc` | the Skills screen; only that skill's own commands get it | at once |
+| A value one skill asks for | yes | `<data root>/security/secrets.enc` | the Skills screen; only that skill's own commands and scripts get it | at once |
 | An MCP server's credentials | yes | `<data root>/security/secrets.enc` | MCP in Settings, or `nerva mcp` | when that server is connected again |
 | A secret an approved action, a key in .env or a credential setting may name (`{{secret:NAME}}`) | yes | `<data root>/security/secrets.enc` | the secret broker; the model sees the handle, never the value | at once, also where a key in .env or a setting names it |
 | The key that opens the encrypted store | yes | NERVA_SECRET_KEY in the environment, else a file beside `<data root>/security/secrets.enc` | made on first use; back it up with the store | restart the hub |

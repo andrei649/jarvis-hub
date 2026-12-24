@@ -400,6 +400,14 @@ def message_lines(task: dict) -> list[str]:
     return ["to:", GUTTER + card_safe(to), "message:", *untrusted_lines(text, width=5000, max_lines=5000)]
 
 
+def script_lines(task: dict) -> list[str]:
+    """All that a card to run a skill's own script approves (H342)."""
+    from agents.core.autonomy.dry_run import script_request
+
+    # Each text is plain ASCII already (a quoted string), so it is shown as it is, uncut.
+    return [line for name, text in script_request(task) or () for line in (f"{name}:", GUTTER + text)]
+
+
 def hook_lines(task: dict) -> list[str]:
     """All that a hook's card approves: when it runs, the exact command, and each file with its digest (H021)."""
     payload = task.get("payload") if task.get("kind") == "hooks.define" else None
@@ -450,7 +458,7 @@ def render_card(ctx, task: dict) -> None:
     _say(ctx, "title:")
     _say(ctx, GUTTER + _bounded(card_safe(task.get("title", "")), 400))
     payload = task.get("payload") if isinstance(task.get("payload"), dict) else {}
-    for line in (*risk_lines(task), *(message_lines(task) or hook_lines(task) or media_lines(task)
+    for line in (*risk_lines(task), *(message_lines(task) or script_lines(task) or hook_lines(task) or media_lines(task)
                                       or _payload_summary(payload))):
         _say(ctx, line)
     for line in privacy_lines(task):

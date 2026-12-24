@@ -85,6 +85,76 @@ const Amber = ({ children }) => (
   <div role="status" style={{ ...noteS, fontSize: 'var(--n-fs-meta)', marginTop: 6, color: 'var(--amber)' }}>{children}</div>
 );
 
+/* H342 — a skill's own scripts, run in the closed sandbox with the values stored for the skill.
+   What is shown is what runs: the hub holds the run to `revision`, so an edit or a new value in
+   between is refused. A skill in use whose files nobody approved can be approved from here. */
+const NOT_GIVEN = {
+  reserved_name: 'a reserved name', only_in_hub_environment: 'set only in the hub’s environment, not for this skill', not_set: 'not set',
+};
+function SkillScripts({ skill, setup }: { skill: string; setup: unknown }) {
+  const [view, setView] = useState<any>(null);
+  const [args, setArgs] = useState('');
+  const [busy, setBusy] = useState('');
+  const [err, setErr] = useState('');
+  const [result, setResult] = useState<any>(null);
+  const demo = readDemoMode(window.location.search);
+  const path = encodeURIComponent(skill);
+  const load = () => apiGet(`/api/skills/scripts/${path}`, { admin: true })
+    .then((v: any) => { setView(v); }).catch(() => { setView(null); });
+  useEffect(() => { setResult(null); setErr(''); load(); }, [skill, setup]);
+  const refused = (e: any) => setErr(`refused · HTTP ${e?.status || '?'} · ${String(e?.body?.detail || e?.body?.error || e?.message || 'failed')}`);
+  const run = (script: string) => {
+    if (busy) return;
+    setBusy(script); setErr(''); setResult(null);
+    apiPost(`/api/skills/scripts/${path}/run`, { script, args: args.split('\n').filter((line) => line !== ''), revision: view.revision }, { admin: true })
+      .then((r: any) => setResult(r)).catch(refused)
+      .finally(() => { setBusy(''); load(); });
+  };
+  const approve = () => {
+    if (busy) return;
+    setBusy('approve'); setErr('');
+    apiPost(`/api/skills/${path}/approve`, { expected_fingerprint: view.approve_fingerprint }, { admin: true })
+      .catch(refused).finally(() => { setBusy(''); load(); });
+  };
+  if (!view || arr(view, 'scripts').length === 0) return null;
+  const given = [...arr(view, 'values'), ...arr(view, 'credential_files')];
+  return (
+    <div>
+      <H>scripts of this skill</H>
+      <Note>Each runs in a closed container: no network, read-only files. {given.length
+        ? <>It is given <span style={IDENT}>{given.join(', ')}</span> and nothing else of yours.</> : 'It is given none of your values.'}</Note>
+      {arr(view, 'withheld').map((w: any) => (
+        <Note key={`withheld-${w.name}`}><span style={IDENT}>{String(w.name)}</span> is not given: {NOT_GIVEN[w.why] || String(w.why)}</Note>
+      ))}
+      {view.reason && <Amber>{String(view.detail || view.reason)}</Amber>}
+      {view.approve_fingerprint && (
+        <button className="tool-btn" disabled={demo || !!busy} onClick={approve}>approve this skill’s files as they are</button>
+      )}
+      {view.ready && (
+        <textarea aria-label="script arguments, one per line" placeholder="arguments, one per line" value={args} rows={2}
+          onChange={(ev) => setArgs(ev.target.value)} style={{ ...inpS, width: '100%', marginTop: 4 }} />
+      )}
+      {arr(view, 'scripts').map((s: any) => (
+        <Row key={`script-${s.script}`}>
+          <span style={{ ...mono, color: 'var(--accent-light)', flex: 1, minWidth: 0, overflowWrap: 'anywhere' }}>{String(s.script)}</span>
+          <button className="tool-btn" disabled={demo || !!busy || !view.ready} aria-label={`run ${s.script}`}
+            onClick={() => run(String(s.script))}>{busy === s.script ? 'running…' : 'run'}</button>
+        </Row>
+      ))}
+      {err && <Fail>{err}</Fail>}
+      {result && (
+        <div role="status" aria-label={`result of ${result.script}`}>
+          {result.ok ? <Good>{String(result.script)} finished</Good>
+            : <Fail>{String(result.script)} {result.timed_out ? 'ran out of time' : `ended with exit code ${result.exit_code}`}</Fail>}
+          {['stdout', 'stderr'].map((stream) => result[stream]
+            ? <pre key={stream} aria-label={stream} style={{ ...mono, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', maxHeight: 320, overflow: 'auto' }}>{String(result[stream])}</pre>
+            : null)}
+        </div>
+      )}
+    </div>
+  );
+}
+
 /* H342 — which environment variables a skill declares, which are set (stored for this skill,
    or in the hub's environment) and which are missing. A value is typed into a password field,
    sent once with PUT and cleared from the field; the hub never sends any part of it back. */
@@ -174,9 +244,10 @@ export function SkillSetup({ skill = '' }: { skill?: string }) {
             <Note>put these files in <span style={IDENT}>{String(view.credential_folder)}</span> on the hub’s computer</Note>
           )}
           <Note>values are stored encrypted on the hub, never shown again (not even in part), and handed only
-            to this skill’s own commands, for this install of it — never to the hub’s environment, to another
+            to this skill’s own commands and scripts, for this install of it — never to the hub’s environment, to another
             skill, or to the code interpreter (it runs code the model writes; it keeps reading only the hub’s
             .env). Removing the skill clears them. A runnable skill refuses while a required one is missing.</Note>
+          <SkillScripts skill={String(view.skill)} setup={view} />
         </>
       )}
     </div>

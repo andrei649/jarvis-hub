@@ -4,12 +4,16 @@
 where: stored for this skill, or the hub's environment) and which are missing. A value
 goes in through ``PUT`` and is never sent back, not even in part
 (``skills/skill_secrets.py``); it is stored encrypted, bound to the install it was set for,
-and handed only to that skill's own commands (never to ``execute_code``). Validation errors answer without FastAPI's detail, which would repeat the input.
+and handed only to that skill's own commands and scripts (never to ``execute_code``). Validation errors answer without FastAPI's detail, which would repeat the input.
 
 The view also lists the credential files the skill declares (``required_credential_files``):
 whether each is in place in the skill's own folder (``credential_folder``), never its content.
 A missing one is in ``missing`` and keeps ``ready`` false. The owner puts the files there; no
 route writes one.
+
+``GET /api/skills/scripts/{name}`` says which scripts of the skill can run in the closed sandbox,
+what each is given and what stands in the way; ``POST …/run`` runs one for the owner, held to the
+``revision`` the owner was shown (``skills/isolated_run.py``).
 """
 
 from __future__ import annotations
@@ -166,3 +170,95 @@ async def skill_setup_delete(name: str = Path(min_length=1, max_length=MAX_SKILL
         return nocache_json({"error": "store_unavailable"}, status_code=503)
     _audit(orch, "skill.setup.clear", f"{var} cleared for skill {name}", {"skill": name, "name": var})
     return nocache_json({"ok": True, "removed": result["removed"], **await asyncio.to_thread(_setup_view, skill)})
+
+
+# ── H342: a skill's own scripts, in the closed sandbox ──────────────────────────
+
+#: The HTTP status of a refusal; any other one is a conflict with how things stand (409).
+_RUN_STATUS = {"unknown_skill": 404, "unknown_script": 404, "bad_args": 422, "emergency_stop": 403,
+               "kernel_denied": 403, "context_backend_unsupported": 503}
+
+
+def _scripts_view(orch, skill) -> dict:
+    from agents.core.skills import isolated_run, skill_secrets
+    from agents.core.skills.loader import unapproved_scripts
+
+    names = isolated_run.scripts_of(skill)
+    problem = isolated_run.standing_problem(skill)
+    shown = None
+    if problem is None and names:
+        try:
+            shown = isolated_run.plan(skill, names[0])
+        except isolated_run.RunRefused as exc:
+            problem = exc
+    if problem is None and names:
+        carries = getattr(getattr(orch, "sandbox", None), "carries_context", None)
+        if not callable(carries) or not carries():
+            problem = isolated_run.RunRefused("context_backend_unsupported")
+    files = getattr(skill, "view_files", None) or {}
+    return {"skill": skill.name, "ready": bool(names) and problem is None,
+            "scripts": [{"script": name, "bytes": size if isinstance(size := files[name], int) else len(size)}
+                        for name in names],
+            "values": sorted(skill_secrets.skill_env(skill)), "credential_files": list(skill.required_files),
+            "withheld": isolated_run.withheld(skill), "revision": shown.revision() if shown else None,
+            "reason": problem.reason if problem else None, "detail": problem.detail if problem else None,
+            # The owner can approve these files as they are (POST /api/skills/{name}/approve).
+            "approve_fingerprint": skill.source_fingerprint if unapproved_scripts(skill) else None}
+
+
+@router.get("/api/skills/scripts/{name:path}", dependencies=[Depends(admin_guard)])
+async def skill_scripts(name: str = Path(min_length=1, max_length=MAX_SKILL_NAME)):
+    orch = get_orch()
+    if not orch:
+        return _unavailable()
+    skill = _skill(orch, name)
+    if skill is None:
+        return nocache_json({"error": "unknown_skill"}, status_code=404)
+    return nocache_json(await asyncio.to_thread(_scripts_view, orch, skill))
+
+
+class SkillScriptBody(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    script: str = Field(min_length=1, max_length=300)
+    args: list[str] = Field(default_factory=list, max_length=32)
+    #: What ``GET /api/skills/scripts/{name}`` showed: the run is of that, or it is refused.
+    revision: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+def _run_denied(orch, asked) -> str:
+    """The Action Kernel's word on the owner's own run ("" when it may start). A QUEUE is this
+    owner's own decision, made by asking; a kernel that is on and cannot answer refuses."""
+    from agents.core.kernel import Action, Verdict, kernel_enabled
+    from agents.core.kernel.binding import make_action_kernel
+
+    if not kernel_enabled():
+        return ""
+    kernel = make_action_kernel(orch)
+    if kernel is None:
+        return "this hub has no approval policy loaded"
+    shown = asked.shown()
+    decision = kernel(Action(kind="tool.rpc", agent="owner", title="Run a skill's own script", origin="manual",
+                             payload={"tool": "skill_run", "target": "skill_run",
+                                      **{key: value for key, value in shown.items() if key != "args"}}))
+    return str(decision.reason or "denied") if decision.verdict is Verdict.DENY else ""
+
+
+@router.post("/api/skills/scripts/{name:path}/run", dependencies=WRITE_GUARDS)
+async def skill_script_run(body: SkillScriptBody, name: str = Path(min_length=1, max_length=MAX_SKILL_NAME)):
+    from agents.core.skills import isolated_run
+
+    orch = get_orch()
+    if not orch:
+        return _unavailable()
+    try:
+        asked = await asyncio.to_thread(isolated_run.plan, _skill(orch, name), body.script, body.args)
+        if asked.revision() != body.revision:
+            raise isolated_run.RunRefused("changed")
+        denied = _run_denied(orch, asked)
+        if denied:
+            raise isolated_run.RunRefused("kernel_denied", denied)
+        answer = await isolated_run.run(orch.skills, asked, sandbox=getattr(orch, "sandbox", None),
+                                        audit=getattr(orch, "intent_log", None))
+    except isolated_run.RunRefused as exc:
+        return nocache_json({"error": exc.reason, "detail": exc.detail}, status_code=_RUN_STATUS.get(exc.reason, 409))
+    return nocache_json(answer)

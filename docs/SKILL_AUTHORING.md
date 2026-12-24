@@ -119,7 +119,7 @@ def register(skill):
 
 ## Ask for a key or a file
 
-A command that needs a key says so in the header. Nerva then asks you for the value, stores it encrypted, and gives it only to this skill's own commands.
+A command that needs a key says so in the header. Nerva then asks you for the value, stores it encrypted, and gives it only to this skill's own commands and scripts.
 
 ```markdown skill-example=garden-weather/SKILL.md
 ---
@@ -154,7 +154,9 @@ def register(skill):
     skill.register_command("dry_days", dry_days)
 ```
 
-You set the values on the skill's page or under **Skill setup**. While a required one is missing the command does not run and says which. The names that Nerva uses itself, such as a model provider's key or `PATH`, are never given to a skill. [More about values and files](SKILLS_CATALOG.md#skill-sources-taps-and-setup-values).
+You set the values on the skill's page or under **Skill setup**. While a required one is missing the command does not run and says which. The names that Nerva uses itself, such as a model provider's key or `PATH`, are never given to a skill.
+
+A Python file under `scripts/` gets the same values as environment variables and the declared files in the folder `$NERVA_SKILL_CREDENTIALS`. It runs in a closed container without network, each time with your approval. [More about values and files](SKILLS_CATALOG.md#skill-sources-taps-and-setup-values).
 
 ## Every field
 
@@ -171,7 +173,7 @@ A field that is not in this table is ignored, and the lint says so. "Shown befor
 | `commands` | a list of words, or of `command`, `args`, `description` | The words that run a command of `main.py`. |
 | `platforms` | `macos`, `linux`, `windows` | On another system the skill is not offered and does not run. |
 | `environments` | `docker`, `s6`, `kanban`, or a tag of yours | Offered only there. Named by you, it still works. |
-| `required_environment_variables` | names, or `name`, `prompt`, `help`, `required_for`, `optional` | Values Nerva asks you for and gives to this skill's commands. |
+| `required_environment_variables` | names, or `name`, `prompt`, `help`, `required_for`, `optional` | Values Nerva asks you for and gives to this skill's commands and scripts. |
 | `required_credential_files` | paths, or `path` and `description` | Files you put in the skill's own credential folder. |
 | `setup` | `help`, `collect_secrets` | Another way to ask for the same values, as in Hermes. |
 | `prerequisites` | `env_vars` | The oldest way to ask for them. |

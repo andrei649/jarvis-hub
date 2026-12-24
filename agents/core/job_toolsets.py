@@ -13,6 +13,7 @@ CATALOG = MappingProxyType({
     'recall': ('session_search', 'search_memory'),
     'code': ('execute_code',),
     'skills': ('skills_list', 'skill_view', 'skill_propose'),
+    'skill_scripts': ('skill_run',),
     'planning': ('desktop_plan', 'operator_plan'),
     'desktop': ('desktop_run',),
     'image': ('image_generate',),

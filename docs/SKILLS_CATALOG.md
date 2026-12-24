@@ -288,7 +288,7 @@ owner added.
 environment variables it needs (`required_environment_variables`, `setup.collect_secrets`). The
 panel lists which are set (stored for this skill, or in the hub's environment) and which are
 missing; a value set there is stored encrypted, never shown again, never placed in the hub's
-environment, and handed only to that skill's own commands, for the install you set it for. It never
+environment, and handed only to that skill's own commands and scripts, for the install you set it for. It never
 reaches the code interpreter (`execute_code` runs code the model writes; it keeps reading only the
 hub's `.env`), and a skill's error text is scrubbed of it (as is, URL-encoded, base64). Another
 skill that later takes the same name does not get it, and removing the skill clears it. A runnable
@@ -301,12 +301,36 @@ OAuth token, a client secret). Nerva looks for each one only in that skill's own
 hub's credential directory: `security/skill-credentials/<skill>/` under the hub's data folder
 (`credential_folder` in the setup view gives the full path). You put the file there yourself; the
 hub never writes, moves or deletes one, and removing the skill leaves your files in place. A file
-counts only as a regular, non-empty file, with no link or junction on the way, and the hub never
-opens it: the check is presence only, and the content goes nowhere. A declared path that could
+counts only as a regular, non-empty file, with no link or junction on the way. The check is presence
+only; the hub reads the content for one purpose, a run of that skill's own script (below). A declared path that could
 point outside the skill's folder (an absolute path, a drive, `..`, a backslash, `~`) is refused
 and never looked up, so that skill cannot run until its author fixes the path. While a declared
 file is missing, the setup view lists it under `missing` and `credential_files` and says the skill
 is not ready, `skill_view` tells the assistant which file is missing, and a runnable skill refuses
 to run, naming the file and the folder (a refused path is only counted, not repeated). A guest
-turn does not run such a skill unless you shared it, as for setup values. Nothing yet runs a
-skill's own scripts in an isolated sandbox, so no file or setup value is handed to one.
+turn does not run such a skill unless you shared it, as for setup values.
+
+**A skill's own scripts.** A Python file a skill ships under `scripts/` can run in a closed Docker
+container: no network, a read-only filesystem, the skill's files at `/skill` as the working folder.
+It is given the values stored for that skill as environment variables, and the credential files the
+skill declares, in the folder `$NERVA_SKILL_CREDENTIALS` (`$HERMES_HOME` names the same folder).
+
+- **You run one** under **Skill setup** on the Skills page, which lists the scripts, what each is
+  given and what stands in the way (`GET /api/skills/scripts/<skill>`, `POST …/run`, admin).
+- **An agent asks** with the `skill_run` tool. Each run is an approval card with the skill, the script,
+  every argument, the names of the values and files it is given, and the fingerprint of the skill's
+  files. If the files, the names of the stored values or the declared files are different when it is
+  about to run, that card no longer counts.
+- **Only files you approved run**, or those of a skill that ships with Nerva. After an edit the script
+  waits for your review again. A clean package can be used as a page without an approval; its scripts
+  cannot run until you approve its files, which the same place offers.
+- **What is not given.** A variable that is set only in the hub's own environment was not set for this
+  skill: when the skill requires it, the run refuses and says so. All credential files together may
+  hold 128 KiB.
+- **What it prints comes back** to you or to the agent that asked, up to 50 kB of each stream, with
+  the values and the strings of the credential files replaced by `[REDACTED]`, also URL-encoded,
+  escaped, in hex or in base64. A script written to disguise a value can still print it, so read a
+  script before you approve it.
+- **Without Docker it does not run.** There is no way to run one on the host. The container has the
+  Python of the sandbox image and its standard library, nothing else, and stops after
+  `security.sandbox_timeout`. A script that has to reach a service cannot do so from there.

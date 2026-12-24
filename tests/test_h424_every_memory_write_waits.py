@@ -971,6 +971,7 @@ NOT_MEMORY = {
     "agents/core/autonomy/jobs_wake.py: self",                             # writes a timer's file (H459)
     "agents/core/ambient/memory.py: kg",                                   # and add_fact
     "agents/core/learning/evolution.py: store",
+    "agents/core/skills/isolated_run.py: audit",                           # the intent log's line for a script's run
     "agents/core/routers/migration.py: log",                               # the audit log
     "agents/core/workflows/engine.py: store",
     "agents/cli/client.py: had",                                          # the pieces of an answer that arrived

@@ -535,11 +535,11 @@ job's configuration and its last attempts.
   `internal` posture). Without approval it is offered the ungated tools: `echo`, `time`,
   file reading and search, `web_search`/`web_extract`, `session_search`/`search_memory`,
   `execute_code`, the skill readers, the planners, `todo` and `canvas_point`.
-  Approval-bound tools — `file_write`, `file_delete`, `terminal_run`, `video_analyze`,
+  Approval-bound tools — `file_write`, `file_delete`, `terminal_run`, `skill_run`, `video_analyze`,
   desktop control — are offered only when `llm.internal_actuation` is on. The `memory`
   tool is never offered (only your own turns write memory). A job's toolsets come from a
   fixed catalog — `basic`, `files`, `terminal`, `video`, `web`, `recall`, `code`, `skills`,
-  `planning`, `desktop`, `image`, `voice`, `notes`, `checklist`, `canvas`,
+  `skill_scripts`, `planning`, `desktop`, `image`, `voice`, `notes`, `checklist`, `canvas`,
   `cronjob` — and only narrow what the posture allows, never widen it (`notes` holds the
   `memory` tool, which a job still does not get). The owner can also switch groups off for
   every job (`agents.disabled_toolsets`) or set the default list (`llm.platform_toolsets`).

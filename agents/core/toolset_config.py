@@ -55,6 +55,9 @@ _ABOUT: dict[str, _About] = {
                              "security.sandbox_timeout", "security.sandbox_memory"), pages=("sandbox",)),
     "skills": _About("Skills", "List and read skills, and propose a change to one for your approval.",
                      settings=("llm.skills_in_prompt", "skills.auto_generate"), pages=("pending-skills",)),
+    "skill_scripts": _About("Skill scripts", "Run a script a skill ships, in a closed container and with your approval. "
+                            "It needs Docker.", settings=("security.sandbox_timeout", "security.sandbox_memory"),
+                            pages=("skills-import",)),
     "planning": _About("Planning", "Plan desktop and operator work before any of it runs.",
                        pages=("desktop-allowlist",)),
     "desktop": _About("Desktop", "Run an approved plan on this computer's desktop.",

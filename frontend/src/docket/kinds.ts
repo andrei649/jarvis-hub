@@ -29,6 +29,7 @@ const SENTENCES = {
   'desktop.step': ['Acts on this computer’s desktop.', 'Acționează pe desktopul acestui calculator.'],
   'toolrpc.channel_send': ['Sends a message to one of your named channels.', 'Trimite un mesaj într-unul dintre canalele tale cu nume.'],
   'writeback.github.review_pull': ['Posts a comment-only review on a GitHub pull request.', 'Publică o recenzie, doar cu comentarii, la un pull request de pe GitHub.'],
+  'toolrpc.skill_run': ['Runs a skill’s script in a closed container.', 'Rulează scriptul unei abilități într-un container închis.'],
   'toolrpc.speak': ['Speaks aloud in a room.', 'Vorbește cu voce tare într-o cameră.'],
   'toolrpc.a2a_call': ['Sends your message to another agent.', 'Trimite mesajul tău unui alt agent.'],
   'toolrpc.a2a_orchestrate': ['Sends your message to several other agents.', 'Trimite mesajul tău mai multor agenți.'],

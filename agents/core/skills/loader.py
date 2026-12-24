@@ -589,6 +589,15 @@ def _external_skill_may_import(
     )
 
 
+def unapproved_scripts(skill: "Skill") -> bool:
+    """H342 — a skill whose page is in use though the owner never approved its files, and that
+    ships scripts: those do not run until the owner approves exactly these files."""
+    from .isolated_run import scripts_of
+
+    return (skill.external and not skill.owner_vouched and not skill.project and not skill.hold
+            and bool(scripts_of(skill)))
+
+
 #: What skill_view may keep of a skill (H318): a file up to VIEW_FILE_BYTES is kept as
 #: bytes, and at most VIEW_SKILL_BYTES of a skill in all; any other file is kept as its
 #: size, so it is listed and refused as too large rather than held in memory.
@@ -2097,7 +2106,9 @@ def register(skill):
         )
         # H343 — a skill whose files changed after its approval is up for review again; SW-04 —
         # also before a message or a reload has held it.
-        held = bool(registered is not None and registered.hold) or self.changed_since_approval(skill_dir)
+        # H342 — and so is one that is used as a page, whose own scripts nobody has approved.
+        held = (bool(registered is not None and (registered.hold or unapproved_scripts(registered)))
+                or self.changed_since_approval(skill_dir))
         if not pending_marker.exists() and not legacy_reapproval and not held:
             return False
         if not isinstance(expected_fingerprint, str) or not expected_fingerprint.startswith("sha256:"):
@@ -2218,8 +2229,8 @@ def register(skill):
         """The folder of the quarantined skill ``name`` (its registry name or its on-disk
         slug), or None when no such skill awaits review. Only a real folder directly under
         a discovery root (the shipped tree or the owner's) holding a plain ``PENDING_REVIEW``,
-        one the load check holds (H343) or one whose approved files changed since
-        (:meth:`changed_since_approval`), qualifies, so neither a crafted name nor a
+        one the load check holds (H343), one with scripts nobody approved (H342) or one whose
+        approved files changed since (:meth:`changed_since_approval`), qualifies, so neither a crafted name nor a
         symlink reaches outside the skills trees."""
         name = str(name or "")
         if not name or name in {".", ".."} or any(c in name for c in ("/", "\\", "\x00")):
@@ -2237,6 +2248,7 @@ def register(skill):
                     continue
                 marker = skill_dir / "PENDING_REVIEW"
                 if marker.is_symlink() or not (marker.is_file() or self._held_at(skill_dir)
+                                               or self._scripts_unapproved_at(skill_dir)
                                                or self.changed_since_approval(skill_dir)):
                     continue
                 parent = skill_dir.resolve().parent
@@ -2250,6 +2262,10 @@ def register(skill):
         """Why the load check holds the skill registered at ``folder`` (H343), or ``""``."""
         return next((s.hold for s in list(self.skills.values())
                      if Path(getattr(s, "path", "")) == folder and getattr(s, "hold", "")), "")
+
+    def _scripts_unapproved_at(self, folder: Path) -> bool:
+        return any(unapproved_scripts(s) for s in list(self.skills.values())
+                   if Path(getattr(s, "path", None) or "") == folder)
 
     def pending_skill_detail(self, name: str) -> Optional[dict]:
         """Everything a quarantined skill would run, as the owner reviews it before approval
@@ -2438,6 +2454,24 @@ def register(skill):
             "key_missing": reason == "algo-mismatch" and signing._signing_key() is None,
             "snapshot": snapshot,
         }
+
+    def vouches(self, skill: "Skill", snapshot: signing.SkillSourceSnapshot) -> bool:
+        """H342 — whether ``snapshot``, bytes just read from the skill's folder, are the ones
+        that were loaded and are still the product's own or vouched for by the owner (an
+        approval or a signature with the hub's key), so that a script among them may be given
+        the skill's values. Asked again at each run: an approval can be withdrawn after a load."""
+        path = Path(skill.path)
+        if snapshot.fingerprint != skill.source_fingerprint or (path / "PENDING_REVIEW").exists():
+            return False
+        try:
+            trusted, reason = signing.verify_skill(path, snapshot=snapshot)
+            if signing.require_signed() and not trusted:
+                return False
+        except (OSError, ValueError, signing.SkillSigningMisconfigured):
+            return False
+        if not skill.external:
+            return _snapshot_matches_bundled(snapshot, path.name)
+        return _external_skill_may_import(path, reason, self._approval_store, snapshot)
 
     def restore_standing(self, path: Path, standing: dict, snapshot=None) -> None:
         """Give an approved patch's bytes the standing the replaced bytes had: re-sign what
