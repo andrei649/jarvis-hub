@@ -222,10 +222,10 @@
       "status": "🟡 partial (owner) 2026-12-24. The page can be hosted by itself with true numbers (`tests/test_o26_p3_6_landing_page.py`), and the clips are recorded by one command, on Windows too. The 60-second cut is not recorded and the page is not published; steps are in `docs/OWNER_TASKS.md`. *Earlier:* 🟡 **partial (owner, 2026-08-28)** — landing half moving; the 60s demo cut is the remaining piece. Not a 1.0 blocker (GTM, not proof)"
     }
   ],
-  "routes": 1150,
+  "routes": 1161,
   "tests": {
-    "backend": 49845,
-    "frontend": 6294,
+    "backend": 50229,
+    "frontend": 6314,
     "mobile": 534
   },
   "version": "1.0.0"

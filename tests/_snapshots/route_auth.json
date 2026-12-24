@@ -1152,5 +1152,16 @@
   "PUT /api/sync/org/skills/{skill_name}": "admin",
   "GET /api/memory/providers": "user",
   "POST /api/memory/provider/move": "admin",
-  "POST /api/rooms/{room_id}/approval-mode": "admin"
+  "POST /api/rooms/{room_id}/approval-mode": "admin",
+  "DELETE /api/admin/agents/{agent_id}/picture": "admin",
+  "DELETE /api/models/local/measure": "admin",
+  "GET /api/agents/{agent_id}/picture": "user",
+  "GET /api/models/local/measure": "admin",
+  "GET /api/permissions/command-rules": "admin",
+  "POST /api/coach/answer": "user",
+  "POST /api/coach/card": "user",
+  "POST /api/models/local/measure": "admin",
+  "POST /api/permissions/command-rules": "admin",
+  "PUT /api/admin/agents/{agent_id}/picture": "admin",
+  "PUT /api/sync/used-skills": "admin"
 }
