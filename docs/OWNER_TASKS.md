@@ -100,6 +100,12 @@ About 30 minutes for all of them. Each answer closes its row or gives it a dated
 | **DRA-60.** Must a second person accept every merge, issues #906 and #846? | *No.* #906 is re-scoped and closed, and merges follow `selfdev-policy.json`. *Yes.* GitHub blocks every merge until a second trusted account approves, so the hourly job stops merging alone. | No. "Yes" would reverse your decisions of 2026-08-29 and 2026-10-26. Either answer removes only the #906 condition of gate B7. Gates E5 and E8 still wait for their other conditions. | Issue #906. The steps are under this table. |
 | **Browser tests on pull requests** | *Keep them off.* A failure shows after the merge or in the nightly run, and the row closes. *Run a short set.* Possible once an agent has built one and ten runs show that the whole job, installation included, takes about three minutes. *Run the full set when the web app changes.* This is above the three-minute limit of decision D1, which you would have to change in writing. | Keep them off for now. One full Chromium pass takes about eight minutes before installation, and the chat recovery trials in the same job take about nine more. You can test any branch by hand, as shown below. | [The September 2 decision](decisions/2026-09-02-cto-ci-posture-and-1.0-freeze.md), under D1 |
 | **Pillow advisory GHSA-rr9w-vmjp-9cg9**, no fixed release yet | *Keep the audit red* until a fixed Pillow is out. The hourly job merges nothing meanwhile. *Approve a dated exception* for this one advisory. Every other finding still fails the check. | Already decided on 2026-12-23: you approved the exception (commit `cbc3d4c`, comment in `.github/workflows/security.yml`). The crash needs Pillow's `ImageMath`, which Nerva never calls. | Nothing to do. An agent removes the exception when a fixed Pillow ships. |
+| **T-0.29.** Signed installers for the desktop app? | *Not planned.* The row closes. You keep `INSTALL.bat` and `START.bat`, or install the web app from the browser. *Sign them.* You buy a Windows code-signing certificate (and join the Apple Developer Program for a Mac installer), and allow work in the frozen folder `desktop/src-tauri`. | Not planned. A certificate costs money every year and helps only when other people install the desktop app. | Row 0.29 in [BACKLOG.md](../BACKLOG.md): "Signed installers not planned" or "Sign them", with the date |
+| **AUD-13.** Accept a smaller finish for the big clean-up of the core? | *Close it.* One path prepares every reply today and tests hold it. *Keep it open.* The row also asks that no module receives the main object: more than 350 functions do, and nothing you can see would change. | Close it. The rest is large and risky with no visible gain. | Row AUD-13 in [BACKLOG.md](../BACKLOG.md): "Closed as it stands" or "Keep the rest open" |
+| **AUD-14.** Accept two parts of the settings clean-up as not wanted? | *Accept both.* Settings from the environment stay read when they are used, and a short list in the code keeps `frigga`, `ultron` and `howard` on local models even if someone edits `agents.yaml`. *Name the part you want.* It stays open. | Accept both. The second one is a safety floor. | Row AUD-14, the same way |
+| **AUD-15.** Delete the first web page of Nerva, HUD v1? | *Delete.* `GET /v1`, the `JARVIS_HUD` switch, `agents/web/templates/index.html`, `/sw.js` and the scripts in `agents/web/static` that only that page uses go away, with their tests. The `/admin` page stays. *Keep.* The row closes with your reason. In both cases say if the shared client package for web and phone may be dropped, since the phone app is frozen. | Delete, after you opened `http://127.0.0.1:8080/v1` once and found nothing you still use. | Row AUD-15: "Delete HUD v1" or "Keep HUD v1" |
+| **AUD-18.** May the vector database Qdrant stay off on a single computer? | *Yes.* It starts only with `docker-compose.yml`. *No.* Every installation runs one more service. | Yes. To keep the search memory after a restart without it, choose `sqlite` for `memory.vector_backend` in **Console**, **Settings**. | Row AUD-18: "Qdrant only in docker-compose.yml" or "Qdrant everywhere" |
+| **H23.30.** Do you still want the public demo on digitaholic.ro? | *Park it.* One dated sentence in [the demo decision](decisions/2026-08-24-public-web-demo-digitaholic.md) closes the row. *Keep it.* Name it as an exception in [the finish-line decision](decisions/2026-11-25-nerva-finish-line.md), then answer calls 3 and 4 under "Public web demo instance" below. An agent then builds the container, the page and the update job. | Park it until the first people have tried Nerva (GAP-0). No finish-line item needs it. | The file of the option you choose |
 
 **DRA-60, if the answer is no (5 minutes).**
 
@@ -803,6 +809,176 @@ Record: start and end dates, revision and the output of `kernel evidence`. Remov
 
 Unblocks: together with a passed soak, the pull request that makes both switches the default.
 
+## Steps that finish the rows of the older tables
+
+Written 2026-12-24. The older tables of the [backlog](../BACKLOG.md) (the gap roadmap, the handoff list and the audit rows) have no open work left for an agent except where a row says so. These steps are the rest. The rules at the top of [the previous section](#steps-that-finish-the-older-backlog-rows) apply here too: PowerShell in `C:\dev\jarvis-hub` with the environment active, and at the end of a step the date, the revision and the result written under it. Update Nerva first.
+
+Other rows of those tables end with a step that is already in this file: T-0.44 with [Telegram](#step-telegram), T-0.63 and the Burn-In gate with [the soak](#step-soak), FB4 with [the graphics cards](#step-dra-62), T-0.25 with [packet P9](#p9-operator-keyboard), and A4, SEC-4 and CQ-2 with [GitHub settings](#-github-settings-5-minutes-settings--).
+
+<a id="step-local-model"></a>
+### Your own model - three checks in one evening
+
+About an hour, most of it waiting. Why this is yours: the evidence has to come from your graphics card and your models.
+
+1. Start Ollama or LM Studio and load the chat model you use every day. `ollama list` shows the names.
+2. **Does it answer well?** 48 short made-up conversations are scored by fixed rules:
+   ```powershell
+   python -m agents.core.observability.companion_eval --live-gate --base-url http://127.0.0.1:11434/v1 --model <name>
+   python scripts\release_gate.py --skip-tests
+   ```
+   For LM Studio leave out `--base-url` and its address. The first command must print `"ok": true`. In the second, the row `live-eval-evidence` must say PASS. If the first one fails, read `failed_cases` before you repeat it. To ask for more than the usual floor of 0.5, add `--min-score 0.8`.
+3. **Does the hub really work with this computer?** One turn of an agent that may only use local models, and one approved visit with your installed Chrome:
+   ```powershell
+   python -m pip install -r requirements-browser.txt
+   python -m agents.core.observability.reality_evidence --local-live
+   ```
+   Both lines must say `passed`. `not exercised on this host` names what is missing and does not count. It opens no data of your hub.
+4. **Can it look at your screen?** Load a vision model as well, then start the hub from a window with its name:
+   ```powershell
+   $env:JARVIS_VLM_BACKEND = "lmstudio"
+   $env:JARVIS_VLM_MODEL = "<exact name of the loaded vision model>"
+   .\START.bat
+   ```
+   On any page press **Ctrl+Shift+X**, choose a window with nothing private in it and read the answer at the lower right. Try three windows.
+
+It worked if step 2 says PASS, step 3 says `passed` twice and the answers of step 4 describe the windows you chose.
+
+To undo: close the window that holds the two variables and unload the vision model.
+
+Record: both model names, the score, the two lines of step 3, and for step 4 how many of the three answers were right and how long they took.
+
+Unblocks: V4, rank 6 of the July table and T-0.65.
+
+<a id="step-manual-pass"></a>
+### The manual pass - you sign that this version works on your computer
+
+Half a day, and it can be split. Why this is yours: it needs your card, your phone and your signature.
+
+1. Run `.\START.bat doctor` and fix what it reports. Then start the hub.
+2. In a second window run `python scripts\qa_audit_probes.py`. It only reads. Each line says OPEN, CLOSED or N/A.
+3. Open [MANUAL_TESTING.md](MANUAL_TESTING.md) and do the demo B0 first: a task of several steps where one cannot be undone, one card approved, one rejected, the record read, the emergency stop pressed and released. If it sends something, send it to yourself.
+4. Two small checks for TASK-4, about two minutes. Type a short message and press Enter twice quickly: it must appear once. Then close the hub, set `$env:JARVIS_MIC_MUTED = "1"`, start it again and press **Voice**: it must say `mic muted` and no microphone may start. Close that window afterwards.
+5. Go through the other sections. Skip section N, which you cleared on 2026-08-28. For the pages that delete data, start a hub on an empty folder: `$env:JARVIS_HOME = "C:\nerva-try"`.
+6. Fill in the record in section 0 and write every blocker in section K.
+
+It worked if section 0 has a date, a revision, a result on every line that applies and your sign-off, and section K has no open blocker.
+
+To undo: reject or delete the test tasks, and delete `C:\nerva-try`.
+
+Record: commit the filled section 0, or give the file to an agent.
+
+Unblocks: A1, TASK-4 and the last part (Owned) of the `0.90–1.0 gates` row.
+
+<a id="step-two-weeks"></a>
+### Two measured weeks - the numbers that say if Nerva is useful to you
+
+Two weeks of normal use, 5 minutes at the end of each. They can be the first weeks of [the kernel step](#step-kernel). Why this is yours: the numbers have to come from your own days.
+
+1. In **Console**, **Settings**, turn on `autonomy.night_shift`. With it on, only work that can be undone or that only reads runs between 23 and 6.
+2. Use Nerva normally and leave it on at night. In the evening approve or reject what waits in **Work**, **Decisions**.
+3. After seven days save the numbers, and after seven more save them again with `week-2` in the name:
+   ```powershell
+   Invoke-RestMethod "http://127.0.0.1:8080/api/metrics/north-star?days=7" | ConvertTo-Json -Depth 8 | Set-Content C:\dev\north-star-week-1.json
+   ```
+   If the hub asks for a key, add `-Headers @{"X-User-Token" = "<your user key>"}`.
+4. Open **Today's receipt** (press Ctrl K and type its name), read the part WHILE YOU SLEPT and judge if it helped you.
+
+It worked if in both files `night_shift.done` is at least 1, `interrupt_rate_per_day` is at most 4 and `reject_rate` is at most 0.5, and if `total_accepted` is higher in the second week.
+
+To undo: turn `autonomy.night_shift` off and delete the two files.
+
+Record: those four numbers for each week, and one sentence on the night work.
+
+Unblocks: P1 and Gate P.
+
+<a id="step-bank-file"></a>
+### Your bank export - balances and spending from your own file
+
+15 minutes. Why this is yours: only you can export your account, and the file never leaves your computer. Questions about it are answered by a local model only.
+
+1. In your bank's site export the balances and the transactions as CSV, as the bank or Excel saves them. Keep both files outside the repository.
+2. In **Console**, **Settings**, enter the full path of the first in `plugins.gecko_csv_path` and of the second in `plugins.gecko_tx_csv_path`, and save. No restart is needed. Leave the ING and Libra fields empty.
+3. Open **Finance** and compare every figure with the bank. Then ask in chat "how much did I spend this month?".
+
+It worked if the figures and their currency match the bank. Account numbers show only the last four characters. If Nerva says that a file can be read in two ways and gives no figure, that is the intended answer: write down the sentence, without the figures.
+
+To undo: empty the two fields and delete the files.
+
+Record: the bank, and yes or no for balances and for spending. No amounts.
+
+Unblocks: T-0.39 and the finance part of TASK-2. The other parts of TASK-2 are optional: web search is packet P24, and Apple Health needs a bridge of your own.
+
+<a id="step-howard"></a>
+### Howard - your exported chats, on your computer only
+
+One hour, then the import runs by itself. Why this is yours: the export holds private conversations, and only you can download it.
+
+1. Run `ollama pull nomic-embed-text`. Without it Howard searches with a weak substitute.
+2. Open `http://127.0.0.1:8080/admin`. In **Howard: exporturi de mesaje** enter your name exactly as WhatsApp and Facebook show it. In the model settings choose Howard's Ollama model.
+3. Export the chats. In WhatsApp: open a chat, **Export chat**, **Without media**. In Facebook: download your information, messages only, format JSON.
+4. Put the WhatsApp `.txt` files in `ingestion\whatsapp\` and the Facebook conversation folders in `ingestion\facebook\messages\inbox\`, both in the data folder of the hub. That is `C:\dev\jarvis-hub\memory_logs`, or the folder in `JARVIS_HOME` when you set one.
+5. Leave the hub running for a few minutes and read **Ultimul import** on the same page.
+6. Ask Howard about something you know is in the messages.
+
+It worked if the number of messages is close to your export, some of them are marked as yours, and Howard's answer matches a real message. If none is yours, the page lists the senders it found: copy your name from there.
+
+To undo: stop the hub and delete the files you put in `ingestion` and everything in `memory_logs\archive`.
+
+Record: the number of messages, how many are yours, and yes or no for step 6. No names and no text.
+
+Unblocks: TASK-1. The first fine-tuning run is the next step.
+
+<a id="step-fine-tune"></a>
+### The first small model of your own
+
+An evening. Why this is yours: it needs your card and your conversations. By your decision of 2026-09-01 `training/` changes only in the pull request that brings the evidence of this run.
+
+Follow [GPU_RUNBOOK.md](GPU_RUNBOOK.md), section H12.14, from "Install the tools once" to "Verify". The commands are for PowerShell and were read against the code, but never run on a card. Treat it as proof that the steps work, not as a better model. Leave out sessions with Howard, Frigga and Gecko, and read the exported file before you train.
+
+It worked if the training ends without an error and the last part prints a score for both the base model and yours.
+
+To undo: `ollama rm` with the name of your model, and delete the work folder.
+
+Record: the training output, both scores and the number of examples. Never the training file.
+
+Unblocks: H12.14 and further work in `training/`.
+
+<a id="step-film"></a>
+### The film and the landing page - other people can see what Nerva does
+
+Half a day. Why this is yours: the final cut, your voice, and a page under your name.
+
+1. Record the clips with the commands in [FOOTAGE_RUNBOOK.md](marketing/FOOTAGE_RUNBOOK.md), "Run it". Load a model first, otherwise the clips from your own hub say that none is loaded. The clip `approved-action` shows one real action that waits for approval and runs, in a throwaway profile.
+2. Film the phone part by hand: section 6.3 of the same guide.
+3. Cut the clips to 60 seconds by section 3 of the [teaser pack](marketing/TEASER_PACK.md) and watch the result once for private data. Keep the demo notice in the picture.
+4. Make a short GIF of the same cut. Its place is the `TODO(launch)` comment near the top of `README.md`.
+5. Publish the folder `marketing/landing/` on a host you choose. Before you publish a sentence about another product, open that product's own page and correct the date in `marketing/proof/competitor-comparison.md`.
+
+It worked if the page opens in a private browser window at its public address and the film plays.
+
+To undo: take the page or the film down at the host.
+
+Record: the address and the date.
+
+Unblocks: A6, H23.22, T-0.52 and T-0.59.
+
+<a id="step-mac"></a>
+### A Mac with an M-series chip - Nerva starts and answers there
+
+30 minutes on your Mac or a tester's. Why this is yours: no Mac is connected to this repository's work.
+
+1. In Terminal, in a checkout of the repository, run `./install.sh --no-start`. It ends with a check that uses a pretend model.
+2. Run `.venv/bin/python -c "from agents.core import hardware; print(hardware.detect_gpu(force=True))"`.
+3. Start Ollama or LM Studio with a small model, then `./start.sh`. Send one message in the page that opens.
+
+It worked if the check of step 1 passes, step 2 prints `'kind': 'apple'` with a memory figure and step 3 answers from the local model.
+
+To undo: `.venv/bin/python scripts/nerva.py uninstall --dry-run` shows what would be removed. The same command with `--confirm` removes the program and keeps your data.
+
+Record: the Mac model, memory, macOS version and the three results.
+
+Unblocks: FB1, and the macOS part of packets P4 and P7.
+
 ## Editable Photoshop export
 
 - [x] **Decided and removed 2026-11-29 (owner):** Browser-local **Download PSD** and `ag-psd@34.2.2` were removed from `jarvis-hub` (`F26`); editable craft/Photoshop document workflows live in the separate private repository `andrei649/nerva-craft-connector`, while Finish-Line Item 8 covers reading an open Photoshop document through Nerva's optional MCP client.
@@ -989,7 +1165,11 @@ Unblocks: together with a passed soak, the pull request that makes both switches
   drop `Analyze (python)` / `CodeQL` from required status checks and delete the code-scanning
   merge-protection ruleset.
 - [ ] **Dismiss resolved scanning alerts** (Security → Secret/Code scanning) — the code-side fixes
-  merged 2026-06-17 (#215, #216); these remaining ones are false positives / won't-fix:
+  merged 2026-06-17 (#215, #216). This lists what is open today, so you only look for numbers that are still there:
+  ```powershell
+  gh api "repos/andrei649/jarvis-hub/code-scanning/alerts?state=open&per_page=100" --jq '.[] | [.number, .rule.id, .most_recent_instance.location.path] | @tsv'
+  ```
+  These are false positives / won't-fix:
   - Secret scanning **#1** (OpenAI key) → "Used in tests" — it's a synthetic guardrail fixture (#215).
   - CodeQL **#22 / #23 / #431** (path injection in `get_agent_soul`) → false positive: the agent-id
     regex `^[a-z0-9_-]{1,64}$` forbids separators, so traversal is impossible.
@@ -1017,10 +1197,11 @@ Unblocks: together with a passed soak, the pull request that makes both switches
 
 ## 🟡 GPU-host work (the last 2 backlog items + Howard)
 
-- [ ] **H12.14** — small fine-tuned agentic model (SFT/GRPO) — runbook [`docs/GPU_RUNBOOK.md`](GPU_RUNBOOK.md).
+- [ ] **H12.14** — small fine-tuned agentic model (SFT/GRPO) — the steps are in [The first small model of your own](#step-fine-tune).
 - [ ] **H13.3** — speculative decoding (draft Qwen3-4B → target 32B); config-only, output-identical.
-- [ ] **TASK-1** — Howard's first real run: needs *your* data export (conversations → `memory_logs/learning/*.jsonl`),
-  then the dedicated backend + ingestion run.
+- [ ] **TASK-1** — Howard's first real run: needs *your* data export. The steps are in [Howard](#step-howard).
+  **Corrected 2026-12-24:** the files go in the `ingestion` folder of the data folder, not in `memory_logs/learning`,
+  and Howard's own model is a setting now.
 - [ ] **LM Studio end-to-end** — validate `lms server start/load/unload` against the real binary
   on the 5090 box (current coverage is mock-only), incl. the new HUD Admin → LM STUDIO panel.
 - [ ] **GAP-4 / DRA-45 — the Hermes head-to-head (~1 day)** — protocol, tasks and pass/fail bars are
@@ -1141,10 +1322,11 @@ built on your Windows box:
 
 ## 🟢 Launch assets (when you're ready to show it)
 
-- [ ] **Record the 30–60s demo GIF** for the README hero — one real task incl. an approved
-  irreversible step (the `TODO(launch)` in README.md).
-- [ ] **HUD screenshot on void-black** for the GitHub social preview (doubles as README hero
-  until the GIF lands) — art direction in BRAND_BOOK §7.
+- [ ] **Record the 30–60s demo GIF** for the README hero — the steps are in [The film and the landing
+  page](#step-film).
+- [ ] **A picture for the GitHub social preview** — art direction in BRAND_BOOK §7. The README already shows one of
+  the current Ledger look, [`docs/brand/readme-hero.png`](brand/readme-hero.png), taken with
+  `node scripts/hud_footage.mjs --still`. Look at it once: if you like it, upload the same file.
 - [x] **Decide the "Jarvis" naming question** — ✅ decided + executed 2026-07-19: the product
   is **Nerva** on every user-facing surface (HUD, executable + `Documents/Nerva`, landing,
   README, logo — `docs/brand/nerva-mark.svg`); agent personas keep their names. BRAND_BOOK §2
@@ -1450,7 +1632,8 @@ built on your Windows box:
       the harness and honest about it: it does not intercept `os.open`/`os.write`/`tempfile`, file
       objects or sqlite connections opened before the fault.
 
-- [ ] **P11 — WorldView against real feeds and real infrastructure**
+- [x] **P11 — WorldView against real feeds and real infrastructure.** *Retired 2026-12-24: your decision of
+      2026-11-25 removed WorldView from the hub, so there is nothing to run. The text below is history.*
       *(covers the 33 `H19.1.1`–`H19.5.7` rows, the largest block the 2026-09-07 marker change
       flipped, and the one this checklist previously did not mention at all)*
       Every WorldView row is code-complete and offline-tested; none has ingested a real feed or
@@ -1603,9 +1786,8 @@ built on your Windows box:
       asterisks and nothing missing. If a message shows raw `<b>` tags, Telegram rejected the
       HTML and the plain-text fallback did not fire — file it against
       `TelegramChannel._send_chunk`; if a message is missing, the chunker dropped it — file it
-      against `channels/render.py`. If you use Slack or Discord, the same two asks apply
-      there (`HA-4d`): Slack must show `*bold*` as bold and `<url|text>` as a link, Discord
-      must split a long reply at 2,000 characters without cutting a code block.
+      against `channels/render.py`. (The Slack and Discord half of this packet, `HA-4d`, is gone:
+      those channels were removed on 2026-11-25.)
 
 - [ ] **P21 — A real MCP server on a read-only tier** *(covers `HA-4b`)*
       The tier is proven against a scripted `tools/list`, never against a real server's
@@ -1700,10 +1882,7 @@ built on your Windows box:
       **Before you restart** with this update: put your own Telegram id in
       `TELEGRAM_ALLOWED_USER_IDS` (`.env`) — an allowlisted id passes the gate with no pairing
       record — or plan to pair yourself right after: pairing is now on by default, so the bot
-      holds *everyone* it does not know, you included. If you have a Discord token and no wish
-      to pair, either set `JARVIS_CHANNEL_OPEN=1` (the bot answers anyone, and the boot log says
-      so) or remove the token; otherwise the box refuses to start and the message names the
-      remedies. **When you put Caddy or Tailscale in front:** replace `JARVIS_TRUSTED_PROXY=1`
+      holds *everyone* it does not know, you included. **When you put Caddy or Tailscale in front:** replace `JARVIS_TRUSTED_PROXY=1`
       with `JARVIS_TRUSTED_PROXIES=127.0.0.1/32` for a same-box Caddy (the proxy's own address
       otherwise — an entry must be the proxy itself, never a range that also contains clients)
       and list the public name in `JARVIS_ALLOWED_HOSTS=nerva.<tailnet>.ts.net`; a wrong entry
@@ -1849,7 +2028,9 @@ built on your Windows box:
   now refuses to start when `NERVA_PUBLIC_PROFILE` is set to a spelling nothing recognizes, from
   both documented entry points (`agents/core/boot_guards.py`, `serve.py`,
   `tests/test_public_profile_boot_guard.py`). The parse convention itself (AUD-14) is unchanged.
-  With that in, no code change remains — all of v1 is configuration plus calls 3–4 above.
+  **Corrected 2026-12-24:** the privacy parts are complete, but the deploy half (slice R3) is not built: the
+  container, the page that embeds it and the update job wait for calls 3–4. Before those calls, answer
+  H23.30 in [the decision table](#step-decisions): do you still want the demo?
 
 - [ ] **Before any future Hermes adapter proposal:** decide whether the four productivity-skill
   subtrees carrying separate Anthropic terms are legally acceptable for the intended use, and
@@ -1992,8 +2173,10 @@ built on your Windows box:
   SmartScreen warm-up; OV is cheaper but users see warnings until reputation builds). Both are paid,
   identity-verified purchases in your name — an unsigned installer is not a bug to fix in code, it
   is a missing legal identity. Once you have them, store them as repo secrets and an agent can wire
-  the Tauri signing config + a release workflow in one bounded slice. Until then, the honest
-  position is: we ship an unsigned bundle and say so.
+  the Tauri signing config + a release workflow in one bounded slice. **Corrected 2026-12-24:** no workflow
+  builds an installer today, signed or not, and the desktop shell is frozen by your decision of 2026-11-25. So the
+  first step is the answer to T-0.29 in [the decision table](#step-decisions). Check Microsoft's current pages before
+  you pay: nobody has verified that an EV certificate still avoids the first-run warning.
 
 - [x] **E731-CONTINUITY-IDENTITY — does Jarvis's own continuity identity get its own tracked issue?**
   ✅ decided 2026-09-01 (owner): **new issue #1008** — *"Continuity Core — Jarvis's own Identity
