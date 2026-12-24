@@ -533,10 +533,14 @@ class AcquisitionRuntime:
         # approved card settles that first (``approval.apply_approved``), so it reads what
         # became of an earlier attempt of its own proposal instead of a refusal (H353).
         async with self._install_lock:
-            if not self._reconciled:
-                await broker.reconcile()
-                self._reconciled = True
+            await self._reconcile_once(broker)
             return await broker.execute_task(task)
+
+    async def _reconcile_once(self, broker) -> None:
+        """Asked again while something waits for the key that signed it."""
+        if not self._reconciled:
+            await broker.reconcile()
+            self._reconciled = not broker.journal.open_entries()
 
     def restore_installed_tools(self) -> None:
         """At a start of the hub: offer the installed packages to the agents again, without
@@ -564,9 +568,7 @@ class AcquisitionRuntime:
         if broker is None:
             return None
         async with self._install_lock:
-            if not self._reconciled:
-                await broker.reconcile()
-                self._reconciled = True
+            await self._reconcile_once(broker)
         return broker
 
     async def recover_failed_install(self) -> None:
@@ -576,8 +578,7 @@ class AcquisitionRuntime:
             self._reconciled = False
             broker = self.ensure_promotion()
             if broker is not None:
-                await broker.reconcile()
-                self._reconciled = True
+                await self._reconcile_once(broker)
 
     def signing_key_ready(self) -> bool:
         broker = self.ensure_promotion()
@@ -593,23 +594,24 @@ class AcquisitionRuntime:
 
     def create_signing_key(self) -> str:
         """The key this hub signs installed packages with: ``created``, ``exists``, or
-        ``unavailable`` when there is no signed store yet. Made here from the system's random
-        source and never returned; an existing key is never replaced, and a key store that
-        cannot be read raises ``SigningError`` rather than being written over."""
-        import secrets
-
-        from .managed_signing import SigningError
+        ``unavailable`` when there is no signed store yet. Never returned. One rule with the
+        provider packages, which are signed with the same key (``first_key``): an existing key is
+        never replaced, and ``SigningError`` says why and what to do when it cannot be read or is
+        gone while something it signed is there."""
+        from .first_key import make_first_key
 
         broker = self.ensure_promotion()
         if broker is None:
             return "unavailable"
-        signing = broker.packages.signing
-        try:
-            signing.active_identity()
-            return "exists"
-        except SigningError:
-            signing.provision(key_id="owner", version=1, key=secrets.token_bytes(32))
-        return "created"
+        return "created" if make_first_key(broker.packages.signing) else "exists"
+
+    def signing_key_lost(self) -> str | None:
+        """Why the signing key cannot be used, and the way back; None when it can or none was made yet.
+        It names folders of this computer: for the owner's routes only."""
+        from .first_key import key_lost
+
+        broker = self.ensure_promotion()
+        return key_lost(broker.packages.signing) if broker is not None else None
 
     def ensure_ledger(self):
         if not self.is_enabled():
@@ -678,7 +680,8 @@ class AcquisitionRuntime:
                     broker.packages.signing.active_identity()
                     status, reason = "ready", None
                 except Exception:
-                    status, reason = "blocked", "managed_signing_key_required"
+                    status, reason = "blocked", ("signing_store_unavailable" if self.signing_key_lost()
+                                                 else "managed_signing_key_required")
             return {
                 "enabled": True,
                 "status": status,

@@ -1504,7 +1504,8 @@ purge controls. It never renders request goals, source extracts, receipt bodies,
 full correlation hashes. Native parity is deliberately read-only over the same bounded user APIs.
 **2026-12-24 (H353):** the same page lists what a drive generated and proposed
 (`GET /api/acquisition/proposals`), shows one with its source and tests whole, takes the owner's
-approval or rejection of exactly that package, and creates the signing key an install needs
+approval or rejection of exactly that package, and creates the signing key an install needs,
+or says how to bring back a lost one
 (`frontend/src/panels/acquisition-proposals.tsx`). An approval is the acceptance of the proposal's
 `skill.install` card, which also waits in the Decision Inbox. The goal still reaches no answer.
 

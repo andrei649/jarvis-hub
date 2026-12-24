@@ -28,12 +28,13 @@ beforeEach(() => {
   global.fetch = vi.fn((url) => {
     const path = String(url);
     if (path.endsWith('/decision')) return hub.decision();
+    if (path.endsWith('/rollback')) return reply({ status: 'refused', reason: 'signing_store_unavailable', needs: [hub.lost] }, 409);
     if (path.endsWith('/signing-key')) { hub.signing_key = true; return reply({ status: 'created' }); }
     if (path.endsWith(`/proposals/${PID}`)) return reply(detail);
-    if (path.includes('/proposals')) return reply({ enabled: true, status: 'ready', signing_key: hub.signing_key, proposals: hub.proposals });
+    if (path.includes('/proposals')) return reply({ enabled: true, status: 'ready', signing_key: hub.signing_key, signing_key_lost: hub.lost, proposals: hub.proposals });
     if (path.includes('/requests')) return reply({ enabled: true, requests: [] });
     if (path.includes('/events')) return reply({ enabled: true, events: [] });
-    return reply(status);
+    return reply({ ...status, packages: hub.packages || [] });
   });
 });
 
@@ -98,5 +99,21 @@ describe('generated capabilities on the Acquisition page (H353)', () => {
     fireEvent.click(screen.getByText('confirm create signing key', { exact: false }));
     await waitFor(() => expect(screen.queryByText(/This hub has none yet/)).toBeNull());
     expect(calls('/signing-key')).toHaveLength(1);
+  });
+
+  it('names the way back to a lost signing key and does not offer to make another', async () => {
+    hub.signing_key = false;
+    hub.lost = 'the key is missing. Put the folder /data/acquisition/signing back';
+    hub.packages = [{ name: 'acme_parser', version: '0.1.0', status: 'active', confidence: 0 }];
+    hub.decision = () => reply({ status: 'refused', reason: 'signing_store_unavailable', needs: [hub.lost] }, 503);
+    render(<AcquisitionPanel />);
+    expect((await screen.findByText(hub.lost)).getAttribute('role')).toBe('alert');
+    expect(screen.queryByRole('button', { name: 'create signing key' })).toBeNull();
+    await readIt();
+    fireEvent.click(screen.getByRole('button', { name: 'Reject acme_parser' }));
+    fireEvent.click(screen.getByText('confirm reject', { exact: false }));
+    await waitFor(() => expect(screen.getByText(`not done · ${hub.lost}`)).toBeTruthy());
+    fireEvent.click(screen.getByRole('button', { name: 'Rollback acme_parser' }));
+    await waitFor(() => expect(screen.getByText(`refused · ${hub.lost}`)).toBeTruthy());
   });
 });

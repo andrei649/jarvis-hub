@@ -5780,7 +5780,7 @@ export function AcquisitionPanel() {
         setOutcome(`${result.status || action} · ${result.name || name}`);
         reload();
       })
-      .catch((error) => setOutcome(`refused · ${error?.message || `${action}_failed`}`));
+      .catch((error) => setOutcome(`refused · ${error?.body?.needs?.[0] || error?.message || `${action}_failed`}`));
   };
   const exportLedger = () => {
     setOutcome('exporting…');

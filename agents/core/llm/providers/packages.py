@@ -30,6 +30,7 @@ try:  # Windows must still import the inert provider catalog and kernel action m
 except ImportError:  # pragma: no cover - exercised by the import-hook portability test
     fcntl = None
 
+from agents.core.acquisition.first_key import key_lost, other_key
 from agents.core.acquisition.managed_signing import (
     ManagedSignature,
     ManagedSigningKeyStore,
@@ -377,21 +378,6 @@ def _secure_root(path: Path) -> tuple[Path, tuple[int, int]]:
     return path, identity
 
 
-def signing_key_lost(signing: ManagedSigningKeyStore, signed: list[Path]) -> str | None:
-    """Why this hub's signing key cannot be used, and the way back; None when it can, or when
-    there is none and nothing was ever signed (``signed`` names the folders that hold what was).
-    A new key would not open any of it, and would take the place the old one is restored to."""
-    trouble = signing.trouble()
-    if trouble is None or trouble == "missing" and not signed:
-        return None
-    if trouble != "missing":
-        return (f"the key this hub signs packages with cannot be read: {trouble}. If a backup has the folder "
-                f"{signing.root}, put it back whole and restart the hub")
-    return ("the key this hub signs packages with is missing, and a new one cannot check what the old one signed. "
-            f"Put the folder {signing.root} back whole from a backup and restart the hub. Without a backup those "
-            f"packages are lost: stop the hub and move away {' and '.join(map(str, signed))}")
-
-
 class ProviderPackageStore:
     def __init__(
         self, root: str | Path, *, signing: ManagedSigningKeyStore,
@@ -436,12 +422,8 @@ class ProviderPackageStore:
             fcntl.flock(fd, fcntl.LOCK_UN)
             os.close(fd)
 
-    def signed(self) -> list[Path]:
-        """This store's folder when it holds anything signed; an empty journal is signed too."""
-        return [self.root] if self.path.exists() or self._journal_path.exists() else []
-
     def _key_lost(self) -> str | None:
-        return signing_key_lost(self.signing, self.signed())
+        return key_lost(self.signing, self.root)
 
     @staticmethod
     def _empty() -> dict:
@@ -585,9 +567,7 @@ class ProviderPackageStore:
             raise ProviderPackageError("provider revocation journal failed verification") from exc
         if foreign:
             raise ProviderPackageError(self._key_lost() or (
-                "provider revocation journal failed verification: the signing key of this hub is not the one it was "
-                f"signed with. Put the folders {self.signing.root} and {self.root} back from the same backup and "
-                "restart the hub"))
+                "provider revocation journal failed verification: " + other_key(self.signing, self.root)))
         return journal
 
     def _commit_journal(self, journal: dict) -> None:

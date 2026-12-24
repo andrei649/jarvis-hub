@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import shutil
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
@@ -476,3 +477,105 @@ def test_a_signing_store_that_cannot_be_read_is_never_written_over(hub):
     store.write_bytes(b"not a key store")
     assert hub.post("/api/acquisition/signing-key", status=503)["reason"] == "signing_store_unavailable"
     assert store.read_bytes() == b"not a key store"
+
+
+# ── a signing key that is lost ────────────────────────────────────────────────────────────
+
+LOST = ["the key file is gone", "the keychain line is damaged", "another key took its place"]
+
+
+def _lose_the_key(hub, how):
+    """What a disk or a careless copy does to the key folder; returns the way back."""
+    from agents.core.acquisition.managed_signing import ManagedSigningKeyStore
+
+    signing = hub.home / "acquisition" / "signing"
+    backup = hub.home.parent / "backup"
+    shutil.copytree(signing, backup)
+    if how == LOST[0]:
+        (signing / "keys.enc").unlink()
+    elif how == LOST[1]:
+        (signing / "key-cipher.json.key").write_text("nerva-wrapped:v1:cut off", encoding="utf-8")
+    else:
+        shutil.rmtree(signing)
+        ManagedSigningKeyStore(signing).provision(key_id="owner", version=1, key=b"n" * 32)
+
+    def restore():
+        shutil.rmtree(signing)
+        shutil.copytree(backup, signing)
+
+    return signing, restore
+
+
+@pytest.mark.parametrize("how", LOST[:2])
+def test_a_lost_signing_key_is_named_on_the_page_and_no_new_one_is_made_over_it(hub, how):
+    hub.post("/api/acquisition/signing-key")
+    assert hub.decide(hub.propose()["proposal_id"])["status"] == "installed"
+    signing, restore = _lose_the_key(hub, how)
+    hub.boot()
+    hub.source["generate"] = _writes("second")
+    waiting = hub.propose("order warehouse shipments by weight")["proposal_id"]
+
+    listed = hub.get("/api/acquisition/proposals")
+    assert listed["signing_key"] is False and str(signing) in listed["signing_key_lost"]
+    for refused in (hub.post("/api/acquisition/signing-key", status=503), hub.decide(waiting, status=409)):
+        assert refused["reason"] == "signing_store_unavailable"
+        assert str(signing) in refused["needs"][0] and "restart the hub" in refused["needs"][0]
+    # Any user of the hub may read the status: it has the reason and not the folder.
+    status = hub.get("/api/acquisition/status")
+    assert status["reason"] == "signing_store_unavailable" and str(signing) not in json.dumps(status)
+    assert (signing / "keys.enc").exists() == (how != LOST[0])
+
+    restore()
+    hub.boot()
+    assert hub.call()["result"] == [7, 9]
+    assert hub.get("/api/acquisition/proposals")["signing_key_lost"] is None
+    assert hub.decide(waiting)["status"] == "installed"
+
+
+@pytest.mark.parametrize("how", LOST)
+def test_an_interrupted_install_waits_for_the_key_that_signed_it(hub, how):
+    pid = hub.propose()["proposal_id"]
+    hub.post("/api/acquisition/signing-key")
+
+    class Killed(BaseException):
+        pass
+
+    def die(stage):
+        if stage == "installed":
+            raise Killed
+
+    broker = hub.runtime.ensure_promotion()
+    broker.decide(pid, approved=True, actor="owner", permanent=True)
+    broker.failpoint = die
+    with pytest.raises(Killed):
+        asyncio.run(broker.promote(pid))
+    _signing, restore = _lose_the_key(hub, how)
+    hub.boot()
+    assert hub.row(pid)["status"] == "interrupted"
+    assert hub.runtime.package_store.get(NAME) is not None and hub.call()["reason"] == "tool_not_allowed"
+    if how == LOST[2]:                  # a key is there: the owner may also have the same bytes signed again
+        assert hub.decide(pid, status=409)["reason"] == "installed_package_moved"      # its card is from before
+        assert hub.decide(pid)["status"] == "installed" and hub.call()["result"] == [7, 9]
+        return
+
+    restore()
+    hub.boot()
+    assert hub.row(pid)["status"] == "installed" and hub.call()["result"] == [7, 9]
+
+
+@pytest.mark.parametrize("how", LOST)
+def test_a_rollback_without_the_key_deletes_neither_version(hub, how):
+    hub.post("/api/acquisition/signing-key")
+    for number, goal in enumerate((GOAL, "order warehouse shipments by weight")):
+        hub.source["generate"] = _writes(f"version {number}")
+        assert hub.decide(hub.propose(goal)["proposal_id"])["status"] == "installed"
+    newer = hub.runtime.package_store.get(NAME).package_hash
+    _signing, restore = _lose_the_key(hub, how)
+    hub.boot()
+    assert hub.post(f"/api/acquisition/{NAME}/rollback", status=409)["reason"] == "signing_store_unavailable"
+
+    restore()
+    hub.boot()
+    assert hub.runtime.package_store.get(NAME).package_hash == newer
+    assert hub.post(f"/api/acquisition/{NAME}/rollback")["status"] == "restored"
+    assert hub.call()["result"] == [7, 9]

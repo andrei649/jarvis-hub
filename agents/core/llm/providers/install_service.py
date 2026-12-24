@@ -18,6 +18,7 @@ from copy import deepcopy
 from dataclasses import replace
 from urllib.parse import urlsplit
 
+from agents.core.acquisition.first_key import key_lost, make_first_key
 from agents.core.autonomy.consent_types import OwnerConsentActor
 from agents.core.env_config import env_flag, env_str
 from agents.core.kernel import Action, Decision, Verdict
@@ -33,12 +34,10 @@ from .packages import (
     ProviderPackageStore,
     _profile_payload,
     _secure_root,
-    signing_key_lost,
 )
 
 _NAME = re.compile(r'[a-z0-9][a-z0-9._-]{0,63}\Z')
 _SOURCES = {'user', 'legacy', 'bundled'}
-_FIRST_KEY = threading.Lock()
 _PREVIEW_KINDS = {'openai-compatible', 'deepinfra-chat',
                   'openai-compatible-local', 'ollama',
                   'gemini', 'anthropic', 'openai-responses', 'xai-responses'}
@@ -278,47 +277,25 @@ class ProviderInstallService:
 
     def key_lost(self):
         """Why the signing key cannot be used, and the way back; None when it can or none was made yet."""
-        from agents.core.acquisition.package_store import AcquiredPackageStore, PackageStoreError
-        from agents.core.secrets import SecretStoreError
-
-        signed = self._store().signed()
-        # Acquired skills and extensions are signed with the same key.
-        acquired = self.signing.root.parent / 'packages'
-        if (acquired / 'registry.enc').exists():
-            try:
-                held = AcquiredPackageStore(acquired, signing=self.signing).list_records(include_retained=True)
-            except (PackageStoreError, SecretStoreError, OSError):
-                held = True
-            if held and acquired not in signed:
-                signed.append(acquired)
-        return signing_key_lost(self.signing, signed)
+        return key_lost(self.signing, self._store().root)
 
     def create_signing_key(self, *, actor):
         """The first key this hub signs packages with. One that exists, or that signed something
         before it was lost, is never replaced: that would make every signed package unreadable."""
-        import secrets
-
-        from agents.core.acquisition.managed_signing import ManagedSigningKeyStore, SigningError
+        from agents.core.acquisition.managed_signing import SigningError
         from agents.core.security.types import SecurityEvent, SecurityEventType
 
         self._owner(actor)
         if not callable(getattr(self.audit, 'log', None)):
             raise ProviderPackageError('the audit log is unavailable, so no signing key was made')
-        with _FIRST_KEY:
-            # Read again from the disk: this process may remember an older state.
-            keys = ManagedSigningKeyStore(self.signing.root)
-            if lost := self.key_lost():
-                raise ProviderPackageError(lost)
-            if keys.path.exists():
-                raise ProviderPackageError('this hub already has its signing key')
-            self.audit.log(SecurityEvent(
-                event_type=SecurityEventType.SETTINGS_CHANGE, timestamp=time.time(),
-                action_taken='provider_package_signing_created', content_preview='first version'))
-            try:
-                keys.provision(key_id='owner', version=1, key=secrets.token_bytes(32))
-            except SigningError as exc:
-                raise ProviderPackageError('the signing key could not be written') from exc
-            self.signing = keys
+        try:
+            made = make_first_key(self.signing, providers=self._store().root, record=lambda: self.audit.log(
+                SecurityEvent(event_type=SecurityEventType.SETTINGS_CHANGE, timestamp=time.time(),
+                              action_taken='provider_package_signing_created', content_preview='first version')))
+        except SigningError as exc:
+            raise ProviderPackageError(str(exc)) from exc
+        if not made:
+            raise ProviderPackageError('this hub already has its signing key')
         return {'created': True}
 
     def discard(self, artifact_id, *, actor):

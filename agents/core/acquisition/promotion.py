@@ -84,6 +84,11 @@ class PromotionInstallFailed(PromotionError):
     the tool registry (review round 3, item 1; round 4, item 2)."""
 
 
+class SigningKeyUnusable(PromotionError):
+    """The installed package cannot be checked with this hub's key. The text says why and names
+    folders of this computer: for the owner's routes only (H361)."""
+
+
 #: The two kernel kinds a skill's bytes cross: ``skill.install`` (a capability installed or
 #: taken away) and ``skill.generation`` (a skill written, or promoted to executable).
 SKILL_KERNEL_KINDS = ("skill.install", "skill.generation")
@@ -530,6 +535,7 @@ class PromotionBroker:
         self.kernel_gate = kernel_gate or (lambda _payload: "queue")
         self.failpoint = failpoint
         self._event_sink = event_sink
+        self._told_waiting: set[str] = set()
 
     def propose(self, artifact_id: str, *, contract, version: str = "0.1.0") -> PromotionProposal:
         self._require_enabled()
@@ -759,7 +765,20 @@ class PromotionBroker:
                 restored += 1
         return restored
 
+    def key_trouble(self, name: str) -> str | None:
+        """Why this hub's key cannot check the installed package of this name, and the way back;
+        None when it can, or when there is none (H361). The registry is encrypted whole, so a
+        signature that does not hold means another or a missing key, not a changed manifest."""
+        from .first_key import key_lost, other_key
+
+        record, signing = self.packages.get(name), self.packages.signing
+        if record is None or signing.verify(record.manifest, record.signature):
+            return None
+        return key_lost(signing) or other_key(signing, self.packages.root)
+
     async def reconcile(self) -> dict[str, int]:
+        """Finish or take back what a crash left half installed. What was signed with a key that is
+        not there now keeps its open entry: the key may come back from a backup."""
         result = {"committed": 0, "rolled_back": 0}
         for entry in self.journal.open_entries():
             proposal = self.proposals.get(entry.proposal_id)
@@ -782,6 +801,11 @@ class PromotionBroker:
             # Only what this install left is taken away: the version that ran before it still
             # runs, or runs again. One the owner had revoked does not (H353).
             if record is not None and record.package_hash == entry.package_hash:
+                if trouble := self.key_trouble(entry.name):
+                    if entry.proposal_id not in self._told_waiting:       # this is asked at every look at the page
+                        self._told_waiting.add(entry.proposal_id)
+                        logger.warning("the interrupted install of %s waits: %s", entry.name, trouble)
+                    continue
                 await self._unregister(entry.name)
                 self.packages.uninstall(entry.name)
                 prior = self.packages.restore_previous(entry.name)
@@ -816,6 +840,9 @@ class PromotionBroker:
         current = self.packages.get(name)
         if current is None:
             raise PromotionError("acquired package not found")
+        if trouble := self.key_trouble(name):
+            # No earlier version could be checked either, and the rollback would remove this one.
+            raise SigningKeyUnusable(trouble)
         await self._unregister(name)
         self._emit_package("registry.unregistered", current, status="rolling_back")
         prior = self.packages.rollback(name)
@@ -944,4 +971,5 @@ __all__ = [
     "PromotionProposal",
     "PromotionStore",
     "PromotionStoreUnavailable",
+    "SigningKeyUnusable",
 ]

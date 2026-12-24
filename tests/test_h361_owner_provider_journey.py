@@ -11,7 +11,9 @@ import json
 import os
 import shutil
 import sys
+import time
 import urllib.error
+from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 
 import httpx
@@ -566,3 +568,68 @@ def test_a_lost_key_that_signed_an_acquired_skill_is_not_replaced_from_here(hub)
     code, said = hub.cli('signing-key')
     assert code == 1 and str(acquired.root) in said
     assert not service(hub).signing.path.exists()
+
+
+@pytest.fixture
+def page(hub, monkeypatch):
+    """The Acquisition page's way to make the same key: its route over its own runtime."""
+    from agents.core.acquisition.runtime import AcquisitionRuntime
+    from agents.core.routers import acquisition
+
+    hub.orch.acquisition = AcquisitionRuntime(enabled=lambda: True)
+    hub.orch.acquisition.bind_promotion(tool_rpc=SimpleNamespace(), marketplace=SimpleNamespace())
+    monkeypatch.setattr(acquisition, 'get_orch', lambda: hub.orch)
+    return lambda: hub.http.post('/api/acquisition/signing-key', headers=HEADERS)
+
+
+@pytest.mark.parametrize('switch', ['1', '0'])
+def test_the_acquisition_page_makes_no_new_key_over_one_that_signed_a_provider(hub, page, monkeypatch, switch):
+    installed(hub)
+    key = hub.home / 'acquisition' / 'signing' / 'keys.enc'
+    page()                                       # this side remembers the key too
+    key.unlink()
+    monkeypatch.setenv('JARVIS_PROVIDER_PLUGINS', switch)      # the packages are there with the switch off as well
+    answer = page()
+    assert answer.status_code == 503 and answer.json()['reason'] == 'signing_store_unavailable'
+    sentence, = answer.json()['needs']
+    assert str(key.parent) in sentence and str(hub.home / 'provider-plugins' / 'packages') in sentence
+    assert not key.exists()
+    if switch == '1':
+        assert sentence in hub.cli('signing-key')[1]           # the same rule, in the same words
+
+
+def test_a_key_made_again_from_one_place_is_the_key_the_other_signs_with(hub, page):
+    from agents.core.acquisition.managed_signing import ManagedSigningKeyStore
+
+    assert hub.cli('signing-key')[0] == 0
+    assert page().json() == {'status': 'exists'}
+    shutil.rmtree(hub.home / 'acquisition' / 'signing')        # nothing was signed with it
+    assert page().json() == {'status': 'created'}
+    assert staged(hub)['state'] == 'staged'
+    hub.orch.provider_install_service = None                   # a restart reads both from the disk
+    assert overview(hub)['packages'][0]['provider_id'] == 'acme-ai'
+
+    shutil.rmtree(hub.home / 'provider-plugins' / 'packages')
+    shutil.rmtree(hub.home / 'acquisition' / 'signing')
+    assert hub.cli('signing-key')[0] == 0
+    signed = hub.orch.acquisition.package_store.signing.sign({'name': 'acquired'})
+    assert ManagedSigningKeyStore().verify({'name': 'acquired'}, signed)
+
+
+def test_two_first_keys_asked_for_at_once_from_both_places_are_one(hub, page, monkeypatch):
+    from agents.core.acquisition.managed_signing import ManagedSigningKeyStore
+
+    written, provision = [], ManagedSigningKeyStore.provision
+
+    def slow(self, **key):
+        time.sleep(0.1)
+        written.append(key['key'])
+        provision(self, **key)
+
+    hub.orch.acquisition.ensure_promotion()
+    service(hub)
+    monkeypatch.setattr(ManagedSigningKeyStore, 'provision', slow)
+    with ThreadPoolExecutor(2) as pool:
+        said, answer = pool.submit(hub.cli, 'signing-key'), pool.submit(page)
+        ends = (said.result()[0] == 0, answer.result().json() == {'status': 'created'})
+    assert sorted(ends) == [False, True] and len(written) == 1

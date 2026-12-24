@@ -275,6 +275,8 @@ async def decide(orch: Any, runtime: Any, proposal_id: str, *, approve: bool, pa
         else:
             broker.decide(proposal_id, approved=False, actor="owner", permanent=True)
         return {"status": "rejected", "proposal_id": proposal_id, "name": found.name}
+    if lost := runtime.signing_key_lost():
+        raise DecisionRefused("signing_store_unavailable", needs=(lost,))
     if not runtime.signing_key_ready():
         raise DecisionRefused("managed_signing_key_required", needs=("a signing key: create it on this page",))
     asked = request_card(orch, broker, found)
@@ -327,6 +329,8 @@ async def apply_approved(task: Any, orch: Any) -> dict:
             # Another install of this name landed since the card was written: what it says it
             # replaces is no longer so. The proposal still waits; a new card can be asked for.
             return {"status": "refused", "reason": "installed_package_moved"}
+        if runtime.signing_key_lost():
+            return {"status": "refused", "reason": "signing_store_unavailable"}
         if not runtime.signing_key_ready():
             return {"status": "refused", "reason": "managed_signing_key_required"}
         broker.decide(proposal_id, approved=True, actor="owner", permanent=True)

@@ -26,6 +26,7 @@ const STATUS: Record<string, string> = {
 };
 const WHY: Record<string, string> = {
   managed_signing_key_required: 'this hub has no signing key yet: create it below, then approve again',
+  signing_store_unavailable: 'this hub cannot use its signing key',
   proposal_changed: 'the package is not the one you read; open it again',
   installed_package_moved: 'another version was installed meanwhile; read this one again before you approve it',
   install_in_progress: 'it was already approved and is being installed',
@@ -42,6 +43,7 @@ export const visibleText = (text: unknown): string =>
 
 const refusal = (error: any): string => {
   const reason = error?.body?.reason || error?.message || 'the hub did not answer';
+  if (reason === 'signing_store_unavailable' && error?.body?.needs?.[0]) return String(error.body.needs[0]);
   return WHY[reason] || String(reason);
 };
 
@@ -135,7 +137,8 @@ export function AcquisitionProposals({ onChanged }: { onChanged?: () => void }) 
           ? <div style={META}>{WHY[data.reason] || data.reason}</div>
           : list.d && waiting.length === 0 && <div style={META}>nothing is waiting</div>}
       {waiting.map(line)}
-      {data.signing_key === false && (
+      {data.signing_key_lost && <div role="alert" style={{ ...META, color: 'var(--red)', overflowWrap: 'anywhere' }}>{String(data.signing_key_lost)}</div>}
+      {data.signing_key === false && !data.signing_key_lost && (
         <div style={{ ...META, display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
           <span>Installed packages are signed with a key kept on this machine. This hub has none yet.</span>
           <ConfirmAction tier={RISK_TIER.REVERSIBLE} label="create signing key" onConfirm={createKey} repeatConfirms={false} />

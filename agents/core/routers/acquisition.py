@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field
 from agents.core.acquisition import approval
 from agents.core.acquisition.managed_signing import SigningError
 from agents.core.acquisition.package_store import PackageStoreError
-from agents.core.acquisition.promotion import PromotionError
+from agents.core.acquisition.promotion import PromotionError, SigningKeyUnusable
 from agents.core.acquisition.quarantine import QuarantineError
 from agents.core.acquisition.store import CapabilityStoreError
 from agents.core.app_state import get_orch
@@ -171,6 +171,12 @@ def _state_unreadable():
     return nocache_json({"status": "refused", "reason": "acquisition_state_unavailable"}, status_code=503)
 
 
+def _signing_store_unavailable(exc: Exception, status_code: int):
+    """The signing code's own fixed sentence, with the folder the owner can put back."""
+    return nocache_json({"status": "refused", "reason": "signing_store_unavailable", "needs": [str(exc)]},
+                        status_code=status_code)
+
+
 def _decision_refused(refused: approval.DecisionRefused):
     body: dict[str, Any] = {"status": "refused", "reason": refused.reason}
     if refused.needs:
@@ -194,7 +200,7 @@ async def acquisition_proposals(limit: Annotated[int, Query(ge=1, le=200)] = 50)
         return nocache_json({"enabled": True, "status": "unavailable",
                              "reason": "promotion_runtime_unavailable", "proposals": []})
     return nocache_json({"enabled": True, "status": "ready", "signing_key": runtime.signing_key_ready(),
-                         "proposals": rows})
+                         "signing_key_lost": runtime.signing_key_lost(), "proposals": rows})
 
 
 @router.get("/api/acquisition/proposals/{proposal_id}", dependencies=[Depends(admin_guard)])
@@ -237,9 +243,9 @@ async def acquisition_signing_key():
         return _unavailable()
     try:
         status = runtime.create_signing_key()
-    except SigningError:
+    except SigningError as exc:
         logger.warning("the package signing store could not be read or written", exc_info=True)
-        return nocache_json({"status": "refused", "reason": "signing_store_unavailable"}, status_code=503)
+        return _signing_store_unavailable(exc, 503)
     if status == "unavailable":
         return nocache_json({"status": "refused", "reason": "promotion_runtime_unavailable"}, status_code=409)
     return nocache_json({"status": status})
@@ -294,6 +300,8 @@ async def acquisition_rollback(name: _SkillName):
         return _unavailable()
     try:
         return nocache_json(await runtime.rollback(name))
+    except SigningKeyUnusable as exc:
+        return _signing_store_unavailable(exc, 409)
     except (PromotionError, PackageStoreError, KeyError, ValueError):
         return nocache_json(
             {"status": "refused", "reason": "rollback_refused"},
