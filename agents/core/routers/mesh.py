@@ -193,7 +193,7 @@ async def sync_leave_org():
     if err is not None:
         return err
     try:
-        return nocache_json({"ok": await asyncio.to_thread(s.leave_org)})
+        return nocache_json(await asyncio.to_thread(s.leave_org))
     except E2ESyncError as exc:
         return nocache_json({"ok": False, "error": str(exc)}, status_code=400)
 

@@ -584,6 +584,7 @@ class E2ESync:
         with self._lock:
             self._peers[pid] = entry
             self._save_state()
+        self._refresh_reach()
         return {"ok": True, "peer": dict(entry)}
 
     def remove_peer(self, peer_id: str) -> bool:
@@ -662,22 +663,25 @@ class E2ESync:
         self._refresh_reach()
         return {"ok": True, "org": self.org_status()}
 
-    def leave_org(self) -> bool:
+    def leave_org(self) -> dict[str, Any]:
         if not self._org:
-            return False
+            return {"ok": False}
+        out: dict[str, Any] = {"ok": True}
         if sync_enabled() and self._org_skills:
             # What this member proposed is taken back; if the mirror is out of reach it stays there.
             with self._lock:
                 self._org_skills = set()
             if not self._push_org()["ok"]:
                 logger.warning("the organisation's mirror could not be reached to take back what was proposed")
+                out["warning"] = ("left the organisation; its mirror could not be reached, so what you proposed "
+                                  "is still in it")
         self._forget(_ORG_KEY)
         self._forget(_ORG_TOKEN)
         with self._lock:
             self._org, self._org_skills = {}, set()
             self._save_state()
         self._refresh_reach()
-        return True
+        return out
 
     def share_with_org(self, skill_name: str, shared: bool) -> dict[str, Any]:
         slug = (skill_name or "").strip().lower()

@@ -26,9 +26,12 @@ type Review = Offer & {
 
 const small = { fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' };
 
+// As `unseen_characters` in the hub: everything but U+FE0F, which ordinary emoji carry.
+const UNSEEN = /[\p{C}\p{Zl}\p{Zp}\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2800\u3164\ufe00-\ufe0e\uffa0\u{e0100}-\u{e01ef}]/gu;
+
 /** Characters that do not show (or reorder the text) as their code, so a review hides nothing. */
 export function visible(text: string): string {
-  return text.replace(/\r\n/g, '\n').replace(/[\p{Cc}\p{Cf}\p{Co}]/gu, (ch) => (
+  return text.replace(/\r\n/g, '\n').replace(UNSEEN, (ch) => (
     ch === '\n' || ch === '\t' ? ch : `<U+${(ch.codePointAt(0) || 0).toString(16).toUpperCase().padStart(4, '0')}>`));
 }
 

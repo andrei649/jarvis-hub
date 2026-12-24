@@ -57,6 +57,8 @@ member gave: anyone who holds the organisation's key can write any name.
   too, where it can be undone; what comes back may wait for your review again.
 - Not sent: a skill that waits for your own review, one over 1 MB or 200 files, and one where a
   file holds something that looks like a key. The push names each and the reason.
+- A decision is about the skill's content in that folder: the same skill is not offered again when it
+  comes over the other way, your devices or the organisation.
 - Turning a share off stops further sending. It does not remove the skill from a hub that
   already installed it.
 - A received skill you edited stays as you left it: only another version is offered again.

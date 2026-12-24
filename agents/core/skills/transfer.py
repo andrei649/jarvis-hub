@@ -170,10 +170,16 @@ _NOT_A_KEY = re.compile(
     r"""|process\.env\.[A-Z0-9_]+|\$\{?[A-Za-z_][A-Za-z0-9_]*\}?|<[A-Za-z][A-Za-z _-]*>|\byour[-_][a-z_-]+|\bsk-\.\.\.""")
 
 
+def _holds_key(text: str) -> bool:
+    """A key of a known shape, a value this hub holds, or a long random value a word calls a key."""
+    from ..security.log_redaction import scrub_credentials
+    from ..security.scanner import states_a_secret
+
+    return scrub_credentials(text) != text or states_a_secret(text)
+
+
 def _credential_at(name: str, content: bytes) -> str:
     """Where ``content`` holds something that looks like a key (``file line n``), or ""."""
-    from ..security.log_redaction import scrub_credentials
-
     leaf, shown = name.rsplit("/", 1)[-1], label(name, 200)
     if (_ENV_FILE.match(leaf) and not leaf.lower().endswith((".example", ".sample"))) or _KEY_FILE.match(leaf):
         return shown
@@ -181,9 +187,9 @@ def _credential_at(name: str, content: bytes) -> str:
         text = _NOT_A_KEY.sub("", content.decode("utf-8"))
     except UnicodeDecodeError:
         return ""
-    if scrub_credentials(text) == text:
+    if not _holds_key(text):
         return ""
-    line = next((n for n, row in enumerate(text.split("\n"), 1) if scrub_credentials(row) != row), 0)
+    line = next((n for n, row in enumerate(text.split("\n"), 1) if _holds_key(row)), 0)
     return f"{shown} line {line}" if line else shown
 
 
@@ -392,15 +398,18 @@ class SkillInbox:
         payload = json.dumps({name: base64.b64encode(content).decode("ascii")
                               for name, content in package.files.items()}, sort_keys=True)
         with self._open() as conn:
-            row = conn.execute("SELECT state, files FROM offers WHERE id=?", (offer_id,)).fetchone()
+            row = conn.execute("SELECT state FROM offers WHERE id=?", (offer_id,)).fetchone()
+            # The same bytes may come over the other channel too: a decision is about them, not the way.
+            decided = {found["state"] for found in conn.execute(
+                "SELECT state FROM offers WHERE folder=? AND address=?", (package.folder, package.address))}
             if installed == package.address:
                 conn.execute("DELETE FROM offers WHERE id=? AND state='pending'", (offer_id,))
                 return "already_here"
-            if row is not None and row["state"] == "rejected":
+            if "rejected" in decided:
                 return "already_rejected"
-            if row is not None and row["state"] == "installed" and installed is None:
+            if "installed" in decided and installed is None:
                 return "removed_here"              # the owner took it away since: not offered again
-            if row is not None and row["state"] == "installed" and came_as == package.address:
+            if "installed" in decided and came_as == package.address:
                 return "changed_here"              # the owner edited this very version: theirs stays
             if row is None:
                 # What this source sent before about this folder is out of date.
@@ -431,6 +440,9 @@ class SkillInbox:
                                     (state, time.time(), kept_copy, offer_id, address))
             if done.rowcount != 1:
                 raise TransferRefused("offer_changed", "this offer changed since you read it; read it again")
+            if state != "forgotten":           # the same skill from the other channel is decided with it
+                conn.execute("DELETE FROM offers WHERE address=? AND state='pending' AND folder="
+                             "(SELECT folder FROM offers WHERE id=?)", (address, offer_id))
 
 
 def _files_of(row: dict) -> dict[str, bytes]:
@@ -499,14 +511,10 @@ def _collision(skills_dir: Path, folder: str, files: dict[str, bytes], loader) -
     return out
 
 
-def _hidden(text: str) -> bool:
-    return any(unicodedata.category(ch) in ("Cf", "Cc", "Co") and ch not in "\n\r\t" for ch in text)
-
-
 def review(inbox: SkillInbox, offer_id: str, skills_dir: Path, loader) -> dict:
     """Everything an approval would install, whole: nothing of it is cut short."""
     from ..code_guidance import scan_tree
-    from ..security.quarantine import detect_injection_normalized
+    from ..security.quarantine import detect_injection_normalized, unseen_characters
     from .loader import SkillLoader
 
     row = inbox.get(offer_id)
@@ -520,7 +528,7 @@ def review(inbox: SkillInbox, offer_id: str, skills_dir: Path, loader) -> dict:
         except UnicodeDecodeError:
             entry["binary"] = True
             notes.append(f"{name} is not text and cannot be shown; only its sha256 is")
-        if entry["text"] is not None and _hidden(entry["text"]):
+        if entry["text"] is not None and unseen_characters(entry["text"]) - {"\r"}:
             entry["hidden_characters"] = True
             notes.append(f"{name} holds characters that do not show")
         if entry["text"] is not None and detect_injection_normalized(entry["text"]):

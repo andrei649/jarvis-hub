@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import unicodedata
 from urllib.parse import quote
 
 BASE = "/api/sync"
@@ -73,8 +72,10 @@ def register_parser(verbs):
 
 def _visible(text: object) -> str:
     """A sender's text on a terminal: nothing cut, and what does not show is spelled out."""
-    return "".join(ch if ch in "\n\t" or not unicodedata.category(ch).startswith("C") else f"<U+{ord(ch):04X}>"
-                   for ch in str(text if text is not None else "").replace("\r\n", "\n"))
+    from agents.core.security.quarantine import unseen_characters
+
+    shown = str(text if text is not None else "").replace("\r\n", "\n")
+    return shown.translate({ord(ch): f"<U+{ord(ch):04X}>" for ch in unseen_characters(shown)})
 
 
 def _line(text: object) -> str:

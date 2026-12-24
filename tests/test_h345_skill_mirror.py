@@ -21,6 +21,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from agents import web
+from agents.cli import sync_cmd
 from agents.cli.nerva import Context, main
 from agents.core import e2e_sync
 from agents.core.e2e_sync import E2ESync
@@ -253,6 +254,17 @@ def test_only_a_skill_the_owner_named_leaves_and_never_one_that_holds_a_key_or_w
     assert [o["folder"] for o in laptop.offers()] == ["team-brief"]
 
 
+KEY_LINES = ["export SAMPLE_API_KEY=", "HF_TOKEN=hf_", 'TOKEN = "']
+
+
+def test_a_key_written_as_a_plain_setting_keeps_its_skill_here(hubs):
+    desk, _laptop = hubs
+    for n, start in enumerate(KEY_LINES):
+        desk.write(f"set-{n}", {"SKILL.md": SKILL.format(name=f"set-{n}"), "run.sh": f"# run\n{start}{'A1b2C3d4E5f6G7h8' * 2}\n"})
+        said = desk.ok("PUT", f"/api/sync/skills/set-{n}", {"enabled": True})
+        assert "run.sh line 2" in said.get("warning", ""), start
+
+
 def test_the_import_record_with_this_computers_folders_stays_here_and_its_public_source_travels(hubs):
     desk, laptop = hubs
     record = {"imported": True, "install_id": "abc", "source_path": "tools/brief", "license": "Apache-2.0",
@@ -384,6 +396,29 @@ def test_a_rejected_skill_is_not_offered_again_until_the_owner_reconsiders(hubs)
     assert [o["id"] for o in laptop.offers()] == [offer["id"]]
 
 
+def test_a_decision_holds_for_the_same_skill_from_the_other_channel(team):
+    import shutil
+
+    desk, laptop, _mirror = team
+    propose(desk)
+    share(desk)
+    laptop.pull()
+    propose(desk)                                                 # now both channels carry the same bytes
+    laptop.pull()
+    offers = laptop.offers()
+    assert {o["tier"] for o in offers} == {"org", "devices"} and len({o["address"] for o in offers}) == 1
+    assert laptop.decide(offers[0], "reject").json()["ok"] is True
+    laptop.pull()
+    assert laptop.offers() == []
+    assert laptop.decide(offers[0], "reconsider").json()["ok"] is True
+    laptop.pull()
+    assert len(laptop.offers()) == 2
+    laptop.decide(laptop.offers()[0])
+    shutil.rmtree(laptop.skills / "team-brief")
+    laptop.pull()
+    assert laptop.offers() == []
+
+
 def test_a_skill_that_is_already_here_or_was_removed_here_is_not_offered(hubs):
     import shutil
 
@@ -476,6 +511,17 @@ def test_the_review_shows_every_file_whole_with_its_warnings(hubs):
     assert "docs/odd.md holds characters that do not show" in notes and "icon.png is not text" in notes
     assert review["asks_for"]["runs_code"] is True and review["code_warnings"]
     assert (review["license"], review["license_files"], review["version"]) == ("MIT", ["LICENSE"], "1.2.0")
+
+
+def test_the_review_says_when_a_file_holds_selectors_or_fillers_a_screen_does_not_draw(hubs):
+    desk, laptop = hubs
+    unseen = {f"docs/{n}.md": f"a{ch}b\n" for n, ch in enumerate("\U000e0141\u3164\u2028\ufe01")}
+    offer = offered(desk, laptop, extra={**unseen, "docs/emoji.md": "warning \u26a0\ufe0f\n"})
+    review = laptop.review(offer["id"])
+    assert {f["path"] for f in review["files"] if f.get("hidden_characters")} == set(unseen)
+    out = io.StringIO()
+    sync_cmd._show_review(out, review)
+    assert all(f"a<U+{ord(text[1]):04X}>b" in out.getvalue() for text in unseen.values())
 
 
 def test_a_skill_md_that_orders_the_model_about_is_refused_on_arrival(hubs):
@@ -699,6 +745,16 @@ def test_leaving_the_organisation_forgets_its_key_and_what_was_shared(team):
     assert desk.ok("GET", "/api/sync")["org"]["skills"] == []
 
 
+def test_leaving_says_when_the_mirror_could_not_take_back_what_was_proposed(team):
+    desk, _laptop, mirror = team
+    propose(desk)
+    mirror.rename(mirror.with_name("away"))
+    mirror.write_text("not a folder", encoding="utf-8")
+    left = desk.ok("DELETE", "/api/sync/org")
+    assert left["ok"] is True and "still" in left["warning"]
+    assert desk.ok("GET", "/api/sync")["org"] is None
+
+
 def test_the_mirror_works_for_a_hub_that_has_no_device_key(team, monkeypatch):
     desk, laptop, _mirror = team
     monkeypatch.setenv("JARVIS_E2E_SYNC_KEY", "")
@@ -795,6 +851,17 @@ def test_a_hubs_token_is_not_sent_in_clear_text_beyond_the_own_network_or_to_a_n
     assert desk.ok("GET", "/api/sync")["peers"][0]["has_token"] is True
     desk.ok("POST", "/api/sync/peers", {"peer_id": "away", "url": "https://other.example.com"})
     assert desk.ok("GET", "/api/sync")["peers"][0]["has_token"] is False
+
+
+def test_a_hub_that_moved_is_no_longer_reached_at_its_old_address(hubs):
+    from agents.core import plugin_gate
+
+    desk, _laptop = hubs
+    for url in ("https://hub.example.com", "https://other.example.com"):
+        plugin_gate.register_dynamic_domain("e2e-sync", url)       # as a call to it does
+        desk.ok("POST", "/api/sync/peers", {"peer_id": "away", "url": url})
+    assert plugin_gate.dynamic_domains("e2e-sync") == ["other.example.com"]
+    desk.ok("DELETE", "/api/sync/peers/away")
 
 
 def test_two_hubs_that_were_given_no_name_still_hear_each_other(hubs):

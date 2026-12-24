@@ -3,6 +3,7 @@ import React from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { DeviceSyncPanel } from './device-sync';
+import { visible } from './skill-offers';
 
 const ADDRESS = `sha256:${'a'.repeat(64)}`;
 const LOCAL = `sha256:${'b'.repeat(64)}`;
@@ -49,6 +50,10 @@ describe('skills offered to this hub (H345)', () => {
     fireEvent.click(screen.getByText('install and switch on'));
     expect(await screen.findByText('team-brief: installed and on')).toBeTruthy();
     expect(posted()).toEqual([['POST', '/api/sync/offers/offer1', { decision: 'approve', address: ADDRESS }]]);
+  });
+
+  it('spells out selectors and fillers that a screen does not draw, and leaves an emoji alone', () => {
+    expect(visible('a\u{e0141}b\u3164c\u2028d\ufe01e \u26a0\ufe0f\n')).toBe('a<U+E0141>b<U+3164>c<U+2028>d<U+FE01>e \u26a0\ufe0f\n');
   });
 
   it('shows where the package check found a dangerous line and offers no install', async () => {
