@@ -65,6 +65,12 @@ Jarvis is an **orchestrator (Jarvis)** routing a cabinet of specialist agents â€
 twin), and more â€” each with its own role, model tier, and capability/network scope. You
 talk to Jarvis; it delegates.
 
+Open an agent (its row in the Console's **Agents** list) to see its folder, its description and how
+many skills it can use, and to **give it a picture**: a PNG, JPEG or WebP up to 4 MB. Nerva keeps a
+small copy of the pixels only, without the place or the camera the file may name, in your data
+folder. A rename and a retirement keep the picture; **Remove picture** brings the glyph back.
+`nerva agents list` shows the folder, the description and the skills in the terminal.
+
 ### Give Howard your message history
 
 Howard recalls what you wrote in chats you import. Everything stays on this computer.

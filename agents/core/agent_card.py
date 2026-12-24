@@ -1,0 +1,136 @@
+"""H244: what identifies an agent at a glance — its picture, its folder, what it is for and how
+many skills it can use.
+
+The picture is one the owner gives it: a PNG, JPEG or WebP. It is decoded and written again as a
+small PNG, so what is kept is its pixels and nothing the file carried beside them (a place, a
+camera, a second payload), and nothing but a picture can be served from here. It lives in the
+profile's data under the agent's id: a rename, a retirement and a restore keep it, and a backup
+holds it.
+"""
+
+from __future__ import annotations
+
+import base64
+import binascii
+import hashlib
+import io
+import os
+import re
+import tempfile
+from pathlib import Path
+from typing import Any
+
+FORMATS = ("PNG", "JPEG", "WEBP")
+MAX_BYTES = 4 * 1024 * 1024              #: the file the owner chooses
+MAX_PIXELS = 40_000_000                  #: refused before it is decoded
+SIDE = 256                               #: the longer side of what is kept
+_AGENT = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}\Z")
+_DATA_URL = re.compile(r"data:image/(?:png|jpeg|webp);base64,([A-Za-z0-9+/=\s]+)\Z")
+
+
+class PictureRefused(ValueError):
+    """The picture cannot be kept; the message says why, for the owner."""
+
+
+def _file(agent: str) -> Path:
+    from .paths import data_path
+
+    if not _AGENT.match(agent):
+        raise PictureRefused("that is not an agent's id")
+    return Path(data_path("agent_pictures", f"{agent}.png"))
+
+
+def from_data_url(text: str) -> bytes:
+    """The bytes of a ``data:image/…;base64,…`` address, as a page reads a chosen file."""
+    if len(text) > MAX_BYTES * 2:
+        raise PictureRefused(f"choose a picture under {MAX_BYTES // 1024 // 1024} MB")
+    found = _DATA_URL.match(text)
+    if found is None:
+        raise PictureRefused("choose a PNG, JPEG or WebP picture")
+    try:
+        return base64.b64decode("".join(found[1].split()), validate=True)
+    except binascii.Error as exc:
+        raise PictureRefused("the picture arrived incomplete; choose it again") from exc
+
+
+def _small(data: bytes) -> bytes:
+    from PIL import Image, ImageOps
+
+    if len(data) > MAX_BYTES:
+        raise PictureRefused(f"choose a picture under {MAX_BYTES // 1024 // 1024} MB")
+    try:
+        with Image.open(io.BytesIO(data), formats=FORMATS) as source:
+            if source.width * source.height > MAX_PIXELS:
+                raise PictureRefused("the picture has too many pixels; choose a smaller one")
+            picture = ImageOps.exif_transpose(source).convert("RGBA")
+    except PictureRefused:
+        raise
+    except Exception as exc:  # noqa: BLE001 — whatever the decoder cannot read is not a picture
+        raise PictureRefused("that file is not a PNG, JPEG or WebP picture") from exc
+    picture.thumbnail((SIDE, SIDE))
+    clean = Image.new("RGBA", picture.size)          # a new image: no field of the file comes along
+    clean.paste(picture)
+    out = io.BytesIO()
+    clean.save(out, "PNG", optimize=True)
+    return out.getvalue()
+
+
+def keep(agent: str, data: bytes) -> str:
+    """Make *data* the picture of *agent*; returns the digest pages know it by."""
+    target, small = _file(agent), _small(data)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd, name = tempfile.mkstemp(prefix=".picture-", dir=target.parent)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(small)
+        os.replace(name, target)
+    except BaseException:
+        Path(name).unlink(missing_ok=True)
+        raise
+    return _digest(small)
+
+
+def remove(agent: str) -> bool:
+    """Take the picture away; whether there was one."""
+    target = _file(agent)
+    there = target.is_file()
+    target.unlink(missing_ok=True)
+    return there
+
+
+def _digest(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()[:16]
+
+
+def _read(agent: str) -> bytes | None:
+    try:
+        return _file(agent).read_bytes()
+    except (OSError, PictureRefused):
+        return None
+
+
+def picture(agent: str) -> dict[str, str] | None:
+    """``{digest, data_url}`` of the picture of *agent*, or None when it has none."""
+    data = _read(agent)
+    if data is None:
+        return None
+    return {"digest": _digest(data), "data_url": "data:image/png;base64," + base64.b64encode(data).decode("ascii")}
+
+
+def card(orch: Any, agent: str) -> dict[str, Any]:
+    """``path`` (the folder of the persona in use), ``description``, ``skill_count`` and ``picture``
+    (its digest, so a page asks for the picture only when it changed; None without one)."""
+    from .agent import soul_path_for
+    from .soul_edit import description_in
+
+    persona = soul_path_for(agent)
+    try:
+        description = description_in(persona.read_text(encoding="utf-8")) or ""
+    except (OSError, UnicodeError):
+        description = ""
+    skills = getattr(orch, "skills", None)
+    mine = getattr(skills, "get_skills_for_agent", None)
+    data = _read(agent)
+    return {"path": str(persona.parent), "description": description,
+            "skill_count": len(mine(agent)) if callable(mine) else 0,
+            "picture": _digest(data) if data is not None else None}

@@ -201,6 +201,9 @@ def _known(orch: Any, agent_id: Any) -> str:
     return ident
 
 
+#: The same two for the routes about one agent that are not a roster change (its picture, H244).
+registry, ident_of = _registry, _known
+
 #: Words a message commonly starts with (English and Romanian, as the router reads both):
 #: an agent with one of these ids would be addressed by every such message.
 COMMON_LEADING_WORDS = frozenset({
@@ -298,7 +301,10 @@ def describe(orch: Any, ident: str, entry: dict | None = None) -> dict:
     cfg = _registry(orch).get(ident)
     entry = entry if isinstance(entry, dict) else {}
     revisions = entry.get("revisions") if isinstance(entry.get("revisions"), list) else []
+    from .agent_card import card
+
     return {
+        **card(orch, ident),                    # H244: folder, description, skills, picture
         "id": ident,
         "name": getattr(cfg, "name", ident),
         "status": getattr(cfg, "status", entry.get("status", "active")),

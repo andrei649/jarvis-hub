@@ -1026,6 +1026,7 @@ NOT_MEMORY = {
     "agents/core/office_export.py: cell",
     "agents/core/project_context.py: dirs",
     "agents/core/routers/acp.py: acp_sessions",
+    "agents/core/routers/agents_api.py: agent_card",                       # an agent's picture
     "agents/core/routers/artifact_store.py: BinaryArtifactStore()",
     "agents/core/routers/canvas.py: _get_canvas()",
     "agents/core/routers/capture.py: _get_capture()",

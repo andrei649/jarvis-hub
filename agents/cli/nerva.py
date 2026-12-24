@@ -7224,7 +7224,12 @@ def _agent_line(agent: Mapping[str, Any]) -> str:
         tags.append("protected")
     if agent.get("revision"):
         tags.append(f"rev {agent['revision']}")
-    return f"{agent.get('id')}  {agent.get('name')}" + (f"  ({', '.join(tags)})" if tags else "")
+    line = f"{agent.get('id')}  {agent.get('name')}" + (f"  ({', '.join(tags)})" if tags else "")
+    count = agent.get("skill_count")                                       # H244
+    about = [part for part in (agent.get("description"),
+                               f"{count} skill{'' if count == 1 else 's'}" if type(count) is int else "",
+                               agent.get("path")) if part]
+    return line + ("\n    " + " · ".join(about) if about else "")
 
 
 def _agent_config(ns: argparse.Namespace, ctx: Context) -> int:

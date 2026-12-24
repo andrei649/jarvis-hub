@@ -32,7 +32,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 import agents as _agents_pkg
-from agents.core import soul_edit
+from agents.core import agent_card, soul_edit
 from agents.core.app_state import get_orch
 from agents.core.commands import Principal
 from agents.core.llm.hybrid_router import (
@@ -104,10 +104,67 @@ async def api_agents():
     # Off the event loop: the route preview reads the settings store.
     states = await asyncio.to_thread(
         lambda: [readiness(orch, row["id"], enabled=row.get("enabled") is not False) for row in agents])
-    if kept_apart():        # a guest learns the state, not the owner's servers, settings or admin pages
+    cards = await asyncio.to_thread(lambda: [agent_card.card(orch, row["id"]) for row in agents])      # H244
+    if kept_apart():        # a guest learns the state, not the owner's servers, settings, folders or admin pages
         states = [{**state, "detail": "", "fix": None} for state in states]
-    agents = [{**row, "readiness": state} for row, state in zip(agents, states, strict=True)]
+        cards = [{**row, "path": ""} for row in cards]
+    agents = [{**row, "readiness": state, **card, "description": card["description"] or row.get("role") or ""}
+              for row, state, card in zip(agents, states, cards, strict=True)]
     return nocache_json({"agents": agents})
+
+
+def _known_agent(agent_id: str) -> str:
+    """*agent_id* as the hub's own registry names it, active or retired; a 404 otherwise."""
+    from agents.core import agent_roster
+
+    orch = get_orch()
+    if orch is None:
+        raise HTTPException(status_code=503, detail="not initialized")
+    try:
+        wanted = agent_roster.ident_of(orch, agent_id)
+    except soul_edit.SoulEditError as exc:
+        raise HTTPException(status_code=exc.status, detail="Agent not found") from exc
+    return next(name for name in agent_roster.registry(orch) if name == wanted)
+
+
+@router.get("/api/agents/{agent_id}/picture", dependencies=[Depends(user_guard)])
+async def get_agent_picture(agent_id: str):
+    """H244 — the picture the owner gave this agent, as a data address: ``{agent, picture}``,
+    where ``picture`` is null for an agent without one."""
+    ident = _known_agent(agent_id)
+    return nocache_json({"agent": ident, "picture": await asyncio.to_thread(agent_card.picture, ident)})
+
+
+class AgentPictureBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    data_url: str = Field(..., min_length=1, max_length=agent_card.MAX_BYTES * 2)
+
+
+@router.put("/api/admin/agents/{agent_id}/picture", dependencies=[Depends(admin_guard)])
+async def put_agent_picture(agent_id: str, body: AgentPictureBody):
+    """H244 — give an agent a picture: a PNG, JPEG or WebP as a data address. The hub keeps a small
+    copy of its pixels only, under the agent's id, through a rename and a retirement."""
+    ident = _known_agent(agent_id)
+    try:
+        data = await asyncio.to_thread(agent_card.from_data_url, body.data_url)
+        digest = await asyncio.to_thread(agent_card.keep, ident, data)
+    except agent_card.PictureRefused as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except OSError as exc:
+        raise HTTPException(status_code=503, detail="the picture could not be saved") from exc
+    return nocache_json({"agent": ident, "picture": digest})
+
+
+@router.delete("/api/admin/agents/{agent_id}/picture", dependencies=[Depends(admin_guard)])
+async def delete_agent_picture(agent_id: str):
+    """H244 — take an agent's picture away; its glyph is shown again."""
+    ident = _known_agent(agent_id)
+    try:
+        removed = await asyncio.to_thread(agent_card.remove, ident)
+    except OSError as exc:
+        raise HTTPException(status_code=503, detail="the picture could not be removed") from exc
+    return nocache_json({"agent": ident, "removed": removed, "picture": None})
 
 
 class AgentOpinionsBody(BaseModel):

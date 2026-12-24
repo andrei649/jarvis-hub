@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 - `/worktree prune` recognises a branch that was merged into your local main branch or merged as one commit, says on each line whether the work is merged, and `--branches` also lists and removes Nerva's merged branches that no worktree uses.
+- Give an agent a picture on its page. The page and `nerva agents list` also show the folder of its persona, its description and how many skills it can use.
 - **Settings** finds a field by any words of its name or description, gives each setting an address of its own, and names the settings a save changed. An edit you take back is not sent.
 - Choose what happens to the older messages of a long conversation under **Settings → Memory**: they become one summary, they stay word for word where they share words with your message, or they are left out. The next message uses the choice, `/context` names it, and `/model` says when a model that reads less at once would drop older messages.
 - **Device sync** can send the skills you use on this hub to your other hubs without naming each one (`nerva sync used on`, off by default). It says for each installed skill whether it goes, why, and how often it was used and read.
