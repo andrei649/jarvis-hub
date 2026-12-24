@@ -60,6 +60,8 @@ class FakeWorld:
         self.refresh = {"rt-1": ("at-2", "rt-2")}
         self.revoked: list[str] = []
         self.expires_in = 3600
+        self.pages: dict[str, dict] = {}          # what other hosts publish (H550)
+        self.client_id = "cid-1"                  # the client it gives a token to
 
     def factory(self, target):
         return httpx.MockTransport(self.handle)
@@ -72,6 +74,8 @@ class FakeWorld:
             return self._mcp(request, path)
         if host == "auth.example.test":
             return self._as(request, path)
+        if (page := self.pages.get(f"https://{host}{path}")) is not None:
+            return httpx.Response(200, json=page)
         return httpx.Response(404)
 
     def _mcp(self, request, path):
@@ -124,8 +128,10 @@ class FakeWorld:
                 challenge = base64.urlsafe_b64encode(
                     hashlib.sha256(form["code_verifier"].encode()).digest()).rstrip(b"=").decode()
                 if challenge != issued["challenge"] or form["redirect_uri"] != issued["redirect_uri"] \
-                        or form["client_id"] != "cid-1" or form.get("resource") != MCP_URL:
+                        or form.get("resource") != MCP_URL:
                     return httpx.Response(400, json={"error": "invalid_grant"})
+                if form["client_id"] != self.client_id:
+                    return httpx.Response(401, json={"error": "invalid_client"})
                 return httpx.Response(200, json={"access_token": "at-1", "token_type": "Bearer",
                                                  "expires_in": self.expires_in, "refresh_token": "rt-1",
                                                  "scope": "read", **getattr(self, "says", {})})

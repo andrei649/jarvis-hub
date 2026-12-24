@@ -266,7 +266,7 @@ _MACHINE = frozenset().union(
     _names("plugins", "twilio_account_sid twilio_from_number notion_database_id tuya_device_id gecko_csv_path "
                       "gecko_tx_csv_path stark_ga4_property_id"),
     _names("skills", "import_source"),
-    _names("mcp", "servers exposed_agents"),
+    _names("mcp", "servers exposed_agents client_metadata_url"),
     _names("autonomy", "owner_chat_id owner_user_ids subagent_model subagent_provider priority_senders "
                        "finance_min_ron finance_min_eur health_min_sleep health_min_hrv room_modes"),
     _names("ambient", "generation"),

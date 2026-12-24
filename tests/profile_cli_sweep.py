@@ -108,6 +108,7 @@ h mcp inbound on --agents jarvis
 h mcp inbound on --all-agents
 h mcp inbound token x --days 5
 h mcp inbound revoke x
+r mcp identity --url https://id.example.test/c.json --hub-url https://hub.example.test
 r moa list --offline
 w moa activate --clear --offline
 w moa set pair --proposers local,local-deep --aggregator local-deep --offline

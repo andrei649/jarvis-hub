@@ -251,6 +251,7 @@ jobs:
           tests/test_h554_independent_mcp.py
           tests/test_h555_independent_catalog.py
           tests/test_h651_mcp_independent_clients.py
+          tests/test_h553_independent_stream.py
           -v --timeout=90 --tb=short
         env:
           JARVIS_TESTING: "1"

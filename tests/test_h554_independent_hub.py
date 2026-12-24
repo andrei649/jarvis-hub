@@ -328,7 +328,8 @@ def test_ci_runs_the_independent_trials_and_cannot_skip_them(tmp_path, monkeypat
     script = "\n".join(str(step.get("run", "")) for step in job["steps"])
     assert "--require-hashes \\\n  -r tests/fixtures/mcp_sdk_peer/requirements.lock" in script
     assert 'NERVA_MCP_SDK_PYTHON="$RUNNER_TEMP/mcp-sdk/bin/python" python -m pytest' in script
-    for name in ("test_h554_independent_hub", "test_h554_independent_mcp", "test_h555_independent_catalog"):
+    for name in ("test_h554_independent_hub", "test_h554_independent_mcp", "test_h555_independent_catalog",
+                 "test_h553_independent_stream", "test_h651_mcp_independent_clients"):
         assert f"tests/{name}.py" in script
     lock = (ROOT / "tests/fixtures/mcp_sdk_peer/requirements.lock").read_text(encoding="utf-8")
     assert "\nmcp==1.22.0 \\\n    --hash=sha256:" in lock

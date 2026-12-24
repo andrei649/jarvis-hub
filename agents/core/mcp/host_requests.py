@@ -626,7 +626,7 @@ class MCPHost:
         try:
             status = await self._await_card(queue, card, timeout)
         except asyncio.CancelledError:
-            self._close_card(card, "the MCP call that asked has ended")
+            self._close_card(card, "the MCP server no longer asks this")
             raise
         return status, card
 
@@ -767,7 +767,7 @@ class MCPHost:
                 self._elicitations.pop(card, None)
                 self._remember_closed(card, "approved")
             else:
-                self._close_card(card, "the MCP call that asked has ended")
+                self._close_card(card, "the MCP server no longer asks this")
             raise
         except UnattendedRefused:            # H676: nobody is there, and the owner refuses this door
             return answer("decline")

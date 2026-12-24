@@ -290,10 +290,12 @@ For a remote server that requires it (`auth: oauth`), press **sign in** (or `ner
   server; the metadata's `resource` must be the server's own origin. The authorization server's
   metadata (RFC 8414 or OpenID) must name itself as issuer. Endpoints must be https (http only to
   a loopback or private address literal). A server that lists PKCE methods must offer S256.
-- **Who Nerva is.** Dynamic client registration (RFC 7591) when the server offers it, as a public
-  client, remembered per redirect address; otherwise a client the manifest pins, or one you set
-  when you add the server (`oauth: {client_id, scope, client_secret}`; the secret goes to the
-  secret store).
+- **Who Nerva is.** The first of these that serves:
+  1. a client the manifest pins, or one you set when you add the server (`oauth: {client_id, scope,
+     client_secret}`; the secret goes to the secret store);
+  2. a document you published about your hub, where the server takes one ([below](#one-identity-for-every-server));
+  3. dynamic client registration (RFC 7591) when the server offers it, as a public client, remembered per
+     redirect address.
 - **The flow.** Authorization code with PKCE (S256), a random state and the server URL as the
   RFC 8707 resource. At most 8 sign-ins wait at once, each for 5 minutes.
 - **Tokens.** In the secret store (`mcp.oauth.<server>.*`), never in settings or the config. The
@@ -320,6 +322,25 @@ For a remote server that requires it (`auth: oauth`), press **sign in** (or `ner
 - **Vendors without registration.** A manifest's client id (Asana's `ASANA_CLIENT_ID`, typed at
   install) is kept with the server; its exact return address (`http://localhost:27890/callback`)
   is required, so such a server signs in through `nerva mcp login` only.
+
+### One identity for every server
+
+Some authorization servers accept a web page as the client's identity (a Client ID Metadata Document) instead of
+registering each client. The hub publishes nothing by itself. If you have a web address of your own:
+
+```
+nerva mcp identity --url https://example.org/nerva-client.json --hub-url https://hub.example.org
+nerva config set mcp.client_metadata_url https://example.org/nerva-client.json
+```
+
+The first command prints the document: its own address, the name Nerva, and the addresses a sign-in may return to
+(`127.0.0.1:27891` for `nerva mcp login`, and your hub's callback when it is reached over https). Nothing in it is
+secret. Put it at that address, then save the setting. Everybody who runs the page can say who your client is, so
+use an address only you can change.
+
+At each sign-in the hub reads the page first. When it is missing, names another address, or does not list the
+return address, the hub registers as before, or says what is wrong where the server has no registration. When the
+server refuses the document, the next try registers instead. `nerva mcp login` listens at the port the document names.
 
 ### When the browser is not on the hub's machine (H692)
 
@@ -350,8 +371,7 @@ anywhere itself, so the callback is not an open redirect.
 - A tool's cost in the prompt is the hub's estimate, not a provider's count.
 - `${NAME}` placeholders are not filled in for a server you type.
 - No `nerva://` link registered with the operating system; install links are HUD addresses.
-- No Client ID Metadata Document identity, no pinned loopback ports for a first-login exact match,
-  no token-endpoint user-agent override.
+- No token-endpoint user-agent override.
 - The catalog's `suggest` keywords and hosts are listed but do not drive suggestions in chat.
 - The Gmail/Calendar/Spotify connectors keep their fixed loopback redirect; the relay serves MCP
   sign-in.

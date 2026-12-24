@@ -11,9 +11,13 @@ shape of Hermes's ``tools/mcp_oauth*.py`` (a reference; nothing is adopted), nar
   the server's own origin is taken as the authorization server (the 2025-03-26 rule).
   Endpoints must be https (http only for a loopback or private-address literal, as the MCP
   transport allows). A server that advertises PKCE methods must offer ``S256``.
-* **Client identity.** A pinned ``client_id`` (manifest ``auth.oauth`` or the owner) wins;
-  otherwise RFC 7591 dynamic client registration when the server offers it (a public
-  client, ``token_endpoint_auth_method: none``), remembered per redirect URI. No CIMD.
+* **Client identity.** A pinned ``client_id`` (manifest ``auth.oauth`` or the owner) wins.
+  Next, a document the owner published about this hub (:func:`client_document`, setting
+  ``mcp.client_metadata_url``), when the server takes one: its address is the client id
+  (Client ID Metadata Document). It is read first, and one that does not name itself or the
+  return address is not used. Otherwise, and at the next try after the server refused the
+  document, RFC 7591 dynamic client registration when the server offers it (a public
+  client, ``token_endpoint_auth_method: none``), remembered per redirect URI.
 * **Flow.** PKCE S256, a random ``state``, RFC 8707 ``resource`` on the authorization and
   token requests. At most :data:`MAX_PENDING` flows wait at once, each for
   :data:`FLOW_TTL` seconds; a new start for a server replaces its older one.
@@ -39,6 +43,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import hashlib
 import hmac
 import json
@@ -68,6 +73,9 @@ TOKEN_PREFIX = "mcp.oauth."  # nosec B105 - a secret-store name prefix, not a se
 HUB_CALLBACK_PATH = "/api/oauth/mcp/callback"
 COOKIE_PREFIX = "nerva_mcp_oauth_"
 CLIENT_NAME = "Nerva"
+#: Where `nerva mcp login` listens for the browser when the hub's own document is its identity: the document
+#: names the return addresses, so the port is known before the first sign-in.
+DOCUMENT_PORT = 27891
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "[::1]", "::1"})
 _PATH_RE = re.compile(r"^/[A-Za-z0-9/_.-]{0,63}$")
 _SERVER_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
@@ -416,6 +424,7 @@ async def discover(client, server_url: str, *, hub_origin: str | None = None) ->
         "resource": resource,
         "scopes": scopes,
         "iss_in_response": meta.get("authorization_response_iss_parameter_supported") is True,
+        "takes_document": meta.get("client_id_metadata_document_supported") is True,
     }
 
 
@@ -480,6 +489,62 @@ def _pinned_value(server: str, value: Any) -> str | None:
     return text
 
 
+def document_problem(url: Any) -> str:
+    """Why *url* cannot be the address of this hub's document, or "". Its address is the client's
+    name at every server that takes one, so it is one https page on the public web."""
+    parts = urlsplit(url) if isinstance(url, str) and len(url) <= 2048 else None
+    try:
+        fits = (parts is not None and parts.scheme == "https" and parts.hostname and parts.path.strip("/")
+                and not (parts.username or parts.password or parts.fragment or parts.query)
+                and "." in parts.hostname and not any(ch.isspace() for ch in url) and "/../" not in f"{parts.path}/")
+    except ValueError:
+        fits = False
+    return "" if fits else "it takes the https address of one page, such as https://example.org/nerva-client.json"
+
+
+def document_url() -> str:
+    """The address of the owner's document about this hub (``mcp.client_metadata_url``), or ""."""
+    from agents.core.settings_db import get_value
+
+    url = str(get_value("mcp", "client_metadata_url") or "").strip()
+    return "" if document_problem(url) else url
+
+
+def client_document(url: str, hub_base: str | None = None) -> dict:
+    """What belongs at *url*: who the client is, and every address a sign-in may return to. Nothing in it is
+    a secret."""
+    returns = [f"http://{host}:{DOCUMENT_PORT}/callback" for host in ("127.0.0.1", "localhost")]
+    if hub_base:
+        callback = hub_base.rstrip("/") + HUB_CALLBACK_PATH
+        with contextlib.suppress(OAuthError):           # plain http from another machine never carries a code
+            if validate_redirect(callback, hub_base=hub_base) is False:
+                returns.append(callback)
+    return {"client_id": url, "client_name": CLIENT_NAME, "redirect_uris": returns,
+            "grant_types": ["authorization_code", "refresh_token"], "response_types": ["code"],
+            "token_endpoint_auth_method": "none"}  # nosec B105 - a public PKCE client, no secret
+
+
+async def _document_identity(client, server: str, meta: dict, redirect_uri: str) -> str | None:
+    """The address of the owner's document as the client id, or None: another identity is used then."""
+    url = document_url() if meta.get("takes_document") else ""
+    if not url or _read(server, "document_refused") == f"{meta['issuer']} {url}":
+        return None
+    try:
+        document = await _get_json(client, url)
+    except Exception as exc:  # noqa: BLE001 - whatever the page does, another identity may still serve
+        logger.info("the client document could not be read (type=%s)", type(exc).__name__)
+        document = None
+    returns = document.get("redirect_uris") if isinstance(document, dict) else None
+    if isinstance(document, dict) and document.get("client_id") == url and isinstance(returns, list) and redirect_uri in returns:
+        return url
+    if meta.get("registration_endpoint"):
+        logger.info("the client document does not serve this sign-in; registering instead (server=%s)", server)
+        return None
+    raise OAuthError("client_document_unusable",
+                     f"the document at {url} cannot be read, or does not name itself and {redirect_uri}: "
+                     "publish what `nerva mcp identity` prints")
+
+
 async def _client_identity(client, server: str, meta: dict, redirect_uri: str,
                            pins: dict, *, hub_origin: str | None = None,
                            server_url: str = "") -> tuple[str, str | None, str]:
@@ -487,6 +552,8 @@ async def _client_identity(client, server: str, meta: dict, redirect_uri: str,
     if pinned:
         secret = _pinned_value(server, pins.get("client_secret"))
         return pinned, secret, _auth_method(meta, secret)
+    if document := await _document_identity(client, server, meta, redirect_uri):
+        return document, None, "none"
     # One registered client per server and issuer. A new return address re-registers it with
     # the addresses it already had (at most four), so a login does not mint a client each time.
     known = _read_json(server, "client")
@@ -700,6 +767,11 @@ async def _redeem(flow: Flow, code: str, error: str | None, iss: str | None) -> 
         raise OAuthError("token_exchange_failed", "the token exchange did not answer", status=502) from exc
     finally:
         await client.close()
+    if (status in (400, 401) and body.get("error") in ("invalid_client", "unauthorized_client")
+            and flow.client_id == document_url()):
+        _store().set(_name(flow.server, "document_refused"), f"{flow.issuer} {flow.client_id}")
+        raise OAuthError("client_document_refused", "the authorization server did not accept the document about this hub. "
+                         "Start again: Nerva registers itself there instead, if the server allows that", status=502)
     _save_tokens(flow, status, body)
     return {"server": flow.server, "issuer": flow.issuer, "scope": _scope_of(body) or flow.scope,
             "expires_at": _read_json(flow.server, "meta").get("expires_at"),
@@ -891,6 +963,11 @@ async def connect_headers(srv) -> tuple[dict, str | None]:
 
 # ── status and sign-out ──────────────────────────────────────────────────────
 
+def _return_addresses(server: str) -> list:
+    known = _read_json(server, "client").get("redirect_uris")
+    return known or (client_document(url)["redirect_uris"] if (url := document_url()) else [])
+
+
 def status(server: str) -> dict:
     meta = _read_json(server, "meta") if _SERVER_RE.match(server or "") else {}
     signed_in = bool(meta) and has_tokens(server)
@@ -906,9 +983,8 @@ def status(server: str) -> dict:
         "pending": pending(server),
         "needs_sign_in": bool(meta) and not signed_in,
         "issuer_pin": _read(server, "issuer_pin") if _SERVER_RE.match(server or "") else None,
-        # A loopback address the registered client already accepts (the CLI reuses its port).
-        "loopback_redirects": [r for r in (_read_json(server, "client").get("redirect_uris") or [])
-                               if isinstance(r, str) and r.startswith("http://")
+        # A loopback address the registered client, or the owner's document, names (the CLI takes its port).
+        "loopback_redirects": [r for r in _return_addresses(server) if isinstance(r, str) and r.startswith("http://")
                                and (urlsplit(r).hostname or "") in ("127.0.0.1", "localhost")]
         if _SERVER_RE.match(server or "") else [],
     }
@@ -942,7 +1018,7 @@ async def sign_out(server: str, *, revoke: bool = True, forget: bool = False,
         tokens = {kind: _read(server, kind) for kind in ("refresh", "access")}
         store = _store()
         held = any(_name(server, kind) in store for kind in tokens)
-        records = [_name(server, part) for part in ("access", "refresh", "meta", "client", "issuer_pin")
+        records = [_name(server, part) for part in ("access", "refresh", "meta", "client", "document_refused", "issuer_pin")
                    if forget or part != "issuer_pin"]
         failed: Exception | None = None
         removed: Any = 0

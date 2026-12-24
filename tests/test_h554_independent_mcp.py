@@ -123,7 +123,7 @@ async def sdk_endpoint(request, tmp_path: Path, monkeypatch):
 
 
 @asynccontextmanager
-async def sdk_server(transport: str, tmp_path: Path, monkeypatch, *, empty: bool = False):
+async def sdk_server(transport: str, tmp_path: Path, monkeypatch, *, empty: bool = False, source: str = SDK_SERVER):
     """The settings Nerva needs to reach one SDK server that writes ``receipts.jsonl``."""
     sdk_python = os.environ.get("NERVA_MCP_SDK_PYTHON")
     if not sdk_python:
@@ -131,7 +131,7 @@ async def sdk_server(transport: str, tmp_path: Path, monkeypatch, *, empty: bool
     assert Path(sdk_python).is_file(), "SDK interpreter is missing"
 
     script = tmp_path / "sdk_server.py"
-    script.write_text(SDK_SERVER, encoding="utf-8")
+    script.write_text(source, encoding="utf-8")
     receipts = tmp_path / "receipts.jsonl"
     receipts.touch()
     env = {"MCP_RECEIPTS": str(receipts)}

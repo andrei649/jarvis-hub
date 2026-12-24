@@ -12,6 +12,9 @@ the deprecated HTTP+SSE pair) — as a small, injectable object that
 * ``Mcp-Session-Id`` handed out on ``initialize`` is echoed on every later call
   and released with ``DELETE`` on close; a ``404`` on a session call drops it;
 * the negotiated ``MCP-Protocol-Version`` is echoed after the handshake;
+* a server that may ask something (H553) can do so outside a call too, on a stream of its own
+  (:meth:`StreamableHttpTransport.listen`): one ``GET``, opened again after a break from the last
+  event it gave a number to;
 * a stateless server (2026-07-28, ``protocol.py``) has neither a handshake nor a session:
   the version, the method and its target are read off each request into headers.
 
@@ -39,10 +42,12 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import contextvars
 import json
 import logging
 import os
 import ssl
+import time
 from collections.abc import Callable
 from typing import Any
 from urllib.parse import urlparse
@@ -299,6 +304,12 @@ def parse_sse_events(text: str, *, max_events: int = MAX_SSE_EVENTS) -> list[Any
 #: H553 — requests a server may send inside one call's response stream before the rest are
 #: refused at once (the stdio path's ``MAX_HOST_REQUESTS_PER_CALL``).
 MAX_SERVER_REQUESTS_PER_CALL = 2
+#: H553 — the requests that may wait for an answer at the same time when no call runs; one more is refused at once.
+MAX_ASKED_AT_ONCE = 2
+#: How long the server's own stream may be silent before it is opened anew, and the waits between two tries.
+LISTEN_IDLE_SECONDS = 300.0
+LISTEN_AGAIN_SECONDS = 1.0
+LISTEN_AGAIN_MAX_SECONDS = 60.0
 #: Review m3 — the most one call may wait in total on answers to the server's own requests
 #: (approval cards, a model completion) before it is given up: past it the call times out
 #: and the server's pending request is withdrawn.
@@ -461,6 +472,15 @@ class StreamableHttpTransport:
         self.on_server_request: Callable | None = None
         #: H556 — told when a reply begins and of every line of a response stream.
         self.on_heard: Callable[[], None] | None = None
+        #: Told of a notification on the server's own stream (:meth:`listen`), by its method.
+        self.on_notification: Callable[[str], None] | None = None
+        #: Whether the server's own stream is open now; None when the server has none.
+        self.listening: bool | None = False
+        self._listener: asyncio.Task | None = None
+        self._asked: dict[Any, asyncio.Task] = {}        # the server's requests being answered, by their id
+        self._withdrawn: set[Any] = set()                # those among them that the server took back
+        self._last_event = ""
+        self._retry_ms = 0
         self._client = http_client or _MCPHTTPClient(
             f"mcp:{name}",
             timeouts=PluginTimeouts(connect=5.0, read=self.timeout, total=self.timeout + 5.0),
@@ -760,6 +780,8 @@ class StreamableHttpTransport:
         """POST the JSON-RPC answer *out* to the server's request *message* (also used for
         an answer the owner gave just before the call was cancelled, review m6)."""
         method = str(message.get("method") or "")
+        if message.get("id") in self._withdrawn:
+            return                                              # the server wants no answer any more
         error = out.get("error") if isinstance(out, dict) else None
         reply = {"jsonrpc": "2.0", "id": message.get("id"),
                  **({"result": out["result"]} if isinstance(out, dict) and "result" in out else
@@ -830,10 +852,136 @@ class StreamableHttpTransport:
                 return found
         return {}
 
+    # ── the server's own stream (H553) ───────────────────────────────────────
+
+    def listen(self) -> None:
+        """Open the stream on which the server may ask something while no call runs, and keep it
+        open until :meth:`close`. What arrives there belongs to no turn, so it is handled in a
+        context of its own: nobody's conversation, surface or time limit."""
+        if self._listener is None or self._listener.done():
+            self._last_event, self._retry_ms = "", 0
+            self._listener = contextvars.Context().run(
+                asyncio.get_running_loop().create_task, self._listen(), name=f"mcp-stream-{self.name}")
+
+    async def _listen(self) -> None:
+        wait = LISTEN_AGAIN_SECONDS
+        while self.initialized:
+            began = time.monotonic()
+            try:
+                heard = await self._open_stream()
+            except (httpx.HTTPError, OSError, TimeoutError, RuntimeError) as exc:     # RuntimeError: the circuit breaker
+                logger.debug("MCP HTTP %s: its stream was not opened (type=%s)", self.name, type(exc).__name__)
+                heard = False
+            except PluginEgressError as exc:
+                logger.warning("MCP HTTP %s: its stream may not be opened: %s", self.name, exc)
+                heard = None
+            if heard is None:
+                self.listening = None
+                return
+            self.listening = False
+            if heard or time.monotonic() - began > LISTEN_AGAIN_MAX_SECONDS:
+                wait = LISTEN_AGAIN_SECONDS
+            else:
+                wait = min(wait * 2, LISTEN_AGAIN_MAX_SECONDS)
+            await asyncio.sleep(max(wait, min(self._retry_ms / 1000, LISTEN_AGAIN_MAX_SECONDS)))
+
+    async def _open_stream(self) -> bool | None:
+        """One ``GET``, read until it ends. True: the server sent something on it. False: try again
+        later. None: do not, the server has no such stream or wants something else first."""
+        headers = {name: value for name, value in self._request_headers().items() if name != "Content-Type"}
+        headers["Accept"] = "text/event-stream"
+        if self._last_event:
+            headers["Last-Event-ID"] = self._last_event
+        async with self._client.stream(
+            "GET", self.url, headers=headers,
+            timeout=httpx.Timeout(self.timeout, connect=5.0, read=LISTEN_IDLE_SECONDS),
+        ) as response:
+            status = int(response.status_code)
+            if status == 404 and self.session_id:
+                logger.warning("MCP HTTP session expired (server=%s)", self.name)
+                self.session_id, self.initialized = None, False
+                return None
+            ctype = (response.headers.get("content-type") or "").split(";")[0].strip().lower()
+            if status != 200 or ctype != "text/event-stream":
+                return False if status >= 500 or status == 429 else None
+            self.listening = True
+            try:
+                return await self._read_stream(response)
+            except httpx.HTTPError as exc:             # it broke off: no fault of the endpoint, so not for its breaker
+                logger.debug("MCP HTTP %s: its stream ended (type=%s)", self.name, type(exc).__name__)
+                return True
+
+    async def _read_stream(self, response) -> bool:
+        data: list[str] = []
+        size, heard = 0, False
+        async for raw_line in response.aiter_lines():
+            line = raw_line.rstrip("\r\n")
+            size += len(line)
+            if size > MAX_REPLY_BYTES:
+                logger.warning("MCP HTTP %s: a message on its stream is too large", self.name)
+                return False
+            if line:
+                name, _, value = line.partition(":")
+                value = value.removeprefix(" ")
+                if name == "data":
+                    data.append(value)
+                elif name == "id" and len(value) <= 1024 and value.isprintable():
+                    self._last_event = value
+                elif name == "retry" and value.isdigit():
+                    self._retry_ms = int(value[:9])
+                continue
+            size = 0
+            if data:
+                heard = True
+                with contextlib.suppress(json.JSONDecodeError):
+                    self._received(json.loads("\n".join(data)))
+                data.clear()
+        return heard
+
+    def _received(self, message: Any) -> None:
+        if _is_server_request(message):
+            number = message.get("id")
+            if not isinstance(number, (int, str)):
+                return                                          # no id of the protocol, so nothing to answer to
+            if number in self._asked:
+                return                                          # sent again after a break: it is being answered
+            self._withdrawn.discard(number)
+            task = asyncio.get_running_loop().create_task(self._answer_asked(message, len(self._asked)))
+            self._asked[number] = task
+            task.add_done_callback(lambda _task: self._asked.pop(number, None))
+        elif isinstance(message, dict) and isinstance(message.get("method"), str) and "id" not in message:
+            params = message.get("params")
+            if message["method"] == "notifications/cancelled" and isinstance(params, dict):
+                number = params.get("requestId")
+                if isinstance(number, (int, str)) and (task := self._asked.get(number)) is not None:
+                    if len(self._withdrawn) >= 64:              # kept for a late answer only
+                        self._withdrawn.clear()
+                    self._withdrawn.add(number)
+                    task.cancel()
+            elif self.on_notification is not None:
+                self.on_notification(message["method"])
+
+    async def _answer_asked(self, message: dict, waiting: int) -> None:
+        """Answer a request that came outside any call. At most :data:`MAX_ASKED_AT_ONCE` are open; the wait
+        for the owner has the limits of the request itself (``host_requests``)."""
+        served = MAX_SERVER_REQUESTS_PER_CALL + 1 if waiting >= MAX_ASKED_AT_ONCE else 1
+        try:
+            await self._answer(message, served, None)
+        except (httpx.HTTPError, OSError, TimeoutError, RuntimeError, MCPTransportError) as exc:
+            logger.warning("MCP HTTP %s: an answer did not reach it (type=%s)", self.name, type(exc).__name__)
+
+    async def _stop_listening(self) -> None:
+        tasks = [task for task in (self._listener, *self._asked.values()) if task not in (None, asyncio.current_task())]
+        self._listener, self.listening = None, False
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
     # ── lifecycle ────────────────────────────────────────────────────────────
 
     async def close(self) -> None:
         """Release the server session (``DELETE``), then the pooled connections."""
+        await self._stop_listening()
         try:
             if self.session_id:
                 headers = {**self.headers, _SESSION_HEADER: self.session_id}
@@ -859,6 +1007,7 @@ class StreamableHttpTransport:
             "initialized": self.initialized,
             "session": bool(self.session_id),
             "protocol_version": self.protocol_version,
+            "listening": self.listening,
             "server_info": dict(self.server_info),
             "header_names": sorted(self.headers),
         }

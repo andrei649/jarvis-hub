@@ -606,6 +606,8 @@ def _is_server_request(msg: dict) -> bool:
             and "result" not in msg and "error" not in msg)
 
 
+#: How often at most the tools are read again because the server said that they changed (H553).
+TOOLS_CHANGED_SECONDS = 10.0
 #: Answers POSTed after a cancelled call (review m6), held so they are not collected early.
 _LATE_ANSWERS: set = set()
 
@@ -993,6 +995,8 @@ class MCPServer:
         #: Replaced by every connect, so text and the values to mask in it stay together.
         self.output = PeerOutput()
         self._refresh_lock = asyncio.Lock()
+        self._tools_changed_at = -TOOLS_CHANGED_SECONDS
+        self._reading_again: asyncio.Task | None = None
         # Serialize stdio round-trips and match responses by JSON-RPC id so
         # concurrent (or previously timed-out) calls can't read each other's
         # replies off the shared pipe.
@@ -1320,6 +1324,11 @@ class MCPServer:
             self._record_agreement(agreed, caps)
             if not await self._list_tools():
                 return False
+            tools = self.server_capabilities.get("tools")
+            tells = isinstance(tools, dict) and tools.get("listChanged") is True
+            if agreed.era == protocol.ERA_HANDSHAKE and (caps or tells) and hasattr(self._http, "listen"):
+                self._http.on_notification = self._http_notification
+                self._http.listen()
         except MCPTransportError as exc:
             logger.warning("MCP HTTP connect refused (%s): %s", self.name, exc.reason)
             self.last_error = exc.reason
@@ -2574,6 +2583,20 @@ class MCPServer:
                 # Back to the idle limit: an idle server can park at most ~2 MiB here.
                 if self._proc is not None:
                     _set_line_limit(self._proc.stdout, STDIO_IDLE_LINE_LIMIT)
+
+    def _http_notification(self, method: str) -> None:
+        """What a server says on its own stream (H553). It may have changed its tools: they are read
+        again, at most once in :data:`TOOLS_CHANGED_SECONDS`, and consent stays only for a tool whose
+        definition is the same (:meth:`refresh_tools`)."""
+        async def read_again() -> None:
+            await asyncio.sleep(max(0.0, self._tools_changed_at + TOOLS_CHANGED_SECONDS - time.monotonic()))
+            self._tools_changed_at, self._reading_again = time.monotonic(), None
+            await self.refresh_tools()
+
+        if method == "notifications/tools/list_changed" and self._reading_again is None:
+            self._reading_again = asyncio.get_running_loop().create_task(read_again())
+            _LATE_ANSWERS.add(self._reading_again)
+            self._reading_again.add_done_callback(_LATE_ANSWERS.discard)
 
     async def _http_server_request(self, req: dict) -> dict:
         """H553 — answer a request a Streamable HTTP server sent inside a response stream;

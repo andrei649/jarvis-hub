@@ -671,6 +671,8 @@ DEFAULTS: list[dict[str, Any]] = [
     dict(category="mcp",     key="server_enabled",   value=False,                 label="Let other programs ask Nerva's agents over MCP", kind="toggle"),
     dict(category="mcp",     key="oauth_required",   value=True,                  label="A program that asks over MCP needs a token made for it (off: the hub's own user token is enough, and nothing is asked on this computer while that is not set)", kind="toggle"),
     dict(category="mcp",     key="exposed_agents",   value=None,                  label="Agents other programs may ask over MCP — JSON list of agent ids (null: every agent except frigga, ultron and howard, which stay on this machine)", kind="json"),
+    # H550 — nothing is published by the hub: the owner puts what `nerva mcp identity` prints at this address.
+    dict(category="mcp",     key="client_metadata_url", value="",                 label="Address of the document that says who this hub is to MCP servers that take one (https; empty = register with each server)", kind="text"),
     # H285 — the owner's load set: comma lists of names read at boot (agents/core/load_set.py).
     # A "disabled" name does not load; a non-empty "only" list loads only what it names.
     # They only narrow: a name that is not installed is reported, never installed.
@@ -1791,6 +1793,11 @@ def _validate_value(key: str, value: Any, kind: str, opts: list) -> str | None:
 
         problem = zone_problem(value)
         if problem:
+            return f"{key}: {problem}"
+    if key == "client_metadata_url" and value != "":
+        from .mcp.oauth_client import document_problem
+
+        if problem := document_problem(value):
             return f"{key}: {problem}"
     if key == "media_send_timeout_seconds" and (type(value) is not int or not 1 <= value <= 300):
         return f"{key}: expected an integer between 1 and 300 seconds"

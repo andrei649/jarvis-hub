@@ -180,8 +180,8 @@ def test_the_command_tree_is_discoverable_and_complete():
     # H029 + H150 + H205: a server is added, tested, edited, reconnected, read (its log), refreshed
     # and signed out here too; `ls` and `rm` are Hermes's short names for list and remove.
     # H548: `choose` picks again which tools of an installed server are offered.
-    # H651: `inbound` lets other programs ask this hub over MCP.
-    assert tree["mcp"] == ["add", "catalog", "choose", "configure", "connect", "disconnect", "edit", "inbound", "install", "list",
+    # H651: `inbound` lets other programs ask this hub over MCP. H550: `identity` prints who this hub is.
+    assert tree["mcp"] == ["add", "catalog", "choose", "configure", "connect", "disconnect", "edit", "identity", "inbound", "install", "list",
                            "login", "logout", "logs", "ls", "reconnect", "refresh", "remove", "revoke", "rm",
                            "test", "tools"]
     # H010: backup create/list/verify read the data root; restore asks the hub's approval queue;

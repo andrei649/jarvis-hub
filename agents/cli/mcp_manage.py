@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import getpass
+import json
 from datetime import datetime
 from urllib.parse import quote
 
@@ -20,7 +21,7 @@ BASE = "/api/admin/mcp"
 #: A test or a connect may wait for the server's own connect timeout (at most 600 s).
 WAIT = 660.0
 ACTIONS = frozenset({"list", "add", "choose", "test", "edit", "connect", "disconnect", "refresh", "tools", "logs",
-                     "revoke", "remove", "logout", "inbound"})
+                     "revoke", "remove", "logout", "inbound", "identity"})
 #: What the switch means for the owner, said when it is turned on.
 ASKS = ("each call of a tool that can make changes now needs Allow once or Allow session on the MCP page, "
         "given before you accept its approval card (at read-only trust such calls are refused anyway)")
@@ -37,6 +38,10 @@ def register_actions(actions) -> None:
         return parser
 
     verb("list", "list your MCP servers and what keeps each one down", ("ls",), server=False)
+    identity = verb("identity", "print the document that says who this hub is to a server's sign-in, for you to publish",
+                    server=False)
+    identity.add_argument("--url", default="", help="the https address where you will publish it (default: mcp.client_metadata_url)")
+    identity.add_argument("--hub-url", default="", help="the address your browser opens the hub at, when a sign-in may return there")
     from .mcp_catalog import choice_flags
 
     add = verb("add", "look at a server (--url or --command), choose its tools, then save it")
@@ -277,7 +282,24 @@ def _one(ns, ctx):
     raise HubError(404, f"MCP server '{_clean(ns.server, 64)}' not found")
 
 
+def _identity(ns, ctx) -> int:
+    """The document of :func:`oauth_client.client_document`, ready to publish. The hub is not asked: it is made of
+    addresses, and nothing in it is a secret."""
+    from agents.core.mcp.oauth_client import client_document, document_problem, document_url
+
+    from .nerva import EXIT_OK, EXIT_USAGE
+
+    url = ns.url.strip() or document_url()
+    if problem := document_problem(url):
+        ctx.err.write(f"--url: {problem}\n")
+        return EXIT_USAGE
+    ctx.out.write(json.dumps(client_document(url, ns.hub_url.strip() or None), indent=2) + "\n")
+    ctx.err.write(f"Publish this at {url}, then: nerva config set mcp.client_metadata_url {url}\n")
+    return EXIT_OK
+
+
 _DO = {
+    "identity": _identity,
     "list": lambda ns, ctx: _ask(ctx, "GET", BASE),
     "add": _add,
     "choose": _choose,
