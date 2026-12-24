@@ -87,7 +87,7 @@ export function InspectorPanel() {
         : <State e={e} loading={loading && !p} n={p ? 1 : undefined} />}
       {p?.status ? <div style={{ ...note, fontSize: 'var(--n-fs-meta)', margin: '6px 0' }}>{statusLine(p.status)}</div> : null}
       {tools ? (
-        <Section title="Tools" sub={`${(tools.offered || []).length} offered of ${tools.registry || 0}`}>
+        <Section title="Tools" sub={`${(tools.offered || []).length} offered of ${tools.registry || 0}${tools.offer_tokens ? `, about ${tools.offer_tokens} tokens` : ''}`}>
           {!tools.wired ? <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--amber)' }}>the tool runtime is not wired</div>
             : tools.error ? <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--amber)' }}>the offer could not be resolved, so nothing is offered</div>
             : !tools.loop_enabled ? <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--amber)' }}>the tool loop is off: none of these reach the model until llm.tool_loop_enabled is on</div>
@@ -97,7 +97,7 @@ export function InspectorPanel() {
               <span style={{ ...mono, minWidth: 130 }}>{t.name}</span>
               {t.gated ? <Tag c="var(--amber)">gated</Tag> : null}
               {t.untrusted_output ? <Tag c="var(--red)">untrusted output</Tag> : null}
-              <span style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>{t.description}</span>
+              <span style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>{t.description}{t.tokens ? ` (${t.tokens} tokens)` : ''}</span>
             </Row>
           ))}
           {(tools.withheld || []).length ? (

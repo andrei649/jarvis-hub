@@ -966,3 +966,6 @@ Native mobile ⬜ has none of this structure and keeps its own tabs. What it lac
 2026-12-24 tool calls in a chat room (D18): the desktop Rooms panel shows which agent, or which child of it, completed which tool, the outcome and a masked summary without the arguments (`GET /api/rooms/{id}/history`). mobile: frozen, 2026-11-25
 
 **2026-12-24 (SW-02):** Long-Term Memory lists each fact that `nerva import` queued, with the file it came from, to approve or reject (`GET /api/memory/proposals`, `imported` and `imports` in the answer). mobile: frozen, 2026-11-25.
+
+**2026-12-24, tool offer cost (H664)** — mobile: frozen, 2026-11-25. The Inspector panel shows about how many
+tokens each offered tool's definition costs, and the whole offer.

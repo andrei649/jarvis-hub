@@ -4114,6 +4114,8 @@ def render_inspector(payload: Mapping[str, Any], *, only: str | None = None) -> 
         offered = list(tools.get("offered") or [])
         withheld = list(tools.get("withheld") or [])
         head = f"tools    {len(offered)} offered of {tools.get('registry', 0)}"
+        if tools.get("offer_tokens"):
+            head += f", about {tools['offer_tokens']} tokens"
         if not tools.get("wired", True):
             head += " — the tool runtime is not wired"
         elif tools.get("error"):
@@ -4128,7 +4130,8 @@ def render_inspector(payload: Mapping[str, Any], *, only: str | None = None) -> 
             description = str(row.get("description") or "")
             if len(description) > 60:
                 description = description[:59] + "…"
-            lines.append(f"  {row.get('name', '?'):22s} {', '.join(marks):24s} {description}".rstrip())
+            cost = f"{row['tokens']:>5}" if row.get("tokens") else " " * 5
+            lines.append(f"  {row.get('name', '?'):22s} {cost} {', '.join(marks):24s} {description}".rstrip())
         if withheld:
             lines.append(f"  withheld ({len(withheld)}): {', '.join(withheld)}")
             lines.extend(_inspector_reason_lines(tools, withheld))

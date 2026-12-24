@@ -95,7 +95,13 @@ from .tool_rpc import (
     bind_tool_turn,
     reset_tool_turn,
 )
-from .tool_search import DEFERRABLE_PREFIX, LOOKUP_TOOL_NAMES, lookup, unwrap_call
+from .tool_search import (
+    DEFERRABLE_PREFIX,
+    LOOKUP_TOOL_NAMES,
+    holds_foreign_text,
+    lookup,
+    unwrap_call,
+)
 
 logger = logging.getLogger("jarvis.agent_runtime")
 
@@ -518,7 +524,7 @@ class AgentToolRuntime:
         return tools, gated_tools, untrusted_tools
 
     def _disclose(
-        self, metadata: list[dict[str, Any]], window_tokens: int | None,
+        self, metadata: list[dict[str, Any]], window_tokens: int | None, ceiling: int | None = None,
     ) -> tuple[list[ToolSpec], dict[str, bool], set[str], Any]:
         """G8 (H585) — :meth:`_specs_for`, with a large offer's MCP tools deferred
         behind the tool-search bridge. The gate map and the untrusted set keep EVERY
@@ -526,7 +532,8 @@ class AgentToolRuntime:
         name); only the provider specs shrink. The fourth value is the turn's
         :class:`~agents.core.tool_search.Disclosure`, or ``None`` when nothing is
         deferred. An unreadable setting offers every tool directly: it costs context,
-        never authority."""
+        never authority. *ceiling* (:meth:`_offer_ceiling`) is what the specs may cost
+        (H664); a turn that works on a card keeps the tools of the card direct."""
         tools, gated_tools, untrusted_tools = self._specs_for(metadata)
         if any(name.startswith(DEFERRABLE_PREFIX) for name in gated_tools):
             from .llm.auxiliary_routes import note_other_text
@@ -534,18 +541,28 @@ class AgentToolRuntime:
             note_other_text("tool_text")     # H066: a server outside the hub wrote its description
         if self._tool_search is None:
             return tools, gated_tools, untrusted_tools, None
-        from .tool_search import ToolSearchConfig, offer_specs, plan_disclosure
+        from .kanban.context import current_context as on_a_card
+        from .tool_search import (
+            CARD_TOOLS,
+            REQUIRED_TOOLS,
+            ToolSearchConfig,
+            offer_specs,
+            plan_disclosure,
+        )
         try:
             config = ToolSearchConfig.from_raw(self._tool_search())
-            disclosure = plan_disclosure(metadata, config, window_tokens=window_tokens)
+            disclosure = plan_disclosure(
+                metadata, config, window_tokens=window_tokens, ceiling=ceiling, count=_specs_tokens,
+                required=REQUIRED_TOOLS | CARD_TOOLS if on_a_card() is not None else REQUIRED_TOOLS)
         except Exception:
             logger.warning("tool search unavailable; every offered tool is sent directly")
             return tools, gated_tools, untrusted_tools, None
         if not disclosure.active:
             return tools, gated_tools, untrusted_tools, None
         gated_tools = {**gated_tools, **{row["name"]: False for row in disclosure.bridge_rows()}}
-        # What tool_search / tool_describe answer is a third-party server's text: fenced
-        # as data, with the turn's recall taint raised, like the tools' own output.
+        # What tool_search / tool_describe answer about an MCP tool is a third-party server's
+        # text: fenced as data, with the turn's recall taint raised, like the tools' own output
+        # (:func:`~agents.core.tool_search.holds_foreign_text`, asked of each answer).
         untrusted_tools = {*untrusted_tools, *LOOKUP_TOOL_NAMES}
         return offer_specs(disclosure), gated_tools, untrusted_tools, disclosure
 
@@ -561,6 +578,8 @@ class AgentToolRuntime:
             "listing": disclosure.listing_form,
             "direct": len(disclosure.core),
             "deferred": len(disclosure.deferred),
+            "deferred_builtin": disclosure.deferred_built_in(),
+            **({"offer_tokens": disclosure.offer_tokens, "ceiling": disclosure.ceiling} if disclosure.ceiling else {}),
         })
 
     def _guided_system(self, base: str, *, model: str, agent_id: str,
@@ -1022,11 +1041,12 @@ class AgentToolRuntime:
         if not metadata:
             return ToolLoopResult(_NO_TOOLS_REPLY, ToolLoopExitReason.NO_TOOLS)
         from .llm.job_selection import selected_window
-        disclosure_window = (effective_window.tokens if effective_window is not None
-                             else selected_window(model)) or int(window_for(model) or 0)
+        known_window = effective_window.tokens if effective_window is not None else selected_window(model)
+        disclosure_window = known_window or int(window_for(model) or 0)
+        offer_ceiling = self._offer_ceiling(model, max_tokens, known_window)
         # A first plan over hundreds of new MCP tools cleans every description: off the loop.
         tools, gated_tools, untrusted_tools, disclosure = await asyncio.to_thread(
-            contextvars.copy_context().run, self._disclose, metadata, disclosure_window)
+            contextvars.copy_context().run, self._disclose, metadata, disclosure_window, offer_ceiling)
         await self._emit_disclosure(event_sink, agent_id, disclosure, "turn_start")
         from .llm.auxiliary_routes import note_other_text, note_tool_answer
         messages = [
@@ -1071,8 +1091,6 @@ class AgentToolRuntime:
         # is. One cap cannot express the first: five results at 40% of the limit each
         # still bury a small context. The second rides along because the runtime is
         # shared between concurrent runs and the model is known only here.
-        from .llm.job_selection import selected_window
-        known_window = effective_window.tokens if effective_window is not None else selected_window(model)
         status_window = effective_window.authoritative_tokens() if effective_window is not None else None
         # H297: "attachments" holds each call's image parts (by call id) between the
         # call and its tool message.
@@ -1081,7 +1099,7 @@ class AgentToolRuntime:
                                  "attachments": {},
                                  "ran": set()}      # the calls ToolRPC answered, by id
         images_supported = _tool_result_images_supported(backend)
-        schema_tokens = estimate_tokens(json.dumps([tool.as_openai() for tool in tools])) if known_window else 0
+        schema_tokens = _specs_tokens(tools) if known_window else 0
         attempted: set[bytes] = set()
         used_call_ids: set[str] = set()   # H411: every call id this turn's transcript holds
         while budget.consume():
@@ -1157,13 +1175,10 @@ class AgentToolRuntime:
                         )
                         return ToolLoopResult(_TOOLS_WITHDRAWN_REPLY, ToolLoopExitReason.TOOLS_WITHDRAWN)
                     tools, gated_tools, untrusted_tools, disclosure = await asyncio.to_thread(
-                        contextvars.copy_context().run, self._disclose, metadata, disclosure_window)
+                        contextvars.copy_context().run, self._disclose, metadata, disclosure_window, offer_ceiling)
                     await self._emit_disclosure(event_sink, agent_id, disclosure, "offer_refreshed")
                     trajectory.note_tools(tools)  # H652: the refreshed offer joins the record
-                    schema_tokens = (
-                        estimate_tokens(json.dumps([tool.as_openai() for tool in tools]))
-                        if known_window else 0
-                    )
+                    schema_tokens = _specs_tokens(tools) if known_window else 0
                 # H389: the rebuilt prompt keeps the pruned-skill notice the fold put there.
                 rebuilt = with_pruned_skill_notice(
                     self._guided_system(system, model=model, agent_id=agent_id,
@@ -1207,17 +1222,21 @@ class AgentToolRuntime:
                         return ToolLoopResult(_WINDOW_REPLY, ToolLoopExitReason.WINDOW_INVALID)
                     status_window = window.authoritative_tokens()
                     # The new model's own window and reply room; the tool offer keeps the
-                    # smallest window seen, so a tool the transcript names stays reachable.
+                    # smallest window and ceiling seen, so a tool the transcript names stays
+                    # reachable.
                     known_window = spent["window"] = spent["effective_window"] = (
                         window.tokens or window_for(model))
                     max_tokens = reply_limit(owner_limit, window.tokens if owner_limit <= 0 else known_window)
-                    if known_window < disclosure_window:
-                        disclosure_window = known_window
+                    room = self._offer_ceiling(model, max_tokens, known_window)
+                    less_room = room is not None and (offer_ceiling is None or room < offer_ceiling)
+                    if known_window < disclosure_window or less_room:
+                        disclosure_window = min(disclosure_window, known_window)
+                        offer_ceiling = room if less_room else offer_ceiling
                         tools, gated_tools, untrusted_tools, disclosure = await asyncio.to_thread(
-                            contextvars.copy_context().run, self._disclose, metadata, disclosure_window)
+                            contextvars.copy_context().run, self._disclose, metadata, disclosure_window, offer_ceiling)
                         await self._emit_disclosure(event_sink, agent_id, disclosure, "model_changed")
                         trajectory.note_tools(tools)
-                    schema_tokens = estimate_tokens(json.dumps([tool.as_openai() for tool in tools]))
+                    schema_tokens = _specs_tokens(tools)
                     retry_steering = prepare_steering_rows(agent_id)
                     if retry_steering.rows[:len(latest_steering.rows)] == latest_steering.rows:
                         fresh_rows = retry_steering.rows[len(latest_steering.rows):]
@@ -1466,7 +1485,9 @@ class AgentToolRuntime:
             # tests/test_tool_result_taint.py::test_the_taint_fence_is_per_iteration_not_per_call
             # — and the reason the owner packet says "the next turn", not "the next call".
             for call, (result, raw) in zip(exec_calls, observations, strict=True):
-                risk = classify_output(call.name, result, untrusted=call.name in untrusted_tools)
+                foreign = call.name in untrusted_tools and (
+                    disclosure is None or call.name not in LOOKUP_TOOL_NAMES or holds_foreign_text(result))
+                risk = classify_output(call.name, result, untrusted=foreign)
                 # Fenced and marked from the loop's own context (never a child task), so
                 # the recall taint lands on the turn. The stub is keyed on the RAW bytes so
                 # identical payloads still dedupe; a "same as call N" stub is Nerva's own
@@ -1476,7 +1497,7 @@ class AgentToolRuntime:
                     call,
                     result,
                     raw,
-                    untrusted=call.name in untrusted_tools,
+                    untrusted=foreign,
                     agent_id=agent_id,
                     event_sink=event_sink,
                 )
@@ -1623,17 +1644,24 @@ class AgentToolRuntime:
         if not window.valid:
             return False
         known = window.tokens or window_for(target.model)
-        if known < offer_window:
-            tools = self._disclose(metadata, known)[0]
+        room = self._offer_ceiling(target.model, reply_limit(owner_limit, known), known)
+        if known < offer_window or (room is not None and _specs_tokens(tools) > room):
+            tools = self._disclose(metadata, known, room)[0]
         instructions = with_pruned_skill_notice(
             self._guided_system(system, model=target.model, agent_id=agent_id,
                                 metadata=metadata, backend=target.backend), rows)
         rows = [{**rows[0], "content": instructions}, *rows[1:], *prepare_steering_rows(agent_id).rows[staged:]]
         needed = (_transcript_tokens(rows, images=_tool_result_images_supported(target.backend))
-                  + estimate_tokens(json.dumps([tool.as_openai() for tool in tools])))
+                  + _specs_tokens(tools))
         # The provider's own wire shape adds a little to every row.
         needed += needed // 20 + _WIRE_ROW_TOKENS * len(rows)
         return needed <= self._context_budget(target.model, reply_limit(owner_limit, known), known)
+
+    def _offer_ceiling(self, model: str, max_tokens: int, known_window: int | None) -> int | None:
+        """H664 — what the tool definitions of one request may cost: three quarters of what
+        the loop has for it, the rest being the system prompt's and the conversation's. None
+        for a model whose window is not known: there is nothing to measure them against."""
+        return self._context_budget(model, max_tokens, known_window) * 3 // 4 if known_window else None
 
     def _context_budget(self, model: str, max_tokens: int, effective_window: int | None = None) -> int:
         """Tokens the transcript may occupy before the next model turn."""
@@ -2905,6 +2933,11 @@ def _plain_rows(messages):
     """The transcript another provider can read: no opaque replay data, no image parts."""
     return [{key: value for key, value in row.items() if key not in {"_provider_replay", "images"}}
             for row in messages]
+
+
+def _specs_tokens(tools: list[ToolSpec]) -> int:
+    """What the loop charges the tool definitions of one request against its budget."""
+    return estimate_tokens(json.dumps([tool.as_openai() for tool in tools]))
 
 
 def _transcript_tokens(messages, *, images):

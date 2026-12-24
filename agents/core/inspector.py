@@ -244,12 +244,15 @@ async def _status(orch, inventory: Inventory | None) -> dict:
 
 
 def _tool_row(tool: dict) -> dict:
+    from agents.core.tool_search import estimate_rows_tokens
+
     description = " ".join(str(tool.get("description") or "").split())
     return {
         "name": str(tool.get("name") or ""),
         "gated": bool(tool.get("gated")),
         "untrusted_output": tool.get("untrusted_output") is True,
         "description": description[:DESCRIPTION_CHARS],
+        "tokens": estimate_rows_tokens([tool]),     # H664: about what its definition costs a request
     }
 
 
@@ -367,7 +370,8 @@ def _tools(orch, agent_id: str, posture) -> dict:
         out["error"] = "unavailable"
     names = {row["name"] for row in offered}
     withheld = [n for n in registry if n not in names]
-    out.update(offered=offered, withheld=withheld, registry=len(registry))
+    out.update(offered=offered, withheld=withheld, registry=len(registry),
+               offer_tokens=sum(row["tokens"] for row in offered))
     # H030 — the channel the look binds, its own list, why each withheld tool is withheld
     # and what an offered tool still needs. The offer above stands whatever happens here.
     out["channel"] = channel or None

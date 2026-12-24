@@ -21,10 +21,12 @@ it comes from:
   conversation. The owner at the HUD is the largest: 36 built-in tools and the bridge,
   10,894 tokens (10,071 at characters / 4).
 
-Required operations are never what gives: under that pressure every built-in tool of every
-posture is sent direct and byte-identical, every MCP tool stays reachable through the bridge,
-and an offer that cannot fit (the owner's built-ins on an 8K model) is refused before the
-model is called, whole, rather than sent with a tool missing.
+Required operations are never what gives: with default settings every built-in tool of every
+posture is sent direct and byte-identical on that model, and every MCP tool stays reachable
+through the bridge. The loop holds every offer to the ceiling when it runs: with the board on, or
+on an 8K model, Nerva's own tools go behind the bridge too, a family at a time, while the
+required ones stay direct and none is lost. A model so small that even that does not fit is
+refused before it is called, rather than sent with a tool missing.
 
 A change that grows a tool past its ceiling, or the default owner offer past the room a
 32K local model needs, fails here: growing the surface is then a reviewed decision, as a
@@ -49,11 +51,16 @@ from agents.core.agent_runtime import AgentToolRuntime  # noqa: E402
 from agents.core.commands import Principal  # noqa: E402
 from agents.core.kernel import plan_mode  # noqa: E402
 from agents.core.llm.tokenizer import estimate_tokens  # noqa: E402
-from agents.core.llm.tool_protocol import ToolSpec, ToolTurn  # noqa: E402
+from agents.core.llm.tool_protocol import ToolCall, ToolSpec, ToolTurn  # noqa: E402
 from agents.core.orchestrator import bind_turn_principal, reset_turn_principal  # noqa: E402
 from agents.core.tool_loop_result import ToolLoopExitReason  # noqa: E402
 from agents.core.tool_search import (  # noqa: E402
     BRIDGE_TOOL_NAMES,
+    CARD_TOOLS,
+    GIVES_WAY,
+    REQUIRED_TOOLS,
+    TOOL_CALL_NAME,
+    TOOL_DESCRIBE_NAME,
     TOOL_SEARCH_NAME,
     ToolSearchConfig,
     estimate_rows_tokens,
@@ -187,15 +194,19 @@ def test_each_default_posture_leaves_a_32k_local_model_room_and_keeps_every_tool
 class _LocalModel:
     supports_tools = True
 
-    def __init__(self, window):
-        self.window = window
+    def __init__(self, window, script=()):
+        self.window, self.script = window, list(script)
         self.calls = []
 
     def context_window(self, _model):
         return self.window
 
     async def generate_tool_turn(self, **kwargs):
-        self.calls.append(kwargs)
+        self.calls.append({**kwargs, "messages": [dict(row) for row in kwargs["messages"]]})
+        if self.script:
+            name, arguments = self.script.pop(0)
+            return ToolTurn(tool_calls=(ToolCall(f"call-{len(self.calls)}", name, json.dumps(arguments), arguments),),
+                            finish_reason="tool_calls")
         return ToolTurn(content="done", finish_reason="stop")
 
 
@@ -215,13 +226,13 @@ def with_mcp(widest):
     return server, rows
 
 
-async def _owner_turn(server, window):
-    resolver = tp.ToolProfileResolver(settings=DEFAULTS,
+async def _owner_turn(server, window, *, settings=DEFAULTS, script=(), mode="auto"):
+    resolver = tp.ToolProfileResolver(settings=settings,
                                       principal=lambda: Principal(channel="web", admin=True),
                                       origin=lambda: "generated")
     runtime = AgentToolRuntime(server, enabled=lambda: True, tool_profile=resolver,
-                               tool_search=lambda: {"mode": "auto"})
-    backend = _LocalModel(window)
+                               tool_search=lambda: {"mode": mode})
+    backend = _LocalModel(window, script)
     events = []
     principal = bind_turn_principal(Principal(channel="web", admin=True))
     origin = bind_action_origin("generated")
@@ -254,14 +265,104 @@ async def test_the_owner_on_a_32k_local_model_gets_every_built_in_tool_and_the_b
 
 
 async def test_an_offer_that_cannot_fit_is_refused_whole_not_sent_with_a_tool_missing(with_mcp):
-    """The owner's built-in tools alone cost more than an 8K local model's whole loop
-    budget. Nothing is trimmed or dropped to make them fit: the turn is refused before the
-    model is called. (A later narrowing may make such an offer fit only by keeping every
-    tool reachable.)"""
+    """On a 4K local model even the required tools leave no room. Nothing is trimmed or dropped
+    to make them fit: the turn is refused before the model is called. The same goes for an 8K
+    model when the owner switched the tool search off, which asks for every tool direct."""
     server, rows = with_mcp
-    window = 8192
     owner = _posture(rows, "operator", "owner")
-    assert _loop_cost(_specs(owner)) > _loop_budget(window, window // 4)
-    result, backend, _events = await _owner_turn(server, window)
-    assert result.exit_reason is ToolLoopExitReason.CONTEXT_REFUSED
-    assert backend.calls == []
+    assert _loop_cost(_specs(owner)) > _loop_budget(8192, 8192 // 4)
+    for window, mode in ((4096, "auto"), (8192, "off")):
+        result, backend, _events = await _owner_turn(server, window, mode=mode)
+        assert result.exit_reason is ToolLoopExitReason.CONTEXT_REFUSED, window
+        assert backend.calls == []
+
+
+# ── over the ceiling: Nerva's own tools follow, and none is lost ─────────────
+
+
+def _board_on(key, default):
+    return True if key == "llm.kanban" else default
+
+
+@pytest.mark.parametrize(("window", "settings"), [(REFERENCE_WINDOW, _board_on), (8192, DEFAULTS), (8192, _board_on)],
+                         ids=["the board on 32K", "8K", "the board on 8K"])
+async def test_an_offer_over_the_ceiling_keeps_the_required_tools_and_loses_none(with_mcp, window, settings):
+    server, rows = with_mcp
+    owner = _posture(rows, "operator", "owner", settings)
+    ceiling = _loop_budget(window, window // 4) * 3 // 4
+    direct = plan_disclosure([*owner, *_catalog()], AUTO, window_tokens=window)
+    assert _loop_cost(offer_specs(direct)) > ceiling, "the case is about an offer that is too large"
+    result, backend, events = await _owner_turn(server, window, settings=settings)
+    assert result.exit_reason is ToolLoopExitReason.MODEL_RESPONSE and result.reply == "done"
+    sent = {spec.name: spec for spec in backend.calls[0]["tools"]}
+    by_name = {row["name"]: row for row in owner}
+    if window == REFERENCE_WINDOW:
+        assert _loop_cost(sent.values()) <= ceiling
+    else:       # not even the required tools fit under it there: nothing else is sent beside them
+        assert set(sent) == (REQUIRED_TOOLS & set(by_name)) | BRIDGE_TOOL_NAMES
+    for name in REQUIRED_TOOLS & set(by_name):
+        assert (sent[name].description, sent[name].input_schema) == (
+            by_name[name]["description"], by_name[name]["input_schema"])
+    disclosed = next(event for event in events if event.get("event") == "tool_disclosure")
+    assert disclosed["offer_tokens"] == _loop_cost(sent.values()) and disclosed["ceiling"] == ceiling
+    mine = len(set(sent) - BRIDGE_TOOL_NAMES)
+    assert (disclosed["direct"], disclosed["deferred_builtin"]) == (mine, len(owner) - mine)
+    assert disclosed["direct"] + disclosed["deferred"] == len(owner) + len(_catalog())
+    # Each of Nerva's own that left is named where the model reads about the bridge.
+    listing = sent[TOOL_SEARCH_NAME].description
+    assert all(name in listing for name in set(by_name) - set(sent))
+
+
+async def test_with_the_board_on_a_32k_model_finds_and_creates_a_card(with_mcp):
+    """The costliest tool of all is behind the bridge there, and works as if it were not: the
+    same handler, under its own name, with its own arguments, and reading about it does not
+    make the turn a doubtful one."""
+    server, _rows = with_mcp
+    reached, real = [], server._tools["kanban_create"]["handler"]
+
+    async def handler(args):
+        reached.append(dict(args))
+        return {"id": "t_1"}
+
+    server._tools["kanban_create"]["handler"] = handler
+    script = [(TOOL_SEARCH_NAME, {"query": "create a new task on the board"}),
+              (TOOL_DESCRIBE_NAME, {"name": "kanban_create"}),
+              (TOOL_CALL_NAME, {"name": "kanban_create", "arguments": {"title": "Water the plants"}})]
+    try:
+        _result, backend, events = await _owner_turn(server, REFERENCE_WINDOW, settings=_board_on, script=script)
+    finally:
+        server._tools["kanban_create"]["handler"] = real
+    assert "kanban_create" not in {spec.name for spec in backend.calls[0]["tools"]}
+    answers = [row["content"] for row in backend.calls[-1]["messages"] if row.get("role") == "tool"]
+    found, described = json.loads(answers[0]), json.loads(answers[1])
+    assert "kanban_create" in {row["name"] for row in found["result"]["matches"]}
+    schema = next(row["input_schema"] for row in server.tools() if row["name"] == "kanban_create")
+    assert described["result"]["input_schema"] == schema
+    asked = [event for event in events if event.get("tool") == "kanban_create"]
+    assert asked and reached == [{"title": "Water the plants"}], events
+
+
+def test_a_turn_on_a_card_keeps_the_cards_own_tools_direct(widest):
+    _server, rows = widest
+    offer = [row for row in rows if row["name"] in REQUIRED_TOOLS or row["name"].startswith("kanban_")]
+    plan = plan_disclosure(offer, AUTO, window_tokens=8192, ceiling=1, required=REQUIRED_TOOLS | CARD_TOOLS)
+    assert plan.core_names() == {row["name"] for row in offer} & (REQUIRED_TOOLS | CARD_TOOLS)
+    assert set(plan.catalog.names()) == {row["name"] for row in offer} - plan.core_names()
+
+
+def test_the_order_in_which_tools_give_way_is_fixed_and_covers_a_tool_nobody_listed(widest):
+    _server, rows = widest
+    assert not {name for family in GIVES_WAY for name in family} & (REQUIRED_TOOLS | CARD_TOOLS)
+    assert {row["name"] for row in rows} >= REQUIRED_TOOLS, "a required tool that no longer exists"
+    new = {"name": "brand_new", "description": "x" * 9000, "input_schema": {"type": "object", "properties": {}}}
+    whole = offer_specs(plan_disclosure([*rows, new], AUTO, window_tokens=REFERENCE_WINDOW))
+    seen = []
+    for ceiling in range(estimate_rows_tokens(_spec_rows(whole)), 0, -400):
+        plan = plan_disclosure([*rows, new], AUTO, window_tokens=REFERENCE_WINDOW, ceiling=ceiling)
+        again = plan_disclosure([*rows, new], AUTO, window_tokens=REFERENCE_WINDOW, ceiling=ceiling)
+        assert offer_specs(plan) == offer_specs(again)
+        gone = set(plan.catalog.names()) if plan.catalog else set()
+        assert not seen or seen[-1] <= gone                       # a lower ceiling only moves more
+        assert not gone & REQUIRED_TOOLS and gone | plan.core_names() == {row["name"] for row in [*rows, new]}
+        seen.append(gone)
+    assert "brand_new" in seen[-1] and seen[-1] | REQUIRED_TOOLS == {row["name"] for row in [*rows, new]}

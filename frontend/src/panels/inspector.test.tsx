@@ -16,9 +16,9 @@ const PAYLOAD = {
   agent: 'jarvis', view: 'owner', posture: 'operator/owner',
   status: { version: '1.0.0', backend: 'lmstudio', model: 'qwen3-8b', model_state: 'ready', loaded_model: 'qwen3-8b',
     context_tokens: 0, tool_loop: true, safe_mode: false },
-  tools: { loop_enabled: true, wired: true, registry: 3,
+  tools: { loop_enabled: true, wired: true, registry: 3, offer_tokens: 442,
     offered: [
-      { name: 'file_write', gated: true, untrusted_output: false, description: 'Write one file' },
+      { name: 'file_write', gated: true, untrusted_output: false, description: 'Write one file', tokens: 125 },
       { name: 'web_search', gated: false, untrusted_output: true, description: 'Search the web' },
     ],
     withheld: ['memory'] },
@@ -57,7 +57,8 @@ describe('InspectorPanel — H227', () => {
     expect(screen.getByText('gated')).toBeTruthy();
     expect(screen.getByText('untrusted output')).toBeTruthy();
     expect(screen.getByText('withheld (1): memory')).toBeTruthy();
-    expect(screen.getByText(/2 offered of 3/)).toBeTruthy();
+    expect(screen.getByText(/2 offered of 3, about 442 tokens/)).toBeTruthy();
+    expect(screen.getByText('Write one file (125 tokens)')).toBeTruthy();
     expect(screen.getByText('weather')).toBeTruthy();
     expect(screen.getByText('notes')).toBeTruthy();
     expect(screen.getByText('connected')).toBeTruthy();
