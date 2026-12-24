@@ -2,8 +2,8 @@
 
 These commands work in any chat that reaches Nerva: the HUD, `nerva chat`, Telegram and the
 other channels. `/plan`, `/loop`, `/proactive`, `/context`, `/compress`, `/sethome`,
-`/channels`, `/model`, `/reasoning` and `/personality` are owner commands, and so is every command in the next section except
-`/sessions` and `/status`.
+`/channels`, `/model`, `/reasoning` and `/personality` are owner commands, and so is every
+command in the next section except `/sessions` and `/status`.
 Those two and `/btw` follow the channel's access list (`commands.user_allowed_commands`).
 
 ## Manage the conversation from chat
@@ -45,8 +45,8 @@ that the model answers is an exchange.
   conversation holds words from someone other than you. This holds also when nothing else is
   kept, as after `/retry` of the first message or several `/undo`; only a name that Nerva made
   from the first words is then made anew. A copy is never trusted more than its
-  source. Plan mode is kept; a `/loop` follows the conversation but stays with the original
-  of a `/branch`.
+  source. Plan mode and the model, effort and personality set here are kept; a `/loop` and a
+  `--once` choice follow the conversation but stay with the original of a `/branch`.
 - **When `/retry` refuses.** It runs only a message that you sent to this conversation: not a
   guest's, a group member's or an imported one. Messages from before this version are not
   recorded as yours, so send those again. A message that came with an image or a file has to be
@@ -373,17 +373,28 @@ apply, the narrowest wins: your next message, then the conversation, then the ch
 (`llm.channel_overrides`), then the hub, then Nerva's own routing. `/model` and `/personality`
 alone say which of these is in force.
 
-A `--once` choice is used up when your next message is answered. If that message is refused,
-fails, times out or is stopped, the choice stays, so sending it again uses the same model; it
+A `--once` choice is used up when a model answers your next message. If that message is refused,
+fails, times out or is stopped, ends at one of the tool loop's limits, or waits for your approval
+of an action without an answer, the choice stays, so sending it again uses the same model; it
 stays through a restart too. A command, a guest's message, a `/loop` wakeup, a conversation's
 scheduled instruction and `/bg` do not use it up. A picture sent with your message does.
 
-The choices follow the conversation when it gets a new session id (`/undo`, `/new`, `/reset`, a
-chat's idle or daily rollover). A branch, a continuation or an editor's fork starts with the
-conversation's model, effort and personality; a `--once` choice stays with the original.
+The choices follow the conversation when it gets a new session id (`/undo`, `/retry`,
+`/compress`, `/new`, `/reset`, `/topic new`, a chat's idle or daily rollover). `/open` moves
+nothing: the conversation you open has its own. A branch, a continuation or an editor's fork starts with the
+conversation's model, effort and personality; a `--once` choice stays with the original. A chat
+that shares your main conversation (`memory.cross_channel_sessions`) takes the choices with it
+when it starts a new one, and the main conversation keeps them too. A `--once` choice goes with
+the chat when your own message there starts the new conversation, and otherwise stays in the main
+one; it never covers two messages.
 
 **A chosen model answers or the message is refused.** If its server is down, Nerva says so and
-sends the message nowhere; it is never answered by another model or by the cloud instead.
+sends the message nowhere; it is never answered by another model or by the cloud instead. When
+several agents take part, each of them and the reply put together from their work use that model.
+There are two exceptions, and a note with the reply says so. `howard` always works with his
+own local model. With a cloud model chosen, an agent that only works locally does its part on the
+hub's local model, and a reply that `frigga`, `ultron` or `howard` took part in is written there
+too. Nerva's side jobs (`/btw`, titles, summaries) use a local model, not always the one you chose.
 `/model default` returns the conversation to normal routing. A name that two local servers both
 have must be given with its provider (`lm-studio:` or `ollama:`). If the choices file is
 damaged, every conversation is held to local models until you send `/model reset`, which keeps

@@ -4112,6 +4112,8 @@ class Orchestrator:
         handoff_target = self._detect_handoff(responses)
         if handoff_target:
             logger.info(f"Handoff detected: {handoff_target}")
+            if set(responses) == {"jarvis"}:   # its words are not in the merged reply
+                session_runtime.note_no_answer()
             handoff_responses = await self._call_agents_parallel(
                 [handoff_target], text, response_context, plugin_data
             )
@@ -4858,6 +4860,7 @@ class Orchestrator:
         # so an empty string here means "no answer was produced".
         if not (synthesized or "").strip():
             record_agent_observation(agent_id or "jarvis", "failed")
+            session_runtime.note_no_answer()
             synthesized = "My reply was cut short before I finished, sir — the model ran out of context while thinking. Try again, simplify the request, or load a larger-context model in LM Studio."
             if on_token:
                 emitted = on_token(synthesized)

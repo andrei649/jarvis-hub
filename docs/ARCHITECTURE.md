@@ -1216,10 +1216,14 @@ So the overlay layers after the SOUL and before project convention files.
 `agents/core/session_runtime.py` resolves one frame per turn, just before its first model call
 (`Orchestrator._begin_runtime_choices`): one-message choice → conversation → channel
 (`llm.channel_overrides`) → hub-wide → policy. `HybridRouter.select_backend` and
-`preview_backend` read it, so every model call of the turn takes the same route, and a chosen
-model that cannot answer raises `RuntimeChoiceRefused` instead of falling back. Job model pins
+`preview_backend` read it, so each agent of the turn takes the chosen route, and a chosen
+model that cannot answer raises `RuntimeChoiceRefused` instead of falling back. `Agent.synthesize`
+uses it to merge the agents' answers; when a strict-local agent contributed it takes the choice only
+if that is local (`local_route_for`), else `local_backend`. `howard` keeps his own model, and
+helpers (titles, summaries, `/btw`) use the hub's local model. Job model pins
 win over it, and the frame is inert once the turn ends. A one-message choice is claimed by the
-turn and dropped only when an agent answered (`turn_scope`); a turn the hub starts in the owner's
+turn and dropped only when a model answered (`turn_scope`; a sentence the tool loop writes when it
+stops is not an answer); a turn the hub starts in the owner's
 name runs under `hub_started()` and claims none. A copy of a conversation (`session_branch`,
 `create_continuation`) carries its choices. Use: `docs/SESSION_COMMANDS.md`;
 settings: `docs/FLAGS.md`.

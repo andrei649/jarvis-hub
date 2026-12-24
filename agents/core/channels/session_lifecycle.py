@@ -138,6 +138,17 @@ class ChannelSessionLifecycle:
         return (snapshot.get("session_id") == session and isinstance(snapshot.get("turns"), list)
                 and all(isinstance(turn, dict) and turn.get("role") == "assistant" for turn in snapshot["turns"]))
 
+    def _follow(self, old, new, channel: str, *, once: bool) -> None:
+        """What was set for a chat's conversation goes with the chat to its new session."""
+        if old == self.orch._session_id_default:
+            # H076: the owner's shared conversation goes on elsewhere, so both keep the model
+            # it was set to use; *once* says which of them has the next message.
+            carry_choices(old, new, keep=True, once=once)
+            return
+        from ..session_loops import migrate_session
+
+        migrate_session(str(old), str(new), channel=channel)   # G2: its loop and plan mode too
+
     def reset_requested(self, text: str) -> bool:
         return reset_triggered(self.orch.get_setting, text)
 
@@ -276,16 +287,14 @@ class ChannelSessionLifecycle:
                 self.store.touch(base, now, source.channel, kind)
                 if not (shared and state.generation == 0):
                     self.orch._channel_sessions[base] = selected
-                if (reset and current and selected and current != selected
-                        and current != self.orch._session_id_default):
-                    from ..session_loops import migrate_session
+                if reset and current and selected and current != selected:
+                    from ..orchestrator import current_principal
 
-                    # G2: the chat's loop and plan mode follow it to its new session.
-                    migrate_session(str(current), str(selected), channel=source.channel)
-                elif reset and current and selected and current != selected:
-                    # H076: the owner's shared conversation goes on elsewhere, and this
-                    # chat keeps the model it was set to use.
-                    carry_choices(current, selected, keep=True)
+                    # H076: the owner's own message started the new conversation, so a
+                    # choice made for their next message goes with them. A copy of a
+                    # message Nerva sent is not one.
+                    self._follow(current, selected, source.channel,
+                                 once=text is not None and current_principal().admin is True)
                 yield selected, current, (fresh.text if fresh else "") if explicit else None
 
     async def append(self, source: SessionSource, text: str, *, shared: bool, channel: str | None) -> bool:
@@ -425,10 +434,10 @@ class ChannelSessionLifecycle:
                     await asyncio.shield(session_commands.discard(self.orch, selected))
                     raise
                 self.orch._channel_sessions[base] = selected
-                if actual != self.orch._session_id_default or not prepared.continues:
+                if prepared.continues:
+                    self._follow(actual, selected, source.channel, once=True)
+                else:
                     session_commands.follow(str(actual), str(selected), prepared, channel=source.channel)
-                else:   # H076: the shared conversation goes on elsewhere with the same model
-                    carry_choices(actual, selected, keep=True)
                 if prepared.retry is None:
                     return await session_commands.report(self.orch, selected, prepared)
                 lead = session_commands.retry_lead.set(prepared.lead)
@@ -565,15 +574,10 @@ class ChannelSessionLifecycle:
                         continue    # a turn opened this session directly while we prepared
                     previous = self.selected(state.base, state)
                     self.store.rotate(state.base, now, state.channel, state.kind)
-                    from ..session_loops import migrate_session
-
                     # G2: the next message opens the next generation; the loop and plan
                     # mode are waiting there for it.
-                    if previous != self.orch._session_id_default:
-                        migrate_session(str(previous), generation_key(state.base, state.generation + 1),
-                                        channel=state.channel)
-                    else:
-                        carry_choices(previous, generation_key(state.base, state.generation + 1), keep=True)
+                    self._follow(previous, generation_key(state.base, state.generation + 1),
+                                 state.channel, once=False)
                     self.orch._channel_sessions.pop(state.base, None)
                     rotated += 1
             finally:

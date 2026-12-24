@@ -37,6 +37,7 @@ class ModelServer:
     def __init__(self, name, models):
         self.name, self.models, self.requests = name, list(models), []
         self.thinking = ""
+        self.script = []                           # what the next calls answer; None is a failed call
         self.free = threading.Event()              # cleared: a model that is still working
         self.free.set()
         outer = self
@@ -76,7 +77,9 @@ class ModelServer:
                 if "You give conversations short titles" not in json.dumps(body):   # a helper of the hub's own
                     outer.requests.append(body)
                 outer.free.wait(5)
-                answer = f"answer from {outer.name}"
+                answer = outer.script.pop(0) if outer.script else f"answer from {outer.name}"
+                if answer is None:
+                    return self._json({"error": "model crashed"}, 500)
                 if outer.name == "lm-studio":
                     message = {"role": "assistant", "content": answer, "reasoning_content": outer.thinking}
                     if not body.get("stream"):
@@ -189,6 +192,7 @@ async def hub(running, monkeypatch, tmp_path):
         server.start()
         server.requests.clear()
         server.thinking = ""
+        server.script = []
         server.free.set()
     talk = it.orch.memory.conversation
     for table in (talk.sessions, talk.instances, talk.revisions, talk.foreign_origins):
@@ -300,15 +304,111 @@ async def test_two_conversations_answered_at_once_keep_their_own_models(hub):
     assert set(hub.ollama.models_asked) == {SHARED} and set(hub.lm.models_asked) == {"only-lm"}
 
 
+def session_in(reply):
+    """The conversation a lifecycle command says it leaves you in."""
+    return reply.rsplit("Session: ", 1)[1].split(".", 1)[0]
+
+
 @on_the_hub
-@pytest.mark.parametrize("command", ["/new", "/undo"])
+@pytest.mark.parametrize("command", ["/new", "/undo", "/topic new", "/branch"])
 async def test_a_conversation_that_gets_a_new_id_keeps_its_model_and_personality(hub, command):
     await hub.say(f"/model ollama:{SHARED}")
     await hub.say("/personality concise")
     await hub.say("something to undo")
     reply = await hub.say(command)
-    new = reply.rsplit("Session: ", 1)[1].rstrip(".")
+    new = session_in(reply)
     assert new != "chat-a" and "answer from ollama" in await hub.say("still private", session=new)
+    assert "SESSION PERSONALITY: concise" in hub.last_prompt(hub.ollama)
+
+
+@on_the_hub
+async def test_retry_runs_the_message_again_on_the_model_chosen_for_it(hub, tmp_path):
+    with saved_conversations(hub, tmp_path):
+        await hub.say(f"/model ollama:{SHARED}")
+        await hub.say("the message to send again")
+        await hub.say("/model ollama:only-ollama --once")
+        assert "answer from ollama" in await hub.say("/retry")
+    assert hub.lm.requests == [] and hub.ollama.models_asked == [SHARED, "only-ollama"]
+
+
+@on_the_hub
+async def test_branch_from_chat_leaves_the_one_message_choice_with_the_original(hub):
+    await hub.say(f"/model ollama:{SHARED}")
+    await hub.say("something to copy")
+    await hub.say("/model ollama:only-ollama --once")
+    copy = session_in(await hub.say("/branch"))
+    await hub.say("in the copy", session=copy)
+    await hub.say("the message it was for")
+    await hub.say("and the one after")
+    assert hub.lm.requests == [] and hub.ollama.models_asked == [SHARED, SHARED, "only-ollama", SHARED]
+
+
+class Phone:
+    """The owner's Telegram chat through the hub's own channel door."""
+
+    def __init__(self, hub, monkeypatch, *, shared):
+        self.orch = hub.orch
+        settings = {**hub.orch._runtime_settings, "autonomy.owner_user_ids": [42],
+                    "memory.cross_channel_sessions": shared}
+        monkeypatch.setattr(hub.orch, "_runtime_settings", settings)
+        monkeypatch.setattr(hub.orch, "_channel_sessions", {})
+        monkeypatch.setattr(hub.orch, "_channel_lifecycle", None, raising=False)
+        monkeypatch.setattr(hub.orch, "_channel_principal", lambda *_a: Principal(
+            channel="telegram", sender="42", admin=True, chat="42"))
+        self.sent = []
+
+        async def send(_channel, text, **_kw):
+            self.sent.append(text)
+            return True
+
+        monkeypatch.setattr(hub.orch.channel_manager, "send", send)
+
+    async def say(self, text):
+        self.sent.clear()
+        reply = await self.orch.channel_handler(text, channel="telegram", chat_id=42, sender="42",
+                                                chat_type="private")
+        return " ".join([reply or "", *self.sent])
+
+
+@on_the_hub
+async def test_new_in_a_chat_that_shares_a_conversation_never_makes_two_of_a_one_message_choice(
+        hub, monkeypatch):
+    main = hub.orch._session_id_default
+    await hub.say(f"/model ollama:{SHARED}", session=main)
+    await hub.say("/model ollama:only-ollama --once", session=main)
+    phone = Phone(hub, monkeypatch, shared=True)
+    await phone.say("/new")
+    assert "answer from ollama" in await phone.say("one")          # the person who sent /new goes on here
+    await phone.say("two")
+    assert "answer from ollama" in await hub.say("three", session=main)
+    assert hub.ollama.models_asked == ["only-ollama", SHARED, SHARED]
+
+
+@on_the_hub
+@pytest.mark.parametrize("command", ["/undo", "/branch"])
+async def test_a_chat_that_leaves_a_shared_conversation_keeps_its_model_and_so_does_the_conversation(
+        hub, monkeypatch, command):
+    main = hub.orch._session_id_default
+    phone = Phone(hub, monkeypatch, shared=True)
+    await hub.say(f"/model ollama:{SHARED}", session=main)
+    await hub.say("something said here", session=main)
+    assert session_in(await phone.say(command)) != main
+    assert "answer from ollama" in await phone.say("on the phone")
+    assert "answer from ollama" in await hub.say("on the desktop", session=main)
+    assert hub.lm.requests == []
+
+
+@on_the_hub
+async def test_undo_in_a_chat_keeps_the_model_that_chat_was_set_to(hub, monkeypatch):
+    phone = Phone(hub, monkeypatch, shared=False)
+    await phone.say(f"/model ollama:{SHARED}")
+    await phone.say("/personality concise")
+    await phone.say("something to undo")
+    await phone.say("/model ollama:only-ollama --once")
+    assert "Removed the last exchange" in await phone.say("/undo")
+    await phone.say("one")
+    await phone.say("two")
+    assert hub.lm.requests == [] and hub.ollama.models_asked == [SHARED, "only-ollama", SHARED]
     assert "SESSION PERSONALITY: concise" in hub.last_prompt(hub.ollama)
 
 
@@ -417,6 +517,122 @@ async def test_a_message_stopped_before_its_answer_keeps_its_choice_even_if_the_
     assert "answer from ollama" in await hub.say("a private question", stream=stream)
     assert cloud.wire == []
     assert runtime.RuntimeChoiceStore(tmp_path / "runtime_choices.json").get("once", "chat-a") == {}
+
+
+FAMILY = "what is my family doing on Sunday?"                          # frigga answers, jarvis writes
+BUDGET = "family budget: how much money did the kids spend?"           # frigga and another agent
+
+
+@on_the_hub
+@pytest.mark.parametrize("message, stream, choice", [
+    (FAMILY, False, "/model ollama:only-ollama"),
+    (BUDGET, True, "/model ollama:only-ollama"),
+    (FAMILY, False, "/model ollama:only-ollama --once"),
+    (BUDGET, True, "/model lm-studio:only-lm"),
+    (FAMILY, False, "telegram"),
+], ids=["whole", "two-agents-streamed", "once", "same-server", "channel"])
+async def test_the_chosen_model_also_writes_the_reply_an_agent_that_works_locally_took_part_in(
+        hub, message, stream, choice):
+    who = OWNER
+    if choice == "telegram":
+        who = Principal(channel="telegram", sender="owner", admin=True, chat="7")
+        hub.set("llm", channel_overrides={"telegram": {"provider": "ollama", "model": "only-ollama"}})
+    else:
+        await hub.say(choice)
+    chosen, other = (hub.lm, hub.ollama) if "only-lm" in choice else (hub.ollama, hub.lm)
+    if chosen is hub.ollama:
+        hub.lm.stop()                                   # the hub's own model has no part in this turn
+    assert await hub.say(message, who=who, stream=stream) == f"answer from {chosen.name}"
+    assert other.requests == [] and len(chosen.requests) >= (3 if message == BUDGET else 2)
+    assert {name.split(":")[0] for name in chosen.models_asked} == {
+        "only-lm" if chosen is hub.lm else "only-ollama"}
+    assert "Synthesize the following" in hub.last_prompt(chosen)
+
+
+@on_the_hub
+@both_doors
+async def test_a_reply_a_local_agent_took_part_in_is_never_written_by_a_chosen_cloud_model(hub, stream):
+    cloud = await Cloud().attach(hub.orch)
+    hub.set("llm", chat_cloud_models=True)
+    await hub.say("/model gemini:gemini-2.5-pro")
+    sink, token = open_turn_notices()
+    try:
+        assert await hub.say(FAMILY, stream=stream) == "answer from lm-studio"
+    finally:
+        reset_turn_notices(token)
+    assert cloud.wire == [] and set(hub.lm.models_asked) == {SHARED}
+    said = " ".join(n["text"] for n in sink)
+    assert "frigga answers only on this machine, so gemini:gemini-2.5-pro was not used for its part" in said
+    if not stream:                                      # streamed, frigga's own words are the reply
+        assert "a local model wrote the reply, not gemini:gemini-2.5-pro" in said
+
+
+@on_the_hub
+async def test_howards_own_model_is_named_where_it_is_used_instead_of_the_chosen_one(hub):
+    await hub.say("/model lm-studio:only-lm")
+    assert "howard always works with his own local model" in await hub.say("/model")
+    sink, token = open_turn_notices()
+    owner = bind_turn_principal(OWNER)
+    try:
+        await hub.orch.handle_input("a security question", channel="web", session_id="chat-a",
+                                    agent_override="howard")
+    finally:
+        reset_turn_principal(owner)
+        reset_turn_notices(token)
+    assert any("howard always works with his own local model, so lm-studio:only-lm was not used for his part"
+               in n["text"] for n in sink), sink
+
+
+@on_the_hub
+async def test_a_stop_of_the_tool_loop_is_not_the_answer_a_one_message_choice_was_for(hub, monkeypatch):
+    """The HUD's door with the tool loop on: the loop answers its own deadline in a fixed sentence."""
+    from agents.core import agent_runtime
+
+    cloud = await Cloud().attach(hub.orch)
+    hub.orch.llm_router.set_cloud_fallback_mode("always")
+    hub.set("llm", tool_loop_enabled=True)
+    monkeypatch.setattr(agent_runtime, "WALL_SECONDS_MIN", 0.1)
+    monkeypatch.setattr(hub.orch, "_agent_call_timeout", lambda **_kw: (0.2, "flat"))
+    await hub.say("/model lm-studio:only-lm --once")
+    hub.lm.free.clear()
+    assert "safety deadline" in await hub.say("a private question", stream=True)
+    hub.lm.free.set()
+    monkeypatch.undo()
+    assert "Set for the next message only: model" in await hub.say("/model")
+    assert "answer from lm-studio" in await hub.say("a private question", stream=True)
+    assert cloud.wire == [] and runtime.default_store().get("once", "chat-a") == {}
+
+
+@on_the_hub
+async def test_only_a_model_answer_out_of_the_tool_loop_uses_up_the_choice(hub, monkeypatch):
+    from agents.core.agent_runtime import _APPROVAL_REPLY, AgentToolRuntime
+    from agents.core.tool_loop_result import ToolLoopExitReason, ToolLoopResult
+
+    hub.set("llm", tool_loop_enabled=True)
+    ends = [(reason, "I stopped the tool loop.", False) for reason in ToolLoopExitReason
+            if reason not in (ToolLoopExitReason.MODEL_RESPONSE, ToolLoopExitReason.APPROVAL_REQUIRED)]
+    ends += [(ToolLoopExitReason.APPROVAL_REQUIRED, _APPROVAL_REPLY, False),
+             (ToolLoopExitReason.APPROVAL_REQUIRED, f"It is done.\n\n{_APPROVAL_REPLY}", True),
+             (ToolLoopExitReason.MODEL_RESPONSE, "It is done.", True)]
+    for reason, reply, used in ends:
+        end = ToolLoopResult(reply, reason)
+
+        async def ended(self, _end=end, **_kw):
+            return _end
+
+        monkeypatch.setattr(AgentToolRuntime, "_run_turn", ended)
+        await hub.say("/model lm-studio:only-lm --once")
+        assert await hub.say("a question", stream=True) == reply
+        assert (runtime.default_store().get("once", "chat-a") == {}) is used, (reason, reply)
+
+
+@on_the_hub
+async def test_a_handoff_to_an_agent_whose_model_failed_is_not_an_answer(hub):
+    await hub.say(f"/model ollama:{SHARED} --once")
+    hub.ollama.script = ["[handoff:frigga]", None]
+    await hub.say("hello there")
+    assert len(hub.ollama.requests) == 3 and hub.lm.requests == []
+    assert runtime.default_store().get("once", "chat-a")["model"]["provider"] == "ollama"
 
 
 @on_the_hub

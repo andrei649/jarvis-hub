@@ -274,6 +274,11 @@ async def effective_report(ctx: Any) -> str:
                          f"{runtime.SOURCES[frame.model_source]}")
             if not frame.model:
                 lines.append("A long message, or another agent, may be routed differently.")
+            elif frame.local:
+                lines.append("howard always works with his own local model.")
+            else:
+                lines.append("frigga, ultron and howard work on this machine only: a reply one of "
+                             "them takes part in is written by a local model.")
         if frame.pending:
             lines.append(f"Set for the next message only: {', '.join(sorted(frame.pending))}")
         lines += [_effort_line(frame), _thinking_line(frame),

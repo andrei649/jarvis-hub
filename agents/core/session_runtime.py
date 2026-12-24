@@ -18,7 +18,9 @@ Precedence, narrowest first: the next-message choice, the conversation's own, th
 **What a choice cannot do.** It selects among routes the hub already permits:
 
 - ``frigga``, ``ultron`` and ``howard`` answer locally whatever was chosen, and so does any
-  agent whose policy is ``local``. ``howard`` always keeps his own model.
+  agent whose policy is ``local``. ``howard`` always keeps his own model. A reply one of the
+  three took part in is written by the chosen model when that is local, else by the hub's own
+  local one (``Agent.synthesize``).
 - A cloud model needs the admin setting ``llm.chat_cloud_models`` (off by default), a
   ``llm.cloud_fallback`` that is not ``never``, no ``JARVIS_STRICT_LOCAL``, the provider's
   own setup, and room under the daily spend cap. Each is read again on every turn. The
@@ -292,19 +294,21 @@ class RuntimeChoiceStore(JsonStore):
 
     def migrate(self, old: object, new: object, *, keep: bool = False, once: bool = True) -> bool:
         """A conversation that continues under a new id keeps its choices; with *keep* the
-        old id, which is still in use, keeps them too. Without *once* the next-message choice
-        stays with the old id. The move holds in this process even when it cannot be saved:
-        a conversation pinned to a local model does not lose its pin to a full disk."""
+        old id, which is still in use, keeps them too. The next-message choice is for one
+        message, so it is never copied: it goes to the new id, or without *once* stays with
+        the old one. The move holds in this process even when it cannot be saved: a
+        conversation pinned to a local model does not lose its pin to a full disk."""
         old_key, new_key = _key(old), _key(new)
         with self._lock:
             tables = (self._sessions, self._once) if once else (self._sessions,)
-            moving = [] if keep or not once else [c for c in self._claims if c.key == old_key]
+            moving = [c for c in self._claims if c.key == old_key] if once else []
             if not moving and all(old_key not in table for table in tables):
                 return False
             if self.unreadable:
                 raise RuntimeChoiceError(UNREADABLE)
             for table in tables:
-                row = table.get(old_key) if keep else table.pop(old_key, None)
+                copied = keep and table is self._sessions
+                row = table.get(old_key) if copied else table.pop(old_key, None)
                 if row is not None:
                     table.setdefault(new_key, dict(row))
             for claim in moving:
@@ -352,8 +356,9 @@ def use_store(store: RuntimeChoiceStore | None) -> None:
 
 def carry_choices(old: object, new: object, *, keep: bool = False, once: bool = True) -> None:
     """The conversation *old* continues as *new*: its model, effort and personality follow.
-    A copy (*keep* without *once*) leaves the next-message choice where it was made. Never
-    raises; a choice that could not follow is logged."""
+    With *keep* the old one goes on too and holds them as well, except the next-message
+    choice: that moves, or without *once* stays. Never raises; a choice that could not
+    follow is logged."""
     from .cognition import personality_presets
 
     for move in (lambda: default_store().migrate(old, new, keep=keep, once=once),
@@ -636,14 +641,22 @@ def use_up_once(session: object) -> None:
         _settle(claim, used=True)
 
 
-def note_answer(text: object, session: object) -> None:
+def note_answer(text: object, session: object, call: ModelCall) -> None:
     """An agent's own reply came back from its model."""
     from .llm.base import is_backend_failure_reply
 
     frame = _frame.get()
-    if (frame is not None and str(session or "default") == frame.session and isinstance(text, str)
+    if (frame is not None and not call.stopped
+            and str(session or "default") == frame.session and isinstance(text, str)
             and text.strip() and not is_backend_failure_reply(text.lstrip())):
         frame.answered = True
+
+
+def note_stopped() -> None:
+    """The tool loop ended this call with a sentence of its own, not the model's answer."""
+    call = _answering.get()
+    if call is not None:
+        call.stopped = True
 
 
 def note_no_answer() -> None:
@@ -770,21 +783,42 @@ def chosen_route(router: Any, frame: TurnRuntime) -> tuple[Any, str, str]:
 def route_for(router: Any, agent_id: str) -> tuple[Any, str, str] | None:
     """The route this turn's choice gives *agent_id*, or None: the router's own policy."""
     from .llm.hybrid_router import CLOUD_ONLY_AGENTS, POLICY_LOCAL
+    from .turn_notices import record_turn_notice
 
     frame = current()
-    if frame is None or not frame.model or agent_id == "howard":
+    if frame is None or not frame.model:
+        return None
+    if agent_id == "howard":
+        if frame.label != f"ollama:{router.get_howard_model()}":
+            record_turn_notice("own_model_howard", "howard always works with his own local model, so "
+                                                   f"{frame.label} was not used for his part.")
         return None
     if frame.local:
         if agent_id in CLOUD_ONLY_AGENTS:
             refuse(frame, f"{agent_id} answers only through a cloud model")
-        return chosen_route(router, frame)
-    if router.get_agent_policy(agent_id) == POLICY_LOCAL:
-        from .turn_notices import record_turn_notice
-
-        record_turn_notice(f"local_only_{agent_id}",
-                           f"{agent_id} answers only on this machine, so {frame.label} was not used.")
+    elif router.get_agent_policy(agent_id) == POLICY_LOCAL:
+        record_turn_notice(f"local_only_{agent_id}", f"{agent_id} answers only on this machine, so "
+                                                     f"{frame.label} was not used for its part.")
         return None
-    return chosen_route(router, frame)
+    route = chosen_route(router, frame)
+    if router._models_strict() and not router.is_model_approved(agent_id, route[1]):
+        refuse(frame, f"{agent_id} is not approved to use that model")
+    return route
+
+
+def local_route_for(router: Any, agent_id: str) -> tuple[Any, str, str] | None:
+    """:func:`route_for` where the text must stay on this machine (a reply frigga, ultron or
+    howard took part in): the chosen route when it is a local one, else None."""
+    frame = current()
+    if frame is None or not frame.model:
+        return None
+    if frame.local:
+        return route_for(router, agent_id)
+    from .turn_notices import record_turn_notice
+
+    record_turn_notice("reply_written_locally", "An agent that works only on this machine took part, so "
+                                                f"a local model wrote the reply, not {frame.label}.")
+    return None
 
 
 def check_hold(route: str) -> None:
@@ -856,21 +890,32 @@ def without_current(history: str, text: str) -> str | None:
 
 def note_thinking(text: object) -> None:
     """A local model's own reasoning, kept only for a turn whose owner asked to see it."""
-    frame = current()
-    if (frame is not None and frame.show_thinking and _answering.get() and isinstance(text, str)
+    frame, call = current(), _answering.get()
+    if (frame is not None and frame.show_thinking and call is not None and call.own
+            and isinstance(text, str)
             and text.strip() and sum(map(len, frame.thinking)) <= MAX_THINKING_CHARS):
         frame.thinking.append(text.strip())
 
 
-_answering: ContextVar[bool] = ContextVar("session_runtime_answering", default=False)
+@dataclass(eq=False)
+class ModelCall:
+    """One agent's reply in the making."""
+
+    own: bool = True
+    #: The tool loop stopped it: what came back is the loop's sentence, not the model's.
+    stopped: bool = False
+
+
+_answering: ContextVar[ModelCall | None] = ContextVar("session_runtime_answering", default=None)
 
 
 @contextlib.contextmanager
-def answering(own: bool = True) -> Iterator[None]:
+def answering(own: bool = True) -> Iterator[ModelCall]:
     """The agent's own reply. A helper call (a summary, a title) says *own* is false: its
     reasoning is not shown as the reply's."""
-    token = _answering.set(own)
+    call = ModelCall(own)
+    token = _answering.set(call)
     try:
-        yield
+        yield call
     finally:
         _answering.reset(token)

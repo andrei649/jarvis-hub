@@ -1129,7 +1129,7 @@ class Agent:
               text_usage_scope(None),
               trajectory.capture(agent_id=getattr(self, "id", ""), model=model, system=system,
                                  prompt=prompt) as recorded):
-            with no_think_scope, answering():
+            with no_think_scope, answering() as call:
                 response = await self._generate_response(
                     backend, model, prompt, system, max_tokens, temperature,
                     on_token=on_token, wall_seconds=wall_seconds,
@@ -1178,7 +1178,7 @@ class Agent:
                     # real answer that happens to open with "[".
                     recorded.note_exit("degraded")
                 recorded.finish(response)
-            note_answer(response, sid)   # H076: the choice made for this message is used
+            note_answer(response, sid, call)   # H076: the choice made for this message is used
             return response
 
     def _check_prepared_budget(self, prepared_route, prompt, rendered_system,
@@ -1614,11 +1614,18 @@ class Agent:
                 # RuntimeError: a router that cannot offer a strict-local backend at all
                 # must land in the deterministic join below, never fall through to
                 # select_backend. Fail-open here would recreate the exact hole.
-                backend = self.llm_router.local_backend
-                route_name = "local"
-                local_model = getattr(self.llm_router, "active_model", None)
-                if local_model:
-                    model = local_model
+                #
+                # H076: the local model the owner chose for this turn writes its reply too;
+                # with a cloud model chosen, or none, the hub's own local model does.
+                from .session_runtime import local_route_for
+
+                chosen = local_route_for(self.llm_router, self.id)
+                if chosen is not None:
+                    backend, model, route_name = chosen
+                else:
+                    backend = self.llm_router.local_backend
+                    route_name = "local"
+                    model = getattr(self.llm_router, "active_model", None) or model
                 logger.info(
                     "synthesis pinned local: strict-local contributor(s) %s",
                     sorted(strict_local),

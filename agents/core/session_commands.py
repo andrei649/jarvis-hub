@@ -77,7 +77,8 @@ class Prepared:
     title: str = ""
     branch_from: dict | None = None
     #: The conversation goes on in the new session, so its loop and plan mode go with it.
-    #: A branch leaves the original in use: it takes a copy of plan mode and no loop.
+    #: A branch leaves the original in use: it takes a copy of plan mode and of the model
+    #: choices, and no loop.
     continues: bool = True
 
 
@@ -474,7 +475,7 @@ def _name(checkpoints, sid: str, title: str) -> str:
 
 
 def follow(source: str, target: str, prepared: Prepared, *, channel: str | None = None) -> None:
-    """Take the conversation's loop and plan mode along to its new session."""
+    """Take the conversation's loop, plan mode and model choices along to its new session."""
     if prepared.continues:
         from .session_loops import migrate_session
 
@@ -486,6 +487,10 @@ def follow(source: str, target: str, prepared: Prepared, *, channel: str | None 
     store = plan_mode.default_store()
     if store.is_active(source):
         store.enter(target, owner=True, by="branch")
+    from .session_runtime import carry_choices
+
+    # H076: the copy answers with the same model; a choice for one message stays behind.
+    carry_choices(source, target, keep=True, once=False)
 
 
 def open_refusal(exc) -> str:

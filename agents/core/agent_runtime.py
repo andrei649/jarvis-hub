@@ -811,6 +811,11 @@ class AgentToolRuntime:
             logger.info("tool_loop_exit agent=%r reason=%s", _bounded_identity(agent_id), result.exit_reason.value)
         from .turn_stops import record_runtime_stop
         record_runtime_stop(result.exit_reason)
+        if (result.exit_reason not in (ToolLoopExitReason.MODEL_RESPONSE, ToolLoopExitReason.APPROVAL_REQUIRED)
+                or result.reply.startswith(_APPROVAL_REPLY)):   # an answer may come before the approval line
+            from .session_runtime import note_stopped
+
+            note_stopped()   # H076: this message still waits for its answer
         if result.exit_reason is not ToolLoopExitReason.MODEL_RESPONSE:
             from .turn_outcome import record_agent_observation
 

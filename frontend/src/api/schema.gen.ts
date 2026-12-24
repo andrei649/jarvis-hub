@@ -4572,6 +4572,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/skills/updates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Skill Updates
+         * @description H024 — opt one installed skill out of source updates, or back in (``nerva skills
+         *     opt-out|opt-in NAME``). While it is out, neither its tap, the import pin, the vendored
+         *     catalog nor a commit the owner names replaces its bytes, forced or not (a marketplace
+         *     install is not such an update). The choice is written to disk and belongs to this install:
+         *     removing the skill and installing it again starts opted in. ``skill`` is the folder slug; one that no pinned source installed answers 409 ``no_source``.
+         */
+        post: operations["skill_updates_api_skills_updates_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/skills/imported": {
         parameters: {
             query?: never;
@@ -5324,8 +5348,42 @@ export interface paths {
          * @description Install one skill a tap lists, through ``POST /skills/import``'s own remote import
          *     (exact pin, ``skill.install`` before and after the fetch, governed egress, quarantine).
          *     The vendored catalog keeps its own owner route (``POST /api/skills/catalog/install``).
+         *
+         *     With ``update`` the copy this source installed earlier is moved to the source's current
+         *     commit in place (H024): same import, same gates, quarantined for review again, the
+         *     replaced folder kept outside the skills folder. An edited, opted-out or foreign folder
+         *     refuses it (409).
          */
         post: operations["taps_install_api_skills_taps_install_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/skills/imported/update": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Imported Update
+         * @description H024 — move one installed pinned skill to a commit the owner names, in place (``nerva
+         *     skills update NAME --commit SHA``). It needs no tap, so it works for every folder a pinned
+         *     import can come from, the root of a repository included.
+         *
+         *     The repository is the one the installed copy records; the request cannot name another.
+         *     The hub reads the digests of the skill's files at that commit through governed egress,
+         *     and ``_import_remote`` does the rest as for a tap: ``skill.install`` before and after the
+         *     checked fetch, quarantine for review, an exact copy of the replaced folder. What refuses
+         *     a tap's update (edits, an opt-out, another folder, another commit than ``expected_commit``)
+         *     refuses this one before anything is fetched.
+         */
+        post: operations["imported_update_api_skills_imported_update_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -20724,6 +20782,22 @@ export interface components {
             /** Source Sha256 */
             source_sha256?: string | null;
         };
+        /** ImportedUpdateBody */
+        ImportedUpdateBody: {
+            /** Skill */
+            skill: string;
+            /** Commit */
+            commit: string;
+            /** Expected Commit */
+            expected_commit: string;
+            /** Folder */
+            folder?: string | null;
+            /**
+             * Force
+             * @default false
+             */
+            force: boolean;
+        };
         /** InstallSkillBody */
         InstallSkillBody: {
             /** Name */
@@ -22654,6 +22728,13 @@ export interface components {
             /** Channel */
             channel?: string | null;
         };
+        /** SkillUpdatesBody */
+        SkillUpdatesBody: {
+            /** Skill */
+            skill: string;
+            /** Opted Out */
+            opted_out: boolean;
+        };
         /** SocialActionBody */
         SocialActionBody: {
             /** Platform */
@@ -22965,6 +23046,18 @@ export interface components {
             tap: string;
             /** Skill */
             skill: string;
+            /**
+             * Update
+             * @default false
+             */
+            update: boolean;
+            /** Expected Commit */
+            expected_commit?: string | null;
+            /**
+             * Force
+             * @default false
+             */
+            force: boolean;
         };
         /** TasksResponse */
         TasksResponse: {
@@ -30999,6 +31092,39 @@ export interface operations {
             };
         };
     };
+    skill_updates_api_skills_updates_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SkillUpdatesBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     skills_imported_skills_imported_get: {
         parameters: {
             query?: never;
@@ -32233,6 +32359,39 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["TapInstallBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    imported_update_api_skills_imported_update_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ImportedUpdateBody"];
             };
         };
         responses: {

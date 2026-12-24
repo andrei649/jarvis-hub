@@ -836,9 +836,6 @@ class HybridRouter(LLMRouter):
                 backend, model, route = compatible, self._compatible_model, "cloud-compatible"
         else:
             backend, model, route = chosen
-            if self._models_strict() and not self.is_model_approved(agent_id, model):
-                session_runtime.refuse(session_runtime.current(),
-                                       f"{agent_id} is not approved to use that model")
         session_runtime.check_hold(route)
         return backend, model, route
 
