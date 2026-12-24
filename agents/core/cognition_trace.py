@@ -15,8 +15,6 @@ from __future__ import annotations
 
 import logging
 
-from .security.log_redaction import scrub_credentials
-
 logger = logging.getLogger("jarvis.orchestrator")
 
 
@@ -139,6 +137,8 @@ def update_cognition(orch, text, intent, plugin_data, synthesized,
     # H9.2: persist to tracer ring buffer (defensive — never breaks a request)
     try:
         if orch.tracer is not None:
+            from .security.log_redaction import scrub_credentials
+
             agents_selected = decision.get("agents_selected", [])
             trace_dict = {
                 # H10.24: model, locality, tokens, cost and the calls no price is known for.

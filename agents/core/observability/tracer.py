@@ -14,8 +14,6 @@ import uuid
 from collections import deque
 from typing import Optional
 
-from agents.core.security.log_redaction import scrub_credentials
-
 logger = logging.getLogger("jarvis.tracer")
 
 
@@ -60,6 +58,10 @@ class Tracer:
         entry.setdefault("timings", {})
         entry.setdefault("ok", True)
         entry.setdefault("text_preview", "")
+        from agents.core.security.log_redaction import (
+            scrub_credentials,  # late: security imports the model layer
+        )
+
         for preview in ("text_preview", "output_preview"):      # whoever records it, no credential is kept
             if entry.get(preview):
                 entry[preview] = scrub_credentials(entry[preview])

@@ -15,7 +15,6 @@ from pathlib import Path
 from typing import Optional
 
 from agents.core.paths import data_path
-from agents.core.security.log_redaction import scrub_credentials
 
 from ..persistence import JsonStore
 
@@ -37,6 +36,10 @@ class ReviewQueue(JsonStore):
 
     def flag(self, trace: dict, reason: str = "manual", score: Optional[float] = None) -> dict:
         """Add a trace to the queue (idempotent per trace_id)."""
+        from agents.core.security.log_redaction import (
+            scrub_credentials,  # late: security imports the model layer
+        )
+
         trace = trace if isinstance(trace, dict) else {}
         trace_id = str(trace.get("id") or trace.get("trace_id") or uuid.uuid4().hex[:12])
         with self._lock:
