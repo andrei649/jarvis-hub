@@ -195,7 +195,7 @@ _RESTRICTIVE: dict[str, bool] = {
         | _names("channels", "web_enabled")
         | _names("webhooks", "receiver_enabled")
         | _names("mcp", "server_enabled")
-        | _names("plugins", "weather news stock-quotes cloud-llm telegram gmail google-calendar spotify "
+        | _names("plugins", "weather news stock-quotes reply-pace cloud-llm telegram gmail google-calendar spotify "
                             "apple-health homebridge crm-sync iot-control revenuecat meta-ads postiz")
         | _names("skills", "auto_generate")
         | _names("system", "observer_enabled watchers_enabled error_backlog_sync_enabled"), False),

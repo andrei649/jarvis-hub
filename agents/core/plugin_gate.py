@@ -47,6 +47,9 @@ class PluginManifest:
     #: rail whatever the plugin's network or data scope says; a plugin that does not
     #: declare this gets a refusal, not a route. No shipped plugin declares it yet.
     llm_access: bool = False
+    #: H414: what the plugin hears of the answers in the chats (``stream_observers.py``): "" nothing,
+    #: "counts" when they begin, go on and end, "text" the words too, for a plugin without a network.
+    stream_access: str = ""
 
 
 # Built-in plugin manifests
@@ -328,6 +331,17 @@ BUILTIN_PLUGINS = {
         network_access=NetworkAccess.FULL,
         data_scope=DataScope.PROCESSED,
         agents_served=["all"],
+    ),
+    # H414 — how quickly each model answers: it hears when answers begin and end, never the words.
+    "reply-pace": PluginManifest(
+        id="reply-pace",
+        name="Reply pace",
+        version="0.1.0",
+        description="How long each model takes to begin and how fast it writes, from the answers in your chats",
+        network_access=NetworkAccess.NONE,
+        data_scope=DataScope.LOCAL_ONLY,
+        agents_served=["all"],
+        stream_access="counts",
     ),
     # G14 — the adopted Hermes A2A client tools call the owner's configured peers. The
     # allowlist is empty here and filled at call time with the configured peers' hosts

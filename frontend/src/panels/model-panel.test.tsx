@@ -49,6 +49,7 @@ beforeEach(() => {
       if (path === '/api/admin/settings/llm') return reply(200, hub.settings);
       if (path === '/api/admin/apm') return reply(200, { by_model: hub.models });
       if (path === '/api/models/local') return reply(200, { models: [{ provider: 'ollama', id: 'gemma', available: true }, { provider: 'ollama', id: 'qwen3:8b', available: true }] });
+      if (path === '/api/models/pace') return reply(hub.pace ? 200 : 503, { enabled: true, models: hub.pace });
       if (path === '/api/admin/task-models') return reply(200, hub.taskModels);
       if (path === '/api/llm/moa/presets') return reply(200, { presets: [preset], active: null, recent_runs: [] });
       return reply(404, {});
@@ -65,6 +66,16 @@ const open = async () => { render(<ModelPanel />); return screen.findByRole('gro
 const task = (id) => within(screen.getByTestId(`aux-${id}`));
 
 describe('model panel (H144)', () => {
+  it('says how quickly each model answered in the chats', async () => {
+    hub.pace = [{ model: 'gemma', answers: 34, first_words_ms: 1240, slow_ms: 12500, chars_per_second: 210 },
+      { model: 'only-spoken-once', answers: 1, first_words_ms: 300, slow_ms: 300, chars_per_second: null }];
+    render(<ModelPanel />);
+    const gemma = within(await screen.findByRole('article', { name: 'gemma' }));
+    expect(gemma.getByText('begins after 1.2 s · 210 characters a second').title).toBe('Over its last 34 answers. One in ten took 13 s or longer to begin.');
+    expect(within(screen.getByRole('article', { name: 'only-spoken-once' })).getByText('begins after 0.3 s')).toBeTruthy();
+    expect(within(screen.getByRole('article', { name: 'mystery-70b' })).queryByText(/begins after/)).toBeNull();
+  });
+
   it('is a console page of its own', () => {
     expect(CONSOLE_PANEL_MAP.get('model-panel')?.component).toBe('ModelPanel');
   });

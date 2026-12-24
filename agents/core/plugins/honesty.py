@@ -26,6 +26,7 @@ _KEYLESS: frozenset[str] = frozenset({
     "news",
     "stock-quotes",
     "analytics",
+    "reply-pace",
     # Hermes absorption 5a: the page reader is an egress identity of the search
     # plugin; it needs no key (only the optional HTML parser, which the tool names).
     "webread",

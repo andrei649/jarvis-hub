@@ -25,9 +25,11 @@ from agents.core.env_provenance import load_hub_env
 
 from .env_config import env_str
 from .orchestrator_bindings import bind_external_orchestrator_attribute
+from .plugin_gate import DataScope, NetworkAccess
 from .plugins.oauth import google_grants as _google_grants
 from .plugins.oauth import init_from_env as _oauth_init
 from .plugins.oauth import load_token as _load_token
+from .stream_observers import COUNTS, TEXT
 
 logger = logging.getLogger("jarvis.plugins.manager")
 
@@ -51,6 +53,7 @@ _PLUGIN_CLASSES = {
     "NewsPlugin": "news",
     "OracleBridgePlugin": "oracle_bridge",
     "PostizPlugin": "postiz",
+    "ReplyPacePlugin": "reply_pace",
     "RevenueCatPlugin": "revenuecat",
     "SpotifyPlugin": "spotify_plugin",
     "StockQuotesPlugin": "stock_quotes",
@@ -257,6 +260,20 @@ class PluginManager:
                 except Exception as exc:
                     self._leave_out(key, exc)
 
+    def stream_observers(self) -> list[tuple[str, Any, str]]:
+        """H414: the plugins that hear the answers in the chats now, each with what it may hear. The words only for
+        one that has no network; the gate and the manifest are asked each time."""
+        plugins = getattr(getattr(self._llm_orch, "permission_gate", None), "plugins", None) or {}
+        found = []
+        for key, plugin in list(self.plugins.items()):
+            manifest = plugins.get(_GATE_IDS.get(key, key))
+            access = getattr(manifest, "stream_access", "")
+            if access not in (COUNTS, TEXT) or not manifest.enabled or not callable(getattr(plugin, "on_stream", None)):
+                continue
+            local = manifest.network_access is NetworkAccess.NONE and manifest.data_scope is DataScope.LOCAL_ONLY
+            found.append((manifest.id, plugin, access if local else COUNTS))
+        return found
+
     def _leave_out(self, key: str, exc: Exception) -> None:
         self.plugins.pop(key, None)
         self.failed[key] = f"it stopped with {type(exc).__name__} while it started; the hub's log has the details"
@@ -294,6 +311,7 @@ class PluginManager:
 
         put("weather", lambda: _plugin_class("WeatherPlugin")())
         put("news", lambda: _plugin_class("NewsPlugin")())
+        put("reply-pace", lambda: _plugin_class("ReplyPacePlugin")())
         put("stock-quotes", lambda: _plugin_class("StockQuotesPlugin")())
         def cloud_llm() -> Any:
             from .llm.key_pools import ready_key

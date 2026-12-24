@@ -9697,6 +9697,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/models/pace": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Models Pace
+         * @description H414: how long each model took to begin and how fast it wrote, over its newest answers in the chats.
+         *     Measured by the ``reply-pace`` plugin; empty while that is switched off.
+         */
+        get: operations["models_pace_api_models_pace_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/models/local/switch": {
         parameters: {
             query?: never;
@@ -44360,6 +44381,26 @@ export interface operations {
         };
     };
     models_info_api_models_info_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    models_pace_api_models_pace_get: {
         parameters: {
             query?: never;
             header?: never;

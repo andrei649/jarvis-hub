@@ -98,6 +98,7 @@ from . import session_access  # H435: who may read a kept conversation
 from . import session_runtime  # H076: the model, effort and voice chosen for a turn
 from . import turn_runtime  # H061: who owns a running turn, the cap, what idle chats keep
 from . import agent_overrides  # H260: each agent's own model and on/off switch
+from . import stream_observers  # H414: the plugins that hear an answer while it is written
 from .persistence.shared_file import reading  # H426
 from .plugin_manager import PluginManager  # CLN-2: owns the live-plugin registry + I/O
 from .learning.loop import LearningLoop
@@ -955,20 +956,50 @@ class _ReplyOut:
 
     def __init__(self, on_token: Optional[Callable] = None):
         self.sent = False
+        self.status = "done"
+        self.stream: stream_observers.Stream | None = None      # H414: the plugins that hear this answer
         self.on_token = self._watch(on_token) if on_token else None
+
+    def _saw(self, token) -> None:
+        self.sent = self.sent or bool(token)
+        if self.stream is not None and isinstance(token, str):
+            self.stream.words(token)
 
     def _watch(self, on_token: Callable) -> Callable:
         # A model backend awaits a coroutine function and only calls anything else
         # (llm/base._emit), so the watched one stays what the caller's was.
         if inspect.iscoroutinefunction(on_token):
             async def watched(token):
-                self.sent = self.sent or bool(token)
+                self._saw(token)
                 await on_token(token)
         else:
             def watched(token):
-                self.sent = self.sent or bool(token)
+                self._saw(token)
                 return on_token(token)
         return watched
+
+    @contextmanager
+    def heard(self, orch: "Orchestrator", surface: str):
+        """H414: tell the plugins that listen when this turn's answer begins, goes on and ends."""
+        observers = getattr(orch, "stream_observers", None)
+        if self.on_token is None or observers is None:
+            yield
+            return
+        self.stream = observers.begin(turn=TURN_MARK.get, session=lambda: orch.session_id, surface=surface)
+        token = stream_observers.bind(self.stream)
+        try:
+            yield
+        except asyncio.CancelledError:
+            self.status = "stopped"
+            raise
+        except BaseException:
+            self.status = "failed"
+            raise
+        finally:
+            stream_observers.reset(token)
+            stream, self.stream = self.stream, None
+            if stream is not None:
+                stream.end(self.status)
 
     async def finish(self, reply: str) -> str:
         """*reply*, sent too when the turn has said nothing yet. What was already shown stays:
@@ -1158,6 +1189,7 @@ class Orchestrator:
         self._wire_fact_memory()                                                                 # H447
         # ── end optional components ──
         self.plugin_manager = PluginManager()  # CLN-2: owns the live-plugin registry + I/O
+        self.stream_observers = stream_observers.StreamObservers(self.plugin_manager.stream_observers)
         self.skills = SkillLoader()
         self.skill_importer = SkillImporter()
         # 0.58 (opt-in): attach a version-history ledger so publish/install/uninstall
@@ -5031,11 +5063,14 @@ class Orchestrator:
                                   agent_override: str = None, session_id: str = None,
                                   preload_skills: tuple[str, ...] = ()) -> str:
         out = _ReplyOut(on_token)
-        return await Orchestrator._run_turn(
-            self, text, channel, session_id, preload_skills, out,
-            lambda: self._handle_input_stream(text, channel, out.on_token, agent_override, session_id),
-            lambda retry: self.handle_input_stream(
-                retry.text, channel, out.on_token, agent_override, retry.session_id, preload_skills))
+        with out.heard(self, channel):
+            reply = await Orchestrator._run_turn(
+                self, text, channel, session_id, preload_skills, out,
+                lambda: self._handle_input_stream(text, channel, out.on_token, agent_override, session_id),
+                lambda retry: self.handle_input_stream(
+                    retry.text, channel, out.on_token, agent_override, retry.session_id, preload_skills))
+            out.status = "failed" if is_failed_turn_reply(None, reply) else "done"
+            return reply
 
     async def _handle_input_stream(self, text: str, channel: str = "voice", on_token: Callable = None,
                                    agent_override: str = None, session_id: str = None) -> str:
@@ -5363,6 +5398,7 @@ class Orchestrator:
                             agent_id=getattr(agent, "id", None) or agent_id,
                             context_window=(effective_window.authoritative_tokens()
                                             if effective_window is not None else None)):
+                        stream_observers.answering(agent_id, model)      # H414
                         try:
                             response = await agent.generate_response(
                                 backend=guarded_backend,
@@ -5409,6 +5445,7 @@ class Orchestrator:
                     self._last_models[agent_id] = alternatives[agent_id].model
                     # Another model that answered instead is not the endpoint's call.
                     self._last_endpoints[agent_id] = None
+                    stream_observers.answered(alternatives[agent_id].model)
                     prompt, cached_tok = uncached_prompt or prompt, 0
                 self._last_latencies[agent_id] = (time.perf_counter() - t_s0) * 1000
                 # DRA-24: the real size of the request that just went out. With a cache

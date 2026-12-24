@@ -246,6 +246,15 @@ async def models_info():
     return nocache_json({"enabled": True, "models": reg.all(), "stats": reg.stats()})
 
 
+@router.get("/api/models/pace", dependencies=[Depends(admin_guard)])
+async def models_pace():
+    """H414: how long each model took to begin and how fast it wrote, over its newest answers in the chats.
+    Measured by the ``reply-pace`` plugin; empty while that is switched off."""
+    orch = get_orch()
+    plugin = orch.plugins.get("reply-pace") if orch is not None else None
+    return nocache_json({"enabled": plugin is not None, "models": plugin.summary() if plugin is not None else []})
+
+
 class LocalModelSwitch(BaseModel):
     model: str = Field(..., min_length=1)
     provider: Literal["lm-studio", "ollama"] | None = None

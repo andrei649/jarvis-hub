@@ -44,7 +44,9 @@ type AuxView = { revision: string; active_model: string | null; tasks: AuxTask[]
 type ModelRow = { model: string; runs: number; input_tokens: number; output_tokens: number; cost_usd: number; unpriced_calls?: number };
 type LocalModel = { provider: string; id: string; available: boolean };
 type Main = { provider: string; model: string; label: string };
-type Loaded = { aux: AuxView; main: Main[]; usage: ModelRow[]; local: LocalModel[] };
+/** How a model answered in the chats (H414): the wait for the first words, and the speed after them. */
+type Pace = { model: string; answers: number; first_words_ms: number; slow_ms: number; chars_per_second: number | null };
+type Loaded = { aux: AuxView; main: Main[]; usage: ModelRow[]; local: LocalModel[]; pace: Pace[] };
 
 const TASK_LABELS: Record<string, [string, string]> = {
   session_title: ['Conversation titles', 'Titluri de conversații'],
@@ -58,6 +60,7 @@ const TASK_LABELS: Record<string, [string, string]> = {
   vision: ['Reading images', 'Citirea imaginilor'],
 };
 const figure = (n: number) => Number(n || 0).toLocaleString('en-US');
+const seconds = (ms: number) => `${(Number(ms || 0) / 1000).toFixed(ms < 9950 ? 1 : 0)} s`;
 export const usd = (n: number) => `$${Number(n || 0).toFixed(Number(n) > 0 && Number(n) < 0.01 ? 6 : 2)}`;
 
 export function Egress({ ro }: { ro: boolean }) {
@@ -129,16 +132,17 @@ export function ModelPanel() {
     if (demo) return null;
     const ticket = ++sequence.current;
     try {
-      const [aux, settings, apm, local] = await Promise.all([
+      const [aux, settings, apm, local, pace] = await Promise.all([
         apiGet<AuxView>(AUX, { admin: true }),
         apiGet<any>('/api/admin/settings/llm', { admin: true }),
         apiGet<any>('/api/admin/apm', { admin: true }),
         apiGet<any>('/api/models/local', { admin: true }).catch(() => ({ models: [] })),
+        apiGet<any>('/api/models/pace', { admin: true }).catch(() => ({ models: [] })),
       ]);
       if (ticket !== sequence.current) return aux;
       if (!Array.isArray(aux?.tasks) || !Array.isArray(aux?.providers)) throw new Error('unexpected answer');
       setData({ aux, main: mainRows(settings, aux.active_model), usage: arr(apm, 'by_model'),
-        local: arr(local, 'models').filter((m: any) => m && typeof m.id === 'string') });
+        local: arr(local, 'models').filter((m: any) => m && typeof m.id === 'string'), pace: arr(pace, 'models') });
       setUnread('');
       return aux;
     } catch (err) {
@@ -165,7 +169,7 @@ export function ModelPanel() {
       : <p role="status">{t('Loading…', 'Se încarcă…')}</p>}
   </Card>;
 
-  const { aux, main, usage, local } = data;
+  const { aux, main, usage, local, pace } = data;
   const label = (task: string) => t(...(TASK_LABELS[task] || [task, task]));
   const task = aux.tasks.find((row) => row.task === role) || null;
   const choices = aux.providers.filter((p) => (role === 'vision' ? p.vision : p.text) && (!task || task.cloud_allowed));
@@ -245,7 +249,7 @@ export function ModelPanel() {
   };
   main.forEach((m) => add(m.model, m.provider === LOCAL ? t('main', 'principal') : `${t('main', 'principal')} · ${m.label}`, m.provider !== LOCAL));
   aux.tasks.forEach((row) => add(row.model, label(row.task), row.egress));
-  const names = [...new Set([...usage.map((r) => r.model), ...jobs.keys()])];
+  const names = [...new Set([...usage.map((r) => r.model), ...jobs.keys(), ...pace.map((p) => p.model)])];
   const needsModel = role === 'main' || (cloud && !fallback && !(role === 'vision' && provider === 'deepinfra'));
   const canSave = !busy && !locked && (!needsModel || !!model.trim()) && (!task || !cloud || agreed);
 
@@ -334,6 +338,9 @@ export function ModelPanel() {
             <div style={note}>{row
               ? `${figure(row.input_tokens)} ${t('in', 'intrare')} · ${figure(row.output_tokens)} ${t('out', 'ieșire')} · ${figure(row.runs)} ${t('calls', 'apeluri')}`
               : t('no recorded use', 'nicio utilizare înregistrată')}</div>
+            {pace.filter((p) => p.model === id).map((p) => <div key="pace" style={note}
+              title={t(`Over its last ${p.answers} answers. One in ten took ${seconds(p.slow_ms)} or longer to begin.`, `Din ultimele ${p.answers} răspunsuri. Unul din zece a început după ${seconds(p.slow_ms)} sau mai târziu.`)}>
+              {t(`begins after ${seconds(p.first_words_ms)}`, `începe după ${seconds(p.first_words_ms)}`)}{p.chars_per_second != null && ` · ${figure(p.chars_per_second)} ${t('characters a second', 'caractere pe secundă')}`}</div>)}
             {row && <div style={note}>{usd(row.cost_usd)}{Number(row.unpriced_calls || 0) > 0 && ` + ${figure(row.unpriced_calls!)} ${t('calls without a price', 'apeluri fără preț')}`}</div>}
             <label style={note}>{t('Use as', 'Folosește ca')}{' '}
               <select aria-label={`${t('Use as', 'Folosește ca')} · ${id}`} value="" onChange={(e) => useAs(id, e.target.value)}>
