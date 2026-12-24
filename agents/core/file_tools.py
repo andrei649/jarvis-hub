@@ -969,6 +969,17 @@ def _atomic_write(target: Path, data: bytes, *, mode: int | None = None) -> None
 
 # ── the tools ────────────────────────────────────────────────────────────────
 
+def patch_new_text(args: Mapping[str, Any]) -> str:
+    """Every line a ``file_patch`` call would put into the file, for a look before it runs."""
+    if isinstance(args.get("patch"), str) and args["patch"].strip():
+        hunks: list[Any] = _parse_v4a_hunks(args["patch"])
+    elif isinstance(args.get("patches"), list) and args["patches"]:
+        hunks = args["patches"]
+    else:
+        hunks = [args]
+    return "\n".join(str(hunk["new_text"]) for hunk in hunks)
+
+
 def _parse_v4a_hunks(patch_text: str) -> list[dict[str, Any]]:
     """H304: parse V4A ``*** Begin Patch`` / ``@@`` hunks into ``{old_text, new_text}`` pairs."""
     lines = patch_text.splitlines()
@@ -3703,6 +3714,7 @@ def register_file_tools(
     *,
     enabled: bool | None = None,
     mutation_intake: Callable[[str, str, dict, Mapping[str, Any] | None], int] | None = None,
+    mutation_review: Callable[[str, int], Awaitable[dict | None]] | None = None,
 ) -> list[str]:
     """Register the five file tools on a ToolRPC server. Default-off: returns
     ``[]`` without touching the server unless ``JARVIS_FILE_TOOLS`` is on (or
@@ -3730,16 +3742,30 @@ def register_file_tools(
 
     from .tool_recovery import reviewed_read
 
+    def _noted(tools, args: Mapping[str, Any]) -> None:
+        """H066 — say which file this turn reads, links followed now, before it is read. One
+        that does not resolve in the scope (a spilled result, no root) is one nobody knows."""
+        from .llm.auxiliary_routes import note_file
+
+        try:
+            path = args.get("path")
+            note_file(str(tools.scope.resolve(path) if path is not None else tools.scope.roots[0]))
+        except (FileScopeError, IndexError, TypeError):
+            note_file("")
+
     @reviewed_read
     async def _read(args: dict) -> dict:
+        _noted(_current_instance(), args)
         return await _current_instance().read_file(args)
 
     @reviewed_read
     async def _list(args: dict) -> dict:
+        _noted(_current_instance(), args)
         return await _current_instance().list_dir(args)
 
     @reviewed_read
     async def _search(args: dict) -> dict:
+        _noted(_current_instance(), args)
         return await _current_instance().search_files(args)
 
     async def _in_recorded_tree(args: dict, run):
@@ -3760,10 +3786,18 @@ def register_file_tools(
         # Reached only through ToolRPCServer.execute after durable approval
         # (gated tools never run inline from handle()), and only after that
         # execute matched the call's H506 class against the approved card.
-        return await _in_recorded_tree(args, lambda tools, call: tools.write_file(call, approved=True))
+        async def run(tools, call):
+            _noted(tools, call)
+            return await tools.write_file(call, approved=True)
+
+        return await _in_recorded_tree(args, run)
 
     async def _patch(args: dict) -> dict:
-        return await _in_recorded_tree(args, lambda tools, call: tools.patch_file(call, approved=True))
+        async def run(tools, call):
+            _noted(tools, call)
+            return await tools.patch_file(call, approved=True)
+
+        return await _in_recorded_tree(args, run)
 
     async def _delete(args: dict) -> dict:
         return await _in_recorded_tree(args, lambda tools, call: tools.delete_file(call, approved=True))
@@ -3789,6 +3823,15 @@ def register_file_tools(
 
         return intake
 
+    def _gated_review(name: str):
+        async def review(actor: str, args: dict, task_id: int) -> dict | None:
+            # H066: an edit the owner's timed permission covers has its result in this turn.
+            return await mutation_review(name, task_id)
+
+        return review
+
+    reviewed = ("file_write", "file_patch") if mutation_intake and mutation_review else ()
+
     handlers = {
         "file_read": _read, "file_list": _list, "file_search": _search,
         "file_write": _write, "file_patch": _patch, "file_delete": _delete,
@@ -3809,6 +3852,7 @@ def register_file_tools(
             trusted_execution=spec["trusted_execution"],
             classifier=classifiers.get(name),
             gated_intake=_gated_intake(name) if mutation_intake is not None and spec["gated"] else None,
+            gated_review=_gated_review(name) if name in reviewed else None,
             # H399 — a mutation runs alone: a read of the same path in the same step
             # must see it either wholly before or wholly after, never mid-write.
             parallel_safe=False if spec["gated"] else None,

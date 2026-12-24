@@ -77,6 +77,17 @@ describe('PermissionsPanel — the consent ledger is live', () => {
     expect(screen.getByText('SEED')).toBeTruthy();
   });
 
+  it('shows a timed file permission by its folder, chat and end, also while the ledger flag is off', async () => {
+    const timed = { ...ACTIVE, id: 'g9', surface: 'chat_file_edits', key: 'f'.repeat(64), scope: 'session', expires_at: 1_700_000_900,
+      terms: { folder: '/srv/files/notes', chat: 'Garden plan', session_id: 'chat-a', minutes: 15 } };
+    mockFetch({ '/api/permissions': { ...PAYLOAD, enabled: false, grants: [timed] } });
+    render(<PermissionsPanel />);
+    const row = await waitFor(() => screen.getByText(/\/srv\/files\/notes/));
+    expect(row.textContent).toBe(`/srv/files/notes · chat “Garden plan” · ends ${new Date(1_700_000_900_000).toLocaleString()}`);
+    expect(screen.getByRole('status').textContent).toContain('except the timed file permissions below');
+    expect(screen.getByText('revoke')).toBeTruthy();
+  });
+
   it('POSTs the revoke for the active row only; never rows are locked', async () => {
     const fn = mockFetch({ '/api/permissions/g1/revoke': { ok: true, grant: { ...ACTIVE, status: 'revoked' } }, '/api/permissions': PAYLOAD });
     render(<PermissionsPanel />);

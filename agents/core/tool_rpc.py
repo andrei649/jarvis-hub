@@ -969,6 +969,7 @@ class ToolRPCServer:
             record_tool_refused()
             return {"ok": False, "reason": reason, "tool": name, **extra}
 
+        from .llm.auxiliary_routes import note_tool_answer
         from .turn_runtime import run_stopped
 
         if run_stopped():
@@ -1110,6 +1111,7 @@ class ToolRPCServer:
                             return {"ok": False, "reason": "registration_changed", "tool": name,
                                     "task_id": task_id}
                         if type(reviewed) is dict:
+                            note_tool_answer(name, reviewed)
                             return reviewed
                 # The caller of the *turn* only ever sees the loop's prose reply, so
                 # the id is noted here too — where it is known — for the collector the
@@ -1212,6 +1214,8 @@ class ToolRPCServer:
                     "quarantine_reason": q_verdict["reason"],
                 }
 
+        # Before the handler, not after: a script that calls tools writes files while it runs.
+        note_tool_answer(name, None)
         try:
             if attempt:
                 attempt.dispatch(spec["handler"])

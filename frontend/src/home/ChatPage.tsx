@@ -37,7 +37,8 @@ type ChatPageCommon = {
 
 export type ChatPageProps = ChatPageCommon & (
   | { variant: 'chat'; page: RoutePage; attention: Attention; onFind: (filter?: 'panels') => void }
-  /** `notices`: the window's own notices (safe mode, demo, failed actions), under the running head. */
+  /** `notices`: the window's own notices (safe mode, demo, failed actions, a running permission for
+   *  file edits), under the running head. */
   | { variant: 'floating'; notices?: React.ReactNode }
 );
 

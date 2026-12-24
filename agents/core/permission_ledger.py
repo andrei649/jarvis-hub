@@ -23,6 +23,11 @@ Governance (MOONSHOT §5 — capability growth only through approval):
   revoked.
 * ``session`` grants die with the process: a new ledger instance expires every
   session grant recorded under a previous boot id.
+* ``chat_file_edits`` (H066, H192) is the one timed mode: file writes and patches run
+  without asking in ONE chat, inside ONE folder, for 15, 30 or 60 minutes from the
+  owner's approval. The row carries those terms and its expiry; its key is the digest of
+  the terms. Whether a given edit is covered is decided in ``autonomy/chat_edits.py``;
+  ``check()`` never answers ``allow`` for it, because the key alone does not name an edit.
 * ``once`` grants are consumed by exactly one required check that answers ``allow``.
 * ``os_input`` grants mint a *restore token* kept in the SecretStore (never in the
   SQLite row), so an input driver can re-arm consent after a restart only with the
@@ -52,6 +57,7 @@ import time
 import uuid
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -68,9 +74,20 @@ logger = logging.getLogger("jarvis.permissions")
 KIND = "permission.grant"
 FLAG = "JARVIS_PERMISSION_LEDGER"
 
-SURFACES = ("app", "site", "os_input", "file_root", "terminal_target", "session_command", "skill_switch")
+SURFACES = ("app", "site", "os_input", "file_root", "terminal_target", "session_command", "skill_switch",
+            "chat_file_edits")
 SCOPES = ("once", "session", "always", "never")
 REQUESTABLE_SCOPES = ("once", "session", "always")
+
+#: The timed mode: file edits in one chat, inside one folder, without asking.
+CHAT_EDITS = "chat_file_edits"
+#: How long the owner may allow it for. There is no "until I say so".
+CHAT_EDIT_MINUTES = (15, 30, 60)
+#: What it covers. A delete, a command, a message or anything else still asks.
+CHAT_EDIT_TOOLS = ("file_write", "file_patch")
+#: Edits a minute; the next one asks. Below the ten at which the hub-wide loop breaker
+#: (``kernel/budget.py``) stops every action until the owner resets it.
+CHAT_EDITS_PER_MINUTE = 8
 
 GRANT_STATUSES = ("active", "consumed", "revoked", "expired", "never")
 # Strict transition table: a row may only move along these edges.
@@ -84,7 +101,8 @@ _TRANSITIONS: dict[str, frozenset[str]] = {
 
 # Deciders that are machines, never humans. A task carrying one of these in
 # ``decided_by`` was auto-decided by policy and must not widen a grant.
-MACHINE_DECIDERS = frozenset({"policy", "system", "kernel", "auto", "worker", "scheduler", ""})
+MACHINE_DECIDERS = frozenset({"policy", "system", "kernel", "auto", "worker", "scheduler", "",
+                              "session_grant"})
 HUMAN_DECISIONS = frozenset({"accept", "approve", "edit"})
 
 _MAX_KEY = 512
@@ -222,7 +240,7 @@ def normalize_key(surface: str, key: Any) -> str:
     for sites, lowercase basename without ``.exe/.app`` for apps, ``~``/slash
     normalised path for file roots, exact lowercase SHA-256 hex for session
     commands, stripped lowercase text otherwise. Invalid keys return ``""``."""
-    if surface in ("session_command", "skill_switch"):
+    if surface in ("session_command", "skill_switch", CHAT_EDITS):
         return key if isinstance(key, str) and re.fullmatch(r"[0-9a-f]{64}", key) else ""
     text = str(key or "").strip()
     if not text or len(text) > _MAX_KEY:
@@ -286,6 +304,46 @@ def default_denied(surface: str, key: Any) -> DenyRule | None:
     return None
 
 
+# ── the timed mode's terms ───────────────────────────────────────────────────
+
+#: Every term and its longest value. The title of the approval card says them in full, so
+#: a folder too long to be read there is refused rather than cut.
+_CHAT_EDIT_TEXT = {"session_id": 256, "session_instance": 128, "principal": 256,
+                   "folder": 300, "chat": 120, "mode": 8}
+
+
+def valid_chat_edit_terms(terms: Any) -> bool:
+    """Whether *terms* are exactly one chat, one folder, the two tools and a listed time."""
+    if not isinstance(terms, Mapping) or set(terms) != {*_CHAT_EDIT_TEXT, "tools", "minutes"}:
+        return False
+    for name, limit in _CHAT_EDIT_TEXT.items():
+        value = terms[name]
+        if not isinstance(value, str) or len(value) > limit or not value.isprintable():
+            return False
+        if not value and name != "chat":
+            return False
+    return (terms["mode"] in ("auto", "ask")
+            and type(terms["minutes"]) is int and terms["minutes"] in CHAT_EDIT_MINUTES
+            and isinstance(terms["tools"], (list, tuple)) and tuple(terms["tools"]) == CHAT_EDIT_TOOLS)
+
+
+def chat_edit_key(terms: Mapping[str, Any]) -> str:
+    """The grant key: a digest of every term, so none can change after the owner read it."""
+    return _fingerprint(terms)
+
+
+def _time_left(minutes: int, human_decision: Mapping[str, Any], now: float) -> float:
+    """Seconds a timed grant still has: its time starts when the owner approved the card, not
+    when a held or restarted hub gets round to applying it. An unreadable moment leaves none."""
+    try:
+        decided = datetime.fromisoformat(human_decision["at"])
+        if decided.tzinfo is None:
+            return 0.0
+        return minutes * 60 - max(0.0, now - decided.timestamp())
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return 0.0
+
+
 # ── contract ─────────────────────────────────────────────────────────────────
 
 def _permission_grant_contract() -> ContractTemplate:
@@ -315,8 +373,17 @@ def _permission_grant_contract() -> ContractTemplate:
                 "scope-requestable",
                 lambda view, _now: view.get("scope") in REQUESTABLE_SCOPES
                 and (view.get("surface") != "session_command" or view.get("scope") == "always")
-                and (view.get("surface") != "skill_switch" or view.get("scope") == "once"),
+                and (view.get("surface") != "skill_switch" or view.get("scope") == "once")
+                and (view.get("surface") != CHAT_EDITS or view.get("scope") == "session"),
                 reason="scope_not_requestable",
+            ),
+            predicate(
+                "terms-bound",
+                lambda view, _now: (
+                    valid_chat_edit_terms(view.get("terms"))
+                    and view.get("key") == chat_edit_key(view["terms"])
+                    if view.get("surface") == CHAT_EDITS else view.get("terms") is None),
+                reason="invalid_terms",
             ),
             predicate(
                 "requested-by",
@@ -372,6 +439,9 @@ class Grant:
     updated_at: float
     reason: str = ""
     fingerprint: str = ""
+    #: Only a timed grant has these two; both are part of the fingerprint.
+    expires_at: float | None = None
+    terms: str = ""
 
     def __post_init__(self) -> None:
         if self.surface not in SURFACES:
@@ -384,6 +454,8 @@ class Grant:
             raise ValueError("never scope and never status go together")
         if not self.key:
             raise ValueError("grant key is required")
+        if (self.surface == CHAT_EDITS) != (self.expires_at is not None and bool(self.terms)):
+            raise ValueError("a timed grant needs its expiry and terms, no other grant has them")
         expected = _fingerprint(self.identity())
         if self.fingerprint and self.fingerprint != expected:
             raise ValueError("grant fingerprint mismatch")
@@ -391,7 +463,9 @@ class Grant:
             object.__setattr__(self, "fingerprint", expected)
 
     def identity(self) -> dict[str, Any]:
+        timed = {"expires_at": self.expires_at, "terms": self.terms} if self.terms else {}
         return {
+            **timed,
             "id": self.id,
             "surface": self.surface,
             "key": self.key,
@@ -411,7 +485,12 @@ class Grant:
             "reason": self.reason,
             "fingerprint": self.fingerprint,
             "immutable": self.scope == "never",
+            "expires_at": self.expires_at,
+            "terms": self.terms_dict(),
         }
+
+    def terms_dict(self) -> dict[str, Any] | None:
+        return json.loads(self.terms) if self.terms else None
 
 
 def _v1(conn: sqlite3.Connection) -> None:
@@ -465,7 +544,24 @@ def _v2(conn: sqlite3.Connection) -> None:
     )
 
 
-MIGRATIONS = [_v1, _v2]
+def _v3(conn: sqlite3.Connection) -> None:
+    # The timed mode (H066, H192): when it ends, what it covers, and which task used it.
+    there = {row[1] for row in conn.execute("PRAGMA table_info(grants)")}
+    if "expires_at" not in there:
+        conn.execute("ALTER TABLE grants ADD COLUMN expires_at REAL")
+    if "terms" not in there:
+        conn.execute("ALTER TABLE grants ADD COLUMN terms TEXT NOT NULL DEFAULT ''")
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS grant_uses (
+            task_id     INTEGER PRIMARY KEY,
+            task_birth  TEXT NOT NULL,
+            grant_id    TEXT NOT NULL,
+            used_at     REAL NOT NULL
+        )"""
+    )
+
+
+MIGRATIONS = [_v1, _v2, _v3]
 
 
 # ── the ledger ───────────────────────────────────────────────────────────────
@@ -496,12 +592,17 @@ class PermissionLedger:
         secret_store: Any | None = None,
         enabled: bool | None = None,
         clock: Callable[[], float] = time.time,
+        monotonic: Callable[[], float] = time.monotonic,
     ) -> None:
         self.path = Path(path) if path is not None else data_path(_DEFAULT_DB)
         self._authorizer = authorizer
         self._secret_store = secret_store
         self._enabled_override = enabled
         self._clock = clock
+        self._monotonic = monotonic
+        # A timed grant also ends on this process's monotonic clock: setting the
+        # computer's time back cannot lengthen it.
+        self._deadlines: dict[str, float] = {}
         self._lock = threading.Lock()
         self.boot_id = uuid.uuid4().hex
         if str(self.path) != ":memory:":
@@ -554,6 +655,8 @@ class PermissionLedger:
             updated_at=row["updated_at"],
             reason=row["reason"],
             fingerprint=row["fingerprint"],
+            expires_at=row["expires_at"],
+            terms=row["terms"],
         )
 
     def _audit(
@@ -625,7 +728,7 @@ class PermissionLedger:
         grant of this boot, or an unconsumed ``once`` grant (consumed here,
         exactly once) allow; otherwise ``ask``.
         """
-        if not self.enabled:
+        if not self.enabled and surface != CHAT_EDITS:
             return "allow"
         return self.check_required(surface, key, now=now)
 
@@ -643,6 +746,8 @@ class PermissionLedger:
             return "deny"
         if default_denied(surface, norm) is not None:
             return "deny"
+        if surface == CHAT_EDITS:
+            return "ask"   # the key does not name an edit; see chat_edits.py
         with self._lock:
             if self._never_row(surface, norm) is not None:
                 return "deny"
@@ -693,8 +798,82 @@ class PermissionLedger:
             q += " WHERE status IN ('active', 'never')"
         q += " ORDER BY created_at DESC LIMIT ?"
         with self._lock:
+            self._expire_timed()
             rows = self._conn.execute(q, (int(limit),)).fetchall()
         return [self._row_to_grant(r) for r in rows]
+
+    # ── the timed mode ────────────────────────────────────────────────────
+
+    def _timed_live(self, grant: Grant) -> bool:
+        """Whether a timed grant still runs: this boot, and neither clock past its end."""
+        now, deadline = self._now(), self._deadlines.get(grant.id)
+        return (grant.status == "active" and grant.boot_id == self.boot_id
+                and grant.expires_at is not None and now < grant.expires_at
+                and deadline is not None and self._monotonic() < deadline)
+
+    def _expire_timed(self, *, commit: bool = True) -> list[Grant]:
+        """End every timed grant whose time is up; the ones still running. Caller holds
+        ``self._lock`` (and passes ``commit=False`` inside its own transaction). A row that
+        does not read back as it was written is not running."""
+        live, ended = [], False
+        for row in self._conn.execute(
+                "SELECT * FROM grants WHERE surface=? AND status='active' ORDER BY created_at ASC",
+                (CHAT_EDITS,)).fetchall():
+            try:
+                grant = self._row_to_grant(row)
+            except ValueError:
+                logger.warning("a timed permission row does not match its fingerprint; it is not used")
+                continue
+            if self._timed_live(grant):
+                live.append(grant)
+            elif grant.boot_id == self.boot_id:
+                self._transition(grant, "expired", actor="clock", detail="time is up")
+                self._deadlines.pop(grant.id, None)
+                ended = True
+        if ended and commit:
+            self._conn.commit()
+        return live
+
+    def chat_edit_grants(self) -> list[Grant]:
+        """The timed grants running now, oldest first."""
+        with self._lock:
+            return self._expire_timed()
+
+    def record_chat_edit(self, grant_id: str, *, task_id: int, task_birth: str, target: str) -> bool:
+        """Write down that *task_id* runs under *grant_id*, if the grant still runs and
+        the last minute has room for one more edit."""
+        with self._lock:
+            grant = next((g for g in self._expire_timed() if g.id == grant_id), None)
+            if grant is None or self._conn.execute(
+                    "SELECT COUNT(*) FROM grant_uses WHERE used_at > ?",
+                    (self._now() - 60,)).fetchone()[0] >= CHAT_EDITS_PER_MINUTE:
+                return False
+            added = self._conn.execute(
+                "INSERT OR IGNORE INTO grant_uses (task_id, task_birth, grant_id, used_at)"
+                " VALUES (?, ?, ?, ?)", (task_id, task_birth, grant_id, self._now()))
+            if added.rowcount == 1:
+                self._audit("grant.used", grant_id=grant.id, surface=grant.surface, key=grant.key,
+                            scope=grant.scope, actor=CHAT_EDITS, task_id=task_id, detail=target)
+            self._conn.commit()
+            return added.rowcount == 1
+
+    def chat_edit_used(self, task_id: int, task_birth: str) -> Grant | None:
+        """The running grant *task_id* was let through by, or ``None`` once it ended."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT grant_id FROM grant_uses WHERE task_id=? AND task_birth=?",
+                (task_id, task_birth)).fetchone()
+            if row is None:
+                return None
+            return next((g for g in self._expire_timed() if g.id == row["grant_id"]), None)
+
+    def denied_path(self, path: Path) -> bool:
+        """Whether a file root rule, built in or the owner's, forbids *path* or a folder above it."""
+        if default_denied("file_root", str(path)) is not None:
+            return True
+        with self._lock:
+            return any(self._never_row("file_root", normalize_key("file_root", str(part))) is not None
+                       for part in (path, *path.parents))
 
     def audit_rows(self, limit: int = 100) -> list[dict[str, Any]]:
         with self._lock:
@@ -747,6 +926,7 @@ class PermissionLedger:
         agent: str = "jarvis",
         reason: str = "",
         title: str | None = None,
+        terms: Mapping[str, Any] | None = None,
     ) -> int:
         """Ask the owner to widen a grant. Returns the durable task id.
 
@@ -766,6 +946,8 @@ class PermissionLedger:
             "risk_tier": int(RiskTier.EXTERNAL),
             "reversible": True,
         }
+        if terms is not None:
+            payload["terms"] = dict(terms)
         decision = PERMISSION_GRANT_CONTRACT.evaluate(payload, now=self._now())
         if not decision.admissible:
             raise PermissionRequestError(decision.reason or "contract_denied")
@@ -840,10 +1022,14 @@ class PermissionLedger:
         authority = {
             "surface": str(surface), "key": norm, "scope": scope,
             "requested_by": requested_by, "granted_by": decided_by, "reason": reason,
+            "terms": _canonical(payload["terms"]) if surface == CHAT_EDITS else "",
         }
         authority_hash = _fingerprint(authority)
         payload_hash = _fingerprint(view)
         now = self._now()
+        left = _time_left(payload["terms"]["minutes"], human_decision, now) if surface == CHAT_EDITS else None
+        if left is not None and left <= 0:
+            return {"status": "refused", "reason": "approval_expired"}
         grant = Grant(
             id=uuid.uuid4().hex,
             surface=str(surface),
@@ -857,6 +1043,8 @@ class PermissionLedger:
             created_at=now,
             updated_at=now,
             reason=reason,
+            expires_at=None if left is None else now + left,
+            terms=authority["terms"],
         )
         replayed = False
         with self._lock:
@@ -893,6 +1081,9 @@ class PermissionLedger:
                         self._conn.rollback()
                         return {"status": "refused", "reason": "never_entry"}
                     else:
+                        if grant.surface == CHAT_EDITS:
+                            self._supersede_chat_edits(payload["terms"]["session_id"], decided_by)
+                            self._deadlines[grant.id] = self._monotonic() + left
                         self._insert(grant)
                         self._audit(
                             "grant.applied",
@@ -911,7 +1102,7 @@ class PermissionLedger:
                 if grant.task_id != task_id or _fingerprint({
                     "surface": grant.surface, "key": grant.key, "scope": grant.scope,
                     "requested_by": grant.requested_by, "granted_by": grant.granted_by,
-                    "reason": grant.reason,
+                    "reason": grant.reason, "terms": grant.terms,
                 }) != authority_hash:
                     self._conn.rollback()
                     return {"status": "refused", "reason": "contract_denied", "detail": "task_binding_mismatch"}
@@ -934,6 +1125,8 @@ class PermissionLedger:
             "scope": grant.scope,
             "grant_status": grant.status,
         }
+        if grant.expires_at is not None:
+            out["expires_at"] = grant.expires_at
         if grant.surface == "os_input":
             if replayed:
                 # In particular, a retry after revoke must never mint a new token.
@@ -942,15 +1135,23 @@ class PermissionLedger:
                 out["restore_token_stored"] = True
         return out
 
+    def _supersede_chat_edits(self, session_id: str, actor: str) -> None:
+        """One chat has one timed grant: a newly approved one ends the one before it.
+        Caller holds ``self._lock``."""
+        for grant in self._expire_timed(commit=False):
+            if (grant.terms_dict() or {}).get("session_id") == session_id:
+                self._transition(grant, "revoked", actor=actor, detail="replaced by a newer one")
+
     def _insert(self, grant: Grant) -> None:
         self._conn.execute(
             "INSERT INTO grants (id, surface, key, scope, status, requested_by, granted_by,"
-            " task_id, boot_id, created_at, updated_at, reason, fingerprint)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            " task_id, boot_id, created_at, updated_at, reason, fingerprint, expires_at, terms)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 grant.id, grant.surface, grant.key, grant.scope, grant.status,
                 grant.requested_by, grant.granted_by, grant.task_id, grant.boot_id,
                 grant.created_at, grant.updated_at, grant.reason, grant.fingerprint,
+                grant.expires_at, grant.terms,
             ),
         )
 
@@ -984,6 +1185,8 @@ class PermissionLedger:
         norm = normalize_key(surface, key)
         if not norm:
             raise PermissionRequestError("invalid_key")
+        if surface == CHAT_EDITS:   # it names a moment, not a thing: revoke it instead
+            raise PermissionRequestError("invalid_surface")
         now = self._now()
         with self._lock:
             existing = self._never_row(surface, norm)
@@ -1018,6 +1221,10 @@ class PermissionLedger:
 
 
 __all__ = [
+    "CHAT_EDITS",
+    "CHAT_EDITS_PER_MINUTE",
+    "CHAT_EDIT_MINUTES",
+    "CHAT_EDIT_TOOLS",
     "DEFAULT_DENY",
     "DenyRule",
     "FLAG",
@@ -1032,6 +1239,8 @@ __all__ = [
     "REQUESTABLE_SCOPES",
     "SCOPES",
     "SURFACES",
+    "chat_edit_key",
     "default_denied",
     "normalize_key",
+    "valid_chat_edit_terms",
 ]

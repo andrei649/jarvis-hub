@@ -5,6 +5,7 @@
      SettingsScope       .n-scope, the profile every edit below it changes (H203)
      RunningHead         div[data-frame="runhead"]
      Notices             div[data-frame="notices"]
+     ChatEdits           div[data-frame="chat-edits"], only while there is something to say
      main[data-frame="page"] → RouteBoundary → the page (Home, an AreaPage, …)
      RunningFoot         footer[data-frame="runfoot"]
 
@@ -19,6 +20,7 @@ import type { TabTurn } from '../signals/types';
 import { useFrameAttention } from './attention';
 import { PAGE_STRINGS } from './frame-strings';
 import { FRAME_PAGE_ID, HOME_TALK_ID } from './ids';
+import { ChatEdits } from './ChatEdits';
 import { Masthead } from './Masthead';
 import { Notices } from './Notices';
 import { RunningFoot } from './RunningFoot';
@@ -45,7 +47,7 @@ export function Frame(props: FrameProps) {
   const {
     route, page, hub, lang, setLang, scheme, schemePreference, setScheme, theme, navigation, onFind, onGlance, children,
     demo = false, onExitDemo, turns = NO_TURNS, shortcutOverrides, voiceStatus, power, pressure, onDismissPressure,
-    routeNotice, routeNoticePage, onDismissRouteNotice, appearanceNotice, firstRun,
+    routeNotice, routeNoticePage, onDismissRouteNotice, appearanceNotice, firstRun, sessionId,
   } = props;
   const s = pick(PAGE_STRINGS, lang);
   const attention = useFrameAttention({ demo, hub });
@@ -70,6 +72,7 @@ export function Frame(props: FrameProps) {
         onDismissPressure={onDismissPressure} routeNotice={routeNotice} routeNoticePage={routeNoticePage} onDismissRouteNotice={onDismissRouteNotice}
         appearanceNotice={appearanceNotice} firstRun={firstRun} stopRefusal={stopRefusal}
         onDismissStopRefusal={() => setStopRefusal(null)} />
+      <ChatEdits lang={lang} demo={demo} sessionId={sessionId} />
       <main className="n-frame__page" data-frame="page" data-surface-load={surfaceLoad} id={FRAME_PAGE_ID} tabIndex={-1}>
         <RouteBoundary routeKey={`${route.path}:${demo}`}>{children}</RouteBoundary>
       </main>

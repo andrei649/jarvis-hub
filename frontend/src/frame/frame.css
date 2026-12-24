@@ -822,6 +822,15 @@
 .n-notice__addr { font-family: var(--n-font-mono); }
 .n-notice__pieces { display: flex; flex-wrap: wrap; column-gap: var(--n-s-3); }
 .n-notice__acts { flex: none; align-self: center; display: inline-flex; gap: calc(var(--n-s-1) * 1.5); }
+/* file edits without asking (ChatEdits.tsx): the path may be long, so it breaks rather than spills */
+[data-frame="chat-edits"] .n-notice { flex-wrap: wrap; overflow-wrap: anywhere; }
+[data-frame="chat-edits"] .n-notice__text { flex-basis: 16rem; }
+/* the floating window is small: several permissions scroll instead of pushing the conversation out */
+.n-chatpage--floating [data-frame="chat-edits"] { flex: none; max-height: 40vh; overflow-y: auto; }
+.n-chatedits__form { display: flex; flex-wrap: wrap; align-items: center; gap: var(--n-s-2); }
+.n-chatedits__form p { flex: 1 0 100%; }
+.n-chatedits__form label { min-width: 0; max-width: 100%; }
+.n-chatedits__folder { width: min(28rem, 100%); }
 
 /* ---- running foot: agents, the machine, channels, the key hint, the version ------------- */
 .n-runfoot {

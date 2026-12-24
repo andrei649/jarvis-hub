@@ -218,6 +218,10 @@ def cloud_prompt(router, backend, model, agent, session_id, *, fallback=False):
     attached = attached_block()
     if attached:
         prompt = f"{prompt}\n\n{attached}"
+    from .llm.auxiliary_routes import cloud_text_built
+
+    # H066: only the message, turns of this chat and the hub's own notes, or not vouched for.
+    cloud_text_built(prompt, turn.message, (style_block, plugin_block, attached))
     dispatch = _Dispatch(target.provider, model, target.scope, origin)
     return (prompt, dispatch, history != turn.history) if fallback else (prompt, dispatch)
 

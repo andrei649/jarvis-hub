@@ -671,6 +671,12 @@ def hub_started() -> Iterator[None]:
         _hub_started.reset(token)
 
 
+def turn_is_the_hubs_own() -> bool:
+    """Whether the hub started the turn running now by itself (see :func:`hub_started`): it has
+    the owner's name, but nobody sent it."""
+    return _hub_started.get()
+
+
 class _Turn:
     """The outer scope of one ``handle_input``; ``begin`` fills it once a model is needed."""
 
@@ -759,7 +765,7 @@ def begin(orch: Any, *, channel: str, chat: str | None, session: object, owner: 
     if (turn is None or turn.frame is not None or channel in INTERNAL_CHANNELS
             or job_selection.pinned() or request_context.job_reasoning_active()):
         return
-    if owner and not _hub_started.get():
+    if owner and not turn_is_the_hubs_own():
         turn.claim = default_store().claim_once(session)
     frame = resolve(orch, channel=channel, chat=chat, session=session, thread=thread,
                     once=turn.claim.row if turn.claim else None)

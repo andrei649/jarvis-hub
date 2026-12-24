@@ -101,6 +101,8 @@ export interface FrameProps {
   /** App's appearance sync error with its Retry (today's `appearanceNotice` node). */
   readonly appearanceNotice?: React.ReactNode;
   readonly firstRun?: FirstRunNotice;
+  /** The open chat, for file edits without asking (frame/ChatEdits.tsx). */
+  readonly sessionId?: string | null;
 }
 
 /** The loader's cadence (app.tsx polls every 30 s). */

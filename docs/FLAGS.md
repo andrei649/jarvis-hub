@@ -131,6 +131,8 @@ the curated default-deny list (banks, brokerages, crypto wallets, password manag
 SSO IdPs, adult; secret file roots) and any `never` row always deny.
 **Cost:** more approval cards the first time Nerva touches something new.
 **Revert:** unset + restart; `never` rows and the SQLite ledger survive, inert.
+**Not behind this flag:** the timed permission for file edits in the next section. It is
+recorded in the same ledger whether the flag is on or off.
 
 ### `JARVIS_FILE_TOOLS` · `JARVIS_FILE_ROOTS` · `JARVIS_FILE_MAX_BYTES`
 
@@ -156,6 +158,62 @@ hash-pinned locks, so a default install has them — and names the missing parse
 (`toolrpc.file_write`, `toolrpc.file_delete`) that snapshot the previous bytes before
 touching the file, cross the kernel as `file.write`, and are reversible through
 `restore_snapshot(ref)`.
+
+**File edits without asking, for a while (H066, H192).** There is no switch that suspends
+approvals (H489). The one timed mode is narrow: in the desktop, open the composer's
+**Options → Allow file edits without asking, for a while**, name one folder and choose 15, 30
+or 60 minutes. That files a `permission.grant` card, which you approve in the line at the top
+of the page or in the inbox. Until it ends, `file_write` and `file_patch` run in that one chat
+and that one folder without a card, and the model gets the result in the same turn.
+
+- The line stays on every page of the desktop, on Glance and in the floating window, with the
+  folder, the chat, the end time and the minutes left, and **Stop** ends it at once. So does a
+  restart of the hub. You ask for it and approve it in the main window or the inbox only. The
+  terminal and the `/os/` page do not show it.
+- These still ask: deletes, commands, hidden files, hard links, files that steer a later run
+  (`AGENTS.md` and the like), new code with a warning, other folders, other chats, Telegram and
+  other channels, a program that speaks with an API key, sub-agents, and the ninth edit in one
+  minute (the hub-wide loop breaker trips above ten).
+- It works only in a chat of which the hub knows that everything in it is text you typed there,
+  answers a model made from that, and files of the folder you named. The hub does not look for
+  bad sources; it vouches for these three, and the first thing it cannot vouch for makes every
+  later edit in that chat ask. The card then says why, and so does the line. It is checked when
+  you ask for the permission and again at each edit. It does not matter whether the model runs on
+  this computer, on another one or in a cloud. Among what ends it:
+  - something looked up for a message before the model runs. Words such as *search*, *find*,
+    *news*, *weather*, *email* or *agenda* in your message start that lookup;
+  - the answer of any tool other than `file_read`, `file_list`, `file_search`, `file_write` and
+    `file_patch`, or one of these on a file outside the folder, or the reason an owner hook gives
+    when it blocks a call;
+  - the answer of a slash command or a skill that is kept in the chat (`/delegations collect`,
+    `/loop`, `/approvals`);
+  - an attached file, a quote, a picture, a personality, the instructions of a channel, a loaded
+    skill, or the description of a skill you added;
+  - what a project says about itself, when the working folder (`llm.project_dir`, else the first of
+    `JARVIS_FILE_ROOTS`) is one: its `AGENTS.md` or a file like it, its last commits, its commands.
+    Switch off the setting *Read the project's convention files* to keep these out of prompts, and
+    `/verify on-stop` if you had switched it on;
+  - saved memory in the prompt (`nerva memory off` takes it out) and long-term recall
+    (`memory.recall_enabled`, off by default). A desktop chat sends neither to a model that is not on
+    this computer, so there they do not count;
+  - the tools of an MCP server, whose descriptions come from that server;
+  - anything another part of the hub writes into the chat: a job result, a notice, a turn the hub
+    starts by itself.
+- A chat the hub did not follow from its first message is not known at all: a job result opened
+  with **Continue in chat**, a copy (`/undo`, `/retry`, `/branch`, `/compress`), an import, and
+  every chat from before the hub last started. The permission itself also ends with a restart,
+  and after one it can only be asked for in a new chat.
+- Two things the hub cannot see count as yours: text you paste or pipe into a message, and a file
+  in the named folder, whoever wrote it. Do not name a folder with files you do not trust.
+- Only a turn that your own message starts uses it. A turn the hub starts by itself in the same
+  chat, with nobody there, still asks: a `/loop` wakeup, a recurring instruction (`/heartbeat`),
+  background work (`/bg`). A scheduled job does not use it either; it is
+  offered the writing tools only when `llm.internal_actuation` is on, and then its edits ask.
+- An approval mode stricter than when you asked for this, and the emergency stop, win over it.
+- Every edit is still a task that crosses the Action Kernel (when it is on), and the ledger's audit log has the
+  request, the approval, each use with its file, and the end.
+- Your home folder as a whole, a whole disk and the folders of the hub itself are refused.
+
 `JARVIS_FILE_ROOTS` is a comma list of **absolute** roots; `JARVIS_FILE_MAX_BYTES`
 (minimum 1) caps both read and write. A configured root that is, contains or lies inside the
 Nerva Workspace's company data (`<data root>/business`, compared by real path: `~`, `..` and

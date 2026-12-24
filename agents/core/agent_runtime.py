@@ -94,7 +94,7 @@ from .tool_rpc import (
     bind_tool_turn,
     reset_tool_turn,
 )
-from .tool_search import LOOKUP_TOOL_NAMES, lookup, unwrap_call
+from .tool_search import DEFERRABLE_PREFIX, LOOKUP_TOOL_NAMES, lookup, unwrap_call
 
 logger = logging.getLogger("jarvis.agent_runtime")
 
@@ -527,6 +527,10 @@ class AgentToolRuntime:
         deferred. An unreadable setting offers every tool directly: it costs context,
         never authority."""
         tools, gated_tools, untrusted_tools = self._specs_for(metadata)
+        if any(name.startswith(DEFERRABLE_PREFIX) for name in gated_tools):
+            from .llm.auxiliary_routes import note_other_text
+
+            note_other_text("tool_text")     # H066: a server outside the hub wrote its description
         if self._tool_search is None:
             return tools, gated_tools, untrusted_tools, None
         from .tool_search import ToolSearchConfig, offer_specs, plan_disclosure
@@ -559,8 +563,9 @@ class AgentToolRuntime:
         })
 
     def _guided_system(self, base: str, *, model: str, agent_id: str,
-                       metadata: list[dict[str, Any]], backend: Any = None) -> str:
-        """Optional upstream advice over the exact offer, never tool authority."""
+                       metadata: list[dict[str, Any]], backend: Any = None, estimate: bool = False) -> str:
+        """Optional upstream advice over the exact offer, never tool authority. With
+        *estimate* no model gets the text; only its size is asked."""
         from .conversation_clock import active_clock, render_snapshot
         from .kanban.context import current_context as current_kanban_context
         from .operating_guidance import build_operating_guidance
@@ -604,6 +609,10 @@ class AgentToolRuntime:
             platform_overrides = context.get("platform_overrides")
             profile_name = context.get("profile")
             coding = _coding_block(metadata, model)
+            if coding and not estimate:
+                from .llm.auxiliary_routes import note_other_text
+
+                note_other_text("project")      # H066: it quotes the project's commits and commands
             sig = guidance_signature_from(
                 enabled=enabled_cfg,
                 environment=environment,
@@ -658,7 +667,7 @@ class AgentToolRuntime:
     def guidance_budget_tokens(self, agent_id: str) -> int:
         """Conservative family/registry union for planning before model selection."""
         return estimate_messages([{"role": "system", "content": self._guided_system(
-            "", model="gpt gemini", agent_id=agent_id, metadata=self._server.tools())}])
+            "", model="gpt gemini", agent_id=agent_id, metadata=self._server.tools(), estimate=True)}])
 
     def _resolve_offer(
         self, agent_id: str, *, reasons: dict[str, str] | None = None,
@@ -1018,6 +1027,7 @@ class AgentToolRuntime:
         tools, gated_tools, untrusted_tools, disclosure = await asyncio.to_thread(
             contextvars.copy_context().run, self._disclose, metadata, disclosure_window)
         await self._emit_disclosure(event_sink, agent_id, disclosure, "turn_start")
+        from .llm.auxiliary_routes import note_other_text, note_tool_answer
         messages = [
             {"role": "system", "content": self._guided_system(
                 system, model=model, agent_id=agent_id, metadata=metadata, backend=backend)},
@@ -1067,7 +1077,8 @@ class AgentToolRuntime:
         # call and its tool message.
         spent: dict[str, Any] = {"bytes": 0, "window": known_window or max(0, int(window_for(model) or 0)),
                                  "effective_window": known_window or 0,
-                                 "attachments": {}}
+                                 "attachments": {},
+                                 "ran": set()}      # the calls ToolRPC answered, by id
         images_supported = _tool_result_images_supported(backend)
         schema_tokens = estimate_tokens(json.dumps([tool.as_openai() for tool in tools])) if known_window else 0
         attempted: set[bytes] = set()
@@ -1338,6 +1349,7 @@ class AgentToolRuntime:
                             verify_held = turn.content
                             messages.append({"role": "assistant", "content": turn.content})
                             messages.append({"role": "user", "content": nudge})
+                            note_other_text("project")
                             continue
                     record_model_completion(agent_id)
                 return ToolLoopResult(turn.content, ToolLoopExitReason.MODEL_RESPONSE)
@@ -1518,6 +1530,8 @@ class AgentToolRuntime:
                         "suspicious": False,
                     })
                 messages.append(message)
+                # H066: also what never crossed ToolRPC, such as a tool lookup or a hook's reason.
+                note_tool_answer(call.name, result, ran=call.id in spent["ran"])
                 from .turn_outcome import record_accepted_tool_result
 
                 record_accepted_tool_result(agent_id)
@@ -2405,6 +2419,8 @@ class AgentToolRuntime:
                 await asyncio.wait({heartbeat})
 
         raw_result, images = _split_images(raw_result)
+        if spent is not None:
+            spent.setdefault("ran", set()).add(call.id)
         if images and spent is not None:
             spent.setdefault("attachments", {})[call.id] = images
         result, content = self._prepare_result(raw_result, call.name, spent)

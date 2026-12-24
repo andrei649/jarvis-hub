@@ -81,6 +81,7 @@ export function PermissionsPanel() {
       {d && !enabled && (
         <div role="status" style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--amber)', marginTop: 6 }}>
           ledger off ({d.flag || 'JARVIS_PERMISSION_LEDGER'}) — legacy callers are allowed and nothing is recorded
+          {grants.some((g) => g.terms) && ', except the timed file permissions below'}
         </div>
       )}
       {d && (
@@ -102,12 +103,17 @@ export function PermissionsPanel() {
       {visible.slice(0, 40).map((g) => (
         <Row key={g.id}>
           <Tag>{g.surface}</Tag>
-          <span
+          {g.terms ? (
+            // A timed permission (H066): the folder, the chat and the end, not the ledger's own key.
+            <span title={g.key} style={{ color: 'var(--accent-light)', flex: 1, overflowWrap: 'anywhere', ...mono }}>
+              {g.terms.folder} · chat “{g.terms.chat || g.terms.session_id}” · ends {stamp(g.expires_at)}
+            </span>
+          ) : <span
             title={g.key}
             style={{ color: 'var(--accent-light)', flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', ...mono }}
           >
             {g.key}
-          </span>
+          </span>}
           <Tag c={SCOPE_COLOR[g.scope]}>{g.scope}</Tag>
           <Tag c={STATUS_COLOR[g.status] || 'var(--ink-2)'}>{g.status}</Tag>
           <span title={'granted by ' + (g.granted_by || '—') + ' · ' + stamp(g.created_at)} style={{ ...mono, fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>

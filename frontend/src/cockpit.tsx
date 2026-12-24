@@ -46,6 +46,7 @@ import type { TabTurn } from './signals/types';
 import { fmt, plural } from './frame/strings';
 import { TalkMenu } from './home/talk/TalkMenu';
 import { RecipientPicker, agentDisplayName, recipientRefusalText } from './home/talk/RecipientPicker';
+import { openChatEditsForm } from './frame/ChatEdits';
 import { ComposerMode, type ApprovalModeInput } from './home/talk/ComposerMode';
 import { talkStrings } from './home/talk/strings';
 import type { RecipientHold, RecipientRefusal, RecipientSwitch, RecipientSwitchDropped, TalkMessage, TalkVariant } from './home/talk/types';
@@ -1192,6 +1193,10 @@ function InputBar({ chatWindow, composerDraft, onReconnectNow, missingChat, onSu
                 onClick={() => { saveChatWire(!chatWire); setChatWire(!chatWire); }}>{s.wireLabel}</button>
               <span className="n-tmenu__help" id={wireHelpId}>{s.wireHelp}</span>
             </div>}
+            {selectedTurn && !demo && variant !== 'floating' && <button type="button" className="n-tmenu__item"
+              onClick={() => { closeOptions(); openChatEditsForm(); }}>
+              {lang === 'ro' ? 'Permite modificări de fișiere fără întrebare, pentru un timp' : 'Allow file edits without asking, for a while'}
+            </button>}
             {selectedTurn && !demo && <button type="button" className="n-tmenu__item" aria-haspopup="dialog"
               onClick={() => { closeOptions(); setCopiesOpen(true); }}>{recoveryTitle(lang)}</button>}
             {selectedTurn && !demo && onSaveInterruptedTextChange && <div className="n-tmenu__choice">

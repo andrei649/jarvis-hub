@@ -7,19 +7,29 @@ list and the recent audit rows. ``POST /api/permissions/{id}/revoke``
 widening route on purpose: a grant is widened only by the owner deciding the
 ``permission.grant`` task in the decision inbox (``PermissionLedger.request`` →
 governed intake → ``apply_grant`` from the approved task's execution).
+
+``/api/permissions/chat-edits`` (H066, H192) is the timed mode the frame of the desktop
+shows on every page: file edits without asking in one chat, inside one folder, for 15, 30
+or 60 minutes. ``GET`` reports the running ones with their folder and end, the cards that
+wait, and whether the open chat may ask. ``POST`` files the ``permission.grant`` card and
+grants nothing. ``POST …/{task_id}/decision`` is the owner's answer to that card, the same
+decision the inbox records, and applies it at once instead of at the next tick. Ending one
+is the ordinary revoke.
 """
 
 from __future__ import annotations
 
 import asyncio
 import threading
+from typing import Literal
 
 from fastapi import APIRouter, Depends
+from pydantic import BaseModel, Field
 
 from agents.core.app_state import get_orch
 from agents.core.permission_ledger import PermissionLedger, PermissionRequestError
-from agents.core.routers._deps import user_guard
-from agents.core.web_helpers import nocache_json
+from agents.core.routers._deps import owner_web_principal, user_guard
+from agents.core.web_helpers import error_json, nocache_json
 
 router = APIRouter(tags=["permissions"])
 
@@ -52,6 +62,74 @@ async def permissions_snapshot():
     """The consent ledger: grants, default-deny list, audit tail."""
     ledger = await _get_ledger()
     return nocache_json(await asyncio.to_thread(ledger.snapshot))
+
+
+class ChatEditsBody(BaseModel):
+    session_id: str = Field(max_length=256)
+    folder: str = Field(max_length=1024)
+    minutes: int
+
+
+class ChatEditsDecisionBody(BaseModel):
+    action: Literal["accept", "reject"]
+
+
+def _chat_edits():
+    return getattr(getattr(get_orch(), "autonomy", None), "chat_edits", None)
+
+
+def _chat_edits_refused(reason: str, message: str, status: int = 409):
+    return nocache_json({"ok": False, "reason": reason, "message": message}, status_code=status)
+
+
+@router.get("/api/permissions/chat-edits", dependencies=[Depends(user_guard)])
+async def chat_edits_state(session_id: str = ""):
+    """The timed file-edit permissions running now, the ones waiting, and this chat's offer."""
+    from agents.core.autonomy.chat_edits import REFUSALS
+
+    edits = _chat_edits()
+    if edits is None or len(session_id) > 256:
+        return _chat_edits_refused("unavailable", REFUSALS["unavailable"], 503)
+    await edits.load(session_id)
+    return nocache_json({"ok": True, **await asyncio.to_thread(edits.state, session_id)})
+
+
+@router.post("/api/permissions/chat-edits", dependencies=[Depends(owner_web_principal)])
+async def chat_edits_request(body: ChatEditsBody):
+    """File the card that asks for it. Nothing is allowed until the owner approves the card."""
+    from agents.core.autonomy.chat_edits import REFUSALS, ChatEditRefused
+
+    edits = _chat_edits()
+    if edits is None:
+        return _chat_edits_refused("unavailable", REFUSALS["unavailable"], 503)
+    await edits.load(body.session_id)
+    try:
+        # On the loop: the intake schedules the card's notification there.
+        task_id = edits.request(body.session_id, body.folder, body.minutes)
+    except ChatEditRefused as exc:
+        return _chat_edits_refused(exc.reason, str(exc))
+    return nocache_json({"ok": True, "task_id": task_id})
+
+
+@router.post("/api/permissions/chat-edits/{task_id}/decision", dependencies=[Depends(owner_web_principal)])
+async def chat_edits_decide(task_id: int, body: ChatEditsDecisionBody):
+    """The owner's answer to one of these cards, applied at once."""
+    from agents.core.autonomy.queue import TaskQueueError
+
+    edits, orch = _chat_edits(), get_orch()
+    if edits is None or not any(task.id == task_id for task in edits.waiting()):
+        return _chat_edits_refused("not_waiting", "This request is no longer waiting for an answer.", 404)
+    try:
+        await orch.autonomy.apply_decision(task_id, body.action, decided_by="admin")
+    except TaskQueueError as exc:
+        return error_json(exc, 409, "decision could not be applied")
+    if body.action == "accept":
+        await orch.autonomy.tick(limit=1, task_id=task_id)
+    task = orch.autonomy_queue.get(task_id)
+    result = task.result if isinstance(task.result, dict) else {}
+    return nocache_json({"ok": True, "status": task.status,
+                         "applied": task.status == "done" and result.get("status") == "ok",
+                         "expires_at": result.get("expires_at")})
 
 
 @router.post("/api/permissions/{grant_id}/revoke", dependencies=[Depends(user_guard)])

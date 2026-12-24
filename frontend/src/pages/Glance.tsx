@@ -5,7 +5,8 @@
    health verdict (the same useVerdict call the Home day register and day band make, so they can
    never disagree), where work ran (a count with its basis, never a large percentage), and what is
    next on the calendar. Under them, this tab's working reply, and a foot with the running head
-   as marks and the emergency stop. There is no sign, approve, resume or verdict control here:
+   as marks and the emergency stop. A running permission for file edits (H192) is said there with its
+   end and its own stop. There is no sign, approve, resume or verdict control here:
    the stop only stops. Large figures are drawn in the second ink; the whole sheet steps a few
    pixels every ten minutes (instantly, and not at all with reduced motion) to spare OLED panels.
    Esc, or the return control, goes back to the page.
@@ -22,6 +23,7 @@ import { hubReading } from '../frame/types';
 import { useDocketSummary } from '../docket/links';
 import { useVerdict } from '../signals/hooks';
 import { RunningHead } from '../frame/RunningHead';
+import { ChatEdits } from '../frame/ChatEdits';
 import { useKillSwitch } from '../frame/useKillSwitch';
 import type { HubSnapshot, TabTurn, VerdictState } from '../signals/types';
 import { rosterAgents } from './agent-states';
@@ -267,6 +269,7 @@ export function Glance({ hub, lang, demo, clock, turns, onExit, navigate, scope 
             <span className="n-glance__since">{fmt(s.workingMore, { time: clockTime(turn.askedAt), age: ageWords(Math.max(0, (now - turn.askedAt) / 1000), lang) })}</span>
           </p>
         )}
+        <ChatEdits lang={lang as Lang} demo={demo} signs={false} />
       </div>
 
       <footer className="n-glance__foot">

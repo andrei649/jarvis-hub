@@ -66,6 +66,7 @@ import { ModePage } from './frame/ModePage';
 import { PanelPage } from './frame/PanelPage';
 import { SettingsScope } from './frame/SettingsScope';
 import { Notices } from './frame/Notices';
+import { ChatEdits } from './frame/ChatEdits';
 import { useFrameAttention } from './frame/attention';
 import { hubReading, hubSnapshotFrom, hubWithLocality, initialHubSnapshot, type FirstRunNotice, type FrameNavigation, type HubLoaderData } from './frame/types';
 import { langOf, type Lang } from './frame/strings';
@@ -1900,7 +1901,8 @@ function App({ floating = false }: {
       {sessionDialog}
       <ChatPage variant="floating" talk={talkInput()} turns={turns} hub={hub} lang={frameLang} demo={demo} navigate={navigateHud}
         awaitingAnswer={!!question}
-        notices={<><SettingsScope lang={frameLang} demo={demo} route={route} />{appearanceNotice}<Notices lang={frameLang} hub={hub} page={pageForRoute(route)} demo={demo} onExitDemo={exitDemo} /></>} />
+        notices={<><SettingsScope lang={frameLang} demo={demo} route={route} />{appearanceNotice}<Notices lang={frameLang} hub={hub} page={pageForRoute(route)} demo={demo} onExitDemo={exitDemo} />
+          <ChatEdits lang={frameLang} demo={demo} signs={false} /></>} />
       {provModal && <ProvModal prov={provModal} onClose={() => setProvModal(null)} />}
     </div></RouteBoundary></AppearanceProvider>;
 
@@ -1993,7 +1995,7 @@ function App({ floating = false }: {
           demo={demo} onExitDemo={exitDemo} turns={turns} shortcutOverrides={shortcutOverrides} voiceStatus={voice.status}
           power={power} pressure={pressure} onDismissPressure={dismissPressure} routeNotice={notice}
           routeNoticePage={routeNoticeAt?.page ?? null} onDismissRouteNotice={dismissNotice}
-          appearanceNotice={appearanceNotice} firstRun={firstRunNotice}>
+          appearanceNotice={appearanceNotice} firstRun={firstRunNotice} sessionId={activeSessionId}>
           {firstRun && offerSetup && <button type="button" className="n-btn" onClick={() => setSetupRequested(true)}>
             {frameLang === 'ro' ? 'Deschide configurarea asistentului' : 'Open assistant setup'}
           </button>}

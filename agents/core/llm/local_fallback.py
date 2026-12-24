@@ -546,6 +546,10 @@ class ModelOrder:
             self._skipped_now = skipped
             self._reason = reason
             self.sent_prompt, self.cloud_dispatch, self.dropped_history = prompt
+            if not self.merge:
+                from .auxiliary_routes import prompt_read
+
+                prompt_read(self.sent_prompt)   # H066: a local model gets what a cloud one was not sent
             self.target = target
             self.index += 1
             if usage_sink is not None:

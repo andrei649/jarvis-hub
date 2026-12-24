@@ -141,13 +141,25 @@ describe('the fixed visible set', () => {
     expect(within(attach).getByRole('button', { name: 'Attach board result' })).toBeTruthy();
     const options = openComposerMenu('options');
     expect(names(within(options).getAllByRole('button')).slice(1)).toEqual(['Open a saved chat', 'Direct reply', 'Search chat history', 'Compare agents',
-      'Make editable Blender model', 'Recover unsent text', 'Skills', 'Voice settings…', 'Use previous image']);
+      'Make editable Blender model', 'Allow file edits without asking, for a while', 'Recover unsent text', 'Skills', 'Voice settings…', 'Use previous image']);
     fireEvent.click(within(options).getByRole('button', { name: 'Voice settings…' }));
     expect(within(options).getByText('MODE')).toBeTruthy();
     // Escape closes the menu and returns focus to its button
     fireEvent.keyDown(within(options).getByRole('button', { name: 'Direct reply' }), { key: 'Escape' });
     expect(options.querySelector('[role="group"]')?.hasAttribute('hidden')).toBe(true);
     expect(document.activeElement).toBe(options.firstElementChild);
+  });
+
+  it('opens the frame\'s form for file edits without asking (H066), and not in the floating window, which has no frame', () => {
+    const opened = vi.fn();
+    window.addEventListener('nerva:chat-edits-form', opened);
+    const { unmount } = render(<InputBar t={V2.I18N.en} agent="jarvis" agents={roster} selectedTurn sessionId="s" onSubmit={vi.fn()} />);
+    fireEvent.click(within(openComposerMenu('options')).getByRole('button', { name: 'Allow file edits without asking, for a while' }));
+    expect(opened).toHaveBeenCalledTimes(1);
+    unmount();
+    render(<InputBar t={V2.I18N.en} agent="jarvis" agents={roster} selectedTurn sessionId="s" onSubmit={vi.fn()} variant="floating" />);
+    expect(within(openComposerMenu('options')).queryByRole('button', { name: /file edits without asking/ })).toBeNull();
+    window.removeEventListener('nerva:chat-edits-form', opened);
   });
 });
 

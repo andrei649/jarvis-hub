@@ -495,6 +495,20 @@ def _digest(text: object) -> str:
     return hashlib.sha256(str(text).encode("utf-8", "surrogatepass")).hexdigest()
 
 
+#: Tools whose answers come from the owner's own folders. They say which file they read
+#: (:func:`note_file`), and whoever relies on a conversation decides whether it may.
+FILE_TOOLS = frozenset({"file_read", "file_list", "file_search", "file_write", "file_patch"})
+#: Refusals in which nothing answered: the hub's own words about a call not made. A refusal
+#: that is not here may quote somebody, as an owner hook's reason does (``hook_blocked``).
+_HUB_REFUSALS = frozenset({
+    "approval_required", "too_many_tool_calls", "tool_not_allowed", "bad_tool_arguments", "tool_cap_reached",
+    "job_lifecycle_blocked", "job_toolset_not_allowed", "plan_mode", "kernel_denied", "guardian_denied",
+    "cloud_history_disclosure_required"})
+#: What a conversation can hold beside the owner's typed text and answers made from it alone
+#: (``ConversationAgents.other_text``), by code. ``unknown``: not followed from its first message.
+OTHER_TEXT = ("unknown", "message", "reply", "lookup", "memory", "project", "prompt", "tool_text", "tool")
+
+
 class TurnSources:
     """What the models of one turn were given, so a reply can be told apart from one that may
     repeat words from outside its conversation (core memory, a connector's data, a file).
@@ -502,15 +516,25 @@ class TurnSources:
     Followed as a chain, so a new block in a prompt is refused until someone allows it: the
     builder vouches for a turn text made only of the message, its conversation and the hub's
     fixed notes; the agent vouches for the prompt it wraps around a vouched text; and the
-    generation, which reads the prompt last, marks the turn when that prompt was not vouched."""
+    generation, which reads the prompt last, marks the turn when that prompt was not vouched.
 
-    __slots__ = ("message", "_plain", "read", "mixed")
+    Two questions are kept apart. ``mixed`` holds back a cloud summary, so any tool counts.
+    ``other`` is the first thing (an :data:`OTHER_TEXT` code) that was neither the owner's
+    typed text nor made from it; there a file tool is noted by its path in ``files`` instead,
+    and the hub's own facts about the owner's approvals do not count."""
 
-    def __init__(self, message: str) -> None:
+    __slots__ = ("message", "session_id", "_plain", "_typed", "_why", "read", "mixed", "other", "files")
+
+    def __init__(self, message: str, session_id: str = "") -> None:
         self.message = message
+        self.session_id = session_id
         self._plain: set[str] = set()
+        self._typed: set[str] = set()
+        self._why: dict[str, str] = {}  # for a text not vouched for: what it holds, when known
         self.read = False           # a model was asked at all
         self.mixed = False
+        self.other = ""
+        self.files: set[str] = set()
 
     def vouch(self, text: str) -> None:
         self._plain.add(_digest(text))
@@ -518,49 +542,140 @@ class TurnSources:
     def vouched(self, text: str) -> bool:
         return _digest(text) in self._plain
 
+    def vouch_typed(self, text: str) -> None:
+        self._typed.add(_digest(text))
+
+    def vouched_typed(self, text: str) -> bool:
+        return _digest(text) in self._typed
+
+    def holds(self, text: str, code: str) -> None:
+        if code:
+            self._why[_digest(text)] = code
+
+    def held(self, text: str) -> str:
+        return self._why.get(_digest(text), "")
+
+    def note(self, code: str) -> None:
+        self.other = self.other or code
+
 
 _SOURCES: ContextVar[TurnSources | None] = ContextVar("jarvis_turn_sources", default=None)
 
 
-def turn_text_built(text: str, message: str, added) -> None:
+def turn_text_built(text: str, message: str, added, *, approvals: str = "", why: str = "") -> None:
     """*text* was composed for an agent from *message*, its conversation and the *added*
-    parts, which are everything that is not one of the hub's fixed notes."""
+    parts, which are everything that is not one of the hub's fixed notes. *approvals* is the
+    one of them that says how the owner answered this conversation's cards. *why* names what
+    is in the parts (an :data:`OTHER_TEXT` code); it counts once a model reads the text."""
+    sources = _SOURCES.get()
+    if sources is None:
+        return
+    sources.holds(text, why)
+    if message != sources.message:
+        return
+    if not any(added):
+        sources.vouch(text)
+    if not any(part for part in added if part != approvals):
+        sources.vouch_typed(text)
+
+
+def cloud_text_built(text: str, message: str, added) -> None:
+    """The same for the text a web chat sends to a model that is not on this computer
+    (``chat_cloud_history.cloud_prompt``): *message*, the turns of this chat the owner sent
+    along, the hub's fixed notes and *added*. It answers only for the owner's typed text; a
+    web chat's summaries never leave, so ``mixed`` stays as it was."""
     sources = _SOURCES.get()
     if sources is not None and message == sources.message and not any(added):
-        sources.vouch(text)
+        sources.vouch_typed(text)
 
 
-def prompt_built(prompt: str, text: str, added) -> None:
-    """An agent wrapped *text* into *prompt*, with the *added* blocks."""
+def prompt_built(prompt: str, text: str, plain: str) -> None:
+    """An agent wrapped *text* into *prompt*. *plain* is that prompt with the hub's own frame
+    only: one that says anything more, by whatever block, is not vouched for."""
     sources = _SOURCES.get()
-    if sources is not None and not any(added) and sources.vouched(text):
+    if sources is None:
+        return
+    sources.holds(prompt, sources.held(text))
+    if prompt != plain:
+        return
+    if sources.vouched(text):
         sources.vouch(prompt)
+    if sources.vouched_typed(text):
+        sources.vouch_typed(prompt)
 
 
 def prompt_read(prompt: str) -> None:
-    """*prompt* goes to a model that answers this turn."""
+    """*prompt* goes to a model that answers this turn, the first one or one that stands in."""
     sources = _SOURCES.get()
     if sources is not None:
         sources.read = True
         if not sources.vouched(prompt):
             sources.mixed = True
+        if not sources.vouched_typed(prompt):
+            sources.note(sources.held(prompt) or "prompt")
 
 
-def note_other_source() -> None:
+def note_other_source(code: str = "prompt") -> None:
     """Something outside the conversation reached this turn's models by another way."""
+    sources = _SOURCES.get()
+    if sources is not None:
+        sources.mixed = True
+        sources.note(code)
+
+
+def turn_sources_mixed() -> None:
+    """This turn's reply may not be summarised in a cloud; the text is the hub's own facts
+    about the owner's approvals, so it is not :data:`OTHER_TEXT`."""
     sources = _SOURCES.get()
     if sources is not None:
         sources.mixed = True
 
 
+def note_other_text(code: str) -> None:
+    """Text that is neither the owner's nor made from it reached this turn. Said where it
+    enters, so the reason is known; a cloud summary has its own rule and is not held here."""
+    sources = _SOURCES.get()
+    if sources is not None:
+        sources.note(code)
+
+
+def note_file(path: str) -> None:
+    """A file tool answered from *path*, with every link already followed; "" when unknown."""
+    sources = _SOURCES.get()
+    if sources is not None:
+        sources.files.add(path)
+
+
+def note_tool_answer(name: str, result: object, *, ran: bool = True) -> None:
+    """A model of this turn is about to read *result*, whoever produced it. *ran* is false
+    for an answer made without calling the tool: then its name says nothing about the text."""
+    refused = (isinstance(result, dict) and result.get("ok") is False
+               and result.get("reason") in _HUB_REFUSALS)
+    if not refused and not (ran and name in FILE_TOOLS):
+        note_other_text("tool")
+
+
+def turn_other_text(session_id: str) -> tuple[str, frozenset[str]]:
+    """What the turn running now has read beside the owner's typed text, as an
+    :data:`OTHER_TEXT` code ("" for nothing), and the files it read. A turn of another
+    conversation, or one whose prompt nobody followed to a model, is ``unknown``."""
+    sources = _SOURCES.get()
+    if sources is None or not session_id or sources.session_id != session_id or not sources.read:
+        return "unknown", frozenset()
+    return sources.other, frozenset(sources.files)
+
+
 class _Conversation:
-    __slots__ = ("agents", "hold", "own", "replies")
+    __slots__ = ("agents", "hold", "own", "replies", "other", "typed", "files")
 
     def __init__(self) -> None:
         self.agents: set[str] = set()
         self.hold = ""              # why its text never leaves again, once something said so
         self.own: set[str] = set()  # digests of the messages an entrance vouched for
         self.replies: set[str] = set()  # digests of the replies made from this conversation alone
+        self.other = ""             # the first text in it that is not the owner's, for good
+        self.typed: set[str] = set()    # digests of the replies made from the owner's text alone
+        self.files: set[str] = set()    # the files those replies were also made from
 
 
 class ConversationAgents:
@@ -575,7 +690,12 @@ class ConversationAgents:
     not vouch for: one made with a tool, saved memory or looked-up data, and one no model
     wrote (a command, a skill, another part of the hub). A conversation met half way (a
     restart, a copy, a resumed session) is unknown, and unknown stays local. In memory only
-    and bounded."""
+    and bounded.
+
+    :meth:`other_text` answers a second question from the same evidence: whether everything
+    in a conversation is the owner's own typed text and answers made from that alone. The
+    timed permission for file edits (``autonomy/chat_edits.py``) runs only on a yes. A web
+    chat may be such a conversation, although its text never leaves."""
 
     def __init__(self) -> None:
         self._known: OrderedDict[str, _Conversation | None] = OrderedDict()
@@ -583,8 +703,9 @@ class ConversationAgents:
     async def note_message(self, memory, session_id: str, text: str, channel: str, *, owner: bool) -> None:
         """*text* is about to be stored as a user message. Never raises."""
         from agents.core.chat_cloud_history import web_turn_active
+        from agents.core.session_runtime import turn_is_the_hubs_own
 
-        _SOURCES.set(TurnSources(text))
+        _SOURCES.set(TurnSources(text, session_id if isinstance(session_id, str) else ""))
         if not isinstance(session_id, str) or not session_id:
             return
         if session_id not in self._known:
@@ -599,19 +720,23 @@ class ConversationAgents:
         known = self._known[session_id]
         if known is None:
             return
-        if not known.hold:          # a row stored since by anything but a followed turn
+        if not (known.hold and known.other):   # a row stored since by anything but a followed turn
             try:
                 self._check_rows(session_id, known, await memory.get_history(session_id))
             except Exception:  # noqa: BLE001 - what cannot be read cannot be vouched for
                 self.hold(session_id, "mixed_sources")
+                known.other = known.other or "unknown"
         if str(channel or "").strip().lower() == "web" or web_turn_active():
             self.hold(session_id, "web_history")
-        elif _own_words() != text or len(known.own) >= MAX_OWN_MESSAGES:
+        if _own_words() != text or len(known.own) >= MAX_OWN_MESSAGES:
             self.hold(session_id, "composed")
         elif not owner:
             self.hold(session_id, "guest")
         else:
             known.own.add(_digest(text))
+            if not turn_is_the_hubs_own():      # a recurring instruction comes in like a web chat's message
+                return
+        known.other = known.other or "message"
 
     def note_agents(self, session_id: str, agents) -> None:
         """*agents* are about to answer in *session_id*."""
@@ -632,6 +757,12 @@ class ConversationAgents:
             known.replies.add(_digest(text))
         else:
             self.hold(session_id, "mixed_sources")
+        if (sources is not None and sources.read and not sources.other and sources.session_id == session_id
+                and len(known.typed) < MAX_OWN_MESSAGES):
+            known.typed.add(_digest(text))
+            known.files.update(sources.files)
+        else:
+            known.other = known.other or (sources.other if sources is not None else "") or "reply"
 
     def _check_rows(self, session_id: str, known: _Conversation, rows) -> None:
         for row in rows:
@@ -639,8 +770,12 @@ class ConversationAgents:
             if row.get("role") == "user":
                 if media or digest not in known.own:
                     self.hold(session_id, "composed")
-            elif media or row.get("tools") or digest not in known.replies:
+                    known.other = known.other or "message"
+                continue
+            if media or row.get("tools") or digest not in known.replies:
                 self.hold(session_id, "mixed_sources")
+            if media or digest not in known.typed:
+                known.other = known.other or "reply"
 
     def hold(self, session_id: str, code: str) -> None:
         """Nothing of *session_id* leaves from now on; the first reason is kept."""
@@ -672,6 +807,16 @@ class ConversationAgents:
             raise RouteHeld(known.hold)
         signed = {row.get("agent_id") for row in rows if row.get("role") != "user"}
         return known.agents | signed if all(name in names for name in signed) else None
+
+    def other_text(self, session_id: str, rows) -> tuple[str, frozenset[str]]:
+        """What *rows*, every stored turn of the conversation, hold beside the owner's own
+        typed messages and answers made from them alone: "" when each one is vouched for,
+        else an :data:`OTHER_TEXT` code. With it, the files the answers were made from too."""
+        known = self._known.get(session_id)
+        if known is None:
+            return "unknown", frozenset()
+        self._check_rows(session_id, known, rows)
+        return known.other, frozenset(known.files)
 
 
 def turn_agents() -> frozenset[str] | None:
@@ -873,10 +1018,13 @@ _FIXED_ORIGINS = MappingProxyType({
 
 
 __all__ = [
-    "AuxRoute", "CLOUD_TASKS", "Caller", "ConversationAgents", "FEATURES", "HOLDS", "LOCAL_ONLY", "ROUTE_PREFIX", "RouteConfigError",
+    "AuxRoute", "CLOUD_TASKS", "Caller", "ConversationAgents", "FEATURES", "FILE_TOOLS", "HOLDS", "LOCAL_ONLY",
+    "OTHER_TEXT", "ROUTE_PREFIX", "RouteConfigError",
     "RouteHeld", "SETTING", "TurnSources", "VISION", "background_prompt", "capture_caller", "close_backends", "cloud_route",
+    "cloud_text_built",
     "configured_backends", "configured_route", "default_model", "features_off", "generate_auxiliary", "hold_reason",
-    "hold_text", "hub_hold", "last_outcome", "ledger_name", "metered", "note_other_source", "own_message", "prompt_built",
+    "hold_text", "hub_hold", "last_outcome", "ledger_name", "metered", "note_file", "note_other_source",
+    "note_other_text", "note_tool_answer", "own_message", "prompt_built",
     "prompt_read", "provider_allowed", "provider_choices", "public_origin", "route_backend", "routes_problem", "saved_routes",
-    "standing_hold", "turn_agents", "turn_text_built", "vision_env", "vision_from_environment",
+    "standing_hold", "turn_agents", "turn_other_text", "turn_sources_mixed", "turn_text_built", "vision_env", "vision_from_environment",
 ]

@@ -372,6 +372,39 @@ describe('App under the Ledger frame', () => {
     expect(document.body.textContent).not.toMatch(/Returned to (Today|Overview|Trust)/);
   });
 
+  const FILE_PERMISSION = { ok: true, now: 100, active: [{ id: 'g1', session_id: 'chat-a', chat: 'Garden plan', folder: '/srv/files/notes',
+    minutes: 15, expires_at: 1000, paused: null }],
+    waiting: [{ task_id: 7, status: 'blocked', session_id: 'chat-b', chat: 'Other', folder: '/srv/files/site', minutes: 30 }],
+    offer: { available: false, reason: 'chat_unknown', message: '', folders: [], minutes: [15, 30, 60] } };
+  const hubWithFilePermission = () => vi.fn().mockImplementation(async (url: string) => (String(url).startsWith('/api/permissions/chat-edits')
+    ? { ok: true, status: 200, json: async () => FILE_PERMISSION } : { ok: false, status: 503, json: async () => ({}) }));
+  const filePermissionShown = async (where: string) => {
+    await waitFor(() => expect(frame('chat-edits')?.textContent, where).toMatch(/\/srv\/files\/notes.*Ends at \d\d:\d\d, 15 min left\./));
+    expect(within(frame('chat-edits') as HTMLElement).getByRole('button', { name: /^Stop file edits/ }), where).toBeTruthy();
+  };
+
+  it('keeps a timed file permission, its end and its Stop on screen from page to page, on Glance too (H192)', async () => {
+    global.fetch = hubWithFilePermission();
+    start('/v2/cockpit');
+    render(<App />);
+    for (const path of ['/v2/cockpit', '/v2/trust', '/v2/work', '/v2/glance']) {
+      act(() => navigateHud(path));
+      if (path === '/v2/glance') await waitFor(() => expect(document.querySelector('[data-glance]')).not.toBeNull());
+      await filePermissionShown(path);
+    }
+    // Glance signs nothing: what still waits is answered on the page.
+    expect(document.querySelector('[data-notice="chat-edits-waiting"]')).toBeNull();
+  });
+
+  it('shows the same permission with its Stop in the floating window, which signs nothing (H192)', async () => {
+    global.fetch = hubWithFilePermission();
+    start('/v2/chat?desktop=floating');
+    render(<App floating />);
+    await filePermissionShown('floating');
+    expect(document.querySelector('[data-chatpage="floating"] [data-frame="chat-edits"]')).not.toBeNull();
+    expect(document.querySelector('[data-notice="chat-edits-waiting"]')).toBeNull();
+  });
+
   it('opens no cognition stream and asks no cognition snapshot: nothing draws a trace (PHASE_B_PLAN.md §2.4)', async () => {
     const opened: string[] = [];
     class FakeEventSource {

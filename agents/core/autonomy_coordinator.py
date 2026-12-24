@@ -875,6 +875,12 @@ class AutonomyCoordinator:
 
             return _consent_terminal_marker(task_id) and consent_current(task_id)
 
+        def _chat_edit_allowed(task):
+            # H066: read again at the last moment, so a permission revoked or ended while the
+            # edit was on its way does not run it.
+            edits = getattr(getattr(self._orch, 'autonomy', None), 'chat_edits', None)
+            return edits is not None and edits.still_allowed(task) is True
+
         def _approved_execution_context(context, task):
             """Trust only the TaskExecutor turn whose durable row is running."""
             if context is not execution_token:
@@ -951,7 +957,11 @@ class AutonomyCoordinator:
                      or (persisted.kind == 'toolrpc.terminal_run'
                          and _consent_terminal_marker(task_id)
                          and queue.execution_fingerprint(persisted) == queue.execution_fingerprint(task)
-                         and _consent_terminal_approved(task_id)))
+                         and _consent_terminal_approved(task_id))
+                     or (persisted.kind in {'toolrpc.file_write', 'toolrpc.file_patch'}
+                         and persisted.decision == 'session-grant'
+                         and queue.execution_fingerprint(persisted) == queue.execution_fingerprint(task)
+                         and _chat_edit_allowed(persisted)))
                 and bool(persisted.decided_by)
                 and str(persisted.decided_by).lower() != "policy"
                 and persisted.payload == getattr(task, "payload", None)
@@ -1674,6 +1684,9 @@ class AutonomyCoordinator:
             notice = (labels or {}).get('notice')
             if isinstance(notice, str) and notice:
                 title += f" — {notice}"
+            edits = getattr(worker, 'chat_edits', None)
+            if edits is not None and (why := edits.why_asks()):
+                title += f" — {why}"         # H066: the card says why the permission was not used
             payload = {'tool': name, 'target': name, 'args': dict(args),
                        **dict(labels or {}), **child_adapter.payload(child)}
             if action_kernel is not None and kernel_enabled():
@@ -1703,7 +1716,21 @@ class AutonomyCoordinator:
             verify_evidence.note_task(task_id)
             return task_id
 
-        register_file_tools(server, file_tools, mutation_intake=_file_mutation_intake)
+        worker = getattr(self._orch, 'autonomy', None)
+        if worker is not None:
+            # H066, H192: the owner's timed permission for file edits in one chat and folder.
+            from .autonomy.chat_edits import ChatEdits
+
+            worker.chat_edits = ChatEdits(self._orch, file_tools,
+                                          enabled=lambda: server.allows("file_write"))
+
+        async def _file_mutation_review(name, task_id):
+            current = getattr(self._orch, 'autonomy', None)
+            edits = getattr(current, 'chat_edits', None)
+            return await edits.run_now(current, name, task_id) if edits is not None else None
+
+        register_file_tools(server, file_tools, mutation_intake=_file_mutation_intake,
+                            mutation_review=_file_mutation_review)
 
         def _spill_readable(path: str) -> bool:
             # H661 — a spill notice names `file_read(path=…)` only when that call would

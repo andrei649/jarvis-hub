@@ -5373,7 +5373,12 @@ class Orchestrator:
         if _turn_is_guest() or skill_bundles.preload_skills():
             # Keep automatic lookups out of explicitly local skill turns.
             return {}
-        return await plugin_gatherer.gather_plugin_data(self, text, intent)
+        found = await plugin_gatherer.gather_plugin_data(self, text, intent)
+        if found:
+            from .llm.auxiliary_routes import note_other_source
+
+            note_other_source("lookup")     # H066: before the model runs, so the reason is known
+        return found
 
     def _extract_location(self, text: str) -> str:
         return plugin_gatherer.extract_location(text)
@@ -6248,6 +6253,7 @@ class Orchestrator:
 
         # H648 review: what an agent keeps about the owner is not a guest's either.
         agent_context = None if _turn_is_guest() else await self.memory.get_agent_context(agent_id)
+        from .llm.auxiliary_routes import note_other_text, turn_text_built
         if agent_context:
             parts.append(f"Agent context: {agent_context}")
 
@@ -6261,6 +6267,7 @@ class Orchestrator:
         turn_project = project_context.current()   # H594: begun (and tainted) at turn start
         if turn_project is not None and turn_project.block:
             parts.append(turn_project.block)
+            note_other_text("project")
 
         for block in (plugin_block, recall_block, runtime_block):
             block = (block or "").strip()
@@ -6289,9 +6296,8 @@ class Orchestrator:
         added = [attachments, *(part for part in parts if part not in fixed)]
         parts.append(base)
         built = "\n\n".join(parts)
-        from .llm.auxiliary_routes import turn_text_built
-
-        turn_text_built(built, message, added)
+        remembered = agent_context or core_memory_block or (recall_block or "").strip()
+        turn_text_built(built, message, added, approvals=outcome_block, why="memory" if remembered else "")
         return built
 
     def _build_agent_prompt(self, agent, text: str, context: dict) -> str:
@@ -7135,6 +7141,10 @@ class Orchestrator:
             # automatic review is held, nothing else changes.
             await Orchestrator._note_turn_taint(self, self.session_id, RECALLED_UNPROVEN)
         called = turn_tools.collected()
+        if plugin_data:
+            from .llm.auxiliary_routes import note_other_text
+
+            note_other_text("lookup")
         # H379: a reply made with a tool, a lookup or anything else from outside the
         # conversation keeps its summaries on this machine.
         Orchestrator._conversation_tracker(self).note_reply(
@@ -8239,9 +8249,9 @@ class Orchestrator:
         in_character = bool(cog is not None and cog.sub_enabled("honesty_enabled"))
         block = self._chat_outcome_block()
         if block:
-            from .llm.auxiliary_routes import note_other_source
+            from .llm.auxiliary_routes import turn_sources_mixed
 
-            note_other_source()     # H379
+            turn_sources_mixed()    # H379; the owner's own answers to cards, so not H066
             responses = dict(responses)
             # Retain actual contributor IDs so SEC-B1's local synthesis floor stands.
             for aid, response in responses.items():

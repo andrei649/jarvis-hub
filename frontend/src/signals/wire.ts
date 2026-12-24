@@ -48,6 +48,64 @@ export function parseApprovalMode(raw: unknown): ApprovalModeReading {
   return { mode: r.mode as ApprovalModeValue };
 }
 
+// ---- GET /api/permissions/chat-edits (user) ------------------------------------------------------
+
+/** What pauses a running permission (agents/core/autonomy/chat_edits.py ChatEdits._shown). */
+const CHAT_EDITS_PAUSED = ['mode_stricter', 'chat_gone', 'chat_outside_text', 'chat_unproven', 'chat_message', 'chat_reply',
+  'chat_lookup', 'chat_tool', 'chat_memory', 'chat_project', 'chat_prompt', 'chat_tool_text', 'chat_elsewhere'] as const;
+export type ChatEditsPaused = typeof CHAT_EDITS_PAUSED[number];
+interface ChatEditsScope { readonly sessionId: string; readonly chat: string; readonly folder: string; readonly minutes: number }
+export interface ChatEditsActive extends ChatEditsScope {
+  readonly id: string;
+  /** The end, in the hub's epoch seconds (compare with `now`, not with this machine's clock). */
+  readonly expiresAt: number;
+  readonly paused: ChatEditsPaused | null;
+}
+export interface ChatEditsWaiting extends ChatEditsScope { readonly taskId: number; readonly status: string }
+export interface ChatEditsState {
+  readonly now: number;
+  readonly active: readonly ChatEditsActive[];
+  readonly waiting: readonly ChatEditsWaiting[];
+  readonly offer: { readonly available: boolean; readonly reason: string; readonly message: string;
+    readonly folders: readonly string[]; readonly minutes: readonly number[] };
+}
+
+/** One row that does not say its chat, folder and time fails the whole answer: a permission that
+ *  runs must never be missing from the page without a word. */
+export function parseChatEdits(raw: unknown): ChatEditsState {
+  const r = mustBeRecord(raw, 'chat edits');
+  const offer = mustBeRecord(r.offer, 'chat edits offer');
+  if (typeof r.now !== 'number' || !Array.isArray(r.active) || !Array.isArray(r.waiting)) throw new Error('not a chat edits answer');
+  const scope = (v: Record<string, unknown>): ChatEditsScope => {
+    if (typeof v.session_id !== 'string' || typeof v.folder !== 'string' || !v.folder || !isCount(v.minutes)) throw new Error('not a chat edits row');
+    return { sessionId: v.session_id, chat: text(v.chat) ?? '', folder: v.folder, minutes: v.minutes };
+  };
+  const paused = (v: unknown): ChatEditsPaused | null => {
+    if (v === null || v === undefined) return null;
+    const known = CHAT_EDITS_PAUSED.find((name) => name === v);
+    if (known) return known;
+    throw new Error('unknown pause reason');
+  };
+  return {
+    now: r.now,
+    active: r.active.map((item) => {
+      const v = mustBeRecord(item, 'chat edits row');
+      if (typeof v.id !== 'string' || typeof v.expires_at !== 'number') throw new Error('not a chat edits row');
+      return { ...scope(v), id: v.id, expiresAt: v.expires_at, paused: paused(v.paused) };
+    }),
+    waiting: r.waiting.map((item) => {
+      const v = mustBeRecord(item, 'chat edits row');
+      if (!isCount(v.task_id) || typeof v.status !== 'string') throw new Error('not a chat edits row');
+      return { ...scope(v), taskId: v.task_id, status: v.status };
+    }),
+    offer: {
+      available: offer.available === true, reason: text(offer.reason) ?? '', message: text(offer.message) ?? '',
+      folders: Array.isArray(offer.folders) ? offer.folders.filter((f): f is string => typeof f === 'string') : [],
+      minutes: Array.isArray(offer.minutes) ? offer.minutes.filter(isCount) : [],
+    },
+  };
+}
+
 // ---- GET /autonomy/interrupts (admin) -----------------------------------------------------------
 
 /** The interrupt budget. Every count is null when the hub has no budget wired ("Unknown"). */

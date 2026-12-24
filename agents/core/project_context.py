@@ -438,6 +438,9 @@ def attach(result: dict, path: object) -> dict:
     if block:
         result["project_context"] = block
         result["tainted"] = True
+        from .llm.auxiliary_routes import note_other_text
+
+        note_other_text("project")
     return result
 
 

@@ -970,16 +970,16 @@ class Agent:
                           "'[learn: task description | step1,step2,step3 | command_name]' "
                           "to propose it for review. Include any required response format "
                           "and what to omit in the steps. ")
-        prompt = (
-            f"{skills_block}{agent_block}{rag_block}"
-            f"User said: {text}\n"
-            f"Respond as {self.name}.\n\n"
-            f"{skill_hint}You can also hand off to another agent with '[handoff:agent_id]'."
-        )
+        frame = (f"Respond as {self.name}.\n\n"
+                 f"{skill_hint}You can also hand off to another agent with '[handoff:agent_id]'.")
+        prompt = f"{skills_block}{agent_block}{rag_block}User said: {text}\n{frame}"
         prompt = append_reply_language(prompt, context.get("_reply_language"))
         from .llm.auxiliary_routes import prompt_built
 
-        prompt_built(prompt, text, (agent_context, loaded, rag_block))      # H379
+        # H379: the skills index is the hub's note only when nothing was loaded beside it.
+        own = "" if loaded else skills_block
+        prompt_built(prompt, text, append_reply_language(
+            f"{own}User said: {text}\n{frame}", context.get("_reply_language")))
         return prompt
 
     @staticmethod

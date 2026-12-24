@@ -582,7 +582,8 @@ Notifier = Callable[[Task], Awaitable[bool]]
 #: one of these (or by a decider not listed anywhere: unknown is a machine) does not run.
 #: The checkpoint controller's set, plus the auxiliary model and the runtime.
 MACHINE_DECIDERS = frozenset({"", "policy", "system", "kernel", "auto", "worker", "scheduler",
-                              "smart_approval", "owner_once", "consent", "aux_llm", "runtime"})
+                              "smart_approval", "owner_once", "consent", "aux_llm", "runtime",
+                              "session_grant"})
 #: The decisions that are a person's approval.
 HUMAN_APPROVALS = frozenset({"accept", "approve", "edit"})
 
@@ -762,6 +763,7 @@ class AutonomyWorker:
         # keep working with no ledger at all, which is also the default.
         self.work_run_ledger = None
         self.approval_judge = None
+        self.chat_edits = None   # H066: the owner's timed file-edit permission, bound at boot
         self._mediation_kernel = kernel
         self._mediation_signer = mediation_signer or DetachedHMACSigner(None)
         self._mediation_clock_ms = mediation_clock_ms or (lambda: int(time.time() * 1000))
@@ -1398,6 +1400,46 @@ class AutonomyWorker:
             self._schedule_push(blocked)
         return True
 
+    def _allowed_by_chat_edits(self, task: Task) -> bool:
+        """H066 — approve *task* when the owner's timed permission for file edits in this
+        chat covers it (``chat_edits.py``). Any doubt or failure leaves it waiting."""
+        if self.chat_edits is None or self._halted() or self._halted(task.agent):
+            return False
+        try:
+            if self.chat_edits.allow(task) is not True:
+                return False
+            approved = self.queue.transition(
+                task.id, TaskStatus.APPROVED, decided_by="session_grant", decision="session-grant",
+                expected_status=TaskStatus.BLOCKED,
+            )
+        except Exception:
+            logger.warning("the file-edit permission could not be used; the edit asks", exc_info=True)
+            return False
+        self._audit("autonomy.chat_edits.allowed", approved, "the owner's timed permission for this chat")
+        return True
+
+    def _recalled_from_chat_edits(self, task: Task) -> bool:
+        """H066 — True when *task* was let through by the timed permission and that no longer
+        holds: it ended, was revoked, or the file, the chat or the mode changed since. The
+        edit goes back to the owner's inbox and does not run."""
+        if task.decided_by != "session_grant" and task.decision != "session-grant":
+            return False
+        if self.chat_edits is not None and self.chat_edits.still_allowed(task):
+            return False
+        try:
+            blocked = self.queue.transition(
+                task.id, TaskStatus.BLOCKED, decided_by="policy", decision="needs-approval",
+                expected_status=TaskStatus.APPROVED,
+            )
+        except Exception as exc:  # noqa: BLE001 — whatever refused it, the edit does not run
+            logger.warning("task %s is held: its permission ended (%s)", task.id, type(exc).__name__)
+            return True
+        self._audit("autonomy.chat_edits.recalled", blocked,
+                    "the timed permission ended before the edit ran — returned to the owner")
+        if blocked.attention_mode == "interrupt":
+            self._schedule_push(blocked)
+        return True
+
     def _receipt_refused(self, task: Task, result) -> dict | None:
         """H484 — the failure record for an approved task whose handler ran nothing because
         the kernel queued its action instead of honouring the approval (it honours an
@@ -1542,6 +1584,9 @@ class AutonomyWorker:
             expected_status=TaskStatus.PROPOSED,
         )
         self._record_ask_context(task, decision, delegated=delegated)
+        if (unattended is None and not tainted and not must_ask and not delegated
+                and self._allowed_by_chat_edits(task)):
+            return task_id
         # Metadata cannot turn a successfully persisted ask into enqueue_failed.
         try:
             from .approval_grouping import current_model_producer
@@ -2204,7 +2249,7 @@ class AutonomyWorker:
                 continue
             # H484: in OFF nothing the policy approved on its own runs — the task goes
             # back to waiting for the owner. What a human approved still runs.
-            if self._recalled_by_off(task):
+            if self._recalled_by_off(task) or self._recalled_from_chat_edits(task):
                 held += 1
                 continue
             if self.queue.consent_task_marker(task.id):
