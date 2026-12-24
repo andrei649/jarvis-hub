@@ -1777,7 +1777,7 @@ async def memory_move(body: MemoryMoveBody):
 
     async def nothing_changed():
         if body.allow.strip():
-            await asyncio.to_thread(put_category, "memory", {"provider_consent": before})
+            await asyncio.to_thread(providers.put_back, before, host)
 
     try:
         result = await memory.move_search_memory(body.provider)

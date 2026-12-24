@@ -4,6 +4,7 @@ and leaving the service takes the yes back too.
 
 Qdrant is a stand-in on loopback; ``elsewhere`` makes the hub treat its address as another computer."""
 
+import asyncio
 import json
 import sys
 from pathlib import Path
@@ -14,13 +15,14 @@ repo_root = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(repo_root))
 sys.path.insert(0, str(repo_root / "agents"))
 
-from agents.core import paths, settings_db  # noqa: E402
+from agents.cli.client import HubError  # noqa: E402
+from agents.core import managed_scope, paths, settings_db  # noqa: E402
 from agents.core.data_export import export_data  # noqa: E402
 from agents.core.memory import provider_check, providers  # noqa: E402
 from agents.core.memory.manager import MemoryManager  # noqa: E402
 from agents.core.memory.qdrant_store import QdrantVectorStore  # noqa: E402
 from tests.test_h443_review_loop import ADMIN, hub  # noqa: E402,F401
-from tests.test_h600_move_search_memory import MOVE, _own_settings, command  # noqa: E402,F401
+from tests.test_h600_move_search_memory import MOVE, Client, _own_settings, command  # noqa: E402,F401
 from tests.test_h605_memory_across_providers import NEW, OLD, qdrant, world  # noqa: E402,F401
 
 pytestmark = pytest.mark.parametrize("world", ["sqlite"], indirect=True)
@@ -216,3 +218,89 @@ def test_without_the_file_beside_it_the_service_also_gets_nothing_once_the_yes_i
     world.qdrant.asked.clear()
     memory.vectors.add("two", [1.0] * size, {"text": NEW})
     assert memory.vectors.search([1.0] * size) == [] and sent(world) == [] and "two" not in world.qdrant.records()
+
+
+def test_the_command_does_not_say_it_stopped_when_the_running_hub_was_started_with_the_yes(world, elsewhere, monkeypatch):  # noqa: F811
+    """The hub's own environment names Qdrant. The saved choice, or this terminal's environment, says otherwise."""
+    monkeypatch.setenv("VECTOR_BACKEND", "qdrant")
+    settings_db.put_category("memory", {"vector_backend": "environment"})
+    world.hub.orch.memory = MemoryManager(graph_backend="memory")
+    assert command(world, "provider", "qdrant", "--allow", elsewhere)[0] == 0
+    assert qdrant_row(world)["agreed"] == "environment"                  # so the page offers no withdrawal either
+    monkeypatch.setenv("VECTOR_BACKEND", "")
+    code, out, err = command(world, "provider", "--revoke")
+    assert code != 0 and "Nothing more is sent" not in out and "VECTOR_BACKEND" in err and consent() == ""
+    world.remember(NEW)
+    assert sent(world) != []                                             # what the command said is so
+
+    def no_hub(self, path):
+        raise HubError(0, "the hub is not running")
+
+    settings_db.put_category("memory", {"provider_consent": elsewhere})
+    monkeypatch.setattr(Client, "get", no_hub)
+    code, out, _err = command(world, "provider", "--revoke")
+    assert code == 0 and "the hub is not running" in out and "VECTOR_BACKEND" in out
+
+
+def test_a_yes_taken_back_while_a_move_runs_stays_taken_back_when_the_move_fails(world, elsewhere, monkeypatch):  # noqa: F811
+    world.remember(OLD)
+    world.remember(NEW)
+    settings_db.put_category("memory", {"provider_consent": elsewhere})
+    real = QdrantVectorStore.add_verified
+
+    def then_the_owner_withdraws(self, *args):
+        real(self, *args)
+        settings_db.put_category("memory", {"provider_consent": ""})
+
+    monkeypatch.setattr(QdrantVectorStore, "add_verified", then_the_owner_withdraws)
+    reply = world.client.post(MOVE, json={"provider": "qdrant", "allow": elsewhere}, headers=ADMIN)
+    assert reply.status_code == 502 and consent() == "" and world.qdrant.records() == {}
+
+
+def test_a_failed_move_also_brings_back_what_had_waited_here_for_the_service(world, elsewhere):  # noqa: F811
+    settings_db.put_category("memory", {"vector_backend": "qdrant"})
+    world.hub.orch.memory = MemoryManager(graph_backend="memory")
+    world.remember(NEW)                                                  # it waits: there is no yes
+    settings_db.put_category("memory", {"vector_backend": "sqlite"})
+    memory = world.hub.orch.memory = MemoryManager(graph_backend="memory")
+    world.remember(OLD)
+    world.qdrant.refuse.add("POST /points/search")
+    assert world.client.post(MOVE, json={"provider": "qdrant", "allow": elsewhere}, headers=ADMIN).status_code == 502
+    waits = list(memory._init_sqlite("qdrant").every())
+    assert world.qdrant.records() == {} and [(row["metadata"]["text"], bool(row["vector"])) for row in waits] == [(NEW, True)]
+
+
+def test_a_text_written_again_after_the_yes_was_taken_back_comes_home_once_in_its_new_form(world, agreed):  # noqa: F811
+    memory = world.hub.orch.memory
+    [record_id] = world.qdrant.records()
+    by_the_command(world)
+    assert asyncio.run(memory.remember(NEW, record_id=record_id, metadata={"source": "a chat"})) == record_id
+    code, out, err = command(world, "move", "sqlite", "--yes")
+    assert code == 0 and ": 1 texts" in out, err
+    assert [row["text"] for row in world.recalled(NEW)] == [NEW] and world.qdrant.records() == {}
+
+
+def test_a_text_the_service_still_has_to_delete_is_not_brought_back_by_a_move(world, agreed):  # noqa: F811
+    world.remember(NEW, source="a chat")
+    world.qdrant.refuse.add("POST /points/delete")
+    with pytest.raises(providers.DeletedLater):
+        world.hub.orch.memory.vectors.remove_where("source", "the rental contract")
+    by_the_command(world)
+    command(world, "move", "sqlite", "--yes")
+    assert [row["text"] for row in world.recalled(OLD)] == [NEW] and world.qdrant.records() == {}
+
+
+def test_an_administrators_pin_of_the_yes_is_named_and_does_not_keep_search_memory_there(world, agreed, monkeypatch, tmp_path):  # noqa: F811
+    pins = tmp_path / "managed"
+    pins.mkdir()
+    (pins / "config.yaml").write_text(f"memory:\n  provider_consent: '{agreed}'\n", encoding="utf-8")
+    monkeypatch.setattr(managed_scope, "_TRUST_ANY_OWNER_FOR_TESTS", True)      # the test's user owns its folder
+    monkeypatch.setattr(settings_db, "_LAST_VALID_PIN", {})
+    monkeypatch.setenv("NERVA_MANAGED_DIR", str(pins))
+    managed_scope.invalidate()
+    code, out, err = command(world, "provider", "--revoke")
+    assert code != 0 and "Nothing more is sent" not in out and "provider_consent" in err
+    code, _out, err = command(world, "move", "sqlite", "--yes")
+    assert code == 0 and world.qdrant.records() == {}, err
+    monkeypatch.delenv("NERVA_MANAGED_DIR")
+    managed_scope.invalidate()

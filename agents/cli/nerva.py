@@ -7270,7 +7270,7 @@ def _memory_provider(ns: argparse.Namespace, ctx: Context) -> int:
         problem = provider_check.why_not(ns.choice)
         if problem and not ns.force:
             if ns.allow:
-                put_category("memory", {"provider_consent": before})
+                providers.put_back(before, host)
             ctx.err.write(f"{problem}\nNothing was changed. --force saves it anyway.\n")
             return EXIT_FAILED
         code = cmd_config(argparse.Namespace(action="set", name=provider_check.SETTING, value=ns.choice,
@@ -7311,16 +7311,31 @@ def _memory_provider(ns: argparse.Namespace, ctx: Context) -> int:
 
 
 def _memory_revoke(ctx: Context) -> int:
-    """H600 — ``nerva memory provider --revoke``: the running hub reads the yes before each request."""
+    """H600 — ``nerva memory provider --revoke``: the running hub reads the yes before each request. It is
+    asked whether it was started with one of its own, which this terminal cannot see."""
+    from agents.core.managed_scope import ManagedRefused
     from agents.core.memory import providers
 
-    was, environment = providers.withdraw()
+    try:
+        was, environment = providers.withdraw()
+    except ManagedRefused as exc:
+        ctx.err.write(f"memory.provider_consent was not changed: {exc}\n")
+        return EXIT_FAILED
+    unasked = ""
+    try:
+        listed = ctx.client().get("/api/memory/providers")
+        environment |= any(row.get("agreed") == "environment" for row in listed.get("providers", ()))
+    except HubError as exc:
+        unasked = (f"The hub was not asked ({exc.reason}). One that was started with VECTOR_BACKEND=qdrant in its own "
+                   "environment has a yes there too, and goes on sending.")
     if environment:
         ctx.err.write("VECTOR_BACKEND in the hub's own environment names the service, and that is a yes too. To stop: "
                       "nerva memory move sqlite, or take that line out and restart the hub.\n")
         return EXIT_FAILED
     ctx.say(f"Nothing more is sent to {was}. What it already holds stays there and is not searched. To bring it back "
             "and erase it there: nerva memory move sqlite" if was else "You had agreed to no address. Nothing was changed.")
+    if unasked:
+        ctx.say(unasked)
     return EXIT_OK
 
 

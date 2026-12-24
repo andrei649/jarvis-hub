@@ -121,12 +121,21 @@ def withdraw() -> tuple[str, bool]:
         and leaves_this_computer(address(store))
 
 
+def put_back(before: str, host: str) -> None:
+    """What was to follow the yes to *host* failed: the yes of *before* counts again, unless the owner
+    took this one back meanwhile."""
+    from ..settings_db import get_value, put_category
+
+    if str(get_value(*CONSENT, "") or "") == host:
+        put_category(CONSENT[0], {CONSENT[1]: before})
+
+
 def agreement(name: str, chosen_in_the_environment: bool) -> str:
-    """Which yes lets texts go to the service *name* on another computer: ``setting`` (it can be taken
-    back), ``environment``, or ``""`` for none."""
-    if refusal(name) is None:
-        return "setting"
-    return "environment" if chosen_in_the_environment else ""
+    """Which yes lets texts go to the service *name* on another computer: ``environment`` (taking back
+    the saved one changes nothing then), ``setting``, or ``""`` for none."""
+    if chosen_in_the_environment:
+        return "environment"
+    return "setting" if refusal(name) is None else ""
 
 
 class DeletedLater(RuntimeError):
@@ -219,6 +228,7 @@ class Beside(VectorStore):
         self._waits = True                        # whether the file may hold something
         self._older: str | None = None            # the shared collection of earlier versions, when it has texts
         self._looked = False
+        self.waited: list[dict] = []              # what waited here when a move began (see take_back)
 
     # ── what the owner is told ──
     @property
@@ -396,11 +406,14 @@ class Beside(VectorStore):
         self.places.paid(self.key, EVERYTHING)
 
     def take_back(self, ids: list[str], had: set[str]) -> None:
-        """A move here failed: the texts it sent are deleted again, but not one the service *had*.
-        What it does not delete now is owed."""
+        """A move here failed: the texts it sent are deleted again, but not one the service *had*, and
+        what had waited here for the service waits here again. What it does not delete now is owed."""
         for record_id in ids:
             self.local.remove(record_id)
-        sent = [record_id for record_id in ids if record_id not in had]
+        for row in self.waited:
+            self.local.add(row["id"], row["vector"] or None, row["metadata"])
+        waited = {row["id"]: None for row in self.waited if row["vector"]}
+        sent = [*waited, *(record_id for record_id in ids if record_id not in had and record_id not in waited)]
         for at, record_id in enumerate(sent):
             try:
                 self.service.remove_verified(record_id)
@@ -414,11 +427,15 @@ class Beside(VectorStore):
         return None if there is None else self.local.records_where(key, value) + there
 
     def every(self) -> Iterator[dict]:
-        yield from self.local.every()
+        """Each text once, the one kept here before an older one at the service, and none the owner deleted."""
+        here = set()
+        for row in self.local.every():
+            here.add(row["id"])
+            yield row
         if self._holds():
             if not self._answers(now=True):
                 raise RuntimeError(self._down or "Qdrant does not answer")
-            yield from self.service.every()
+            yield from (row for row in self.service.every() if row["id"] not in here and not self._deleted(row))
 
     def __len__(self) -> int:
         return len(self.local) + (len(self.service) if self._ready() else 0)
@@ -514,5 +531,5 @@ def same_answers(old: VectorStore, new: VectorStore, rows: list[dict], *, most: 
 
 
 __all__ = ["CONSENT", "PROVIDERS", "Beside", "DeletedLater", "Places", "Provider", "address", "agreement", "collection", "host_of",
-           "left_behind", "leaves_this_computer", "listed", "marked_left", "open_place", "pay", "refusal", "same_answers",
-           "settle_left", "withdraw"]
+           "left_behind", "leaves_this_computer", "listed", "marked_left", "open_place", "pay", "put_back", "refusal",
+           "same_answers", "settle_left", "withdraw"]

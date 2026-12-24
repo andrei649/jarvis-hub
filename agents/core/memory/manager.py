@@ -1197,6 +1197,7 @@ class MemoryManager:
         store = self._init_qdrant()
         if not isinstance(store, Beside):
             raise RuntimeError("the file that is kept beside Qdrant could not be opened")
+        store.waited = list(store.local.every())       # the service gets these as soon as it answers
         if not store._ready(now=True):
             raise RuntimeError(store.problem)
         return store
@@ -1205,6 +1206,7 @@ class MemoryManager:
         """H432/H600 — take search memory to the provider *to*, while the hub runs: copy every text,
         ask both the same questions, save the choice, use the new one, and erase the old one. Until
         the choice is saved nothing changes; raises when a step before that fails."""
+        from ..managed_scope import ManagedRefused
         from ..settings_db import put_category
         from .providers import same_answers
 
@@ -1217,14 +1219,18 @@ class MemoryManager:
             chosen_by, namespace = self._chosen_by, getattr(self, "_embedding_namespace", None)
 
             def copy() -> tuple[VectorStore, dict]:
-                new = self._open_kept(to)
                 rows = list(old.every()) if was not in (None, "off") else []
-                had = {row["id"] for row in new.service.every()} if to == "qdrant" else set()
-                try:
+                new = self._open_kept(to)
+                if to != "qdrant":
                     return new, carry(new, rows)
+                had, sent = set(), []
+                try:
+                    had, sent = {row["id"] for row in new.service.every()}, [row["id"] for row in rows]
+                    result = carry(new, rows)
+                    new.waited = []
+                    return new, result
                 except BaseException:
-                    if to == "qdrant":
-                        new.take_back([row["id"] for row in rows], had)
+                    new.take_back(sent, had)
                     raise
 
             def carry(new: VectorStore, rows: list[dict]) -> dict:
@@ -1242,8 +1248,11 @@ class MemoryManager:
                     else {"asked": 0, "same": 0}
                 if found["same"] != found["asked"]:
                     raise RuntimeError(f"it answers differently: {found['same']} of {found['asked']} searches gave the same")
-                # Leaving a service takes back the yes to its address (H600).
-                put_category("memory", {"vector_backend": to, **({"provider_consent": ""} if was == "qdrant" else {})})
+                # Leaving a service takes back the yes to its address (H600), unless an administrator pinned it.
+                try:
+                    put_category("memory", {"vector_backend": to, **({"provider_consent": ""} if was == "qdrant" else {})})
+                except ManagedRefused:
+                    put_category("memory", {"vector_backend": to})
                 return {"copied": len(rows), "without_vector": sum(not row["vector"] for row in rows), **found}
 
             try:

@@ -12700,7 +12700,8 @@ export interface paths {
          * Memory Providers
          * @description H431 — the providers of search memory the owner can choose from: what each is, whether it
          *     keeps texts after a restart, what it needs, its address when it is a service, whether that is
-         *     another computer, and what this profile still has there. No text is read and no service asked.
+         *     another computer, whether the owner agreed to it (``agreed``: ``setting``, ``environment`` or empty),
+         *     and what this profile still has there. No text is read and no service asked.
          */
         get: operations["memory_providers_api_memory_providers_get"];
         put?: never;
