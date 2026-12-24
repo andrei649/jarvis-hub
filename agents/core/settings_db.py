@@ -3,6 +3,7 @@ settings_db.py — SQLite-backed settings store for the admin panel.
 Seeds defaults from agents.yaml on first init.
 """
 
+import hashlib
 import json
 import logging
 import math
@@ -14,7 +15,7 @@ import threading
 import time
 from collections.abc import Callable, Iterable
 from contextlib import contextmanager, nullcontext, suppress
-from typing import Any
+from typing import Any, NamedTuple
 
 from agents.core import secret_refs
 from agents.core import settings_interpolation as _interp
@@ -1068,19 +1069,163 @@ def _managed():
     return managed_scope
 
 
-def _pin_for(category: str, key: str, current=None):
-    """``(value a reader sees, source, problems)`` inputs for one setting, or None when
-    nothing pins it. Never raises: a reader must not fail on the managed layer."""
+class _Pin(NamedTuple):
+    """One setting's pin: the value a reader gets (references expanded), the file that pins
+    it, whether it was written as a reference, and whether it comes from the hub's record
+    (:func:`record_pins_in_force`) because the file cannot be read here."""
+
+    value: Any
+    source: str
+    referenced: bool = False
+    recorded: bool = False
+
+
+def _pin_for(category: str, key: str, current=None) -> _Pin | None:
+    """One setting's :class:`_Pin`, or None when nothing pins it. Never raises: a reader
+    must not fail on the managed layer."""
     try:
-        return _managed().setting_pin(category, key, current)
+        managed = _managed()
+        current = managed.scope() if current is None else current
+        found = managed.setting_pin(category, key, current)
+        pin = None
+        if found is not None:
+            raw = (getattr(current, "settings", None) or {}).get(category, {}).get(key)
+            pin = _Pin(found[0], found[1], managed._has_reference(raw))
+        unread = _unread_pin_files(current)
+        if unread and (pin is None or pin.source not in unread):
+            # the hub keeps the last version of the file it could read; a process that never
+            # read one takes what the hub recorded from it
+            kept = _recorded_pins().get(f"{category}.{key}")
+            if kept is not None and kept.source in unread:
+                return kept
+        return pin
     except Exception:  # noqa: BLE001
         logger.warning("managed settings: could not read the pin for %s.%s", _logsafe(category), _logsafe(key),
                        exc_info=True)
         return None
 
 
+def _unread_pin_files(current) -> frozenset[str]:
+    """The managed settings files that are there and could not be read now."""
+    return frozenset(row["path"] for row in getattr(current, "files", ())
+                     if row.get("kind") == _managed().CONFIG_FILE and row.get("state") in ("unreadable", "untrusted"))
+
+
 #: G1 — the last pin of each setting its declaration accepted, in this process.
 _LAST_VALID_PIN: dict[tuple[str, str], Any] = {}
+#: Whether each of them was written as a reference: a view does not show what one expands to.
+_REFERENCED_PINS: dict[tuple[str, str], bool] = {}
+
+# H248 — the hub keeps the last valid pin while the administrator's file is mistyped or
+# cannot be read. Another process of the same profile (``nerva``) never read that pin, so the
+# hub leaves a record of the pins in force in the settings store (``settings_meta``). A
+# reader looks at it only when the file itself gives no valid pin, and only for the file the
+# record names. The owner can write the store: the record is what the hub said, not the
+# administrator's word, and a hub never prefers it to a pin it read itself.
+_PIN_RECORD = "pins_in_force"
+_pin_record_written: tuple[str, str] | None = None
+
+
+def _recorded_pins() -> dict[str, _Pin]:
+    """The pins this profile's hub recorded, as ``{"category.key": pin}``; {} without a record."""
+    try:
+        if not DB_PATH.exists():
+            return {}
+        conn = sqlite3.connect(DB_PATH.resolve().as_uri() + "?mode=ro", uri=True, timeout=1)
+        try:
+            row = conn.execute("SELECT value FROM settings_meta WHERE key=?", (_PIN_RECORD,)).fetchone()
+        finally:
+            conn.close()
+        entries = json.loads(row[0]) if row is not None else {}
+    except (OSError, sqlite3.Error, ValueError, TypeError):
+        return {}                                       # an older store, or nothing readable
+    out: dict[str, _Pin] = {}
+    for name, entry in entries.items() if isinstance(entries, dict) else ():
+        if not isinstance(entry, dict) or not isinstance(entry.get("source"), str):
+            continue
+        try:
+            value = (json.loads(_get_field_cipher().decrypt_value(entry["sealed"])) if "sealed" in entry
+                     else entry["value"])
+        except Exception:  # noqa: BLE001 — a lost key or a damaged entry records nothing
+            continue
+        out[name] = _Pin(value, entry["source"], bool(entry.get("referenced")), True)
+    return out
+
+
+def _pin_entry(name: str, pin: _Pin) -> dict[str, Any]:
+    """*pin* as the record keeps it: encrypted when a view would mask it, or when it was
+    written as a reference (the administrator's environment supplied it)."""
+    category, key = name.split(".", 1)
+    kind = str(_SPEC.get((category, key), {}).get("kind", ""))
+    entry: dict[str, Any] = {"source": pin.source}
+    if pin.referenced or secret_for_view(category, key, kind) or masked_leaves(pin.value) != pin.value:
+        entry["sealed"] = _get_field_cipher().encrypt_value(json.dumps(pin.value))
+    else:
+        entry["value"] = pin.value
+    if pin.referenced:
+        entry["referenced"] = True
+    return entry
+
+
+def _write_pin_record(pins: dict[str, _Pin]) -> None:
+    entries = {}
+    for name, pin in sorted(pins.items()):
+        try:
+            entries[name] = _pin_entry(name, pin)
+        except Exception:  # noqa: BLE001 — what cannot be encrypted is not recorded
+            logger.warning("managed settings: the pin of %s could not be recorded", _logsafe(name))
+    conn = get_conn()
+    try:
+        with conn:
+            conn.execute("INSERT OR REPLACE INTO settings_meta (key, value) VALUES (?, ?)",
+                         (_PIN_RECORD, json.dumps(entries)))
+    finally:
+        conn.close()
+
+
+def record_pins_in_force() -> None:
+    """The hub's own step on each load of its runtime settings: forget the pins the
+    administrator took away, and record the ones in force for the other processes of the
+    profile. Writes only when the record changes; never raises."""
+    global _pin_record_written
+    current = _managed_scope_now()
+    if current is None:
+        return
+    try:
+        names = [(category, key) for category, values in current.settings.items() for key in values
+                 if (category, key) in _SPEC]
+        unread = _unread_pin_files(current)
+        for gone in [name for name in list(_LAST_VALID_PIN) if name not in names and not unread]:
+            _LAST_VALID_PIN.pop(gone, None)
+            _REFERENCED_PINS.pop(gone, None)
+        recorded = _recorded_pins()
+        pins = {name: pin for name, pin in recorded.items() if pin.source in unread}
+        for category, key in names:
+            pin, name = _pin_for(category, key, current), f"{category}.{key}"
+            if pin is None:
+                continue
+            _pinned_value(category, key, _SPEC[(category, key)].get("value"), pin)
+            if (category, key) in _LAST_VALID_PIN:
+                pins[name] = _Pin(_LAST_VALID_PIN[(category, key)], pin.source, _REFERENCED_PINS.get((category, key), False), True)
+            elif name in recorded and recorded[name].source == pin.source:
+                pins[name] = recorded[name]
+        # Compared as a digest: this process writes a given record once, so two hubs that
+        # kept different pins do not write over each other on every load.
+        mark = (_db_path_key(), hashlib.sha256(repr(sorted(pins.items())).encode()).hexdigest())
+        if pins != recorded and _pin_record_written != mark:
+            _write_pin_record(pins)
+            _pin_record_written = mark
+    except Exception:  # noqa: BLE001 — a record that cannot be written changes nothing in the hub
+        logger.warning("managed settings: the pins in force could not be recorded", exc_info=True)
+
+
+def _kept_pin(category: str, key: str, source: str) -> _Pin | None:
+    """The last valid pin of a setting whose pin is refused now: the one this process read,
+    else the one the profile's hub recorded from the same file."""
+    if (category, key) in _LAST_VALID_PIN:
+        return _Pin(_LAST_VALID_PIN[(category, key)], source, _REFERENCED_PINS.get((category, key), False))
+    kept = _recorded_pins().get(f"{category}.{key}")
+    return kept if kept is not None and kept.source == source else None
 
 
 def _pinned_value(category: str, key: str, value: Any, pin) -> tuple[Any, list[str]]:
@@ -1089,13 +1234,22 @@ def _pinned_value(category: str, key: str, value: Any, pin) -> tuple[Any, list[s
     (an administrator's typo while the hub runs must not hand the setting back to the
     owner), and only with none the stored value is used. Either way the managed scope
     lists the problem and refuses every write."""
-    merged = _managed().overlay(value, pin[0])
-    errors = validate_category(category, {key: merged}, references=False) if (category, key) in _SPEC else []
+    def judged(candidate: Any) -> tuple[Any, list[str]]:
+        merged = _managed().overlay(value, candidate)
+        return merged, (validate_category(category, {key: merged}, references=False)
+                        if (category, key) in _SPEC else [])
+
+    merged, errors = judged(pin.value)
     if not errors:
-        _LAST_VALID_PIN[(category, key)] = pin[0]
+        if not pin.recorded:
+            _LAST_VALID_PIN[(category, key)] = pin.value
+            _REFERENCED_PINS[(category, key)] = pin.referenced
         return merged, []
-    last = _LAST_VALID_PIN.get((category, key))
-    return (_managed().overlay(value, last) if last is not None else value), errors
+    last = _kept_pin(category, key, pin.source)
+    if last is None:
+        return value, errors
+    kept, problems = judged(last.value)
+    return (value if last.recorded and problems else kept), errors
 
 
 def _pinned(category: str, key: str, value: Any) -> Any:
@@ -1106,6 +1260,10 @@ def _pinned(category: str, key: str, value: Any) -> Any:
     return _pinned_value(category, key, value, pin)[0]
 
 
+def _all_masked(pinned: Any) -> Any:
+    return {k: _all_masked(v) for k, v in pinned.items()} if isinstance(pinned, dict) and pinned else MASK
+
+
 def _mark_managed(category: str, row: dict, current) -> dict:
     """A view's row of a pinned setting: the value in effect and ``managed`` (the file
     that pins it, the pinned leaves below the key, and ``invalid`` when its declaration
@@ -1113,18 +1271,23 @@ def _mark_managed(category: str, row: dict, current) -> dict:
     pin = _pin_for(category, row["key"], current)
     if pin is None:
         return row
-    value, errors = _pinned_value(category, row["key"], row["value"], pin)
-    settings = getattr(current, "settings", None) or {}
-    raw = settings.get(category, {}).get(row["key"])
-    if raw is not None and _managed()._has_reference(raw) and not errors:
+    key = row["key"]
+    value, errors = _pinned_value(category, key, row["value"], pin)
+    kept = _kept_pin(category, key, pin.source) if errors else pin if pin.recorded else None
+    raw = (getattr(current, "settings", None) or {}).get(category, {}).get(key)
+    if raw is not None and pin.referenced and not errors and not pin.recorded:
         # a view shows a pinned ${NAME} as written, never its value from the administrator's
         # environment (as a stored ${env:...} is shown, H255); readers get the expansion
         value = _managed().overlay(row["value"], raw)
+    elif kept is not None and kept.referenced:         # how it was written is no longer known
+        value = _managed().overlay(row["value"], _all_masked(kept.value))
     row["value"] = value
-    row["managed"] = {"source": pin[1],
-                      "leaves": [".".join(str(p) for p in path) for path in _managed().leaves(pin[0]) if path]}
+    row["managed"] = {"source": pin.source,
+                      "leaves": [".".join(str(p) for p in path) for path in _managed().leaves(pin.value) if path]}
     if errors:
         row["managed"]["invalid"] = errors
+    if kept is not None:                                # H248: which last valid pin is in force
+        row["managed"]["kept"] = "record" if kept.recorded else "memory"
     return row
 
 
@@ -1145,19 +1308,54 @@ def managed_setting_names(cat: str | None = None) -> list[str]:
             if cat is None or name.split(".", 1)[0] == cat]
 
 
-def _posture_overlay(stored) -> tuple[str, dict]:
-    """The selected product posture and the settings it forces while selected (the
-    runtime applies them over the stored rows: product_posture.apply_to_runtime_settings).
+def _posture_overlay(stored, current=None) -> tuple[str, dict]:
+    """The selected product posture and the settings it forces while selected.
     ``stored`` is the raw ``product.posture`` row value (or None), read by the caller in
-    the connection it already has open; an unknown name is normalised to off."""
-    from agents.core import product_posture
+    the connection it already has open; an administrator's pin of it counts, safe mode turns
+    it off and an unknown name is normalised to off, as the runtime settings do
+    (product_posture.apply_to_runtime_settings)."""
+    from agents.core import product_posture, safe_mode
 
     try:
         raw = product_posture.OFF if stored is None else json.loads(stored)
     except (TypeError, ValueError):
         raw = product_posture.OFF
-    name = product_posture.normalize(raw)
+    if (pin := _pin_for("product", "posture", current)) is not None:
+        raw = _pinned_value("product", "posture", raw, pin)[0]
+    name = product_posture.OFF if safe_mode.enabled() else product_posture.normalize(raw)
     return name, dict(product_posture.POSTURES[name].get("applies", {}))
+
+
+def _posture_names() -> frozenset[str]:
+    from agents.core import product_posture
+
+    return product_posture.FORCED_NAMES
+
+
+def _decided(category: str, key: str, value: Any, read_posture: Callable[[], Any]) -> Any:
+    """*value* (the owner's, or the default) as a reader gets it: under the administrator's
+    pin, else under the selected posture. ``read_posture`` gives the raw ``product.posture``
+    row, and is asked only for the few settings a posture can force."""
+    pin = _pin_for(category, key)
+    if pin is not None:
+        return _pinned_value(category, key, value, pin)[0]
+    name = f"{category}.{key}"
+    return _posture_overlay(read_posture())[1].get(name, value) if name in _posture_names() else value
+
+
+def _posture_row(*, readonly: bool = False) -> str | None:
+    """The raw ``product.posture`` row. Raises :class:`SettingsUnreadable`."""
+    found, value = read_raw_setting("product", "posture", readonly=readonly)
+    return json.dumps(value) if found else None
+
+
+def _last_posture_row() -> str | None:
+    """:func:`_posture_row` for a reader that keeps the last good value on a failed read."""
+    try:
+        return _posture_row()
+    except SettingsUnreadable:
+        held = _last_good_values.get(_db_path_key()) or {}
+        return json.dumps(held["product", "posture"]) if ("product", "posture") in held else None
 
 
 def _mark_overlay(category: str, row: dict, posture: tuple[str, dict]) -> dict:
@@ -1202,9 +1400,9 @@ def get_all() -> dict[str, list[dict]]:
     rows = conn.execute("SELECT category, key, value, label, kind, opts FROM settings ORDER BY category, key").fetchall()
     conn.close()
     groups: dict[str, list[dict]] = {}
-    posture = _posture_overlay(next((r["value"] for r in rows
-                                     if r["category"] == "product" and r["key"] == "posture"), None))
     current = _managed_scope_now()
+    posture = _posture_overlay(next((r["value"] for r in rows
+                                     if r["category"] == "product" and r["key"] == "posture"), None), current)
     for r in rows:
         cat = r["category"]
         if cat not in groups:
@@ -1235,16 +1433,16 @@ def get_value(category: str, key: str, default=None):
         finally:
             conn.close()
         if row is None:
-            return _pinned(category, key, default)
+            return _decided(category, key, default, _last_posture_row)
         raw = json.loads(row["value"])
         _last_good_values.setdefault(_db_path_key(), {})[(category, key)] = raw
         # H255 — a value is read for use: its ${env:…} references expanded, the row unchanged.
-        # G1 — an administrator's pin applied last.
-        return _pinned(category, key, _interpolated(category, key, _decrypt_if_secret(raw)))
+        # G1, H248 — then the administrator's pin, or what the selected posture forces.
+        return _decided(category, key, _interpolated(category, key, _decrypt_if_secret(raw)), _last_posture_row)
     except SettingsUnreadable as exc:
-        return _pinned(category, key, _recover_value(category, key, exc))
+        return _decided(category, key, _recover_value(category, key, exc), _last_posture_row)
     except (OSError, sqlite3.Error, ValueError, TypeError) as exc:
-        return _pinned(category, key, _recover_value(category, key, exc))
+        return _decided(category, key, _recover_value(category, key, exc), _last_posture_row)
 
 
 def read_raw_setting(category: str, key: str, *, readonly: bool = False) -> tuple[bool, Any]:
@@ -1289,8 +1487,10 @@ def read_setting(category: str, key: str, *, readonly: bool = False) -> tuple[bo
     if not found:
         pin = _pin_for(category, key)                    # G1: a pinned setting is found
         return (False, None) if pin is None else (True, _pinned(category, key, None))
-    # H255: read for use, references expanded; G1: an administrator's pin applied last
-    return True, _pinned(category, key, _interpolated(category, key, value))
+    # H255: read for use, references expanded; then the administrator's pin (G1) or what the
+    # selected posture forces (H248)
+    return True, _decided(category, key, _interpolated(category, key, value),
+                          lambda: _posture_row(readonly=readonly))
 
 
 def read_settings(category: str, keys: Iterable[str], *, scope=None) -> dict[str, Any]:
@@ -1317,6 +1517,8 @@ def read_settings(category: str, keys: Iterable[str], *, scope=None) -> dict[str
         if key in held or pin is not None:
             value = _interpolated(category, key, held[key]) if key in held else None
             out[key] = value if pin is None else _pinned_value(category, key, value, pin)[0]
+            if pin is None and f"{category}.{key}" in _posture_names():
+                out[key] = _posture_overlay(_posture_row(), scope)[1].get(f"{category}.{key}", value)
     return out
 
 
@@ -1409,7 +1611,8 @@ def _changed_as_used(category: str, values: dict[str, Any]) -> None:
     if category == "security" and "website_blocklist" in values:
         from .security.website_policy import invalidate_cache
         invalidate_cache()
-    _changed(category, {key: _interpolated(category, key, value) for key, value in values.items()})
+    _changed(category, {key: _decided(category, key, _interpolated(category, key, value), _last_posture_row)
+                        for key, value in values.items()})
 
 
 def get_category(cat: str) -> list[dict]:
@@ -1422,8 +1625,8 @@ def get_category(cat: str) -> list[dict]:
     stored = conn.execute("SELECT value FROM settings WHERE category='product' AND key='posture'").fetchone()
     conn.close()
     out = []
-    posture = _posture_overlay(stored["value"] if stored is not None else None)
     current = _managed_scope_now()
+    posture = _posture_overlay(stored["value"] if stored is not None else None, current)
     for r in rows:
         raw = json.loads(r["value"])
         value = _decrypt_if_secret(raw)

@@ -2425,6 +2425,7 @@ class Orchestrator:
             # after the product posture (which it forces off) is applied.
             flat = safe_mode.override_settings(apply_to_runtime_settings(safe_mode.override_settings(flat)))
             self._runtime_settings = flat
+            settings_db.record_pins_in_force()      # H248: what this hub keeps, for `nerva`
             logger.debug(f"Runtime settings loaded: {len(flat)} keys")
             # Product Posture wave 1 can wake turn embeddings without replacing
             # the legacy MEMORY_EMBED_TURNS env default; off/no key preserves it.

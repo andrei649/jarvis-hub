@@ -379,9 +379,8 @@ def _settings(environ: Mapping[str, str]) -> list[dict]:
             view = config_resolve.explain_setting(category, entry["key"])
             if view is None:
                 continue
-            runtime = view.get("runtime") or {}
-            row = {"name": view["name"], "value": runtime.get("value", view["value"]),
-                   "supplied_by": _SUPPLIED.get(runtime.get("supplied_by") or view["supplied_by"], view["supplied_by"]),
+            row = {"name": view["name"], "value": view["value"],
+                   "supplied_by": _SUPPLIED.get(view["supplied_by"], view["supplied_by"]),
                    "applies": oc.APPLIES_TEXT[oc.setting_applies(category, entry["key"], str(entry.get("kind", "")))]}
             winner = oc.outranked_by(category, entry["key"], environ)
             if winner:

@@ -26,12 +26,13 @@ from typing import Any
 MASK = "••••••"
 AGENT_FIELDS = ("model", "status", "tier", "llm_policy", "channel", "approved_models", "plugins", "tools", "name")
 #: G1 — what a pin its declaration refuses means for the value readers get (the managed
-#: layer's ``note``): in a process that read a valid pin before the change, that pin stays
-#: in force (``settings_db._pinned_value``); a process that never read one cannot know
-#: what a running hub holds, and a hub's load refuses to start on it.
+#: layer's ``note``). The last valid pin stays in force: the one this process read, or the one
+#: the profile's hub recorded (H248, ``settings_db.record_pins_in_force``).
 KEPT_PIN = "the pinned value is invalid: the last valid pin, read before it changed, stays in force"
-UNAPPLIED_PIN = ("the pinned value is invalid and not applied here; a hub that read a valid pin before it "
-                 "changed keeps that pin in force, and a hub refuses to start on it until it is fixed")
+RECORDED_PIN = ("the administrator's file gives no valid pin now: this is the last valid one, as this profile's hub "
+                "recorded it, and a hub refuses to start until the file is fixed")
+UNAPPLIED_PIN = ("the pinned value is invalid and not applied: no hub of this profile recorded a valid pin before "
+                 "it, and a hub refuses to start on it until it is fixed")
 
 
 def _masked(value: Any, secret: bool) -> Any:
@@ -93,38 +94,39 @@ def explain_setting(category: str, key: str) -> dict[str, Any] | None:
         layers.append({"plane": "stored secret", "source": "{{secret:…}} in the stored value",
                        "names": stored_secrets})
     managed = (row or {}).get("managed")
-    # an invalid pin is never applied, but the last valid pin this process read stays in
-    # force: then the managed plane still supplies what every reader here gets
-    kept = (isinstance(managed, Mapping) and bool(managed.get("invalid"))
-            and settings_db._LAST_VALID_PIN.get((category, key)) is not None)
+    # an invalid pin is never applied, but the last valid one stays in force: then the
+    # managed plane still supplies what every reader gets
+    applied = False
     if isinstance(managed, Mapping):
+        kept, invalid = managed.get("kept"), managed.get("invalid")
+        applied = not invalid or bool(kept)
+        note = {"memory": KEPT_PIN, "record": RECORDED_PIN}.get(kept, UNAPPLIED_PIN if invalid else "")
         layers.append({"plane": "managed", "source": managed.get("source"),
-                       "leaves": managed.get("leaves") or [], "applies": not managed.get("invalid") or kept,
-                       **({"invalid": managed["invalid"], "note": KEPT_PIN if kept else UNAPPLIED_PIN}
-                          if managed.get("invalid") else {})})
+                       "leaves": managed.get("leaves") or [], "applies": applied,
+                       **({"invalid": invalid} if invalid else {}), **({"note": note} if note else {})})
     overlay = (row or {}).get("overlay")
     if overlay:
-        layers.append({"plane": "posture", "source": overlay, "value": _masked(row.get("in_effect"), secret),
-                       "scope": "the hub's runtime settings (the orchestrator applies it over what readers "
-                                "of the store see)"})
+        layers.append({"plane": "posture", "source": overlay, "value": _masked(row.get("in_effect"), secret)})
     # which plane supplied what a reader gets
-    if isinstance(managed, Mapping) and (not managed.get("invalid") or kept):
+    if applied:
         supplied = "managed"
+    elif overlay:
+        supplied = "posture"
     elif expands:
         supplied = "environment reference"
     elif found and (spec is None or not settings_db._same_value(stored, spec.get("value"))):
         supplied = "store"
     else:
         supplied = "default"
-    # the value as a view shows it: the pin applied, references as written (readers get
-    # them expanded; ``expands`` says so)
-    shown = row.get("value") if row is not None else (spec or {}).get("value")
+    # the value as a view shows it: the pin applied or the posture's, references as written
+    # (readers get them expanded; ``expands`` says so)
+    shown = (row.get("in_effect") if overlay else row.get("value")) if row is not None else (spec or {}).get("value")
     result = {"name": f"{category}.{key}", "kind": "setting", "value": _masked(shown, secret),
               "supplied_by": supplied, "layers": layers, "secret": secret}
-    if expands:
+    if expands and supplied != "posture":
         result["expands"] = True
-    if overlay:
-        result["runtime"] = {"value": _masked(row.get("in_effect"), secret), "supplied_by": "posture"}
+    if overlay:                         # what the owner saved, back in effect with the posture off
+        result["saved"] = _masked(row.get("value"), secret)
     return result
 
 

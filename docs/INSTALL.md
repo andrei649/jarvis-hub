@@ -308,25 +308,21 @@ Safe mode still applies its stricter limits on top of a pin.
 
 To see which value is in effect and where it comes from, run
 `nerva config get llm.cloud_fallback --explain`. It prints the value, which plane supplies it
-(`default`, `store`, `environment reference` or `managed`) and every layer that has a say. When
-the owner or the administrator changes or removes a setting while the hub runs, every reader in
-the hub settles on one value within 30 s, and the command names the plane that supplies it,
-with these exceptions:
+(`default`, `store`, `environment reference`, `posture` or `managed`) and every layer that has a
+say. When the owner or the administrator changes or removes a setting while the hub runs, the
+readers in the hub and a new `nerva` command settle on one value within 30 s:
 
-- A setting the selected product posture forces has two values. The hub's runtime settings use
-  the posture's value. Readers of the settings store and the command show the stored value (or
-  the default), and the command prints the runtime value on a separate line ("in the hub's
-  runtime settings: … (the selected posture forces it)"). An administrator's pin beats the
-  posture for every reader.
-- The command runs in its own process, so it cannot see a pin a running hub kept. When an edit
-  makes a pin invalid after a running hub read a valid one, that hub keeps the valid pin in
-  force, but the command shows the owner's value and names `store` (`default` when the owner
-  has not changed the setting). It marks the managed layer "invalid, not applied" and adds that
-  a hub that read a valid pin before the edit keeps that pin in force, and that a hub refuses to
-  start on the invalid pin until the administrator fixes it. Until then the command and the
-  running hub disagree on the value.
-- The command checks a `${env:NAME}` reference against its own environment, which can differ
-  from the hub's.
+- A setting the selected product posture forces reads as the posture's value everywhere. The
+  command and the Settings page also show what is saved, which counts again once the posture is
+  off. An administrator's pin beats the posture.
+- When an edit makes a pin invalid, or the managed file cannot be read, a running hub keeps the
+  last valid pin. The hub records the pins it applies in the profile's settings store
+  (encrypted when they hold a secret or came from a variable), so the command gives the same value
+  and says that it comes from that record. A pin that was never valid is not applied. The hub
+  refuses to start until the administrator fixes the file.
+- The command shows a `${env:NAME}` reference as written, never what it stands for.
+- Safe mode is left out: a hub started in it uses stricter limits for some settings, which the
+  command does not show.
 
 An environment value, such as a provider key or `NERVA_HARDENED`, can be set in five places.
 The first place that sets it wins:

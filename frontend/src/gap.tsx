@@ -3895,7 +3895,10 @@ export function SettingsPanel() {
                   </span>
                 : <span style={{ marginLeft: 'auto' }}>{settingsField(it, valOf(cat, it), (v) => setVal(cat, it.key, v),
                     cat === 'voice' && it.key === 'tts_voice' ? voiceChoices
-                      : cat === 'llm' && it.key === 'howard_model' ? howardChoices : undefined)}</span>}
+                      : cat === 'llm' && it.key === 'howard_model' ? howardChoices : undefined)}
+                    {/* H248: what the posture forces is in effect; the box holds what is saved for later. */}
+                    {it.overlay && <span data-testid="posture-setting" style={{ display: 'block', fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}
+                      title={it.overlay}>in effect: {shownSetting(it.in_effect)}, set by the selected posture</span>}</span>}
             </Row>
             </div>
           ))}

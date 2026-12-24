@@ -2678,8 +2678,9 @@ def cmd_config(ns: argparse.Namespace, ctx: Context) -> int:
             ctx.err.write(f"no setting {ns.name}{_did_you_mean(settings, ns.name)}\n")
             return EXIT_FAILED
         try:
-            # A secret stays masked whole, wherever inside it the name points.
-            value = settings_path.get_in(row.get("value"), path)
+            # A secret stays masked whole, wherever inside it the name points. What a selected
+            # posture forces is the value in effect (H248); --explain names the saved one too.
+            value = settings_path.get_in(row.get("in_effect") if row.get("overlay") else row.get("value"), path)
         except settings_path.PathError as exc:
             ctx.err.write(f"{ns.name}: {exc}\n")
             return EXIT_FAILED
@@ -2772,6 +2773,10 @@ def cmd_config(ns: argparse.Namespace, ctx: Context) -> int:
         written = settings_path.get_in(value, path) if path else value
         shown = _shown({"key": key, "kind": spec.get("kind", ""), "value": written}, reveal=False)
         ctx.say(f"{ns.name} = {json.dumps(shown, ensure_ascii=False)}  ({when})")
+        row = next((r for r in settings.get_category(category) if r["key"] == key), {})
+        if row.get("overlay"):
+            ctx.say(f"  not in effect now: the selected posture forces {json.dumps(row['in_effect'])}; the saved value "
+                    "counts once the posture is off (product.posture)")
         from agents.core.owner_config import outranked_by
 
         winner = outranked_by(category, key, ctx.environ)
@@ -3060,9 +3065,9 @@ def _config_explain(ns: argparse.Namespace, ctx: Context, settings: Any) -> int:
             ctx.say(f"      {layer['note']}")
     if view.get("expands"):
         ctx.say("  readers get its environment references expanded (the value is not shown here)")
-    if view.get("runtime"):
-        ctx.say(f"  in the hub's runtime settings: {json.dumps(view['runtime']['value'], ensure_ascii=False)} "
-                f"(the selected posture forces it)")
+    if "saved" in view:
+        ctx.say(f"  saved: {json.dumps(view['saved'], ensure_ascii=False)}, not in effect while the selected posture "
+                "forces the value")
     if view.get("note"):
         ctx.say(f"  note: {view['note']}")
     return EXIT_OK
@@ -3369,7 +3374,8 @@ def _managed_note(row: Mapping[str, Any]) -> str:
         return ""
     leaves = managed.get("leaves") or []
     where = f" at {', '.join(str(leaf) for leaf in leaves)}" if leaves else ""
-    invalid = "; the pinned value is invalid and not applied" if managed.get("invalid") else ""
+    invalid = ("; the file gives no valid pin now, the last valid one applies" if managed.get("kept") else
+               "; the pinned value is invalid and not applied" if managed.get("invalid") else "")
     return f"; managed by your administrator{where} ({managed.get('source')}){invalid}"
 
 
