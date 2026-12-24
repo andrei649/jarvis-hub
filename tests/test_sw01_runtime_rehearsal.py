@@ -10,14 +10,16 @@ from __future__ import annotations
 
 import json
 import os
+import re
 
 import pytest
 
-from agents.core.install_identity import hub_lock_taken
+from agents.core.install_identity import HUB_LOCK_FILE, hub_lock_taken
+from scripts import doctor
 from tests.support.fake_openai_server import FakeOpenAIServer
 from tests.support.rehearsal_hub import rehearsal
 
-pytestmark = pytest.mark.timeout(240)   # three starts of a real hub, the first without compiled files
+pytestmark = pytest.mark.timeout(240)   # up to three starts of a real hub, the first without compiled files
 
 #: The tokenizer library fetches its word list when it is imported and is not in its cache.
 TOKENIZER_WORDS = "openaipublic.blob.core.windows.net"
@@ -31,11 +33,55 @@ def place(tmp_path_factory):
         yield hub, model
 
 
+def test_two_checkouts_report_their_own_build_and_data_and_the_doctor_tells_them_apart(place, tmp_path):
+    """page-worktree-ui-dev and D13: two checkouts with a hub each, started the way a person does."""
+    first, model = place
+    with rehearsal(tmp_path, profile="preview", model=model, seconds=170) as second:
+        built = second.checkout / "agents/web/v2"
+        (built / "assets/index-PreviewBuild.js").write_text("export {}\n", encoding="utf-8")
+        page = (built / "index.html").read_text(encoding="utf-8")
+        (built / "index.html").write_text(
+            re.sub(r"assets/index-[\w-]+\.js", "assets/index-PreviewBuild.js", page), encoding="utf-8")
+        second.git("add", "-A")
+        second.commit("another interface build")
+        first.start()
+        second.start()
+        said = [hub.json("GET", "/api/status/runtime") for hub in (first, second)]
+        for hub, runtime in zip((first, second), said, strict=True):
+            revision = hub.git("rev-parse", "HEAD")[:12]
+            assert runtime["startup_revision"] == runtime["checkout_revision"] == revision
+            assert (runtime["profile"], runtime["scope"]) == (hub.profile, "named")
+            assert runtime["port"] == hub.port
+            assert runtime["pid"] == int((hub.data / HUB_LOCK_FILE).read_text(encoding="ascii")), "it owns that folder"
+            started = hub.log.read_text(encoding="utf-8", errors="replace")
+            assert f"Checkout: {hub.checkout}" in started and f"Profile:  {hub.data}" in started
+        assert said[1]["hud_entry"] == "index-PreviewBuild.js" != said[0]["hud_entry"] is not None
+        assert said[0]["startup_revision"] != said[1]["startup_revision"]
+        assert first.data != second.data
+
+        def doctor_row(checkout, hub):
+            """``nerva doctor`` of *checkout* and its profile, with *hub*'s address."""
+            env = {**checkout._environment(), "NERVA_HUB_URL": f"http://127.0.0.1:{hub.port}",
+                   "JARVIS_ADMIN_TOKEN": hub._token}
+            row = doctor.check_running_hub(checkout.checkout, env=env, readyz=doctor.check_readyz(env=env))
+            return row.status, row.reason, row.detail
+
+        for own in (first, second):
+            status, reason, detail = doctor_row(own, own)
+            assert (status, reason) == ("ok", "this_checkout"), detail
+            assert f"port {own.port}, profile {own.profile}" in detail
+        status, reason, detail = doctor_row(first, second)
+        assert (status, reason) == ("warn", "wrong_build:other_checkout,other_profile")
+        assert said[1]["startup_revision"] in detail and f"process {said[1]['pid']}" in detail
+    # the first hub goes on running: the next test uses it, a start costs too much to repeat
+
+
 def test_a_changed_checkout_is_reported_until_restart_and_the_profile_survives(place):
     hub, model = place
     before = hub.git("rev-parse", "HEAD")[:12]
     seen = len(hub.outgoing())
-    hub.start()
+    if not hub.running:
+        hub.start()
     running = hub.json("GET", "/api/status/runtime")
     assert running["startup_revision"] == running["checkout_revision"] == before
     assert (running["profile"], running["scope"]) == ("studio", "named")
@@ -60,8 +106,10 @@ def test_a_changed_checkout_is_reported_until_restart_and_the_profile_survives(p
     assert not hub_lock_taken(hub.data)
 
     hub.start()
-    assert hub.json("GET", "/api/status/runtime") == {
-        **running, "startup_revision": after, "checkout_revision": after}
+    again = hub.json("GET", "/api/status/runtime")
+    assert again == {**running, "startup_revision": after, "checkout_revision": after,
+                     "port": hub.port, "pid": again["pid"]}
+    assert again["pid"] != running["pid"], "another process answers after the restart"
     kept = hub.json("GET", "/sessions")["sessions"]
     assert [row["id"] for row in kept if row["turn_count"]] == [said["session_id"]], "the profile's own data"
 

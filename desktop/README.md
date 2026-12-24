@@ -38,7 +38,8 @@ The app owns the hub it starts, and only that one. On launch it:
    If nothing qualifies, the app records the reason on stderr, shows setup guidance
    and waits for a hub you start. Without a `.venv` it refuses to guess a
    system Python (run `install.sh` first). `JARVIS_HUD=v2` is set as `start.sh` does,
-   unless you chose a HUD. Output goes to `hub.log` in the app's log directory.
+   unless you chose a HUD, and `NERVA_DESKTOP_SHELL_PID` is the app's own pid: with it the
+   hub's **Runtime details** and `nerva doctor` say that the desktop app started it. Output goes to `hub.log` in the app's log directory.
 4. opens the HUD windows only once `GET /readyz` answers 200 (up to two minutes). An
    adopted hub that never becomes ready is stopped (reaped) and a fresh one started.
 

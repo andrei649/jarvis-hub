@@ -170,6 +170,10 @@ PROFILE_ENV = "JARVIS_PROFILE"
 _PROFILE_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
 
 
+#: The variables that move the default profile's data somewhere else.
+ROOT_OVERRIDES = ("JARVIS_HOME", "JARVIS_MEMORY_DIR", "JARVIS_USER_HOME")
+
+
 def _profile_raw(environ: "Mapping[str, str] | None" = None) -> str:
     if environ is not None:
         return str(environ.get(PROFILE_ENV, "") or "").strip()
@@ -184,6 +188,16 @@ def profile_name(environ: "Mapping[str, str] | None" = None) -> "str | None":
     if not raw or raw == "default":
         return None
     return raw if _PROFILE_RE.match(raw) else None
+
+
+def profile_scope(env: "Mapping[str, str]") -> "tuple[str | None, str | None]":
+    """Describe the selected data root without exposing its path."""
+    if profile_error(env):
+        return None, None
+    name = profile_name(env)
+    if name:
+        return name, "named"
+    return "default", "custom" if any(env.get(k, "").strip() for k in ROOT_OVERRIDES) else "default"
 
 
 def profile_error(environ: "Mapping[str, str] | None" = None) -> "str | None":

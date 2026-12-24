@@ -217,6 +217,10 @@ class RehearsalHub:
     def _command(self, port: int) -> list[str]:
         return [str(self.checkout / "scripts" / "start_profile.py"), str(self.data), "--port", str(port)]
 
+    @property
+    def running(self) -> bool:
+        return self._process is not None and self._process.poll() is None
+
     def start(self) -> None:
         """Start the hub and wait until it says that it is ready."""
         assert self._process is None, "this hub already runs"

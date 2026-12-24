@@ -47,7 +47,7 @@ import subprocess  # nosec B404 - fixed argv (systemctl/sc from a fixed system f
 import sys
 import threading
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from datetime import UTC, datetime
 from typing import Any
 
@@ -73,7 +73,12 @@ POSIX_SYSTEM_BIN_DIRS = ("/usr/bin", "/bin", "/usr/sbin", "/sbin")
 #: ``%SystemRoot%`` when the environment does not name an absolute drive path.
 WINDOWS_ROOT_FALLBACK = "C:\\Windows"
 
+#: Set by the desktop app on the hub it starts, to the app's own pid (``desktop/src-tauri/src/hub.rs``).
+DESKTOP_SHELL_ENV = "NERVA_DESKTOP_SHELL_PID"
+
 MANAGERS = ("systemd", "launchd", "s6", "nssm", "none", "unknown")
+#: D13 — who started this hub, as :func:`started_by` answers it.
+STARTERS = ("desktop", "service", "container", "terminal", "unknown")
 STATES = ("managed", "unconfirmed", "installed_not_managing", "installed_stopped", "not_installed",
           "unsupported", "unknown")
 PROBE_TTL_S = 30.0
@@ -301,6 +306,63 @@ def probe(env: Mapping[str, str] | None = None, *, identity: Any = None, platfor
     return _row("none", False, unit, installed, active, False, state)
 
 
+# ── who started it (D13) ──────────────────────────────────────────────────────
+
+
+def _starter_pids(platform: str = sys.platform) -> tuple[int, ...]:
+    """The process that started this one. On Windows also the one before it: a venv's
+    ``python.exe`` is a launcher that starts the real interpreter."""
+    parent = os.getppid()
+    if platform != "win32":
+        return (parent,)
+    try:
+        import psutil
+
+        return (parent, int(psutil.Process(parent).ppid()))
+    except Exception:  # no psutil, or the parent is gone: only what the system told us
+        return (parent,)
+
+
+def _on_a_terminal(streams: Iterable[Any]) -> bool:
+    for stream in streams:
+        try:
+            if stream is not None and stream.isatty():
+                return True
+        except (AttributeError, OSError, ValueError):
+            continue
+    return False
+
+
+def launched_by(env: Mapping[str, str] | None = None, *, starters: Callable[[], tuple[int, ...]] = _starter_pids,
+                streams: Iterable[Any] | None = None) -> str:
+    """What this process itself shows about its start: ``desktop``, ``container``,
+    ``terminal`` or ``unknown``. Read once at startup, since the app that started the hub may
+    quit before it. The desktop app's mark counts only while the app is this process's own
+    parent: a program the hub starts inherits the mark, and is not the app's hub."""
+    env = os.environ if env is None else env
+    shell = (env.get(DESKTOP_SHELL_ENV) or "").strip()
+    try:
+        if shell.isascii() and shell.isdecimal() and int(shell[:20]) in starters():
+            return "desktop"
+        from . import lifecycle_ledger
+
+        if lifecycle_ledger.manager(env) == "container":
+            return "container"
+    except Exception as exc:  # the report must never keep a hub from starting
+        logger.warning("who started this hub could not be read (%s)", type(exc).__name__)
+    return "terminal" if _on_a_terminal(
+        (sys.stdin, sys.stdout, sys.stderr) if streams is None else streams) else "unknown"
+
+
+def started_by(launched: str, block: Mapping[str, Any]) -> tuple[str, str | None]:
+    """``(starter, service manager)`` from :func:`launched_by` and the service block. Only a
+    confirmed manager is named; the desktop app's own child is not a service even when the app
+    itself was started by one."""
+    if launched != "desktop" and block.get("state") == "managed":
+        return "service", block.get("manager")
+    return (launched if launched in STARTERS else "unknown"), None
+
+
 # ── the block ────────────────────────────────────────────────────────────────
 
 _cache_lock = threading.Lock()
@@ -347,6 +409,6 @@ def snapshot(*, started_at: float | None, now: Callable[[], float] = time.time,
     return block
 
 
-__all__ = ["MANAGERS", "POSIX_SYSTEM_BIN_DIRS", "STATES", "SYSTEMD_UNIT", "WINDOWS_ROOT_FALLBACK",
-           "WINDOWS_SERVICE", "cached_probe", "cgroup_unit", "probe", "reset_cache", "sc_path",
-           "shipped_unit", "snapshot", "systemctl_path", "systemd_state", "windows_state"]
+__all__ = ["DESKTOP_SHELL_ENV", "MANAGERS", "POSIX_SYSTEM_BIN_DIRS", "STARTERS", "STATES", "SYSTEMD_UNIT", "WINDOWS_ROOT_FALLBACK",
+           "WINDOWS_SERVICE", "cached_probe", "cgroup_unit", "launched_by", "probe", "reset_cache", "sc_path",
+           "shipped_unit", "snapshot", "started_by", "systemctl_path", "systemd_state", "windows_state"]

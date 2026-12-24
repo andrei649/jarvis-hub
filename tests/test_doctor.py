@@ -693,3 +693,102 @@ def test_runtime_resolves_links_by_reason(reason, section):
 def test_model_roles_attention_links_the_feels_dumber_checklist():
     check = doctor.Check("model_roles", doctor.WARN, "model_roles_attention:vision:x")
     assert doctor.help_for(check) == "docs/TROUBLESHOOTING.md#my-agent-feels-dumber"
+
+
+# ── D13: which hub answers, and is it this checkout's ───────────────
+NEW, OLD = "b" * 12, "a" * 12
+
+
+@pytest.fixture()
+def preview(healthy_root, monkeypatch):
+    """This checkout at one revision, and a hub on another port that says what ``said`` holds."""
+    import http.server
+    import threading
+
+    (healthy_root / ".git").mkdir()
+    (healthy_root / ".git" / "HEAD").write_text("b" * 40, encoding="ascii")
+    assets = healthy_root / "agents" / "web" / "v2" / "assets"
+    assets.mkdir(parents=True)
+    (assets / "index-New.js").touch()
+    (assets.parent / "index.html").write_text(
+        '<script type="module" crossorigin src="./assets/index-New.js"></script>', encoding="utf-8")
+    said: dict = {"status": 200}
+
+    class Hub(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            known = self.path in ("/readyz", "/api/status/runtime")
+            code = said["status"] if self.path != "/readyz" else 200 if known else 404
+            body = json.dumps(said["body"] if self.path == "/api/status/runtime" else {}).encode()
+            self.send_response(code if known else 404)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Hub)
+    port = server.server_address[1]
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    said["body"] = {"startup_revision": NEW, "checkout_revision": NEW, "hud_entry": "index-New.js",
+                    "profile": "default", "scope": "custom", "port": port, "pid": 4242,
+                    "started_by": "service", "service_manager": "systemd"}
+    data = healthy_root / "data"
+    data.mkdir()
+    (data / "hub.lock").write_text("4242", encoding="ascii")
+    env = {"JARVIS_HOME": str(data), "NERVA_HUB_URL": f"http://127.0.0.1:{port}"}
+    yield healthy_root, env, said, data
+    server.shutdown()
+    server.server_close()
+
+
+def test_the_doctor_shows_the_running_hub_and_warns_of_an_old_preview(preview, capsys):
+    root, env, said, _data = preview
+    port = said["body"]["port"]
+
+    row = doctor.check_running_hub(root, env=env)
+    assert (row.status, row.reason) == ("ok", "this_checkout")
+    assert row.detail == (f"revision {NEW}, port {port}, profile default, process 4242, "
+                          "started by a service manager (systemd)")
+    said["body"].update(startup_revision=OLD, started_by="desktop", service_manager=None)
+    doctor.main(["--root", str(root)], env=env)
+    text = capsys.readouterr().out
+    assert "[warn] running_hub" in text and "wrong_build:old_revision" in text
+    assert f"revision {OLD}, port {port}, profile default, process 4242, started by the desktop app" in text
+    assert f"the hub started at {OLD} and this checkout is now at {NEW}: restart the hub" in text
+
+
+@pytest.mark.parametrize(("change", "status", "reason", "said_so"), [
+    ({"checkout_revision": OLD, "startup_revision": OLD}, "warn", "wrong_build:other_checkout", "another checkout"),
+    ({"checkout_revision": OLD}, "warn", "wrong_build:other_checkout", "another checkout"),
+    ({"hud_entry": "index-Old.js"}, "warn", "wrong_build:other_interface", "index-Old.js"),
+    ({"profile": "work", "scope": "named"}, "warn", "wrong_build:other_profile", "nerva -p work"),
+    ({"pid": 7}, "warn", "wrong_build:other_data", "another folder"),
+    ({"startup_revision": OLD, "profile": "work"}, "warn", "wrong_build:old_revision,other_profile", "restart the hub"),
+    ({"startup_revision": None, "checkout_revision": None}, "skip", "revision_unknown", "cannot be compared"),
+    # an older hub, or something hostile at that address: unknown, never printed
+    ({"port": "8080\x1b[2J", "pid": True, "started_by": "\x1b[31mroot", "service_manager": "x" * 9999, "profile": "../x"},
+     "ok", "this_checkout", "port unknown, profile unknown, process unknown, started by: unknown"),
+    (None, "warn", "malformed_reply", "did not say"),
+    (404, "warn", "wrong_build:older_hub", "too old"),
+    (401, "warn", "needs_token", "JARVIS_USER_TOKEN"),
+    (500, "warn", "http_status:500", "did not say"),
+])
+def test_every_way_the_answering_hub_can_differ_is_named(preview, change, status, reason, said_so):
+    root, env, said, _data = preview
+    if isinstance(change, int):
+        said["status"] = change
+    else:
+        said["body"] = {**said["body"], **change} if change is not None else ["not an object"]
+    check = doctor.check_running_hub(root, env=env)
+    assert (check.status, check.reason) == (status, reason), check
+    text = " ".join([check.detail, *check.data.get("steps", [])])
+    assert said_so in text and "\x1b" not in text
+
+
+def test_a_hub_on_a_data_folder_no_hub_uses_is_named_and_a_down_hub_is_not_judged(preview):
+    root, env, _said, data = preview
+    (data / "hub.lock").unlink()
+    assert doctor.check_running_hub(root, env=env).reason == "wrong_build:other_data"
+    down = doctor.check_running_hub(root, env=env, readyz=doctor.Check("readyz", doctor.WARN, "server_not_running"))
+    assert (down.status, down.reason) == (doctor.SKIP, "skipped:hub_down")

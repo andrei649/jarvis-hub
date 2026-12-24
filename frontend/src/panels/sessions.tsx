@@ -884,6 +884,10 @@ export function SessionsPanel() {
         {archived && (s?.archived_reason === 'auto_idle' || s?.archived_reason === 'imported' || s?.archived_reason === 'manual') && <span data-testid="archive-origin-badge"
           title={`archive origin: ${s.archived_reason}`}
           style={{ ...LABEL, fontSize: 'var(--n-fs-meta)', padding: '1px 5px', border: '1px solid var(--panel-line)', borderRadius: 3, color: 'var(--ink-2)' }}>{s.archived_reason === 'auto_idle' ? 'auto-idle' : s.archived_reason}</span>}
+        {/* D13: the process a live chat is held by; the footer's runtime details say who started it. */}
+        {Number.isSafeInteger(s?.holder?.pid) && s.holder.pid > 0 && <span data-testid="holder-badge"
+          title={`${s.holder.answering === true ? 'a turn is running' : 'a chat is open'} on this session in the hub process ${s.holder.pid}`}
+          style={{ ...LABEL, fontSize: 'var(--n-fs-meta)', padding: '1px 5px', border: '1px solid var(--panel-line)', borderRadius: 3, color: 'var(--ink-2)' }}>{s.holder.answering === true ? 'answering' : 'open'} · process {s.holder.pid}</span>}
         {more > 0 && <span data-testid="lineage-badge"
           title={`${plural(more, 'other session')} in this conversation (earlier parts, other branches)`}
           style={{ ...LABEL, fontSize: 'var(--n-fs-meta)', padding: '1px 5px', border: '1px solid var(--panel-line)', borderRadius: 3, color: 'var(--ink-2)' }}>+{more}</span>}

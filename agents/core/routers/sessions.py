@@ -291,8 +291,9 @@ async def get_sessions_page(
     others = others_fn(ids) if callable(others_fn) else {}
     continued_fn = getattr(orch.checkpoints, "continued_sessions", None)
     continued = continued_fn(ids) if callable(continued_fn) else set()
+    holders = _live_holders(orch)
     enriched = [{**row, **title_fields(row.get("metadata")), **_stamp_fields(row),
-                 **_lineage_fields(sid, others, continued)}
+                 **_lineage_fields(sid, others, continued), "holder": holders.get(sid)}
                 for sid, row in zip(ids, rows, strict=True)]
     if activity or read_state:
         import asyncio
@@ -441,8 +442,29 @@ async def get_sessions(req: Request, archived: bool = False):
     others = others(ids) if callable(others) else {}
     continued = getattr(orch.checkpoints, "continued_sessions", None)
     continued = continued(ids) if callable(continued) else set()
+    holders = _live_holders(orch)
     return {"sessions": [{**row, **title_fields(row.get("metadata")), **_stamp_fields(row),
-                          **_lineage_fields(sid, others, continued)} for sid, row in zip(ids, sessions, strict=True)]}
+                          **_lineage_fields(sid, others, continued), "holder": holders.get(sid)} for sid, row in zip(ids, sessions, strict=True)]}
+
+
+def _live_holders(orch) -> dict[str, dict]:
+    """D13 — the process that holds each session a chat is on now, by session id: this hub's,
+    since one hub at a time owns the session store (``install_identity.acquire_hub_lock``).
+    ``answering`` while a turn runs, with the surface it came from. A session not in here is
+    held by nothing."""
+    import os
+
+    from ..session_archive import live_session_ids
+    from .status import _slot_holders
+
+    try:
+        live = {str(sid) for sid in live_session_ids(orch)}
+    except Exception:
+        _log.warning("live sessions unavailable", exc_info=True)
+        live = set()
+    turns = {row["session_id"]: row["surface"] for row in _slot_holders(orch) or [] if row["session_id"]}
+    return {sid: {"pid": os.getpid(), "answering": sid in turns, "surface": turns.get(sid)}
+            for sid in live | turns.keys()}
 
 
 def _lineage_fields(sid, others: dict, continued=()) -> dict:

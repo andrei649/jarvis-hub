@@ -7820,6 +7820,10 @@ def cmd_sessions(ns: argparse.Namespace, ctx: Context) -> int:
                 if isinstance(more, int) and not isinstance(more, bool) and more > 0 else "")
         if row.get("earlier_part") is True:
             note += "  (earlier part, still in use)"
+        holder = row.get("holder")       # D13: the process a chat on this session runs in
+        if isinstance(holder, dict) and _count_value(holder.get("pid")):
+            note += (f"  ({'answering' if holder.get('answering') is True else 'open'} in hub process "
+                     f"{holder['pid']})")
         ctx.say(f"{sid}  {started}  {title}".rstrip() + note)
     return EXIT_OK
 

@@ -7,7 +7,10 @@ import { RUNFOOT_STRINGS } from './frame-strings';
 import { fmt, pick, type Lang } from './strings';
 import { hubReading } from './types';
 
-type Runtime = components['schemas']['RuntimeIdentity'];
+type Starter = 'desktop' | 'service' | 'container' | 'terminal';
+type Runtime = Pick<components['schemas']['RuntimeIdentity'],
+  'startup_revision' | 'checkout_revision' | 'hud_entry' | 'profile' | 'scope'> &
+  { port: number | null; pid: number | null; startedBy: Starter | null; manager: string | null };
 
 const revision = (value: unknown) => typeof value === 'string' && /^[a-f0-9]{12}$/.test(value) ? value : null;
 const entry = (value: unknown) => typeof value === 'string' && /^index-[a-zA-Z0-9_-]+\.js$/.test(value) ? value : null;
@@ -16,11 +19,19 @@ const profile = (value: unknown) => typeof value === 'string' &&
 const model = (value: unknown) => typeof value === 'string' &&
   /^[a-zA-Z0-9_.@:-]+(?:\/[a-zA-Z0-9_.@:-]+)?$/.test(value) && !/^[a-zA-Z]:\//.test(value) && value.length <= 120 ? value : null;
 
+const positive = (value: unknown, most: number) => typeof value === 'number' && Number.isInteger(value) &&
+  value > 0 && value <= most ? value : null;
+const STARTERS: readonly unknown[] = ['desktop', 'service', 'container', 'terminal'];
+const MANAGERS: readonly unknown[] = ['systemd', 'launchd', 's6', 'nssm'];
+
 function readRuntime(value: unknown): Runtime {
   const d = value && typeof value === 'object' ? value as Record<string, unknown> : {};
   return { startup_revision: revision(d.startup_revision), checkout_revision: revision(d.checkout_revision),
     hud_entry: entry(d.hud_entry), profile: profile(d.profile),
-    scope: d.scope === 'named' || d.scope === 'custom' || d.scope === 'default' ? d.scope : null };
+    scope: d.scope === 'named' || d.scope === 'custom' || d.scope === 'default' ? d.scope : null,
+    port: positive(d.port, 65535), pid: positive(d.pid, 2 ** 32),
+    startedBy: STARTERS.includes(d.started_by) ? d.started_by as Starter : null,
+    manager: MANAGERS.includes(d.service_manager) ? d.service_manager as string : null };
 }
 
 function loadedEntry(): string | null {
@@ -46,6 +57,8 @@ export function RuntimeDetails({ hub, lang, demo }: { hub: HubSnapshot; lang: La
     restart: 'Codul de pe disc diferă de cel pornit. Repornește backendul când ești pregătit.',
     reload: 'Interfața disponibilă diferă de cea încărcată. Termină sau copiază ciorna, apoi reîncarcă fila când ești pregătit.',
     demo: 'Exemplu demo — detaliile live nu sunt citite.', unknown: 'Necunoscut',
+    port: 'Port', process: 'Proces', owner: 'Pornit de',
+    owners: { desktop: 'Aplicația desktop', service: 'Serviciu', container: 'Container', terminal: 'Terminal' },
     scopes: { named: 'Profil separat', custom: 'Profil personalizat', default: 'Profil implicit' }, mismatch: 'Versiuni diferite',
   } : {
     title: 'Runtime details', checking: 'Checking versions…', unavailable: 'Runtime details unavailable. Check sign-in or connection, then return here. Keep this tab and your draft.',
@@ -57,6 +70,8 @@ export function RuntimeDetails({ hub, lang, demo }: { hub: HubSnapshot; lang: La
     restart: 'On-disk code differs from the running backend. Restart the backend when ready.',
     reload: 'The served UI differs from the loaded UI. Finish or copy your draft, then reload this tab when ready.',
     demo: 'Demo sample — live runtime details are not read.', unknown: 'Unknown',
+    port: 'Port', process: 'Process', owner: 'Started by',
+    owners: { desktop: 'Desktop app', service: 'Service', container: 'Container', terminal: 'Terminal' },
     scopes: { named: 'Named profile', custom: 'Custom profile', default: 'Default profile' }, mismatch: 'Versions differ',
   };
 
@@ -115,6 +130,10 @@ export function RuntimeDetails({ hub, lang, demo }: { hub: HubSnapshot; lang: La
         <dt>{words.checkout}</dt><dd>{known(state === 'ready' ? runtime?.checkout_revision : null)}</dd>
         <dt>{words.profile}</dt><dd>{known(state === 'ready' ? runtime?.profile : null)}</dd>
         <dt>{words.scope}</dt><dd>{state === 'ready' && runtime?.scope ? words.scopes[runtime.scope] : words.unknown}</dd>
+        <dt>{words.port}</dt><dd>{known(state === 'ready' && runtime?.port ? String(runtime.port) : null)}</dd>
+        <dt>{words.process}</dt><dd>{known(state === 'ready' && runtime?.pid ? String(runtime.pid) : null)}</dd>
+        <dt>{words.owner}</dt><dd>{state === 'ready' && runtime?.startedBy
+          ? words.owners[runtime.startedBy] + (runtime.manager ? ` (${runtime.manager})` : '') : words.unknown}</dd>
         <dt>{words.backend}</dt><dd>{known(statusCurrent ? model(hub.backend) : null)}</dd>
         <dt>{words.configured}</dt><dd>{known(statusCurrent ? model(hub.configuredModel) : null)}</dd>
         <dt>{words.model}</dt><dd>{known(statusCurrent && hub.llm.state === 'ready' ? model(hub.llm.model) : null)}</dd>

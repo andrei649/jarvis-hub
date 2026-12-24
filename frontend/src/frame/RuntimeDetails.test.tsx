@@ -109,3 +109,17 @@ it('does not present stale model or trust readings as current', async () => {
   expect(panel.textContent).not.toContain('Strict local mode not reported enabled');
   expect(panel.textContent).toContain('Trust postureUnknown');
 });
+
+it.each([
+  ['en', { started_by: 'desktop', service_manager: null }, 'Port8137', 'Process4242', 'Started byDesktop app'],
+  ['ro', { started_by: 'service', service_manager: 'systemd' }, 'Port8137', 'Proces4242', 'Pornit deServiciu (systemd)'],
+  ['en', { started_by: '<b>root</b>', service_manager: 'C:/secret', port: 70000, pid: '4242' }, 'PortUnknown', 'ProcessUnknown', 'Started byUnknown'],
+] as const)('shows which process answers and who started it (%s)', async (lang, owner, ...shown) => {
+  apiGet.mockResolvedValue({ ...runtime, port: 8137, pid: 4242, ...owner });
+  render(<RuntimeDetails hub={hub()} lang={lang} demo={false} />);
+  fireEvent.click(document.querySelector('.n-runfoot__runtime-button') as HTMLElement);
+  const panel = document.querySelector('.n-runfoot__runtime-panel') as HTMLElement;
+  await waitFor(() => expect(panel.textContent).toContain('aaaaaaaaaaaa'));
+  for (const text of shown) expect(panel.textContent).toContain(text);
+  expect(panel.textContent).not.toMatch(/root|secret/);
+});

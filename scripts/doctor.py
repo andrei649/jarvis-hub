@@ -21,6 +21,10 @@ runtimes            advisory   no local model runtime answers on loopback (reach
                                only — a runtime that answers may not hold the model)
 readyz              advisory   no server answering ``/readyz`` at the hub's address (not
                                started, not ready, or ``hub_url_invalid``)
+running_hub         advisory   which hub answers at that address (D13): its revision, port,
+                               profile, process id and who started it; warns when it runs
+                               another revision, interface build, profile or data folder
+                               than this checkout and shell (an old preview left running)
 runtime_resolves    advisory   the route a Jarvis turn takes does not resolve to a usable
                                model (``configured_not_resident``, ``route_unselected``,
                                ``residency_unknown``, and for a cloud route a key its
@@ -162,7 +166,7 @@ WILDCARD_HOSTS = frozenset({"0.0.0.0", "::", "[::]"})  # nosec B104 — compared
 LOOPBACK_HOSTS = frozenset({"", "127.0.0.1", "::1", "localhost", "::ffff:127.0.0.1"})
 
 REQUIRED = ("python", "venv", "locks_in_sync", "bind_is_loopback", "data_root_writable")
-ADVISORY = ("runtimes", "readyz", "runtime_resolves", "provider_keys", "voice", "config_sources", "model_roles", "smoke",
+ADVISORY = ("runtimes", "readyz", "running_hub", "runtime_resolves", "provider_keys", "voice", "config_sources", "model_roles", "smoke",
             "data_root_private", "ocr", "ai_graph", "no_compromised_pkg",
             "host_not_root", "sshd_no_passwords", "container_storage")
 
@@ -184,6 +188,7 @@ HELP_SECTIONS = {
     "data_root_writable": "symptom-cause-fix",
     "runtimes": "local-model-servers",
     "readyz": "recovery-sequence",
+    "running_hub": "symptom-cause-fix",
     "runtime_resolves": "local-model-servers",
     "provider_keys": "provider-keys",
     "voice": "symptom-cause-fix",
@@ -934,6 +939,105 @@ def _text(value) -> str | None:
     return None
 
 
+RUNTIME_PATH = "/api/status/runtime"
+_STARTED_BY = {"desktop": "started by the desktop app", "service": "started by a service manager",
+               "container": "started by a container", "terminal": "started in a terminal"}
+#: The report's text fields, each in its own shape: anything else from the wire reads unknown.
+_RUNTIME_TEXT = {"startup_revision": r"[0-9a-f]{12}", "checkout_revision": r"[0-9a-f]{12}",
+                 "hud_entry": r"index-[A-Za-z0-9_-]{1,64}\.js", "profile": r"[a-z0-9][a-z0-9_-]{0,31}",
+                 "service_manager": r"systemd|launchd|s6|nssm", "started_by": "|".join(_STARTED_BY)}
+
+
+def _runtime_facts(payload: dict) -> dict:
+    facts = {}
+    for key, shape in _RUNTIME_TEXT.items():
+        value = payload.get(key)
+        facts[key] = value if isinstance(value, str) and re.fullmatch(shape, value, re.ASCII) else None
+    for key, most in (("port", 65535), ("pid", 2 ** 32)):
+        value = payload.get(key)
+        facts[key] = value if type(value) is int and 0 < value <= most else None
+    return facts
+
+
+def _own_build(root: Path, env) -> dict:
+    """This checkout's revision and interface build, and the profile and data folder this shell
+    selects. A fact that cannot be read is None, and is not compared."""
+    own: dict = {"revision": None, "hud_entry": None, "profile": None, "hub_pid": None, "data_root": None}
+    try:
+        from agents.core import paths, support_bundle
+        from agents.core.install_identity import HUB_LOCK_FILE
+
+        own["revision"] = support_bundle.checkout_revision(root)
+        own["hud_entry"] = support_bundle.hud_entry(root / "agents" / "web" / "v2")
+        own["profile"] = paths.profile_scope(env)[0]
+        own["data_root"] = resolve_data_root(root, env)
+        try:
+            # Every hub writes its process id here when it takes the folder as its own.
+            own["hub_pid"] = int((own["data_root"] / HUB_LOCK_FILE).read_text(encoding="ascii"))
+        except FileNotFoundError:
+            own["hub_pid"] = 0
+    except Exception:  # noqa: BLE001  (a broken install, a refused profile: other rows name it)
+        return own
+    return own
+
+
+def check_running_hub(root: Path, opener=None, *, readyz: Check | None = None, env=None) -> Check:
+    """D13 — which hub answers at the address the doctor (and the owner's browser) uses, and is
+    it this checkout's? Shows its revision, port, profile, process id and who started it, and
+    warns, with what to do, before someone tests a build that is not the one on disk here."""
+    name = "running_hub"
+    if readyz is not None and readyz.status != OK:
+        return Check(name, SKIP, "skipped:hub_down" if readyz.reason == "server_not_running" else "skipped:hub_not_ready",
+                     "the running hub says which build and process it is; start it, then re-run")
+    env = os.environ if env is None else env
+    address = hub_url(env)
+    payload, error = _pilot_json(RUNTIME_PATH, env=env, opener=opener or hub_open)
+    if error in ("http_status:401", "http_status:403"):
+        return _result(name, False, "needs_token", "set JARVIS_USER_TOKEN (JARVIS_ADMIN_TOKEN is sent only to a "
+                                                   "hub on this machine) to read which build answers")
+    if error == "http_status:404":
+        return _result(name, False, "wrong_build:older_hub",
+                       f"the hub at {address} is too old to say which build it is: stop it and start this checkout's")
+    if error:
+        return _result(name, False, error, f"{address} did not say which build it is")
+    hub, own = _runtime_facts(payload), _own_build(Path(root), env)
+    manager = f" ({hub['service_manager']})" if hub["service_manager"] else ""
+    detail = (f"revision {hub['startup_revision'] or 'unknown'}, port {hub['port'] or 'unknown'}, "
+              f"profile {hub['profile'] or 'unknown'}, process {hub['pid'] or 'unknown'}, "
+              f"{_STARTED_BY.get(hub['started_by'], 'started by: unknown')}{manager}")
+    wrong, steps = _build_differences(hub, own, address)
+    if wrong:
+        return Check(name, WARN, "wrong_build:" + ",".join(wrong), detail, {"steps": steps})
+    if not (own["revision"] and hub["startup_revision"]):
+        return Check(name, SKIP, "revision_unknown", detail + "; without Git metadata the builds cannot be compared")
+    return _result(name, True, "this_checkout", detail)
+
+
+def _build_differences(hub: dict, own: dict, address: str) -> tuple[list, list]:
+    wrong, steps = [], []
+    if own["revision"] and hub["checkout_revision"] not in (None, own["revision"]):
+        wrong.append("other_checkout")
+        steps.append(f"the hub at {address} runs from another checkout, at {hub['checkout_revision']}; this one is at "
+                     f"{own['revision']}: open this checkout's hub instead (NERVA_HUB_URL or JARVIS_PORT names its address)")
+    elif own["revision"] and hub["startup_revision"] not in (None, own["revision"]):
+        wrong.append("old_revision")
+        steps.append(f"the hub started at {hub['startup_revision']} and this checkout is now at {own['revision']}: "
+                     "restart the hub to test this build")
+    elif own["hud_entry"] and hub["hud_entry"] not in (None, own["hud_entry"]):
+        wrong.append("other_interface")
+        steps.append(f"the hub serves the interface build {hub['hud_entry']}; this checkout has {own['hud_entry']}: "
+                     "it runs from another folder, open this checkout's hub instead")
+    if own["profile"] and hub["profile"] not in (None, own["profile"]):
+        wrong.append("other_profile")
+        steps.append(f"the hub uses the profile {hub['profile']}; this shell selects {own['profile']}: "
+                     f"re-run with `nerva -p {hub['profile']}`, or open the other profile's hub")
+    elif own["hub_pid"] is not None and hub["pid"] and is_loopback_url(address) and own["hub_pid"] != hub["pid"]:
+        wrong.append("other_data")
+        steps.append(f"the hub keeps its data in another folder than this shell selects ({own['data_root']}): "
+                     "set JARVIS_HOME as that hub has it, or open the hub of this folder")
+    return wrong, steps
+
+
 def check_runtime_resolves(opener=None, *, readyz: Check | None = None,
                            env=None, url: str | None = None,
                            timeout: float = 10.0) -> Check:
@@ -1680,6 +1784,7 @@ def run_doctor(root: Path = REPO_ROOT, *, env=None, opener=None,
         check_data_root(root, env),
         check_runtimes(opener or urllib.request.urlopen),
         readyz,
+        check_running_hub(root, to_hub, readyz=readyz, env=env),
         check_runtime_resolves(to_hub, readyz=readyz, env=env),
         check_provider_keys(to_hub, readyz=readyz, env=env, enabled=providers),
         check_voice(to_hub, readyz=readyz, env=env),

@@ -120,6 +120,18 @@ def checkout_revision(root: Path) -> str | None:
     return None
 
 
+def hud_entry(hud: Path) -> str | None:
+    """Use the content-addressed Vite entry in the same index served by /v2."""
+    try:
+        html = (hud / "index.html").read_text(encoding="utf-8")
+        match = re.search(r'<script type="module"[^>]*\bsrc="\./assets/(index-[\w-]+\.js)"', html, re.ASCII)
+        if match and (hud / "assets" / match[1]).is_file():
+            return match[1]
+    except (OSError, UnicodeError):
+        return None
+    return None
+
+
 def _meta(now_iso: str) -> dict:
     out = {"python": sys.version.split()[0], "platform": sys.platform, "generated_at": now_iso}
     with contextlib.suppress(Exception):
