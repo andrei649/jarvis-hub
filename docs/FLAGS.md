@@ -1375,6 +1375,42 @@ a run made with `--store-root` elsewhere is not seen. The row blocks no merge.
 **Cost:** one request to see that the server answers, then one per dialogue (48 today), at your
 model's speed.
 
+### `JARVIS_REALITY_HARNESS`
+
+**Default: OFF.** The reality harness runs each capability's contract against its real rail. The
+contracts that need more than this repository are marked live and are skipped while the flag is off.
+Two are registered, and both need your own computer and no account:
+
+* `local-model-live`: one turn of the strictly local agent Ultron, through the hub's router,
+  guardrails and local-only gate, on the LM Studio or Ollama of this computer;
+* `installed-chrome-live`: one browser plan that is held for approval, approved, and run once in the
+  installed Chrome, on a page the case itself serves on 127.0.0.1.
+
+To run only these two, from the checkout and with the hub's Python:
+
+```
+python -m agents.core.observability.reality_evidence --local-live
+```
+
+This command needs no flag; it skips the contracts only when the variable is set to an off value such
+as `0`. `--local-live model` or `--local-live chrome` runs one of them. Chrome also needs
+`python -m pip install -r requirements-browser.txt`.
+
+| Option | Default | What it sets |
+|---|---|---|
+| `--lm-studio-url`, `--ollama-url` | `NERVA_LM_STUDIO_URL`, `NERVA_OLLAMA_URL`, else ports 1234 and 11434 | Where the model server is. Only an address of this computer is accepted. When both servers answer, LM Studio is the one asked, as in the hub. |
+| `--model` | the first one the server lists | The model to ask, by the id the server gives it. |
+| `--json-out`, `--store-root` | none | Keep the record of the run in a file, or in a folder. Neither may be in the hub's data folder. |
+
+It runs beside a hub in daily use: each contract works in a temporary folder that is removed, and the
+hub's data folder is not opened. So it does not know the hub's settings or `.env`; a server on another
+port has to be named. The answer for each contract is `passed` with what answered and `local`,
+`not exercised on this host` with what is missing, or `FAILED` with the reason.
+The exit code is 0 when everything asked for passed, 1 when something failed and 2 when something was
+not exercised or nothing was run.
+**What a pass does not do:** it promotes nothing in the readiness registry. It is a record of one run.
+**Cost:** one short model call, and one browser start.
+
 ## Wave 2026-09-07 — the front door (HA-5b)
 
 Four variables, three doors. One of them is the exception to this page's rule: it ships

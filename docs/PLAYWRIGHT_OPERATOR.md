@@ -157,6 +157,11 @@ owner-profile consent and snapshot spill remain accepted follow-ups.
 The owner-host external-site/headed journey and other platforms retain separate
 acceptance. Low-level driver methods do not make those tools callable.
 
+To see the approved path work in the Chrome of one computer, without a hub and without any site, run
+`python -m agents.core.observability.reality_evidence --local-live chrome` in the environment that has
+`requirements-browser.txt` (see `JARVIS_REALITY_HARNESS` in `docs/FLAGS.md`). It opens a page it serves
+itself on 127.0.0.1; it says nothing about external sites or a visible window.
+
 ## Windows desktop host (H28.4)
 
 The optional Windows desktop adapter is a separate, accessibility-first host seam for

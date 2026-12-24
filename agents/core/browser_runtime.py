@@ -316,13 +316,20 @@ def local_browser_ready(*, kernel=None, queue=None, fixture_origin=None) -> bool
         return False
 
 
+def _fixture_allowed() -> bool:
+    """A test, or the reality harness's own child process, which holds no hub data."""
+    from .observability.local_live_reality import fixture_page_allowed
+
+    return bool(env_str('PYTEST_CURRENT_TEST')) or fixture_page_allowed()
+
+
 class BrowserRuntime:
     """One owner-approved plan, one ephemeral Chromium profile, one cleanup owner."""
 
     def __init__(self, *, queue, approved_task, authorizer, enqueue,
                  execution_check, registration=None, fixture_origin=None,
                  driver_factory=None, control_current=None, revalidator=None):
-        if fixture_origin is not None and not env_str('PYTEST_CURRENT_TEST'):
+        if fixture_origin is not None and not _fixture_allowed():
             raise ValueError('browser fixture is test-only')
         self.queue, self.approved_task = queue, approved_task
         self.authorizer, self.enqueue = authorizer, enqueue

@@ -8,6 +8,7 @@ owner-gated probes degrade honestly (never pass) without the owner's own opt-in.
 
 import asyncio
 import contextlib
+import json
 from datetime import datetime
 from types import SimpleNamespace
 
@@ -17,6 +18,7 @@ from agents.core.observability import capability_registry as cr
 from agents.core.observability import reality_harness as rh
 from agents.core.observability.media_reality import H29_MEDIA_REALITY_CASES
 from agents.core.observability.reality_harness import RealityCase, run_reality
+from tests.fake_local_model import closed_local_url, fake_local_model
 
 
 def teardown_function():
@@ -175,7 +177,7 @@ async def test_seeded_cases_prove_rails_and_promote():
         for case, item in paired:
             if case.live and not item["passed"]:
                 assert item["metadata"].get("status") == "degraded"
-                assert item["metadata"].get("reason") == "owner_live_opt_in_missing"
+                assert str(item["metadata"].get("reason")).startswith("owner_live_")
     else:
         # Unit/PR lane (env unset): live cases are skipped, every hermetic case passes.
         assert out["total"] == out["passed"] == hermetic_count, rh.format_reality_failures(out)
@@ -381,3 +383,133 @@ async def test_the_hub_loop_holds_an_approved_task_above_the_night_limit_until_d
         assert ran == ["draft_summary", "restart_service"]
     finally:
         queue.close()
+
+
+# ── the local live contracts: the owner's own model server and installed Chrome ──────
+
+def _live(name):
+    (case,) = [case for case in rh.CASES if case.name == name]
+    return case
+
+
+async def _run_model_case(monkeypatch, lm_studio, ollama=None):
+    monkeypatch.setenv("JARVIS_REALITY_HARNESS", "1")
+    monkeypatch.setenv("JARVIS_LM_STUDIO_URL", lm_studio)
+    monkeypatch.setenv("JARVIS_OLLAMA_URL", ollama or closed_local_url())
+    out = await run_reality([_live("local-model-live")])
+    return out, out["results"][0]
+
+
+async def test_the_local_live_cases_are_skipped_and_touch_nothing_with_the_harness_off(monkeypatch):
+    monkeypatch.delenv("JARVIS_REALITY_HARNESS", raising=False)
+    cases = [_live("local-model-live"), _live("installed-chrome-live")]
+    assert all(case.live and case.metadata["promotable"] is False for case in cases)
+    with fake_local_model() as server:
+        monkeypatch.setenv("JARVIS_LM_STUDIO_URL", server.url)
+        out = await run_reality(cases)
+    assert out["skipped"] == 2 and out["total"] == 0 and server.requests == []
+
+
+async def test_a_model_on_this_machine_passes_with_a_receipt_that_says_local(monkeypatch):
+    monkeypatch.setenv("HTTP_PROXY", closed_local_url())      # a proxy of the shell is not used
+    with fake_local_model() as server:
+        out, item = await _run_model_case(monkeypatch, server.url)
+    assert item["passed"] is True, item
+    receipt = item["metadata"]
+    assert receipt["locality"] == "local"
+    assert (receipt["provider"], receipt["model"], receipt["server"]) == (
+        "lm-studio", "synthetic-model", server.url)
+    assert receipt["cost_basis"] == "local_zero" and receipt["api_calls"] == 1
+    assert receipt["hub_data_opened"] is False
+    # The question went through an agent's own turn, so it carries the agent's persona.
+    (asked,) = [body for path, body in server.requests if path == "/v1/chat/completions"]
+    assert "Ultron" in json.dumps(asked)
+    assert out["promoted"] == []  # a live run on one machine promotes nothing
+
+
+async def test_a_model_on_ollama_is_asked_for_by_its_local_only_name(monkeypatch):
+    with fake_local_model(model="synthetic:latest", ollama=True) as server:
+        _out, item = await _run_model_case(monkeypatch, closed_local_url(), server.url)
+    assert item["passed"] is True, item
+    receipt = item["metadata"]
+    assert (receipt["locality"], receipt["provider"], receipt["cost_basis"]) == (
+        "local", "ollama", "local_zero")
+    asked = [body["model"] for path, body in server.requests if path in {"/api/generate", "/api/chat"}]
+    assert asked == ["synthetic:latest:local"]
+
+
+async def test_a_case_that_reaches_for_the_hubs_data_is_refused_and_fails(monkeypatch):
+    from agents.core.observability import local_live_reality
+    from agents.core.paths import app_root
+
+    # The shipped persona stands in for the hub's data: the case does read that file.
+    monkeypatch.setattr(local_live_reality, "hub_data_roots", lambda: [app_root() / "agents" / "ultron"])
+    with fake_local_model() as server:
+        _out, item = await _run_model_case(monkeypatch, server.url)
+    assert item["passed"] is False and item["metadata"]["hub_data_opened"] is True
+    assert "refused" in item["detail"]
+
+
+def test_a_hub_still_cannot_be_given_a_loopback_browser_page(monkeypatch):
+    from agents.core.browser_runtime import BrowserRuntime
+
+    monkeypatch.delenv("PYTEST_CURRENT_TEST")
+    with pytest.raises(ValueError, match="test-only"):
+        BrowserRuntime(queue=None, approved_task=lambda: None, authorizer=None, enqueue=None,
+                       execution_check=None, fixture_origin="http://fixture.browser.test:4321")
+
+
+async def test_with_no_model_server_the_case_was_not_exercised_and_does_not_pass(monkeypatch):
+    out, item = await _run_model_case(monkeypatch, closed_local_url())
+    assert item["passed"] is False and out["passed"] == 0
+    assert item["detail"].startswith("not exercised on this host: ")
+    assert item["metadata"]["reason"] == "owner_live_model_server_missing"
+    assert "locality" not in item["metadata"]
+
+
+async def test_a_model_address_off_this_machine_is_refused_before_anything_is_sent(monkeypatch):
+    from agents.core.observability import local_live_reality
+
+    def never(*_args, **_kwargs):
+        raise AssertionError("a child was started for an address off this machine")
+
+    monkeypatch.setattr(local_live_reality.subprocess, "run", never)
+    for lm_studio, ollama in (("http://192.0.2.7:1234", None),
+                              (closed_local_url(), "https://models.example.com"),
+                              ("http://127.0.0.1.example.com:1234", None)):
+        _out, item = await _run_model_case(monkeypatch, lm_studio, ollama)
+        assert item["passed"] is False
+        assert item["metadata"]["reason"] == "owner_live_model_address_not_loopback"
+
+
+async def test_a_local_model_that_fails_to_answer_is_a_failure_and_is_not_excused(monkeypatch):
+    with fake_local_model(status=500) as server:
+        _out, item = await _run_model_case(monkeypatch, server.url)
+    assert item["passed"] is False
+    assert not str(item["metadata"].get("reason", "")).startswith("owner_live_")
+    assert not item["detail"].startswith("not exercised")
+
+
+async def test_the_installed_chrome_case_runs_an_approved_plan_or_says_what_is_missing(monkeypatch):
+    """With Playwright and Chrome present this drives the real browser; without them the
+    case names what is missing and does not pass."""
+    import importlib.util
+
+    from agents.core.browser_runtime import _chrome_binary
+
+    monkeypatch.setenv("JARVIS_REALITY_HARNESS", "1")
+    out = await run_reality([_live("installed-chrome-live")])
+    item = out["results"][0]
+    if importlib.util.find_spec("playwright") is None:
+        assert item["passed"] is False
+        assert item["metadata"]["reason"] == "owner_live_browser_library_missing"
+        assert "requirements-browser.txt" in item["detail"]
+    elif not _chrome_binary():
+        assert item["passed"] is False
+        assert item["metadata"]["reason"] == "owner_live_browser_missing"
+    else:
+        assert item["passed"] is True, item
+        receipt = item["metadata"]
+        assert receipt["locality"] == "local" and receipt["hub_data_opened"] is False
+        assert receipt["clicks"] == 1 and receipt["started_before_approval"] is False
+        assert receipt["profile_removed"] is True

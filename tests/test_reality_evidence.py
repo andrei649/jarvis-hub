@@ -6,7 +6,11 @@ survives — nothing reads the ledger back into the registry, so a persisted
 green run cannot resurrect VERIFIED across a boot.
 """
 
+import contextlib
 import json
+import os
+import subprocess
+import sys
 
 import pytest
 
@@ -16,9 +20,11 @@ from agents.core.observability.reality_evidence import (
     SCHEMA,
     RealityEvidenceLedger,
     explain_verdict,
+    main,
 )
 from agents.core.observability.reality_harness import run_reality
 from agents.core.observability.reality_types import RealityCase
+from tests.fake_local_model import closed_local_url, fake_local_model
 
 
 @pytest.fixture(autouse=True)
@@ -371,3 +377,108 @@ def test_orchestrator_canvas_and_approvals_resolve_under_jarvis_home(tmp_path, m
     approvals_path = Path(getattr(orch.action_approvals, "path", None) or orch.action_approvals._path).resolve()
     assert canvas_path.is_relative_to(home.resolve())
     assert approvals_path.is_relative_to(home.resolve())
+
+
+# ── one command for the owner's own machine ──────────────────────────────────────────
+
+_WATCHED: list[tuple[str, set[str]]] = []
+
+
+def _watch(event, args):
+    if _WATCHED and event in {"open", "sqlite3.connect", "os.listdir", "os.scandir", "os.mkdir"}:
+        root, seen = _WATCHED[-1]
+        with contextlib.suppress(TypeError, ValueError):
+            path = os.path.abspath(os.fsdecode(args[0]))
+            if path == root or path.startswith(root + os.sep):
+                seen.add(path)
+
+
+@pytest.fixture
+def daily_hub(tmp_path, monkeypatch):
+    """The data folder of a hub in daily use, and what this process opened of it."""
+    home = tmp_path / "daily"
+    home.mkdir()
+    (home / "settings.db").write_bytes(b"the owner's settings")
+    monkeypatch.setenv("JARVIS_HOME", str(home))
+    monkeypatch.setenv("JARVIS_USER_HOME", str(home / "folder"))
+    monkeypatch.delenv("JARVIS_REALITY_HARNESS", raising=False)
+    seen: set[str] = set()
+    if not getattr(_watch, "installed", False):
+        sys.addaudithook(_watch)      # cannot be removed; it is idle while _WATCHED is empty
+        _watch.installed = True
+    _WATCHED.append((str(home), seen))
+    yield home, seen
+    _WATCHED.pop()
+    assert [path.name for path in home.iterdir()] == ["settings.db"]
+    assert (home / "settings.db").read_bytes() == b"the owner's settings"
+
+
+def test_one_command_proves_the_local_model_without_opening_the_daily_hub(daily_hub, tmp_path, capsys):
+    out = tmp_path / "run.json"
+    with fake_local_model() as server:
+        code = main(["--local-live", "model", "--lm-studio-url", server.url,
+                     "--ollama-url", closed_local_url(), "--json-out", str(out)])
+    said = capsys.readouterr().out
+    assert code == 0, said
+    assert "local-model-live: passed" in said and "synthetic-model" in said and "local" in said
+    record = json.loads(out.read_text(encoding="utf-8"))
+    (row,) = record["cases"]
+    assert row["passed"] is True and row["live"] is True
+    assert row["metadata"]["locality"] == "local" and row["metadata"]["hub_data_opened"] is False
+    assert record["durable_promotion"] is False
+    assert daily_hub[1] == set()
+
+
+def test_the_command_says_not_exercised_and_does_not_exit_green_without_a_server(daily_hub, capsys):
+    code = main(["--local-live", "model", "--lm-studio-url", closed_local_url(),
+                 "--ollama-url", closed_local_url()])
+    said = capsys.readouterr().out
+    assert code == 2 and "not exercised on this host" in said and "passed" not in said
+    assert daily_hub[1] == set()
+
+
+def test_a_harness_switched_off_by_hand_skips_the_command_too(daily_hub, monkeypatch, capsys):
+    monkeypatch.setenv("JARVIS_REALITY_HARNESS", "0")
+    with fake_local_model() as server:
+        code = main(["--local-live", "model", "--lm-studio-url", server.url])
+    assert code == 2 and "skipped" in capsys.readouterr().out and server.requests == []
+
+
+def test_the_command_refuses_to_write_into_the_daily_hub(daily_hub, capsys):
+    home = daily_hub[0]
+    for args in (["--store-root", str(home / "reality")], ["--json-out", str(home / "run.json")]):
+        with fake_local_model() as server:
+            assert main(["--local-live", "model", "--lm-studio-url", server.url, *args]) == 2
+        assert "hub's data" in capsys.readouterr().out and server.requests == []
+    assert daily_hub[1] == set()
+
+
+def test_the_isolated_child_cannot_open_the_daily_hub_or_leave_this_machine(tmp_path):
+    from agents.core.paths import app_root
+
+    daily, scratch = tmp_path / "daily", tmp_path / "daily" / "scratch"
+    scratch.mkdir(parents=True)
+    (daily / "settings.db").write_text("x", encoding="utf-8")
+    probe = f"""
+import os, socket, sqlite3
+from agents.core.observability.local_live_reality import Isolation
+guard = Isolation([{str(daily)!r}], [{str(scratch)!r}])
+guard.install()
+open(os.path.join({str(scratch)!r}, "mine"), "w").close()
+def refused(call):
+    try:
+        call()
+    except PermissionError:
+        return True
+    return False
+db = os.path.join({str(daily)!r}, "settings.db")
+assert guard.opened == 0
+assert refused(lambda: open(db)) and refused(lambda: sqlite3.connect(db))
+assert refused(lambda: sqlite3.connect("file:" + db + "?mode=ro", uri=True))
+assert refused(lambda: os.listdir({str(daily)!r})) and guard.opened == 4
+assert refused(lambda: socket.create_connection(("192.0.2.7", 80), 0.1))
+assert refused(lambda: socket.getaddrinfo("models.example.com", 80))
+"""
+    done = subprocess.run([sys.executable, "-c", probe], cwd=app_root(), capture_output=True,
+                          text=True, encoding="utf-8", timeout=60)
+    assert done.returncode == 0, done.stderr

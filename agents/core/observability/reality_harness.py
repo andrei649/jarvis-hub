@@ -12,9 +12,11 @@ Two run modes preserve unit speed:
 
 * **hermetic** (``live=False``) — a real protocol/code path with no external dependency
   (real SQLite, loopback HTTP, the actual egress-policy decision). Runs in every suite.
-* **live** (``live=True``) — needs a real key/network; gated behind
-  ``JARVIS_REALITY_HARNESS=1`` so PR unit runs stay offline and fast, exercised only on
-  the scheduled reality lane (`.github/workflows/reality.yml`).
+* **live** (``live=True``) — needs a real key, network or the owner's own machine; gated behind
+  ``JARVIS_REALITY_HARNESS=1`` so PR unit runs stay offline and fast. The two registered ones
+  (:mod:`agents.core.observability.local_live_reality`) need the owner's model server and
+  Chrome: on the scheduled lane (`.github/workflows/reality.yml`) they answer that they were
+  not exercised there.
 
 Scope note: promotion here is **in-process** (the registry the live app/board reads is
 seeded fresh each boot). Persisting harness verdicts into a durable, committed readiness
@@ -37,6 +39,7 @@ from agents.core.capability_verification import (
     skill_case_name,
     tool_case_name,
 )
+from agents.core.observability.local_live_reality import local_live_cases
 from agents.core.observability.reality_types import RealityCase
 
 logger = logging.getLogger("jarvis.reality")
@@ -105,9 +108,11 @@ async def run_reality(
                 raw_metadata = probe_result.get("metadata")
                 if isinstance(raw_metadata, Mapping):
                     probe_metadata = dict(raw_metadata)
+                said = probe_result.get("detail")
             else:
-                passed = bool(probe_result)
-            detail = "contract held" if passed else "contract NOT held"
+                passed, said = bool(probe_result), None
+            detail = (said if isinstance(said, str) and said
+                      else "contract held" if passed else "contract NOT held")
         except Exception as exc:  # a throwing probe = failed rail, recorded not raised
             passed, detail, probe_metadata = False, f"probe error: {exc}", {}
         results.append(
@@ -1158,4 +1163,5 @@ CASES: list[RealityCase] = [
     *H33_AMBIENT_REALITY_CASES,
     *TOOL_CAPABILITY_CASES,
     *OPERATOR_CAPABILITY_CASES,
+    *local_live_cases(),
 ]
