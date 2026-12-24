@@ -31,7 +31,9 @@ session, and again as its tools move into subdirectories. Nerva does the same he
   its name; Unicode TAG characters (a payload nobody sees on screen) and the fence's own
   markers are flags too. A flagged file becomes a ``[BLOCKED ...]`` line naming the rules
   that fired, and none of its text is shown (nor its name, when the name was flagged). A
-  name is shown with its non-printable characters escaped.
+  name is shown with its non-printable characters escaped. Dropping the whole file for one
+  line is meant: it came with the project, and the owner loses nothing of their own. The
+  owner's persona and shared contract keep their safe lines instead (``agent._scan_soul_body``).
 - **Tainted.** A turn given any of these files (blocked or not) is tainted like one that
   recalled untrusted memory, so an action planned from it asks for approval. The files of
   a noted directory are in every later turn of the session, so every later turn is

@@ -15,6 +15,8 @@ from __future__ import annotations
 
 import logging
 
+from .security.log_redaction import scrub_credentials
+
 logger = logging.getLogger("jarvis.orchestrator")
 
 
@@ -142,10 +144,11 @@ def update_cognition(orch, text, intent, plugin_data, synthesized,
                 # H10.24: model, locality, tokens, cost and the calls no price is known for.
                 **_turn_cost(orch, agents_selected[0] if agents_selected else "", text, synthesized),
                 "channel": getattr(orch, "_last_channel", "unknown"),
-                "text_preview": (text or "")[:120],
+                # Masked before it is cut: half a key matches no rule (H418).
+                "text_preview": scrub_credentials(text or "")[:120],
                 # O26-P0.4 (F4): the assistant reply, so response-quality axes
                 # (honesty/sycophancy, non-empty, no-error) score the OUTPUT.
-                "output_preview": (synthesized or "")[:240],
+                "output_preview": scrub_credentials(synthesized or "")[:240],
                 "intent": decision.get("source", ""),
                 "route": agents_selected[0] if agents_selected else "",
                 "agents": agents_selected,

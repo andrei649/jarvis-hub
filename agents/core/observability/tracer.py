@@ -14,6 +14,8 @@ import uuid
 from collections import deque
 from typing import Optional
 
+from agents.core.security.log_redaction import scrub_credentials
+
 logger = logging.getLogger("jarvis.tracer")
 
 
@@ -58,6 +60,9 @@ class Tracer:
         entry.setdefault("timings", {})
         entry.setdefault("ok", True)
         entry.setdefault("text_preview", "")
+        for preview in ("text_preview", "output_preview"):      # whoever records it, no credential is kept
+            if entry.get(preview):
+                entry[preview] = scrub_credentials(entry[preview])
         entry.setdefault("model_info", {})
         # H23.2: stamp the model fingerprint when a resolver is wired (opt-in) and the
         # caller didn't already supply one. Best-effort — a resolver hiccup never

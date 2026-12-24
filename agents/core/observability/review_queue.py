@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Optional
 
 from agents.core.paths import data_path
+from agents.core.security.log_redaction import scrub_credentials
 
 from ..persistence import JsonStore
 
@@ -46,7 +47,8 @@ class ReviewQueue(JsonStore):
             item = {
                 "id": item_id,
                 "trace_id": trace_id,
-                "text_preview": (trace.get("text_preview") or trace.get("output_preview") or "")[:200],
+                "text_preview": scrub_credentials(
+                    str(trace.get("text_preview") or trace.get("output_preview") or ""))[:200],
                 "score": score if score is not None else (trace.get("quality") or {}).get("score"),
                 "reason": reason,
                 "status": "pending",
