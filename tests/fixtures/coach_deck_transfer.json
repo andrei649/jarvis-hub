@@ -1,0 +1,55 @@
+{
+  "fact": "The capital of Australia is Canberra.",
+  "made": {
+    "card": {
+      "id": "the-capital-of-australia-is-bfed4b0e",
+      "label": "The capital of Australia is ____",
+      "question": "The capital of Australia is ____",
+      "answer": "Canberra"
+    }
+  },
+  "reviews": [
+    {
+      "now_day": 20000,
+      "typed": "canberra.",
+      "response": {
+        "quality": 5,
+        "verdict": "correct",
+        "expected": "Canberra",
+        "card": {
+          "id": "the-capital-of-australia-is-bfed4b0e",
+          "label": "The capital of Australia is ____",
+          "question": "The capital of Australia is ____",
+          "answer": "Canberra",
+          "repetitions": 1,
+          "interval": 1,
+          "ease": 2.6,
+          "last_quality": 5,
+          "due_day": 20001,
+          "lapsed": false
+        }
+      }
+    },
+    {
+      "now_day": 20001,
+      "typed": "Camberra",
+      "response": {
+        "quality": 4,
+        "verdict": "almost",
+        "expected": "Canberra",
+        "card": {
+          "id": "the-capital-of-australia-is-bfed4b0e",
+          "label": "The capital of Australia is ____",
+          "question": "The capital of Australia is ____",
+          "answer": "Canberra",
+          "repetitions": 2,
+          "interval": 6,
+          "ease": 2.6,
+          "last_quality": 4,
+          "due_day": 20007,
+          "lapsed": false
+        }
+      }
+    }
+  ]
+}
