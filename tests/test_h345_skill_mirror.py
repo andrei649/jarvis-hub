@@ -281,7 +281,8 @@ LOGINS = [f"https://bob:{WORD}@example.com/x", f"ftp://bob:{WORD}@example.com", 
           f"smtps://bob%40example.org:{WORD}@example.com", "https://bob:correct-horse@example.com",
           "https://bob:p%40ss-w0rd@example.com", "https://bob:12345@example.com", f"[here](https://bob:{WORD}@example.com)",
           f"https://{'A1b2C3d4' * 3}@example.com/a.git", f"curl -u bob:{WORD} https://example.com",
-          f"curl --user='bob:{WORD}' https://example.com"]
+          f"curl --user='bob:{WORD}' https://example.com",
+          f"curl -fsSu bob:{WORD} https://example.com", f"curl -su 'bob:{WORD}' https://example.com"]
 EXAMPLES = ["https://user:pass@example.com", "https://user:password@example.com", "https://USER:PASSWORD@example.com",
             "https://user:<your key>@example.com", "postgres://user:<password>@example.com", "https://user:${WORD}@example.com",
             "https://user:DB_PASSWORD@example.com", "https://user:***@example.com", "https://user:xxxx@example.com",
@@ -289,7 +290,8 @@ EXAMPLES = ["https://user:pass@example.com", "https://user:password@example.com"
             "http://example.com:8080/@me", "https://{host}:{port}/users/@me", "ssh://git@example.com:22/a.git",
             "https://firstname.lastname2024%40example.org@example.com", "docker://alpine:3.20@sha256:" + "0" * 64,
             "[('http://example.com:80', 'someone@example.com')]", "docker run -u 1000:1000 alpine",
-            "docker run --user appuser:appgroup alpine", "curl -u user:password https://example.com"]
+            "docker run --user appuser:appgroup alpine", "curl -u user:password https://example.com",
+            "date -u +%Y-%m-%dT%H:%M:%S.000Z", """date -u +'%Y-%m-%dT%H:%M:%S.%3NZ'""", 'date -u "+%H:%M:%S.%3NZ"']
 
 
 def test_a_login_written_into_an_address_keeps_its_skill_here_and_an_example_of_one_does_not(hubs):

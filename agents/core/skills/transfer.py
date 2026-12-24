@@ -175,10 +175,10 @@ _NOT_A_KEY = re.compile(
 #: bounded, so a long text takes linear time.
 _IN_ADDRESS = re.compile(
     r""":\\?/\\?/([^\s/:@?#"'<>`]{0,256})(?::([^\s/?#"'<>`\[\]]{1,256}))?@(?!sha\d+:)""")
-#: ``curl -u name:password``. ``docker run -u`` takes a user and a group there. ASCII only: two letters
-#: and a colon are in every picture.
+#: ``curl -u name:password``, or ``-su``. ``docker run -u`` takes a user and a group there, ``date -u``
+#: a format. ASCII only: two letters and a colon are in every picture.
 _IN_OPTION = re.compile(
-    r"""(?a)(?<![\w-])(?:-u|--(?:proxy-)?user)[ =]?["']?(?![:"'/])[!-.0-9;-~]{1,64}:([!#-&(-.0-~]{8,256})""")
+    r"""(?a)(?<![\w-])(?:-[A-Za-z]{0,8}u|--(?:proxy-)?user)[ =]?["']?(?![:"'/]|\+["']?%)[!-.0-9;-~]{1,64}:([!#-&(-.0-~]{8,256})""")
 #: What an example writes for the password: the word itself, a blank, a variable, or a template's field.
 _STANDS_FOR_A_PASSWORD = re.compile(
     r"(?i)(?:[a-z]+[-_])*(?:pass|passwd|password|pwd|pw|passphrase|secret|token|key|changeme|value|x+|[a-z])"
