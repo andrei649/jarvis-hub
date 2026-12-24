@@ -67,6 +67,7 @@ it('sends a card back only with what has to change, about the hand-in that is on
 it('accepts a result, and says that its folder stays', async () => {
   answers = { workspace_kept: '/work/report' };
   const page = await drawer();
+  expect(page.getByText(/when nobody is named, the agent the card is assigned to/)).toBeTruthy();
   fireEvent.click(button(page, 'Accept as done'));
   expect(await page.findByText('Accepted. The card is done. Its folder is left as it is: /work/report')).toBeTruthy();
   expect(sent[0].body).toEqual({ action: 'accept', reviewed_event: 9 });
@@ -84,6 +85,7 @@ it('leaves a goal card to its judge, and still lets the owner send it back', asy
 it('hands a ready card in to a named reviewer', async () => {
   detail = card({ status: 'ready' });
   const page = await drawer();
+  expect(page.getByRole('option', { name: 'Nobody named' }), 'the agent of the card is proposed then').toBeTruthy();
   fireEvent.change(page.getByLabelText('What was done, for the reviewer'), { target: { value: 'Built it' } });
   fireEvent.change(page.getByLabelText('Reviewer'), { target: { value: 'ultron' } });
   fireEvent.click(button(page, 'Send to review'));

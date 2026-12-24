@@ -7,6 +7,7 @@ Only the model turn is a stand-in.
 from __future__ import annotations
 
 import asyncio
+import sqlite3
 import threading
 
 import pytest
@@ -370,3 +371,59 @@ def test_a_worker_and_a_reviewer_grade_each_other_through_the_board_tools(tmp_pa
         assert [c.body for c in kb.list_comments(conn, tid)] == ["CHANGES REQUESTED: Add totals"]
         assert kb.get_run(conn, run).metadata["tests"] == 3
         assert "changes_requested" in {event.kind for event in kb.list_events(conn, tid)}
+
+
+@aio
+async def test_a_refusal_names_the_card_that_is_not_done_yet(hub):
+    """Not "it changed at the same moment", which sends the owner in a circle."""
+    before, tid = create(hub.controller), create(hub.controller)
+    handed_in(hub, tid)
+    hub.rows("INSERT INTO task_links (parent_id, child_id) VALUES (?, ?)", before, tid)
+    refused = await hub.post(f"/tasks/{tid}/review", {"action": "accept"})
+    assert refused.status_code == 409 and refused.json()["detail"] == (
+        f"The card did not move: it waits for a card that is not done yet ({before}).")
+    assert hub.card(tid)["status"] == "review"
+
+
+@aio
+@pytest.mark.parametrize("way", ["page", "terminal"])
+async def test_a_decision_that_was_written_is_not_reported_as_failed(hub, monkeypatch, way):
+    """The questions that are left over are tidying up; an approval of one is refused when it is claimed."""
+    tid = create(hub.controller)
+    handed_in(hub, tid, reviewer="reviewer")
+    [asked] = await hub.propose()
+
+    def locked(*_args, **_kwargs):
+        raise sqlite3.OperationalError("database is locked")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(hub.queue, "transition", locked)
+        ok, said = await owner(hub, way, tid, "request_changes", "Add totals")
+    assert ok, said
+    assert hub.card(tid)["status"] == "ready" and hub.queue.get(asked["queue_id"]).status == "blocked"
+    hub.queue.transition(asked["queue_id"], TaskStatus.APPROVED, decided_by="owner", decision="approve")
+    await hub.orch.autonomy.tick()
+    assert hub.queue.get(asked["queue_id"]).status == "failed" and hub.card(tid)["status"] == "ready"
+
+
+@aio
+async def test_a_board_tool_that_may_not_finish_a_held_card_names_a_way_that_works(hub):
+    tid = create(hub.controller)
+    async with hub.at_work(tid) as worker:
+        with kanban_scope(KanbanContext(hub.controller.home, "jarvis", can_mutate=True)):
+            said = await call(server_for(hub.controller.home), "kanban_complete", {"task_id": tid, "summary": "done"})
+        assert said["ok"] is False and hub.card(tid)["current_run_id"] == worker.scope.run_id
+        assert f"nerva kanban reclaim {tid}" in str(said) and "--force" not in str(said), said
+        assert (await hub.terminal("reclaim", tid))["ok"]
+        await asyncio.wait_for(worker.tick, 5)
+    assert (await hub.terminal("complete", tid, "--summary", "done"))["ok"]
+
+
+@aio
+async def test_without_a_named_reviewer_the_agent_of_the_card_is_proposed(hub):
+    """What the page and the guide say about a card that names nobody."""
+    tid = create(hub.controller)
+    assert (await hub.post(f"/tasks/{tid}/review", {"action": "request_review", "summary": "Look"})).status_code == 200
+    [asked] = await hub.propose()
+    row = hub.queue.get(asked["queue_id"])
+    assert (row.agent, row.status) == ("jarvis", "blocked"), "and only after the owner approves it"

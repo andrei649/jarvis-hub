@@ -636,6 +636,9 @@ def _review_change(conn, task_id: str, payload: ReviewBody, by: str, goal) -> No
     else:
         ok = kb.complete_task(conn, task_id, summary=payload.summary, metadata=payload.metadata, goal=goal,
                               keep_workspace=True, reviewed_event=wanted)
+        waits_for = [] if ok else [parent for parent, _status in kb.unsatisfied_parents(conn, task_id)]
+        if waits_for:
+            why = f"it waits for a card that is not done yet ({', '.join(waits_for)})"
     if not ok:
         raise _error(409, f"The card did not move: {why or 'it changed at the same moment. Refresh it and look again'}.")
 

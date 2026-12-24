@@ -7,6 +7,7 @@ import json
 import logging
 import os
 import re
+import sqlite3
 import time
 from collections import Counter
 from collections.abc import Callable
@@ -416,10 +417,20 @@ class KanbanDispatcher:
 
     def withdraw_proposals(self, task_id, *, board="default"):
         """Take back what is still asked of the owner about a card that a decision moved on, so
-        the card is proposed as it is now. What was already approved is refused when it is claimed."""
+        the card is proposed as it is now. What was already approved is refused when it is claimed.
+
+        The decision is written before this: what cannot be taken back now is left over and not an
+        error of the decision, and an approval of it is refused in the same way."""
         queue = self._recovery_queue()
         if queue is None:
             return 0
+        try:
+            return self._withdraw_proposals(queue, task_id, board)
+        except (sqlite3.Error, OSError, ValueError) as exc:
+            logger.warning("A question about Kanban card %s was not taken back: %s", task_id, exc)
+            return 0
+
+    def _withdraw_proposals(self, queue, task_id, board):
         withdrawn = 0
         with (kanban_scope(KanbanContext(self.home, "dispatcher", board=board, can_mutate=True)),
               kb.connect_closing(board=board) as conn):
