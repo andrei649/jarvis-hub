@@ -14,6 +14,7 @@ import json
 import logging
 import re
 import secrets
+import sqlite3
 import time
 
 from agents.core.autonomy import irreversible
@@ -44,7 +45,7 @@ def _card(payload):
             "situation_ids": payload["situation_ids"], "timeline_fact_ids": payload["fact_ids"],
             "search_copy_ids": payload["copy_ids"],
             "deleted_when_they_answer": payload["unread_places"],
-            "scope": "Permanent removal. Chats, saved facts, the memory graph and backups remain."}
+            "scope": "Permanent removal. Chats and their summaries, saved facts, the memory graph and backups remain."}
 
 
 def _tracked(orch, item_id, approval=None):
@@ -67,6 +68,7 @@ async def _plan(orch, item_id):
     copies, unread, unmarked = [], [], 0
     if marks and getattr(orch, "memory", None) is not None:
         copies, unread = await orch.memory.turn_copies(marks)
+        copies.sort(key=lambda copy: (copy["id"], copy["store"]))
         # A turn from before the mark: how many copies of its chat could be its own.
         reached = {copy["metadata"]["turn_ref"] for copy in copies}
         for chat in sorted({chat for chat, mark in turns if mark not in reached}):
@@ -74,8 +76,10 @@ async def _plan(orch, item_id):
             if kept is None:
                 raise OSError("the search store does not answer")
             unmarked += sum("turn_ref" not in row["metadata"] for row in kept)
+    # Not where a copy is: one that waited here for its service can be there by the time of the approval.
+    kept = sorted({json.dumps([copy["id"], copy["metadata"]], sort_keys=True) for copy in copies})
     tracking, plan["review"] = plan["review"], hashlib.sha256(
-        json.dumps([plan["review"], copies, unread], sort_keys=True).encode()).hexdigest()
+        json.dumps([plan["review"], kept, unread], sort_keys=True).encode()).hexdigest()
     plan["search_copies"] = [{"id": copy["id"], "store": copy["store"]} for copy in copies]
     plan["unread_places"] = unread
     plan["unmarked_copies"] = unmarked
@@ -182,7 +186,7 @@ async def apply_approved(task, orch):
             later = await orch.memory.forget_turns(marks, plan["unread_places"])
     except ReviewChanged:
         return {"status": "refused", "reason": "review_changed"}
-    except (OSError, RuntimeError, ValueError, TypeError, KeyError):
+    except (OSError, RuntimeError, ValueError, TypeError, KeyError, sqlite3.Error):
         return {"status": "failed", "reason": "search_memory_not_cleared_review_again"}
     finally:
         drop_cached_recall()

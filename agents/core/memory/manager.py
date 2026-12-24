@@ -903,11 +903,12 @@ class MemoryManager:
     def _turn_copies(self, marks: list[str]) -> list[dict]:
         from .sqlite_vectors import marked
 
+        in_use = self._marked_in_use(marks)       # first: a service that answers again takes what waited
         return [*({"store": store, "id": record_id, "metadata": kept}
                   for store, path in (("sqlite", self._vector_path), ("waiting for qdrant", self._waiting_path()))
                   for record_id, kept in marked(path, marks)),
                 *({"store": self.vector_backend, "id": row["id"], "metadata": row["metadata"]}
-                  for row in self._marked_in_use(marks))]
+                  for row in in_use)]
 
     def _marked_in_use(self, marks: list[str]) -> list[dict]:
         """The copies of the store in use, without those that wait in the file beside a service."""

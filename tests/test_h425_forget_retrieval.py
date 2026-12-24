@@ -287,6 +287,37 @@ def test_copies_that_wait_on_this_computer_for_qdrant_are_named_once_and_go(worl
 
 
 @pytest.mark.parametrize("world", ["qdrant"], indirect=True)
+def test_a_copy_that_reaches_qdrant_after_the_review_is_still_the_copy_that_was_reviewed(world):
+    """What waited is sent as soon as Qdrant takes it, also by the review itself."""
+    turns = []
+    for mark in ("3" * 16, "2" * 16):
+        world.qdrant.refuse.add("PUT /points")
+        turns.append(asyncio.run(world.turn(mark, SAID, "Noted.")))
+        asked = world.ask(turns[-1])
+        world.qdrant.refuse.clear()
+        assert world.decide(asked, "accept")["status"] == "ok"
+    assert world.found(SAID) == [] and world.qdrant.records() == {}
+    world.qdrant.refuse.add("PUT /points")
+    turn = asyncio.run(world.turn("1" * 16, SAID, "Noted."))
+    world.qdrant.refuse.clear()
+    plan = world.preview(turn)                                                # sends them, and shows where they are now
+    assert [row["store"] for row in plan["search_copies"]] == ["qdrant"] * 2
+    assert world.post({"id": turn, "confirm": True, "review": plan["review"]}).status_code == 202
+
+
+def test_a_damaged_file_of_waiting_copies_stops_the_removal_and_says_so(world):
+    turn = asyncio.run(world.turn("0" * 16, SAID, "Noted."))
+    waiting = world.orch.memory._waiting_path()
+    waiting.write_bytes(b"")                                                  # made, and nothing written in it yet
+    asked = world.ask(turn)
+    waiting.write_bytes(b"not a database" * 100)
+    assert world.post({"id": turn, "preview": True}).status_code == 503
+    assert world.decide(asked, "accept") == {"status": "failed", "reason": "search_memory_not_cleared_review_again"}
+    waiting.unlink()
+    assert SAID in world.found(SAID) and world.decide(world.ask(turn), "accept")["status"] == "ok"
+
+
+@pytest.mark.parametrize("world", ["qdrant"], indirect=True)
 def test_a_deleted_chat_leaves_nothing_that_waits_for_a_store_the_owner_left(world):
     world.qdrant.refuse.add("PUT /points")
     asyncio.run(world.turn("4" * 16, SAID, "Noted."))

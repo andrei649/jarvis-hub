@@ -65,8 +65,8 @@ export function MemoryApprovalScope({ task }: { task: any }) {
       : 'Removal scope is unavailable or does not match the request. Do not approve.'}</p> : <>
       <p>{ro ? 'Aprobarea va șterge definitiv ID-urile de urmărire de mai jos și ID-urile cu corespondent în nivelurile de memorie, după o nouă verificare.'
         : 'Approval permanently removes these tracking IDs and matching living tier IDs after a fresh recheck.'}</p>
-      <p>{ro ? 'Conversațiile originale, faptele salvate, graful de memorie, copiile de siguranță și vault-ul rămân.'
-        : 'Original chats, saved facts, the memory graph, backups and vault remain.'}</p>
+      <p>{ro ? 'Conversațiile originale și rezumatele lor, faptele salvate, graful de memorie, copiile de siguranță și vault-ul rămân.'
+        : 'Original chats and their summaries, saved facts, the memory graph, backups and vault remain.'}</p>
       <strong>{ro ? 'ID-uri de urmărire' : 'Tracking IDs'} ({scope.tracking.length})</strong>
       <ul>{scope.tracking.map((id) => <li key={id}>{id}</li>)}</ul>
       <strong>{ro ? 'ID-uri din nivelurile de memorie' : 'Living tier IDs'} ({scope.living.length})</strong>
@@ -151,8 +151,8 @@ export function MemoryRemovalReview({ id, onClose, onRefresh }: {
       <p>{ro
         ? `1 înregistrare selectată și ${dependents} ${dependents === 1 ? 'înregistrare dependentă suplimentară' : 'înregistrări dependente suplimentare'} (${review.items.length} înregistrări de urmărire în total). După aprobare și o nouă verificare, se șterg și înregistrările cu aceleași ID-uri din nivelurile de memorie încărcate.`
         : `1 selected record and ${dependents} additional dependent record${dependents === 1 ? '' : 's'} (${review.items.length} decay tracking records total). After approval and a fresh recheck, matching same-ID records in loaded memory tiers would also be removed.`}</p>
-      <p>{ro ? 'Conversațiile originale, faptele salvate, graful de memorie, copiile de siguranță și vault-ul rămân. Ștergerea aprobată nu poate fi anulată.'
-        : 'Original chats, saved facts, the memory graph, backups and vault remain. Approved removal cannot be undone.'}</p>
+      <p>{ro ? 'Conversațiile originale și rezumatele lor, faptele salvate, graful de memorie, copiile de siguranță și vault-ul rămân. Ștergerea aprobată nu poate fi anulată.'
+        : 'Original chats and their summaries, saved facts, the memory graph, backups and vault remain. Approved removal cannot be undone.'}</p>
       {!review.tiers_available && <p>{ro ? 'Nu există un fișier de nivel încărcat. Revizuirea acoperă doar urmărirea decăderii.'
         : 'No loaded tier file exists, so this review covers decay tracking only.'}</p>}
       <ul>{review.items.map((item) => <li key={item.id} id={anchors.get(item.id)} style={{ overflowWrap: 'anywhere' }}>

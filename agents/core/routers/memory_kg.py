@@ -32,6 +32,7 @@ import hashlib
 import json
 import logging
 import math
+import sqlite3
 import time
 from typing import Literal, Optional
 
@@ -688,7 +689,7 @@ async def memory_decay_forget(req: Request):
         status, result = await removal.request(orch, body["id"], review)
     except ReviewChanged:
         return shown_json({"error": "Memory changed. Reload and review the current items."}, 409)
-    except (OSError, RuntimeError, ValueError, TypeError, KeyError):
+    except (OSError, RuntimeError, ValueError, TypeError, KeyError, sqlite3.Error):
         return shown_json({"error": "Memory unavailable. Reload before retrying."}, 503)
     return shown_json(result, status)
 

@@ -131,7 +131,7 @@ def marked(path: Path, marks: Collection[str], *, remove: bool = False) -> list[
     """H425 — ``(id, metadata)`` of every record saved with one of these turn marks, whichever model
     indexed it, in the store in use or not; *remove* takes them out. Creates no database."""
     with _connection(Path(path), create=False) as conn:
-        if conn is None:
+        if conn is None or conn.execute("SELECT 1 FROM sqlite_master WHERE name='vectors'").fetchone() is None:
             return []
         with conn:
             conn.execute("BEGIN IMMEDIATE" if remove else "BEGIN")
