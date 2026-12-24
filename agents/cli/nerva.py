@@ -9156,6 +9156,17 @@ _NOT_AN_ANSWER: dict[str, str] = {
     "\u26a0\ufe0f The model spent its whole answer budget thinking and produced no visible "
     "answer. Ask again more narrowly, or raise llm.max_tokens (or load a larger-context model).":
         "the model exhausted its answer budget without a visible answer",
+    # agents.core.llm.base.OUTPUT_LIMIT_REPLY
+    "\u26a0\ufe0f The model reached its output limit without an answer to show. Ask again more narrowly, "
+    "or raise llm.max_tokens (or load a larger-context model).":
+        "the model reached its output limit without a visible answer",
+    # agents.core.llm.base.NO_VISIBLE_ANSWER_REPLY
+    "\u26a0\ufe0f The model finished without a visible answer. Ask again more narrowly.":
+        "the model finished without a visible answer",
+    # agents.core.channels.outbound_safety.EMPTY_TURN_REPLY
+    "I finished that turn without an answer to send. Send the message again, "
+    "or check /status if this keeps happening.":
+        "the model answered with nothing",
     # agents/web.py — the chat route's own two failure replies
     "Internal error.": "the hub failed while handling the turn",
     "Jarvis not initialized.": "the hub has no orchestrator",

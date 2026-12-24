@@ -166,8 +166,9 @@ keeps the answer alone, as before.
 
 The list holds up to four rows and is empty at first. After a rate limit, an
 overload, a server error, a refused key, a failed connection or a model the
-provider no longer has, the next row continues the same reply. Tools that already
-ran are not run again.
+provider no longer has, the next row continues the same reply. So does the next row
+after a model that answered with nothing: no word, no tool call, and not because the
+output limit cut it off. Tools that already ran are not run again.
 
 ```bash
 nerva config fallbacks list

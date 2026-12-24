@@ -1152,19 +1152,27 @@ class AgentToolRuntime:
         attempted: set[bytes] = set()
         used_call_ids: set[str] = set()   # H411: every call id this turn's transcript holds
         answered: dict[tuple[str, str, bytes], str] = {}   # H411: a provider's own call -> its id here
+        from .llm import empty_replies as nothing
+        from .llm.turn_retry import empty_replies
+        empties = empty_replies()         # H392: shared with the rest of this answer
+        nudged = False                    # the next request carries the nudge, the transcript never does
+        unread: list[dict] = []           # steering already in the transcript that no answer took up yet
         while budget.consume():
             from .steering import prepare_steering_rows
             steering = prepare_steering_rows(agent_id)
-            if steering.rows:
-                messages.extend(steering.rows)
-                for row in steering.rows:
+            staged = steering.rows
+            if unread and staged[:len(unread)] == unread:
+                staged = staged[len(unread):]
+            if staged:
+                messages.extend(staged)
+                for row in staged:
                     trajectory.note_message(row)
                 await self._emit(
                     event_sink,
                     {
                         "event": "tool_loop_steered",
                         "agent_id": _bounded_identity(agent_id),
-                        "count": len(steering.rows),
+                        "count": len(staged),
                     },
                 )
             folds_before = len(compacted)
@@ -1303,10 +1311,12 @@ class AgentToolRuntime:
                         messages.extend(fresh_rows)
                         latest_steering = retry_steering
                     request_budget = self._context_budget(model, max_tokens, known_window, planned_window)
+                    wire_budget = request_budget + (_transcript_tokens(nothing.with_nudge([]), images=False)
+                                                    if nudged else 0)
                     if _transcript_tokens(messages, images=images_supported) + schema_tokens > request_budget:
                         return ToolLoopResult(_CONTEXT_REPLY, ToolLoopExitReason.CONTEXT_REFUSED)
 
-                    def check_payload(payload, limit=request_budget, cloud=local_order.cloud):
+                    def check_payload(payload, limit=wire_budget, cloud=local_order.cloud):
                         from .llm.data_handling import DataHandlingRefused
                         # A cloud adapter rewrites the rows; the plain rows were checked above.
                         if ((not cloud and not _portable_tool_history(payload["messages"]))
@@ -1342,11 +1352,13 @@ class AgentToolRuntime:
                             shown = live_text.feed
 
                     async def model_round(emit=None, backend=backend, model=model, hidden=hidden,
-                                          tools=[] if guardian_stopped else tools, max_tokens=max_tokens):
+                                          tools=[] if guardian_stopped else tools, max_tokens=max_tokens,
+                                          nudged=nudged):
+                        rows = [{key: value for key, value in row.items() if key not in hidden}
+                                for row in messages]
                         return await backend.generate_tool_turn(
                             model=model,
-                            messages=[{key: value for key, value in row.items() if key not in hidden}
-                                      for row in messages],
+                            messages=nothing.with_nudge(rows) if nudged else rows,
                             tools=tools,
                             max_tokens=max_tokens,
                             temperature=temperature,
@@ -1363,6 +1375,7 @@ class AgentToolRuntime:
                     # model is asked at once instead.
                     round_again = (partial(ask, model_round, emit=shown, backend=backend) if local_order is None
                                    else partial(model_round, shown))
+                    asked_at = time.monotonic()
                     turn = await round_again()
                     # H297: a provider that refuses the request as invalid while it
                     # carries images (an image it cannot decode, one past its pixel
@@ -1387,6 +1400,8 @@ class AgentToolRuntime:
                     turn.finish_reason != PROVIDER_REJECTED_FINISH
                     and (turn.content or "").strip()
                     and not is_backend_failure_reply(turn.content.lstrip())))
+                said = nothing.outcome(turn.content, turn.finish_reason)
+                empty = not turn.tool_calls and said == nothing.EMPTY      # H392: not cut off, just silent
                 if local_order is not None:
                     local_order.received(turn, model_succeeded)
                     if model_succeeded:
@@ -1402,7 +1417,9 @@ class AgentToolRuntime:
                 fits = partial(
                     self._fallback_fits, agent_id=agent_id, system=system, metadata=metadata, tools=tools,
                     offer_window=disclosure_window, owner_limit=owner_limit, staged=len(latest_steering.rows))
-                if (turn.tool_calls or turn.provider_replay is not None or not portable
+                if empty and portable and local_order.after_nothing(messages, fits):
+                    self._report_usage(usage_sink, turn, observe_context=False)
+                elif (turn.tool_calls or turn.provider_replay is not None or not portable
                         or not local_order.advance(turn.content, failures, usage_sink, messages, fits)):
                     forward_failures(failures)
                     break
@@ -1411,10 +1428,31 @@ class AgentToolRuntime:
             if local_order is None and model_succeeded:
                 steering.acknowledge()
             self._report_usage(usage_sink, turn, observe_context=not switched)
+            if model_succeeded:
+                empties.answered(backend, model)
+                nudged, unread = False, []
             if not turn.tool_calls:
                 from .turn_outcome import record_agent_observation, record_model_completion
                 if not model_succeeded:
+                    if empty and verify_held is None and budget.remaining > 0 and empties.again(
+                            backend, model, usage=turn.usage, seconds=time.monotonic() - asked_at,
+                            size=_transcript_tokens(messages, images=images_supported) + _specs_tokens(tools)):
+                        nudged, unread = True, latest_steering.rows
+                        trajectory.note_message({"role": "user", "content": nothing.NUDGE})
+                        await self._emit(event_sink, {
+                            "event": "tool_loop_empty_reply",
+                            "agent_id": _bounded_identity(agent_id),
+                            "status": "asked_again",
+                        })
+                        continue
+                    held = verify_held if verify_held is not None else steer_held
+                    if held is not None and said in (nothing.EMPTY, nothing.EXHAUSTED):
+                        # G5 / H395: a round after a finished answer said nothing; the answer stands.
+                        record_model_completion(agent_id)
+                        return ToolLoopResult(held, ToolLoopExitReason.MODEL_RESPONSE)
                     record_agent_observation(agent_id, 'failed')
+                    return ToolLoopResult(nothing.named(turn.content, turn.finish_reason),
+                                          ToolLoopExitReason.MODEL_RESPONSE)
                 else:
                     # H395: if the user sent a mid-turn /steer while this final model round
                     # was in flight, do not drop it on exit — append the draft + steer and
@@ -1439,6 +1477,7 @@ class AgentToolRuntime:
                             note_other_text("project")
                             continue
                     record_model_completion(agent_id)
+                    nothing.tell_cut_off(turn.content, turn.finish_reason)
                 return ToolLoopResult(turn.content, ToolLoopExitReason.MODEL_RESPONSE)
             if guardian_stopped:
                 from .approval_outcomes import DENIAL_BREAKER_NOTICE

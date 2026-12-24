@@ -32,6 +32,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any
 
+from .empty_replies import EmptyReplies
 from .provider_errors import ProviderFailure, forward_failures, is_local, provider_failure_scope
 
 logger = logging.getLogger("jarvis.llm.turn_retry")
@@ -63,6 +64,8 @@ class TurnRetryState:
         self._sleep, self._rng = sleep, rng or random.Random()  # nosec B311 - jitter, not a secret
         self._used: Counter[tuple] = Counter()
         self._last: dict[tuple, float] = {}
+        #: H392: the calls a reply with nothing in it is still worth.
+        self.empty = EmptyReplies(self.remaining)
 
     def remaining(self) -> float | None:
         return None if self.deadline is None else self.deadline - time.monotonic()
@@ -117,6 +120,12 @@ def turn_seconds_left() -> float | None:
     """How much of this answer's own time limit is left, or None without one."""
     state = _STATE.get()
     return None if state is None else state.remaining()
+
+
+def empty_replies() -> EmptyReplies:
+    """This answer's budget for replies with nothing in them (H392); outside an answer, one of its own."""
+    state = _STATE.get()
+    return TurnRetryState().empty if state is None else state.empty
 
 
 async def ask(send: Callable[[Any], Awaitable[Any]], *, emit=None, backend=None) -> Any:
@@ -212,5 +221,5 @@ def _drop_rate_notice() -> None:
     drop_turn_notice(RATE_NOTICE)
 
 
-__all__ = ["RETRIES", "TurnRetryState", "answer_retries", "ask", "can_retry", "noted_failures", "report_failure",
-           "turn_seconds_left"]
+__all__ = ["RETRIES", "TurnRetryState", "answer_retries", "ask", "can_retry", "empty_replies", "noted_failures",
+           "report_failure", "turn_seconds_left"]

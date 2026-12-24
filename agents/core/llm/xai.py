@@ -36,6 +36,7 @@ from .responses import TIMEOUT, ResponsesBackend
 from .responses_dialect import (
     MAX_TEXT,
     ResponsesRefused,
+    cut_short,
     encoded,
     identifier,
     input_items,
@@ -165,6 +166,8 @@ class XAIBackend(ResponsesBackend):
         encoded(value)
         if not isinstance(value, dict) or not isinstance(value.get('output'), list):
             raise ResponsesRefused()
+        if (cut := cut_short(value)) is not None:
+            return cut
         rows = value['output']
         if len(rows) > 256:
             raise ResponsesRefused()

@@ -286,6 +286,20 @@ def _isolate_cloud_requests(tmp_path_factory):
 
 
 @pytest.fixture(autouse=True)
+def _forget_silent_models():
+    """H392: a model whose answer ended empty is asked once per message for ten minutes. Many
+    tests call theirs "test-model", so one test's silent model must not be another's."""
+    try:
+        from agents.core.llm import empty_replies
+    except Exception:
+        yield
+        return
+    empty_replies._recent.clear()
+    yield
+    empty_replies._recent.clear()
+
+
+@pytest.fixture(autouse=True)
 def _isolate_channel_reliability(tmp_path_factory):
     """Each test gets its own delivery ledger, dead targets and inbound cursors (G15):
     a Telegram offset one test saved must not become another test's backfill start."""

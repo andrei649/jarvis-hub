@@ -466,10 +466,7 @@ class ClaudeBackend(AdmittedClientMixin, LLMBackend):
         if data is None:
             return error
         cloud_ledger.settle(anthropic_usage(data))
-        answer = (
-            self._finalize_cloud(anthropic_text(data["content"]), data.get("stop_reason"), model)
-            if data.get("content") else ""
-        )
+        answer = self._finalize_cloud(anthropic_text(data.get("content") or []), data.get("stop_reason"), model)
         answer = self._or_refused(answer, data.get("stop_reason"), self.provider, model)
         report_text_usage(anthropic_usage(data))
         return answer
@@ -511,7 +508,7 @@ class ClaudeBackend(AdmittedClientMixin, LLMBackend):
         if thought := anthropic_thought_turn(blocks):
             self._keep_thinking(model, thought)
         calls = parse_openai_tool_calls(anthropic_tool_calls(blocks))
-        content = self._finalize_cloud(anthropic_text(blocks), data.get("stop_reason"), model)
+        content = self._finalize_cloud(anthropic_text(blocks), data.get("stop_reason"), model, calls=bool(calls))
         if live is not None:
             await live.settle(content)
         return ToolTurn(
@@ -659,7 +656,7 @@ class ClaudeBackend(AdmittedClientMixin, LLMBackend):
         # message_stop still returns ``full`` as the answer — while an error
         # attempt returns a sentinel, never the withheld text.
         if on_token and not errored:
-            await _emit(on_token, rg.release(answer))
+            await _emit(on_token, rg.release(self._shown(answer)))
         if started and completed and final_output and not usage_failed:
             report_text_usage(anthropic_usage({"usage": raw_usage}))
         return answer

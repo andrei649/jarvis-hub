@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from dataclasses import replace
 
 import httpx
 
@@ -31,6 +32,7 @@ from .responses_dialect import (
     MAX_BYTES,
     MAX_TEXT,
     ResponsesRefused,
+    cut_short,
     encoded,
     input_items,
     parse_response,
@@ -230,7 +232,7 @@ class ResponsesBackend(AdmittedClientMixin, LLMBackend):
             note_provider_failure(self.profile.id, model, exc)
             return self.error
         report_text_usage(turn.usage)
-        return self._finalize_cloud(turn.content)
+        return self._finalize_cloud(turn.content, turn.finish_reason, model)
 
     async def generate_tool_turn(self, model, messages, tools, max_tokens=1024, temperature=0.7,
                                  on_token=None):
@@ -239,7 +241,7 @@ class ResponsesBackend(AdmittedClientMixin, LLMBackend):
         live = LiveText(on_token) if on_token is not None else None
         try:
             if live is None:
-                return await self._request(payload, profile=profile)
+                return self._worded(await self._request(payload, profile=profile), model)
             if isinstance(self.profile, AdmittedProviderProfile) and not isinstance(
                     profile, _PreparedProfile):
                 raise ResponsesRefused()
@@ -255,8 +257,15 @@ class ResponsesBackend(AdmittedClientMixin, LLMBackend):
         except Exception as exc:
             note_provider_failure(self.profile.id, model, exc)
             return ToolTurn(content=self.error)
+        turn = self._worded(turn, model)
         await live.settle(turn.content)
         return turn
+
+    def _worded(self, turn, model):
+        """*turn* with the fixed reply in place of a blank one that the output limit ended (H392)."""
+        if turn.finish_reason != "length":
+            return turn
+        return replace(turn, content=self._finalize_cloud(turn.content, turn.finish_reason, model))
 
     async def _read_stream(self, payload, profile, say, *, max_stream, max_event, max_events):
         """One streamed answer: ``(its text, the completed turn or None, unread bytes)``. Each
@@ -317,7 +326,8 @@ class ResponsesBackend(AdmittedClientMixin, LLMBackend):
                             full.append(delta)
                             if say is not None:
                                 await say(delta)
-                        elif kind == "response.completed":
+                        elif kind == "response.completed" or (
+                                kind == "response.incomplete" and cut_short(event.get("response")) is not None):
                             terminal = self._parse_response(event.get("response"), model)
                             if terminal.content != "".join(full):
                                 raise ResponsesRefused()
@@ -358,9 +368,9 @@ class ResponsesBackend(AdmittedClientMixin, LLMBackend):
         # Accept only a bounded, fully closed stream; contradictory trailers and
         # close failures cannot publish usage for a rejected attempt.
         report_text_usage(terminal.usage)
-        answer = self._finalize_cloud(full)
+        answer = self._finalize_cloud(full, terminal.finish_reason, model)
         if on_token:   # H393: withheld text reaches the bubble iff the answer is kept
-            await _emit(on_token, guard.release(answer))
+            await _emit(on_token, guard.release(self._shown(answer)))
         return answer
 
     async def aclose(self):

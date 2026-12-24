@@ -1185,6 +1185,7 @@ class Agent:
                     if inspect.isawaitable(emitted):
                         await emitted
             from .llm.base import (
+                OUTPUT_LIMIT_REPLY,
                 THINKING_EXHAUSTED_REPLY,
                 is_backend_failure_reply,
                 is_degraded_reply,
@@ -1202,6 +1203,9 @@ class Agent:
             if response == THINKING_EXHAUSTED_REPLY:
                 from .turn_stops import record_runtime_stop
                 record_runtime_stop("thinking_exhausted")
+            elif response == OUTPUT_LIMIT_REPLY:
+                from .turn_stops import record_runtime_stop
+                record_runtime_stop("generation_failed")
             if recorded is not None:
                 if response == THINKING_EXHAUSTED_REPLY:
                     recorded.note_exit("thinking_exhausted")
@@ -1367,24 +1371,49 @@ class Agent:
 
         from .llm.base import is_backend_failure_reply
         from .llm.data_handling import physical_request_scope
-        from .llm.turn_retry import ask
+        from .llm.empty_replies import (
+            ANSWERED,
+            NUDGE,
+            TextAnswer,
+            finish_scope,
+            named,
+            outcome,
+            tell_cut_off,
+        )
+        from .llm.turn_retry import ask, empty_replies
         from .llm.usage_context import text_usage_scope
         from .steering import prepare_steering_rows
         from .turn_outcome import record_agent_observation, record_model_completion
 
         agent_id = getattr(self, "id", "")
         steering = None
+        nudged = False       # H392: the model answered with nothing and is asked once more
 
         def stage_prompt(text=prompt):
             nonlocal steering
             # Rebuild from the original so a retry includes new guidance without duplicating the prefix.
             steering = prepare_steering_rows(agent_id)
-            if not steering.rows:
+            if not steering.rows and not nudged:
                 return text
-            return "\n\n".join([text, *(row["content"] for row in steering.rows)])
+            return "\n\n".join([text, *(row["content"] for row in steering.rows), *([NUDGE] if nudged else [])])
 
         final_prompt = stage_prompt()
         check_final_request(final_prompt)
+
+        def stage_nudge() -> bool:
+            nonlocal nudged, final_prompt
+            from .conversation_clock import CompactionClockRefused
+            from .route_compaction import RouteRefused
+
+            nudged = True
+            staged = stage_prompt()
+            try:
+                check_final_request(staged)
+            except (CompactionClockRefused, RouteRefused):
+                return False           # no room for one more sentence: the empty reply stands
+            final_prompt = staged
+            return True
+
         check = getattr(getattr(self, "llm_router", None), "check_data_handling", None)
         guard = (lambda: check(backend, model)) if callable(check) else None
         streaming = on_token and hasattr(backend, "generate_stream")
@@ -1397,7 +1426,7 @@ class Agent:
                 with cloud_dispatch(dispatch), physical_request_scope(guard, request_check=request_check):
                     if guard:
                         guard()
-                    if steering.rows:
+                    if steering.rows or nudged:
                         trajectory.note_prompt(final_prompt)
 
                     async def call(emit_piece):
@@ -1415,19 +1444,35 @@ class Agent:
                     wire_model, send, guard, deadline, wall_seconds=turn_wall)
             return await send()
 
-        order = None
-        if prepared_route is None:
-            from .llm.local_fallback import model_order, plain_text
+        from .llm.local_fallback import model_order, plain_text
 
-            order = model_order(self, backend, model, prompt=prompt, full_prompt=full_prompt, dispatch=dispatch)
-        with text_usage_scope(usage_sink if order is None else order.metered(usage_sink)):
-            if prepared_route is None:
+        order = (model_order(self, backend, model, prompt=prompt, full_prompt=full_prompt, dispatch=dispatch)
+                 if prepared_route is None else None)
+        meter = usage_sink if order is None else order.metered(usage_sink)
+        with finish_scope() as finishes:
+            answer = TextAnswer(empty_replies(), stage_nudge, finishes, (len(final_prompt) + len(system)) // 4)
+
+            def counted(usage):
+                answer.usage = usage
+                if meter is not None:
+                    meter(usage)
+
+            async def watched(piece):
+                answer.shown = answer.shown or bool(str(piece).strip())
+                emitted = on_token(piece)
+                if inspect.isawaitable(emitted):
+                    await emitted
+
+            with text_usage_scope(counted):
                 response = await plain_text(
                     self, backend, model, stage_prompt, system, max_tokens, temperature,
-                    primary, on_token if streaming else None, compaction, deadline, order,
+                    primary, watched if streaming else None, compaction, deadline, order, answer,
                 )
-            else:
-                response = await primary(on_token)
+        response = named(response, answer.finish)
+        tell_cut_off(response, answer.finish)
+        if (streaming and not answer.shown and isinstance(response, str) and response.strip()
+                and outcome(response) != ANSWERED):
+            await watched(response)    # nothing was streamed, so the reader has not seen it yet
         completed = isinstance(response, str) and bool(response.strip()) and not is_backend_failure_reply(response.lstrip())
         if completed:
             steering.acknowledge()

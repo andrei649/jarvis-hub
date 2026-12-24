@@ -6,6 +6,7 @@ import httpx
 import pytest
 
 from agents.core.llm import tool_dialects
+from agents.core.llm.base import CONTENT_REFUSED_REPLY
 from agents.core.llm.gemini import GeminiBackend
 from agents.core.llm.openrouter import OpenRouterBackend
 from agents.core.llm.providers import ProviderProfile
@@ -147,7 +148,7 @@ async def test_gemini_blocked_prompt_keeps_usage():
     backend = await backend_for('gemini', lambda req: httpx.Response(200, json=data))
     try:
         turn = await backend.generate_tool_turn('model', [], [])
-        assert turn.content == '' and turn.finish_reason == 'content_filter'
+        assert turn.content == CONTENT_REFUSED_REPLY and turn.finish_reason == 'content_filter'
         assert turn.usage.input_tokens == 123
     finally:
         await backend.client.aclose()

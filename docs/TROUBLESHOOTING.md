@@ -349,6 +349,24 @@ when the turn has little time left. Nothing is asked again once a part of the an
 A cloud model with a fallback list behind it (`llm.local_fallbacks`) is not waited for: the
 next model in the list is asked at once. A model server of your own is not waited for either.
 
+#### The model answered with nothing
+
+A call can also succeed and bring no answer. Nerva tells two cases apart:
+
+- **The output limit was reached first.** The reply says "The model spent its whole answer budget
+  thinking" or "The model reached its output limit without an answer to show". The same request
+  would end the same way and cost the same, so it is not sent again. (One exception: a thinking
+  model on Ollama whose thinking can be turned off is asked once more without it.) Ask more
+  narrowly, or raise `llm.max_tokens`. An answer whose words were cut is kept, with a notice that
+  it may stop early.
+- **The model stopped without a word.** The next model of your fallback list is asked, each row
+  once. Without a row that may be used, the same model gets a short nudge: twice at most, once when
+  a call used 50,000 tokens or more, and not again after the same empty reply twice in a row. Tools
+  that already ran are not run again, and every call is counted in the usage. For ten minutes after
+  an answer that ended empty this way, that model is asked only once per message, so a goal or a
+  job that keeps calling it does not pay for the extra calls each time. It ends when the model
+  answers.
+
 ## Local pilot check
 
 `nerva doctor --local-pilot` is a read-only check of a hub already running on this

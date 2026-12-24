@@ -3,7 +3,8 @@
 ``llm.local_fallbacks`` (``fallback_settings``) holds the rows. One :class:`ModelOrder`
 belongs to one generation. After a rate limit, an overload, a refused key or a failed
 connection it picks the next row this agent may use, and the same text request or tool
-round continues there. Tools that already ran are not run again.
+round continues there. A reply with nothing in it moves the list on as well, and that model does
+not rest (H392). Tools that already ran are not run again.
 
 Each hop is a new egress and spend decision, taken when the hop happens and again at the
 physical request:
@@ -685,6 +686,17 @@ class ModelOrder:
                 f"Skipped {'; '.join(skipped)}.")
         return False
 
+    def after_nothing(self, messages=None, fits=None):
+        """Move to the next usable row after a reply with nothing in it (H392). False when there
+        is none. The model did answer, so it does not rest, and its call has its own counts."""
+        if not (self.queue or self.resting) or not self.current():
+            return False
+        target, prompt, rows, skipped = self._next(messages, fits)
+        if target is None:
+            return False
+        self._move(target, prompt, rows, messages, skipped, "empty reply")
+        return True
+
     # ── sending to the current row ───────────────────────────────────────────────
 
     def guard(self, *, sending=True):
@@ -841,18 +853,23 @@ def model_order(agent, backend, model, *, prompt=None, full_prompt=None, dispatc
 
 
 async def plain_text(agent, backend, model, stage_prompt, system, max_tokens, temperature,
-                     primary, on_token, compaction, deadline, order):
+                     primary, on_token, compaction, deadline, order, nothing=None):
+    """One text answer. *nothing* (H392) is told of each reply: ``said(reply)`` whether it has
+    words or is final, ``again(backend, model)`` whether the same model is asked once more."""
     if order is None:
-        return await primary(on_token)
+        while True:
+            reply = await primary(on_token)
+            if nothing is None or nothing.said(reply, backend, model) or not nothing.again(backend, model):
+                return reply
     try:
         return await _text_in_order(agent, stage_prompt, system, max_tokens, temperature,
-                                    primary, on_token, compaction, deadline, order)
+                                    primary, on_token, compaction, deadline, order, nothing)
     finally:
         await order.aclose()
 
 
 async def _text_in_order(agent, stage_prompt, system, max_tokens, temperature,
-                         primary, on_token, compaction, deadline, order):
+                         primary, on_token, compaction, deadline, order, nothing=None):
     loop = asyncio.get_running_loop()
     emitted = False
     held = []
@@ -927,10 +944,18 @@ async def _text_in_order(agent, stage_prompt, system, max_tokens, temperature,
             else:
                 reply = await primary(emit if on_token else None)
         order.asked_at = None
-        if emitted:
+        blank = nothing is not None and not nothing.said(reply, order.backend, order.model)
+        if emitted and not blank:
             break
         if deadline is not None and loop.time() >= deadline:
             order.failed_call(reply, failures)
+            break
+        if blank:
+            # H392: each row is asked once; only when none is left is the last model asked again.
+            if order.after_nothing(fits=fits) or (
+                    nothing.again(order.backend, order.model)
+                    and (not order.index or fits(order.target, order.sent_prompt))):
+                continue
             break
         if not order.advance(reply, failures, current_observer(), fits=fits):
             break

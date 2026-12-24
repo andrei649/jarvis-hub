@@ -483,7 +483,7 @@ class OpenRouterBackend(LLMBackend):
                 report_text_usage(usage)
             answer = self._finalize_cloud(emitted, finish, model)
             if on_token is not None:
-                await _emit(on_token, repeat.release(answer))
+                await _emit(on_token, repeat.release(self._shown(answer)))
             return answer
         except ProviderHookRuntimeError:
             raise
@@ -543,7 +543,8 @@ class OpenRouterBackend(LLMBackend):
             choice = first_choice(data)
             message = choice.get("message") or {}
             calls = parse_openai_tool_calls(message.get("tool_calls") or [])
-            content = self._finalize_cloud(message.get("content", "") or "", choice.get("finish_reason"), model)
+            content = self._finalize_cloud(
+                message.get("content", "") or "", choice.get("finish_reason"), model, calls=bool(calls))
             if live is not None:
                 await live.settle(content)
             return ToolTurn(

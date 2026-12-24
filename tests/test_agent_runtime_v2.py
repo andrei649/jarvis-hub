@@ -1836,7 +1836,7 @@ async def test_streamed_orchestrator_preserves_falsey_callback_for_blank_legacy_
 
     from agents.core.channels.outbound_safety import EMPTY_TURN_REPLY as fallback
     assert answer == fallback
-    assert backend.generate_calls == 1
+    assert backend.generate_calls == 2      # H392: a silent model is asked once more
     assert backend.stream_calls == 0
     assert on_token.values == []
     assert len(completion_calls) == 1

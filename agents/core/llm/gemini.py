@@ -258,9 +258,7 @@ class GeminiBackend(AdmittedClientMixin, LLMBackend):
         if not candidates:
             return ""
         content = candidates[0].get("content", {})
-        parts = content.get("parts", [])
-        texts = [p.get("text", "") for p in parts]
-        return "".join(texts)
+        return gemini_text(content.get("parts", []))      # without the parts that are its thinking
 
     @staticmethod
     def _finish_reason(data: Any) -> str | None:
@@ -483,10 +481,12 @@ class GeminiBackend(AdmittedClientMixin, LLMBackend):
         if signatures:
             remember_thought_signatures(
                 self._thought_signatures.setdefault(model or self.model, {}), signatures)
+        calls = parse_openai_tool_calls(raw_calls)
         return ToolTurn(
-            content=self._finalize_cloud(gemini_text(parts), candidate.get("finishReason"), model),
+            content=self._finalize_cloud(
+                gemini_text(parts), candidate.get("finishReason"), model, calls=bool(calls)),
             usage=usage,
-            tool_calls=parse_openai_tool_calls(raw_calls),
+            tool_calls=calls,
             finish_reason=normalize_finish_reason(
                 GEMINI_FINISH_REASONS, candidate.get("finishReason")
             ),
@@ -651,7 +651,7 @@ class GeminiBackend(AdmittedClientMixin, LLMBackend):
             report_text_usage(pending_usage)
         answer = self._finalize_cloud(full, finish, model)
         if on_token:   # H393: withheld text reaches the bubble iff the answer is kept
-            await _emit(on_token, rg.release(answer))
+            await _emit(on_token, rg.release(self._shown(answer)))
         return self._or_refused(answer, finish, "gemini", model)
 
     async def generate_stream(

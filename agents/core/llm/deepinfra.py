@@ -360,7 +360,7 @@ class DeepInfraBackend(AdmittedClientMixin, LLMBackend):
                 report_text_usage(usage)
             answer = self._finalize_cloud(emitted, finish, model)
             if on_token is not None:   # H393: withheld text reaches the bubble iff kept
-                await _emit(on_token, rg.release(answer))
+                await _emit(on_token, rg.release(self._shown(answer)))
             return answer
         except Exception as exc:
             logger.warning("DeepInfra stream failed: %s", log_safe(exc, 200))
@@ -391,7 +391,7 @@ class DeepInfraBackend(AdmittedClientMixin, LLMBackend):
             if not isinstance(content, str):
                 raise ValueError("invalid DeepInfra answer")
             calls = parse_openai_tool_calls(message.get("tool_calls") or [])
-            content = self._finalize_cloud(content, choice.get("finish_reason"), model)
+            content = self._finalize_cloud(content, choice.get("finish_reason"), model, calls=bool(calls))
             if live is not None:
                 await live.settle(content)
             return ToolTurn(

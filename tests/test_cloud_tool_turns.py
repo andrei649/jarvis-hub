@@ -24,6 +24,7 @@ from agents.core.agent_runtime import AgentToolRuntime
 from agents.core.llm.anthropic import ANTHROPIC_API_BASE, ClaudeBackend
 from agents.core.llm.auth_rotation import AuthProfilePool
 from agents.core.llm.base import (
+    CONTENT_REFUSED_REPLY,
     NO_VISIBLE_ANSWER_REPLY,
     THINKING_EXHAUSTED_REPLY,
     OllamaBackend,
@@ -868,12 +869,12 @@ async def test_gemini_tool_turn_fails_over_across_the_auth_pool():
 
 
 @pytest.mark.asyncio
-async def test_gemini_blocked_prompt_is_a_filtered_empty_turn():
+async def test_gemini_blocked_prompt_is_named_as_refused():
     backend, _client = _gemini({"promptFeedback": {"blockReason": "SAFETY"}})
 
     turn = await _turn(backend)
 
-    assert turn == ToolTurn(content="", finish_reason="content_filter",
+    assert turn == ToolTurn(content=CONTENT_REFUSED_REPLY, finish_reason="content_filter",
                             usage=TokenUsage(counts_complete=False))
 
 

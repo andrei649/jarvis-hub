@@ -18,7 +18,7 @@ from typing import Any
 
 import httpx
 
-from .base import ThinkingStreamFilter, _emit
+from .base import LLMBackend, ThinkingStreamFilter, _emit
 from .provider_errors import ProviderSaidNo, raise_if_reported, read_error_head
 from .repetition_guard import RepetitionStreamGuard, is_truncated_finish
 
@@ -52,7 +52,7 @@ class LiveText:
     async def settle(self, answer: str) -> None:
         """The turn ended with *answer*: send what was held back, unless it was dropped."""
         await _emit(self._on_token, self._loop.feed(self._visible.flush()))
-        await _emit(self._on_token, self._loop.release(answer))
+        await _emit(self._on_token, self._loop.release(LLMBackend._shown(answer)))
 
 
 async def _frames(response: httpx.Response):

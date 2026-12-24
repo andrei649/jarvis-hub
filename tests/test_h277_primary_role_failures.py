@@ -77,7 +77,9 @@ async def test_a_role_without_an_answer_says_so_and_sends_nothing_anywhere_else(
     chat.answers["lm-studio"], words = OUTCOMES[outcome]
     got = await chat.ask(agent=agent, path=path)
     assert words in got["said"] and "PRIVATE-THOUGHT" not in json.dumps(got)
-    assert [(row.provider, row.model) for row in chat.sent] == [("lm-studio", model)], "asked once, on its own route"
+    # H392: a model that said nothing at all is asked once more; any other failure is not repeated.
+    asked = [("lm-studio", model)] * (2 if outcome in ("blank", "spaces") else 1)
+    assert [(row.provider, row.model) for row in chat.sent] == asked, "only on its own route"
     assert (got.get("outcome") or {}).get("completion", {"kind": "failed"})["kind"] == "failed"
     assert is_failed_turn_reply(agent, got["said"]), "nothing takes it for an answer"
     stored = await chat.orch.memory.get_history(chat.sid)

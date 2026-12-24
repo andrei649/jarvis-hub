@@ -24,6 +24,7 @@ from .auxiliary_recovery import (
     remember_temperature_rejection,
 )
 from .egress import llm_async_client
+from .empty_replies import note_finish
 from .host_protocol import HostProtocolRefused
 from .physical_local import ollama_wire_model, physical_local_ollama
 from .provider_errors import (
@@ -277,6 +278,13 @@ REFUSED_FINISHES = frozenset({"content_filter", "refusal", "SAFETY", "RECITATION
 NO_VISIBLE_ANSWER_REPLY = (
     "⚠️ The model finished without a visible answer. Ask again more narrowly."
 )
+#: H392 — the output limit was reached and there is nothing to show: no words, no sign of
+#: thinking either, or only a text that repeated itself. Sending the same message again would
+#: spend the same budget on the same nothing.
+OUTPUT_LIMIT_REPLY = (
+    "⚠️ The model reached its output limit without an answer to show. Ask again more narrowly, "
+    "or raise llm.max_tokens (or load a larger-context model)."
+)
 
 
 #: A compatible backend's failure marker: this, the profile id that was called, then ``]``.
@@ -298,7 +306,7 @@ BACKEND_FAILURE_PREFIXES = (
     "⚠️ I can't reach the local ",
     "⚠️ The local ",
     "⚠️ The model spent its whole answer budget thinking",
-    "⚠️ The model finished without a visible answer", CONTENT_REFUSED_REPLY,
+    "⚠️ The model finished without a visible answer", CONTENT_REFUSED_REPLY, OUTPUT_LIMIT_REPLY,
     "[Claude API error", "[Claude API stream error", "[OpenRouter error]", "[Gemini error",
     "[OpenAI Responses error", "[xAI Responses error", "[VLM error]", ENDPOINT_FAILURE_PREFIX,
 )
@@ -699,6 +707,7 @@ class LLMBackend(ABC):
         itself still never leaves this function. A length finish with no
         reasoning at all still returns "" (nothing happened worth naming).
         """
+        note_finish(finish)
         answer = strip_thinking(emitted)
         if answer:
             if finish == "length" and is_repetition_dominated(answer):
@@ -727,7 +736,7 @@ class LLMBackend(ABC):
         return strip_thinking(reasoning_full)
 
     @staticmethod
-    def _finalize_cloud(text: str, finish: object = None, model: str = "") -> str:
+    def _finalize_cloud(text: str, finish: object = None, model: str = "", *, calls: bool = False) -> str:
         """Strip chain-of-thought from a cloud backend's final answer.
 
         Cloud APIs surface reasoning as structured fields this client never
@@ -740,8 +749,24 @@ class LLMBackend(ABC):
         spelling — ``length`` / ``max_tokens`` / ``MAX_TOKENS``) and the text is
         repetition-dominated, the model spent its budget in a loop; drop the
         fragment like ``_finalize_stream`` does instead of delivering the flood.
+
+        H392: when the cap was hit and no word was written, the budget went to reasoning the
+        provider keeps to itself (or to an inline ``<think>`` block), and the reply says so as on
+        the local wires. Not with ``calls``: a turn that asks for a tool needs no words. Text that
+        is only white space is not reasoning; it stays blank and the turn names the limit.
         """
-        return LLMBackend._drop_truncated_loop(strip_thinking(text or ""), finish, model)
+        note_finish(finish)
+        answer = strip_thinking(text or "")
+        if not answer and not calls and is_truncated_finish(finish) and (not text or text.strip()):
+            logger.warning("Reply cut at the output limit before a visible answer (model=%s)", model)
+            return THINKING_EXHAUSTED_REPLY
+        return LLMBackend._drop_truncated_loop(answer, finish, model)
+
+    @staticmethod
+    def _shown(answer: str) -> str:
+        """*answer* as the stream guard is told of it: with a fixed reply in its place, none of
+        what the model wrote was kept."""
+        return "" if answer in (THINKING_EXHAUSTED_REPLY, NO_VISIBLE_ANSWER_REPLY) else answer
 
     @staticmethod
     def _or_refused(answer: str, finish: object, provider: str, model: str, *, refused: object = None) -> str:
@@ -813,6 +838,7 @@ def _finalize_lmstudio_message(
     rather than read back as an answer the model gave.
     The reasoning text itself is still never returned on a length finish.
     """
+    note_finish(finish_reason)
     answer = strip_thinking(message.get("content", "") or "")
     if answer:
         if finish_reason == "length" and is_repetition_dominated(answer):
@@ -1209,7 +1235,7 @@ class LMStudioBackend(LLMBackend):
         answer = self._finalize_stream(emitted, reasoning_full, finish, model)
         _note_thinking(reasoning_full if emitted.strip() or finish == "length" else "", content_full)
         if on_token:   # H393: withheld text reaches the bubble iff the answer is kept
-            await _emit(on_token, rg.release(answer))
+            await _emit(on_token, rg.release(self._shown(answer)))
         if (temperature_retried and completed and not usage_failed and not refused
                 and finish == "stop" and answer.strip() and not is_degraded_reply(answer)):
             remember_temperature_rejection(self, model)
@@ -1398,6 +1424,7 @@ class OllamaBackend(LLMBackend):
             resp.raise_for_status()
             data = resp.json()
             raw_answer = strip_thinking(data.get("response", "") or "")
+            note_finish(data.get("done_reason"))
             _note_thinking(data.get("thinking"), data.get("response"))
             # H393: a truncated repetition loop degrades to no answer (like the
             # stream finalizer), not to the "context exhausted" reply below.
@@ -1579,6 +1606,7 @@ class OllamaBackend(LLMBackend):
         # their completed answer in reasoning_content, which has a separate contract.
         _note_thinking(thinking_full, content_full)
         exhausted = finish == "length" and not emitted.strip() and (saw_native_thinking or bool(reasoning_full.strip()))
+        note_finish(finish)
         no_visible = finish == "stop" and not emitted.strip() and saw_native_thinking and not usage_failed
         proxy_fallback = (not saw_native_thinking and finish == "stop" and not usage_failed
                           and payload.get("think") is not False)
@@ -1586,7 +1614,7 @@ class OllamaBackend(LLMBackend):
                   NO_VISIBLE_ANSWER_REPLY if no_visible else
                   self._finalize_stream(emitted, reasoning_full if proxy_fallback else "", finish, model))
         if on_token:   # H393: withheld text reaches the bubble iff the answer is kept
-            await _emit(on_token, rg.release(answer))
+            await _emit(on_token, rg.release(self._shown(answer)))
         if usage is not None and not usage_failed:
             report_text_usage(usage)
         from .request_context import primary_ollama_bound
