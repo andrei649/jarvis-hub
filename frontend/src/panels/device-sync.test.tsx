@@ -122,6 +122,20 @@ describe('DeviceSyncPanel (H040)', () => {
     expect(screen.getByText('daily-brief')).toBeTruthy();       // named by the owner, installed nowhere: still shown
   });
 
+  it('still switches off a skill the owner switched on while something else keeps it here', async () => {
+    const puts = [];
+    global.fetch = vi.fn(async (url, init = {}) => {
+      if (init.method === 'PUT') puts.push([String(url).replace(/^.*(\/api\/)/, '$1'), JSON.parse(init.body)]);
+      return { ok: true, status: 200, json: async () => ({ ...baseSync, skill_policies: { notes: true }, skill_decisions: [
+        { skill: 'notes', send: false, reason: 'awaiting_review', why: 'it still waits for your review on this hub', use_count: 1, view_count: 0 }] }) };
+    });
+    render(<DeviceSyncPanel />);
+    const at = (await screen.findByText('notes')).parentElement;
+    expect(at.textContent).toContain('stays: it still waits for your review on this hub');
+    fireEvent.click(at.querySelector('button'));
+    await waitFor(() => expect(puts).toEqual([['/api/sync/skills/notes', { enabled: false }]]));
+  });
+
   it('drives E2E sync status, bidirectional sync, device label, skill toggle, and peer hubs', async () => {
     const calls = [];
     global.fetch = vi.fn(async (url, init = {}) => {

@@ -92,7 +92,11 @@ _WHY_SENT = {
     "never_used": "it was never used on this hub",
     "retired": "it is stale or archived on this hub",
     "shipped": "it comes with Nerva",
+    "awaiting_review": "it still waits for your review on this hub",
+    "sandbox_only": "it runs only in this hub's sandbox and is not shared",
 }
+#: The files that keep a skill home whatever was decided (:func:`transfer.pack` refuses it).
+_HELD_BACK = {"PENDING_REVIEW": "awaiting_review", "ACQUIRED_SANDBOX_ONLY": "sandbox_only"}
 
 
 class E2ESyncError(Exception):
@@ -661,7 +665,8 @@ class E2ESync:
         The owner's word about one skill comes first. The rest stay, unless the owner asked for
         the ones they use (:meth:`set_share_used`): then the counts decide. A skill that was used
         here goes; one that was only read, never touched, retired or that ships with Nerva stays,
-        and so does every one when the counts cannot be read. The counts are never sent."""
+        and so does every one when the counts cannot be read. One that waits for review or runs
+        only in the sandbox stays whatever was decided. The counts are never sent."""
         from agents.core.skills.loader import loader_name
         from agents.core.skills.usage import ORIGIN_BUNDLED, STATE_ACTIVE, usage_summary
 
@@ -685,6 +690,9 @@ class E2ESync:
                           else "retired" if counts["state"] != STATE_ACTIVE else "used" if used
                           else "only_read" if read else "never_used")
                 send = reason == "used"
+            held = next((why for marker, why in _HELD_BACK.items() if (folder / marker).exists()), "")
+            if send and held:
+                send, reason = False, held
             rows.append({"skill": slug, "send": send, "reason": reason, "why": _WHY_SENT[reason],
                          "use_count": used, "view_count": read, "last_used_at": counts["last_used_at"]})
         return rows

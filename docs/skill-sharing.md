@@ -29,7 +29,8 @@ nerva sync status         # `skill_decisions`: each installed skill, goes or sta
 With it on, the counts of this hub decide about a skill you did not name. One that was used here
 goes. One that was only read, never touched, is stale or archived, or comes with Nerva stays.
 Your word about one skill (`--enable`, `--disable`) always comes first. When the counts cannot be
-read, nothing goes that you did not name. The counts themselves are never sent, and an
+read, nothing goes that you did not name. A skill that still waits for your review, or that runs
+only in the sandbox, stays even when you named it. The counts themselves are never sent, and an
 organisation's mirror gets only what you propose to it.
 
 On the receiving hub:

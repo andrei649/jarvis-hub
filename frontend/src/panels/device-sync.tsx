@@ -196,6 +196,8 @@ export function DeviceSyncPanel() {
 
   const decisions = status?.skill_decisions || [];
   const installed = new Set(decisions.map((row) => row.skill));
+  /** One the owner switched on can stay for now (it waits for review): the button still switches it off. */
+  const switchedOn = (row: SkillDecision) => status?.skill_policies?.[row.skill] ?? row.send;
   const policies = Object.entries(status?.skill_policies || {}).filter(([slug]) => !installed.has(slug));
   const peers = status?.peers || [];
 
@@ -267,8 +269,8 @@ export function DeviceSyncPanel() {
               <code>{row.skill}</code>
               <span>{row.send ? 'goes' : 'stays'}: {row.why}</span>
               <span style={{ color: 'var(--ink-2)' }}>used {row.use_count}× · read {row.view_count}×</span>
-              <button className="tool-btn" style={{ marginLeft: 'auto' }} onClick={() => toggleSkill(row.skill, !row.send)}>
-                {row.send ? 'disable' : 'enable'}
+              <button className="tool-btn" style={{ marginLeft: 'auto' }} onClick={() => toggleSkill(row.skill, !switchedOn(row))}>
+                {switchedOn(row) ? 'disable' : 'enable'}
               </button>
             </div>
           ))}

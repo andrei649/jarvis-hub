@@ -131,6 +131,24 @@ def test_the_owners_word_about_one_skill_comes_before_the_counters(pair):
     assert _sent(desk.push()) == ["atlas"]
 
 
+@pytest.mark.parametrize("marker, reason", [("PENDING_REVIEW", "awaiting_review"), ("ACQUIRED_SANDBOX_ONLY", "sandbox_only")])
+def test_a_used_skill_that_a_push_leaves_out_is_not_said_to_go(pair, marker, reason):
+    desk, _ = pair
+    for name in ("brief", "atlas"):
+        desk.add(name)
+        desk.use(name)
+        (desk.skills / name / marker).write_text("", encoding="utf-8")
+    desk.ok("PUT", "/api/sync/skills/atlas", {"enabled": True})
+    assert desk.ok("PUT", "/api/sync/used-skills", {"enabled": True})["sends"] == []
+    assert {name: (row["send"], row["reason"]) for name, row in desk.decisions().items()} == dict.fromkeys(
+        ("brief", "atlas"), (False, reason))
+    assert _sent(desk.push()) == []
+    for name in ("brief", "atlas"):
+        (desk.skills / name / marker).unlink()
+    assert {name: row["reason"] for name, row in desk.decisions().items()} == {"brief": "used", "atlas": "you_chose"}
+    assert _sent(desk.push()) == ["atlas", "brief"]
+
+
 def test_no_counter_leaves_the_hub_and_unreadable_counters_send_nothing(pair):
     desk, _ = pair
     desk.add("brief")
