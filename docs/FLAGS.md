@@ -532,10 +532,14 @@ record and can be purged with a forget.
 **ON:** `POST /api/onboarding/model-pull` may reach the unified action facade
 (`action:model.pull`). It still needs `JARVIS_UNIFIED_ACTION_API` **and**
 `JARVIS_ACTION_KERNEL` or it refuses `unified_action_api_disabled` /
-`action_kernel_disabled`; a kernel DENY answers 403 and a QUEUE 202; the Ollama URL
-must be loopback (`ollama_url_not_loopback`); the cumulative layer size must stay
-under the `llm.model_pull_max_gb` setting (`model_too_large`); one pull at a time
-(`pull_in_progress`).
+`action_kernel_disabled`; a kernel DENY answers 403. A QUEUE, which is the kernel's
+default answer here, answers 202 and puts one card in the approval queue: the download
+starts on the hub's next pass over the queue after the owner accepts it
+(`system.autonomy_tick`, a minute by default), and a download that broke off is asked
+for again. The pull goes to the Ollama the hub talks to (`JARVIS_OLLAMA_URL`, else
+`llm.ollama_url`), whose URL must be loopback (`ollama_url_not_loopback`); the
+cumulative layer size must stay under the `llm.model_pull_max_gb` setting
+(`model_too_large`); one pull at a time (`pull_in_progress`).
 **Cost:** bandwidth and disk. Rollback is `ollama rm` (compensating, not automatic).
 **Revert:** unset; the route refuses `model_pull_disabled`.
 

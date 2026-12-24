@@ -14,7 +14,8 @@
      and this card shows that hint instead of a green button;
    · every pull crosses the Action Kernel; a refusal (403) or a queue (202) is rendered as
      such — the mutation passes onErr, so a refused pull is never a silent success
-     (panel-kit.tsx:93-97). The card only polls while a job is running. */
+     (panel-kit.tsx:93-97). A queued pull is one card in the approval queue; it is shown here
+     until its download starts. The card only polls while a job runs or a pull waits. */
 import React, { useEffect, useState } from 'react';
 // The card keeps its last answer in a `note` state, so the kit's note style is noteS here.
 import { useApi, arr, mono, note as noteS, asLive, Card, State, Row, Tag, act } from '../panel-kit';
@@ -44,15 +45,17 @@ export function ModelSetupPanel() {
   const present = !!(ollama && ollama.present);
   const enabled = !!(pull && pull.enabled);
   const running = !!(job && job.status === 'running');
+  const waiting = pull && pull.waiting ? pull.waiting : null;
   const [note, setNote] = useState(null);
   const [err, setErr] = useState(null);
 
-  // Poll only while a pull is in flight; a finished or absent job costs nothing.
+  // Poll only while a pull is in flight or waits for a decision; a finished or absent job costs nothing.
+  const watching = running || !!waiting;
   useEffect(() => {
-    if (!running) return undefined;
+    if (!watching) return undefined;
     const id = setInterval(reload, 3000);
     return () => clearInterval(id);
-  }, [running, reload]);
+  }, [watching, reload]);
 
   const doPull = () => {
     setNote(null); setErr(null);
@@ -67,7 +70,7 @@ export function ModelSetupPanel() {
       (ex) => setErr(refusalText(ex)));
   };
 
-  const canPull = !!rec && present && enabled && !running && !(raw && raw.recommended_installed);
+  const canPull = !!rec && present && enabled && !running && !waiting && !(raw && raw.recommended_installed);
   const gpu = raw && raw.hardware && raw.hardware.gpu ? raw.hardware.gpu : null;
 
   return (
@@ -120,6 +123,14 @@ export function ModelSetupPanel() {
           <span style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--amber)' }}>{`pulls disabled · ${String(pull.hint || 'model_pull_disabled')}`}</span>
         )}
       </div>
+
+      {waiting && (
+        <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--amber)', marginTop: 6 }} data-testid="pull-waiting">
+          {waiting.accepted
+            ? `${String(waiting.model)} · accepted (task ${String(waiting.task_id)}). The download starts within a minute or so.`
+            : `${String(waiting.model)} · waits for your approval (task ${String(waiting.task_id)}). The download starts after you accept it.`}
+        </div>
+      )}
 
       {job && (
         <div style={{ fontSize: 'var(--n-fs-meta)', color: job.status === 'failed' ? 'var(--red)' : 'var(--ink-2)', marginTop: 6 }} data-testid="pull-job">

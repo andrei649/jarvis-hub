@@ -248,7 +248,7 @@ class decision_push_loop:  # noqa: N801 - a context manager used like a function
 #     is not closed, that retry can repeat the effect.
 #
 # Collected by reading the executor of every ACTION_CAPABILITY_MANIFESTS kind the
-# worker runs. The kinds with an empty entry (kg.write, media.*, model.pull,
+# worker runs. The kinds with an empty entry (kg.write, media.*,
 # terminal.exec, file.write, browser.step, desktop.step, host.control,
 # repo.sync, admin.*, payment, mcp.mutating) have no worker executor
 # of their own that returns a refusal as ``failed``; their implementations run at a
@@ -374,6 +374,8 @@ _REFUSALS_BY_KIND: dict[str, tuple[str, ...]] = {
     "checkpoint.restore": (),
     "checkpoint.maintenance": (),
     "file.write": (),
+    # model_setup.apply_approved returns ``refused`` for what declined before a download
+    # started; an Ollama that does not answer is ``failed``, a failure.
     "model.pull": (),
     # session_save.apply_approved returns ``refused`` for what declined before a write; a
     # write that broke is ``failed`` / ``write_failed``, a failure.

@@ -18,7 +18,8 @@ Three honesty boundaries, stated once here and echoed in every payload:
   `ModelSetupService.handle_pull` on a `CapabilityActionAPI` whose authorizer is the
   injected kernel hook (`make_action_kernel(orch)`). Nothing in this file self-authorizes: the
   handler is only reachable through the facade, and the facade refuses when the
-  kernel/unified-action flags are off. Rollback is honest ``compensate`` — the
+  kernel/unified-action flags are off, or through `apply_approved`, after a person
+  accepted the card a kernel QUEUE put in the approval queue. Rollback is honest ``compensate`` — the
   pulled blobs are deleted through `ollama_delete` (``ollama rm`` over HTTP).
 
 Runtime posture is default-off: the HTTP route refuses ``model_pull_disabled``
@@ -299,12 +300,14 @@ async def ollama_pull(url: str, model: str, *, progress_cb: ProgressCb | None = 
     layers: dict[str, int] = {}
     completed: dict[str, int] = {}
     last_status = ""
+    answered = False
     try:
         async with http.stream("POST", "/api/pull",
                                json={"model": model, "stream": True}) as response:
             if response.status_code != 200:
                 return {"ok": False, "model": model,
                         "reason": f"ollama_http_{response.status_code}"}
+            answered = True
             async for line in response.aiter_lines():
                 line = (line or "").strip()
                 if not line:
@@ -341,7 +344,9 @@ async def ollama_pull(url: str, model: str, *, progress_cb: ProgressCb | None = 
                 "status": last_status, "bytes_total": sum(layers.values())}
     except Exception:
         logger.debug("ollama pull failed", exc_info=True)
-        return {"ok": False, "model": model, "reason": "ollama_unreachable"}
+        # A connection lost after Ollama answered is a download that broke off, not an absent server.
+        return {"ok": False, "model": model,
+                "reason": "download_interrupted" if answered else "ollama_unreachable"}
     finally:
         if owned:
             await http.aclose()
@@ -484,12 +489,16 @@ class ModelSetupService:
         with self._lock:
             return self._job is not None and self._job.status not in _TERMINAL
 
-    # ── the bound implementation (reached only through the facade) ──
-    async def handle_pull(self, params: Mapping[str, Any], context: Any = None) -> dict:
-        payload = dict(params or {})
-        model = payload.get("model")
-        url = str(payload.get("url") or self.ollama_url())
-        max_bytes = payload.get("max_bytes", self.max_bytes())
+    def note_not_started(self, model: str, reason: str) -> None:
+        """Show an accepted pull that did not start on the card; a running job keeps its place."""
+        now = self._clock()
+        with self._lock:
+            if self._job is None or self._job.status in _TERMINAL:
+                self._job = PullJob(id=uuid.uuid4().hex[:12], model=model, started_at=now, status="failed",
+                                    reason=reason, finished_at=now)
+
+    async def nothing_to_pull(self, model: Any, url: str, max_bytes: Any) -> dict | None:
+        """The answer when a pull cannot or need not start now, or None when it can."""
         decision = MODEL_PULL_CONTRACT.evaluate(
             {"model": model, "url": url, "max_bytes": max_bytes})
         reason = contract_denial(decision)
@@ -503,6 +512,17 @@ class ModelSetupService:
                     "model": model}
         if _installed(model, presence.get("models") or []):
             return {"ok": True, "already_installed": True, "model": model, "started": False}
+        return None
+
+    # ── the bound implementation (reached through the facade, or an accepted card) ──
+    async def handle_pull(self, params: Mapping[str, Any], context: Any = None) -> dict:
+        payload = dict(params or {})
+        model = payload.get("model")
+        url = str(payload.get("url") or self.ollama_url())
+        max_bytes = payload.get("max_bytes", self.max_bytes())
+        settled = await self.nothing_to_pull(model, url, max_bytes)
+        if settled is not None:
+            return settled
         job = PullJob(id=uuid.uuid4().hex[:12], model=model, started_at=self._clock())
         with self._lock:
             self._job = job
@@ -522,6 +542,12 @@ class ModelSetupService:
         except Exception:
             logger.exception("model pull crashed: %s", job.model)
             result = {"ok": False, "reason": "pull_crashed"}
+        if result.get("ok"):
+            # The model list is cached for a few seconds: read it again, so the model that the
+            # card now calls installed can be selected at once.
+            from agents.core.llm.local_model_inventory import invalidate_local_model_inventory_cache
+
+            invalidate_local_model_inventory_cache()
         with self._lock:
             job.finished_at = self._clock()
             if result.get("ok"):
@@ -540,3 +566,106 @@ def _installed(model: Any, installed: list[str]) -> bool:
     want = model if ":" in model else f"{model}:latest"
     have = {m if ":" in m else f"{m}:latest" for m in installed}
     return want in have
+
+
+# ── the approval a kernel QUEUE asks for ─────────────────────────────────────
+
+_REQUEST_LOCK = threading.Lock()
+
+
+def _open_cards(orch: Any) -> list[tuple[Any, bool]]:
+    """The pull cards whose download has not started: each waits for a decision (False), or was
+    accepted and waits for the hub's next pass over the queue (True)."""
+    from agents.core.autonomy import irreversible
+
+    waiting = [(task, False) for task in irreversible.pending(orch, MODEL_PULL_KIND)]
+    listing = getattr(getattr(getattr(orch, "autonomy", None), "queue", None), "list", None)
+    try:
+        accepted = listing(status="approved", kind=MODEL_PULL_KIND) if callable(listing) else []
+    except Exception:  # as ``irreversible.pending``: the setup card still shows the rest
+        logger.warning("the approval queue could not list the accepted pulls", exc_info=True)
+        accepted = []
+    return waiting + [(task, True) for task in accepted]
+
+
+def waiting_pull(orch: Any) -> dict | None:
+    """The pull that was asked for and has not started, for the setup card."""
+    for task, accepted in _open_cards(orch):
+        return {"task_id": int(task.id), "model": str((task.payload or {}).get("model") or ""), "accepted": accepted}
+    return None
+
+
+def _card(payload: Mapping[str, Any]) -> tuple[str, dict]:
+    """What the owner reads before deciding: the title and the preview of one pull."""
+    return f"Download the local model {payload['model']}", {
+        "model": payload["model"], "ollama": payload["url"], "size_limit_gb": round(payload["max_bytes"] / _GB, 2),
+        "scope": "One download into this computer's Ollama. It stops above the size limit."}
+
+
+def request_approval(orch: Any, *, model: str, url: str, max_bytes: int) -> dict:
+    """Put one pull in the approval queue; nothing is downloaded here.
+
+    ``{"pending": task id}``, or ``{"refused": reason}``. The same request again names the card
+    that already waits. One card is open at a time, as one download runs at a time."""
+    from agents.core.autonomy import irreversible
+
+    payload = {"model": model, "url": url, "max_bytes": int(max_bytes)}
+    with _REQUEST_LOCK:
+        cards = _open_cards(orch)
+        for task, _accepted in cards:
+            if all((task.payload or {}).get(key) == value for key, value in payload.items()):
+                return {"pending": int(task.id)}
+        if cards:
+            return {"refused": "another_pull_was_asked_for", "task_id": int(cards[0][0].id)}
+        title, preview = _card(payload)
+        return irreversible.enqueue(orch, MODEL_PULL_KIND, title=title, payload=payload, preview=preview)
+
+
+def held_here(task: Any = None) -> str | None:
+    """A download is started, and its progress shown, by the hub: another process that works
+    the same queue leaves the card for it."""
+    from agents.core.install_identity import hub_lock_held_elsewhere
+
+    return "hub_downloads_models" if hub_lock_held_elsewhere() else None
+
+
+async def apply_approved(task: Any, orch: Any) -> dict:
+    """A person accepted the card: start exactly the pull it shows. The task ends when the
+    download has started; ``GET /api/onboarding/model-plan`` reports how it went, a pull that
+    could not start included."""
+    from agents.core.routers import model_setup as route
+
+    service = route._get_service()
+    payload = {key: (task.payload or {}).get(key) for key in ("model", "url", "max_bytes")}
+    refused = _not_what_was_accepted(task, payload, service) or route.switched_off() or _stopped(task, payload, orch)
+    result = {"ok": False, "reason": refused} if refused else await service.handle_pull(payload)
+    if result.get("ok"):
+        return {"status": "ok", "model": payload["model"], "started": bool(result.get("started")),
+                "already_installed": bool(result.get("already_installed"))}
+    reason = str(result.get("reason") or "pull_failed")
+    service.note_not_started(str(payload["model"]), reason)
+    return {"status": "refused" if refused or reason == "pull_in_progress" else "failed", "reason": reason}
+
+
+def _not_what_was_accepted(task: Any, payload: Mapping[str, Any], service: ModelSetupService) -> str | None:
+    if str(getattr(task, "decision", "") or "").strip().lower() not in ("accept", "approve"):
+        return "edit_not_supported"
+    if contract_denial(MODEL_PULL_CONTRACT.evaluate(payload)):
+        return "invalid_request"
+    if (getattr(task, "title", None), task.payload.get("preview")) != _card(payload):
+        return "card_does_not_match"
+    if payload["url"] != service.ollama_url() or payload["max_bytes"] != service.max_bytes():
+        return "settings_changed"
+    return None
+
+
+def _stopped(task: Any, payload: dict, orch: Any) -> str | None:
+    """The kernel's refusal now (the kill switch, a budget), which an earlier accept does not lift."""
+    from agents.core.kernel import Action, Verdict
+    from agents.core.kernel.binding import make_action_kernel
+
+    kernel = make_action_kernel(orch)
+    if kernel is None:
+        return "kernel_unavailable"
+    decision = kernel(Action(kind=MODEL_PULL_KIND, agent="owner", title=task.title, payload=payload, origin="manual"))
+    return (decision.reason or "kernel_denied") if decision.verdict is Verdict.DENY else None

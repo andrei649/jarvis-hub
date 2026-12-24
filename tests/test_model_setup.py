@@ -488,14 +488,114 @@ def test_model_pull_grant_pulls_the_recommendation_by_default(app, monkeypatch, 
     assert plan["pull"]["job"]["model"] == "qwen2.5:7b"
 
 
-def test_model_pull_queue_is_a_202_and_bad_tag_a_422(app, monkeypatch, facade_on):
+class _Approvals:
+    """The approval queue as ``irreversible`` uses it: ``govern_enqueue`` and the waiting tasks."""
+
+    def __init__(self):
+        self.tasks = []
+        self.autonomy = SimpleNamespace(
+            policy=object(), govern_enqueue=self._enqueue,
+            queue=SimpleNamespace(
+                pending_decisions=lambda kind=None, limit=0: [task for task in self.tasks if not task.decision],
+                list=lambda status, kind: [task for task in self.tasks if task.decision]))
+
+    def _enqueue(self, *, kind, title, payload, **_):
+        self.tasks.append(SimpleNamespace(id=len(self.tasks) + 41, kind=kind, title=title, payload=payload,
+                                          decision=None, decided_by=None))
+        return self.tasks[-1].id
+
+
+@pytest.fixture
+def owner(monkeypatch, app, facade_on):
+    from agents.core import app_state
+
     monkeypatch.setenv("JARVIS_MODEL_PULL", "1")
     _grant_api(monkeypatch, app, Verdict.QUEUE, "ask")
+    orch = _Approvals()
+    monkeypatch.setattr(app_state, "get_orch", lambda: orch)
+    return orch
+
+
+def test_model_pull_queue_is_a_202_and_bad_tag_a_422(app, owner):
     c = TestClient(app)
-    assert c.post("/api/onboarding/model-pull", json={"model": "qwen2.5:7b"}).status_code == 202
+    asked = c.post("/api/onboarding/model-pull", json={"model": "qwen2.5:7b"})
+    assert (asked.status_code, asked.json()["status"], asked.json()["task_id"]) == (202, "queued", 41)
+    card, = owner.tasks
+    assert card.kind == "model.pull" and card.payload["model"] == "qwen2.5:7b"
+    assert card.payload["preview"]["size_limit_gb"] == 20 and card.payload["preview"]["ollama"] == OLLAMA
     r = c.post("/api/onboarding/model-pull", json={"model": "bad tag!"})
     assert r.status_code == 422 and r.json()["reason"] == "invalid_model_tag"
     assert app.state.fake.pulls == []
+
+
+def test_one_pull_waits_at_a_time_and_a_repeated_request_names_the_same_card(app, owner):
+    c = TestClient(app)
+    assert c.post("/api/onboarding/model-pull", json={"model": "qwen2.5:7b"}).json()["task_id"] == 41
+    again = c.post("/api/onboarding/model-pull", json={"model": "qwen2.5:7b"})
+    assert (again.status_code, again.json()["task_id"]) == (202, 41)
+    other = c.post("/api/onboarding/model-pull", json={"model": "qwen2.5:3b"})
+    assert (other.status_code, other.json()["reason"], other.json()["task_id"]) == (
+        409, "another_pull_was_asked_for", 41)
+    waiting = {"task_id": 41, "model": "qwen2.5:7b", "accepted": False}
+    assert c.get("/api/onboarding/model-plan").json()["pull"]["waiting"] == waiting
+    # Accepted, it still has not started: the card says so, and no second one is made.
+    owner.tasks[0].decision = "accept"
+    assert c.get("/api/onboarding/model-plan").json()["pull"]["waiting"] == {**waiting, "accepted": True}
+    assert c.post("/api/onboarding/model-pull", json={"model": "qwen2.5:7b"}).json()["task_id"] == 41
+    assert len(owner.tasks) == 1
+
+
+def test_a_pull_that_cannot_start_gets_no_card(app, owner):
+    c = TestClient(app)
+    app.state.fake.models = ["qwen2.5:7b"]
+    have = c.post("/api/onboarding/model-pull", json={"model": "qwen2.5:7b"})
+    assert have.status_code == 200 and have.json()["output"]["already_installed"] is True
+    app.state.fake.present = False
+    down = c.post("/api/onboarding/model-pull", json={"model": "qwen2.5:3b"})
+    assert (down.status_code, down.json()["reason"]) == (409, "ollama_unreachable")
+    assert owner.tasks == [] and app.state.fake.pulls == []
+
+
+@pytest.mark.parametrize("change,result", [
+    ({}, {"status": "ok", "model": "qwen2.5:7b", "started": True, "already_installed": False}),
+    ({"decision": "edit"}, {"status": "refused", "reason": "edit_not_supported"}),
+    ({"decision": "reject"}, {"status": "refused", "reason": "decision_not_approval"}),
+    ({"decided_by": "policy"}, {"status": "refused", "reason": "human_decision_required"}),
+    ({"url": "http://127.0.0.1:9"}, {"status": "refused", "reason": "card_does_not_match"}),
+    ({"max_bytes": 10 ** 15}, {"status": "refused", "reason": "card_does_not_match"}),
+    ({"model": "qwen2.5:3b"}, {"status": "refused", "reason": "card_does_not_match"}),
+    ({"model": "../x"}, {"status": "refused", "reason": "invalid_request"}),
+    ({"cap": 5}, {"status": "refused", "reason": "settings_changed"}),
+    ({"down": True}, {"status": "failed", "reason": "ollama_unreachable"}),
+    ({"verdict": Verdict.DENY}, {"status": "refused", "reason": "stopped"}),
+    ({"flag": "JARVIS_MODEL_PULL"}, {"status": "refused", "reason": "model_pull_disabled"}),
+    ({"flag": "JARVIS_ACTION_KERNEL"}, {"status": "refused", "reason": "action_kernel_disabled"}),
+])
+async def test_only_a_persons_accept_starts_the_pull_the_card_shows(app, owner, monkeypatch, change, result):
+    from agents.core.autonomy import irreversible
+    from agents.core.kernel import binding
+
+    TestClient(app).post("/api/onboarding/model-pull", json={"model": "qwen2.5:7b"})
+    card, = owner.tasks
+    card.decision, card.decided_by = change.get("decision", "accept"), change.get("decided_by", "admin")
+    card.payload.update({key: change[key] for key in ("model", "url", "max_bytes") if key in change})
+    app.state.svc._max_gb = change.get("cap", 20)
+    app.state.fake.present = "down" not in change
+    if "flag" in change:
+        monkeypatch.setenv(change["flag"], "0")
+    monkeypatch.setattr(binding, "make_action_kernel", lambda orch: lambda action: Decision(
+        change.get("verdict", Verdict.QUEUE), reason="stopped"))
+    assert await irreversible.execute(card, orch=owner) == result
+    assert [pull["model"] for pull in app.state.fake.pulls] == (["qwen2.5:7b"] if not change else [])
+    if change and "decided_by" not in change and change.get("decision") != "reject":
+        job = app.state.svc.job_snapshot()       # the setup card says that it did not start, and why
+        assert (job["status"], job["reason"]) == ("failed", result["reason"])
+
+
+def test_the_pull_goes_to_the_ollama_the_hub_talks_to(monkeypatch):
+    """The router reads the environment's address before the saved one; a pull does as well."""
+    monkeypatch.setenv("JARVIS_OLLAMA_URL", "http://127.0.0.1:11555")
+    assert routes._ollama_url() == "http://127.0.0.1:11555"
 
 
 def test_model_pull_without_kernel_is_refused_not_executed(app, monkeypatch, facade_on):
@@ -531,6 +631,7 @@ def test_build_api_binds_the_kernel_hook_from_the_orchestrator(monkeypatch):
 def test_settings_reads_are_live_and_default_safe(monkeypatch):
     from agents.core import settings_db
 
+    monkeypatch.setenv("JARVIS_OLLAMA_URL", "")
     monkeypatch.setattr(settings_db, "get_value", lambda cat, key, default=None: default)
     assert routes._ollama_url() == ms.DEFAULT_OLLAMA_URL
     assert routes._max_gb() == 20
