@@ -341,7 +341,9 @@ use an address only you can change.
 At each sign-in the hub reads the page first. When it is missing, names another address, or does not list the
 return address, the hub registers as before, or says what is wrong where the server has no registration.
 `nerva mcp login` listens at the port the document names (27891). When another program holds that port it uses a free
-one, which works only where the server registers clients; otherwise it says that the port is in use.
+one, which works only where the server registers clients; otherwise it says that the port is in use. At a server the
+hub registered with before, it uses the port of that registration, or any free one when that names none; to sign in
+there with the document, run `nerva mcp login <server> --port 27891`.
 
 When the server tells the hub that it does not take the document (`invalid_client`, `unauthorized_client`,
 `invalid_request` or `invalid_client_metadata`, on the way back from its sign-in page or when the code is exchanged),

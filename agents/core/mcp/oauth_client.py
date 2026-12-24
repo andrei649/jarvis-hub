@@ -550,9 +550,12 @@ async def _document_identity(client, server: str, meta: dict, redirect_uri: str)
     if meta.get("registration_endpoint"):
         logger.info("the client document does not serve this sign-in; registering instead (server=%s)", server)
         return None
+    back = urlsplit(redirect_uri)
+    other_port = back.path == "/callback" and back.port != DOCUMENT_PORT
     raise OAuthError("client_document_unusable",
                      f"the document at {url} cannot be read, or does not name itself and {redirect_uri}: "
-                     "publish what `nerva mcp identity` prints")
+                     "publish what `nerva mcp identity` prints" + (
+                         f", and sign in with `nerva mcp login {server} --port {DOCUMENT_PORT}`" if other_port else ""))
 
 
 async def _client_identity(client, server: str, meta: dict, redirect_uri: str,
@@ -917,7 +920,7 @@ async def access_token(server: str, server_url: str, *, rejected: str | None = N
             return None, "reauth_required"
         form = {"grant_type": "refresh_token", "refresh_token": refresh,
                 "client_id": meta.get("client_id") or "", "resource": meta.get("resource") or server_url}
-        secret = _client_secret(server, pins or {})
+        secret = _client_secret(server, pins or {}, str(meta.get("client_id") or ""))
         basic = None
         if secret and meta.get("auth_method") == "client_secret_basic":
             basic = (meta.get("client_id") or "", secret)
@@ -963,12 +966,14 @@ def _renewal_refused(status: int, body: dict) -> bool:
     return bool(error) or status in (400, 401, 403)
 
 
-def _client_secret(server: str, pins: dict) -> str | None:
+def _client_secret(server: str, pins: dict, client_id: str) -> str | None:
+    """The secret of *client_id*, which the tokens were issued to. A client registered before a sign-in with the
+    owner's document is another one: its secret is not sent beside the document."""
     pinned = _pinned_value(server, pins.get("client_secret"))
     if pinned:
         return pinned
     known = _read_json(server, "client")
-    return known.get("client_secret") or None
+    return known.get("client_secret") or None if known.get("client_id") == client_id else None
 
 
 async def connect_headers(srv) -> tuple[dict, str | None]:

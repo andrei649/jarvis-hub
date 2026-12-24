@@ -207,6 +207,45 @@ def test_a_client_the_server_forgot_is_registered_anew_at_the_next_try(hub, worl
     assert registered(world) == 2
 
 
+def test_the_secret_of_an_earlier_registration_is_not_sent_beside_the_document(hub, world, published, monkeypatch):  # noqa: F811
+    import asyncio
+
+    import httpx
+
+    answer = world.handle
+    monkeypatch.setattr(world, "handle", lambda request: httpx.Response(201, json={
+        "client_id": "cid-1", "client_secret": "cs-1"}) if request.url.path == "/register" else answer(request))
+
+    def renewal() -> dict:
+        world.refresh = {"rt-1": ("at-2", "rt-2")}
+        token, reason = asyncio.run(oc.access_token("remote", "https://mcp.example.test/mcp", rejected=oc._read("remote", "access")))
+        assert token == "at-2", reason
+        return parse_qs([r for r in world.requests if r.url.path == "/token"][-1].content.decode())
+
+    published["url"], world.client_id = "", "cid-1"
+    _add_http(hub)
+    assert finish(hub, start(hub)).status_code == 200
+    assert renewal()["client_secret"] == ["cs-1"]                                   # its own client's is sent
+    published["url"] = world.client_id = DOCUMENT                                   # the owner publishes a document, and signs in again
+    assert finish(hub, start(hub)).status_code == 200
+    form = renewal()
+    assert form["client_id"] == [DOCUMENT] and "client_secret" not in form
+
+
+def test_the_terminal_names_the_port_that_the_document_needs_at_a_server_registered_with_before(hub, world, published, port):  # noqa: F811
+    published["url"], world.client_id = "", "cid-1"
+    _add_http(hub)
+    assert finish(hub, start(hub, "http://127.0.0.1:45555/callback")).status_code == 200
+    published["url"] = world.client_id = DOCUMENT
+    world.registration = False                                                      # it takes documents only from now on
+    login = ["mcp", "login", "remote", "--no-browser"]
+    code, _out, err = _cli(_Hub(hub.client), login)
+    assert code != 0 and f"nerva mcp login remote --port {port}" in err
+    code, _out, err = _cli(_Hub(hub.client, on_start=lambda started: returns_in_a_moment(
+        started, code=world.authorize(started["authorization_url"])[0])), [*login, "--port", str(port)])
+    assert code == 0 and registered(world) == 1, err
+
+
 def test_the_terminal_listens_at_the_address_the_document_names(hub, world, published, port):  # noqa: F811
     world.registration = False
     world.pages[DOCUMENT] = oc.client_document(DOCUMENT)
