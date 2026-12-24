@@ -13,6 +13,7 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from agents.core.autonomy import jobs as jobs_module
+from agents.core.autonomy import nl_schedule
 from agents.core.autonomy.jobs import schedule_trigger
 from tests.test_jobs_text_delivery import rig  # noqa: F401
 
@@ -182,6 +183,60 @@ async def test_a_time_that_does_not_come_in_spring_is_one_reminder_an_hour_later
     assert channels["first"].sent == channels["telegram"].sent == ["pills"]
     [run] = runner.store.runs(job_id)
     assert run.status == "ok"
+
+
+@pytest.mark.parametrize("asked, minute", [
+    ("2026-10-25T03:30+03:00", 30), ("2026-10-25T03:30+02:00", 90),      # the two times the editor offers
+    ("2026-10-25T02:30+03:00", -30), ("2026-10-25T04:30+02:00", 150),
+])
+async def test_a_one_time_reminder_runs_at_the_one_of_the_two_times_that_was_chosen(rig, monkeypatch, asked, minute):  # noqa: F811
+    start, channels = rig
+    runner = start()
+    runner._pinned_timezone = BUCHAREST
+    monkeypatch.setattr(nl_schedule, "datetime", _Clock)                 # it is chosen the day before
+    monkeypatch.setattr(_Clock, "at", BACK - timedelta(days=1))
+    job = runner.create(name="once", schedule_text=asked, action={"type": "remind", "message": "once"},
+                        options={"deliver": ["first"]})
+    due = BACK + timedelta(minutes=minute)
+    assert jobs_module.run_at(job.cron) == due
+    assert await _minutes(runner, BACK - timedelta(hours=1), due) == 0
+    assert await _minutes(runner, due, due + timedelta(minutes=1)) == 1
+    assert await _minutes(runner, due + timedelta(minutes=1), BACK + timedelta(hours=3)) == 0
+    assert channels["first"].sent == ["once"]
+
+
+@pytest.mark.parametrize("failure, again_after_resume", [("refused", True), ("lost", False)])
+async def test_a_job_paused_with_an_open_delivery_sends_nothing_over_the_change(night, failure, again_after_resume):
+    """One destination got the first 03:30, the other did not or nobody knows. While the job is paused nothing goes
+    out. Afterwards the open one can be sent again only when it is known that nothing arrived."""
+    open_hub, runner, job_id, channels = night
+    channels["telegram"].result = failure
+    assert await _minutes(runner, BACK, BACK + timedelta(minutes=40)) == 1
+    runner.store.pause(job_id, "owner paused")
+    runner.store.close()
+    again = open_hub()
+    channels["telegram"].result = "ok"
+    [row] = again.store.deliveries.list(job_id=job_id, open_only=True)
+
+    async def refused():
+        assert again.text_delivery.public(row)["can_retry"] is False
+        with pytest.raises(ValueError):
+            await again.text_delivery.review(row["id"], row["revision"], "retry")
+
+    assert again.fire_overdue_jobs(now=BACK + timedelta(minutes=80)) == []
+    await refused()
+    assert await _minutes(again, BACK + timedelta(minutes=80), SECOND + timedelta(minutes=5)) == 0
+    assert again.store.get(job_id).paused_reason == "owner paused"
+    again.store.resume(job_id)
+    if again_after_resume:
+        await again.text_delivery.review(row["id"], row["revision"], "retry")
+    else:
+        await refused()
+        await again.text_delivery.review(row["id"], row["revision"], "acknowledge")
+    assert again.store.deliveries.list(job_id=job_id, open_only=True) == []
+    assert await _minutes(again, SECOND + timedelta(minutes=5), BACK + timedelta(hours=3)) == 0
+    assert channels["first"].sent == ["pills"] and channels["telegram"].sent == ["pills"] * (1 + again_after_resume)
+    assert len(again.store.runs(job_id)) == 1
 
 
 # ── a timer and a clock that is set back ────────────────────────────────────────────

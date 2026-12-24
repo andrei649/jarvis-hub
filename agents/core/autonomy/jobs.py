@@ -2036,15 +2036,16 @@ class JobRunner:
         await self.reconcile_scripts()
         await self.drain_manual()
         timezone = self.scheduler_timezone()
-        now = (now or datetime.now(UTC)).astimezone(timezone)
-        slot = now.replace(second=0, microsecond=0)
+        # H620: compared in UTC. A time in the hour that comes twice is unequal to the same moment
+        # in another zone, and equal on one zone's clock to a moment an hour away.
+        slot = (now or datetime.now(UTC)).astimezone(UTC).replace(second=0, microsecond=0)
         runs = []
         for job in self.store.list():
             if not job.runnable:
                 continue
             due = schedule_trigger(job.cron, timezone).get_next_fire_time(None, slot)
             # A one-shot's time need not fall on a minute: it is due in the minute it is in.
-            if due is None or due.replace(second=0, microsecond=0) != slot:
+            if due is None or due.astimezone(UTC).replace(second=0, microsecond=0) != slot:
                 continue
             # A closed restart gate must not spend this cadence slot. Hold one
             # lease from before claim_tick through the completed job body.
@@ -2059,9 +2060,9 @@ class JobRunner:
                 try:
                     if lease is not None:
                         with lease.bind():
-                            if self.store.claim_tick(job.id, slot.astimezone(UTC).isoformat(), ahead=_clock_ahead(slot)):
+                            if self.store.claim_tick(job.id, slot.isoformat(), ahead=_clock_ahead(slot)):
                                 runs.append(await self._fire_once(job.id))
-                    elif self.store.claim_tick(job.id, slot.astimezone(UTC).isoformat(), ahead=_clock_ahead(slot)):
+                    elif self.store.claim_tick(job.id, slot.isoformat(), ahead=_clock_ahead(slot)):
                         runs.append(await self._fire_once(job.id))
                 finally:
                     if lease is not None:
