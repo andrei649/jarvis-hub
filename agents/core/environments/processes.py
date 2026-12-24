@@ -51,6 +51,8 @@ WAIT_SECONDS = 60
 GRACE_SECONDS = 5.0
 _POLL_SECONDS = 1.0
 _DRAIN_SECONDS = 2.0
+#: How often one signal looks for groups that began since: a program may start one for each that ends.
+_LOOKS = 5
 
 RUNNING, EXITED, STOPPED, LOST = "running", "exited", "stopped", "lost"
 #: In the environment of each program, and so of all it starts: a value no other program has.
@@ -120,11 +122,13 @@ def _signal(leader: int, number: int) -> bool:
     if not number:
         return bool(_session(leader))
     reached, seen = False, set()
-    while groups := {leader, *_session(leader).values()} - seen:       # again for one that began meanwhile
-        for group in groups:
+    for _ in range(_LOOKS):                         # again for one that began meanwhile
+        for group in (groups := {leader, *_session(leader).values()} - seen):
             with contextlib.suppress(OSError):
                 os.killpg(group, number)
                 reached = True
+        if not groups:
+            break
         seen |= groups
     return reached
 
@@ -488,7 +492,8 @@ class Processes:
                 asked.cancel()
                 if over.done():
                     break
-                live.asked = live.asked or await asyncio.to_thread(self._why, row)
+                why = "" if live.asked else await asyncio.to_thread(self._why, row)
+                live.asked = live.asked or why      # read again: a stop may have been asked for meanwhile
                 if live.asked:
                     await _end_group(proc, live.grace)
                     break

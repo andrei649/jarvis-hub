@@ -100,6 +100,38 @@ async def test_a_stop_ends_all_of_it_and_a_closing_hub_too(tmp_path):
         assert not alive(record["pid"])
 
 
+async def test_a_stop_asked_for_while_the_hub_looks_whether_it_may_go_on_counts(tmp_path):
+    """Once a second the hub reads the stop switch and the run it belongs to; a stop comes at any time."""
+    held, looking, loop = Processes(tmp_path / "held"), asyncio.Event(), asyncio.get_running_loop()
+
+    def wanted(_record) -> bool:
+        loop.call_soon_threadsafe(looking.set)
+        time.sleep(0.3)
+        return True
+
+    held.wanted = wanted
+    record, child = await start(held, tmp_path)
+    try:
+        looking.clear()
+        await looking.wait()
+        async with asyncio.timeout(12):
+            ended = await held.stop(record["id"])
+        assert (ended["status"], ended["said"].rpartition(": ")[2]) == ("stopped", "you stopped it.")
+        await asyncio.to_thread(until, lambda: not alive(record["pid"]) and not alive(child))
+    finally:
+        held.wanted = None
+        await held.shutdown()
+
+
+def test_a_program_that_starts_a_new_group_for_each_that_ends_does_not_hold_the_hub(monkeypatch):
+    """A shell that starts ``timeout`` again whenever it ends has a new group at every look."""
+    groups = iter(range(1000, 1100))
+    monkeypatch.setattr(processes, "_session", lambda _leader: {(group := next(groups)): group})
+    monkeypatch.setattr(os, "killpg", lambda _group, _number: None, raising=False)       # Windows has none
+    assert processes._signal(999, signal.SIGTERM)
+    assert next(groups) < 1050
+
+
 async def test_a_program_that_does_not_end_when_asked_is_killed(tmp_path, monkeypatch):
     monkeypatch.setattr(processes, "GRACE_SECONDS", 0.5)
     held = Processes(tmp_path / "held")
