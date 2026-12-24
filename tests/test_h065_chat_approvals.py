@@ -530,6 +530,52 @@ async def test_a_pushed_request_that_cannot_be_shown_whole_gets_no_approve_butto
         await channel.stop()
 
 
+async def test_a_request_the_owner_postponed_is_still_theirs_to_approve_from_chat(hub):
+    channel = await hub.telegram()
+    task = hub.ask("git push origin main")
+    try:
+        card = await _pushed(hub, task)
+        assert await tapped(hub, channel, buttons(card)["🕓 Amân"]) == "OK: defer"
+        await hub.worker.tick()
+        assert hub.queue.get(task).status == "deferred" and hub.effects == []
+        listed = await hub.say("/approve")
+        assert f"- {task}: " in listed and "You postponed it: it does not run until you answer." in listed
+        assert await tapped(hub, channel, buttons(card)["🔎 Arată cererea"]) == "Shown below."
+        shown = hub.sent[-1]
+        assert "  command: git push origin main\n" in shown["text"] and "You postponed it" in shown["text"]
+        assert set(buttons(shown)) == {"Approve once", "Deny"}
+        assert "not this request" in await hub.say(f"/approve {task} 000000")
+        assert await tapped(hub, channel, buttons(shown)["Approve once"]) == "Approved, once."
+        await hub.worker.tick()
+        await hub.worker.tick()
+        assert [ref for ref, _payload in hub.effects] == [task]
+    finally:
+        await channel.stop()
+
+
+async def test_a_postponed_request_is_approved_or_denied_by_command_like_any_other(hub):
+    kept, first, second = hub.ask("git status"), hub.ask("rm -rf /home/x/a"), hub.ask("rm -rf /home/x/b")
+    for task in (kept, first, second):
+        await hub.worker.apply_decision(task, "defer", decided_by="telegram")
+    await hub.say(f"/approve {kept} {contract.scope_code(hub.orch, kept)}")
+    await hub.say(f"/deny {first} not now")
+    assert "It will not run." in await hub.say("/deny all")
+    await hub.worker.tick()
+    assert [ref for ref, _payload in hub.effects] == [kept]
+    assert [hub.queue.get(task).status for task in (first, second)] == ["rejected", "rejected"]
+    assert await hub.say("/approve") == "Nothing waits for your approval."
+
+
+async def test_a_request_the_guardian_denied_is_not_offered_an_approval_that_would_be_refused(hub, monkeypatch):
+    task = hub.ask("git status")
+    monkeypatch.setattr(hub.queue, "_current_smart_denial_locked", lambda task: task.status == "blocked")
+    shown = await hub.say(f"/approve {task}")
+    assert "It cannot be approved here: the guardian denied it" in shown and f"/approve {task} " not in shown
+    assert "Allow once" in await hub.say(f"/approve {task} {contract.scope_code(hub.orch, task)}")
+    assert hub.queue.get(task).status == "blocked"
+    assert "It will not run." in await hub.say(f"/deny {task}")
+
+
 async def test_nobody_else_can_see_or_approve_a_pushed_request(hub):
     channel = await hub.telegram()
     task = hub.ask("git push secret-branch")

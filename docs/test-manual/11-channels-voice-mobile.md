@@ -132,7 +132,8 @@ restart the server. Talk to the bot **only from your own account**.
   `🔎 Arată cererea`, `❌ Resping`, `🕓 Amân`; the card itself cannot approve. After a tap Telegram shows the
   toast `OK: defer` / `OK: reject` and step 4 shows the task's state changed. Step 6 posts a plain message with
   every argument and `Approve once` / `Deny` / `Defer`; approving answers `Approved, once.`. A request that is
-  too long or looks secret has no `Approve once` and names the Decision Inbox instead. **✅ Aprob** or **✏️ Editez**
+  too long or looks secret has no `Approve once` and names the Decision Inbox instead. **🔎 Arată cererea** on the
+  card deferred in step 3 still shows it, now with `Approve once` / `Deny` only. **✅ Aprob** or **✏️ Editez**
   on a card sent by an older version shows the request too and approves nothing.
 - **Also acceptable:** a card with no `_Preview:_` line if the dry-run raised (it is best-effort,
   `inbox.py:59-63`) — MINOR, not a fail.

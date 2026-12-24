@@ -140,8 +140,9 @@ class ToolCardPrompts:
         text, code = request_text(self._orch, card)
         if card["store"] == "task":
             # The inbox's own buttons: its Deny asks for the reason, as on the pushed card.
-            row = [{"text": "Deny", "callback_data": f"{CALLBACK_PREFIX}:{card['ref']}:reject"},
-                   {"text": "Defer", "callback_data": f"{CALLBACK_PREFIX}:{card['ref']}:defer"}]
+            row = [{"text": "Deny", "callback_data": f"{CALLBACK_PREFIX}:{card['ref']}:reject"}]
+            if card["state"] != contract.DEFERRED:
+                row.append({"text": "Defer", "callback_data": f"{CALLBACK_PREFIX}:{card['ref']}:defer"})
         else:
             row = [{"text": "Deny", "callback_data": f"{PREFIX}:{card['ref']}:r"}]
         if code:

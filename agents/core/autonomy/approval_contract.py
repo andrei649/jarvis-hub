@@ -195,8 +195,11 @@ def _task_view(task: Any, queue: Any = None) -> dict:
     return {"ref": str(task.id), "store": "task", "source": _source(tool, str(task.agent)),
             "tool": tool, "agent": str(task.agent or ""), "title": str(task.title or ""), "args": args,
             "request": request, "tier": tier, "reversible": tier <= 1, "state": str(task.status),
-            "waiting": approval_is_pending(task), "created_at": task.created_at,
-            "expires_at": _iso(task.approval_deadline_at), "response": task_response(task, queue)}
+            # A postponed request still waits: the queue takes a later yes or no.
+            "waiting": task.status == DEFERRED or approval_is_pending(task),
+            "guardian_denied": queue is not None and queue.guardian_denied(task),
+            "created_at": task.created_at, "expires_at": _iso(task.approval_deadline_at),
+            "response": task_response(task, queue)}
 
 
 def _card_view(item: dict) -> dict:
@@ -237,13 +240,11 @@ def view(orch: Any, ref: object) -> dict | None:
 
 
 def pending(orch: Any, limit: int = 100) -> list[dict]:
-    """Every card waiting for the owner, oldest first within each store."""
-    from .queue import approval_is_pending
-
+    """Every card waiting for the owner, postponed ones too, oldest first within each store."""
     tasks = _tasks(orch)
-    rows = [_task_view(task) for task in (tasks.pending_decisions(limit=limit) if tasks is not None else ())
-            if approval_is_pending(task)]
-    return rows + pending_cards(orch, limit)
+    rows = [_task_view(task, tasks) for task in
+            (tasks.pending_decisions(limit=limit, postponed=True) if tasks is not None else ())]
+    return [row for row in rows if row["waiting"]] + pending_cards(orch, limit)
 
 
 def pending_cards(orch: Any, limit: int = 100) -> list[dict]:
@@ -375,6 +376,8 @@ def review_elsewhere(card: dict) -> str | None:
 
     if card["tool"] == KIND:
         return "answer it on the Hermes runtime panel, which owns this request"
+    if card.get("guardian_denied"):
+        return "the guardian denied it; only Allow once on the guardian's own card approves it"
     if card["tool"] == "mcp.elicitation" and card["args"].get("required"):
         return "it asks for values: fill in its form on the MCP panel"
     for prefix, where in _REVIEW_ELSEWHERE.items():
@@ -417,6 +420,8 @@ def answered(orch: Any, limit: int = 10) -> list[dict]:
 
 def expiry_text(card: dict, *, now: float | None = None) -> str:
     """What happens to this card if nobody answers, in one sentence."""
+    if card["state"] == DEFERRED:
+        return "You postponed it: it does not run until you answer."
     deadline = card.get("expires_at")
     if not deadline:
         return "No time limit: it does not run until you answer."

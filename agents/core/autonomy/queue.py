@@ -4314,6 +4314,12 @@ class TaskQueue:
         return (prior["snapshot_sha256"] != next_snapshot
                 and TaskQueue._unsigned_smart_hold_verdict(prior) in {"deny", "escalate"})
 
+    def guardian_denied(self, task: Task) -> bool:
+        """Whether the opt-in guardian denied this waiting request: only its own once prompt
+        can still approve it."""
+        with self._lock:
+            return self._current_smart_denial_locked(task)
+
     def _current_smart_denial_locked(self, task: Task) -> bool:
         if (task.status != TaskStatus.BLOCKED.value or not approval_is_pending(task)
                 or task.decided_by != 'policy' or task.decision != 'needs-approval'
@@ -5902,14 +5908,15 @@ class TaskQueue:
         return [_row_to_task(row) for row in rows]
 
     def pending_decisions(self, only_unpushed: bool = False, limit: int = 100,
-                          kind: Optional[str] = None) -> list[Task]:
+                          kind: Optional[str] = None, *, postponed: bool = False) -> list[Task]:
         # O26-P0.7 (F3): a 'proposed' task also awaits a human decision
         # (PROPOSED -> APPROVED is a legal apply_decision transition) — before
         # this, broker-originated proposals never appeared in the decision
         # inbox (Telegram or HUD), only in the raw task list.
         # H262 review round 2 (N7): ``kind`` filters in SQL, so the waiting tasks of one
         # kind are found however many decisions of other kinds wait before them.
-        clause = "status IN ('blocked','proposed')"
+        # ``postponed`` adds the ones the owner deferred: they can still be answered.
+        clause = "status IN ('blocked','proposed','deferred')" if postponed else "status IN ('blocked','proposed')"
         params: list = []
         if only_unpushed:
             clause += " AND pushed=0"

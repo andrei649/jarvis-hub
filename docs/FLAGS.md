@@ -2031,6 +2031,12 @@ cererea** posts the whole request, and **Approve once** under it approves exactl
 shows; an edit made since is refused. An Approve or Edit button on a card sent by an older
 version shows the request and approves nothing.
 
+**🕓 Amân** (Defer) postpones a queued task: it does not run and no longer expires. `/approve`
+still lists it, and it is shown, approved or refused like any other.
+
+A terminal command the opt-in guardian denied gets no code: only **Allow once** on the
+guardian's own card approves it.
+
 ### `autonomy.approval_expiry_minutes`
 
 Default `0`: a request waits until it is answered. Set, a request made from then on expires
