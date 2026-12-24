@@ -748,6 +748,23 @@ async def test_a_failed_run_names_its_video_and_a_stopped_hub_keeps_none(recordi
 
 
 @pytest.mark.asyncio
+async def test_a_recorded_run_that_stops_at_a_snapshot_names_its_video_too(
+        recording_rig, monkeypatch):
+    from tests.test_h28_playwright_driver import FakeLocator
+
+    async def no_such_element(self, **_kwargs):
+        raise RuntimeError('private page detail')
+
+    monkeypatch.setattr(FakeLocator, 'aria_snapshot', no_such_element, raising=False)
+    rig = recording_rig
+    steps = [{'action': 'navigate', 'url': _ORIGIN + '/'}, {'action': 'snapshot', 'selector': '#gone'}]
+    result = await rig.approve((await rig.ask(record=True, steps=steps))['task_id'])
+    assert result['ok'] is False and result['reason'] == 'browser_step_refused'
+    assert rig.files() == [result['recording']['file'].removeprefix('browser_recordings/')]
+    assert 'private page detail' not in str(result)
+
+
+@pytest.mark.asyncio
 async def test_a_session_cannot_be_recorded_and_says_which_run_can(recording_rig):
     rig = recording_rig
     for extra in ({'mode': 'start', 'record': True}, {'record': 'yes'}, {'record': 1}):

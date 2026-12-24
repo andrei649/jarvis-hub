@@ -6,6 +6,7 @@ import contextlib
 import hashlib
 import importlib.util
 import json
+import logging
 import os
 import re
 import secrets
@@ -17,6 +18,8 @@ from urllib.parse import urlsplit
 
 from . import browser_recording
 from .env_config import env_str
+
+logger = logging.getLogger('jarvis.browser.runtime')
 
 MAX_STEPS = 20
 MAX_PLAN_BYTES = 60_000
@@ -675,6 +678,13 @@ class BrowserRuntime:
                             _append_within_budget(trace, outcome)
                 except (BrowserPlanRefused, TimeoutError) as exc:
                     refused = exc
+                except Exception as exc:
+                    # A snapshot raises what the page answered, where every other step is refused
+                    # by name. A filmed run is refused by name too, so its result can name the video.
+                    if not filming:
+                        raise
+                    logger.warning('a recorded browser step failed (%s)', type(exc).__name__)
+                    refused = BrowserPlanRefused('browser_step_refused')
                 # A run that stopped part way is filmed up to there, but only while its
                 # approval stands: nothing filmed under a withdrawn one is kept.
                 if filming and self._current(task, args):
