@@ -676,6 +676,13 @@ search allowance.) The job's own clean previous output and its named notes do no
 it this way. If a chained job needs a freer search, let the source job search and have
 the destination analyse what it publishes.
 
+An `ask` job also sees the last messages of the conversation that is open in Nerva when
+it runs. If that conversation is known to hold outside text (it read a page or an attached
+file, was imported, comes from a channel, or continues a job result that had read such a
+source), the job leaves the whole conversation out and works from its own instruction, notes
+and sources. While the open conversation holds an answer about an image, the job is
+authorized as untrusted.
+
 Approval requests, queued-task receipts, suppressed replies, failures and unknown
 attempts do not replace a source's latest useful result. Older legacy summaries
 are not fabricated into cross-job output. Each saved result holds at most 8,000

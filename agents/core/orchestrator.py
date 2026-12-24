@@ -7589,7 +7589,40 @@ class Orchestrator:
             return None
         return UsageAnchor(prompt_tokens=best[0], covers=best[1])
 
-    async def _history_for_prompt(self, last_n: int, *, shared_budget=None, shared_anchor=None, staged=False, raw=False) -> str:
+    async def _withheld_from_job(self, sid: str) -> bool:
+        """H457: whether a scheduled job's turn must leave out conversation *sid*, the one that is open.
+
+        Nobody chose that conversation for the job. One that read a page, or was imported, or came from
+        a channel would put those words into the job's prompt as if they were the owner's, so it stays
+        out; tainting the run instead would hold back a job that needs none of it. A standing that
+        cannot be read counts as untrusted."""
+        from .autonomy.jobs_guard import in_job_turn
+
+        if not in_job_turn():
+            return False
+        from .learning.memory_proposals import TRUST_UNCLEAN
+
+        try:
+            return await asyncio.to_thread(self.session_trust, Orchestrator._review_key(sid)) == TRUST_UNCLEAN
+        except Exception:
+            logger.warning("the open conversation's standing could not be read; a job leaves it out", exc_info=True)
+            return True
+
+    async def _history_for_prompt(self, last_n: int, *, staged=False, **how):
+        """:meth:`_open_history_for_prompt`, without a conversation this turn must not read. Asked again
+        after the read: a conversation leaves the clean list before the words that taint it are stored."""
+        sid = str(self.session_id or "")
+        if not await Orchestrator._withheld_from_job(self, sid):
+            history = await Orchestrator._open_history_for_prompt(self, last_n, staged=staged, **how)
+            if not await Orchestrator._withheld_from_job(self, sid):
+                return history
+        if not staged:
+            return ""
+        from .route_compaction import HistoryStage
+
+        return HistoryStage("", lambda: None)
+
+    async def _open_history_for_prompt(self, last_n: int, *, shared_budget=None, shared_anchor=None, staged=False, raw=False) -> str:
         """Conversation history for a prompt, optionally token-budget compressed.
 
         Default (``memory.context_compression`` off): byte-identical to

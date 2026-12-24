@@ -22,7 +22,9 @@ records written into the store by anything other than the validating API:
    page read yesterday would give today's run its instructions as the owner's. A turn that
    holds only the owner's prompt and a clean reply starts with the trusted origin; the tool
    loop raises it once a tool returns untrusted text. A run that starts tainted may still
-   send its one search, made of the owner's own words (:func:`owner_search`).
+   send its one search, made of the owner's own words (:func:`owner_search`). The
+   conversation that happens to be open in the hub is left out of a job's prompt when it
+   is known to hold untrusted text (``Orchestrator._withheld_from_job``).
 2. **Credential pair re-validation at use.** Nerva jobs cannot carry an endpoint or a
    key: a pin names a configured adapter, and a non-built-in adapter must be the
    owner's signed selection, whose endpoint and credential generation are bound
@@ -953,6 +955,11 @@ def job_turn_scope(job_id: str):
         yield
     finally:
         _JOB_TURN.reset(token)
+
+
+def in_job_turn() -> bool:
+    """Whether this runs inside a scheduled job's model turn, or a sub-agent's that it started."""
+    return _JOB_TURN.get() is not None
 
 
 def _strings(value, depth: int = 0):
