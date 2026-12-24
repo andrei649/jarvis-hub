@@ -8,7 +8,8 @@ since an archive can come from anywhere.
 
 A received board is always a new one. Its rows are read out of the archive into a database this
 hub makes, so nothing else in the file is kept, and nothing on it starts by itself: a card that
-would have started waits, blocked, until the owner lets it go on.
+would have started waits, blocked, until the owner lets it go on. It is made out of sight and moved
+to its place in one step (H466), so a hub that stops in the middle leaves no half board behind.
 """
 
 from __future__ import annotations
@@ -17,13 +18,17 @@ import json
 import ntpath
 import os
 import re
+import secrets
 import shutil
 import sqlite3
 import tempfile
 import time
 from collections import Counter, defaultdict
-from contextlib import closing, suppress
+from collections.abc import Iterator
+from contextlib import closing, contextmanager, suppress
+from dataclasses import replace
 from pathlib import Path
+from typing import NamedTuple
 
 from agents.core import archive_safe
 from agents.core.security.log_redaction import scrub_record
@@ -31,8 +36,9 @@ from agents.core.security.store_scrub import scrub_stored_text
 from agents.core.security.store_seal import mask_database, open_text
 
 from .cli_upstream.board_selection import select_board
-from .context import require_context, require_mutation
+from .context import kanban_scope, require_context, require_mutation
 from .upstream import kanban_db as kb
+from .upstream import kanban_db_connect as kbc
 from .upstream.compat import require_scoped_path
 
 #: What names a computer, a process on it or a chat of its owner, by table and column.
@@ -59,6 +65,7 @@ _ONLY_A_PATH = re.compile(r"(?:/[^/\s]+/|\\\\|[A-Za-z]:[\\/])\S+")
 #: (``kanban_notify_subs``), not this hub's queue records and approvals (``nerva_*``).
 _TABLES = ("tasks", "task_links", "task_comments", "task_events", "task_runs", "task_attachments")
 _TASK_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}\Z")
+_IMPORT_WAIT_SECONDS = 10
 _HELD = "This card came with a board from another place. Read it, then unblock it to let it start."
 
 
@@ -303,20 +310,39 @@ def _belongs_to(rel: Path, cards: set[str]) -> bool:
     return rel.parts[0] in cards or rel.parts[0].partition(".")[0] in cards
 
 
-def _new_board_folder(requested: str, *, allow_rename: bool) -> str:
-    """Take a folder for a board that is not there yet and return its name. Making the folder is
-    the claim, so two imports at once never share one and none lands on a board you have."""
+def _free_names(requested: str, *, allow_rename: bool) -> Iterator[str]:
+    """The names a received board can take, best first. None is that of a board you have."""
     for number in range(1, 1000):
         slug = requested if number == 1 else _managed_slug(f"{requested[:56].rstrip('-')}-{number}")
-        if not kb.board_exists(slug):
-            folder = require_scoped_path(kb.board_dir(slug))
-            folder.parent.mkdir(parents=True, exist_ok=True)
-            with suppress(FileExistsError):
-                folder.mkdir()
-                return slug
+        folder = require_scoped_path(kb.board_dir(slug))
+        if not kb.board_exists(slug) and not (folder.is_dir() and any(folder.iterdir())):
+            _expected_db_path(slug)
+            yield slug
         if not allow_rename:
             raise BoardAlreadyExistsError(f"board {slug!r} already exists")
     raise BoardAlreadyExistsError(f"board {requested!r} already exists and no suffix was free")
+
+
+@contextmanager
+def _staging() -> Iterator[Path]:
+    """An empty data home, on the disk of the real one, where a board is put together. One import
+    has it at a time, so what is found there was left by one that was interrupted."""
+    home = require_scoped_path(require_context().home / "kanban" / "importing")
+    give_up = time.monotonic() + _IMPORT_WAIT_SECONDS
+    while True:
+        with kbc._dispatch_tick_lock(home, strict=True) as held:
+            if held:
+                shutil.rmtree(home, ignore_errors=True)
+                work = home / secrets.token_hex(8)           # the board store remembers a path it has opened
+                work.mkdir(parents=True)
+                try:
+                    yield work
+                finally:
+                    shutil.rmtree(home, ignore_errors=True)
+                return
+        if time.monotonic() > give_up:
+            raise ValueError("another import is still running; try again when it is done")
+        time.sleep(0.05)
 
 
 def _projects_here() -> set[str]:
@@ -393,9 +419,9 @@ def _circular(conn: sqlite3.Connection) -> bool:
     return any(waits.values())
 
 
-def _settle_references(conn: sqlite3.Connection, slug: str, files: set[str]) -> tuple[int, int]:
-    """Point each attachment at its file here and drop one whose file did not come; let go of a
-    project this profile does not have. Returns ``(attachments dropped, cards without their project)``."""
+def _settle_references(conn: sqlite3.Connection, root: Path, files: set[str], here: set[str]) -> tuple[int, int]:
+    """Point each attachment at its file under *root* and drop one whose file did not come; let go of
+    a project that is not among *here*. Returns ``(attachments dropped, cards without their project)``."""
     dropped = 0
     for ident, task_id, stored, filename in conn.execute(
             "SELECT id, task_id, stored_path, filename FROM task_attachments").fetchall():
@@ -406,8 +432,7 @@ def _settle_references(conn: sqlite3.Connection, slug: str, files: set[str]) -> 
             dropped += 1
         else:
             conn.execute("UPDATE task_attachments SET stored_path = ? WHERE id = ?",
-                         (str(kb.task_attachments_dir(task_id, board=slug) / name), ident))
-    here = _projects_here()
+                         (str(root / task_id / name), ident))
     foreign = [row[0] for row in conn.execute("SELECT id, project_id FROM tasks WHERE project_id IS NOT NULL")
                if row[1] not in here]
     conn.executemany("UPDATE tasks SET project_id = NULL WHERE id = ?", [(ident,) for ident in foreign])
@@ -440,6 +465,42 @@ def _count(number: int, one: str, many: str) -> str:
     return f"{number} {one if number == 1 else many}"
 
 
+class _Made(NamedTuple):
+    """A received board that is ready to be moved to its place, and what happened to it."""
+
+    folder: Path
+    name: str
+    counts: dict[str, int]
+    held: dict[str, int]
+    dropped: int
+    foreign: int
+    homeless: int
+
+
+def _put_together(home: Path, stage: Path, staged_db: Path, slug: str, words: dict, projects: set[str]) -> _Made:
+    """Make the board *slug* in the empty data home *home*, with every path it holds written as it
+    will be once the board is in its place."""
+    attachments = require_scoped_path(kb.attachments_root(slug))
+    with kanban_scope(replace(require_mutation(), home=home, board=slug)):
+        meta = kb.create_board(slug, **words)
+        with closing(kb.connect(board=slug)) as conn:
+            with kb.write_txn(conn):
+                counts = _received(staged_db, conn)
+                cards = {row["id"] for row in conn.execute("SELECT id FROM tasks")}
+                files = _received_files(stage, slug, cards)
+                dropped, foreign = _settle_references(conn, attachments, files, projects)
+            kb.recompute_ready(conn)
+            with kb.write_txn(conn):
+                held = _hold(conn)
+                conn.execute("UPDATE task_runs SET status = 'blocked', outcome = 'interrupted', ended_at = ? "
+                             "WHERE ended_at IS NULL", (int(time.time()),))
+                _strip_machine_state(conn)
+                homeless = conn.execute(
+                    "SELECT COUNT(*) FROM tasks WHERE workspace_kind != 'scratch' "
+                    "AND status NOT IN ('done', 'archived')").fetchone()[0]
+        return _Made(kb.board_dir(slug), str(meta.get("name") or slug), counts, held, dropped, foreign, homeless)
+
+
 def import_board_archive(
     archive: str,
     slug: str | None = None,
@@ -468,32 +529,26 @@ def import_board_archive(
                 if isinstance(parsed, dict):
                     meta = parsed
 
-        raw_slug = (slug or "").strip() or str(meta.get("slug") or "imported")
-        requested_slug = _managed_slug(raw_slug)
-        target_slug = _new_board_folder(requested_slug, allow_rename=allow_rename)
+        requested_slug = _managed_slug((slug or "").strip() or str(meta.get("slug") or "imported"))
         words = {key: meta[key] for key in ("name", "description", "icon", "color") if isinstance(meta.get(key), str)}
-        folder = require_scoped_path(kb.board_dir(target_slug))
-        try:
-            _expected_db_path(target_slug)
-            final_meta = kb.create_board(target_slug, **words)
-            with kb.scoped_current_board(target_slug), closing(kb.connect(board=target_slug)) as conn:
-                with kb.write_txn(conn):
-                    counts = _received(staged_db, conn)
-                    cards = {row["id"] for row in conn.execute("SELECT id FROM tasks")}
-                    files = _received_files(stage, target_slug, cards)
-                    dropped, foreign = _settle_references(conn, target_slug, files)
-                kb.recompute_ready(conn)
-                with kb.write_txn(conn):
-                    held = _hold(conn)
-                    conn.execute("UPDATE task_runs SET status = 'blocked', outcome = 'interrupted', ended_at = ? "
-                                 "WHERE ended_at IS NULL", (int(time.time()),))
-                    _strip_machine_state(conn)
-                    homeless = conn.execute(
-                        "SELECT COUNT(*) FROM tasks WHERE workspace_kind != 'scratch' "
-                        "AND status NOT IN ('done', 'archived')").fetchone()[0]
-        except BaseException:
-            shutil.rmtree(folder, ignore_errors=True)    # a whole board, or none
-            raise
+        names, projects = _free_names(requested_slug, allow_rename=allow_rename), _projects_here()
+        with _staging() as home:
+            target_slug = next(names)
+            while True:
+                made = _put_together(home, stage, staged_db, target_slug, words, projects)
+                folder = require_scoped_path(kb.board_dir(target_slug))
+                folder.parent.mkdir(parents=True, exist_ok=True)
+                try:
+                    if folder.is_dir():
+                        folder.rmdir()                       # an empty one is in the way on Windows only
+                    os.rename(made.folder, folder)           # a whole board, or none
+                    break
+                except OSError:
+                    if not folder.exists():
+                        raise
+                    shutil.rmtree(made.folder)               # somebody made this board in the meantime
+                    target_slug = next(names)
+    held, counts, dropped = made.held, made.counts, made.dropped
 
     if activate:
         select_board(target_slug)
@@ -505,12 +560,12 @@ def import_board_archive(
                         "itself. Read and unblock what should go on here."
                         + (f" Of these, {_count(held['running'], 'was', 'were')} running on the other computer."
                            if held["running"] else ""))
-    if homeless:
-        warnings.append(f"{_count(homeless, 'open card', 'open cards')} worked in a folder of the other computer. "
+    if made.homeless:
+        warnings.append(f"{_count(made.homeless, 'open card', 'open cards')} worked in a folder of the other computer. "
                         "Give this board its folder here before you let them go on (`nerva kanban boards "
                         f"set-default-workdir {target_slug} <folder>`, or the board's settings).")
-    if foreign:
-        warnings.append(f"{_count(foreign, 'card', 'cards')} belonged to a project this profile does not have.")
+    if made.foreign:
+        warnings.append(f"{_count(made.foreign, 'card', 'cards')} belonged to a project this profile does not have.")
     if dropped:
         warnings.append(f"{_count(dropped, 'attachment', 'attachments')} did not come with the archive.")
 
@@ -518,7 +573,7 @@ def import_board_archive(
         "ok": True,
         "board": target_slug,
         "slug": target_slug,
-        "name": str(final_meta.get("name") or target_slug),
+        "name": made.name,
         "path": str(folder),
         "renamed": target_slug != requested_slug,
         "requested_board": requested_slug,

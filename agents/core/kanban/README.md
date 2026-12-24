@@ -37,7 +37,8 @@ stay refused.
 A board moves between computers as one archive (`transfer.py`, `boards export|import`). Before it is
 written, and again when one arrives, everything of the computer is taken out: claims, processes,
 heartbeats, sessions, workspace paths, chat subscriptions, the `nerva_*` queue and approval tables.
-An arriving board is always a new one, its rows are read into a database made here, and every card a
+An arriving board is put together in `kanban/importing` (one import at a time) and renamed into place,
+so a killed import leaves no board; the next import clears what it left. It is always a new one, its rows are read into a database made here, and every card a
 dispatcher would start is held (`needs_input`) until the owner unblocks it.
 
 The preserved state API includes boards, durable task/review lifecycle,

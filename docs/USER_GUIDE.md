@@ -405,6 +405,9 @@ the same cards: a card that could run is **blocked** until you unblock it, one b
 cards worked in a folder (give the board its folder here), had a project this profile does not know,
 or came without an attachment.
 
+A board appears only when it is complete. When Nerva stops in the middle of an import there is no board;
+import the archive again.
+
 ### When a card is stuck or keeps failing
 
 - **Its worker is gone** (Nerva stopped while an agent worked on the card). With worker dispatch on, the

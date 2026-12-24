@@ -231,11 +231,19 @@ def test_an_import_never_touches_a_board_that_is_there(homes, monkeypatch):
     with _scope(new), pytest.raises(transfer.BoardAlreadyExistsError):
         transfer.import_board_archive(_bring(archive, new), "autumn")
 
-    # Two at once: the second sees no board yet, and still does not get the first one's folder.
-    monkeypatch.setattr(kb, "board_exists", lambda slug: False)
+    # A board made while this import was at work: it is not seen before, and still not replaced.
+    put_together = transfer._put_together
+
+    def meanwhile(home, stage, database, slug, *rest):
+        made = put_together(home, stage, database, slug, *rest)
+        if slug == "same":
+            kb.create_board("same", name="Made meanwhile")
+        return made
+
+    monkeypatch.setattr(transfer, "_put_together", meanwhile)
+    third = _import(archive, new, "same")
     with _scope(new):
-        folders = [transfer._new_board_folder("same", allow_rename=True) for _ in range(2)]
-    assert folders == ["same", "same-2"]
+        assert third["board"] == "same-2" and kb.read_board_metadata("same")["name"] == "Made meanwhile"
 
 
 def test_an_export_never_writes_over_a_file(homes):
