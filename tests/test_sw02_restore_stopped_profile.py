@@ -87,7 +87,10 @@ def hub(box):
             self.wfile.write(body)
 
         def do_GET(self):
-            self._say({}, state.profile_run or "another")
+            if state.foreign:
+                self.send_error(404)
+            else:
+                self._say({}, state.profile_run or "another")
 
         def do_POST(self):
             asked.append((self.path, json.loads(self.rfile.read(int(self.headers["Content-Length"])))))
@@ -96,13 +99,13 @@ def hub(box):
         def log_message(self, *args):
             pass
 
-    state = SimpleNamespace(profile_run=None)
+    state = SimpleNamespace(profile_run=None, foreign=False)
     server = HTTPServer(("127.0.0.1", 0), Answers)
     thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
     thread.start()
     env = {"JARVIS_HOME": str(box.roots["default"]), "JARVIS_PROFILE": "trial"}
     yield SimpleNamespace(
-        asked=asked, port=server.server_port, record=box.trial / profile_endpoint.FILE,
+        asked=asked, state=state, port=server.server_port, record=box.trial / profile_endpoint.FILE,
         lock=lambda: install_identity.exclusive_root(box.trial),
         publish=lambda: profile_endpoint.publish(state, env, server.server_port))
     server.shutdown()
@@ -202,7 +205,7 @@ def test_a_profile_that_is_taken_after_the_first_look_is_not_restored(box, hub, 
         _untouched(box, box.nerva("-p", "trial", "backup", "restore", box.archive, *CONFIRM), "in use")
 
 
-@pytest.mark.parametrize("record", ["nobody answers", "another hub answers", "damaged", "link"])
+@pytest.mark.parametrize("record", ["nobody answers", "another hub answers", "another program answers", "damaged", "link"])
 def test_a_stale_address_record_refuses_until_it_is_removed_as_the_message_says(box, hub, record):
     if record == "link":
         try:
@@ -210,7 +213,8 @@ def test_a_stale_address_record_refuses_until_it_is_removed_as_the_message_says(
         except OSError:
             pytest.skip("this account cannot make symbolic links")
     else:
-        port = hub.port if record == "another hub answers" else 1
+        hub.state.foreign = record == "another program answers"
+        port = hub.port if record.startswith("another") else 1
         hub.record.write_text("{" if record == "damaged" else json.dumps({"port": port, "run": "a" * 32}),
                               encoding="utf-8")
     result = box.nerva("-p", "trial", "backup", "restore", box.archive, *CONFIRM)

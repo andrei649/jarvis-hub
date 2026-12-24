@@ -264,10 +264,17 @@ class HubClient:
             header = profile_endpoint.HEADER
             probe = urllib.request.Request(f"{self.base_url}/healthz",
                                            headers={header: "probe", "Cache-Control": "no-cache"})
-            with dial(probe, timeout=min(timeout, 5.0)) as response:
-                if response.headers.get(header) != self._profile_run:
-                    raise ProfileHubNotFound(409, "The hub does not match the selected profile. Check "
-                                             "NERVA_HUB_URL and restart the intended profile with this version.")
+            failed = None
+            try:
+                with dial(probe, timeout=min(timeout, 5.0)) as response:
+                    run = response.headers.get(header)
+            except urllib.error.HTTPError as exc:    # another program may have the port, and no /healthz
+                failed, run = exc, exc.headers.get(header) if exc.headers else None
+            if run != self._profile_run:
+                raise ProfileHubNotFound(409, "The hub does not match the selected profile. Check "
+                                         "NERVA_HUB_URL and restart the intended profile with this version.")
+            if failed is not None:
+                raise failed
             request.add_header(header, self._profile_run)
         return dial(request, timeout=timeout)
 
