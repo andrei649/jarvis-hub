@@ -233,6 +233,40 @@ def test_a_balance_that_may_be_a_debt_is_never_a_positive_figure(tmp_path, text)
     assert BALANCES_REFUSED[text] in str(refused.value)
 
 
+_WORDS = ("neg", "Schuld", "De plată", "în roșu", "Datorat băncii", "Ich schulde der Bank", "Долг", "N", "da", "(-)", "3 luni restanta")
+
+
+@pytest.mark.parametrize("column", ["Zorb", "Observatii", "Tip", "Status", "Categorie", "Banca", "Titular", ""])
+def test_words_beside_a_balance_that_are_not_understood_are_said_to_be_unread(tmp_path, column):
+    """Any of them could be a word for money owed, whatever the column is called."""
+    for word in _WORDS:
+        for text in (f"Cont;Sold;Moneda;{column}\nA1;1.250,00;RON;{word}\n",
+                     f"Cont;Sold;Moneda;{column}\nA1;1.250,00;RON;{word}\nA2;5,00;RON;Cont curent\nA3;6,00;RON;\n"):
+            rows, notes = _read(tmp_path, read_balances, text)
+            assert rows[0]["balance"] == 1250.0
+            unread = f'The "{column}" column is not read.' if column else "The unnamed column 4 is not read."
+            assert notes == [f"{unread} If it says that a balance is owed, that balance is not money in the account."], word
+
+
+def test_every_column_that_is_not_read_is_named_once(tmp_path):
+    _, notes = _read(tmp_path, read_balances, "Cont;Sold;Titular;Zorb;Banca\nA1;1,00;Ana Exemplu;neg;BT\nA2;2,00;Ana Exemplu;poz;BT\n")
+    assert "".join(notes).count('The "Titular" column, the "Zorb" column and the "Banca" column are not read. If one of them says') == 1
+    _, notes = _read(tmp_path, read_balances, "Cont;Sold;Moneda;Zorb\nA1;1,00;RON;-\nA2;2,00;RON;\n")
+    assert "".join(notes).startswith('The "Zorb" column is not read.')     # a dash beside empty cells may be a minus
+    many = ";".join(f"K{n}" for n in range(30))
+    _, notes = _read(tmp_path, read_balances, f"Cont;Sold;{many}\nA1;1,00;{';'.join(['neg'] * 30)}\n")
+    assert 'the "K3" column and 26 more columns are not read. If one of them says' in "".join(notes)
+
+
+@pytest.mark.parametrize("text", [
+    "Cont;Sold;Moneda;IBAN;Tip;Zorb;Data;Limita\nA1;1,00;RON;RO49 AAAA 1B31 0075 9384 0000;Cont curent;;2026-12-01;500,00\n",
+    "Cont;Sold;Moneda;Tip;Nr\nA1;1,00;RON;Economii;-\nA2;2,00;EUR;Disponibil;A-17\n",
+    "Cont;Sold;Moneda;Zorb\nA1;-1,00;RON;neg\nA2;0,00;RON;Schuld\n",
+])
+def test_a_column_that_cannot_make_money_a_debt_gets_no_note(tmp_path, text):
+    assert _read(tmp_path, read_balances, text)[1] == []
+
+
 # ── the same figures or a refusal, never other figures ────────────────────────
 
 #: Words that no list has, no name at all, and names that belong to another kind of column.

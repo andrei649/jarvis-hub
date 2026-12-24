@@ -159,6 +159,9 @@ _BALANCE_WORDS = frozenset({"sold", "solduri", "balance"})
 _BALANCE_KINDS = frozenset({"opening", "beginning", "closing", "initial", "final", "precedent", "anterior", "reportat",
                             "previous", "forward", "starting", "ending", "curent", "current", "disponibil",
                             "available", "contabil"})
+#: What an accounts export says beside a balance without saying that it is owed.
+_PLAIN_WORDS = _ACCOUNT_WORDS | _BALANCE_NAME | _BALANCE_KINDS | {
+    "economii", "savings", "checking", "depozit", "activ", "active", "personal", "de", "in"}
 _SUMMARY_WORDS = _TOTAL_WORDS | _BALANCE_WORDS | _BALANCE_KINDS | _CARD_WORDS | {
     "general", "generala", "grand", "overall", "net", "all", "toate", "account", "accounts", "cont", "conturi",
     "transactions", "tranzactii", "debit", "credit", "debitor", "creditor", "amount", "suma", "sume", "brought",
@@ -1740,18 +1743,31 @@ def _title_says_owed(title: str, cell: str, balance: float) -> bool:
 
 
 def _not_understood(header: list[str], rows: list, chosen: _Reading, taken: set[int]) -> list[str]:
-    """A note for a column of single words under a name that is not known: one of them could be
-    a word for an overdraft."""
-    if len(chosen.columns) > 1 or not any(value > 0 for value in chosen.values):
+    """A note that names each column with words beside a positive balance that this reader does
+    not know, under any column name: one of them could be a word for an overdraft."""
+    if len(chosen.columns) > 1:
+        return []                           # a column that gives the sign was found and read
+    beside = [cells for (_, cells), value in zip(rows, chosen.values, strict=True) if value > 0]
+    unread = [f"the {_named(header, at)}" for at in range(len(header)) if at not in taken and (
+        any(_unknown_words(cells[at]) for cells in beside)
+        or {cells[at].strip() for cells in beside} & {"-", "\u2212", "\u2013"} and any(not cells[at].strip() for _, cells in rows))]
+    if not unread:
         return []
-    known = {*_ACCOUNT, *_DATE, *_KIND, *_CATEGORY, *_FREE_TEXT, *_STATUS, "bank", "banca", "country", "tara", "produs", "product"}
-    for at, title in enumerate(header):
-        cells = {cells[at].strip() for _, cells in rows if cells[at].strip()}
-        if at not in taken and title.strip() and fold(title) not in known and cells and all(
-                re.fullmatch(r"[^\W\d]{2,}", cell) and fold(cell) not in _YES | _NO for cell in cells):
-            return [f"The {_named(header, at)} is not read. If it says that a balance is owed, that balance is not money in the "
-                    "account."]
-    return []
+    if len(unread) > 5:
+        unread[4:] = [f"{len(unread) - 4} more columns"]
+    shown = " and ".join(filter(None, (", ".join(unread[:-1]), unread[-1])))
+    says = "is not read. If it says" if len(unread) == 1 else "are not read. If one of them says"
+    return [f"{shown[0].upper()}{shown[1:]} {says} that a balance is owed, that balance is not money in the account."]
+
+
+def _unknown_words(cell: str) -> bool:
+    """Whether a cell says something that is not an amount, a date, a reference with digits, a
+    currency, or a plain word for an account and its balance."""
+    if _blank(cell) or _number_cell(cell) or _date_cell(cell) or _currency_code(cell) or _mark(cell) or _OWED.search(fold(cell)) or (
+            re.fullmatch(r"[A-Z]{2}\d{2}[A-Z0-9]{8,30}", re.sub(r"\s", "", cell).upper(), re.ASCII)):
+        return False
+    words = [word for chunk in cell.split() if not re.search(r"\d", chunk) for word in re.findall(r"\w+", chunk) or [chunk]]
+    return any(fold(word) not in _PLAIN_WORDS for word in words)
 
 
 def _account_totals(accounts: list[dict], lines: list[int], name: str) -> None:
