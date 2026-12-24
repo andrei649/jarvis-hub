@@ -22,7 +22,7 @@ With the page's start script made unreachable, all five tests failed and the com
 
 ## On GitHub
 
-Before the first test, the full HUD E2E job needed 48 s in run 51456999578 and 43 s in run 49020689101
+Before the first test, the full HUD E2E job needed 48 s in run 51456999578 and 45 s in run 49020689101
 (checkout, Python packages, `npm ci`, Chromium with its system packages; caches were warm). That and the table
 above suggest a whole job of one and a half to two minutes. It is an estimate, not a measurement.
 

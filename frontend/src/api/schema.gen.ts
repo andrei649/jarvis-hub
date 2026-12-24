@@ -5918,7 +5918,8 @@ export interface paths {
         /**
          * Design Manifest
          * @description The HUD design-system manifest: tokens (base + per-variant) + the
-         *     component-class inventory, parsed live from `frontend/src/styles.css`.
+         *     component-class inventory, parsed live from the stylesheets in `frontend/src`,
+         *     and which look an install starts with.
          */
         get: operations["design_manifest_api_design_manifest_get"];
         put?: never;
