@@ -311,8 +311,7 @@ _REFUSALS_BY_KIND: dict[str, tuple[str, ...]] = {
     # the control gate are read before anything stops. Model control and keep-awake run at
     # their own callers.
     "host.control": ("edit_not_supported", "not_requested", "payload_changed", "hub_applies_restart",
-                     "estop_engaged", "kill_switch_engaged", "kernel_denied", "kernel_unavailable",
-                     "action_running", "manual"),
+                     "estop_engaged", "kill_switch_engaged", "kernel_denied", "action_running", "manual"),
     # tool.rpc — the coordinator's image-only gate, ToolRPCServer.execute (allowlist,
     # H506 class binding, trusted execution, kernel), the image dispatcher's cloud
     # routing guard and the local image runtime's own guard BEFORE the backend request
