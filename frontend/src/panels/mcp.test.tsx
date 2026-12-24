@@ -434,6 +434,26 @@ describe('MCP panel', () => {
     await waitFor(() => expect(relayed).toEqual({ state: 'st', binding: 'bind-1', code: 'c1' }));
   });
 
+  it('says in the hub\'s words why a sign-in did not start or finish (H550)', async () => {
+    const refused = (error, message) => ({ status: 400, body: { error, message } });
+    let starts = refused('client_document_unusable', 'the document at https://id.example.test/c.json cannot be read');
+    hub((url, method) => {
+      if (url.includes('/oauth/start')) return starts;
+      if (url.includes('/oauth/callback')) return refused('client_document_refused', 'Start again: Nerva registers itself there instead');
+      return base(url, method);
+    });
+    vi.spyOn(window, 'open').mockReturnValue(null);
+    render(<McpPanel />);
+    fireEvent.click(await screen.findByRole('button', { name: 'sign in' }));
+    expect(await screen.findByText(/sign-in not started · the document at .* cannot be read/)).toBeTruthy();
+    starts = { status: 200, body: { ok: true, authorization_url: 'https://auth.example.test/authorize?x=1',
+      state: 'st', binding: 'bind-1', as_host: 'auth.example.test', server_origin: 'https://mcp.example.test:443' } };
+    fireEvent.click(screen.getByRole('button', { name: 'sign in' }));
+    fireEvent.change(await screen.findByLabelText(/Paste the address it ended on/), { target: { value: 'http://127.0.0.1:47123/callback?error=invalid_client&state=st' } });
+    fireEvent.click(screen.getByRole('button', { name: 'finish sign-in' }));
+    expect(await screen.findByText(/not signed in · Start again: Nerva registers itself there instead/)).toBeTruthy();
+  });
+
   it('reads only well-formed deep links', () => {
     expect(deepLinkRequest('?install=linear')).toEqual({ name: 'linear' });
     expect(deepLinkRequest('?install=../x')).toBeNull();

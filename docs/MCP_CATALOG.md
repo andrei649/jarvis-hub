@@ -295,7 +295,7 @@ For a remote server that requires it (`auth: oauth`), press **sign in** (or `ner
      client_secret}`; the secret goes to the secret store);
   2. a document you published about your hub, where the server takes one ([below](#one-identity-for-every-server));
   3. dynamic client registration (RFC 7591) when the server offers it, as a public client, remembered per
-     redirect address.
+     redirect address. When the server answers `invalid_client` to it, the next try registers a new one.
 - **The flow.** Authorization code with PKCE (S256), a random state and the server URL as the
   RFC 8707 resource. At most 8 sign-ins wait at once, each for 5 minutes.
 - **Tokens.** In the secret store (`mcp.oauth.<server>.*`), never in settings or the config. The
@@ -339,8 +339,23 @@ secret. Put it at that address, then save the setting. Everybody who runs the pa
 use an address only you can change.
 
 At each sign-in the hub reads the page first. When it is missing, names another address, or does not list the
-return address, the hub registers as before, or says what is wrong where the server has no registration. When the
-server refuses the document, the next try registers instead. `nerva mcp login` listens at the port the document names.
+return address, the hub registers as before, or says what is wrong where the server has no registration.
+`nerva mcp login` listens at the port the document names (27891). When another program holds that port it uses a free
+one, which works only where the server registers clients; otherwise it says that the port is in use.
+
+When the server tells the hub that it does not take the document (`invalid_client`, `unauthorized_client`,
+`invalid_request` or `invalid_client_metadata`, on the way back from its sign-in page or when the code is exchanged),
+the next try registers instead, if the server registers clients. That lasts until you run `nerva mcp logout <server>`,
+remove the server or change the document's address. A server without registration is offered the document again.
+
+A server may show the refusal only on its own page and never send the browser back, or answer with a general error.
+The hub cannot tell that the document is the reason, and offers it again. Clear the setting and sign in once more: the
+hub then registers, where the server allows it. The setting is one for all servers. You can put it back after that; the
+sign-in you made keeps working, and the next one to that server names the document again.
+
+```
+nerva config set mcp.client_metadata_url ""
+```
 
 ### When the browser is not on the hub's machine (H692)
 

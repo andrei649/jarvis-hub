@@ -731,7 +731,8 @@ class _Hub:
         if r.status_code >= 400:
             from agents.cli.client import HubError
 
-            raise HubError(r.status_code, r.json().get("error", ""))
+            raise HubError(r.status_code, r.json().get("error", ""), code=r.json().get("error", ""),
+                           message=r.json().get("message"))
         data = r.json()
         if path.endswith("/oauth/start") and self.on_start:
             self.on_start(data)

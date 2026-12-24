@@ -113,7 +113,9 @@ def run(ns: argparse.Namespace, ctx) -> int:
 
         return in_its_words(lambda: _install(ns, ctx, client))
     if action == "login":
-        return _login(ns, ctx, client)
+        from .mcp_manage import in_its_words
+
+        return in_its_words(lambda: _login(ns, ctx, client))
     from . import mcp_manage
 
     if action in mcp_manage.ACTIONS:
@@ -324,7 +326,12 @@ class _OneShot(http.server.BaseHTTPRequestHandler):
         return
 
 
+#: The hub's refusals of a return address that neither the owner's document nor a registration names.
+_NEEDS_THE_KNOWN_PORT = frozenset({"client_document_unusable", "client_registration_unavailable"})
+
+
 def _login(ns, ctx, client) -> int:
+    from .client import HubError
     from .nerva import EXIT_FAILED, EXIT_OK
 
     handler = type("OneShot", (_OneShot,), {"result": {}, "done": threading.Event(), "expected": ""})
@@ -332,7 +339,7 @@ def _login(ns, ctx, client) -> int:
     status = client.get(path)
     status = status if isinstance(status, dict) else {}
     pin = status.get("redirect_pin")
-    host, wanted = "127.0.0.1", int(ns.port or 0)
+    host, wanted, taken_from_hub = "127.0.0.1", int(ns.port or 0), False
     if isinstance(pin, str) and pin:
         # The vendor accepts exactly this address (localhost and 127.0.0.1 differ to it).
         parts = urlsplit(pin)
@@ -342,7 +349,7 @@ def _login(ns, ctx, client) -> int:
         for known in status.get("loopback_redirects") or []:
             parts = urlsplit(str(known))
             if parts.port and parts.path == "/callback":
-                host, wanted = parts.hostname or "127.0.0.1", parts.port
+                host, wanted, taken_from_hub = parts.hostname or "127.0.0.1", parts.port, True
                 break
     server, reason = None, ""
     for port_try in dict.fromkeys([wanted, 0] if not pin else [wanted]):
@@ -360,8 +367,16 @@ def _login(ns, ctx, client) -> int:
         host = "127.0.0.1"
     redirect = f"http://{host}:{port}/callback"
     try:
-        start = client.post(f"/api/admin/mcp/{quote(ns.server, safe='')}/oauth/start",
-                            {"redirect": "loopback", "redirect_uri": redirect})
+        try:
+            start = client.post(f"/api/admin/mcp/{quote(ns.server, safe='')}/oauth/start",
+                                {"redirect": "loopback", "redirect_uri": redirect})
+        except HubError as exc:
+            if port == wanted or not taken_from_hub or exc.code not in _NEEDS_THE_KNOWN_PORT:
+                raise
+            # The document may be right: what the server cannot take is the other port.
+            ctx.err.write(f"the browser has to return to 127.0.0.1:{wanted}, and that port cannot be opened here "
+                          f"({_clean(reason)}): close the program that uses it, then try again\n")
+            return EXIT_FAILED
         if not isinstance(start, dict) or not start.get("authorization_url"):
             ctx.err.write("unexpected reply from the hub: no sign-in address\n")
             return EXIT_FAILED

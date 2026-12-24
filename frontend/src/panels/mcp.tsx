@@ -276,7 +276,7 @@ function SignIn({ name, oauth, onChanged, next = 'press connect' }: { name: stri
     setMsg(null);
     apiPost(`/api/admin/mcp/${encodeURIComponent(name)}/oauth/start`, { redirect: 'hub' }, { admin: true })
       .then((r: any) => { setStart(r); try { window.open(r.authorization_url, '_blank', 'noopener'); } catch { /* the link is shown */ } })
-      .catch((err: any) => setMsg(`sign-in not started · ${fail(err)}`));
+      .catch((err: any) => setMsg(`sign-in not started · ${said(err)}`));
   };
   const relay = () => {
     let url: URL;
@@ -287,7 +287,7 @@ function SignIn({ name, oauth, onChanged, next = 'press connect' }: { name: stri
     apiPost(`/api/admin/mcp/${encodeURIComponent(name)}/oauth/callback`,
       { state, binding: start.binding, ...(code ? { code } : {}), ...(error ? { error } : {}), ...(iss !== null ? { iss } : {}) }, { admin: true })
       .then(() => { setStart(null); setPasted(''); setMsg(`signed in · ${next}`); onChanged(); })
-      .catch((err: any) => setMsg(`not signed in · ${fail(err)}`));
+      .catch((err: any) => setMsg(`not signed in · ${said(err)}`));
   };
   // While a sign-in waits, ask the hub every few seconds whether the browser came back.
   useEffect(() => {
