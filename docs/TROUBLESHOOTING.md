@@ -250,7 +250,7 @@ A key is named and not sent when:
 
 | Row `provider_keys` | Cause | Fix |
 |---|---|---|
-| `failing:2` | that many keys were refused or got no answer (a key that two lines read counts once); the command exits 1 | follow the `do:` line under each |
+| `failing:2` | that many keys were refused or got no answer; the command exits 1. Two providers that read one variable count once; one key saved under two names counts twice, because both names need the new key | follow the `do:` line under each |
 | `unverified:1` / `not_checkable:1` | nothing failed, but that many keys were not judged | read the line; the first real use is the test |
 | `hub_down` / `hub_not_ready` / `hub_url_invalid` / `hub_unreachable` | the running hub asks the providers, and it could not be reached | step 2 of the [recovery sequence](#recovery-sequence). `nerva config env --credentials` lists which keys are set without the hub |
 | `local_hub_required` | `NERVA_HUB_URL` points at another computer | run the command on the hub's computer: the admin token does not leave it |

@@ -13,8 +13,9 @@ prompt, a search, speech, an image or a video. An address the owner set gets a s
 with no key, since an open one proves nothing. A key goes only to the provider it is known
 to be for: a name several hosts read is asked about at the provider the owner chose or
 typed it for (the rule of ``integrations_setup._may_probe``), a role's key at that role's
-own address (``role_keys``). A key that two rows read is asked about in one of them, and the
-other (``same_key``) says which, so it is counted once.
+own address (``role_keys``). A variable that two providers read is asked about in one row, and
+the other (``same_key``) says which, so it is counted once. One key saved under two names has a
+row for each, because each needs the new key; roles that share an address and a key ask once.
 
 Row: ``table`` · ``provider`` · ``display_name`` · ``key_name`` (the variable, never its
 value) · ``key_index`` / ``key_count`` (a rotation pool has several) · ``verdict``
@@ -574,6 +575,15 @@ async def _role_rows(force: bool) -> list[dict]:
     from .role_keys import role_keys
 
     keys = await asyncio.to_thread(role_keys)
+    asked: dict[tuple, asyncio.Future] = {}
+
+    def ask(item) -> asyncio.Future:
+        """The same key at the same address is sent once, however many roles hold it."""
+        where = (item.provider, item.request_url, item.key)
+        if where not in asked:
+            asked[where] = asyncio.ensure_future(_bounded(
+                provider_probe.probe_at(item.provider, item.request_url, item.key, force=force), item.role))
+        return asked[where]
 
     async def one(item) -> dict:
         def row(verdict, message, action="", **facts):
@@ -585,8 +595,7 @@ async def _role_rows(force: bool) -> list[dict]:
             return row("not_configured", "no key of its own is set")
         if item.why_not:
             return row("not_checkable", f"{item.why_not}; nothing was sent")
-        result = await _bounded(provider_probe.probe_at(item.provider, item.request_url, item.key, force=force),
-                                item.role)
+        result = await ask(item)
         verdict, status = str(result.get("verdict") or "error"), result.get("status_code")
         code = f" (HTTP {status})" if status else ""
         address = "check that it runs and that the address set for this role is right"

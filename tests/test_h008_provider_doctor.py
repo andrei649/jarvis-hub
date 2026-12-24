@@ -492,6 +492,8 @@ def test_a_key_that_may_not_list_models_is_not_a_failed_key(
         "status": "PERMISSION_DENIED", "message": "Your API key was reported as leaked."}}),
     ("OPENAI_API_KEY", "openai-responses", "api.openai.com", 403, {"error": {
         "code": "unsupported_country_region_territory", "message": "Country, region, or territory not supported"}}),
+    ("GEMINI_API_KEY", "gemini", "generativelanguage.googleapis.com", 403, {"error": {
+        "code": 403, "status": "PERMISSION_DENIED", "message": "The caller does not have permission"}}),
     ("ANTHROPIC_API_KEY", "anthropic", "api.anthropic.com", 403, {"error": "PROVIDER-BODY-SENTINEL"}),
 ])
 def test_a_403_about_the_whole_key_or_account_is_still_a_failure(
@@ -886,6 +888,20 @@ ROLES = {
         "JARVIS_ROLE_APPROVAL_JUDGE_ALLOW_REMOTE": "true",
         "JARVIS_ROLE_APPROVAL_JUDGE_BASE_URL": "https://role.example/v1"}),
 }
+
+
+def test_two_roles_with_one_key_at_one_address_ask_once_and_both_say_what_to_replace(hub, monkeypatch, capsys):
+    for role in ("vision", "video"):
+        name, setup = ROLES[role]
+        for key, value in {name: BAD, **setup}.items():
+            monkeypatch.setenv(key, value)
+    code, check, rows = ask(capsys, hub)
+    assert [f"{r.method} {r.url}" for r in hub.providers.requests if "authorization" in r.headers] == [
+        "GET https://role.example/v1/models"]
+    assert (code, check["reason"]) == (1, "failing:2")
+    for role in ("vision", "video"):
+        row = one(rows, role, "role")
+        assert row["state"] == "failed" and ROLES[role][0] in row["action"]
 
 
 @pytest.mark.parametrize("role", list(ROLES))

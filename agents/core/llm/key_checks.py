@@ -34,9 +34,10 @@ INCOMPLETE = frozenset({400, 422})
 #: keys, xAI's endpoint lists, Anthropic, LiteLLM, Portkey) …
 _THIS_READ = re.compile(r"missing (required )?scope|insufficient[ _-]permission|not allowed to call this route"
                         r"|not have (enough |the |sufficient |required )*permission", re.IGNORECASE)
-#: … and what it says, sometimes in the same body, when the key or its account can do nothing.
-_WHOLE_KEY = re.compile(r"block|disabl|suspend|leak|credit|subscription|billing|countr|region|territor|denied access",
-                        re.IGNORECASE)
+#: … and what it says, sometimes in the same body, when the key or its account can do nothing. The last one is
+#: Google's bare sentence, which names no scope: mostly the key belongs to another project.
+_WHOLE_KEY = re.compile(r"block|disabl|suspend|leak|credit|subscription|billing|countr|region|territor|denied access"
+                        r"|the caller does not have permission(?! to )", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
