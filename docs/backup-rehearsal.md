@@ -27,7 +27,9 @@ Use `nerva profile start`. It does not pass on the variables of your shell, so a
 
 The command prints what it left out, by name and never by value: the channels' keys and allowed ids, wherever they were kept, your owner chat and the named chats, the people who may write to the hub, and account sign-ins such as Google. To let the copy send, give it a test bot of its own. Do not use the bot of the original, because two hubs cannot read one bot.
 
-The rest is as it was. Model keys work and can cost money, saved approvals and MCP servers stay, and so does what your conversations say. Paths into the original's folder in the settings, `.env` and jobs now lead into the copy's, and the command names other files that still have one. Folders outside the profile are shared with the original, so a job that you resume can change files there. The copy's hub still does its own housekeeping and checks of this computer.
+The default profile reads its `.env` from outside its own folder, so a copy of it has none. The command says so. Put the model keys that a job needs in the copy's own `.env`, and `JARVIS_SECRET_KEY` and `JARVIS_AUDIT_KEY` if the original sets them there: without the first the copy cannot open its saved keys. Leave the channels' keys out.
+
+The rest is as it was. Model keys that are in the copy work and can cost money, saved approvals and MCP servers stay, and so does what your conversations say. Paths into the original's folder in the settings, `.env` and jobs now lead into the copy's, and the command names other files that still have one. Folders outside the profile are shared with the original, so a job that you resume can change files there. The copy's hub still does its own housekeeping and checks of this computer.
 
 `nerva profile delete trial` removes the copy.
 

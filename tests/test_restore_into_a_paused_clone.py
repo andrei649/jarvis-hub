@@ -46,6 +46,7 @@ from agents.core.paths import data_root
 from agents.core.secrets import SecretStore
 from agents.core.security.secret_sources.registry import ExternalSecretSources
 from agents.core.session_meta import default_store
+from agents.core.workflows.pending_queue import WorkflowPendingQueue
 CHAT, TOKEN, KEPT_KEY, DUE_IN = json.loads(sys.argv[1])
 root = data_root()
 (root / ".env").write_text(
@@ -107,6 +108,7 @@ queue._conn.commit()
 queue.close()
 default_store().set_meta("loop:s1", json.dumps({"prompt": "again", "status": "active", "interval_seconds": 60,
                                                 "next_due_at": 1.0}))
+WorkflowPendingQueue().enqueue("weekly", "x", now=1.0)
 cp = CheckpointManager(); cp.initialize()
 cp._conn.execute("INSERT INTO sessions (id, agent_id, started_at) VALUES ('s1','jarvis','2026-01-01')")
 instance = cp._conn.execute("SELECT instance_id FROM sessions WHERE id='s1'").fetchone()[0]
@@ -238,6 +240,7 @@ def test_the_command_says_what_it_paused_and_what_it_left_out(made):
         assert item in said, said
     assert CHAT not in said and "fixture-of" not in said          # names, never values
     assert "nerva profile start trial --port PORT" in said
+    assert "default profile" not in said                  # this one keeps its .env in its own folder
 
 
 def test_no_channel_key_or_owner_chat_is_in_the_clone_and_the_rest_is(made):
@@ -277,6 +280,8 @@ def test_nothing_queued_in_the_original_is_open_in_the_clone(made):
     assert (loop["status"], loop["paused_reason"]) == ("paused", REASON)
     hooks = json.loads((root / "hooks" / "hooks.json").read_text(encoding="utf-8"))["hooks"]
     assert [hook["status"] for hook in hooks] == ["disabled"]
+    assert (made.root("work") / "workflows" / "pending.json").is_file()
+    assert not (root / "workflows" / "pending.json").exists() and "workflows/pending.json" in made.said
     assert "Mine" in (root / "souls" / "stark" / "HEARTBEAT.before-trial.md").read_text(encoding="utf-8")
 
 
@@ -363,13 +368,22 @@ def test_the_stored_keys_are_read_with_the_key_the_profile_keeps_in_its_own_env(
     assert os.environ["JARVIS_SECRET_KEY"] == "the key of the profile that runs the command"
 
 
-def test_the_default_profile_is_cloned_without_a_change_to_it(made):
+def test_the_default_profile_is_cloned_without_a_change_to_it(made, monkeypatch):
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "2:only-in-the-shared-env")     # as the command loads that file
     before = {path.name for path in made.default.iterdir()}
     try:
-        shutil.copytree(made.root("work"), made.default, dirs_exist_ok=True, ignore=shutil.ignore_patterns("backups"))
+        shutil.copytree(made.root("work"), made.default, dirs_exist_ok=True,
+                        ignore=shutil.ignore_patterns("backups", ".env"))
+        with contextlib.closing(sqlite3.connect(made.default / "settings.db")) as conn:
+            conn.execute("UPDATE settings SET value=? WHERE key='quick_commands'", ('{"b": "2:only-in-the-shared-env"}',))
+            conn.commit()
         archive = made.json("backup", "create")["archive"]
         original = fingerprint(made.default)
-        made.ok("backup", "restore-clone", archive, "--profile", "first")
+        said = made.ok("backup", "restore-clone", archive, "--profile", "first")
+        # Its hub reads the .env beside the checkout or in the data home, neither of them in this folder.
+        assert "the .env of the default profile is not in the copy" in said
+        assert str(made.root("first") / ".env") in said and "JARVIS_SECRET_KEY" in said
+        assert "commands.quick_commands (it repeats" in said and "only-in-the-shared" not in said
         assert fingerprint(made.default) == original
         assert {row[0] for row in _rows(made.root("first"), "autonomy/jobs.db",
                                         "SELECT paused_reason FROM jobs")} == {REASON}

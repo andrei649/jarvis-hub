@@ -57,6 +57,7 @@ _FILES = {
     "channel_reliability.db": "what it sent to channels",
     "channel_inbox.json": "messages that came through channels",
     "voice_modes.json": "voice choices per chat",
+    "workflows/pending.json": "workflow runs that waited for their turn",
     "room_peers_keys.json": "its rooms' keys to other hubs",
     "tokens": "account sign-ins: sign in again in the copy",
     "security/nous-auth.sqlite3": "the Nous sign-in",
@@ -73,6 +74,8 @@ class Report:
     moved: list[str] = field(default_factory=list)
     #: What the administrator's file gives every profile, this one too.
     still_there: list[str] = field(default_factory=list)
+    #: The original is the default profile and its hub's ``.env`` was not in its folder.
+    env_outside: bool = False
 
 
 def restore(environ: Mapping[str, str], archive: str, name: str) -> dict:
@@ -85,8 +88,10 @@ def restore(environ: Mapping[str, str], archive: str, name: str) -> dict:
 
     def adapt(root: Path) -> None:
         try:
+            moved = _Paths(root, profiles_root(install_root(environ)) / name)
+            report.env_outside = not moved.of_named_profile and not (root / ".env").is_file()
             with _own_keys(root):
-                _hold(root, report, _Paths(root, profiles_root(install_root(environ)) / name))
+                _hold(root, report, moved)
                 atomic_write_json(root / DESCRIPTION_FILE, {"description": f"trial copy, made from {source.name}"[:200]})
                 profile_lifecycle.record_in(root, "profile_cloned",
                                             f"profile {name}: a trial copy, {len(report.paused)} item(s) paused")
@@ -97,7 +102,7 @@ def restore(environ: Mapping[str, str], archive: str, name: str) -> dict:
     # A plain archive says nothing about who made it: only one in this profile's own backups counts.
     done = profile_lifecycle.import_archive(environ, source, name, adapt=adapt, plain=own is not None)
     return {**done, "archive": source.name, "reason": REASON, "paused": report.paused, "left_out": report.left_out,
-            "moved": report.moved, "still_there": report.still_there}
+            "moved": report.moved, "still_there": report.still_there, "env_outside": report.env_outside}
 
 
 class _Paths:
@@ -105,6 +110,8 @@ class _Paths:
 
     def __init__(self, root: Path, home: Path) -> None:
         old = str(json.loads((root / backup._MANIFEST_NAME).read_text(encoding="utf-8")).get("source_root") or "")
+        folders = re.split(r"[\\/]+", old.rstrip("\\/"))          # <installation>-profiles/<name>, on any system
+        self.of_named_profile = len(folders) > 1 and folders[-2].casefold().endswith("-profiles")
         spelled = {old: str(home), json.dumps(old)[1:-1]: json.dumps(str(home))[1:-1], old.replace("\\", "/"): home.as_posix()}
         # A folder whose name only starts like it (.../work-2, the profiles beside the default one) is another.
         self._changes = [(re.compile(rf"(?<![\w.-]){re.escape(before)}(?![\w-])"), after)
@@ -124,6 +131,10 @@ def _hold(root: Path, report: Report, moved: _Paths) -> None:
     _agent_heartbeats(root, report)
     _hooks(root, report)
     values = _Values()
+    if report.env_outside:                       # the command has loaded that file (backup.load_hub_keys)
+        for key, value in os.environ.items():
+            if _CHANNEL.search(key):
+                values.add(value)
     _settings_of_channels(root, report, values)
     _env_files(root, report, values, moved)
     _stored_keys(root, report, values)

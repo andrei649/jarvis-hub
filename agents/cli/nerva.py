@@ -5059,7 +5059,13 @@ def _backup_clone(ns: argparse.Namespace, ctx: Context) -> int:
     _rows(ctx, "left out", done["left_out"])
     _rows(ctx, "pointed into the original's folder, and now into the copy's", done["moved"])
     _rows(ctx, "still there, because the administrator's file sets it for every profile", done["still_there"])
-    ctx.say("Model keys, saved approvals, MCP servers and links to folders outside the profile are as they were.")
+    ctx.say("The rest of the original's folder is as it was: saved model keys, approvals, MCP servers and links to "
+            "folders outside it.")
+    if done["env_outside"]:
+        ctx.say("But the .env of the default profile is not in the copy, because it is not in that folder. Put what a "
+                f"job needs from it, such as a model key, in {Path(done['data_root']) / '.env'}. If it sets "
+                "JARVIS_SECRET_KEY or JARVIS_AUDIT_KEY, copy those too: without them the copy cannot open its saved "
+                "keys or continue its audit log. Leave the channels' keys out.")
     _say_old_paths(ctx, done)
     ctx.say(f"start it with: nerva profile start {done['name']} --port PORT")
     ctx.say(f"then try one job: nerva -p {done['name']} jobs resume ID")
