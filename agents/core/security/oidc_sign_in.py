@@ -116,13 +116,19 @@ def _say_once(problem: str) -> None:
         logger.warning("sign-in with an identity provider is off: %s", problem)
 
 
+def _mailbox(address: str) -> str:
+    """How an e-mail address is compared: only A to Z have a small form. Unicode folding would
+    make another person's ``boſs@`` or ``boß@`` the owner's ``boss@``."""
+    return address.lower() if address.isascii() else address
+
+
 def provider() -> Provider | None:
     """The provider the owner set up, or None; an incomplete setting is said once in the log."""
     issuer = env_str("JARVIS_OIDC_ISSUER").strip()
     if not issuer:
         return None
     client_id = env_str("JARVIS_OIDC_CLIENT_ID").strip()
-    owners = tuple(entry.casefold() if "@" in entry else entry for entry in env_list("JARVIS_OIDC_OWNER"))
+    owners = tuple(_mailbox(entry) if "@" in entry else entry for entry in env_list("JARVIS_OIDC_OWNER"))
     if not client_id or not owners:
         _say_once("JARVIS_OIDC_CLIENT_ID and JARVIS_OIDC_OWNER must be set too")
         return None
@@ -312,11 +318,14 @@ def _owner(current: Provider, claims: dict) -> str:
     if subject in current.owners and "@" not in subject:
         return current.credential(subject)
     if isinstance(email, str) and claims.get("email_verified") is True:
-        email = email.strip().casefold()
+        email = _mailbox(email.strip())
         if "@" in email and email in current.owners:
             return current.credential(email)
+    way = ("A name with an @ counts only as an e-mail address that the provider verified: its ID token must "
+           "say email_verified, or the provider must use another subject." if "@" in subject
+           else "If it is yours, add that to NERVA_OIDC_OWNER on the hub.")
     raise SignInFailed("refused", "This account is not the owner of this hub. To the identity provider it is "
-                                  f"“{subject}”. If it is yours, add that to NERVA_OIDC_OWNER on the hub.")
+                                  f"“{subject}”. {way}")
 
 
 # ── the ID token ─────────────────────────────────────────────────────────────────────

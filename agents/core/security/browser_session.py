@@ -55,8 +55,8 @@ Workspace session (``agents/core/workspace/auth.py``) cut down to the single own
   are untouched by any lockout.
 * **Cost.** Session lookups are cached in memory for :data:`CACHE_SECONDS` (dropped on
   sign-out), malformed cookie values never reach the database, and only user-initiated
-  requests (writes, and the HUD's session read) count toward the idle clock — polling
-  and WebSocket loops do not keep a session alive.
+  requests (writes, and the HUD's session read) count toward the idle clock — polling,
+  WebSocket loops and the tickets that open them again do not keep a session alive.
 
 Loopback behaviour does not change: with no admin credential configured, a direct
 loopback caller is still the owner without signing in, and nothing here runs for it.
@@ -95,6 +95,9 @@ PAGE_ORIGIN_HEADER = "x-nerva-page-origin"
 #: provider's redirect back is a cross-site navigation, which a ``Strict`` cookie would miss.
 FLOW_COOKIE = "nerva_signin"
 MUTATING_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+#: Writes that a page makes by itself whenever its live connection has to open again (H159). They
+#: need the CSRF token like any write, and are no sign that somebody is there.
+_UNATTENDED = ("/api/kanban/events/ticket", "/api/hermes/ws/ticket")
 
 ABSOLUTE_SECONDS = 7 * 86400
 IDLE_SECONDS = 24 * 3600
@@ -575,7 +578,8 @@ def session_state(request, credential_valid, *, touch: bool | None = None,
     elif token:
         store = get_session_store()
         if touch is None:
-            touch = _method(request) in MUTATING_METHODS
+            path = (getattr(request, "scope", None) or {}).get("path") or ""
+            touch = _method(request) in MUTATING_METHODS and not path.endswith(_UNATTENDED)
         session = store.resolve(token, touch=touch)
         if session is not None and not credential_valid(session["cred_hash"]):
             store.revoke(session["id_hash"])

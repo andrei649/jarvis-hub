@@ -253,6 +253,22 @@ def test_signing_out_ends_the_codes_that_browser_asked_for():
     assert _use(_browser(PHONE), code).status_code == 401
 
 
+@pytest.mark.parametrize("everywhere", [False, True])
+def test_a_code_given_out_while_the_owner_signs_out_does_not_work_either(monkeypatch, everywhere):
+    laptop, write = _signed_in()
+    store, late = bs.get_session_store(), []
+    name = "revoke_all" if everywhere else "revoke"
+    real = getattr(store, name)
+
+    def meanwhile(*args):       # another request of this browser, let in just before the session ends
+        late.append(_code(laptop, write))
+        return real(*args)
+    monkeypatch.setattr(store, name, meanwhile)
+    path = "/api/auth/logout-all" if everywhere else "/api/auth/logout"
+    assert laptop.post(path, headers=write).status_code == 200
+    assert len(late) == 1 and _use(_browser(PHONE), late[0]).status_code == 401
+
+
 def test_a_code_never_makes_a_session_outlive_the_one_it_came_from():
     laptop, write = _signed_in()
     ends = laptop.get("/api/auth/session").json()["expires_at"]
@@ -330,6 +346,24 @@ def test_an_upgrade_with_two_tickets_or_a_ticket_and_a_token_is_refused(name):
     assert not _opens(c, name, ["nerva-ticket." + _ticket(c, name, owner)])     # without the socket's protocol
     for rubbish in ("", "x", "f" * 64, "f" * 5000):
         assert not _opens(c, name, _with(name, rubbish))
+
+
+@pytest.mark.parametrize("name", SOCKETS)
+def test_an_idle_page_that_opens_its_socket_again_does_not_keep_the_session_alive(name):
+    """The page asks for a ticket at every reconnect, with nobody there; a click still counts."""
+    c, write = _signed_in()
+    store = bs.get_session_store()
+    with store._lock:
+        store._conn.execute("UPDATE sessions SET last_seen_at = last_seen_at - 7200")
+        store._cache.clear()
+
+    def seen():
+        return store._conn.execute("SELECT last_seen_at FROM sessions").fetchone()[0]
+    idle_since = seen()
+    assert _opens(c, name, _with(name, _ticket(c, name, write)))
+    assert seen() == idle_since
+    _code(c, write)
+    assert seen() > idle_since
 
 
 def test_a_box_without_any_token_keeps_working_on_its_own_machine_and_has_no_code_to_give(monkeypatch):

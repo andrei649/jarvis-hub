@@ -166,10 +166,11 @@ Authelia, Authentik or Keycloak. It is off until you set it up:
 Only the accounts in `NERVA_OIDC_OWNER` get in, each as the owner; everybody else at that provider
 is refused. An e-mail address counts only when the provider says in the ID token that it verified
 it. Some, such as Authelia by default, leave it out: the refusal page then shows the account's
-subject, which you can put in `NERVA_OIDC_OWNER` instead. Take the account out and restart, and its
-sessions on the hub end; signing out at the provider alone does not end them. The hub keeps nothing
-the provider sends. It asks the provider only when somebody signs in, over `https` (`http` only for
-a provider on the same machine), and the provider may be in your own network.
+subject, which you can put in `NERVA_OIDC_OWNER` instead (one with an @ in it counts only as a
+verified e-mail address). Take the account out and restart, or use **SIGN OUT EVERYWHERE**, and its
+sessions on the hub end; signing out at the provider, or rotating the owner token, does not end them.
+The hub keeps nothing the provider sends. It asks the provider only when somebody signs in, over
+`https` (`http` only for a provider on the same machine), and the provider may be in your own network.
 
 The live connections of a page (the Kanban board, the Hermes runtime, two-way chat) open with a
 ticket that works once, within 30 seconds. The owner token is never in the list of protocol names,

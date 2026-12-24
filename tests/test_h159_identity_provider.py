@@ -231,6 +231,36 @@ def test_nobody_else_at_the_provider_becomes_the_owner(idp, extra):
     assert "<b>x" not in answer.text
 
 
+def test_an_address_that_only_looks_like_the_owners_is_another_account(idp, monkeypatch):
+    """Unicode folds the long s and the sharp s onto plain letters; a mailbox does not."""
+    monkeypatch.setenv("JARVIS_OIDC_OWNER", "Boss@example.com")
+    idp.sub = "somebody"
+    for address, status in (("bo\u017fs@example.com", 403), ("bo\u00df@example.com", 403), ("BOSS@example.com", 303)):
+        idp.extra = {"email": address, "email_verified": True}
+        c = _browser()
+        assert _back(c, idp.sign_in(_start(c))).status_code == status, address
+
+
+def test_the_refusal_does_not_send_the_owner_after_a_setting_that_cannot_work(idp, monkeypatch):
+    """Some providers use the address as the subject, which a person there may have chosen."""
+    idp.sub = "me@corp.example"
+    monkeypatch.setenv("JARVIS_OIDC_OWNER", "me@corp.example")
+    c = _browser()
+    answer = _back(c, idp.sign_in(_start(c)))
+    _refused(answer, 403, "not the owner", c)
+    assert "add that" not in answer.text and "email_verified" in answer.text
+
+
+def test_rotating_the_owner_token_leaves_these_sessions_and_signing_out_everywhere_ends_them(idp, hub):
+    """docs/PHONE_ACCESS.md says so: they stand on the provider's account, not on the token."""
+    c = _browser()
+    assert _back(c, idp.sign_in(_start(c))).status_code == 303
+    fresh = hub.rotate("admin")
+    assert c.get("/api/auth/session").json()["signed_in"] is True
+    assert _browser(STRANGER).post("/api/auth/logout-all", headers={"X-Admin-Token": fresh}).status_code == 200
+    assert c.get("/api/auth/session").json()["signed_in"] is False
+
+
 @pytest.mark.parametrize("change", [
     {"key": OTHER_KEY}, {"header": {"alg": "none"}}, {"header": {"alg": "HS256"}}, {"header": {"kid": "ec"}},
     {"header": {"crit": ["x"]}}, {"token": "a.b"}, {"token": "ă.b.c"}, {"extra": {"iss": "https://evil.example"}},

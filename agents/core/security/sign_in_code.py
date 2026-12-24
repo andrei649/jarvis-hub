@@ -4,7 +4,8 @@ A signed-in owner asks for a code and types it on the other device, so the owner
 lasts for years, never has to be entered or kept there. A code is ten characters without the
 letters people misread, works once and for :data:`CODE_SECONDS`, and opens a session that stands
 on the same owner credential as the one that asked: when that credential is rotated or revoked,
-the code and the session end with it, and the session lasts no longer than the asking one.
+the code and the session end with it. The session expires no later than the asking one would
+have; it does not end when that one signs out.
 
 Codes live in memory only, as SHA-256 digests: a restart ends them all. At most
 :data:`MAX_WAITING` wait at a time; the oldest makes room. Wrong codes are counted by the

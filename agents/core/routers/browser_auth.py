@@ -373,8 +373,9 @@ async def auth_logout(request: Request):
     token = bs.cookie_token(request)
     revoked = False
     if token:
-        sign_in_code.codes().drop(bs.token_hash(token))
         revoked = await asyncio.to_thread(bs.get_session_store().revoke, bs.token_hash(token))
+        # After the session: a code asked for until then goes too.
+        sign_in_code.codes().drop(bs.token_hash(token))
         if not revoked:
             claim_failure_row(request)
         submit_auth_event("auth_success" if revoked else "auth_failure", tier="admin",
@@ -389,8 +390,8 @@ async def auth_logout(request: Request):
 async def auth_logout_all(request: Request):
     """Sign out everywhere: revoke every owner browser session (owner only; a cookie
     caller must send its CSRF token, which the admin guard checks)."""
-    sign_in_code.codes().drop()
     count = await asyncio.to_thread(bs.get_session_store().revoke_all)
+    sign_in_code.codes().drop()
     submit_auth_event("token_revoked", tier="admin", reason="sign_out", count=count)
     response = nocache_json({"signed_in": False, "revoked": count})
     bs.clear_session_cookies(response, request)
