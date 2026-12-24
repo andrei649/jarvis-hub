@@ -626,6 +626,8 @@ _STAGE = re.compile(r"_(?:prod|production|dev|test|staging|live|old|new|primary|
 #: ``{"name": "API_KEY", "value": ...}``: the keys that hold a name, and those that hold its value.
 _NAME_KEYS = ("name", "key", "header", "env", "variable")
 _VALUE_KEYS = ("value", "val")
+#: A name beside another name, as in ``["CF-Access-Client-Secret", "X-Edge"]``.
+_ONLY_NAME = re.compile(r"[A-Za-z]+(?:[-_][A-Za-z]+)*")
 _OPTION = re.compile(r"--?[A-Za-z][\w-]*(?:=|\Z)")
 _MAX_DEPTH = 32
 _named_rules: Any = None
@@ -698,7 +700,7 @@ def _named_items(value: Sequence[Any]) -> list[bool]:
     out = [False] * len(value)
     for at in range(len(value) - 1):
         if (isinstance(value[at + 1], str) and value[at + 1] and isinstance(value[at], str)
-                and (value[at].startswith("-") or len(value) == 2)
+                and (value[at].startswith("-") or len(value) == 2 and not _ONLY_NAME.fullmatch(value[at + 1]))
                 and _credential_field(value[at].lstrip("-"))):
             out[at + 1] = True
     if (1 < len(value) <= 400 and all(isinstance(item, str) for item in value)

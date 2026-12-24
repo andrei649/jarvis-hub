@@ -297,7 +297,7 @@ def test_a_chat_outside_a_room_writes_nothing_into_one(hub):
     ({"name": "Marta"}, "Mar\u200bta, Mar\u00adta left", "[argument] left"),
     ({"amount": 1500}, "sent 1,500.00 and 1 500 lei", "sent [argument].00 and [argument] lei"),
     ({"amount": "12.500"}, {"sent": 12500, "of": 13500}, '{"sent": "[argument]", "of": 13500}'),
-    ({"note": "x"}, "is pass%77ord%3Dhunter2hunter2", "is [REDACTED:password_assignment]"),
+    ({"note": "x"}, "is pass%77ord%3Dhunter2hunter2", "is password=[REDACTED:secret_field]"),
 ])
 def test_a_summary_has_no_word_of_the_arguments_and_no_key_in_any_shape(asked, answer, shown):
     assert room_tool_log.summary("t", room_tool_log._Asked(asked), {"ok": True, "tool": "t", "result": answer}) == shown

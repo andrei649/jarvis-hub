@@ -16,7 +16,8 @@ from agents.core.autonomy import mode as approval_mode
 from agents.core.rooms import RoomAuthorityError
 from agents.core.routers._component import require_component
 from agents.core.routers._deps import admin_guard, user_guard
-from agents.core.web_helpers import logsafe, shown_json
+from agents.core.session_access import kept_apart
+from agents.core.web_helpers import logsafe, nocache_json, shown_json
 
 logger = logging.getLogger("jarvis.web")
 
@@ -154,7 +155,9 @@ async def rooms_log_page(
     if page is None:
         return JSONResponse({"error": "not found"}, status_code=404)
     page["room_meta"]["approval_mode"] = approval_mode.room_mode(orch, room_id)   # H484: the standby holds it too
-    return shown_json(page)
+    # H495: the other hub checks each entry against its digest, so the owner gets it word for word.
+    # Whoever is kept apart from the owner reads it like the room's history, masked.
+    return shown_json(page) if kept_apart() else nocache_json(page)
 
 
 @router.post("/api/rooms/{room_id}/replicate", dependencies=[Depends(admin_guard)])

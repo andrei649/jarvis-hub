@@ -85,9 +85,10 @@ This finds ordinary ways to write a key, not every way. A password in a sentence
 reads as a word. So does one of letters alone after `api key:`, one that looks like code after its
 name (`SERVICE_PASSWORD=settings.password`), and one of fewer than four characters. Without quotes a
 value ends at a space, a quote, `<`, `>` or `|`. Some places show or keep the text as it is: the
-notes and a Workshop board in their editors, the names in the vault, the owner's own files and
-imported archives, what the hub wrote on disk of a conversation before December 24, 2026 (the screen
-and the model get it masked), and Nerva Workspace, which has its own store.
+notes and a Workshop board in their editors, the names in the vault, a room's log page that the owner
+hands to another hub (that hub checks it word for word), the owner's own files and imported archives,
+what the hub wrote on disk of a conversation before December 24, 2026 (the screen and the model get it
+masked), and Nerva Workspace, which has its own store.
 
 ## What can leave the machine — and only when you opt in
 

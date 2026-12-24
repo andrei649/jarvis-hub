@@ -307,7 +307,8 @@ def save_memory(session_id: str, turns: list[dict], *, instance_id: str | None =
         return False
 
 
-def load_memory_snapshot(session_id: str) -> dict:
+def load_memory_snapshot(session_id: str, *, as_written: bool = False) -> dict:
+    """*as_written*: only to compare with what was just saved. Masking a long chat takes a second."""
     if not is_valid_session_id(session_id):
         logger.warning("refusing to load memory for invalid session_id")
         return {}
@@ -320,7 +321,9 @@ def load_memory_snapshot(session_id: str) -> dict:
         logger.info(f"Memory loaded: {path} ({len(data.get('turns', []))} turns)")
         # H495: a conversation saved before its credentials were masked on the way in is masked on
         # the way out, so no screen and no model reads them. The journal beside it keeps its lines.
-        return scrub_record(data) if isinstance(data, dict) else {}
+        if not isinstance(data, dict):
+            return {}
+        return data if as_written else scrub_record(data)
     except Exception as e:
         logger.warning(f"Failed to load memory: {e}")
         return {}

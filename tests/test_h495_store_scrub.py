@@ -116,6 +116,7 @@ def hub(tmp_path_factory):
             client.portal.call(walk.orch.new_session, "walk")
             _plant(walk, get_store())
             yield walk
+            client.portal.call(walk.orch.new_session)       # the next file in this process starts without these notes
     model.stop()
     os.environ.clear()
     os.environ.update(before)
@@ -481,6 +482,25 @@ def test_an_edit_of_what_the_owner_set_up_keeps_the_credentials_it_did_not_show(
     assert leaks(hub.data) == []
 
 
+def test_a_room_with_a_credential_in_it_can_still_be_handed_to_another_hub(hub, tmp_path, monkeypatch):
+    """The log page is what the other hub checks against its digests, so the owner gets it word for word."""
+    from agents.core.rooms import RoomStore
+
+    room = next(row["id"] for row in hub.get("/api/rooms")["rooms"] if "[REDACTED:" in row["name"])
+    path, other = f"/api/rooms/{room}/log-page", RoomStore(tmp_path / "rooms.json", host_id="other")
+    assert other.replicate(room, hub.get(path))["applied"] == 2
+    assert other.history(room)[0]["text"] == f"hello {KEY}" and leaks(tmp_path) == []
+    from agents import web
+    from agents.core.routers import _deps
+
+    for guard in (web._user_guard, _deps.user_guard):
+        monkeypatch.delitem(web.app.dependency_overrides, guard, raising=False)        # the real door
+    monkeypatch.setattr(web, "ADMIN_TOKEN", "h495-owner")
+    monkeypatch.setattr(web, "USER_TOKEN", "h495-user")
+    guest = hub.client.get(path, headers={"X-User-Token": "h495-user"})
+    assert guest.status_code == 200 and not readable(guest.text) and "[REDACTED:" in guest.text
+
+
 def test_a_message_with_a_credential_can_still_be_sent_again(hub):
     """``/retry`` runs only what the owner sent. The conversation holds the masked text."""
     from agents.core import own_messages
@@ -812,6 +832,18 @@ def test_a_stream_kept_on_disk_masks_a_credential_that_came_in_two_chunks(tmp_pa
     assert Path(stream.close().path).read_bytes() == raw            # and nothing else is touched
 
 
+async def test_a_saved_message_is_compared_without_a_check_of_the_whole_conversation(tmp_path, monkeypatch):
+    """Twice in each streamed turn, with the database locked: a second for a long chat."""
+    from agents.core.memory import interrupted, persistence
+
+    monkeypatch.setattr(persistence, "MEMORY_DIR", tmp_path)
+    monkeypatch.setattr(persistence, "scrub_record", lambda _value: pytest.fail("the conversation was checked"))
+    row = {"role": "user", "content": "my key is [REDACTED:x]", "timestamp": 1.0}
+    (tmp_path / "chat.json").write_text(json.dumps({"session_id": "chat", "instance_id": "i", "turns": [row]}))
+    draft = interrupted.Capture(None, "chat", "i")
+    assert draft._durable(row) and not draft._durable({**row, "content": "other"})
+
+
 async def test_a_reply_cut_off_keeps_no_part_of_a_credential(tmp_path, monkeypatch):
     from agents.core.checkpoint import CheckpointManager
     from agents.core.memory import conversation, interrupted, persistence
@@ -853,6 +885,7 @@ _FORMS = (
     "tool --api-key {V} run", "tool --password={V}", "curl -u bob:{V} https://api.example.test", "curl -u {bob}:{V} x",
     "curl -ubob:{V} https://api.example.test", "mysql -p{V} shop", "sshpass -p {V} ssh host", "redis-cli -a {V} ping",
     "docker login -u bob -p {V} host", "openssl rsa -passin pass:{V}",
+    "**Password:** {V}", "**Password**: {V}", "`password`: {V}", "- **SERVICE_PASSWORD** = {V}", "the password is **{V}**",
 )
 _WHOLE = (
     f'curl -u "bob:{PLAIN}" https://x', f"curl -H 'x-api-key: {PLAIN}' https://x", f'curl -H "x-api-key: {PLAIN}" https://x',
@@ -874,6 +907,13 @@ def _written(text: str) -> dict[str, str]:
     return {"plain": text, "json": once, "ascii": json.dumps({"n": 1, "command": [text, "é"]}),
             "string": json.dumps(text), "twice": json.dumps({"n": 1, "payload": once}, indent=1),
             "quoted": f"it answered {once} and stopped", "twice quoted": f"it said {json.dumps(once)}"}
+
+
+@pytest.mark.parametrize("text", [
+    f"Your password is `{PLAIN}`.", f"password: `{PLAIN}`", f"**API key:** `{PLAIN}`", f"SERVICE_PASSWORD=`{PLAIN}`",
+    f"- `SERVICE_PASSWORD`: `{PLAIN}`"])
+def test_a_credential_is_found_the_way_a_model_writes_it(text, data):
+    _check(text)
 
 
 @pytest.mark.parametrize("quote", ["", '"', "'"], ids=["bare", "double", "single"])
@@ -908,6 +948,8 @@ def _check(text: str) -> None:
     "tokens: 12345678", "git push -u origin:main", "rsync -u host:/srv/a1 .", "docker run --user 1000:1000 img", "docker run -u app:app img", "run it with -u 1000:1000",
     "COMPASS=north12", "BYPASS=route66x", "TOKEN: ERC20 standard", "PASS: test_h495_store", "PWD=/home/a1/work",
     '["docker", "run", "--user", "1000:1000", "img"]', 'PASSWORD="$DB_PASSWORD"', "password: required", "password reset at 10:30", "SORT_KEY=name", "api_key: str = None", "PRIMARY KEY(id, digest)",
+    "the token is **one-use**, expires", "**Password:** **required**", "`token`: `string`", "PASSWORD=`cat /run/secret`",
+    '["CF-Access-Client-Secret", "X-Edge"]', '["api_key", "model"]', '{"required": ["token", "channel_name"]}',
     "https://example.com:8080/a@b", "3d8dc3d7ccef58090212ad85f1713657f1fb99aa", "5f2b6c1e-9a47-4d3e-8b21-7c6f0e4d9a12",
     "/home/a/projects/nerva/agents/core/security/store_seal.py", '{"secret_names": ["openai"], "token_count": 12}'])
 def test_what_is_no_credential_stays_as_it_is(text):

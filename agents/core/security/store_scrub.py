@@ -67,7 +67,9 @@ _BARE = r"(?:\\++(?![nrtu\"'])|[\"'](?=[A-Za-z0-9_-])|[^\s\"'`\\<>|])"
 _VALUE = (rf"(?:(?P<q>{_Q}){_NO_VALUE}(?P<quoted>{_UP_TO.format(q='q')})(?P=q)"
           rf"|(?P<open>{_Q}){_NO_VALUE}(?P<cut>(?:(?!\\+[nr])[^\r\n])+)"          # cut off before its closing quote
           rf"|(?![\"']){_NO_VALUE}(?P<bare>{_BARE}+))")
-_SEP = r"(?:\\*[\"']\])?[ \t]*(?:=>|:=|={1,3}|:(?!:|(?:\\*/){2}))[ \t]*"
+#: What Markdown puts before a value: bold, or a code mark around one word.
+_MARK = r"(?:\*\*)?+(?:`(?=[^`\s]{4,200}`))?+"
+_SEP = rf"(?:\\*[\"']\]|\*\*|`)?[ \t]*(?:=>|:=|={{1,3}}|:(?!:|(?:\\*/){{2}}))(?:\*\*)?+[ \t]*+{_MARK}"
 _NAMES = (r"(?:token|secret|password|passwd|pwd|passphrase|passcode|parola|api[ _-]?key|private[_-]?key"
           r"|secret[ _-]?key|access[ _-]?key|credentials?)")
 
@@ -84,7 +86,7 @@ _NAMED = re.compile(rf"(?P<keep>(?:(?P<said>password|passwd|pwd)|{_NAMES}|{_B}(?
 _SAID = re.compile(
     rf"(?P<keep>{_B}(?:(?:password|passphrase|passwd|passcode|parola)[ \t]+(?:(?:is|este)\b[ \t]*:?[ \t]*)?"
     r"|(?:api[ _-]?key|access[ _-]?(?:key|token)|secret(?:[ _-]?key)?|token|pass|cheia(?: api)?)[ \t]+(?:is|este)\b[ \t]*:?[ \t]*))"
-    rf"{_VALUE}", re.I)
+    rf"(?P<mark>{_MARK}){_VALUE}", re.I)
 # mysql -pVALUE, sshpass -p VALUE, docker login -p VALUE, redis-cli -a VALUE, openssl -passin pass:VALUE
 _SHORT_FLAG = re.compile(
     rf"(?P<keep>{_B}(?:(?:mysql[a-z]*|mariadb[a-z-]*)\b[^\r\n|;&]{{0,200}}?[ \t]-p"
@@ -149,7 +151,7 @@ def _is_value(value: str, *, plain_words: bool) -> bool:
 
 def _mask_value(match: re.Match, *, plain_words: bool, least: int | None = None) -> str:
     """*least*: a bare value of letters alone counts from this many on."""
-    keep, quoted = match.group("keep"), match.group("quoted")
+    keep, quoted = match.group("keep") + (match.groupdict().get("mark") or ""), match.group("quoted")
     if quoted is not None:
         if len(quoted) < 4 or quoted.lower() in _WORDS:
             return match.group()
@@ -162,6 +164,8 @@ def _mask_value(match: re.Match, *, plain_words: bool, least: int | None = None)
     if _WORKING_DIR.search(match.string[max(0, match.start() - 1):match.end("keep")]) and _FOLDER.match(bare):
         return match.group()
     value = bare.rstrip(",;)]}")
+    if "**" in keep[-3:]:
+        value = value.rstrip("*,;)]}.")          # the end of the bold text
     plain_words = plain_words or (least is not None and len(value) >= least)
     if _CODE.fullmatch(bare) or not _is_value(value, plain_words=plain_words):
         return match.group()

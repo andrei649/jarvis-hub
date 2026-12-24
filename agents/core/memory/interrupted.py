@@ -112,7 +112,7 @@ class Capture:
 
     def _durable(self, row):
         # A normal snapshot write is best effort. Verify it before binding or retiring text.
-        snapshot = persistence.load_memory_snapshot(self.sid)
+        snapshot = persistence.load_memory_snapshot(self.sid, as_written=True)
         turns = snapshot.get("turns")
         return (snapshot.get("session_id") == self.sid and snapshot.get("instance_id") == self.instance
                 and not snapshot.get("foreign_history") and turns and turns[-1] == row)
