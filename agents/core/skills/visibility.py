@@ -55,7 +55,7 @@ ENV_OVERRIDE = "JARVIS_SKILL_ENVIRONMENTS"
 TOOLSETS: dict[str, tuple[str, ...]] = {
     "web": ("web_search", "web_extract"),
     "search": ("web_search",),
-    "terminal": ("terminal_run",),
+    "terminal": ("terminal_run", "process"),
     "file": ("file_read", "file_list", "file_search", "file_write", "file_patch", "file_delete"),
     "files": ("file_read", "file_list", "file_search", "file_write", "file_patch", "file_delete"),
     "code_execution": ("execute_code",),

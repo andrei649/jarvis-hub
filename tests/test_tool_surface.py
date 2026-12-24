@@ -81,7 +81,7 @@ UPDATE_HINT = ("If the change is intended, run `python tests/test_tool_surface.p
 #: Every default-off tool switched on: the snapshot pins every tool a host can register.
 #: A tool that is off on a fresh install is not a tool whose schema may drift.
 ENV = {"JARVIS_FILE_TOOLS": "1", "JARVIS_MEDIA_DIRECTOR": "1", "JARVIS_VIDEO_ANALYSIS": "1",
-       "JARVIS_A2A_ENABLED": "1"}
+       "JARVIS_A2A_ENABLED": "1", "JARVIS_TERMINAL_TARGETS": "1", "JARVIS_TERMINAL_LOCAL_HOST": "1"}
 SETTINGS = {"llm.execute_code": True, "channels.pending_inputs_enabled": True, "llm.delegate_task": True,
             "channels.directory": {"dev": {"channel": "telegram", "chat_id": 1}}}
 #: Host settings that make an already-registered tool offer another description or schema
@@ -190,6 +190,9 @@ NON_CODE_NAMES = {
     "last_run_max_instances": "a jobs doctor code composed at run time: \"last_run_\" + the run's status "
                               "(agents/core/autonomy/jobs_health.py)",
     "evil_key": "a made-up settings key the test manual sends to show an out-of-spec key is skipped",
+    **dict.fromkeys(("openrouter_zdr", "openrouter_max_price"),
+                    "a settings key the hub refuses to save: TROUBLESHOOTING.md names OpenRouter's options that Nerva "
+                    "cannot apply (H583)"),
     # H325 review r6: what the guides and manual-test books added to CLAIM_DOCS write that
     # is not code. Fields composed at run time:
     **dict.fromkeys(("stdout_file", "stdout_bytes", "stdout_sha256"),
@@ -229,9 +232,9 @@ def widest_orchestrator(root: str, extra_settings: dict | None = None):
     ``browser_run`` also needs Playwright, a Chromium and the enforcing kernel on this
     host; what is pinned here is its registration, so the readiness probe answers yes.
     A composed kernel manager takes an owner directory under ``code_sessions`` and sweeps
-    that root on construction, so here that root is under ``root``, never the real data
-    root (``--update`` runs outside pytest's temporary ``JARVIS_HOME``). No interpreter
-    is started: composition launches nothing.
+    that root on construction, and the terminal keeps its audit chain there, so here those are
+    under ``root``, never the real data root (``--update`` runs outside pytest's temporary
+    ``JARVIS_HOME``). No interpreter is started: composition launches nothing.
 
     ``orch.registrars`` maps each file that called ``register_tool`` during the wiring to
     the tools it registered (the last registration of a name wins), which is what a
@@ -249,8 +252,8 @@ def widest_orchestrator(root: str, extra_settings: dict | None = None):
     os.environ.update(ENV)
     os.environ["JARVIS_FILE_ROOTS"] = root
     browser_runtime.local_browser_ready = lambda **_kw: True
-    paths.data_path = lambda *parts: (Path(root) / ".data" / Path(*parts) if parts == ("code_sessions",)
-                                      else data_path(*parts))
+    paths.data_path = lambda *parts: (Path(root) / ".data" / Path(*parts)
+                                      if parts[:1] and parts[0] in {"code_sessions", "environments", "processes"} else data_path(*parts))
     settings = {**SETTINGS, **(extra_settings or {})}
     try:
         orch = SimpleNamespace(agents={}, jobs=SimpleNamespace(propose=lambda *a, **k: None), settings=settings,

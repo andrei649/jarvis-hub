@@ -87,6 +87,7 @@ export const CONSOLE_PANELS = [
   {"id": "workflows", "label": "Workflows", "group": "Build", "component": "WorkflowsPanel"},
   {"id": "workflow-builder", "label": "Workflow Builder", "group": "Build", "component": "WorkflowBuilderPanel"},
   {"id": "sandbox", "label": "Sandbox", "group": "Build", "component": "SandboxPanel"},
+  {"id": "processes", "label": "Background Programs", "group": "Build", "component": "ProcessesPanel"},
   {"id": "templates", "label": "Templates", "group": "Build", "component": "TemplatesPanel"},
   {"id": "acquisition", "label": "Acquisition", "group": "Build", "component": "AcquisitionPanel"},
   {"id": "extensions", "label": "Extensions", "group": "Build", "component": "ExtensionInspectionPanel"},

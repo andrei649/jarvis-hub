@@ -561,6 +561,20 @@ _STEP = 32 * 1024
 _HELD = 256 * 1024
 
 
+def whole_lines(pending: bytes, *, least: int = _STEP) -> int:
+    """How much of *pending* can be checked for credentials and written now: up to the last line's
+    end, and not from inside a private key block. 0 while it has fewer than *least* bytes."""
+    if len(pending) < least:
+        return 0
+    held, begun = pending, pending.rfind(b"-----BEGIN ")
+    if begun >= 0 and held.find(b"-----END ", begun) < 0 and len(held) - begun < _HELD:
+        held = held[:begun]
+    end = held.rfind(b"\n") + 1
+    if end or len(pending) < _HELD:
+        return end
+    return held.rfind(b" ") + 1 or len(pending)      # one endless line
+
+
 class StreamSpill:
     """The open half of a streaming spill. Feed it chunks; :meth:`close` names the file.
 
@@ -637,21 +651,7 @@ class StreamSpill:
                 return
         self._kept += len(chunk)
         self._pending += chunk
-        self._flush(self._whole_lines())
-
-    def _whole_lines(self) -> int:
-        """How much of what is held can be checked and written now: up to the last line's end,
-        and not from inside a private key block."""
-        held = self._pending
-        if len(held) < _STEP:
-            return 0
-        begun = held.rfind(b"-----BEGIN ")
-        if begun >= 0 and held.find(b"-----END ", begun) < 0 and len(held) - begun < _HELD:
-            held = held[:begun]
-        end = held.rfind(b"\n") + 1
-        if end or len(self._pending) < _HELD:
-            return end
-        return held.rfind(b" ") + 1 or len(self._pending)      # one endless line
+        self._flush(whole_lines(self._pending))
 
     def _flush(self, upto: int) -> None:
         if upto <= 0 or self._failed:

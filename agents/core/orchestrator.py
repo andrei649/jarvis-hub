@@ -996,6 +996,8 @@ class Orchestrator:
         # K3 — the session-kernel manager the coordinator composes. Declared here
         # like the rest of the external slots so the protocol holds before wiring.
         self.session_kernels = None
+        # H302 — the programs terminal_run left running (environments/processes.py).
+        self.processes = None
         # H026 — the coordinator's skill-environment registry, so a /<bundle> load declares
         # its members' required_env as skill_view does.
         self.code_environment = None
@@ -8919,6 +8921,10 @@ class Orchestrator:
         close_all = getattr(mcp, "close_all", None)
         if close_all is not None:
             await bounded(close_all(), CLOSE_STEP_BUDGET, "MCP session close")
+        # H302: no program that was started in the background outlives the hub that holds its output.
+        end_programs = getattr(getattr(self, "processes", None), "shutdown", None)
+        if end_programs is not None:
+            await bounded(end_programs(), CLOSE_STEP_BUDGET, "background program stop")
         # Close the autonomy sqlite queue connection.
         queue = getattr(self, "autonomy_queue", None)
         queue_close = getattr(queue, "close", None)

@@ -47,6 +47,7 @@ import shlex
 import uuid
 from collections.abc import Callable
 from contextlib import nullcontext
+from functools import partial
 from typing import Any
 
 from agents.core.env_config import env_flag
@@ -118,6 +119,7 @@ class GovernedTargetRunner:
         legacy_kernel_check: Callable[..., Any] | None = None,
         checkpoint_origin_lookup: Callable[[int], tuple[str, str | None] | None] | None = None,
         holds_key: Callable[[str], bool] | None = None,
+        processes: Any = None,
     ) -> None:
         if not isinstance(registry, TargetRegistry):
             raise ValueError("registry must be a TargetRegistry")
@@ -160,6 +162,7 @@ class GovernedTargetRunner:
         self._legacy_kernel_check = legacy_kernel_check
         self._checkpoint_origin_lookup = checkpoint_origin_lookup
         self._holds_key = holds_key
+        self._processes = processes
 
     async def run(
         self,
@@ -172,6 +175,9 @@ class GovernedTargetRunner:
         approved_task_id: int | None = None,
         cwd: str | None = None,
         timeout: int | None = None,
+        background_minutes: int | None = None,
+        ready_port: int | None = None,
+        ready_path: str | None = None,
     ) -> dict:
         target_label = str(target)[:64]
         if not isinstance(command, str) or not command.strip():
@@ -200,6 +206,9 @@ class GovernedTargetRunner:
             request["cwd"] = cwd
         if timeout is not None:
             request["timeout"] = timeout
+        in_background = {key: value for key, value in (("background_minutes", background_minutes), ("ready_port", ready_port),
+                                                       ("ready_path", ready_path)) if value is not None}
+        request.update(in_background)
         if not self._request_current(approved_task_id, request):
             return {"ok": False, "reason": "terminal_request_changed", "target": target_label}
 
@@ -216,6 +225,9 @@ class GovernedTargetRunner:
             "backend": decision.backend,
             "outcome": decision.outcome,
         }
+        if in_background and (decision.backend != "local" or background_minutes is None or timeout is not None
+                              or (ready_path is not None and ready_port is None) or self._processes is None):
+            return {"ok": False, "reason": "background_unsupported", **base}
         owner_marked = self._is_owner_approval(approved_task_id)
         consent_marked = self._is_consent_approval(approved_task_id)
         smart_marked = self._is_smart_approval(approved_task_id)
@@ -393,6 +405,7 @@ class GovernedTargetRunner:
                 consent_marked=consent_marked,
                 legacy_manual=legacy_manual,
                 expected_decision=decision,
+                **in_background,
             )
         if decision.backend == "ssh":
             if not env_flag(SSH_HOST_FLAG):
@@ -528,6 +541,9 @@ class GovernedTargetRunner:
         consent_marked: bool = False,
         legacy_manual: bool = False,
         expected_decision: TargetDecision | None = None,
+        background_minutes: int | None = None,
+        ready_port: int | None = None,
+        ready_path: str | None = None,
     ) -> dict:
         argv, refusal = parse_argv(command)
         if refusal is not None:
@@ -572,6 +588,7 @@ class GovernedTargetRunner:
             timeout=bounded,
             approved_task_id=approved_task_id,
             max_timeout=transport.max_timeout,
+            background_minutes=background_minutes,
         )
         verdict = TERMINAL_EXEC_CONTRACT.evaluate(payload)
         if not verdict.admissible:
@@ -588,6 +605,23 @@ class GovernedTargetRunner:
         )
         if kernel_refusal is not None:
             return {"ok": False, **kernel_refusal, **base}
+        background = None
+        if background_minutes is not None:
+            from .processes import ProcessRefused, port_taken
+
+            try:
+                self._processes.room()
+            except ProcessRefused as refused:
+                return {"ok": False, "reason": refused.reason, "detail": str(refused), **base}
+            if ready_port is not None and await port_taken(ready_port):
+                return {"ok": False, "reason": "port_in_use",
+                        "detail": f"Something answers on port {ready_port} already, so this program could not. Nothing ran.", **base}
+            keep = partial(self._processes.adopt, command=command, target=base["target"], minutes=background_minutes,
+                           task_id=approved_task_id, agent=agent, ready_port=ready_port, ready_path=ready_path)
+
+            async def background(proc, **more):
+                record = await keep(proc, **more)
+                return {"process_id": record["id"], **{key: record[key] for key in ("status", "pid", "ends_at", "said")}}
         if not self._kernel_live() or not env_flag(LOCAL_HOST_FLAG):
             return {"ok": False, "reason": "terminal_transport_revoked", **base}
 
@@ -692,6 +726,8 @@ class GovernedTargetRunner:
 
         if (env_flag("JARVIS_TERMINAL_CHECKPOINTS") and destructive_argv(argv)
                 and type(transport) is LocalHostTransport):
+            if background is not None:       # what it changed could only be compared once it ended
+                return {"ok": False, "reason": "background_unsupported", **base}
             from agents.core.file_checkpoint_history import HISTORY_SUPPORTED, FileCheckpointHistory
             from agents.core.file_tools import FileScope, SnapshotStore
 
@@ -743,6 +779,11 @@ class GovernedTargetRunner:
             if checkpoint_intent is not None:
                 result = await transport.run(argv, cwd=str(workdir), timeout=bounded,
                                              checkpoint_intent=checkpoint_intent)
+            elif background is not None:
+                try:
+                    result = await transport.run(argv, cwd=str(workdir), timeout=bounded, background=background)
+                except ProcessRefused as refused:
+                    result = {"ok": False, "reason": refused.reason, "detail": str(refused)}
             else:
                 result = await transport.run(argv, cwd=str(workdir), timeout=bounded)
         return {**result, **base, "approved_task_id": approved_task_id}

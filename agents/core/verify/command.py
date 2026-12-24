@@ -4,14 +4,16 @@
     /verify detect [path]          static detection only (Hermes --detect-only)
     /verify save [path]            write the recipe to <project>/.hermes/environment.json (Hermes --save)
     /verify run [phases] [path]    build and test (or: bootstrap, build, test, all) through terminal_run
+    /verify start [path]           start the app in the background and wait until its port answers
+    /verify stop [path]            end the app this project has running, with all it started
     /verify ledger                 recent evidence and the ledger's hash-chain check
     /verify on-stop on|off         the verify-on-stop nudge (off by default)
     /verify coding auto|on|off     the coding posture (brief + workspace snapshot)
 
 The project is the one *path* is in, else the conversation's working folder (the default
 project folder ``llm.project_dir`` or the first file root). Only paths inside the owner's
-file roots. Owner only. ``save`` and ``run`` change or execute something, so both are
-refused in plan mode and under the e-stop; ``run`` queues approval cards like any command.
+file roots. Owner only. ``save``, ``run`` and ``start`` change or execute something, so they are
+refused in plan mode and under the e-stop; ``run`` and ``start`` queue approval cards like any command.
 """
 from __future__ import annotations
 
@@ -25,7 +27,7 @@ from agents.core import owner_clock
 
 logger = logging.getLogger("jarvis.verify.command")
 
-USAGE = ("Usage: /verify [status|detect|save|run [bootstrap|build|test|all]|ledger] [path] · "
+USAGE = ("Usage: /verify [status|detect|save|run [bootstrap|build|test|all]|start|stop|ledger] [path] · "
          "/verify on-stop on|off · /verify coding auto|on|off")
 _PHASE_WORDS = {"bootstrap": ("bootstrap",), "build": ("build",), "test": ("test",),
                 "all": ("bootstrap", "build", "test")}
@@ -72,7 +74,7 @@ def _recipe_lines(recipe, source: str) -> list[str]:
             lines.append(f"- {phase}: " + "; ".join(repr(_shown(c)) for c in commands))
     if recipe.start:
         port = f" (port {recipe.port})" if recipe.port else ""
-        lines.append(f"- start: {_shown(recipe.start)!r}{port} — shown only; Nerva does not boot the app")
+        lines.append(f"- start: {_shown(recipe.start)!r}{port} — /verify start asks to run it in the background")
     return lines
 
 
@@ -111,6 +113,42 @@ def _ledger_text(ctx: Any) -> str:
     return "\n".join(lines)
 
 
+async def _running(ctx: Any, root: Path, recipe) -> list[dict]:
+    """The start command of this project as it runs in the background now, newest first."""
+    held = getattr(ctx.orch, "processes", None)
+    if held is None or recipe is None or not recipe.start:
+        return []
+    return [row for row in await asyncio.to_thread(held.list, running=True)
+            if row["command"] == recipe.start and Path(row["cwd"]) == root]
+
+
+async def _apps(ctx: Any, root: Path, recipe) -> list[str]:
+    from agents.core.process_commands import line
+
+    return [line(row) for row in await _running(ctx, root, recipe)]
+
+
+async def _start(ctx: Any, root: Path, recipe, session: str | None) -> str:
+    from .runner import boot
+
+    if running := await _apps(ctx, root, recipe):
+        return "\n".join([*running, "/verify stop ends it; /processes show <id> reads its output."])
+    answer = await boot(getattr(ctx.orch, "tool_rpc", None), root=root, recipe=recipe, session=session)
+    said = f"/verify start in {root}: {answer['status']}. {answer['reason'][:1].upper()}{answer['reason'][1:]}."
+    if answer["status"] == "waiting":
+        said += (f" The ledger gets a row when port {recipe.port} answers, or when the app ends before it does."
+                 if recipe.port else " The recipe names no port, so nothing tells when it is ready.")
+    return said
+
+
+async def _stop(ctx: Any, root: Path, recipe, _session: str | None) -> str:
+    running = await _running(ctx, root, recipe)
+    if not running:
+        return f"No app of {root} runs in the background."
+    ended = [await ctx.orch.processes.stop(row["id"], by="owner") for row in running]
+    return "\n".join(f"{row['id']}: {row['said']}" for row in ended)
+
+
 def _blocked(session: str | None) -> str:
     from .runner import preflight
 
@@ -144,7 +182,7 @@ async def verify_command(ctx: Any) -> str:
         return f"{label} is now {value}."
     if action == "ledger":
         return await asyncio.to_thread(_ledger_text, ctx)
-    if action not in {"status", "detect", "save", "run"}:
+    if action not in {"status", "detect", "save", "run", "start", "stop"}:
         # "/verify <path>" reads as status of that path.
         rest, action = words, "status"
 
@@ -164,7 +202,11 @@ async def verify_command(ctx: Any) -> str:
 
     if action == "status":
         recipe, source = await asyncio.to_thread(load_recipe, root)
-        return await asyncio.to_thread(_status_text, root, facts, recipe, source)
+        text = await asyncio.to_thread(_status_text, root, facts, recipe, source)
+        return "\n".join([text, *(f"Running: {line}" for line in await _apps(ctx, root, recipe))])
+    if action in {"start", "stop"}:
+        recipe, _source = await asyncio.to_thread(load_recipe, root)
+        return await (_start if action == "start" else _stop)(ctx, root, recipe, session)
     if action == "detect":
         recipe = await asyncio.to_thread(detect_recipe, root)
         payload = {"root": str(root), "facts": facts.to_dict(), "recipe": recipe.to_dict() if recipe else None}

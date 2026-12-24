@@ -41,6 +41,26 @@ A gate is a Python file in the hub's `scripts` folder (`<data>/scripts`), the sa
 - Every run of a gate asks for your approval like any other terminal command. It is asked for only after the steps have finished and the cheaper checks hold. If you decline it, or three requests for it expire without an answer, the goal fails.
 - All gates must pass before the goal can be judged. Only your own words can add one: a goal text from a model or another program is refused if it contains a gate.
 
+### Start a program and wait for it
+
+A `run:` line is a step that starts a program on this computer, such as a build or a long download:
+
+```
+Build the site
+run: npm run build :: /srv/site :: 90 min
+verify: file exists: /srv/site/dist/index.html
+verify: plan tasks completed
+```
+
+- The folder and the minutes may be left out: it then starts in the terminal's first folder and has an hour, and at most a day. The card shows the exact command, folder and limit, and the start asks for your approval once more when it is due.
+- While the program runs, the goal waits. It spends no step and asks no model, and Company Room says which program it waits for.
+- The step is done when the program ends by itself with exit code 0. Any other end is a failed step, which another attempt may start again.
+- Stopping the goal ends the program with everything it started. So does the end of the goal, the program's own time limit, the emergency stop and a hub that stops.
+- One plain program per line: pipes, `&&` and redirections need a shell, which the terminal never runs. Put them in a script.
+- What it prints is under [Background programs](SESSION_COMMANDS.md#processes--programs-that-run-in-the-background-h302).
+
+It needs the governed local terminal, like a gate.
+
 ### Attempts: working again while a check fails
 
 `attempts:` is a number from 1 to 5. Without it, the hub allows 3 when it can look at every check and at least one is about a result, and 1 otherwise. The card says which.

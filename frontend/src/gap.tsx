@@ -22,6 +22,7 @@ import { CoachPanel } from './panels/coach';
 import { DocsPanel, docHref, sectionIndex } from './panels/docs';
 import { AppearancePanel } from './panels/appearance';
 import { AuthProfilesPanel } from './panels/auth-profiles';
+import { ProcessesPanel } from './panels/processes';
 import { WebhooksPanel } from './panels/webhooks';
 import { McpPanel } from './panels/mcp';
 import { SavedFacts } from './panels/saved-facts';
@@ -6592,6 +6593,7 @@ const PANEL_COMPONENTS = {
   ModelSetupPanel,
   IntegrationsPanel,
   DocsPanel,
+  ProcessesPanel,
   WebhooksPanel,
   McpPanel,
   LogsPanel,

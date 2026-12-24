@@ -183,7 +183,7 @@ def side_question_command_name(text: str) -> str | None:
     if name == "bg":
         words = (_COMMAND_RE.fullmatch(text.strip()).group(2) or "").strip().lower()
         return name if words in BACKGROUND_CONTROLS else None
-    if name is None or name in {"btw", "steer", "agents", "approve", "deny"}:
+    if name is None or name in {"btw", "steer", "agents", "processes", "approve", "deny"}:
         return name
     from .quick_commands import alias_target
 
@@ -202,7 +202,7 @@ CONTROL_COMMANDS = frozenset({
     "help", "commands", "whoami", "status", "approvals", "sessions", "title", "recap", "steer", "usage",
     "pause", "stop", "resume", "restart", "update", "jobs", "remind", "memory", "checkpoints", "rollback",
     "goal", "loop", "proactive", "heartbeat", "bg", "delegations", "context", "platform", "egress", "version",
-    "agents", "approve", "deny", "queue",
+    "agents", "processes", "approve", "deny", "queue",
 })
 
 
@@ -1845,6 +1845,7 @@ def build_default_registry() -> CommandRegistry:
     from .maintenance_commands import reload_mcp, reload_skills
     from .plan_commands import plan_command
     from .platform_commands import platform_command
+    from .process_commands import processes_command
     from .restart_command import restart_command
     from .review_command import review_command
     from .runtime_commands import MODEL_USAGE, REASONING_USAGE, model_command, reasoning_command
@@ -1974,6 +1975,8 @@ def build_default_registry() -> CommandRegistry:
                                    background_command, tier=ADMIN, usage="<instruction> | status | cancel"))
     registry.register(SlashCommand("agents", "what is running now: background tasks, sub-agents, jobs, approved work",
                                    agents_command, tier=ADMIN, usage="[stop <id>]"))
+    registry.register(SlashCommand("processes", "programs an approved command left running in the background: read, stop or restart one",
+                                   processes_command, tier=ADMIN, usage="[show|stop|restart <id>]"))
     registry.register(SlashCommand("heartbeat", "repeat a bounded prompt in this conversation",
                                    heartbeat_command, tier=ADMIN, aliases=("hb",),
                                    usage="every <interval> <prompt> [--times N] | status | pause | resume | clear"))
@@ -1987,7 +1990,7 @@ def build_default_registry() -> CommandRegistry:
                                    _compress, tier=ADMIN, usage="[--preview] [--keep N]"))
     registry.register(SlashCommand("verify", "detect, save and run a project's test/build recipe; its evidence",
                                    verify_command, tier=ADMIN,
-                                   usage="[status|detect|save|run [phases]|ledger] [path] | on-stop on|off | coding auto|on|off"))
+                                   usage="[status|detect|save|run [phases]|start|stop|ledger] [path] | on-stop on|off | coding auto|on|off"))
     # G18 — worktrees (H474), the read-only reviewer (H404), durable delegation results (H401).
     registry.register(SlashCommand("worktree", "work in a git worktree of your own; list or reclaim the project's trees",
                                    worktree_command, tier=ADMIN,

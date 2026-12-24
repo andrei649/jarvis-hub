@@ -222,6 +222,8 @@
     "/v2/console/workflow-builder/",
     "/v2/console/sandbox",
     "/v2/console/sandbox/",
+    "/v2/console/processes",
+    "/v2/console/processes/",
     "/v2/console/templates",
     "/v2/console/templates/",
     "/v2/console/acquisition",

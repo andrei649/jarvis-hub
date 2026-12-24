@@ -35,7 +35,7 @@ _KINDS = {
     "session_search": "search", "search_memory": "search", "skills_list": "search",
     "file_write": "edit", "file_patch": "edit",
     "file_delete": "delete",
-    "terminal_run": "execute", "execute_code": "execute", "browser_run": "execute",
+    "terminal_run": "execute", "process": "execute", "execute_code": "execute", "browser_run": "execute",
     "desktop_run": "execute",
     "web_extract": "fetch",
     "todo": "think", "clarify": "think",

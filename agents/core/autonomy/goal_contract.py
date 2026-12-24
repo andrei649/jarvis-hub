@@ -45,6 +45,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+from agents.core.autonomy import goal_programs
 from agents.core.autonomy.goal_probes import (
     GATE_KIND,
     MAX_GATES,
@@ -247,6 +248,8 @@ class GoalDraft:
                 # The row's kind is in scope but the task it queues is not: the
                 # card would show one thing and the intake receive another (H464c).
                 raise GoalContractError("plan_task_out_of_scope")
+            if goal_programs.is_program(task) and not goal_programs.honest(summary, task):
+                raise GoalContractError("invalid_plan_step")      # it would start another program than it says
             plan.append({
                 "kind": kind,
                 "summary": summary,
@@ -371,7 +374,7 @@ class ApprovedGoal:
         return [
             PlanStep(
                 kind=row["kind"], summary=row["summary"],
-                task=dict(row.get("task") or {}),
+                task=goal_programs.queued(row.get("task") or {}),
                 interrupts_owner=bool(row.get("interrupts_owner", False)),
             )
             for row in self.draft.plan

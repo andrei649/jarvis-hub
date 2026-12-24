@@ -36,6 +36,7 @@ ExternalBindingName = Literal[
     "custom_endpoint_service",
     "session_kernels",
     "code_environment",
+    "processes",
 ]
 
 ExternalBindingCallsite = tuple[str, int, int]
@@ -44,28 +45,29 @@ ExternalBindingCallsite = tuple[str, int, int]
 EXTERNAL_BINDING_WRITERS: Mapping[str, tuple[ExternalBindingCallsite, ...]] = MappingProxyType(
     {
         "ambient_runtime": (("agents/core/ambient/runtime.py", 219, 16),),
-        "acquisition": (("agents/core/autonomy_coordinator.py", 1929, 8),),
-        "cloud_images": (("agents/core/autonomy_coordinator.py", 2401, 8),),
+        "acquisition": (("agents/core/autonomy_coordinator.py", 1967, 8),),
+        "cloud_images": (("agents/core/autonomy_coordinator.py", 2470, 8),),
         "cloud_videos": (("agents/core/creative/video_generation.py", 831, 4),),
-        "tool_rpc": (("agents/core/autonomy_coordinator.py", 2228, 8),),
-        "agent_tool_runtime": (("agents/core/autonomy_coordinator.py", 2229, 8),),
-        "session_kernels": (("agents/core/autonomy_coordinator.py", 2033, 8),),
-        "writeback": (("agents/core/autonomy_coordinator.py", 2587, 8),),
-        "social": (("agents/core/autonomy_coordinator.py", 2609, 8),),
-        "channel_replies": (("agents/core/autonomy_coordinator.py", 2630, 8),),
-        "call_broker": (("agents/core/autonomy_coordinator.py", 2650, 8),),
-        "node_mesh": (("agents/core/autonomy_coordinator.py", 2670, 8),),
-        "room_peers": (("agents/core/autonomy_coordinator.py", 2704, 8),),
-        "subagents": (("agents/core/autonomy_coordinator.py", 2900, 8),),
-        "task_executor": (("agents/core/autonomy_coordinator.py", 2942, 8),),
+        "tool_rpc": (("agents/core/autonomy_coordinator.py", 2281, 8),),
+        "agent_tool_runtime": (("agents/core/autonomy_coordinator.py", 2282, 8),),
+        "session_kernels": (("agents/core/autonomy_coordinator.py", 2086, 8),),
+        "writeback": (("agents/core/autonomy_coordinator.py", 2656, 8),),
+        "social": (("agents/core/autonomy_coordinator.py", 2678, 8),),
+        "channel_replies": (("agents/core/autonomy_coordinator.py", 2699, 8),),
+        "call_broker": (("agents/core/autonomy_coordinator.py", 2719, 8),),
+        "node_mesh": (("agents/core/autonomy_coordinator.py", 2739, 8),),
+        "room_peers": (("agents/core/autonomy_coordinator.py", 2773, 8),),
+        "subagents": (("agents/core/autonomy_coordinator.py", 2969, 8),),
+        "task_executor": (("agents/core/autonomy_coordinator.py", 3011, 8),),
         "last_memory_maintenance": (("agents/core/scheduler_service.py", 619, 8),),
         "channel_inbox": (("agents/web.py", 811, 4),),
         "oracle_bridge": (("agents/core/plugin_manager.py", 399, 8),),
-        "permission_ledger": (("agents/core/autonomy_coordinator.py", 2768, 12),),
-        "work_runs": (("agents/core/autonomy_coordinator.py", 2803, 12),),
+        "permission_ledger": (("agents/core/autonomy_coordinator.py", 2837, 12),),
+        "work_runs": (("agents/core/autonomy_coordinator.py", 2872, 12),),
         "company_runtime": (("agents/core/scheduler_service.py", 382, 12),),
         "custom_endpoint_service": (("agents/core/llm/custom_endpoint_service.py", 626, 4),),
-        "code_environment": (("agents/core/autonomy_coordinator.py", 1978, 8),),
+        "code_environment": (("agents/core/autonomy_coordinator.py", 2016, 8),),
+        "processes": (("agents/core/autonomy_coordinator.py", 2045, 12),),
     }
 )
 
@@ -97,6 +99,7 @@ class ExternalOrchestratorBindings(Protocol):
     custom_endpoint_service: Any | None
     session_kernels: Any | None
     code_environment: Any | None
+    processes: Any | None
 
 
 def bind_external_orchestrator_attribute(

@@ -22,10 +22,10 @@ the one before it passed in this call. A phase that waits for an approval stops 
 once approved it runs from the queue and its result lands in the ledger, and
 ``/verify run`` again continues.
 
-Not done here, and why: starting the app and polling a readiness URL (Hermes's ``start``
-phase). The governed transports run a bounded command to completion; there is no
-governed way to keep a server running in the background and tear its process group
-down, so the start command is shown, never run.
+The ``start`` command (Hermes's fourth phase, H023) is :func:`boot`: a ``terminal_run`` that stays in
+the background (``environments/processes.py``), approved like the others. The hub polls the port and
+the readiness path of the recipe, records in the ledger that the app answered or ended before it did,
+and ``/verify stop`` ends it with everything it started. ``/verify run`` never starts it.
 """
 from __future__ import annotations
 
@@ -88,6 +88,45 @@ def preflight(session: str | None) -> str:
     except Exception:  # noqa: BLE001 — an unreadable plan-mode state holds everything
         return "plan mode cannot be read; nothing is queued"
     return ""
+
+
+BOOT_MINUTES = 60
+
+
+async def boot(tool_rpc, *, root: Path, recipe, session: str | None, target: str = DEFAULT_TARGET,
+               minutes: int = BOOT_MINUTES, actor: str | None = None) -> dict[str, Any]:
+    """Ask for the recipe's start command in the background. ``{"status", "reason", "task_id"?}``."""
+    from agents.core.environments.execution import parse_argv
+    from agents.core.llm.request_context import session_scope
+
+    from ..approval_outcomes import owners_own_request
+    from . import evidence
+
+    if recipe is None or not recipe.start:
+        return {"status": "nothing", "reason": "the recipe has no start command"}
+    _argv, problem = parse_argv(recipe.start, windows=False)
+    blocked = (f"{recipe.start!r} needs a shell ({problem}); the governed path runs a plain command only" if problem
+               else preflight(session))
+    if blocked:
+        return {"status": "refused", "reason": blocked}
+    if tool_rpc is None or not callable(getattr(tool_rpc, "handle", None)):
+        return {"status": "refused", "reason": "the tool server is not running"}
+    args = {"target": target, "command": recipe.start, "cwd": str(root), "background_minutes": int(minutes)}
+    if recipe.port:
+        args.update(ready_port=recipe.port, ready_path=recipe.readiness_path or "/")
+    with session_scope(session or None), owners_own_request():
+        answer = await tool_rpc.handle({"tool": "terminal_run", "args": args}, actor=actor)
+    answer = answer if isinstance(answer, dict) else {}
+    task_id = answer.get("task_id")
+    if isinstance(task_id, int):
+        evidence.note_task(task_id, session or "")
+    if answer.get("reason") == "approval_required":
+        return {"status": "waiting", "task_id": task_id,
+                "reason": f"{recipe.start!r} waits for your approval (task {task_id}); once approved it runs for at most "
+                          f"{minutes} minutes"}
+    detail = answer.get("detail")
+    return {"status": "refused", "reason": f"{recipe.start!r} was refused: {answer.get('reason') or 'no answer'}"
+                                           + (f" ({detail})" if detail else "")}
 
 
 async def run(tool_rpc, *, root: Path, recipe, session: str | None, phases: tuple[str, ...] = DEFAULT_PHASES,
@@ -169,4 +208,5 @@ async def run(tool_rpc, *, root: Path, recipe, session: str | None, phases: tupl
     return report
 
 
-__all__ = ["DEFAULT_PHASES", "DEFAULT_TARGET", "PHASES", "RunReport", "Step", "plan", "preflight", "run"]
+__all__ = ["BOOT_MINUTES", "DEFAULT_PHASES", "DEFAULT_TARGET", "PHASES", "RunReport", "Step", "boot", "plan", "preflight",
+           "run"]

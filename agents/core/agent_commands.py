@@ -97,8 +97,15 @@ def _kernels(orch: Any) -> list[str]:
             for row in kernels.status() if row["alive"] is not False]
 
 
+def _programs(orch: Any) -> list[str]:
+    held = getattr(orch, "processes", None)
+    return [] if held is None else [
+        f"program {row['id']}, {background.age(row['started_at'])}, asked for by {row['agent'] or 'jarvis'}"
+        for row in held.list(running=True, limit=ROWS + 1)]
+
+
 _SOURCES = (("background tasks", _tasks), ("chat turns", _turns), ("sub-agents", _delegations),
-            ("jobs", _jobs), ("approved work", _work), ("code sessions", _kernels))
+            ("jobs", _jobs), ("approved work", _work), ("background programs", _programs), ("code sessions", _kernels))
 
 
 async def _list(orch: Any) -> str:
@@ -117,7 +124,8 @@ async def _list(orch: Any) -> str:
     problem = [f"These could not be read: {', '.join(unread)}."] if unread else []
     if not lines:
         return problem[0] if problem else IDLE
-    return "\n".join(["Running now:", *lines, *problem, "Stop a background task or sub-agent with /agents stop <id>."])
+    return "\n".join(["Running now:", *lines, *problem,
+                      "Stop a background task, a sub-agent or a program with /agents stop <id>."])
 
 
 async def _stop(orch: Any, key: str) -> str:
@@ -129,6 +137,13 @@ async def _stop(orch: Any, key: str) -> str:
         await background.change(orch, row["session_id"], row["session_instance"], action="cancel",
                                 revision=row["revision"])
         return f"{key} is cancelled. Cancellation cannot undo effects already made."
+    if key.startswith("proc_"):
+        from .environments.processes import ProcessRefused
+
+        try:
+            return f"{key}: {(await orch.processes.stop(key, by='owner'))['said']}"
+        except (AttributeError, ProcessRefused):
+            return UNKNOWN
     manager = getattr(orch, "subagents", None)
     result = manager.stop(key, reason="owner:/agents") if manager is not None else {}
     if result.get("ok") is not True:

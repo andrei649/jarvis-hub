@@ -1737,6 +1737,16 @@ def _valid_timeout(view: Mapping[str, Any]) -> bool:
     return 1 <= timeout <= min(ceiling, MAX_TIMEOUT_S)
 
 
+def _valid_background(view: Mapping[str, Any]) -> bool:
+    """H302: a program that keeps running is of this computer, and has a limit too."""
+    if "background_minutes" not in view:
+        return True
+    from .processes import MAX_MINUTES
+
+    minutes = view["background_minutes"]
+    return type(minutes) is int and 1 <= minutes <= MAX_MINUTES and view.get("backend") == "local"
+
+
 def _valid_task_id(value: Any) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and value > 0
 
@@ -1789,6 +1799,8 @@ def _terminal_exec_contract_template() -> ContractTemplate:
             ),
             predicate("timeout-bounded", lambda view, _now: _valid_timeout(view),
                       reason="invalid_timeout"),
+            predicate("background-bounded", lambda view, _now: _valid_background(view),
+                      reason="invalid_background"),
             predicate(
                 "durable-approval",
                 lambda view, _now: _valid_task_id(view.get("approved_task_id")),
@@ -1812,6 +1824,7 @@ def terminal_exec_payload(
     timeout: int,
     approved_task_id: int | None,
     max_timeout: int = MAX_TIMEOUT_S,
+    background_minutes: int | None = None,
 ) -> dict[str, Any]:
     """Build the canonical ``terminal.exec`` view the contract and kernel see."""
     argv_list = [str(item) for item in argv]
@@ -1826,6 +1839,7 @@ def terminal_exec_payload(
         "timeout": timeout,
         "max_timeout": max_timeout,
         "approved_task_id": approved_task_id,
+        **({} if background_minutes is None else {"background_minutes": background_minutes}),
     }
 
 

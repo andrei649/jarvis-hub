@@ -272,6 +272,7 @@ const SPEC: readonly AreaSpec[] = [
         panel('operator', 'Operator', 'Operator'),
         panel('browser-broker', 'Browser broker', 'Intermediar de browser', MORE),
         panel('screen-reflex', 'Screen reflex', 'Reflex de ecran', MORE),
+        panel('processes', 'Background programs', 'Programe în fundal', { aliases: ['Processes', 'Procese', 'Servers'] }),
         panel('sandbox', 'Sandbox', 'Mediu izolat', MORE),
       ] },
       { id: 'skills', en: 'Skills', ro: 'Abilități', pages: [

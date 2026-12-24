@@ -2436,18 +2436,12 @@ its own approved tasks that are still running — no step and no verdict (only w
 stopping a grading margin short of the run's end since H464c), at most once per task, and
 your "stop waiting" sticks. The row stays **partial**: what is left needs you.
 
-### P31.1 — H464: must a pid wait be reachable for "equivalent"?
+### P31.1 — H464: a wait on a program (built on 2026-12-24, nothing is needed from you)
 
-Hermes parks a goal on a process (`/goal wait <pid>`). Nerva has the pid kind built and
-tested, but nothing in the hub starts run-owned background work and registers its pid
-(`register_process` has no caller outside tests), and on macOS/BSD every pid wait is refused
-`pid_unprovable` (no start token). Options: (a) accept the own-task / webhook trigger as the
-adaptation of Hermes's pid/session barrier and say so on the row; (b) require a pid wait —
-then the first producer is `terminal_run` with `background: true` on the local-host transport
-(needs H302's background mode, a reaper for stopped runs, a lifetime cap with `killpg`, and a
-`KillMode` change in `deploy/systemd/jarvis-hub.service`, since today a restart kills the
-child and the barrier clears as `exited`, which looks like success), plus a macOS start
-token verified on macOS hardware or a macOS CI runner.
+The audit of 2026-12-08 asks for it, so option (b) of this question is what the hub does: a `run:` line in a
+goal starts a program as a background command (H302), the run waits for it by its pid, only exit code 0 counts
+as done, and the program ends with the run. On macOS a pid is told from a later one by its start time.
+[How to use it](automations-operations.md#start-a-program-and-wait-for-it).
 
 ### P31.2 — H464: may a local model judge (and optionally plan) a company run unattended?
 

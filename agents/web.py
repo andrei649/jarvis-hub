@@ -923,6 +923,12 @@ async def lifespan(application: FastAPI):
     # the update back when it does not (a background check; a no-op with no update in flight).
     from agents.core import hub_update_apply
     hub_update_apply.on_boot()
+    # H302: a background program that an unclean end of the last hub left running is ended now.
+    if getattr(orch, "processes", None) is not None:
+        try:
+            await asyncio.to_thread(orch.processes.recover)
+        except Exception:  # what an earlier hub left must not keep this one from starting
+            logger.exception("Background programs of an earlier hub could not be settled")
     # Nerva Workspace: say now, not at the first sign-in, when this hub's audit key is not
     # the trail's (it then refuses every write with 503; reads the database read-only).
     from agents.core.workspace import audit as workspace_audit
@@ -3341,6 +3347,8 @@ from agents.core.routers.research_reports import router as _research_reports_rou
 app.include_router(_research_reports_router)
 from agents.core.routers.profile_bundles import router as _profile_bundles_router  # noqa: E402
 app.include_router(_profile_bundles_router)
+from agents.core.routers.processes import router as _processes_router  # noqa: E402
+app.include_router(_processes_router)
 
 # Nerva Workspace — the B2B pilot app (docs/business/WORKSPACE_PILOT_SPEC.md). Every
 # /api/workspace route answers 404 workspace_disabled while NERVA_WORKSPACE is off and

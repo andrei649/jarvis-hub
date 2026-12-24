@@ -750,9 +750,8 @@ import it. It imports no Nerva module, no `os` and no I/O library; all confineme
 
 ### Limits of slice 5
 
-- No app boot and readiness poll (Hermes's `start` phase): the governed transports run a
-  bounded command to completion and cannot keep a server alive and tear its process group down.
-  The start command and port are shown, never run.
+- App boot and readiness poll (Hermes's `start` phase) came later, with H023: `/verify start` runs the
+  start command as an approved background program, and `/verify stop` ends its process group.
 - No `pre_verify` plugin hook: Nerva has no hook that returns prompt text (extension events
   are observe-only; owner hooks are G17, an open owner decision).
 - Edit-format steering: Nerva's only editor is `file_write` (whole file), so the per-family

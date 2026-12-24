@@ -76,6 +76,16 @@ def test_terminal_descriptor_binds_current_config_without_creating_workspace(rig
     assert not rig.root.exists()
 
 
+def test_a_program_that_goes_on_in_the_background_is_covered_by_no_consent(rig):
+    resolver = resolve(rig)
+    for extra, covered in (({'timeout': 5}, True), ({'background_minutes': 5}, False)):
+        args = {**rig.task.payload['args'], **extra}
+        task_id = rig.q.enqueue(agent='jarvis', kind='toolrpc.terminal_run', title='synthetic',
+                                payload={'tool': 'terminal_run', 'target': 'terminal_run', 'args': args})
+        rig.source['producer']['request'] = {'tool': 'terminal_run', 'args': args}
+        assert (resolver(rig.q.get(task_id), rig.source) is not None) == covered
+
+
 @pytest.mark.parametrize('mutation', ['registration', 'epoch', 'producer_args', 'target',
                                      'policy', 'worker', 'feature', 'kernel'])
 def test_changed_trusted_terminal_scope_refuses_old_source(rig, monkeypatch, mutation):

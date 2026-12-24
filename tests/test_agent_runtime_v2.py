@@ -2114,6 +2114,17 @@ async def test_autonomy_coordinator_wires_one_live_governed_agent_tool_runtime()
                     # it arrives out of band so a model cannot forge one.
                     "cwd": {"type": "string", "maxLength": 1024},
                     "timeout": {"type": "integer", "minimum": 1, "maximum": 600},
+                    # H302: a program that goes on once the owner approved it.
+                    "background_minutes": {
+                        "type": "integer", "minimum": 1, "maximum": 1440,
+                        "description": "Keep it running in the background, on this computer only, for at most this long."},
+                    "ready_port": {
+                        "type": "integer", "minimum": 1, "maximum": 65535,
+                        "description": "With background_minutes: the local port the program serves HTTP on. "
+                                       "The hub says when it answers."},
+                    "ready_path": {
+                        "type": "string", "maxLength": 201, "pattern": "^/[!-~]{0,200}$",
+                        "description": "With ready_port: the page that answers once the program is ready (/ when absent)."},
                 },
                 "required": ["target", "command"],
                 "additionalProperties": False,

@@ -70,6 +70,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
+from agents.core.autonomy import goal_programs
 from agents.core.autonomy.company_planner import ChecklistPlanner
 from agents.core.autonomy.company_supervisor import CompanySupervisor, Hold, SupervisorConfig
 from agents.core.autonomy.goal_loop import GoalLoop, planned_rows
@@ -452,12 +453,16 @@ def build_company_runtime(
     grade_floor = next_due_after_tick(
         float(sweep_seconds or schedule.interval_seconds), schedule.interval_seconds,
     ) + GRADE_MARGIN_SECONDS
+    processes = getattr(orch, "processes", None)
     barriers = RunBarriers(
         ledger, read_task=reader, hooks=_webhook_store, grade_floor=grade_floor,
+        pid_probe=goal_programs.probe(processes),
     )
+    if processes is not None:
+        goal_programs.attach(processes, ledger, barriers)      # H464: a run owns the programs its steps start
     advance = None
     if use_default_graders and verify is None and judge is None:
-        loop = GoalLoop(ledger, reader, _read_back)
+        loop = GoalLoop(ledger, reader, _read_back, processes=processes)
         verify, judge, advance = loop.verify, loop.judge, loop.advance
     supervisor = CompanySupervisor(
         ledger,

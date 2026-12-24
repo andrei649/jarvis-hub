@@ -14,6 +14,8 @@ stop when), recognised through the same CLOSED alias table — so an incidental
 colon ("Fix bug: the parser drops commas") is a headline, never a field. Nerva adds
 one prefix of its own, ``step: <kind>: <summary>``: a row of the plan the owner is
 approving, because a goal approved with no plan proposes nothing (goal_contract).
+``run: <command>`` is such a row too: a program the run starts, waits for and ends with
+(goal_programs, H464).
 
 **Where the fields land.** Every one maps onto a field the contract already
 requires, so nothing here widens or loosens it:
@@ -71,7 +73,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from agents.core import owner_clock
-from agents.core.autonomy import goal_contract
+from agents.core.autonomy import goal_contract, goal_programs
 from agents.core.autonomy.goal_contract import (
     MAX_ATTEMPTS,
     MAX_SENTENCE,
@@ -92,6 +94,7 @@ from agents.core.autonomy.goal_probes import (
     form_of,
     look,
 )
+from agents.core.autonomy.goal_programs import PROGRAM_KIND
 from agents.core.autonomy.work_runs import FLAG, SUBGOAL_OPEN_STATUSES, Budget
 
 logger = logging.getLogger("jarvis.goal_intake")
@@ -115,6 +118,8 @@ CONTRACT_ALIASES: Mapping[str, str] = {
 
 #: Nerva's own prefix: one row of the plan the owner approves.
 STEP_PREFIX = "step"
+#: A row that starts a program and waits for it (goal_programs, H464).
+RUN_PREFIX = "run"
 #: How many attempts the owner allows at the same checks (H593).
 ATTEMPTS_PREFIX = "attempts"
 DEFAULT_ATTEMPTS = 3
@@ -153,6 +158,19 @@ REFUSALS: Mapping[str, str] = {
         "write`), `scope: unrestricted`, or `step: <kind>: <what>` lines (a limit in words, "
         "like `boundaries: only docs/`, is kept as a boundary but is not a scope)"),
     "invalid_plan_step": "a step names its kind first: `step: research: read the Q3 figures`",
+    "program_malformed": (
+        "a `run:` line is `run: <command> :: <folder> :: <minutes> min`, the last two only when needed, for at most "
+        "1440 minutes; nothing was proposed"),
+    "program_needs_a_shell": (
+        "a `run:` line starts one plain program: pipes, `&&` and redirections need a shell, which the terminal never "
+        "runs. Put them in a script; nothing was proposed"),
+    "program_never_runs": "a `run:` line names a command the terminal never runs, and no approval can; nothing was proposed",
+    "program_terminal_off": (
+        "a `run:` line starts a program on this computer, and the governed local terminal is off "
+        "(JARVIS_TERMINAL_TARGETS, JARVIS_TERMINAL_LOCAL_HOST and JARVIS_ACTION_KERNEL); nothing was proposed"),
+    "program_folder_refused": (
+        "a `run:` line starts in an existing folder inside the terminal's folders "
+        "(JARVIS_TERMINAL_LOCAL_ROOTS), reached without a link; nothing was proposed"),
     "check_malformed": (
         "a `verify:` line that starts like a file or gate check is not complete. The forms are "
         "`file exists: <path>`, `file contains: <path> :: <text>`, `file sha256: <path> = <64 "
@@ -244,6 +262,8 @@ class ParsedGoal:
     scope: tuple[str, ...] = ()
     unrestricted: bool = False
     attempts: int | None = None
+    #: The places in ``steps`` of the ``run:`` rows, whose summary is the line itself.
+    programs: frozenset[int] = frozenset()
 
     def get(self, name: str) -> tuple[str, ...]:
         return tuple(self.fields.get(name, ()))
@@ -281,6 +301,7 @@ def parse_goal_text(text: str) -> ParsedGoal:
     fields: dict[str, list[str]] = {}
     steps: list[tuple[str, str]] = []
     scope: list[str] = []
+    programs: set[int] = set()
     attempts: int | None = None
     for line in raw.splitlines():
         if not line.strip():
@@ -293,6 +314,10 @@ def parse_goal_text(text: str) -> ParsedGoal:
             if row is None:
                 raise GoalContractError("invalid_plan_step")
             steps.append((row.group(1).lower(), " ".join(row.group(2).split())))
+            continue
+        if match and _alias_key(key) == RUN_PREFIX:
+            programs.add(len(steps))
+            steps.append((PROGRAM_KIND, match.group(2).strip()))
             continue
         if match and _alias_key(key) == ATTEMPTS_PREFIX:
             if attempts is not None or not re.fullmatch(r"[0-9]{1,3}", value):
@@ -319,7 +344,21 @@ def parse_goal_text(text: str) -> ParsedGoal:
         scope=kinds,
         unrestricted=unrestricted,
         attempts=attempts,
+        programs=frozenset(programs),
     )
+
+
+def _bind_programs(parsed: ParsedGoal) -> tuple[tuple[tuple[str, str], ...], dict[int, dict[str, Any]]]:
+    """The steps with each ``run:`` row in the words of the card, and what those rows start."""
+    bound: dict[int, dict[str, Any]] = {}
+    steps = list(parsed.steps)
+    for index in sorted(parsed.programs):
+        try:
+            bound[index] = goal_programs.bind(steps[index][1])
+        except ProbeError as exc:
+            raise GoalContractError(exc.reason) from exc
+        steps[index] = (PROGRAM_KIND, goal_programs.text(bound[index]))
+    return tuple(steps), bound
 
 
 def _bind_check(line: str, check_id: str) -> tuple[SuccessCheck, Gate | None]:
@@ -388,11 +427,12 @@ def draft_from_text(
     if not title:
         raise GoalContractError("missing_title")
     scope, unrestricted = _scope(parsed)
-    for kind, summary in parsed.steps:
+    steps, programs = _bind_programs(parsed)
+    for kind, summary in steps:
         if not _KIND.match(kind):
             raise GoalContractError("invalid_plan_step")
         _fits(summary, MAX_SENTENCE, "plan_step_too_long")
-    if len({_fingerprint(kind, summary) for kind, summary in parsed.steps}) != len(parsed.steps):
+    if len({_fingerprint(kind, summary) for kind, summary in steps}) != len(steps):
         raise GoalContractError("plan_step_repeated")   # the planner would never do the second
 
     verification = parsed.get("verification")
@@ -420,9 +460,9 @@ def draft_from_text(
             # Flat on purpose: the card is a signed, mediated task whose canonical
             # JSON is depth-bounded (mediation._MAX_JSON_DEPTH), and a nested task
             # payload inside a plan row would exceed it — the card would be refused.
-            "task": {"agent": "jarvis", "kind": kind, "title": _step_label(summary, title)},
+            "task": {"agent": "jarvis", "kind": kind, "title": _step_label(summary, title), **programs.get(index, {})},
         }
-        for kind, summary in parsed.steps
+        for index, (kind, summary) in enumerate(steps)
     )
     if any(c.probe_ref == PLAN_TASKS_COMPLETED for c in checks) and not plan:
         raise GoalContractError("completion_needs_steps")

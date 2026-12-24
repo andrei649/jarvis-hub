@@ -1033,3 +1033,4 @@ tokens each offered tool's definition costs, and the whole offer.
 **2026-12-24 (H360):** the desktop **Integrations** panel tries a cloud provider and model before it is chosen (`POST /api/admin/integrations/{entry_id}/try`, admin; `nerva model --try` in a terminal). mobile: frozen, 2026-11-25.
 **2026-12-24 (H563):** the desktop **Mesh peers** panel shows the address at which peers reach this hub and why (`listener` in `GET /api/a2a/peers`). mobile: frozen, 2026-11-25.
 **2026-12-24 (H359, H680):** the desktop **Integrations** panel finds a model by name across providers (`GET /api/llm/catalog`, `POST /api/llm/catalog/refresh`, admin) and offers Ramp Router and Tencent TokenPlan once a key is saved. mobile: frozen, 2026-11-25.
+**2026-12-24 (H302):** the desktop page **Background programs** lists what an approved command left running, reads its output, stops it and asks for it again (`/api/processes`). mobile: frozen, 2026-11-25.

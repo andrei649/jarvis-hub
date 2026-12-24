@@ -7,7 +7,7 @@ from types import MappingProxyType
 CATALOG = MappingProxyType({
     'basic': ('echo', 'time'),
     'files': ('file_read', 'file_list', 'file_search', 'file_write', 'file_patch', 'file_delete'),
-    'terminal': ('terminal_run',),
+    'terminal': ('terminal_run', 'process'),
     'video': ('video_analyze',),
     'web': ('web_search', 'web_extract'),
     'recall': ('session_search', 'search_memory'),

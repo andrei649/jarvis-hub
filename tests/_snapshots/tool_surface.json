@@ -2016,6 +2016,56 @@
       }
     },
     {
+      "name": "process",
+      "gated": false,
+      "capability_id": "tool:process",
+      "untrusted_output": true,
+      "live_overrides": false,
+      "risk": "reversible",
+      "rollback": {
+        "mode": "compensate",
+        "description": "A stopped program is started again with terminal_run, once approved.",
+        "automatic": false,
+        "handler_ref": null,
+        "limitations": ""
+      },
+      "description": "Look after a program that terminal_run left running in the background (background_minutes): list them, read what one printed, wait until it ends or answers on its port, or stop it with all it started. Read with after=next from the last answer to get only what is new. To start one again, ask terminal_run for the same command.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "list",
+              "read",
+              "wait",
+              "stop"
+            ]
+          },
+          "id": {
+            "type": "string",
+            "maxLength": 24,
+            "description": "proc_…; not needed for list."
+          },
+          "after": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Read what follows this place. Without it, the end."
+          },
+          "seconds": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 60,
+            "description": "How long wait waits at most (30 when absent)."
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
       "name": "propose_job",
       "gated": false,
       "capability_id": "tool:propose_job",
@@ -2559,7 +2609,7 @@
         "handler_ref": null,
         "limitations": "The action is not reversible when the tool declares no rollback."
       },
-      "description": "Run one bounded shell command on a named governed target.",
+      "description": "Run one bounded shell command on a named governed target. For a build, a server or another program that takes longer than ten minutes, give background_minutes: it goes on while you do other work, and the process tool reads, waits for and stops it.",
       "input_schema": {
         "type": "object",
         "properties": {
@@ -2579,6 +2629,24 @@
             "type": "integer",
             "minimum": 1,
             "maximum": 600
+          },
+          "background_minutes": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1440,
+            "description": "Keep it running in the background, on this computer only, for at most this long."
+          },
+          "ready_port": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65535,
+            "description": "With background_minutes: the local port the program serves HTTP on. The hub says when it answers."
+          },
+          "ready_path": {
+            "type": "string",
+            "maxLength": 201,
+            "pattern": "^/[!-~]{0,200}$",
+            "description": "With ready_port: the page that answers once the program is ready (/ when absent)."
           }
         },
         "required": [

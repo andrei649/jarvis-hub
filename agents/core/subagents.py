@@ -933,7 +933,7 @@ def _parent_session() -> Optional[str]:
         return None
 
 
-def _origin() -> Optional[dict]:
+def conversation_origin() -> Optional[dict]:
     """H072: the owner conversation (desktop Chat or a Telegram DM) a background spawn is
     made from, so its completion can be announced there. None for a child's own child, a
     guest, a group or a caller outside any conversation."""
@@ -1487,7 +1487,7 @@ class SubAgentManager:
                 if tree is not None:
                     rec["worktree"] = tree.to_dict() if hasattr(tree, "to_dict") else dict(tree)
             started = await self._durable_start(
-                rec, task, _origin() if background and _resume_from is None else None,
+                rec, task, conversation_origin() if background and _resume_from is None else None,
                 claim=answered["claim"] if answered is not None else None)
             if answered is not None and started is not True and rec["status"] == "running":
                 # H491: another process continued it, or its record cannot be written. It must
@@ -1738,7 +1738,7 @@ class SubAgentManager:
             waiting = {**(to_go_on or {}), "tasks": asked, "standing": subagent_approvals.standing()}
             kept = to_go_on is not None and await self._store_call(
                 "delegation_wait", rec["delegation_id"], waiting, rec["result"],
-                worktree=rec.get("worktree"), origin=_origin()) is True
+                worktree=rec.get("worktree"), origin=conversation_origin()) is True
         except Exception:  # noqa: BLE001
             logger.warning("sub-agent %s: it cannot wait for its approval", rec["id"], exc_info=True)
             kept = False

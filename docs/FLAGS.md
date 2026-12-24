@@ -421,6 +421,11 @@ refused as `unparseable`. It does not read code for another language (`python -c
 a script file, `powershell -EncodedCommand`, text another program transforms (`rev`, `tr`,
 `openssl`), or a value only known once the command runs.
 
+**A program that keeps running** (`background_minutes`, 1 to 1440, H302) is of this target only. It crosses
+the same floor, target policy, approval, contract and kernel, and no command rule, reviewing model or
+session grant covers it. It then ends with everything it started, at the latest with the hub; see
+[/processes](SESSION_COMMANDS.md#processes--programs-that-run-in-the-background-h302).
+
 A terminal request is screened when the chat makes it: a command the floor refuses never
 becomes an approval card, and the model gets `hardline_denied` with the rule. A command of more
 than 4000 characters, which the terminal does not run, is answered `command_too_long`. Every other

@@ -216,8 +216,14 @@ def _review_tool_args(preview: dict, payload: dict) -> None:
         for key in ("target", "cwd", "command"):
             show(key)
         risk = preview.get("command_risk") or {}
+        minutes, port = args.get("background_minutes"), args.get("ready_port")
+        goes_on = ""
+        if type(minutes) is int:             # H302
+            fields["background_minutes"] = minutes
+            goes_on = (f"It keeps running in the background for up to {minutes} minutes"
+                       + (f", and the hub waits for port {port} to answer" if type(port) is int else "") + ".")
         preview["summary"] = " ".join(filter(None, (
-            risk.get("summary"), "Review the command and destination. Changes may be permanent.")))
+            goes_on, risk.get("summary"), "Review the command and destination. Changes may be permanent.")))
     else:
         show("tree")
         show("path")

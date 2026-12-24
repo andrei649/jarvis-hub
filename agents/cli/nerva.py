@@ -344,6 +344,8 @@ def build_parser() -> argparse.ArgumentParser:
     configure_moa(verbs)
     from .sync_cmd import register_parser as configure_sync
     configure_sync(verbs)
+    from .processes_cmd import register_parser as configure_processes
+    configure_processes(verbs)
     from .pets import register_parser as configure_pets
     configure_pets(verbs)
     from .skins import register_parser as configure_skins
@@ -10750,6 +10752,12 @@ def cmd_sync(ns: argparse.Namespace, ctx: Context) -> int:
     return run_sync(ns, ctx)
 
 
+def cmd_processes(ns: argparse.Namespace, ctx: Context) -> int:
+    from .processes_cmd import run as run_processes
+
+    return run_processes(ns, ctx)
+
+
 def cmd_pets(ns: argparse.Namespace, ctx: Context) -> int:
     from .pets import run as run_pets
 
@@ -10795,6 +10803,7 @@ _VERBS: dict[str, Callable[[argparse.Namespace, Context], int]] = {
     "goal": cmd_goal,
     "pairing": cmd_pairing,
     "hooks": cmd_hooks,
+    "processes": cmd_processes,
     "memory": cmd_memory,
     "agents": cmd_agents,
     # argparse names the verb as typed, so each alias dispatches too.

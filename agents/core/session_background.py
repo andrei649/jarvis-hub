@@ -303,8 +303,26 @@ async def _tell_delegations(orch):
 
 
 async def _tell_group(orch, queue, group):
-    cp, sid = orch.checkpoints, group["origin"]["session"]
     route = {key: value for key, value in group["origin"].items() if key != "session"}
+
+    def take():
+        # Some may have been collected, or announced by another hub, since they were listed.
+        taken = set(queue.delegation_announce([key for key, _ in group["results"]]))
+        if not taken:
+            return None
+        states = Counter(status for key, status in group["results"] if key in taken)
+        total = len(taken)
+        return (f"{total} background sub-agent{'s' if total > 1 else ''} ended: "
+                + ", ".join(f"{count} {status}" for status, count in states.items())
+                + ". /delegations collect shows each result once.", "reply" if set(states) == {"done"} else "review")
+
+    await _tell_origin(orch, group["origin"]["session"], route, take)
+
+
+async def _tell_origin(orch, sid, route, take):
+    """Say in the conversation *sid* what *take* answers, ``(text, kind)``, once its chat is idle.
+    *take* marks it told; None when another hub was first."""
+    cp = orch.checkpoints
     telegram = route["channel"] == "telegram"
     if telegram and not _may_tell(orch, route):
         return
@@ -313,16 +331,10 @@ async def _tell_group(orch, queue, group):
         for key in dict.fromkeys((_route_base(route) or sid, sid)):
             if not await leases.enter_async_context(orch.turn_lease(key, idle_only=True)):
                 return
-        # Some may have been collected, or announced by another hub, since they were listed.
-        taken = set(await asyncio.to_thread(queue.delegation_announce, [key for key, _ in group["results"]]))
-        if not taken:
+        said = await asyncio.to_thread(take)
+        if said is None:
             return
-        states = Counter(status for key, status in group["results"] if key in taken)
-        total = len(taken)
-        text = (f"{total} background sub-agent{'s' if total > 1 else ''} ended: "
-                + ", ".join(f"{count} {status}" for status, count in states.items())
-                + ". /delegations collect shows each result once.")
-        kind = "reply" if set(states) == {"done"} else "review"
+        text, kind = said
         if instance:
             try:
                 async with orch.memory._lock:
@@ -330,7 +342,7 @@ async def _tell_group(orch, queue, group):
                 await prepare_session(orch, sid)
                 await orch.memory.add_turn(sid, "assistant", text, agent_id="commands")
             except Exception:
-                logger.warning("Sub-agent notice could not be saved in its conversation", exc_info=True)
+                logger.warning("A notice of finished work could not be saved in its conversation", exc_info=True)
                 kind = "review"
             if not telegram:
                 await asyncio.to_thread(store.notify, cp, sid, instance, kind)
@@ -338,8 +350,32 @@ async def _tell_group(orch, queue, group):
             await _deliver(orch, route, text)
 
 
+async def _tell_programs(orch):
+    """H302: a program that ended is told once, in the conversation its start was asked for in."""
+    held = getattr(orch, "processes", None)
+    if held is None:
+        return
+    for record in await asyncio.to_thread(held.untold, time.time() - NOTICE_MAX_AGE):
+        try:
+            await _tell_program(orch, held, record)
+        except Exception:
+            logger.warning("The end of a background program could not be told", exc_info=True)
+
+
+async def _tell_program(orch, held, record):
+    from .process_commands import brief
+
+    route = {key: value for key, value in record["origin"].items() if key != "session"}
+    shown = brief(record)
+    text = (f"The background program {shown['id']} is over. {shown['said']}\n`{' '.join(shown['command'].split())[:200]}`\n"
+            f"/processes show {shown['id']} shows its last output.")
+    kind = "reply" if record["status"] == "exited" and record["exit_code"] == 0 else "review"
+    await _tell_origin(orch, record["origin"]["session"], route,
+                       lambda: (text, kind) if held.told(record["id"]) else None)
+
+
 async def _notices(orch):
-    for step in (_report_lost, _tell_ended, _tell_delegations):
+    for step in (_report_lost, _tell_ended, _tell_delegations, _tell_programs):
         try:
             await step(orch)
         except Exception:

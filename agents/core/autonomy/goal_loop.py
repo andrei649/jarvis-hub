@@ -41,6 +41,7 @@ from agents.core.autonomy.goal_probes import (
     file_probe,
     gate_verdict,
 )
+from agents.core.autonomy.goal_programs import PROGRAM_KIND, state_of
 from agents.core.autonomy.run_barriers import IN_FLIGHT_TASK_STATUSES
 
 logger = logging.getLogger("jarvis.goal_loop")
@@ -95,7 +96,8 @@ def planned_rows(goal: Any, unmet: Sequence[Mapping[str, Any]]) -> list[PlanStep
             row = plan[index]
             task = {**row.task, "payload": {
                 **(row.task.get("payload") or {}),
-                "prompt": _retry_prompt(goal, row, number, closed)}}
+                # A program takes no words: it is started again as it was approved.
+                **({} if row.kind == PROGRAM_KIND else {"prompt": _retry_prompt(goal, row, number, closed)})}}
             if closed.get("output"):
                 task["origin"] = _QUOTED_ORIGIN
             rows.append(PlanStep(kind=row.kind, summary=_retry_label(number, row.summary),
@@ -113,10 +115,12 @@ class GoalLoop:
         ledger: Any,
         read_task: Callable[[int], Any] | None,
         read_back: Callable[[Any, Callable[[int], Any] | None], Any],
+        processes: Any = None,
     ) -> None:
         self._ledger = ledger
         self._read_task = read_task
         self._read_back = read_back
+        self._processes = processes
 
     # ── what the run did ─────────────────────────────────────────────────
 
@@ -168,7 +172,7 @@ class GoalLoop:
         from agents.core.autonomy.worker import AutonomyWorker
 
         if AutonomyWorker.task_succeeded(task):
-            return "done"
+            return state_of(self._processes, task) or "done"        # H464: a started program is not a finished one
         return "open" if _status(task) in IN_FLIGHT_TASK_STATUSES else "failed"
 
     def _gate_state(self, run_id: str, gate: Gate, attempt: int) -> tuple[str, str, str]:
@@ -270,6 +274,7 @@ class GoalLoop:
         if found.goal is None:
             return Hold(found.reason) if found.transient else None
         goal = found.goal
+        await self._ended_programs(run_id)
         attempt = len(self._ledger.unmet_attempts(run_id)) + 1
         output = ""
         if goal.draft.gates:
@@ -290,6 +295,14 @@ class GoalLoop:
         if report.passed or attempt >= goal.draft.attempts:
             return None
         return self._again(run_id, goal, report, attempt, output)
+
+    async def _ended_programs(self, run_id: str) -> None:
+        """A program that has just exited is written down a moment later (its last output, what it left).
+        Grading in between would read it as one that still runs."""
+        for step in self._steps(run_id) if self._processes is not None else ():
+            record = self._processes.of_task(step.task_id) if step.task_id else None
+            if record is not None and record["status"] == "running" and not self._processes.holds(record["pid"]):
+                await self._processes.wait(record["id"], 5)
 
     def _again(self, run_id: str, goal: Any, report: Any, attempt: int, output: str) -> str | None:
         """Close this attempt and open the next, or ``None`` when another cannot help."""

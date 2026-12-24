@@ -320,6 +320,10 @@ client. Each kept conversation also records who spoke in it, and that decides wh
   written with it. Reminders understand both ("mâine la 9", "tomorrow at 9"). In the two nights
   when the clock changes, see
   [Choose a time when clocks change](automations-operations.md#choose-a-time-when-clocks-change).
+- **Programs that take long:** an approved command can keep running in the background while you go on (a
+  build, a server). `/processes` or **Background programs** reads and stops them, and `/verify start`
+  starts a project's own server; see
+  [/processes](SESSION_COMMANDS.md#processes--programs-that-run-in-the-background-h302).
 - **Voice** (optional): push-to-talk dictation + spoken replies.
 - **Autonomy:** Jarvis can work proactively (watchers → proposals → an **approval queue**
   for anything reversible/irreversible). Proactive pushes are capped (**≤4/day** interrupt

@@ -1212,6 +1212,14 @@ class WorkRunLedger:
             ).fetchone()
         return row["run_id"] if row is not None else None
 
+    def run_of_task(self, task_id: Any) -> str | None:
+        """The run that queued this durable task as one of its steps, whatever became of it."""
+        if not isinstance(task_id, int) or isinstance(task_id, bool) or task_id <= 0:
+            return None
+        with self._lock:
+            row = self._conn.execute("SELECT run_id FROM steps WHERE task_id = ? ORDER BY seq LIMIT 1", (task_id,)).fetchone()
+        return row["run_id"] if row is not None else None
+
     def pending_asks_for_task(self, task_id: int, *, limit: int = 100) -> list[Step]:
         if not isinstance(task_id, int) or isinstance(task_id, bool) or task_id <= 0:
             return []

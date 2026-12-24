@@ -385,6 +385,8 @@ goes first.
 /verify detect [path]          what Nerva detects from the project's files (nothing is run)
 /verify save [path]            save the recipe as <project>/.hermes/environment.json
 /verify run [phases] [path]    run build and test (or: bootstrap, build, test, all)
+/verify start [path]           start the app in the background and see whether it answers
+/verify stop [path]            end the app this project has running, with all it started
 /verify ledger                 the last checks and whether the evidence ledger is intact
 /verify on-stop on|off         ask the model to verify before it says it is done (off by default)
 /verify coding auto|on|off     the coding posture (brief + workspace snapshot)
@@ -405,8 +407,16 @@ emergency stop is engaged or while the conversation is in plan mode (a test run 
 project's code, so it is not a read). When a command waits for your approval the run stops;
 approve it, then `/verify run` again continues with the next phase (a full run of the same
 check that passed with the project's files unchanged since is not asked again; a run of one test
-file never stands in for the suite). Nerva shows the app's start command but does not boot
-the app or poll it.
+file never stands in for the suite).
+
+**Starting the app.** `/verify start` asks for the recipe's start command as a
+[background program](#processes--programs-that-run-in-the-background-h302) of at most an hour. Once you
+approve it, the hub asks the port and the readiness path of the recipe (`port` and `readinessPath` in
+`.hermes/environment.json`) until the app answers, and writes what happened in the evidence ledger:
+passed when it answered, failed when it ended before it did. That says the project starts and nothing
+about its tests, so an edit still waits for those. A port that something else answers on refuses the
+start, so another program is never taken for yours. `/verify status` shows the app while it runs, and
+`/verify stop` ends it. A start command that needs a shell (`&&`, pipes) is refused: put it in a script.
 
 **Evidence.** Every finished test, lint or build command of a project — yours or the model's —
 is recorded with its result in an evidence ledger (`<data>/verify/evidence.db`). Each row is
@@ -434,6 +444,34 @@ make git run a program. Commit messages and recipe names that look like instruct
 withheld. The project's AGENTS.md and similar files are presented to the model as untrusted
 notes, never as rules. `/verify coding off` turns it off. The two `/verify` switches are your
 configuration: in managed mode they cannot be changed here.
+
+## /processes — programs that run in the background (H302)
+
+```
+/processes                 the newest ones, running and ended
+/processes show <id>       the end of what one printed
+/processes stop <id>       end it, with everything it started
+/processes restart <id>    end it and ask for the same command again
+```
+
+A build, a server or a long download does not have to finish while the chat waits. When an agent asks
+for a command with a time limit in minutes (`background_minutes`), the approval card says that it keeps
+running and for how long. Every such start asks you, also where the same command has a standing
+approval. Then:
+
+- the agent goes on with other work, reads new output, waits for the end or stops the program
+  (`process` tool). Starting one again is a new command and asks again;
+- the chat that asked hears once that it ended and how;
+- it ends at its time limit (at most a day), on a stop, on `/pause`, and when the hub stops, with all it
+  started. If the hub ends uncleanly, the next start of the hub ends what was left, or on Windows the
+  system does;
+- its output is kept with credentials masked, the newest two megabytes of it. The records of the last 200
+  programs stay.
+
+Eight run at once at most, on this computer only. The same is in **Build → Automate → Background
+programs**, with `nerva processes` (`show <id> --follow` prints as it comes), and `/agents` lists the
+running ones. A program that moves itself into a session of its own (a daemon) is not followed on Linux
+and macOS: start it in the foreground instead.
 
 ## /model, /reasoning, /personality — choose what answers here (H076)
 

@@ -132,7 +132,9 @@ def build_terminal_consent_resolver(orch, registry, server, spec):
             args = task.payload.get('args')
             if (task.payload.get('tool') != 'terminal_run'
                     or task.payload.get('target') != 'terminal_run' or type(args) is not dict
-                    or producer.get('request') != {'tool': 'terminal_run', 'args': args}):
+                    or producer.get('request') != {'tool': 'terminal_run', 'args': args}
+                    # A program that goes on in the background (H302) is asked for each time.
+                    or set(args) - {'target', 'command', 'cwd', 'timeout'}):
                 return None
             current_registry = registry() if callable(registry) else registry
             target = current_registry.snapshot(args.get('target'))

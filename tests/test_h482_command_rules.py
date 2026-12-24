@@ -29,6 +29,7 @@ from agents.core.autonomy.command_rules import CommandRuleRefused, parse_pattern
 from agents.core.commands import Principal
 from agents.core.memory import session_index
 from agents.core.permission_ledger import CHAT_EDITS_PER_MINUTE, COMMAND_RULE, PermissionLedger
+from agents.core.security import anchor
 from tests.platform_marks import helper_program_posix
 from tests.test_h066_chat_edit_permission import Model
 
@@ -163,6 +164,8 @@ def booted(tmp_path_factory):
             patch.setenv(name, value)
         patch.setattr(settings_db, "DB_PATH", home / "settings.db")
         patch.setattr(checkpoint, "CHECKPOINT_DIR", home / "checkpoints")     # else shared by a whole test run
+        # An audit log of its own: another hub of this test run signed the shared one with another key.
+        patch.setattr(anchor.IntentLog.__init__, "__defaults__", (home / "intent_log.json", None))
         settings_db.init_db(force=True)
         settings_db.put_category("llm", {"tool_loop_enabled": True})
         settings_db.put_category("memory", {"session_titles": False})

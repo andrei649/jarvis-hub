@@ -123,9 +123,10 @@ def test_the_command_tree_is_discoverable_and_complete():
         "doctor", "extensions", "status", "config", "approvals", "kernel", "tools", "inspect", "logs", "estop", "jobs", "sessions", "chat", "acp", "send", "completion",
         "prompt-size", "desktop", "security", "todo", "skills", "company", "auth", "checkpoints", "kanban", "project", "secrets", "support",
         "uninstall", "backup", "pairing", "hooks", "webhook", "provider", "model", "goal", "memory", "agents", "profile",
-        "journey", "learning", "memory-graph", "mcp", "moa", "curator", "lsp", "rooms", "sync", "pets", "skin", "import", "update", "service", "trial",
+        "journey", "learning", "memory-graph", "mcp", "moa", "curator", "lsp", "rooms", "sync", "processes", "pets", "skin", "import", "update", "service", "trial",
     }
     assert tree["trial"] == ["list", "record", "remove", "report", "return-path"]
+    assert tree["processes"] == ["list", "restart", "show", "stop"]      # H302
     # H040: cross-device E2E config & skills sync.
     # H345: the offers other hubs make, and an organisation's skill mirror.
     assert tree["sync"] == [

@@ -234,6 +234,7 @@ class LocalHostTransport:
         checkpoint_intent: TerminalCheckpointIntent | None = None,
         stdin_data: bytes | None = None,
         process_group: bool = False,
+        background: Callable[..., Awaitable[dict]] | None = None,
     ) -> dict[str, Any]:
         """Execute ``argv`` verbatim; every refusal is a named reason, never an exception.
 
@@ -241,9 +242,14 @@ class LocalHostTransport:
         closed; without it stdin is ``/dev/null`` as before. It is data, never argv: no byte
         of it reaches the command line. ``process_group`` (G17 owner hooks; off for every other
         caller) starts the child in its own session, and a timeout or a cancellation kills
-        that whole process group, so nothing the child started outlives it."""
+        that whole process group, so nothing the child started outlives it. ``background``
+        (H302) takes the started program over, in a group of its own and with one pipe for all
+        its output, and what it answers is the result; no time limit of a command applies to it."""
         if stdin_data is not None and (not isinstance(stdin_data, bytes) or checkpoint_intent is not None):
             return {"ok": False, "reason": "invalid_stdin"}
+        if background is not None and (checkpoint_intent is not None or stdin_data is not None):
+            return {"ok": False, "reason": "background_unsupported"}
+        process_group = process_group or background is not None
         invalid = self.validate_argv(argv)
         if invalid is not None:
             return {"ok": False, "reason": invalid}
@@ -410,7 +416,7 @@ class LocalHostTransport:
             proc, network = await child_network.start(
                 self.network_label, argv_list, spawn=self._spawn,
                 stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE if background is None else asyncio.subprocess.STDOUT,
                 stdin=asyncio.subprocess.DEVNULL if stdin_data is None else asyncio.subprocess.PIPE,
                 cwd=str(workdir),
                 env=env,
@@ -452,6 +458,9 @@ class LocalHostTransport:
             reaped = await self._kill(proc, group=process_group)
             await finalize(reaped=reaped)
             raise asyncio.CancelledError
+        if background is not None:
+            return {"ok": True, "cwd": str(workdir), "argv_sha256": fingerprint,
+                    **await background(proc, cwd=str(workdir), network=network)}
 
         from .output_capture import OutputCapture
         capture = OutputCapture()

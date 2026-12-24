@@ -22,12 +22,14 @@ import math
 # Telegram destinations use the shared channels.outbound resolver.
 import time
 from collections.abc import Mapping
+from functools import partial
 
 from . import owner_clock
 from .autonomy import TaskExecutor
 from .autonomy.inbox import UNBOUND_APPROVALS, build_decision_card
 from .autonomy.queue import LEARNING_PROPOSAL_KINDS
 from .autonomy.worker import is_night_window, night_tier_cap
+from .environments.processes import MAX_MINUTES
 from .orchestrator_bindings import bind_external_orchestrator_attribute
 from .system_profiles import active_posture
 from .workflows.pending_queue import WorkflowPendingQueue
@@ -1446,6 +1448,7 @@ class AutonomyCoordinator:
                 checkpoint_origin_lookup=checkpoint_origin_lookup,
                 holds_key=getattr(getattr(self._orch, "credential_boundary", None),
                                   "holds_known_value", None),
+                processes=getattr(self._orch, "processes", None),
             )
             from .action_origin import bind_action_origin, reset_action_origin
 
@@ -1454,15 +1457,22 @@ class AutonomyCoordinator:
             before = await asyncio.to_thread(server.checkouts.before_command, approved_task_id, args["command"],
                                              args.get("cwd")) if local else None
             origin_token = bind_action_origin(getattr(approved, 'origin', 'generated'))
+            result = {}
             try:
                 result = await runner.run(
                     target=args["target"], agent=getattr(approved, 'agent', ''),
                     command=args["command"], approved_task_id=approved_task_id,
                     cwd=args.get("cwd"), timeout=args.get("timeout"),
+                    background_minutes=args.get("background_minutes"), ready_port=args.get("ready_port"),
+                    ready_path=args.get("ready_path"),
                 )
             finally:
                 reset_action_origin(origin_token)
-                await asyncio.to_thread(server.checkouts.record_command, approved_task_id, before)
+                if result.get("process_id"):           # H302: what it changed is known once it ended
+                    self._orch.processes.when_ended(result["process_id"], lambda _record: asyncio.ensure_future(
+                        asyncio.to_thread(server.checkouts.record_command, approved_task_id, before)))
+                else:
+                    await asyncio.to_thread(server.checkouts.record_command, approved_task_id, before)
             from .security.log_redaction import SecretRedactionFilter
 
             output_redactor = SecretRedactionFilter()
@@ -1506,6 +1516,9 @@ class AutonomyCoordinator:
                     raise ToolRPCValidationError('kanban_terminal_execution_unbound') from exc
             else:
                 child = None
+            if child is not None and args.get("background_minutes") is not None:
+                raise ToolRPCValidationError("background_unsupported", detail="A board worker's command ends with its card, so it "
+                                                                              "cannot stay in the background. Nothing ran.")
             from .approval_outcomes import tool_approval_scope
             from .autonomy.approval_grouping import model_request_scope
             from .autonomy.consent_registration import trusted_registration_key
@@ -1561,6 +1574,10 @@ class AutonomyCoordinator:
             project_context.note_task(task_id)
             verify_evidence.note_task(task_id)   # G5: its result counts for this session
             server.checkouts.note_task(task_id)
+            if args.get("background_minutes") is not None:
+                from .subagents import conversation_origin
+
+                self._orch.processes.asked_in(task_id, conversation_origin())
             return task_id
 
         async def _terminal_review(actor, args, task_id):
@@ -1604,6 +1621,15 @@ class AutonomyCoordinator:
             if boundary is not None and boundary.holds_known_value(
                     f"{args.get('command') or ''}\n{args.get('cwd') or ''}"):
                 raise ToolRPCValidationError("raw_credential_refused")
+            if any(args.get(key) is not None for key in ("background_minutes", "ready_port", "ready_path")):
+                wrong = ("Only a command on this computer can stay in the background."
+                         if getattr(self._target_registry().snapshot(args.get("target")), "backend", "") != "local" else
+                         "ready_port goes with background_minutes." if args.get("background_minutes") is None else
+                         "ready_path goes with ready_port." if args.get("ready_path") and not args.get("ready_port") else
+                         "A program in the background ends after background_minutes. Leave timeout out."
+                         if args.get("timeout") is not None else "")
+                if wrong:
+                    raise ToolRPCValidationError("background_unsupported", detail=f"{wrong} Nothing ran.")
             from .environments.terminal_contract import hardline_match
 
             rule = hardline_match(args.get("command") or "")
@@ -1624,7 +1650,9 @@ class AutonomyCoordinator:
             # H399 — its review runs the command inside the model step, so no other
             # call of that step (a read of the tree it changes) may overlap it.
             parallel_safe=False,
-            description="Run one bounded shell command on a named governed target.",
+            description="Run one bounded shell command on a named governed target. For a build, a server or "
+                        "another program that takes longer than ten minutes, give background_minutes: it goes on "
+                        "while you do other work, and the process tool reads, waits for and stops it.",
             input_schema={
                 "type": "object",
                 "properties": {
@@ -1632,6 +1660,16 @@ class AutonomyCoordinator:
                     "command": {"type": "string", "maxLength": 4000},
                     "cwd": {"type": "string", "maxLength": 1024},
                     "timeout": {"type": "integer", "minimum": 1, "maximum": 600},
+                    "background_minutes": {
+                        "type": "integer", "minimum": 1, "maximum": MAX_MINUTES,
+                        "description": "Keep it running in the background, on this computer only, for at most this long."},
+                    "ready_port": {
+                        "type": "integer", "minimum": 1, "maximum": 65535,
+                        "description": "With background_minutes: the local port the program serves HTTP on. "
+                                       "The hub says when it answers."},
+                    "ready_path": {
+                        "type": "string", "maxLength": 201, "pattern": "^/[!-~]{0,200}$",
+                        "description": "With ready_port: the page that answers once the program is ready (/ when absent)."},
                 },
                 "required": ["target", "command"],
                 "additionalProperties": False,
@@ -1995,6 +2033,21 @@ class AutonomyCoordinator:
                 return False
             return bool(probe())
 
+        # H302 — what an approved terminal_run left running on this computer, and the ungated tool
+        # that reads, waits for and stops it.
+        from .environments.processes import Processes
+        from .estop import is_engaged
+        from .process_commands import note_server, register_process_tool
+
+        processes = getattr(self._orch, "processes", None)
+        if processes is None:
+            processes = Processes(estop=is_engaged)
+            bind_external_orchestrator_attribute(self._orch, "processes", processes)
+        processes.on_ready.append(partial(note_server, self._orch))
+        processes.on_end.append(partial(note_server, self._orch))
+        register_process_tool(server, processes=lambda: getattr(self._orch, "processes", None),
+                              usable=lambda: bool(self._background_target()))
+
         kernels = self._session_kernels(_get_setting)
         register_code_tools(
             server,
@@ -2312,6 +2365,17 @@ class AutonomyCoordinator:
             max_tool_calls=int(get_setting("security.sandbox_max_tool_calls", 50) or 50),
         )
 
+    def _background_target(self) -> str:
+        """The target on this computer that takes a background program (H302), or ""."""
+        from .env_config import env_flag
+        from .environments.execution import LOCAL_HOST_FLAG
+
+        if not env_flag("JARVIS_TERMINAL_TARGETS") or not env_flag(LOCAL_HOST_FLAG):
+            return ""
+        registry = self._target_registry()
+        return next((name for name in registry.usable_names("jarvis", "terminal.exec")
+                     if getattr(registry.snapshot(name), "backend", "") == "local"), "")
+
     def _terminal_run_overrides(self) -> dict:
         """H296 — terminal_run names the targets its runner would run on (enabled, open to
         this agent, granting terminal.exec — the handler's own agent and capability), or
@@ -2326,7 +2390,12 @@ class AutonomyCoordinator:
         if not names:
             return {"description": "Run one bounded shell command on a named governed target. "
                                    "No target it can run on is enabled, so every call is refused."}
-        return {"properties": {"target": {"enum": names[:64]}}}
+        offered = {"properties": {"target": {"enum": names[:64]}}}
+        if not self._background_target():          # H302
+            offered["description"] = "Run one bounded shell command on a named governed target."
+            for key in ("background_minutes", "ready_port", "ready_path"):
+                offered["properties"][key] = {"description": "Not available: no target on this computer is on."}
+        return offered
 
     def _target_registry(self):
         """Build the named-target registry once, with a durable audit chain.
