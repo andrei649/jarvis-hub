@@ -23,6 +23,7 @@ import { AuthProfilesPanel } from './panels/auth-profiles';
 import { WebhooksPanel } from './panels/webhooks';
 import { McpPanel } from './panels/mcp';
 import { SavedFacts } from './panels/saved-facts';
+import { SearchMemoryPlaces } from './panels/search-memory';
 import { LongTermMemoryPanel } from './panels/long-term-memory';
 import { MemoryApprovalScope, MemoryRemovalReview, memoryApprovalScope, useRomanian } from './panels/memory-removal';
 import { SessionUsage } from './panels/session-usage';
@@ -394,8 +395,9 @@ export function MemoryWritePanel() {
           : !e && d?.vector_backend === 'off' ? (ro ? 'Căutarea vectorială este oprită.' : 'Vector search is off.')
             : (ro ? 'Destinație indisponibilă. Reîncarcă înainte de trimitere.' : 'Destination unavailable. Reload before sending.')}</p>
       <p><a href={routeHref('/v2/console/settings')}>{ro ? 'Setări pentru memoria de căutare' : 'Search memory settings'}</a>
-        {ro ? ' · Caută memory.vector_backend. Alege sqlite pentru a păstra textul indexat pe disc, qdrant pentru a-l trimite serviciului de la QDRANT_URL sau off pentru a opri căutarea vectorială. Salvează și repornește Nerva. Schimbarea nu mută și nu șterge datele. Comanda nerva memory provider verifică depozitul înainte de a-l salva.'
-          : ' · Find memory.vector_backend. Choose sqlite to keep indexed text on disk, qdrant to send it to the service at QDRANT_URL, or off to disable vector search. Save and restart Nerva. Switching leaves existing data in place. The command nerva memory provider checks a store before it saves the choice.'}</p>
+        {ro ? ' · memory.vector_backend pe off oprește căutarea după repornire și nu șterge nimic. Ca să schimbi locul și să iei textele cu tine, folosește lista de mai jos.'
+          : ' · memory.vector_backend set to off stops the search after a restart and erases nothing. To change the place and take the texts along, use the list below.'}</p>
+      <SearchMemoryPlaces onMoved={reload} />
       {d?.vector_backend_saved && d.vector_backend_saved !== d.vector_backend && <p role="status">{ro
         ? `După repornire se folosește ${d.vector_backend_saved}.` : `${d.vector_backend_saved} is used after a restart.`}</p>}
       {typeof d?.vector_problem === 'string' && <p role="alert" style={{ color: 'var(--red)', overflowWrap: 'anywhere' }}>{d.vector_problem}</p>}

@@ -273,6 +273,13 @@ NOT_A_MODEL_PROVIDER: dict[str, tuple[str, frozenset[str]]] = {
         "constructs the Qdrant vector store (Qdrant REST API, memory vectors) for the memory "
         "manager; no model prompt",
         frozenset({"MemoryManager._init_qdrant"})),
+    "agents/core/memory/providers.py": (
+        "opens a Qdrant store this profile used before (Qdrant REST API, memory vectors) to delete what it "
+        "still owes or to read the owner's texts for an export; no model prompt",
+        frozenset({"open_place", "settle_left"})),
+    "agents/core/data_export.py": (
+        "reads the owner's texts from the Qdrant stores of this profile for their own export; no model prompt",
+        frozenset({"_dump_search_memory"})),
     "agents/core/memory/provider_check.py": (
         "constructs the Qdrant vector store to ask how its collection is made (GET /collections/NAME) "
         "before the owner chooses it; no text",

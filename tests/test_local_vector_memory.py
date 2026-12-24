@@ -74,7 +74,9 @@ async def test_profile_restart_search_and_dormant_session_removal(profile, monke
     monkeypatch.setenv("EMBED_MODEL", "other")
     other = manager()
     assert other.vector_review_destination()[0] != revision
-    assert other.vectors.get(rid) is None
+    # H432: vectors of two models cannot be compared, so every text stays and waits for the new one.
+    assert other.vectors.get(rid).vector == [] and [row[0] for row in other.vectors.waiting()] == [rid, keep]
+    assert [hit.id for hit in await other.hybrid_search(keyword="orchard")] == [rid]
     assert await other.remember("different model", metadata={"session": "old"})
     sibling = profile.parent / "another"
     sibling.mkdir()
@@ -86,7 +88,7 @@ async def test_profile_restart_search_and_dormant_session_removal(profile, monke
         assert await isolated.remember("same session name", metadata={"session": "old"})
     assert await manager("off").forget_session_embeddings("old") == 2
     assert len(isolated.vectors) == 1
-    assert len(other.vectors) == 0
+    assert [row["id"] for row in other.vectors.every()] == [keep]
     monkeypatch.setenv("EMBED_MODEL", "trial")
     assert manager().vectors.get(rid) is None
     assert manager().vectors.get(keep) is not None
@@ -157,14 +159,15 @@ async def test_persistent_store_rejects_hash_fallback_and_changed_endpoint(profi
         emb = Embedder(backend="lmstudio", model="fixture", http_client=client, max_retries=0)
         monkeypatch.setattr(Embedder, "from_env", lambda: emb)
         m = manager()
-        assert await m.remember("first") is None
-        assert len(m.vectors) == 0
+        first = await m.remember("first")           # kept without a vector, never with a stand-in's (H432)
+        assert m.vectors.get(first).vector == [] and not m.vectors.search([0.25] * EMBEDDING_DIM)
         rid = await m.remember("recovered")
         assert rid
         client.base_url = "http://127.0.0.1:5678"
-        assert await m.remember("changed") is None
+        assert await m.remember("changed")          # kept here; the other address gets nothing
         assert len(sent) == 2
-        assert len(manager().vectors) == 0
+        moved = manager().vectors                   # and no vector is compared across addresses
+        assert len(moved) == 3 and not moved.search([0.25] * EMBEDDING_DIM)
         client.base_url = "http://127.0.0.1:1234"
         assert manager().vectors.get(rid) is not None
         identity = emb._cache_identity()
@@ -174,7 +177,7 @@ async def test_persistent_store_rejects_hash_fallback_and_changed_endpoint(profi
             return identity
 
         monkeypatch.setattr(emb, "_cache_identity", move_after_lookup)
-        assert await m.remember("moved during lookup") is None
+        assert (await m._store_remembered("moved during lookup", await m.embed("moved during lookup")))
         assert len(sent) == 2
 
 
@@ -303,11 +306,14 @@ async def test_reviewed_correction_is_atomic_and_stale_removal_is_refused(profil
     with monkeypatch.context() as scoped:
         from unittest.mock import AsyncMock
         scoped.setattr(m, "embed", AsyncMock(return_value=None))
-        assert (await apply(old, "UPDATE", "failed"))["skipped"][0]["reason"] == "no_embedding"
-    assert manager().vectors.get(rid).metadata["text"] == "old title"
-    assert (await apply(old, "UPDATE", "new title"))["persisted"]["UPDATE"] == 1
+        # H432: without the model the correction stands, and waits for its vector.
+        assert (await apply(old, "UPDATE", "middle title"))["persisted"]["UPDATE"] == 1
+    kept = manager().vectors.get(rid)
+    assert kept.metadata["text"] == "middle title" and kept.vector == []
+    assert (await apply(old, "UPDATE", "new title"))["skipped"][0]["reason"] == "stale"
+    assert (await apply(await preview("middle title"), "UPDATE", "new title"))["persisted"]["UPDATE"] == 1
     assert manager().vectors.get(rid).metadata["session"] == "original"
     assert (await apply(old, "DELETE"))["skipped"][0]["reason"] == "stale"
     assert (await apply(await preview("new title"), "DELETE"))["persisted"]["DELETE"] == 1
-    assert changes == ["UPDATE", "DELETE"]
+    assert changes == ["UPDATE", "UPDATE", "DELETE"]
     assert manager().vectors.get(rid) is None

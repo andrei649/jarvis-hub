@@ -19,7 +19,7 @@ same kind of "I want to add X" map (acp-mcp-dev.plugin-interface-map).
 | a browser | the driver behind an approved browser plan (`agents/core/browser_playwright.py`) | no — in-tree only, and Chromium only: no other browser can be held to checked addresses (`agents/core/browser_transport.py`) | a pull request |
 | a place to run commands | a terminal target (`agents/core/environments/targets.py`), one of the kinds built in | the target **yes**, a new kind no | `JARVIS_TERMINAL_SSH_HOSTS` for a machine over SSH, and the approval every command there needs |
 | a chat platform | `ChannelAdapter` (`agents/core/channels/base.py`) | no — in-tree only | a pull request |
-| a memory store | `VectorStore` (`agents/core/memory/store.py`) | no — in-tree only | a pull request |
+| a memory store | `VectorStore` (`agents/core/memory/store.py`) and its row in `PROVIDERS` (`agents/core/memory/providers.py`) | no — in-tree only: it holds the owner's own words | a pull request |
 | a model backend class (not a request-shaping package) | `LLMBackend` (`agents/core/llm/base.py`) | no — in-tree only | a pull request |
 
 ## The growth contract: new methods come with defaults
@@ -57,7 +57,7 @@ is asked first) stays where it is when the implementation changes.
 | capability | it is handed | it answers with | how it refuses | added, chosen, removed | when it cannot answer |
 |---|---|---|---|---|---|
 | models: `LLMBackend`, or a provider package's hooks | the messages, the model's name, the limits of the call; a package's hooks get data only, no network | the reply's text; a hook answers with the changed request | an exception; a package that breaks its declared shape is not used | a package is quarantined, admitted by the owner, removed or rolled back in Console → Admin → Provider packages; the model is chosen per task | the routes the owner put in the fallback chain, in order |
-| memory: `VectorStore` | vectors with their text and metadata, and filters | rows with a score; how many a removal took away | an exception: the write is reported as not kept | the setting `memory.vector_backend`, or `VECTOR_BACKEND`, read at start | nothing takes over: a store that cannot be reached is named, and nothing is written elsewhere |
+| memory: `VectorStore` | vectors with their text and metadata, and filters | rows with a score; how many a removal took away | an exception: the write is reported as not kept | chosen with the setting `memory.vector_backend`, or `VECTOR_BACKEND`, read at start; `nerva memory move` changes it live, with the texts | a file on this computer: beside a service there is always one ([the life of a memory provider](#the-life-of-a-memory-provider)) |
 | web search: `SearchProvider` | an HTTP client bound to one egress identity (`plugin_id`), the search settings, the query, how many rows | rows of `title`, `url`, `snippet`; the caller marks them as text from outside | `ProviderFailure` with a reason, or `PolicyBlock` when a rule refused the request | `register_search_provider` and `unregister_search_provider`; `JARVIS_WEB_BACKEND` names one, `auto` takes the first the owner configured | with `auto`, one other backend the owner configured, named in the answer (`rescued_from`); never after a `PolicyBlock`, and never for a backend the owner named, unless `JARVIS_WEB_RESCUE=1` |
 | browser: the driver in `agents/core/browser_playwright.py` | one approved plan and the addresses it may reach, already resolved | what the plan asked for, cut to a limit | a named reason; the plan stops there | in-tree; `JARVIS_BROWSER_*` says where the program is and what it may reach | nothing takes over |
 | speech: a command (`agents/core/voice/local_providers.py`) | an argument list with whole-word placeholders: `{output}` (one time), `{text_file}` and `{lang}` to speak; `{audio}` (one time) and `{lang}` to write down; without `{text_file}` the text comes on stdin | a WAV file, or the text on stdout | an exit code other than 0, a time limit, a file that is no sound | a `settings.voice_command` card binds the argument list and the program's content; removed in the voice settings | to speak, the next engine of the chain; to write down, the answer says so (`[STT error: …]`) |
@@ -66,3 +66,25 @@ is asked first) stays where it is when the implementation changes.
 `tests/test_h569_adapter_lifecycle.py` takes one search backend that nothing else knows through
 all of it: unknown, added, chosen, failing with another one taking over, blocked by a rule with
 nobody taking over, and removed, after which neither its name nor its remembered answers are used.
+
+## The life of a memory provider
+
+`PROVIDERS` in `agents/core/memory/providers.py` lists every place search memory can be kept: `sqlite` (a file in the
+profile, the default), `memory` (gone after a restart) and `qdrant` (a service). `GET /api/memory/providers` and the
+**Remember for search** page show the list. Nothing found in a folder, a skill or an extension can add to it or replace
+an entry. A new one is a class with the methods of `VectorStore` and a row in that table. A service of its own sets
+`service=True`, and then these rules hold for it without code of its own:
+
+| Step | What happens |
+|---|---|
+| Chosen | By the owner only. The check asks the service first, and names what is wrong |
+| Agreed to | A service on another computer gets nothing until the owner has named its address: `nerva memory provider qdrant --allow HOST:PORT`, the tick on the page, or both lines in the hub's own environment. Another address needs another yes |
+| Used | Every request is in the record of what leaves the hub (`search-memory` in **Network**). Each profile has a collection of its own |
+| Off for a while | New texts are kept in a file on this computer and found there. The memory page says so. When the service answers, it gets them |
+| Deleted from | A deletion the service could not do is written down. No search finds that text any more, and the service deletes it as soon as it answers. The hub says which one still holds it |
+| Exported | The owner's export (`python -m agents.core.data_export`) has the texts of every place, and names one it could not read |
+| Left | `nerva memory move sqlite` copies every text back, asks both places the same questions, switches and erases the collection. When the owner changes the setting instead, the texts stay there, and a forget still reaches them |
+
+`tests/test_h432_recall_across_stores.py` holds each step, and that all stores give the same answers with the same
+scores. No service that keeps memory for you on its own servers is included, by the decision in H431: what it is sent
+could be neither checked nor proven deleted.

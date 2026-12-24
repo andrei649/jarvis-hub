@@ -678,6 +678,12 @@ async def _clear_live_stores(orch, mem, cleared: list[str], _note_failure) -> No
                     cleared.append(attr)
                 except Exception as exc:
                     _note_failure(attr, exc)
+            left = getattr(mem, "_forget_where_left", None)     # the services search memory was moved from
+            if callable(left):
+                try:
+                    await left({"all": True})
+                except Exception as exc:
+                    _note_failure("search memory left elsewhere", exc)
         finally:
             if locked:
                 store_lock.release()

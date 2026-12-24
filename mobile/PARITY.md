@@ -996,3 +996,4 @@ tokens each offered tool's definition costs, and the whole offer.
 **2026-12-24 (H481, H483):** a card for a terminal command names what the command would do and whether it can be undone, on the Docket, the Decision Inbox, Telegram and `nerva approvals list` (`command_risk` in `GET /autonomy/approvals` and `GET /autonomy/tasks`). mobile: frozen, 2026-11-25.
 
 2026-12-24 tasks from a document: Workshop → Review meeting notes or a document suggests the obligations of a pasted policy or memo, each with its source sentence, line and page (`source: "document"` on `POST /api/workshop/transcript/preview`). mobile: frozen, 2026-11-25.
+**2026-12-24 (H289, H431, H432, H600):** the desktop **Remember for search** page lists the places search memory can be kept and moves it from one to another (`GET /api/memory/providers`, `POST /api/memory/provider/move`, admin). mobile: frozen, 2026-11-25.

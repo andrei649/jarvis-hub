@@ -129,7 +129,8 @@ export function MemoryConsolidatePanel() {
         return true;
       }
       if (r?.ok !== true || Number(r?.persisted?.[op]) !== 1 || arr(r, 'skipped').length || arr(r, 'errors').length) {
-        const reasons = [...arr(r, 'skipped'), ...arr(r, 'errors')].map((s) => s.reason || 'unknown');
+        const reasons = [...arr(r, 'skipped'), ...arr(r, 'errors')].map((s) => s.reason === 'deleted_later'
+          ? 'the service does not answer. No search finds this record any more, and the service deletes it when it answers' : s.reason || 'unknown');
         setErr(`${op.toLowerCase()} not persisted · ${reasons.join(', ') || 'store did not confirm the change'}`);
         setActive({ ...active, busy: false });
         return false;

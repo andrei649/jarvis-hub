@@ -224,6 +224,14 @@ class IncrementalKGUpdater:
                     if (p, o) not in drawn[s]:      # once: the in-memory graph keeps duplicates
                         self.link(s, p, o, f.get("source") or "timeline")
 
+    def redraw(self) -> int:
+        """H432 — draw all that is true now on a graph that starts empty; how many facts. The
+        timeline is on disk and the default graph is not, so without this the map lost at every
+        restart what recall still knew."""
+        true = self._bt.current() if self._bt is not None else []
+        self.sync([f for f in true if not str(f["subject"]).startswith("ambient:")])
+        return len(true)
+
     def link(self, subj: str, pred: str, obj: str, source: str) -> None:
         """Draw one line on the live graph."""
         if self._graph is None:

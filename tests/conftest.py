@@ -82,6 +82,9 @@ os.environ.setdefault("JARVIS_STRICT_EGRESS", "0")
 # H055/H564: a file write would otherwise start whatever language server the developer's
 # PATH holds. The suite's LSP tests opt back in with a fake server (tests/test_lsp_rows.py).
 os.environ.setdefault("JARVIS_LSP", "0")
+# H432: search memory is kept in a file by default. The suite shares one data root, so a store that
+# outlives its hub would carry the texts of one test into the next. The tests of that default unset it.
+os.environ.setdefault("VECTOR_BACKEND", "memory")
 
 from fastapi import APIRouter, FastAPI
 

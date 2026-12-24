@@ -18,13 +18,15 @@ STORES = ("memory", "sqlite", "qdrant", "off")
 #: The stores that outlive the hub. What they keep is changed only by the owner, and only as it was
 #: shown: a record that changed meanwhile is left alone (H605).
 KEPT = ("sqlite", "qdrant")
+#: The store of an owner who never chose one: it keeps what it is given, on this computer (H432).
+DEFAULT = "sqlite"
 #: What the owner can choose: a store, or ``environment`` for what ``VECTOR_BACKEND`` says.
 CHOICES = ("environment", *STORES)
 SETTING = "memory.vector_backend"
 
 
 def named_in_the_environment() -> str:
-    return env_str("VECTOR_BACKEND", "memory")
+    return env_str("VECTOR_BACKEND", DEFAULT)
 
 
 def next_start() -> tuple[str, str]:
@@ -61,9 +63,13 @@ def why_not(choice: str) -> str | None:
         return ("The embedding model is not set up as EMBED_BACKEND says, so the local store would not open. "
                 "Check EMBED_BACKEND, EMBED_MODEL and the model's address.")
     if store == "qdrant":
+        from . import providers
         from .qdrant_store import QdrantVectorStore
 
-        qdrant = QdrantVectorStore(url=env_str("QDRANT_URL", "http://localhost:6333"), dimension=vector_size())
+        refused = providers.refusal(store, choice == "environment")
+        if refused:
+            return refused
+        qdrant = QdrantVectorStore(providers.address("qdrant"), providers.collection(), vector_size())
         try:
             return qdrant.trouble()
         finally:
@@ -71,4 +77,4 @@ def why_not(choice: str) -> str | None:
     return None
 
 
-__all__ = ["CHOICES", "KEPT", "SETTING", "STORES", "embeds_as_configured", "next_start", "why_not"]
+__all__ = ["CHOICES", "DEFAULT", "KEPT", "SETTING", "STORES", "embeds_as_configured", "next_start", "why_not"]

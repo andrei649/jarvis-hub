@@ -26,6 +26,15 @@ from . import earlier_turns, persistence
 from .conversation import ConversationMemory, UnverifiedRewind
 from .graph import KnowledgeGraph, create_graph, keeps_its_own_data
 from .graph_edits import BACKEND, NATIVE, STAND_IN, GraphEdits
+from .provider_check import KEPT
+from .providers import (
+    PROVIDERS,
+    Beside,
+    DeletedLater,
+    Places,
+    leaves_this_computer,
+    settle_left,
+)
 from .seed_graph import seed_graph
 from .store import InMemoryVectorStore, VectorStore
 
@@ -101,10 +110,10 @@ def _turn_digest(turns: list[dict]) -> str:
                                      separators=(",", ":"), allow_nan=False).encode()).hexdigest()
 
 
-def _configured_vector_backend() -> str:
+def _configured_vector_backend() -> tuple[str, str]:
     from .provider_check import next_start
 
-    return next_start()[0]
+    return next_start()
 
 
 class MemoryManager:
@@ -128,9 +137,11 @@ class MemoryManager:
         from ..ingestion.embedder import vector_size
         from ..paths import data_path
 
+        self._chosen_by = "code"
         if vector_backend is None:
-            vector_backend = _configured_vector_backend()
-        self.vector_backend = vector_backend if vector_backend in ("memory", "sqlite", "qdrant") else "off"
+            vector_backend, self._chosen_by = _configured_vector_backend()
+        self.vector_backend = vector_backend if vector_backend in PROVIDERS else "off"
+        self._places = Places()              # the services that hold texts of this profile
         self._vector_path = data_path("vector_memory", "vectors.db")
         self._embedder = None
         # /admin → memory.max_turns / memory.persist (were hardcoded 100 / True).
@@ -139,17 +150,21 @@ class MemoryManager:
             max_turns=int(get_value("memory", "max_turns", 100)),
             persist=bool(get_value("memory", "persist", True)),
         )
-        if self.vector_backend == "qdrant":
-            self.vectors = self._init_qdrant()
-        elif self.vector_backend == "sqlite":
+        if self.vector_backend in KEPT:
             try:
-                self.vectors = self._init_sqlite()
+                self.vectors = self._init_qdrant() if self.vector_backend == "qdrant" else self._init_sqlite()
             except Exception as exc:
-                # Keep chat and Settings usable. Never acknowledge volatile writes instead.
-                logger.error("SQLite recall unavailable (%s). Check the profile and embedding "
-                             "configuration, then restart.", type(exc).__name__)
-                self.vector_backend = None
                 self.vectors = InMemoryVectorStore(dimension=vector_size())
+                if self._chosen_by == "default":
+                    # Nobody asked for the file, and there is no embedding model to keep it for.
+                    logger.warning("Search memory is empty after a restart: its file could not be opened (%s)",
+                                   type(exc).__name__)
+                    self.vector_backend = "memory"
+                else:
+                    # Keep chat and Settings usable. Never acknowledge volatile writes instead.
+                    logger.error("%s recall unavailable (%s). Check the profile and embedding configuration, "
+                                 "then restart.", self.vector_backend, type(exc).__name__)
+                    self.vector_backend = None
         else:
             self.vectors = InMemoryVectorStore(dimension=vector_size())
         self.agent_contexts: dict[str, dict] = {}
@@ -193,7 +208,8 @@ class MemoryManager:
         seed_graph(self.graph, skip=self.graph_edits.deleted)
         self.graph_edits.restore(self.graph)
 
-    def _init_sqlite(self) -> VectorStore:
+    def _init_sqlite(self, beside: str = "") -> VectorStore:
+        """The file of this profile; *beside* a service, the part of it that waits for that service."""
         from ..ingestion.embedder import vector_size
         from .provider_check import embeds_as_configured
         from .sqlite_vectors import SQLiteVectorStore
@@ -210,16 +226,36 @@ class MemoryManager:
         if client and client.headers.get("Authorization"):
             identity.append(self._embedding_namespace)
         namespace = hashlib.sha256(json.dumps(identity).encode()).hexdigest()
-        return SQLiteVectorStore(self._vector_path, namespace, dimension)
+        if beside:
+            return SQLiteVectorStore(self._vector_path.with_name(f"waiting_for_{beside}.db"), namespace, dimension)
+        store = SQLiteVectorStore(self._vector_path, namespace, dimension)
+        if store.adopt():
+            logger.info("Search memory: the texts of an earlier embedding model are kept, and wait for this one")
+        return store
 
     def _init_qdrant(self) -> VectorStore:
         from ..ingestion.embedder import vector_size
+        from .providers import address, collection, refusal
         from .qdrant_store import QdrantVectorStore
 
-        return QdrantVectorStore(url=os.getenv("QDRANT_URL", "http://localhost:6333"), dimension=vector_size())
+        service = QdrantVectorStore(address("qdrant"), collection(), vector_size())
+        refused = refusal("qdrant", self._chosen_by in ("VECTOR_BACKEND", "code"))
+        try:
+            return Beside(service, self._init_sqlite("qdrant"), self._places, refused=refused)
+        except Exception:
+            if refused:
+                raise
+            logger.error("Nothing is kept here while Qdrant is off: the embedding model is not set up as "
+                         "EMBED_BACKEND says, or the file beside it could not be opened")
+            return service
 
     #: Why nothing can be stored or found, in the owner's words; None while the sizes match.
     _size_problem: str | None = None
+    #: Whether a text may be waiting for its vector, and the task that is giving them theirs.
+    _some_wait = True
+    _refill: asyncio.Task | None = None
+    _tidy_at = 0.0
+    _tidying: asyncio.Task | None = None
 
     def vector_problem(self) -> str | None:
         return None if self.vector_backend in (None, "off") else self._size_problem or getattr(self.vectors, "problem", None)
@@ -879,6 +915,8 @@ class MemoryManager:
 
         async with self._store_lock:
             await asyncio.to_thread(forget)
+            for mark in marks:
+                await self._forget_where_left({"where": ["turn_ref", mark]})
 
     def _embedding_stale(self, generation: int | None, metadata: dict | None, epoch: int | None) -> bool:
         """A purge, or a delete of the turn or its session, ran since the embedding was queued."""
@@ -897,8 +935,9 @@ class MemoryManager:
             removed = await asyncio.to_thread(self.vectors.remove_where, "session", session_id)
             if self.vector_backend != "sqlite":
                 # Deleting a session must also work while the profile's disk index is off.
-                from .sqlite_vectors import remove_session
-                removed += await asyncio.to_thread(remove_session, self._vector_path, session_id)
+                from .sqlite_vectors import erase
+                removed += await asyncio.to_thread(erase, self._vector_path, {"where": ["session", session_id]})
+            await self._forget_where_left({"where": ["session", session_id]})
             return removed
 
     async def session_embeddings(self, session_id: str) -> list[dict] | None:
@@ -916,9 +955,12 @@ class MemoryManager:
         the trust marks) it had; how many the store now holds."""
         restored = 0
         for record in records:
-            if record["metadata"].get("session") != session_id or len(record["vector"]) != self.vectors.dimension:
+            vector = record["vector"] or None         # one that was still waiting for the model waits again
+            if record["metadata"].get("session") != session_id or (
+                    self._words() is None if vector is None else len(vector) != self.vectors.dimension):
                 continue
-            restored += bool(await self.store_embedding(record["id"], record["vector"], record["metadata"]))
+            self._some_wait |= vector is None
+            restored += bool(await self.store_embedding(record["id"], vector, record["metadata"]))
         return restored
 
     async def get_context(self, session_id: str, last_n: int = 10) -> str:
@@ -959,13 +1001,51 @@ class MemoryManager:
         if self.vector_backend in (None, "off") or not text or not text.strip():
             return None
         try:
-            if self.vector_backend == "sqlite":
-                return await asyncio.to_thread(self._get_embedder().embed, text,
-                                               required_namespace=self._embedding_namespace)
-            return await asyncio.to_thread(self._get_embedder().embed, text)
+            if self._words() is None:
+                return await asyncio.to_thread(self._get_embedder().embed, text)
+            vector = await asyncio.to_thread(self._get_embedder().embed, text,
+                                             required_namespace=self._embedding_namespace)
         except Exception as e:  # never let embedding break a request
             logger.warning(f"embed failed: {e}")
             return None
+        self._read_what_waited()
+        return vector
+
+    def _words(self):
+        """The file that keeps texts, and finds them by their words, before a model has read them
+        (H432): the store itself, or the one beside a service. None when there is none."""
+        file = getattr(self.vectors, "local", self.vectors)
+        return file if hasattr(file, "waiting") else None
+
+    def _read_what_waited(self) -> None:
+        """The embedding model answers: give the texts kept without a vector theirs, in the
+        background. Not when it is on another computer: those texts were not written with it."""
+        file = self._words()
+        if file is None or not self._some_wait or (self._refill is not None and not self._refill.done()):
+            return
+        client = self._get_embedder()._policy_client()
+        if client is not None and leaves_this_computer(str(client.base_url)):
+            return
+        self._refill = asyncio.create_task(self.read_what_waited())
+
+    async def read_what_waited(self, most: int = 256) -> int:
+        """Embed up to *most* texts that have no vector yet; how many got one."""
+        file, done = self._words(), 0
+        generation = self._embed_generation
+        rows = await asyncio.to_thread(file.waiting, most) if file is not None else []
+        self._some_wait = len(rows) == most
+        for record_id, revision, text in rows:
+            try:
+                vector = await asyncio.to_thread(self._get_embedder().embed, text,
+                                                 required_namespace=self._embedding_namespace)
+            except Exception:
+                self._some_wait = True            # the model stopped answering: the rest waits on
+                break
+            async with self._store_lock:
+                if generation != self._embed_generation or not self._fits(vector):
+                    break
+                done += await asyncio.to_thread(file.fill, record_id, revision, vector)
+        return done
 
     def vector_review_destination(self) -> tuple[str, dict]:
         """Bind a pending write to its configured stores without embedding any text."""
@@ -997,8 +1077,6 @@ class MemoryManager:
     async def change_vector(self, record_id: str, revision: str, text: str | None) -> str | None:
         """Correct (or delete, without a text) one record of a store that keeps memory, as it was
         reviewed. None once it is done, else why it was refused; raises when the store failed."""
-        from .provider_check import KEPT
-
         if self.vector_backend not in KEPT or not revision:
             return "stale"
         vector = None
@@ -1008,8 +1086,10 @@ class MemoryManager:
             if not await asyncio.to_thread(self.vectors.is_current, record_id, revision):
                 return "stale"
             vector = await self.embed(text)
-            if vector is None:
+            here = self._words()
+            if vector is None and (here is None or await asyncio.to_thread(here.get, record_id) is None):
                 return "no_embedding"
+            self._some_wait |= vector is None
         async with self._store_lock:
             if generation != self._embed_generation:
                 return "stale"
@@ -1021,7 +1101,101 @@ class MemoryManager:
                 # Keep the lock until the worker finishes, before recall is invalidated.
                 await write
                 raise
+            if changed and text is None:
+                await self._forget_where_left({"id": record_id})
             return None if changed else "stale"
+
+    async def _forget_where_left(self, what: dict) -> None:
+        """H600 — a deletion also reaches the places this profile used before: the file on this
+        computer and the services. Raises while one still holds what was deleted; for a service it
+        is written down, and done when that service answers."""
+        def forget():
+            if self.vector_backend != "sqlite":
+                from .sqlite_vectors import erase
+
+                erase(self._vector_path, what)
+            return settle_left(self.vectors, self._places, what)
+
+        failed = await asyncio.to_thread(forget)
+        if failed:
+            raise DeletedLater("; ".join(failed))
+
+    def _open_kept(self, name: str) -> VectorStore:
+        """The store *name*, checked to work now; raises with the reason in the owner's words."""
+        if name == "sqlite":
+            return self._init_sqlite()
+        self._chosen_by = "setting"
+        store = self._init_qdrant()
+        if not isinstance(store, Beside):
+            raise RuntimeError("the file that is kept beside Qdrant could not be opened")
+        if not store._ready(now=True):
+            raise RuntimeError(store.problem)
+        return store
+
+    async def move_search_memory(self, to: str) -> dict:
+        """H432/H600 — take search memory to the provider *to*, while the hub runs: copy every text,
+        ask both the same questions, save the choice, use the new one, and erase the old one. Until
+        the choice is saved nothing changes; raises when a step before that fails."""
+        from ..settings_db import put_category
+        from .providers import same_answers
+
+        if to not in KEPT:
+            raise ValueError("search memory can only be moved to a place that keeps it after a restart")
+        was, old = self.vector_backend, self.vectors
+        if was == to:
+            raise ValueError(f"search memory is already in {to}")
+        async with self._store_lock:
+            chosen_by, namespace = self._chosen_by, getattr(self, "_embedding_namespace", None)
+
+            def copy() -> tuple[VectorStore, dict]:
+                new = self._open_kept(to)
+                rows = list(old.every()) if was not in (None, "off") else []
+                if was == "memory":                # its vectors may come from the stand-in for a model
+                    rows = [{**row, "vector": self._own_vector(row["metadata"].get("text"))} for row in rows]
+                for row in rows:
+                    new.add(row["id"], row["vector"] or None, row["metadata"])
+                kept = {row["id"]: row for row in (new.service if to == "qdrant" else new).every()}
+                lost = [row for row in rows if (row["vector"] or to == "sqlite")
+                        and kept.get(row["id"], {}).get("metadata") != row["metadata"]]
+                if lost:
+                    if to == "qdrant":
+                        new.local.clear()          # they were to wait there; they stay where they are
+                    raise RuntimeError(f"{len(lost)} of {len(rows)} texts did not arrive")
+                found = same_answers(old, new, rows) if was in KEPT else {"asked": 0, "same": 0}
+                if found["same"] != found["asked"]:
+                    raise RuntimeError(f"it answers differently: {found['same']} of {found['asked']} searches gave the same")
+                put_category("memory", {"vector_backend": to})
+                return new, {"copied": len(rows), "without_vector": sum(not row["vector"] for row in rows), **found}
+
+            try:
+                new, result = await asyncio.to_thread(copy)
+            except BaseException:
+                self._chosen_by, self._embedding_namespace = chosen_by, namespace
+                raise
+            self.vectors, self.vector_backend, self._chosen_by, self._some_wait = new, to, "setting", True
+            try:
+                await asyncio.to_thread(old.clear)
+                left = ""
+            except Exception as exc:
+                logger.warning("search memory was moved, but not erased where it was (%s)", type(exc).__name__)
+                left = str(exc)
+        self._read_what_waited()
+        return {"from": was, "to": to, **result, "erased": not left, "still_there": left}
+
+    def _own_vector(self, text: str | None) -> list[float] | None:
+        """The vector the configured model gives *text*, or None while there is no such model."""
+        try:
+            return self._get_embedder().embed(text, required_namespace=self._embedding_namespace) if text else None
+        except Exception:
+            return None
+
+    def _tidy(self) -> None:
+        """Let the services that were left delete what they still owe, now and then, in the background."""
+        now = time.monotonic()
+        if now < self._tidy_at or not any(row["owes"] for row in self._places.rows().values()):
+            return
+        self._tidy_at = now + 60
+        self._tidying = asyncio.create_task(asyncio.to_thread(settle_left, self.vectors, self._places))
 
     async def remembered_matches(self, record_id: str, text: str, metadata: dict) -> bool:
         """A degraded remote store can return from add without keeping the record."""
@@ -1045,8 +1219,10 @@ class MemoryManager:
                                 metadata: dict = None, generation: int | None = None,
                                 epoch: int | None = None) -> Optional[str]:
         if vec is None:
-            return None
-        if not self._fits(vec):
+            if self._words() is None or not text or not text.strip():
+                return None
+            self._some_wait = True                # kept now, found by its words, read by the model later
+        elif not self._fits(vec):
             return None
         rid = record_id or f"mem-{uuid.uuid4().hex[:12]}"
         meta = dict(metadata or {})
@@ -1063,6 +1239,7 @@ class MemoryManager:
         a guest's turn (its prompt or its ``search_memory`` call) gets none of the owner's."""
         from ..session_access import reader_hits
 
+        self._tidy()
         embedding = await self.embed(query_text)
         if embedding is not None and not self._fits(embedding):
             embedding = None                # the words and the facts still find what they can
@@ -1110,7 +1287,7 @@ class MemoryManager:
         from .fusion import HybridRetriever
         async with self._store_lock:
             retriever = HybridRetriever(
-                self.vectors, self.graph, self.facts,
+                self.vectors if self.vector_backend not in (None, "off") else None, self.graph, self.facts,
                 k=getattr(self, "fusion_k", 60),
                 vector_weight=getattr(self, "fusion_vector_weight", 1.0),
                 graph_weight=getattr(self, "fusion_graph_weight", 1.0),

@@ -451,9 +451,14 @@ async def _persist_consolidation(memory, plan: list[dict], existing: list[dict],
                     skipped.append({"index": idx, "op": kind, "reason": "no_embedding"})
                 else:
                     persisted[UPDATE] += 1
-        except Exception:
+        except Exception as exc:
+            from agents.core.memory.providers import DeletedLater
+
             logger.warning("consolidation persist op %s failed", idx, exc_info=True)
-            skipped.append({"index": idx, "op": kind, "reason": "store_error"})
+            later = isinstance(exc, DeletedLater)       # no search finds it any more, and the service owes the deletion
+            if later and on_removed is not None:
+                on_removed()
+            skipped.append({"index": idx, "op": kind, "reason": "deleted_later" if later else "store_error"})
     return {"persisted": persisted, "skipped": skipped, "persistence": "vector_store"}
 
 
@@ -1702,6 +1707,66 @@ async def memory_status():
     hand-edit ``.bak`` files, ``undo_writes``). Reported
     with memory switched off too; ``builtin_files`` is Hermes's bytes-per-store shape."""
     return nocache_json(await _memory_status_body(get_orch()))
+
+
+@router.get("/api/memory/providers", dependencies=[Depends(user_guard)])
+async def memory_providers():
+    """H431 — the providers of search memory the owner can choose from: what each is, whether it
+    keeps texts after a restart, what it needs, its address when it is a service, whether that is
+    another computer, and what this profile still has there. No text is read and no service asked."""
+    from agents.core.memory import providers
+
+    memory = getattr(get_orch(), "memory", None)
+    used = getattr(memory, "vector_backend", None)
+    return nocache_json({"in_use": used, "providers": await asyncio.to_thread(
+        providers.listed, used, getattr(memory, "_places", None) or providers.Places())})
+
+
+class MemoryMoveBody(BaseModel):
+    provider: Literal["sqlite", "qdrant"]
+    #: The address (``name:port``) of a service on another computer, repeated by the owner.
+    allow: str = Field(default="", max_length=300)
+
+
+@router.post("/api/memory/provider/move", dependencies=[Depends(admin_guard)])
+async def memory_move(body: MemoryMoveBody):
+    """H432/H600 — take search memory to another provider while the hub runs: every text is copied,
+    both places are asked the same questions, the choice is saved, and the old place is erased.
+    A failure before the choice is saved changes nothing. A service on another computer needs its
+    address repeated in ``allow``. Admin-only, recorded in the intent log as ``memory.move`` (the two
+    providers and how many texts, never a text)."""
+    from agents.core import safe_mode
+    from agents.core.memory import providers
+    from agents.core.settings_db import put_category
+
+    memory = getattr(get_orch(), "memory", None)
+    if not callable(getattr(memory, "move_search_memory", None)):
+        return nocache_json({"ok": False, "reason": "memory_unavailable", "error": "the hub is not ready"}, status_code=503)
+    if safe_mode.enabled():
+        return nocache_json({"ok": False, "reason": "safe_mode", "error": "safe mode changes no memory"}, status_code=409)
+    host = providers.host_of(providers.address(body.provider)) if providers.PROVIDERS[body.provider].service else ""
+    if body.allow.strip():
+        if body.allow.strip().lower() != host:
+            return nocache_json({"ok": False, "reason": "other_address", "address": host,
+                                 "error": f"the service is at {host or 'no address'}, not at the one you named"}, status_code=409)
+        await asyncio.to_thread(put_category, "memory", {"provider_consent": host})
+    refused = await asyncio.to_thread(providers.refusal, body.provider)
+    if refused:
+        return nocache_json({"ok": False, "reason": "consent_needed", "address": host, "error": refused}, status_code=409)
+    try:
+        result = await memory.move_search_memory(body.provider)
+    except ValueError as exc:
+        return nocache_json({"ok": False, "reason": "not_possible", "error": str(exc)}, status_code=409)
+    except Exception as exc:
+        logger.warning("search memory was not moved", exc_info=True)
+        return nocache_json({"ok": False, "reason": "not_moved",
+                             "error": f"Nothing was changed: {exc}"}, status_code=502)
+    with contextlib.suppress(Exception):
+        get_orch().intent_log.record(actor="owner", action="memory.move", cause="",
+                                     why=f"the owner moved search memory from {result['from']} to {result['to']}",
+                                     metadata={k: result[k] for k in ("from", "to", "copied", "asked", "same", "erased")})
+    _recall_forget(get_orch())
+    return nocache_json({"ok": True, **result})
 
 
 class MemorySwitchBody(BaseModel):

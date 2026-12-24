@@ -103,6 +103,31 @@ def _dump_db(path: Path) -> dict:
     return out
 
 
+def _dump_search_memory(root: Path) -> dict:
+    """H289 — the texts search memory keeps, wherever they are: the file of this profile, the texts
+    that wait beside a service, and the services it uses or left. Without the vectors, which a model
+    makes again. ``missing`` names a place that could not be read, so an export never looks whole."""
+    from .memory.providers import Places, host_of, open_place
+
+    texts: list[dict] = []
+    missing: list[str] = []
+    for path in sorted((root / "vector_memory").glob("*.db")):
+        try:
+            texts += [{"id": row["id"], "kept_in": path.name, "metadata": json.loads(row["metadata"])}
+                      for row in _dump_db(path).get("vectors", [])]
+        except (OSError, ValueError, sqlite3.Error) as e:
+            missing.append(f"{path.name}: {type(e).__name__}")
+    for key, place in Places(root / "cognition" / "search_memory_places.json").rows().items():
+        service = open_place(place)
+        try:
+            texts += [{"id": row["id"], "kept_in": key, "metadata": row["metadata"]} for row in service.every()]
+        except Exception as e:                    # any answer but its texts: say that they are not in here
+            missing.append(f"{place['provider']} at {host_of(place['url'])}: {type(e).__name__}")
+        finally:
+            service.close()
+    return {"texts": texts, "missing": missing}
+
+
 def _dump_jsonl(path: Path) -> dict:
     """Decode JSONL while retaining malformed lines verbatim instead of omitting them."""
     records: list[object] = []
@@ -265,6 +290,7 @@ def export_data(source_root: Optional[str] = None, out_dir: Optional[str] = None
     from .media_library import export_generated
     generated_media = export_generated(src)
     vault_export = _dump_vault(src)
+    search_memory = _dump_search_memory(src)
 
     doc = {
         "version": EXPORT_VERSION,
@@ -277,6 +303,7 @@ def export_data(source_root: Optional[str] = None, out_dir: Optional[str] = None
         "vault": vault_export,
         "binary_artifacts": binary_artifacts,
         "generated_media": generated_media,
+        "search_memory": search_memory,
     }
     # Filename is a server-generated timestamp only — no user value in the path.
     ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S_%fZ")
@@ -299,6 +326,8 @@ def export_data(source_root: Optional[str] = None, out_dir: Optional[str] = None
         "legacy_private_ingestion": legacy_ingestion,
         "row_counts": row_counts,
         "vault_items": len(vault_export["items"]),
+        "search_memory_texts": len(search_memory["texts"]),
+        "search_memory_complete": not search_memory["missing"],
     }
 
 

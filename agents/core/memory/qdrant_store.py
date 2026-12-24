@@ -14,6 +14,15 @@ from .store import VectorRecord, VectorStore
 logger = logging.getLogger("jarvis.memory.qdrant")
 
 
+def _recorded(request: httpx.Request) -> None:
+    from ..http_client import host_is_local
+    from ..observability.egress_monitor import EGRESS_MONITOR, request_port
+
+    url = request.url
+    EGRESS_MONITOR.record("search-memory", url.host, request.method, allowed=True, local=host_is_local(url.host),
+                          port=request_port(url.scheme, url.port))
+
+
 def _record_id_to_uuid(record_id: str) -> str:
     return str(uuid.uuid5(uuid.NAMESPACE_DNS, record_id))
 
@@ -23,7 +32,8 @@ class QdrantVectorStore(VectorStore):
         self.url = url.rstrip("/")
         self.collection = collection
         self.dimension = dimension
-        self._client = httpx.Client(timeout=10.0)
+        # Every request is in the record of what leaves the hub, like a plugin's or a model's.
+        self._client = httpx.Client(timeout=10.0, event_hooks={"request": [_recorded]})
         self._collection_ready = False
         self.problem: str | None = None      # why nothing is stored or found, for the memory page
         logger.info(f"QdrantVectorStore initialized (url={url}, collection={collection}, dim={dimension})")
@@ -72,6 +82,14 @@ class QdrantVectorStore(VectorStore):
         return (f"The Qdrant collection {self.collection!r} holds vectors of {size} numbers and this hub makes "
                 f"{self.dimension}, so nothing is stored or found. Go back to the earlier embedding model, or set "
                 f"VECTOR_DIMENSION={size} if the model gives that many.")
+
+    def texts_in(self, collection: str) -> int:
+        """How many records another collection of this service holds; 0 when there is none."""
+        try:
+            resp = self._client.get(f"{self.url}/collections/{collection}")
+            return int(self._shape(resp)[1] or 0) if resp.status_code == 200 else 0
+        except Exception:
+            return 0
 
     def trouble(self) -> str | None:
         """Why nothing could be stored or found here now, or None (H045). One read: nothing is made
@@ -236,6 +254,23 @@ class QdrantVectorStore(VectorStore):
         if (self._payload(record_id) or {}).get("text") != text:
             raise RuntimeError("Qdrant did not keep the correction")
         return True
+
+    def add_verified(self, record_id: str, vector: list[float], metadata: dict | None = None) -> None:
+        """Store the record, and RAISE unless the service gives it back as it was sent."""
+        if len(vector) != self.dimension:
+            raise ValueError(f"Expected dim={self.dimension}, got {len(vector)}")
+        self._ensure_collection()
+        payload = json.loads(json.dumps({"_record_id": record_id, **(metadata or {})}))
+        self._ask("put", "?wait=true", {"points": [{"id": _record_id_to_uuid(record_id), "vector": vector,
+                                                    "payload": payload}]})
+        if self._payload(record_id) != payload:
+            raise RuntimeError("Qdrant did not keep the record")
+
+    def every(self) -> Iterator[dict]:
+        for point in self._scroll(vectors=True):
+            payload = point.get("payload") or {}
+            yield {"id": payload.get("_record_id", str(point.get("id"))), "vector": point.get("vector") or [],
+                   "metadata": {key: value for key, value in payload.items() if key != "_record_id"}}
 
     def remove_verified(self, record_id: str) -> None:
         self._ask("post", "/delete?wait=true", {"points": [_record_id_to_uuid(record_id)]})

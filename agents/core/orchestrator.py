@@ -45,6 +45,7 @@ from .llm.moe_routing import is_reasoning_model
 from .conversation_clock import CONTEXT_REFUSED_REPLY, CompactionClockRefused, capture_clock, prompt_clock
 from .llm.tokenizer import estimate_tokens
 from .memory import interrupted, local_hold, turn_tools
+from .memory.graph import keeps_its_own_data
 from .memory.manager import TURN_MARK, MemoryManager
 from .checkpoint import CheckpointManager
 from .foreign_history import ForeignHistoryRefused
@@ -8372,6 +8373,9 @@ class Orchestrator:
         entities = getattr(self, "entities", None)
         if facts is not None and entities is not None:
             entities.resolver = facts.resolve
+        updater = getattr(self, "kg_updater", None)
+        if updater is not None and not keeps_its_own_data(self.memory.graph):
+            updater.redraw()                     # H432: the default map starts empty, the timeline does not
 
     def _record_interactions(self, text: str, responses: dict, synthesized: str, route_name: str = "", channel: str = "web"):
         # G12 review: a turn that is not the owner's own word (a guest, an inbound channel,

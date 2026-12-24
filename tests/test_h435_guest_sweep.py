@@ -101,6 +101,7 @@ SILENT = {
     "attachments: test_an_attachment_of_the_owners_is_not_there_for_a_guest": """/api/artifacts
         /api/artifacts/{artifact_id}/blob /api/media/generated/{artifact_id}""",
     "nothing in the hub writes it": "/memory/{agent_id}",
+    "the places search memory can be kept, by name and address, without a text": "/api/memory/providers",
     "pages the guide calls shared": """/api/dashboard/today/entries /api/dashboard/today/entries/{entry_id}
         /api/kg/entities /api/kg/facts/history /api/memory /api/memory/core /api/memory/decay/candidates
         /api/memory/decay/ranking /api/memory/entities /api/memory/eval/corpus /api/memory/profile

@@ -257,7 +257,7 @@ _MACHINE = frozenset().union(
                   "project_dir"),
     _names("voice", "piper_model_dir stt_command_provider"),
     _names("security", "sandbox_temp_dir"),
-    _names("memory", "vector_backend"),
+    _names("memory", "vector_backend provider_consent"),
     _names("channels", "config"),
     _names("desktop", "app_launchers"),
     _names("plugins", "twilio_account_sid twilio_from_number notion_database_id tuya_device_id gecko_csv_path "

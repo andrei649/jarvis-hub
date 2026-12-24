@@ -22,23 +22,27 @@ The H605 trial used four separate hub processes and a local test responder. It i
 
 ## Search memory
 
-**Memory Write → Remember for search** shows the configured embedding service and store. The service can receive the text. A cached embedding or local fallback can also satisfy the request with the temporary store; SQLite requires a matching model embedding. The default store clears when the hub stops. Turning on write approval does not change this lifetime. A separately configured Qdrant service manages its own persistence. Keep profiles on independent Qdrant services because the default collection name is shared.
+**Memory Write → Remember for search** shows the configured embedding service and store. The embedding service can receive the text. The default store is a file in this profile, so what you save is still there after a restart. It works without an embedding model too: a text is then found by its words, and gets its vector when the model answers. Turning on write approval does not change how long a text is kept.
 
-## Local search after restart
+## Choose where search memory is kept
 
 `nerva memory provider` shows the store in use now, the one the next start uses and where that choice comes from. Name a store to change it, then restart the hub:
 
 | Command | What search memory uses |
 | --- | --- |
+| `nerva memory provider sqlite` | A file in this profile, the default. Each similarity search scans the whole index, which suits a modest personal index |
 | `nerva memory provider memory` | A temporary store, cleared when the hub stops |
-| `nerva memory provider sqlite` | A file in this profile. Each similarity search scans the active index, which suits a modest personal index |
-| `nerva memory provider qdrant` | Your own Qdrant service at `QDRANT_URL`. The indexed text is sent to it |
+| `nerva memory provider qdrant` | Your own Qdrant service at `QDRANT_URL`. The indexed text is sent to it. On another computer it also needs `--allow HOST:PORT`, your yes to that address |
 | `nerva memory provider off` | Nothing. No text is embedded, stored or found |
-| `nerva memory provider environment` | What `VECTOR_BACKEND` says (default `memory`) |
+| `nerva memory provider environment` | What `VECTOR_BACKEND` says (default `sqlite`) |
 
-The command checks the store before it saves the choice: that the embedding model is the one `EMBED_BACKEND` names, or that Qdrant answers and its collection holds vectors of the same size. When the check fails nothing is saved and the reason is shown. `--force` saves the choice anyway. The same choice is in the desktop memory settings (`memory.vector_backend`), without the check. Switching stores neither moves nor erases records. Both kept stores need a local LM Studio or Ollama embedding model with the configured `EMBED_BACKEND`, `EMBED_MODEL` and `VECTOR_DIMENSION` (default 768).
+To take what is stored along, use `nerva memory move sqlite` or `nerva memory move qdrant` instead, or **move to** on the **Remember for search** page. The running hub copies every text, asks both places up to 25 of the same questions, switches and erases the old copy. No restart is needed. If the copy is not whole or the answers differ, nothing changes.
 
-SQLite keeps indexed text, metadata and vectors as plaintext in this profile under `vector_memory/vectors.db`. Protect the profile and its backups. The current embedding destination and dimension select which records search can see. Changing the model or destination leaves older records on disk but outside current recall. Restore the matching setup or re-index source content. If you replace model weights under the same name and endpoint, Nerva cannot detect the change. Use a distinct model name.
+The command checks the store before it saves the choice: that the embedding model is the one `EMBED_BACKEND` names, or that Qdrant answers and its collection holds vectors of the same size. When the check fails nothing is saved and the reason is shown. `--force` saves the choice anyway. The same choice is in the desktop memory settings (`memory.vector_backend`), without the check. `nerva memory provider` neither moves nor erases records. Both kept stores compare texts by meaning with a local LM Studio or Ollama embedding model (`EMBED_BACKEND`, `EMBED_MODEL` and `VECTOR_DIMENSION`, default 768).
+
+**While Qdrant is off** new texts are kept in a file on this computer (`vector_memory/waiting_for_qdrant.db`) and found there. The memory page says how many wait. When Qdrant answers, it gets them. A text you delete while it is off is out of every search at once, and Qdrant deletes it when it answers. Each named profile has its own collection, `jarvis_memory_<profile>`. Before 2026-12-24 all profiles shared `jarvis_memory`: if the texts there are this profile's, set `QDRANT_COLLECTION=jarvis_memory` in its `.env`.
+
+SQLite keeps indexed text, metadata and vectors as plaintext in this profile under `vector_memory/vectors.db`. Protect the profile and its backups. Vectors of two models cannot be compared. After you change the model or its address every text stays, is found by its words, and gets a new vector when a model on this computer answers. If the model is on another computer, the texts saved earlier are not sent to it on their own. If you replace model weights under the same name and endpoint, Nerva cannot detect the change. Use a distinct model name.
 
 Check automatic turn indexing (`MEMORY_EMBED_TURNS` and product posture) separately from including recalled text in prompts (`memory.recall_enabled`). Saving one reviewed fact for search does not turn either on.
 

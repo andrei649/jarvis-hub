@@ -1,4 +1,10 @@
-"""Private, local SQLite vector storage with namespace-scoped recall."""
+"""Private, local SQLite storage of search memory: each text with the vector its embedding model gave.
+
+The file is the default store, so it must work without a model too (H432). A text that has no vector
+yet is kept and found by its words; ``waiting`` names it and ``fill`` gives it the vector later.
+Vectors of two models cannot be compared: after a change of model every text stays, and waits for
+the new one.
+"""
 
 from __future__ import annotations
 
@@ -15,6 +21,7 @@ from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import Any
 
+from . import fact_rules
 from .private_db import ensure_private
 from .store import VectorRecord, VectorStore
 
@@ -101,13 +108,23 @@ def _delete_where(conn: sqlite3.Connection, key: str, value: Any) -> int:
     return len(ids)
 
 
-def remove_session(path: Path, session_id: str) -> int:
-    """Erase a session from an inactive database without creating one."""
+def erase(path: Path, what: dict) -> int:
+    """Delete from an inactive database, without creating one, what ``providers`` names: everything
+    (``{"all": true}``), one record (``{"id": …}``) or those with a value (``{"where": [key, value]}``)."""
     with _connection(Path(path), create=False) as conn:
-        if conn is None:
+        if conn is None or conn.execute("SELECT 1 FROM sqlite_master WHERE name='vectors'").fetchone() is None:
             return 0
         with conn:
-            return _delete_where(conn, "session", session_id)
+            if "where" in what:
+                return _delete_where(conn, *what["where"])
+            if "id" in what:
+                return conn.execute("DELETE FROM vectors WHERE id=?", (what["id"],)).rowcount
+            return conn.execute("DELETE FROM vectors").rowcount
+
+
+def remove_session(path: Path, session_id: str) -> int:
+    """Erase a session from an inactive database without creating one."""
+    return erase(path, {"where": ["session", session_id]})
 
 
 def marked(path: Path, marks: Collection[str], *, remove: bool = False) -> list[tuple[str, dict]]:
@@ -153,6 +170,18 @@ class SQLiteVectorStore(VectorStore):
             if actual != dimension:
                 raise ValueError(f"namespace dimension is {actual}, requested {dimension}")
 
+    def adopt(self) -> int:
+        """Take over what earlier embedding models stored in this file, as texts without a vector;
+        how many. A text this model already has keeps its own row."""
+        with _connection(self.path, create=True) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute("DELETE FROM vectors WHERE namespace<>? AND id IN "
+                         "(SELECT id FROM vectors WHERE namespace=?)", (self.namespace, self.namespace))
+            others = [row[0] for row in conn.execute(
+                "SELECT DISTINCT namespace FROM vectors WHERE namespace<>?", (self.namespace,))]
+            return sum(conn.execute("UPDATE OR REPLACE vectors SET namespace=?, vector='[]' WHERE namespace=?",
+                                    (self.namespace, other)).rowcount for other in others)
+
     def _vector(self, vector: list[float]) -> list[float]:
         if len(vector) != self.dimension:
             raise ValueError(f"Expected dim={self.dimension}, got {len(vector)}")
@@ -164,12 +193,13 @@ class SQLiteVectorStore(VectorStore):
             raise ValueError("vector must contain finite numbers")
         return values
 
-    def add(self, record_id: str, vector: list[float], metadata: dict = None):
+    def add(self, record_id: str, vector: list[float] | None, metadata: dict = None):
+        """Without a *vector* the text is kept, and found by its words until ``fill``."""
         if not isinstance(record_id, str) or not record_id:
             raise ValueError("record id must be a nonempty string")
         if metadata is not None and not isinstance(metadata, dict):
             raise ValueError("metadata must be a dictionary")
-        values = self._vector(vector)
+        values = [] if vector is None else self._vector(vector)
         payload = json.dumps(metadata or {}, allow_nan=False)
         with _connection(self.path, create=True) as conn, conn:
             conn.execute(
@@ -218,10 +248,11 @@ class SQLiteVectorStore(VectorStore):
         self, record_id: str, revision: str, *, text: str | None = None,
         vector: list[float] | None = None,
     ) -> bool:
-        """Apply an edit or delete only to the exact record version displayed."""
-        if (text is None) != (vector is None):
-            raise ValueError("text and vector must be supplied together")
-        values = self._vector(vector) if vector is not None else None
+        """Apply an edit or delete only to the exact record version displayed. A corrected text
+        without its vector waits for the model."""
+        if text is None and vector is not None:
+            raise ValueError("a vector needs its text")
+        values = self._vector(vector) if vector is not None else []
         with _connection(self.path, create=True) as conn, conn:
             conn.execute("BEGIN IMMEDIATE")
             row = conn.execute(
@@ -230,7 +261,7 @@ class SQLiteVectorStore(VectorStore):
             ).fetchone()
             if row is None or self._revision(row) != revision:
                 return False
-            if values is None:
+            if text is None:
                 conn.execute("DELETE FROM vectors WHERE namespace=? AND id=?",
                              (self.namespace, record_id))
             else:
@@ -254,7 +285,7 @@ class SQLiteVectorStore(VectorStore):
         heap: list[tuple[float, float, str, dict[str, Any]]] = []
         with _connection(self.path, create=True) as conn:
             rows = conn.execute(
-                "SELECT id, vector, metadata, timestamp FROM vectors WHERE namespace=?",
+                "SELECT id, vector, metadata, timestamp FROM vectors WHERE namespace=? AND vector<>'[]'",
                 (self.namespace,),
             )
             for row in rows:
@@ -278,6 +309,52 @@ class SQLiteVectorStore(VectorStore):
 
     def search(self, query: list[float], k: int = 5) -> list[dict[str, Any]]:
         return self._search(query, k)
+
+    def search_words(self, query: str, k: int = 5, *, waiting_only: bool = False) -> list[dict[str, Any]]:
+        """The texts that share a meaningful word with *query*, best first. Needs no model.
+        *waiting_only*: those a search by vector cannot find yet."""
+        with _connection(self.path, create=True) as conn:
+            rows = [(row, metadata) for row in conn.execute(
+                        "SELECT id, metadata, timestamp FROM vectors WHERE namespace=? AND (vector='[]' OR ?)",
+                        (self.namespace, not waiting_only))
+                    for metadata in (json.loads(row["metadata"]),) if isinstance(metadata.get("text"), str)]
+        scores = fact_rules.word_scores(query, [metadata["text"] for _, metadata in rows])
+        best = heapq.nlargest(max(0, k), ((score, row["timestamp"], row["id"], n)
+                                          for n, (score, (row, _)) in enumerate(zip(scores, rows, strict=True)) if score > 0))
+        return [{"id": rows[n][0]["id"], "score": score, "metadata": rows[n][1],
+                 "vector_revision": self._revision(rows[n][0])} for score, _, _, n in best]
+
+    def waiting(self, k: int | None = None) -> list[tuple[str, str, str]]:
+        """``(id, revision, text)`` of the texts that have no vector yet, the oldest first."""
+        with _connection(self.path, create=True) as conn:
+            rows = conn.execute("SELECT id, metadata, timestamp FROM vectors WHERE namespace=? AND vector='[]' "
+                                "ORDER BY timestamp, id LIMIT ?", (self.namespace, -1 if k is None else max(0, k)))
+            return [(row["id"], self._revision(row), text) for row in rows
+                    for text in (json.loads(row["metadata"]).get("text"),) if isinstance(text, str)]
+
+    def fill(self, record_id: str, revision: str, vector: list[float]) -> bool:
+        """Give a waiting text its vector; False when it changed meanwhile. It stays the version
+        that was shown: only what the model says about it is added."""
+        values = json.dumps(self._vector(vector))
+        with _connection(self.path, create=True) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute("SELECT id, metadata, timestamp FROM vectors WHERE namespace=? AND id=? AND vector='[]'",
+                               (self.namespace, record_id)).fetchone()
+            if row is None or self._revision(row) != revision:
+                return False
+            conn.execute("UPDATE vectors SET vector=? WHERE namespace=? AND id=?",
+                         (values, self.namespace, record_id))
+            return True
+
+    def every(self) -> Iterator[dict]:
+        """Every record; its vector is empty while the text waits for one."""
+        with _connection(self.path, create=True) as conn:
+            ids = [row[0] for row in conn.execute("SELECT id FROM vectors WHERE namespace=? ORDER BY timestamp, id",
+                                                  (self.namespace,))]
+        for record_id in ids:                     # one at a time: the file is free for others in between
+            row = self.get(record_id)
+            if row is not None:
+                yield {"id": row.id, "vector": row.vector, "metadata": row.metadata}
 
     def search_by_text_subset(self, query: list[float], sender: str = None, k: int = 5) -> list[dict[str, Any]]:
         return self._search(query, k, sender)

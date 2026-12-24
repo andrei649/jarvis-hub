@@ -469,8 +469,11 @@ DEFAULTS: list[dict[str, Any]] = [
     dict(category="memory",  key="export_owner_names", value="", label="Your names in chat exports, exactly as WhatsApp and Facebook show them (separated by commas, or by semicolons if a name has a comma)", kind="text"),
     dict(category="memory",  key="persist",          value=True,                  label="Persist to disk",    kind="toggle"),
     dict(category="memory", key="vector_backend", value="environment",
-         label="Vector recall backend (environment uses VECTOR_BACKEND; SQLite stores indexed text locally; Qdrant sends it to the service at QDRANT_URL; no automatic migration when switching; restart to apply)",
+         label="Search memory (environment: VECTOR_BACKEND, else sqlite; sqlite: indexed text in a file on this computer; memory: empty after a restart; qdrant: indexed text sent to the service at QDRANT_URL; restart to apply; a change here is no migration: nerva memory move or the Remember page takes the texts along)",
          kind="select", opts=["environment", "memory", "sqlite", "qdrant", "off"]),
+    # H600: the one address outside this computer the owner agreed to send search memory to.
+    dict(category="memory", key="provider_consent", value="",
+         label="Memory service on another computer you agreed to (name:port, as in QDRANT_URL)", kind="text"),
     # O26-P0.3 (F2): long-term recall was read via get_setting but never seeded,
     # so it could not be enabled from the admin UI at all (put_category refuses
     # unknown keys). Default stays OFF — the Product Posture / onboarding
@@ -1710,6 +1713,7 @@ LITERAL: dict[tuple[str, str], str] = {
     ("autonomy", "owner_chat_id"): _OWNER_BINDING,
     ("autonomy", "owner_user_ids"): _OWNER_BINDING,
     ("memory", "export_owner_names"): _OWNER_BINDING,
+    ("memory", "provider_consent"): "where the owner's texts may be sent: it moves only by a settings write",
     ("channels", "directory"): "where Nerva's own messages go: it moves only by a settings write",
     ("llm", "default_model"): _MODEL_CHOICE,
     ("llm", "auxiliary_models"): _MODEL_CHOICE,

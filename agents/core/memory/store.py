@@ -16,6 +16,7 @@ import math
 import sqlite3
 import threading
 from abc import ABC, abstractmethod
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, Optional
 
@@ -119,6 +120,10 @@ class VectorStore(ABC):
         remove, for the copy a session delete keeps. None when this store cannot say."""
         return None
 
+    def every(self) -> Iterator[dict]:
+        """Every record, ``{id, vector, metadata}``: what an export writes and a move copies (H289)."""
+        raise NotImplementedError(f"{type(self).__name__} cannot list what it holds")
+
     @abstractmethod
     def __len__(self):
         ...
@@ -143,6 +148,11 @@ class InMemoryVectorStore(VectorStore):
         with self._lock:
             self.records.append(record)
             self._id_index[record_id] = len(self.records) - 1
+
+    def every(self) -> Iterator[dict]:
+        with self._lock:
+            rows = {row.id: row for row in self.records}         # the last one written under an id
+        yield from ({"id": row.id, "vector": list(row.vector), "metadata": dict(row.metadata)} for row in rows.values())
 
     def search(self, query: list[float], k: int = 5) -> list[dict[str, Any]]:
         with self._lock:

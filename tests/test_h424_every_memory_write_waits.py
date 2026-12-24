@@ -888,6 +888,15 @@ WRITERS = {
     "agents/core/memory/incremental.py:ingest": STORE,
     "agents/core/memory/incremental.py:link": STORE,
     "agents/core/memory/incremental.py:unlink": STORE,
+    "agents/core/memory/manager.py:_init_sqlite": STORE,                  # the same texts, for another model (H432)
+    "agents/core/memory/manager.py:copy": OWN + "the owner moves what is stored already to another place (H432)",
+    "agents/core/memory/providers.py:_catch_up": STORE,
+    "agents/core/memory/providers.py:_send": STORE,
+    "agents/core/memory/providers.py:add": STORE,
+    "agents/core/memory/providers.py:change_if_current": STORE,
+    "agents/core/memory/providers.py:pay": STORE,
+    "agents/core/memory/providers.py:remove": STORE,
+    "agents/core/memory/providers.py:remove_verified": STORE,
     "agents/core/memory/manager.py:_store_remembered": STORE,
     "agents/core/memory/manager.py:_write": GATED,
     "agents/core/memory/manager.py:add_fact": STORE,
@@ -926,7 +935,7 @@ WRITERS = {
 METHODS = {"add_entity", "replace_entity", "ensure_entity", "delete_entity", "add_relation", "delete_relation",
            "add_fact", "retract_entity", "ingest_text", "record_correction", "seed_graph", "compare_and_set",
            "_store_remembered", "store_embedding", "change_vector", "change_if_current", "remember",
-           "invalidate", "upsert", "update_value_by_id", "delete_by_id", "remove", "remove_verified", "erase", "adopt", "ingest", "update_records",
+           "invalidate", "upsert", "update_value_by_id", "delete_by_id", "remove", "remove_verified", "add_verified", "erase", "adopt", "ingest", "update_records",
            "process_conversation", "check_and_run", "import_reviewed", "record_reviewed",
            "capture_inbox_note", "save_chat_note", "save_project",
            "learn", "state_fact", "end_entity", "merge_entities", "merge_entity", "retract", "feedback",      # H447
@@ -947,18 +956,20 @@ READS = {"get", "search", "search_by_sender", "search_by_text_subset", "get_all"
          "added_path", "chars", "digest_path", "list", "lock_path", "render", "source_for", "source_map",
          "has_text_digest", "status", "answered_or_waiting", "ended_with", "full_kinds", "holds_several",
          "kept_from", "knows", "proposals", "records_where", "resolve", "review_merge", "review_retraction", "rows_of", "slot_state",
-         "trouble", "would_replace"}
+         "trouble", "would_replace", "every", "search_words", "waiting", "texts_in"}
 #: H447, too common as names to scan for: the timeline's own waiting list (a statement put
 #: there is filed by nobody but the owner, who decides it), and drawing on the map what the
 #: timeline already holds.
-AFTER_REVIEW = {"propose", "hold_if_retracted", "decide", "merge", "link", "unlink", "sync"}
+AFTER_REVIEW = {"propose", "hold_if_retracted", "decide", "merge", "link", "unlink", "sync", "redraw"}
 #: What a forget or a session delete calls.
 ERASES = {"clear", "delete", "forget", "remove_where"}
 #: Reads the ring's own file again; strength and tier of what is already there.
 UPKEEP = {"locked", "refresh_for_prompt", "reload", "sync_from_disk", "adopt_without_lock",
-          "access", "maintain", "consolidate", "reproject_stale", "close"}
+          "access", "maintain", "consolidate", "reproject_stale", "close",
+          "fill"}                                                              # H432: a text that is there gets its vector
 #: Looked at, and not a memory store: ``file: receiver``. Explicit, so a new use is decided.
 NOT_MEMORY = {
+    "agents/core/memory/providers.py: row['owes']",                       # the deletions a service still owes
     "agents/core/acquisition/research.py: self.store",
     "agents/core/ambient/memory.py: decay",                                # asks whether it can add
     "agents/core/ambient/memory.py: kg",                                   # and add_fact
@@ -1207,13 +1218,14 @@ def test_every_public_method_of_a_memory_store_is_known_as_a_write_or_not():
         entity,
         graph,
         incremental,
+        providers,
         qdrant_store,
         sqlite_vectors,
         store,
     )
 
     stores = (store.VectorStore, store.InMemoryVectorStore, store.MemoryStore, sqlite_vectors.SQLiteVectorStore,
-              qdrant_store.QdrantVectorStore, graph.InMemoryGraph, graph.Neo4jGraph, entity.EntityStore,
+              qdrant_store.QdrantVectorStore, providers.Beside, graph.InMemoryGraph, graph.Neo4jGraph, entity.EntityStore,
               bitemporal.BiTemporalKG, incremental.IncrementalKGUpdater, CoreMemory, LivingMemory, TieredMemory)
     methods = {(kind, name) for kind in stores for name in dir(kind)
                if not name.startswith("_") and callable(getattr(kind, name))}

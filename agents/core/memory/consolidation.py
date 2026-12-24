@@ -206,7 +206,7 @@ def existing_from_hits(hits) -> list[dict]:
                 "key": str(key) if key else None,
                 "text": str(text),
                 "source": sources[0] if sources else "memory",
-                "persistable": "vector" in sources,
+                "persistable": "vector" in sources or "words" in sources,
                 **({"origin": md["source"][:200]} if isinstance(md.get("source"), str) and md["source"] else {}),
                 **{when: md[when] for when in ("created_at", "corrected_at") if type(md.get(when)) in (int, float)},
             })

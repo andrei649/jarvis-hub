@@ -109,7 +109,8 @@ def test_off_stores_and_finds_nothing_after_the_restart_and_works_while_the_hub_
 
 
 def test_it_says_what_is_used_now_and_what_the_next_start_uses(monkeypatch):
-    assert nerva()[1].splitlines() == ["in use now: memory · a store", "next start: memory (the default)"]
+    assert nerva()[1].splitlines() == ["in use now: memory · a store",
+                                       "next start: sqlite (the default). Restart the hub to apply it"]
     monkeypatch.setenv("VECTOR_BACKEND", "sqlite")
     assert nerva()[1].splitlines()[1] == "next start: sqlite (from VECTOR_BACKEND). Restart the hub to apply it"
     assert nerva("off")[0] == EXIT_OK                                       # the setting wins over the variable
@@ -134,7 +135,8 @@ async def test_the_status_of_a_running_hub_names_the_next_starts_store(monkeypat
     from agents.core.memory.manager import MemoryManager
     from agents.core.routers.memory_kg import _memory_status_body
 
-    orch = SimpleNamespace(memory=MemoryManager(graph_backend="memory"), get_setting=lambda _k, d=None: d)
+    orch = SimpleNamespace(memory=MemoryManager(graph_backend="memory", vector_backend="memory"),
+                           get_setting=lambda _k, d=None: d)
     settings_db.put_category("memory", {"vector_backend": "sqlite"})
     body = await _memory_status_body(orch)
     assert (body["vector_backend"], body["vector_backend_saved"], body["vector_backend_source"]) == (

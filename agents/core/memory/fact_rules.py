@@ -133,24 +133,29 @@ def _same_word(asked: str, stored: str) -> bool:
     return len(short) >= 4 and len(long) - len(short) <= 3 and long.startswith(short)   # live / lives
 
 
-def rank(query: str, facts: list[dict], limit: int) -> list[tuple[dict, float]]:
-    """The facts that share a meaningful word with *query*, best first."""
+def word_scores(query: str, texts: list[str]) -> list[float]:
+    """How well each of *texts* answers *query* by its words (BM25), 0 for one that shares no
+    meaningful word with it."""
+    docs = [_words(text) for text in texts]
     asked = [w for w in dict.fromkeys(_words(query)) if w not in _STOP][:32]
-    if not asked or not facts:
-        return []
-    docs = [(f, _words(sentence(f))) for f in facts]
-    average = sum(len(words) for _, words in docs) / len(docs) or 1.0
+    average = sum(map(len, docs)) / (len(docs) or 1) or 1.0
     scores = [0.0] * len(docs)
     for word in asked:
-        counts = [sum(_same_word(word, w) for w in words) for _, words in docs]
+        counts = [sum(_same_word(word, w) for w in words) for words in docs]
         found = sum(1 for c in counts if c)
         if not found:
             continue
         idf = math.log(1 + (len(docs) - found + 0.5) / (found + 0.5))
         for i, count in enumerate(counts):
             if count:
-                length = _K1 * (1 - _B + _B * len(docs[i][1]) / average)
+                length = _K1 * (1 - _B + _B * len(docs[i]) / average)
                 scores[i] += idf * count * (_K1 + 1) / (count + length)
-    hits = [(f, score * trust_of(f)) for (f, _), score in zip(docs, scores, strict=True) if score > 0]
+    return scores
+
+
+def rank(query: str, facts: list[dict], limit: int) -> list[tuple[dict, float]]:
+    """The facts that share a meaningful word with *query*, best first."""
+    scores = word_scores(query, [sentence(f) for f in facts])
+    hits = [(f, score * trust_of(f)) for f, score in zip(facts, scores, strict=True) if score > 0]
     hits.sort(key=lambda hit: (-hit[1], -hit[0].get("ingested_at", 0), -hit[0]["id"]))
     return hits[:max(1, limit)]

@@ -105,18 +105,27 @@ def test_a_change_the_service_refused_is_not_reported_as_made(world, call, op):
     [row] = world.shown()
     world.qdrant.refuse.add(call)
     reply = world.apply(op, row, NEW).json()
-    assert reply["persisted"][op] == 0 and reply["skipped"][0]["reason"] == "store_error"
+    assert reply["persisted"][op] == 0
+    assert reply["skipped"][0]["reason"] == ("deleted_later" if op == "DELETE" else "store_error")
+    assert [found["text"] for found in world.recalled(OLD)] == ([] if op == "DELETE" else [OLD])
+    assert len(world.qdrant.records()) == 1
     world.qdrant.refuse.clear()
     world.start()
-    assert [found["text"] for found in world.recalled(OLD)] == [OLD]       # what it held is still whole
+    # A refused correction left the text whole. A refused deletion is done as soon as it can be (H600).
+    assert [found["text"] for found in world.recalled(OLD)] == ([] if op == "DELETE" else [OLD])
+    assert len(world.qdrant.records()) == (0 if op == "DELETE" else 1)
 
 
-def test_a_new_record_the_service_did_not_keep_is_not_counted(world):
+def test_a_new_record_the_service_did_not_keep_is_kept_here_until_it_does(world):
     world.remember(OLD)
     [row] = world.shown()
     world.qdrant.refuse.add("PUT /points")
-    reply = world.apply("ADD", row, "The spare key is with Ana").json()
-    assert reply["persisted"]["ADD"] == 0 and reply["skipped"][0]["reason"] == "store_error"
+    assert world.apply("ADD", row, "The spare key is with Ana").json()["persisted"]["ADD"] == 1
+    assert len(world.qdrant.records()) == 1
+    assert world.recalled("The spare key is with Ana")[0]["text"] == "The spare key is with Ana"
+    world.qdrant.refuse.clear()
+    world.start()                                                          # and it arrives after a restart
+    assert world.recalled(OLD) and len(world.qdrant.records()) == 2
 
 
 def test_a_record_that_changed_since_it_was_shown_is_left_alone(world):

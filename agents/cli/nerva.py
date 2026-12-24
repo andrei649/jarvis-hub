@@ -1003,7 +1003,17 @@ def build_parser() -> argparse.ArgumentParser:
     memory_provider.add_argument("choice", nargs="?", choices=("environment", "memory", "sqlite", "qdrant", "off"),
                                  help="omit to read it")
     memory_provider.add_argument("--force", action="store_true", help="save it although the check failed")
+    memory_provider.add_argument("--allow", metavar="HOST:PORT",
+                                 help="agree that a service on another computer gets the texts, by its address (H600)")
     memory_provider.add_argument("--json", action="store_true")
+    memory_move = memory_verbs.add_parser(
+        "move", help="take search memory to another store now: copy it, check that it answers the same, use it and "
+                     "erase the old one (admin, H432)")
+    memory_move.add_argument("to", choices=("sqlite", "qdrant"))
+    memory_move.add_argument("--allow", metavar="HOST:PORT",
+                             help="agree that a service on another computer gets the texts, by its address")
+    memory_move.add_argument("--yes", action="store_true", help="do not ask")
+    memory_move.add_argument("--json", action="store_true")
 
     agents = verbs.add_parser(
         "agents", help="the owner's roster: create, rename, retire and restore agents, and set one's "
@@ -6817,7 +6827,19 @@ def _memory_provider(ns: argparse.Namespace, ctx: Context) -> int:
     from agents.core.memory import provider_check
 
     load_hub_env()                          # QDRANT_URL and EMBED_* may be only in .env
+    if ns.allow and ns.choice != "qdrant":
+        ctx.err.write("--allow names the address of a service: use it with qdrant\n")
+        return EXIT_USAGE
     if ns.choice:
+        if ns.allow:
+            from agents.core.memory import providers
+            from agents.core.settings_db import put_category
+
+            host = providers.host_of(providers.address(ns.choice))
+            if ns.allow.strip().lower() != host:
+                ctx.err.write(f"QDRANT_URL points at {host}, not at {ns.allow}. Nothing was changed.\n")
+                return EXIT_FAILED
+            put_category("memory", {"provider_consent": host})
         problem = provider_check.why_not(ns.choice)
         if problem and not ns.force:
             ctx.err.write(f"{problem}\nNothing was changed. --force saves it anyway.\n")
@@ -6830,7 +6852,8 @@ def _memory_provider(ns: argparse.Namespace, ctx: Context) -> int:
             ctx.say(f"Warning: {problem}")
         ctx.say("Nothing was erased. Search memory finds nothing until you choose a store again."
                 if ns.choice == "off" else
-                "What is stored in another place is not moved: it is found again when you go back to it.")
+                "What is stored in another place is not moved: it is found again when you go back to it. "
+                "To take it along while the hub runs: nerva memory move " + (ns.choice if ns.choice == "qdrant" else "sqlite"))
         return EXIT_OK
     saved, source = provider_check.next_start()
     problem = provider_check.why_not(saved)
@@ -6858,6 +6881,52 @@ def _memory_provider(ns: argparse.Namespace, ctx: Context) -> int:
     return EXIT_OK
 
 
+def _typed_yes(ctx: Context) -> bool:
+    ctx.out.write("Type 'yes' to confirm: ")
+    if callable(getattr(ctx.out, "flush", None)):
+        ctx.out.flush()
+    try:
+        answer = ctx.inp.readline() if ctx.inp is not None else ""
+    except (EOFError, KeyboardInterrupt):
+        answer = ""
+    return (answer or "").strip().lower() == "yes"
+
+
+def _memory_move(ns: argparse.Namespace, ctx: Context) -> int:
+    """H432 — ``nerva memory move``: the hub does it live and says what it checked."""
+    client = ctx.client()
+    listed = client.get("/api/memory/providers")
+    used = listed.get("in_use") if isinstance(listed, dict) else None
+    if used == ns.to:
+        ctx.err.write(f"Search memory is already in {ns.to}.\n")
+        return EXIT_FAILED
+    if not ns.yes:
+        ctx.say(f"This copies every text of search memory from {used or 'where it is'} to {ns.to}, checks that it answers "
+                "the same there, and erases the old copy.")
+        if not _typed_yes(ctx):
+            ctx.say("\nCancelled — nothing was moved.")
+            return EXIT_FAILED
+    try:
+        done = client.post("/api/memory/provider/move", {"provider": ns.to, "allow": ns.allow or ""})
+    except HubError as exc:
+        if exc.status in (401, 403):
+            raise
+        ctx.err.write(f"{exc.reason}\n")
+        return EXIT_FAILED
+    if ns.json:
+        ctx.dump(done)
+        return EXIT_OK if done.get("erased") else EXIT_FAILED
+    ctx.say(f"moved from {done.get('from')} to {done['to']}: {done['copied']} texts"
+            + (f", {done['same']} of {done['asked']} searches answered the same" if done["asked"] else "")
+            + (f"; {done['without_vector']} are found by their words until the embedding model reads them"
+               if done["without_vector"] else ""))
+    if not done["erased"]:
+        ctx.err.write(f"The old copy is not gone yet: {done['still_there']}\n")
+        return EXIT_FAILED
+    ctx.say("The old copy is erased. No restart is needed.")
+    return EXIT_OK
+
+
 def cmd_memory(ns: argparse.Namespace, ctx: Context) -> int:
     """H422 — the long-term memory every prompt carries (the agent notes and the user
     profile: LivingMemory's core rings), over the hub's routes.
@@ -6873,6 +6942,8 @@ def cmd_memory(ns: argparse.Namespace, ctx: Context) -> int:
     """
     if ns.action == "provider":
         return _memory_provider(ns, ctx)
+    if ns.action == "move":
+        return _memory_move(ns, ctx)
     client = ctx.client()
     action = ns.action or "status"
     as_json = bool(getattr(ns, "json", False))
@@ -6941,17 +7012,9 @@ def cmd_memory(ns: argparse.Namespace, ctx: Context) -> int:
         ctx.say("This will permanently erase:")
         for target in holding:
             ctx.say(_memory_erases(target, stores[target]))
-    if not ns.yes:
-        ctx.out.write("Type 'yes' to confirm: ")
-        if callable(getattr(ctx.out, "flush", None)):
-            ctx.out.flush()
-        try:
-            answer = ctx.inp.readline() if ctx.inp is not None else ""
-        except (EOFError, KeyboardInterrupt):
-            answer = ""
-        if (answer or "").strip().lower() != "yes":
-            ctx.say("\nCancelled — nothing was erased.")
-            return EXIT_FAILED
+    if not ns.yes and not _typed_yes(ctx):
+        ctx.say("\nCancelled — nothing was erased.")
+        return EXIT_FAILED
     # The hub waits up to 30 s for each ring's lock (CoreMemory.clear) before it answers.
     reply = client.post("/api/memory/reset", {"target": ns.target, "confirm": "RESET"},
                         timeout=_MEMORY_RESET_TIMEOUT_S)

@@ -11582,6 +11582,52 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/memory/providers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Memory Providers
+         * @description H431 — the providers of search memory the owner can choose from: what each is, whether it
+         *     keeps texts after a restart, what it needs, its address when it is a service, whether that is
+         *     another computer, and what this profile still has there. No text is read and no service asked.
+         */
+        get: operations["memory_providers_api_memory_providers_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/memory/provider/move": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Memory Move
+         * @description H432/H600 — take search memory to another provider while the hub runs: every text is copied,
+         *     both places are asked the same questions, the choice is saved, and the old place is erased.
+         *     A failure before the choice is saved changes nothing. A service on another computer needs its
+         *     address repeated in ``allow``. Admin-only, recorded in the intent log as ``memory.move`` (the two
+         *     providers and how many texts, never a text).
+         */
+        post: operations["memory_move_api_memory_provider_move_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/memory/switch": {
         parameters: {
             query?: never;
@@ -23672,6 +23718,19 @@ export interface components {
         MemoryApprovalBody: {
             /** Enabled */
             enabled: boolean;
+        };
+        /** MemoryMoveBody */
+        MemoryMoveBody: {
+            /**
+             * Provider
+             * @enum {string}
+             */
+            provider: "sqlite" | "qdrant";
+            /**
+             * Allow
+             * @default
+             */
+            allow: string;
         };
         /** MemoryProposalDecision */
         MemoryProposalDecision: {
@@ -45346,6 +45405,59 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+        };
+    };
+    memory_providers_api_memory_providers_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    memory_move_api_memory_provider_move_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MemoryMoveBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

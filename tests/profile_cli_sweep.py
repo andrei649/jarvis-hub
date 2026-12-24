@@ -180,6 +180,7 @@ r config map --json
 r config effective
 r config effective --json
 w memory provider sqlite --force
+! memory provider qdrant --allow nas:1
 h approvals accept 1 --payload {}
 h approvals reject 1 --payload {}
 h approvals defer 1 --payload {}
