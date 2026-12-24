@@ -67,10 +67,11 @@ describe('the key of a local server', () => {
     expect(screen.getByText('asks for a key')).toBeTruthy();
     const input = screen.getByLabelText('LM Studio key') as HTMLInputElement;
     expect(input.type).toBe('password');
-    fireEvent.change(input, { target: { value: 'sk-synthetic-000-ABCD' } });
+    const typed = 'made up, ends in ABCD';
+    fireEvent.change(input, { target: { value: typed } });
     fireEvent.click(screen.getByRole('button', { name: 'save key' }));
     expect(await screen.findByText('key saved · LM Studio answers with it')).toBeTruthy();
-    expect(calls.map((c) => c.body)).toEqual([{ lm_studio_key: 'sk-synthetic-000-ABCD' }]);
+    expect(calls.map((c) => c.body)).toEqual([{ lm_studio_key: typed }]);
     expect((screen.getByLabelText('LM Studio key') as HTMLInputElement).value).toBe('');
     expect((screen.getByLabelText('LM Studio key') as HTMLInputElement).placeholder).toBe('…ABCD');
     fireEvent.click(screen.getByRole('button', { name: 'remove key' }));
