@@ -35,7 +35,7 @@ DOCS: dict[str, tuple[str, str]] = {
     "privacy": ("Privacy", "docs/PRIVACY.md"),
     "skill-authoring": ("Write a skill", "docs/SKILL_AUTHORING.md"),
 }
-MAX_DOC_CHARS = 256_000
+MAX_DOC_CHARS = 400_000      # the longest of them, docs/FLAGS.md, passed 256,000 on 2026-12-24
 
 _HEADING = re.compile(r"^(#{1,6})\s+(.*?)\s*#*\s*$")
 _FENCE = re.compile(r"^\s*(```|~~~)")
