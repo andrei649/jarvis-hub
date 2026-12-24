@@ -29,7 +29,7 @@ from .plugin_gate import DataScope, NetworkAccess
 from .plugins.oauth import google_grants as _google_grants
 from .plugins.oauth import init_from_env as _oauth_init
 from .plugins.oauth import load_token as _load_token
-from .stream_observers import COUNTS, TEXT
+from .stream_observers import COUNTS, TEXT, can_hear
 
 logger = logging.getLogger("jarvis.plugins.manager")
 
@@ -91,8 +91,8 @@ class _StreamObserver:
 
     The model's token loop only ever does ``put_nowait`` here. One worker task awaits the
     plugin's callback in order; when the callback falls behind and the bounded queue is
-    full, the OLDEST queued piece is dropped (and counted), so a stalled or slow callback
-    can neither stall generation nor grow memory. A callback that raises is logged and
+    full, the OLDEST queued piece is dropped (and counted), so a callback that is slow to
+    await can neither stall generation nor grow memory. A callback that raises is logged and
     skipped, never propagated into the generation."""
 
     def __init__(self, callback, plugin_id: str) -> None:
@@ -225,6 +225,8 @@ class PluginManager:
         #: Registry key -> why that plugin could not be built at the last start.
         self.failed: dict[str, str] = {}
         self._llm_orch = None
+        #: Plugins that declare ``stream_access`` without an ``async def on_stream``, each said once.
+        self._deaf: set[str] = set()
 
     def get(self, name: str):
         return self.plugins.get(name)
@@ -268,7 +270,12 @@ class PluginManager:
         for key, plugin in list(self.plugins.items()):
             manifest = plugins.get(_GATE_IDS.get(key, key))
             access = getattr(manifest, "stream_access", "")
-            if access not in (COUNTS, TEXT) or not manifest.enabled or not callable(getattr(plugin, "on_stream", None)):
+            if access not in (COUNTS, TEXT) or not manifest.enabled:
+                continue
+            if not can_hear(plugin):
+                if manifest.id not in self._deaf:
+                    self._deaf.add(manifest.id)
+                    logger.warning("plugin %s hears no answers: its on_stream is not async", manifest.id)
                 continue
             local = manifest.network_access is NetworkAccess.NONE and manifest.data_scope is DataScope.LOCAL_ONLY
             found.append((manifest.id, plugin, access if local else COUNTS))

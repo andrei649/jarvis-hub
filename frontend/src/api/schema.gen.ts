@@ -10731,6 +10731,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/browser/broker/sessions/{session_id}/plan/stop": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Broker Stop Plan
+         * @description H246 — the owner ends the approved plan in an attached browser; the browser stays attached.
+         */
+        post: operations["broker_stop_plan_api_browser_broker_sessions__session_id__plan_stop_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/browser/broker/sessions/{session_id}/vault-fill": {
         parameters: {
             query?: never;
@@ -10845,6 +10865,26 @@ export interface paths {
          * @description H086 — remote browser controller command pickup.
          */
         post: operations["broker_controller_poll_api_browser_broker_controller__session_id__poll_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/browser/broker/controller/{session_id}/commands/{command_id}/start": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Broker Controller Start
+         * @description H246 — an attached browser asks right before it carries a step out whether it may.
+         */
+        post: operations["broker_controller_start_api_browser_broker_controller__session_id__commands__command_id__start_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -26044,6 +26084,11 @@ export interface components {
              * @default 16
              */
             limit: number;
+            /**
+             * Wait S
+             * @default 0
+             */
+            wait_s: number;
         };
         /** PoolKeyBody */
         PoolKeyBody: {
@@ -26546,6 +26591,11 @@ export interface components {
              * @default
              */
             initial_url: string;
+            /**
+             * Runs Plans
+             * @default false
+             */
+            runs_plans: boolean;
         };
         /** RegistrySearchBody */
         RegistrySearchBody: {
@@ -27466,6 +27516,19 @@ export interface components {
              * @default
              */
             profile: string;
+        };
+        /** StartCommandBody */
+        StartCommandBody: {
+            /**
+             * Url
+             * @default
+             */
+            url: string;
+            /**
+             * Ready
+             * @default true
+             */
+            ready: boolean;
         };
         /** StreamAttach */
         StreamAttach: {
@@ -46381,6 +46444,37 @@ export interface operations {
             };
         };
     };
+    broker_stop_plan_api_browser_broker_sessions__session_id__plan_stop_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     broker_vault_fill_api_browser_broker_sessions__session_id__vault_fill_post: {
         parameters: {
             query?: never;
@@ -46560,6 +46654,42 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["PollCommandsBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    broker_controller_start_api_browser_broker_controller__session_id__commands__command_id__start_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+                command_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StartCommandBody"];
             };
         };
         responses: {

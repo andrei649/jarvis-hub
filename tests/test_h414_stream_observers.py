@@ -5,6 +5,9 @@ import asyncio
 import json
 from types import SimpleNamespace
 
+import httpx
+import pytest
+
 from agents.core import stream_observers as so
 from agents.core.plugin_gate import DataScope, NetworkAccess, PluginManifest
 from agents.core.plugin_manager import PluginManager
@@ -17,9 +20,10 @@ class Listener:
     def __init__(self, take=None):
         self.heard, self.take = [], take
 
-    def on_stream(self, event):
+    async def on_stream(self, event):
         self.heard.append(event)
-        return self.take(event) if self.take else None
+        if self.take:
+            await self.take(event)
 
 
 class Hub:
@@ -111,11 +115,93 @@ async def test_an_answer_is_bounded_and_a_slow_plugin_loses_deltas_only(monkeypa
     assert (len(long.text), long.chars) == (so.MAX_DELTA_CHARS, so.MAX_DELTA_CHARS + 7)
 
 
+async def test_a_plugin_far_behind_misses_whole_answers_and_never_an_end(monkeypatch):
+    monkeypatch.setattr(so, "GATHER_SECONDS", 0.0)
+    gate = asyncio.Event()
+    stuck = Listener(lambda event: gate.wait())
+    hub = Hub(stuck=(stuck, "text", {}))
+
+    def answer(turn, words=1):
+        stream = hub.begin(turn)
+        stream.answering("jarvis", "gemma")
+        for _ in range(words):
+            stream.words("hello")
+        return stream
+
+    under_way = [answer(f"long-{number}") for number in range(3)]    # begun before the queue is full, over long after
+    for number in range(100):
+        answer(f"turn-{number}").end("done")
+    late = answer("late", words=3)
+    for stream in (*under_way, late):
+        stream.end("stopped")
+    gate.set()
+    await settled()
+    starts, ends = ([event.turn_id for event in stuck.heard if event.kind == kind] for kind in ("start", "end"))
+    assert sorted(starts) == sorted(ends) and starts[:3] == ["long-0", "long-1", "long-2"] and "late" not in starts
+    assert 50 < len(starts) < 100 and len(stuck.heard) <= so.MAX_QUEUED + 1
+    lost = 104 - len(starts)
+    answer("after").end("done")
+    answer("later").end("done")
+    await settled()
+    assert [event.missed for event in stuck.heard if event.kind == "start"][-2:] == [lost, 0]
+    # Every delta is either heard or counted at the end of its own answer, also one lost after that end was queued.
+    for turn in starts:
+        heard = [event for event in stuck.heard if event.turn_id == turn]
+        assert sum(event.kind == "delta" for event in heard) + heard[-1].dropped == 1, turn
+
+
+async def test_a_delta_is_counted_for_its_own_answer_when_two_agents_speak_in_one_turn(monkeypatch):
+    monkeypatch.setattr(so, "GATHER_SECONDS", 0.0)
+    monkeypatch.setattr(so, "MAX_QUEUED", 6)
+    gate = asyncio.Event()
+    stuck = Listener(lambda event: gate.wait())
+    stream = Hub(stuck=(stuck, "text", {})).begin()
+    for agent, words in (("jarvis", 4), ("steve", 7)):
+        stream.answering(agent, "gemma")
+        for _ in range(words):
+            stream.words("hello")
+    stream.end("done")
+    gate.set()
+    await settled()
+    for agent, words in (("jarvis", 4), ("steve", 7)):
+        heard = [event for event in stuck.heard if event.agent == agent]
+        assert [heard[0].kind, heard[-1].kind] == ["start", "end"]
+        assert sum(event.kind == "delta" for event in heard) + heard[-1].dropped == words, agent
+
+
+async def test_a_plugin_whose_method_is_not_async_is_left_out_so_that_it_cannot_hold_the_chat(caplog):
+    called = []
+    plain, fine = SimpleNamespace(on_stream=called.append), Listener()
+    hub = Hub(plain=(plain, "counts", {}), fine=(fine, "counts", {}))
+    for turn in ("one", "two"):
+        stream = hub.begin(turn)
+        stream.answering("jarvis", "gemma")
+        stream.words("hello")
+        stream.end("done")
+        await settled()
+    assert called == [] and len(fine.heard) == 6
+    assert caplog.text.count("plugin plain hears no answers: its on_stream is not async") == 1
+
+
+async def test_a_plugin_that_cancels_itself_still_hears_the_end():
+    async def cancelled(event):
+        if event.kind == "start":
+            raise asyncio.CancelledError
+
+    listener = Listener(cancelled)
+    stream = Hub(listener=(listener, "counts", {})).begin()
+    stream.answering("jarvis", "gemma")
+    stream.words("hello")
+    stream.end("done")
+    await settled()
+    assert [event.kind for event in listener.heard] == ["start", "delta", "end"]
+
+
 async def test_a_plugin_that_fails_or_hangs_or_is_switched_off_hears_no_more_and_the_others_do(monkeypatch, caplog):
     monkeypatch.setattr(so, "CALL_SECONDS", 0.01)
     monkeypatch.setattr(so, "MAX_FAILURES", 2)
 
-    def breaks(_event):
+    async def breaks(_event):
         raise RuntimeError("secret detail")
 
     broken, hangs, fine = Listener(breaks), Listener(lambda _event: asyncio.sleep(60)), Listener()
@@ -164,8 +250,7 @@ async def test_the_chat_of_the_page_is_heard_and_the_shipped_plugin_measures_it(
     assert (await heard())[-1].model == GEMINI
     clock.pass_(4000)
     hub.answers["gemini"] = 503
-    failed = await heard()
-    assert not failed or failed[-1].status == "failed"
+    assert await heard() == []                                   # nobody wrote a word: there was no answer to hear
     monkeypatch.setattr(hub.web, "orch", orch)
     from agents.core.routers import models_llm
 
@@ -173,6 +258,61 @@ async def test_the_chat_of_the_page_is_heard_and_the_shipped_plugin_measures_it(
     shown = json.loads((await models_llm.models_pace()).body)
     assert shown["enabled"] is True and {row["model"]: row["answers"] for row in shown["models"]} == {CLAUDE: 1, GEMINI: 1}
     assert "umbrella" not in (tmp_path / "pace.json").read_text(encoding="utf-8")
+
+
+@pytest.fixture
+def listener(hub, monkeypatch):  # noqa: F811
+    """A plugin that listens to the chats of the real hub."""
+    heard, orch = Listener(), hub.orch
+    monkeypatch.setitem(orch.plugin_manager.plugins, "listener", heard)
+    monkeypatch.setitem(orch.permission_gate.plugins, "listener", PluginManifest(
+        id="listener", name="listener", version="1", description="", network_access=NetworkAccess.NONE,
+        data_scope=DataScope.LOCAL_ONLY, stream_access="text"))
+    monkeypatch.setattr(orch.plugin_manager, "_llm_orch", orch)
+    return heard
+
+
+def begun_then(then):
+    """Claude's first words, and then what *then* does to the rest of the answer."""
+    class Body(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            for event in ({"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}},
+                          {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "claude begins"}}):
+                yield f"data: {json.dumps(event)}\n\n".encode()
+            await then()
+
+    return lambda row: httpx.Response(200, stream=Body())
+
+
+async def test_an_answer_that_breaks_off_after_its_first_words_ends_as_failed(hub, clock, listener):  # noqa: F811
+    async def breaks():
+        raise httpx.ReadError("synthetic break")
+
+    hub.answers = {"anthropic": begun_then(breaks)}
+    await hub.ask(path="/chat/stream")
+    await settled()
+    assert [event.kind for event in listener.heard] == ["start", "delta", "end"]
+    assert listener.heard[1].text.startswith("claude begins")
+    assert (listener.heard[-1].status, listener.heard[-1].model) == ("failed", CLAUDE)
+
+
+async def test_an_answer_somebody_stops_ends_as_stopped(hub, clock, listener):  # noqa: F811
+    written = asyncio.Event()
+
+    async def goes_on():
+        written.set()
+        await asyncio.sleep(30)
+
+    hub.answers = {"anthropic": begun_then(goes_on)}
+    turn = asyncio.create_task(hub.ask(path="/chat/stream"))
+    await asyncio.wait_for(written.wait(), 20)
+    await settled()
+    assert [event.kind for event in listener.heard] == ["start"]
+    turn.cancel()
+    await asyncio.gather(turn, return_exceptions=True)
+    await settled()
+    assert [event.kind for event in listener.heard] == ["start", "delta", "end"]
+    assert (listener.heard[-1].status, listener.heard[-1].chars) == ("stopped", len("claude begins"))
 
 
 async def test_the_pace_is_the_middle_of_the_newest_answers(tmp_path):

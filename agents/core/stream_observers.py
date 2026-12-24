@@ -1,13 +1,16 @@
 """stream_observers.py: what a built-in plugin hears of an answer while it is written (H414).
 
 An answer that a model writes into a chat is a stream: a ``start`` with its first words, ``delta`` events while it
-goes on, an ``end``. A plugin of the hub that has a method ``on_stream(event)`` and declares ``stream_access`` in its
+goes on, an ``end``. A plugin of the hub that has an ``async def on_stream(event)`` and declares ``stream_access`` in its
 manifest hears them (``PluginManager.stream_observers``). A command's answer is no stream, and a third-party extension
 is never told: it gets no object of the host.
 
-* **The chat never waits.** Each plugin has a queue of its own, emptied beside the chat. A plugin that is slow loses
-  deltas, never the start or the end, and the end says how many. One that fails again and again is told nothing more
-  until the hub starts again.
+* **No turn awaits a plugin.** Each has a queue of its own, emptied beside the chat. ``on_stream`` runs on the hub's
+  event loop, as every coroutine there: one that is not ``async`` is not admitted, and work that blocks belongs in
+  ``asyncio.to_thread``.
+* **A slow plugin** loses deltas, and the end says how many. When its queue holds nothing but starts and ends, it misses
+  whole answers, and the next start says how many: a start it was given room for always has room for its end. One that
+  fails again and again is told nothing more until the hub starts again.
 * **Bounded.** The words of :data:`GATHER_SECONDS` are one delta; an answer has at most :data:`MAX_DELTAS` of them.
 * **The words themselves** go only to a plugin with ``stream_access="text"``, which must work without a network, and
   never when a strictly local agent speaks. Every other one hears how many characters there were.
@@ -52,7 +55,22 @@ class StreamEvent:
     text: str = ""               # of a delta, for a plugin that may read it
     ms: int = 0                  # at the end: from the first words to the last
     status: str = ""             # at the end: done, failed or stopped
-    dropped: int = 0             # at the end: deltas this plugin was too slow for
+    dropped: int = 0             # at the end: deltas of this answer the plugin was too slow for
+    missed: int = 0              # at the start: whole answers it was too slow for since the last one it heard
+
+
+def can_hear(plugin: Any) -> bool:
+    """Whether *plugin* has an ``async def on_stream``. A plain one would hold every chat while it runs."""
+    return inspect.iscoroutinefunction(getattr(plugin, "on_stream", None))
+
+
+class _Heard:
+    """One answer, as one plugin hears it."""
+
+    __slots__ = ("feed", "private", "dropped")
+
+    def __init__(self, feed: _Feed, private: bool) -> None:
+        self.feed, self.private, self.dropped = feed, private, 0
 
 
 class _Feed:
@@ -61,39 +79,58 @@ class _Feed:
     def __init__(self, plugin_id: str, plugin: Any, access: str) -> None:
         self.plugin_id, self.plugin, self.access = plugin_id, plugin, access
         self.failures = 0
-        self._queue: deque[StreamEvent] = deque()
-        self._dropped: dict[str, int] = {}
+        self._queue: deque[tuple[_Heard, StreamEvent]] = deque()
+        self._open = 0                    # answers it heard begin whose end is not queued yet
+        self._missed = 0
         self._task: asyncio.Task | None = None
 
-    def put(self, event: StreamEvent, *, private: bool) -> None:
+    def begin(self, event: StreamEvent, *, private: bool) -> _Heard | None:
+        """Queue the start of an answer; None when the plugin does not hear this answer at all."""
+        if self.failures >= MAX_FAILURES:
+            return None
+        # Deltas give way, so what counts is the starts and ends: those queued, the ends still to come, and these two.
+        if sum(queued.kind != "delta" for _, queued in self._queue) + self._open + 2 > MAX_QUEUED:
+            if not self._missed:
+                logger.warning("plugin %s is too slow for the answers in the chats and misses whole ones", self.plugin_id)
+            self._missed += 1
+            return None
+        heard = _Heard(self, private)
+        self._open += 1
+        self.put(heard, replace(event, missed=self._missed))
+        self._missed = 0
+        return heard
+
+    def put(self, heard: _Heard, event: StreamEvent) -> None:
+        if event.kind == "end":
+            self._open -= 1
         if self.failures >= MAX_FAILURES:
             return
-        if event.text and (private or self.access != TEXT):
+        if event.text and (heard.private or self.access != TEXT):
             event = replace(event, text="")
         if len(self._queue) >= MAX_QUEUED:
-            oldest = next((place for place, queued in enumerate(self._queue) if queued.kind == "delta"), None)
-            if oldest is None:
+            oldest = next((place for place, (_, queued) in enumerate(self._queue) if queued.kind == "delta"), None)
+            if oldest is None:            # only ever a delta: begin() kept room for each end
+                heard.dropped += 1
                 return
-            lost = self._queue[oldest].turn_id
+            self._queue[oldest][0].dropped += 1
             del self._queue[oldest]
-            self._dropped[lost] = self._dropped.get(lost, 0) + 1
-        if event.kind == "end":
-            event = replace(event, dropped=self._dropped.pop(event.turn_id, 0))
-        self._queue.append(event)
+        self._queue.append((heard, event))
         if self._task is None or self._task.done():
             # Nothing of the turn belongs to the plugin: neither its principal nor its limits.
             self._task = contextvars.Context().run(asyncio.get_running_loop().create_task, self._hand_over())
 
     async def _hand_over(self) -> None:
         while self._queue and self.failures < MAX_FAILURES:
-            event = self._queue.popleft()
+            heard, event = self._queue.popleft()
+            if event.kind == "end":       # counted now: a delta can give way after the end was queued
+                event = replace(event, dropped=heard.dropped)
             try:
                 async with asyncio.timeout(CALL_SECONDS):
-                    done = self.plugin.on_stream(event)
-                    if inspect.isawaitable(done):
-                        await done
+                    await self.plugin.on_stream(event)
                 self.failures = 0
-            except Exception as exc:  # noqa: BLE001 - a plugin's fault never reaches the chat
+            except (Exception, asyncio.CancelledError) as exc:  # noqa: BLE001 - a plugin's fault never reaches the chat
+                if isinstance(exc, asyncio.CancelledError) and asyncio.current_task().cancelling():
+                    raise                 # the hub stops this task; any other is the plugin's own
                 self.failures += 1
                 if self.failures == MAX_FAILURES:
                     self._queue.clear()
@@ -106,6 +143,7 @@ class Stream:
 
     def __init__(self, feeds: list[_Feed], *, turn: Callable[[], Any], session: Callable[[], Any], surface: str) -> None:
         self._feeds, self._turn, self._session, self._surface = feeds, turn, session, surface
+        self._heard: list[_Heard] = []
         self._asked = time.perf_counter()
         self._agent = self._model = ""
         self._private = False
@@ -135,7 +173,7 @@ class Stream:
             self._begin = StreamEvent("start", str(self._turn() or uuid.uuid4().hex[:16]), str(self._session() or ""),
                                       self._surface, self._agent, self._model, time.time(),
                                       waited_ms=int((now - self._asked) * 1000))
-            self._tell(self._begin)
+            self._heard = [heard for feed in self._feeds if (heard := feed.begin(self._begin, private=self._private))]
             self._last = now
         self._pending += text[:max(0, MAX_DELTA_CHARS - len(self._pending))]
         self._waiting += len(text)
@@ -164,8 +202,8 @@ class Stream:
         self._asked = now
 
     def _tell(self, event: StreamEvent) -> None:
-        for feed in self._feeds:
-            feed.put(event, private=self._private)
+        for heard in self._heard:
+            heard.feed.put(heard, event)
 
 
 _STREAM: contextvars.ContextVar[Stream | None] = contextvars.ContextVar("nerva_answer_stream", default=None)
@@ -212,4 +250,4 @@ class StreamObservers:
         return Stream(feeds, turn=turn, session=session, surface=surface) if feeds else None
 
 
-__all__ = ["COUNTS", "Stream", "StreamEvent", "StreamObservers", "TEXT", "answered", "answering", "bind", "reset"]
+__all__ = ["COUNTS", "Stream", "StreamEvent", "StreamObservers", "TEXT", "answered", "answering", "bind", "can_hear", "reset"]
