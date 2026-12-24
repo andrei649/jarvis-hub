@@ -73,7 +73,7 @@ _MAY_NOT_LIST = ("the provider knows the key, but the key may not list models{co
 _PLAN_VERDICTS = {
     "provider_denied": "auth_failed", "reauthorization_required": "auth_failed",
     "plan_permission_required": "forbidden", "account_changed": "auth_failed",
-    "invalid_identity": "auth_failed", "invalid_token_response": "error",
+    "invalid_identity": "auth_failed", "invalid_token_response": "error",  # nosec B105 - a verdict, not a password
     "invalid_provider_response": "error", "provider_unavailable": "unreachable",
     "egress_refused": "refused", "credential_store_unavailable": "error",
 }

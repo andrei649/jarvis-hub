@@ -21,7 +21,14 @@ import json
 import logging
 from contextlib import suppress
 
-from .credential_boundary import _TOKEN, MAX_REQUEST_BYTES, METHODS, CredentialLease, _basic_plain
+from .credential_boundary import (
+    _TOKEN,
+    MAX_REQUEST_BYTES,
+    METHODS,
+    BoundaryRefused,
+    CredentialLease,
+    _basic_plain,
+)
 
 logger = logging.getLogger("jarvis.security.boundary_gateway")
 
@@ -125,10 +132,9 @@ class BoundaryGateway:
     def _addressed(self, headers: dict[str, str]) -> tuple[CredentialLease, str]:
         """Whose request this is, and the first address its token is bound to."""
         for value in headers.values():
-            try:
+            found = []
+            with suppress(BoundaryRefused):         # malformed Basic text holds no token
                 found = _TOKEN.findall(_basic_plain(value))
-            except Exception:  # noqa: BLE001 - malformed Basic text holds no token
-                continue
             for token in found:
                 for lease in self._leases:
                     grant = lease.grant(token)

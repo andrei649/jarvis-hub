@@ -28,7 +28,6 @@ import os
 import shutil
 import socket
 import ssl
-import subprocess
 import tempfile
 from collections.abc import AsyncIterable, Coroutine
 from pathlib import Path
@@ -353,7 +352,7 @@ class _Tunnel:
                 base = f"http://127.0.0.1:{target['hub_port']}"
             proc = await asyncio.create_subprocess_exec(
                 *_ssh_argv(program, target, folder, listen, key),
-                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE,
                 env=prepare_python_child_env(dict(os.environ)))
             tunnel = cls(proc, folder, path, base)
             tunnel._drain = asyncio.create_task(tunnel._keep_errors())
