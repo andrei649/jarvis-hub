@@ -284,3 +284,18 @@ async def test_a_message_that_is_not_shown_cannot_be_selected(hub):
         reply, _ = fork(http, sid, turn)
         assert reply.status_code == 422 and reply.json() == {"error": "invalid_turn"}
     assert orch.checkpoints._conn.execute("SELECT count(*) FROM sessions").fetchone() == (1,)
+
+
+async def test_a_message_said_twice_where_the_copy_stops_loading_is_kept_twice(hub):
+    """An import can hold the same words at the same second twice; the reader of a long chat takes
+    such a pair for one message left in both files by a crash, so the copy never parts it."""
+    orch, http, _root, _project = hub
+    orch.memory.conversation.max_turns = 6
+    sid = import_turns(orch.checkpoints, source="hermes", external_id="twice", request_id=str(uuid.uuid4()),
+                       turns=[{"role": "user", "content": f"apple {i // 2}", "timestamp": "2026-01-02T03:04:05Z"}
+                              for i in range(30)])["session_id"]
+    before = await rows(orch, sid)
+    assert len(before) == 30
+    for turn in (19, 20):
+        copy = fork(http, sid, turn)[0].json()["session_id"]
+        assert await rows(orch, copy) == before[:turn + 1]

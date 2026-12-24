@@ -16373,7 +16373,11 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Review Session Branch */
+        /**
+         * Review Session Branch
+         * @description The messages a copy can end with, one page at a time: the newest, or those from message
+         *     number ``from_turn`` on. ``revision`` covers the whole chat and is the same on every page.
+         */
         get: operations["review_session_branch_sessions__session_id__branch_get"];
         put?: never;
         /** Copy Session Branch */
@@ -52651,6 +52655,7 @@ export interface operations {
         parameters: {
             query?: {
                 expected_session_instance?: string | null;
+                from_turn?: number | null;
             };
             header?: never;
             path: {

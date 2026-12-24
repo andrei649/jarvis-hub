@@ -34,7 +34,9 @@ _ABANDONED_SECONDS = 600
 
 def _window(rows: list[dict], max_turns: int) -> int:
     """Where the messages a chat loads begin: the newest *max_turns*, fewer when those are
-    larger than one snapshot may be."""
+    larger than one snapshot may be. A message that ends the earlier ones and also begins the
+    window is read as one that a crash left in both files, so such a pair is not parted."""
+    from .memory.earlier_turns import _shared
     from .session_continuation import MAX_PAGED_BYTES
 
     start, room = len(rows), MAX_PAGED_BYTES // 2        # the snapshot is indented
@@ -42,6 +44,8 @@ def _window(rows: list[dict], max_turns: int) -> int:
         room -= len(json.dumps(rows[start - 1], ensure_ascii=False).encode("utf-8", "replace"))
         if room < 0 and start < len(rows):
             break
+        start -= 1
+    while _shared(rows[:start], rows[start:]):
         start -= 1
     return start
 
