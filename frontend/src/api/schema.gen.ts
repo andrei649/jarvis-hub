@@ -673,6 +673,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/chat/wire/ticket": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Wire Ticket
+         * @description A ticket that opens ``/chat/wire`` once, within 30 seconds, as this caller.
+         */
+        post: operations["wire_ticket_chat_wire_ticket_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/help/docs": {
         parameters: {
             query?: never;
@@ -12185,6 +12205,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/admin/agents/{agent_id}/config": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Admin Agent Config
+         * @description H260 — what this agent runs with on every surface: whether it is on and its model, who
+         *     set each value, and whether the surface has its own or inherits it.
+         */
+        get: operations["admin_agent_config_api_admin_agents__agent_id__config_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/admin/agents/{agent_id}": {
         parameters: {
             query?: never;
@@ -12193,7 +12234,13 @@ export interface paths {
             cookie?: never;
         };
         get?: never;
-        /** Admin Agents Put */
+        /**
+         * Admin Agents Put
+         * @description H260 — save this agent's own model or on/off switch (every surface, or one), and the
+         *     role and tier it is listed with. All of *updates* is saved or none of it, it survives a
+         *     restart, and the next turn uses it. A model outside the agent's approved ones is a 422
+         *     ``model_not_approved``; one this hub cannot use now is a 422 ``model_unavailable``.
+         */
         put: operations["admin_agents_put_api_admin_agents__agent_id__put"];
         post?: never;
         delete?: never;
@@ -13572,9 +13619,8 @@ export interface paths {
         /**
          * Agent Rename
          * @description H202 — rename an agent for good (its id, the key of its persona and history,
-         *     stays): saved in the roster, applied to the running agent, versioned and audited. The
-         *     in-memory display override of ``PUT /api/admin/agents/{id}`` no longer hides it. 409 a
-         *     name another agent has.
+         *     stays): saved in the roster, applied to the running agent, versioned and audited.
+         *     409 a name another agent has.
          */
         post: operations["agent_rename_api_admin_agents__agent_id__rename_post"];
         delete?: never;
@@ -20052,12 +20098,22 @@ export interface components {
              */
             reason: string;
         };
-        /** AgentUpdateRequest */
+        /**
+         * AgentUpdateRequest
+         * @description ``updates``: ``model`` (``"<provider>:<model>"``), ``enabled``, ``role``, ``tier``; null
+         *     takes the agent's own value away, so the wider one is inherited again. ``channel``: one
+         *     surface only (``telegram``, ``job``, …); "" is every surface.
+         */
         AgentUpdateRequest: {
             /** Updates */
             updates: {
-                [key: string]: string | boolean | number;
+                [key: string]: boolean | string | null;
             };
+            /**
+             * Channel
+             * @default
+             */
+            channel: string;
         };
         /**
          * AnalyticsEvent
@@ -26189,6 +26245,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    wire_ticket_chat_wire_ticket_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
                 };
             };
         };
@@ -44573,6 +44649,37 @@ export interface operations {
         };
     };
     admin_prompt_preview_api_admin_prompts__agent_id__preview_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                agent_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    admin_agent_config_api_admin_agents__agent_id__config_get: {
         parameters: {
             query?: never;
             header?: never;

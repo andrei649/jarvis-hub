@@ -536,6 +536,73 @@ async def test_the_refusal_of_an_agents_own_model_is_nowhere_taken_for_its_answe
 
 
 @on_the_hub
+@pytest.mark.parametrize("path, stream", [("chat/completions", False), ("chat/completions", True),
+                                          ("responses", False), ("responses", True)])
+async def test_a_program_on_the_v1_api_gets_an_error_and_not_the_refusal_as_an_answer(
+        hub, http, approved, tmp_path, path, stream):
+    from agents.core import idempotency
+    from agents.core.openai_api import policy
+    from agents.core.openai_api.store import OpenAIApiStore, set_store
+
+    store = OpenAIApiStore(tmp_path / "openai_api.db")
+    set_store(store)
+    idempotency.set_store(idempotency.IdempotencyStore(tmp_path / "idempotency.db"))
+    policy.GATE.reset()
+    settings_db.put_category("openai_api", {"enabled": True})
+    auth = {"Authorization": f"Bearer {store.issue('program')[0]}"}
+    say = {"messages": [{"role": "user", "content": "hello"}]} if path == "chat/completions" else {"input": "hello"}
+
+    async def asked():
+        return await http.post(f"/v1/{path}", headers=auth, json={"model": "nerva/friday", "stream": stream, **say})
+
+    try:
+        await put(http, "friday", {"model": f"ollama:{SHARED}"})
+        assert "answer from ollama" in (await asked()).text
+        hub.ollama.requests.clear()
+        approved["friday"] = ["another-model"]
+        got = await asked()
+    finally:
+        set_store(None)
+        idempotency.set_store(None)
+        policy.GATE.reset()
+    assert got.status_code == (200 if stream else 503)               # a stream has begun: its last event says so
+    assert '"model_unavailable"' in got.text and "friday is not approved to use that model" in got.text
+    assert '"finish_reason": "stop"' not in got.text and "response.completed" not in got.text
+    assert nothing_sent(hub)
+
+
+@on_the_hub
+async def test_a_shortened_history_and_an_autonomous_task_do_not_keep_the_refusal_as_their_result(
+        hub, http, approved, tmp_path):
+    from agents.core.autonomy.queue import TaskQueue
+    from agents.core.autonomy.worker import MAX_ATTEMPTS, AutonomyWorker
+    from agents.core.autonomy_coordinator import AutonomyCoordinator
+
+    turns = [{"role": "user", "content": f"the plan of day {day} " * 200} for day in range(12)]
+    long = {"turns": turns, "max_tokens": 200}
+    tasks = TaskQueue(db_path=str(tmp_path / "tasks.db")).initialize()
+    worker = AutonomyWorker(tasks, executor=AutonomyCoordinator(hub.orch).build_executor().execute)
+
+    async def task_done():
+        made = await worker.submit("jarvis", "draft_email", "Draft a reply")
+        for _ in range(MAX_ATTEMPTS):
+            await worker.tick()
+        return tasks.get(made.id)
+
+    assert "answer from lm-studio" in (await http.post("/api/context/compress", json=long)).json()["summary"]
+    assert (await task_done()).status == "done"
+    hub.lm.requests.clear()
+    await put(http, "jarvis", {"model": f"ollama:{SHARED}"})
+    approved["jarvis"] = ["another-model"]
+    short = (await http.post("/api/context/compress", json=long)).json()
+    assert short["compressed"] and "Nothing was sent" not in short["summary"] and "the plan of day" in short["summary"]
+    refused = await task_done()
+    tasks.close()
+    assert refused.status == "failed" and "jarvis is not approved to use that model" in refused.result["error"]
+    assert nothing_sent(hub)
+
+
+@on_the_hub
 async def test_the_context_meter_measures_against_the_agents_own_model(hub, http):
     await put(http, "jarvis", {"model": "ollama:only-ollama"}, "web")
     assert "model only-ollama" in await hub.say("/context")

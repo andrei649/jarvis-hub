@@ -54,7 +54,8 @@ class TurnIncomplete(Exception):
 
 
 class NoModel(Exception):
-    """No language model is loaded, so the turn could not run."""
+    """No model could answer: none is loaded, or (H260) the hub refused the one set for the
+    turn or the agent it names, and the exception carries the hub's reason."""
 
 
 @dataclass(frozen=True)
@@ -138,7 +139,7 @@ async def run_turn(orch, key: ApiKey, text: str, *, session_id: str, agent_overr
         reset_turn_principal,
     )
     from agents.core.turn_approvals import open_turn_approvals, reset_turn_approvals
-    from agents.core.turn_runtime import TURN_CAPACITY_REPLY, refusal_reply
+    from agents.core.turn_runtime import TURN_CAPACITY_REPLY, nothing_sent, refusal_reply
     from agents.core.turn_usage import turn_usage_scope
 
     speaker = speaker_for(key)
@@ -181,6 +182,8 @@ async def run_turn(orch, key: ApiKey, text: str, *, session_id: str, agent_overr
         raise TurnBusy()
     if reply == NO_MODEL_REPLY:
         raise NoModel()
+    if nothing_sent(reply):
+        raise NoModel(reply)
     if not isinstance(reply, str) or not reply.strip():
         raise TurnIncomplete("empty_reply")
     # This is the authoritative model answer for every OpenAI protocol shape and

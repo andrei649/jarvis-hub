@@ -35,11 +35,13 @@ async def context_compress(body: ContextCompressBody):
     """H20.3 — compress a long turn history (keep recent, digest/summarize older)."""
     orch = get_orch()
     from agents.core.context_compressor import ContextCompressor
+    from agents.core.turn_runtime import nothing_sent
     summarizer = None
     if orch is not None:
         async def summarizer(text):  # noqa: E731 — wire the LLM summarizer
-            return await orch.process(f"Summarize this conversation concisely:\n{text}",
-                                      channel="compress")
+            summary = await orch.process(f"Summarize this conversation concisely:\n{text}",
+                                         channel="compress")
+            return "" if nothing_sent(summary) else summary   # H260: then the fixed digest, not the refusal
     cc = ContextCompressor(summarizer=summarizer, max_tokens=body.max_tokens,
                            keep_recent=body.keep_recent)
     return nocache_json(await cc.compress(body.turns))

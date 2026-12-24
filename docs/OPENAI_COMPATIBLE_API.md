@@ -137,7 +137,7 @@ Errors use OpenAI's format, `{"error": {"message", "type", "param", "code"}}`:
 | 404 | `model_not_found` | Use `nerva` or a name from `/v1/models`. |
 | 409 | `conversation_busy` | Nerva is still answering the previous message in this conversation. |
 | 502 | `agent_incomplete` | The turn failed. Nerva reports it as an error, not as the answer. |
-| 503 | `model_unavailable` | No language model is loaded in Nerva. |
+| 503 | `model_unavailable` | No language model is loaded in Nerva, or the model set for the turn cannot answer. The message says which. |
 
 ## Not supported yet
 

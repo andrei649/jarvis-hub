@@ -197,7 +197,7 @@ def _turn_error(exc: Exception) -> ApiError:
         return ApiError(409, "Nerva is still answering the previous message in this conversation.",
                         code="conversation_busy")
     if isinstance(exc, NoModel):
-        return ApiError(503, "No language model is loaded in Nerva yet.", code="model_unavailable",
+        return ApiError(503, str(exc) or "No language model is loaded in Nerva yet.", code="model_unavailable",
                         err_type="server_error")
     return ApiError(502, "Nerva could not finish this turn.", code="agent_incomplete", err_type="server_error")
 
