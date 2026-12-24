@@ -239,6 +239,34 @@ def audit_change(orch: Any, preview: str, action_taken: str) -> bool:
     return True
 
 
+def version_in_force(orch: Any, agent_id: str) -> dict | None:
+    """The newest kept version whose text the running agent loaded. None when there is none:
+    the versions are drafts that were never applied, or the file was edited by hand."""
+    from .soul_versioning import text_hash
+
+    store = getattr(orch, "soul_versions", None)
+    soul = getattr((getattr(orch, "agents", None) or {}).get(agent_id), "soul", None) or {}
+    head = store.current(agent_id) if store is not None else None
+    if head is None or "content" not in soul:
+        return None
+    loaded = soul.get("hash") or text_hash(soul["content"])
+    if text_hash(head["content"]) == loaded:
+        return head
+    older = (store.get(agent_id, row["version"]) for row in store.history(agent_id)[1:])
+    return next((entry for entry in older if entry and text_hash(entry["content"]) == loaded), None)
+
+
+def version_history(orch: Any, agent_id: str) -> list[dict]:
+    """The kept versions, newest first. For a loaded agent the current one is the version it
+    runs on; another key (the shared contract) has only its newest."""
+    rows = orch.soul_versions.history(agent_id)
+    if agent_id in (getattr(orch, "agents", None) or {}):
+        live = (version_in_force(orch, agent_id) or {}).get("version")
+        for row in rows:
+            row["is_current"] = row["version"] == live
+    return rows
+
+
 def record_version(orch: Any, agent_id: str, entry: dict | None, action: str) -> None:
     """Audit a version written to the history without touching the live persona (a plain
     commit, the history-only rollback of a key that is no loaded agent): the version and

@@ -167,10 +167,10 @@ def update_cognition(orch, text, intent, plugin_data, synthesized,
                 first_agent = agents_selected[0] if agents_selected else ""
                 agent_obj = orch.agents.get(first_agent) if first_agent else None
                 soul_entry = None
-                soul_versions = getattr(orch, "soul_versions", None)
-                if soul_versions is not None and first_agent:
+                if first_agent:
                     try:
-                        soul_entry = soul_versions.current(first_agent)
+                        from .soul_edit import version_in_force
+                        soul_entry = version_in_force(orch, first_agent)
                     except Exception:
                         soul_entry = None
                 soul_text = ""

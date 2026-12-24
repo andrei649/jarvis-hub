@@ -716,6 +716,7 @@ class Agent:
         soul_path = soul_path_for(self.id) if path is None else path
         if not soul_path.exists():
             raise FileNotFoundError(str(soul_path))
+        from .soul_versioning import text_hash
         content = soul_path.read_text(encoding="utf-8")
         # H21.2: split optional YAML front-matter (personality/affect config)
         # from the prose body. No front-matter → ({}, full text) = no-op.
@@ -731,7 +732,8 @@ class Agent:
         truncated = False
         if not blocked:
             body, truncated = _cap_soul_body(body, soul_path.name, _soul_max_chars())
-        soul = {"content": body, "path": soul_path, "meta": meta,
+        # ``hash`` names the file's own text, as the prompt history names a version's.
+        soul = {"content": body, "path": soul_path, "meta": meta, "hash": text_hash(content),
                 "flags": flags, "truncated": truncated, "blocked": blocked}
         if not quiet:
             self._announce_soul_verdict(soul)

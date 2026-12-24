@@ -1604,7 +1604,10 @@ async def admin_prompt_history(agent_id: str):
     svs = _svs()
     if svs is None:
         return JSONResponse({"error": "prompt VC not available"}, status_code=503)
-    return nocache_json({"agent_id": agent_id, "history": svs.history(agent_id)})
+    from agents.core import soul_edit
+
+    history = await asyncio.to_thread(soul_edit.version_history, get_orch(), agent_id)
+    return nocache_json({"agent_id": agent_id, "history": history})
 
 
 @router.get("/api/admin/prompts/{agent_id}/version/{version}", dependencies=[Depends(admin_guard)])
