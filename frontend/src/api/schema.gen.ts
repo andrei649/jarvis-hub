@@ -17210,6 +17210,50 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/gateways/ssh-hosts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Gateways Ssh Hosts
+         * @description Machines named in the SSH settings of this hub's user, to fill in the form. Nothing is contacted.
+         */
+        get: operations["gateways_ssh_hosts_api_gateways_ssh_hosts_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/gateways/updates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Gateways Updates
+         * @description The last update asked of each gateway from here, and how it stands.
+         */
+        get: operations["gateways_updates_api_gateways_updates_get"];
+        put?: never;
+        /**
+         * Gateways Update All
+         * @description Ask every saved hub, and this one, to update. Each queues its own approval card.
+         */
+        post: operations["gateways_update_all_api_gateways_updates_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/gateways/{gateway_id}": {
         parameters: {
             query?: never;
@@ -17248,6 +17292,87 @@ export interface paths {
          * @description Reach the hub, then sign in to it. The result is kept and lets it become primary.
          */
         post: operations["gateways_test_api_gateways__gateway_id__test_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/gateways/{gateway_id}/start": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Gateways Start
+         * @description Start the hub of an SSH gateway in the folder the owner saved, unless it runs already;
+         *     then test it.
+         */
+        post: operations["gateways_start_api_gateways__gateway_id__start_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/gateways/{gateway_id}/update/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Gateways Update Check
+         * @description Let that hub look for new commits and say what an update would change there.
+         */
+        post: operations["gateways_update_check_api_gateways__gateway_id__update_check_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/gateways/{gateway_id}/update": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Gateways Update
+         * @description Ask that hub to update to the commit the owner saw. It queues its own approval card.
+         */
+        post: operations["gateways_update_api_gateways__gateway_id__update_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/gateways/{gateway_id}/update/follow": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Gateways Update Follow
+         * @description Look at an update again, also after following it had stopped.
+         */
+        post: operations["gateways_update_follow_api_gateways__gateway_id__update_follow_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -23389,6 +23514,16 @@ export interface components {
              * @default
              */
             host_key: string;
+            /**
+             * Hub Dir
+             * @default
+             */
+            hub_dir: string;
+            /**
+             * Profile
+             * @default
+             */
+            profile: string;
         };
         /** SubAgentBatchBody */
         SubAgentBatchBody: {
@@ -23947,6 +24082,11 @@ export interface components {
             context_refs?: components["schemas"]["ContextRefModel"][] | null;
             /** Links */
             links?: components["schemas"]["BoardLinkModel"][] | null;
+        };
+        /** UpdateBody */
+        UpdateBody: {
+            /** To */
+            to: string;
         };
         /** UpdateCardBody */
         UpdateCardBody: {
@@ -51174,6 +51314,66 @@ export interface operations {
             };
         };
     };
+    gateways_ssh_hosts_api_gateways_ssh_hosts_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    gateways_updates_api_gateways_updates_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    gateways_update_all_api_gateways_updates_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
     gateways_edit_api_gateways__gateway_id__put: {
         parameters: {
             query?: never;
@@ -51241,6 +51441,134 @@ export interface operations {
         };
     };
     gateways_test_api_gateways__gateway_id__test_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                gateway_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    gateways_start_api_gateways__gateway_id__start_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                gateway_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    gateways_update_check_api_gateways__gateway_id__update_check_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                gateway_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    gateways_update_api_gateways__gateway_id__update_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                gateway_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    gateways_update_follow_api_gateways__gateway_id__update_follow_post: {
         parameters: {
             query?: never;
             header?: never;

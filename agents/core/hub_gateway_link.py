@@ -593,7 +593,7 @@ async def _run_start(target: dict[str, Any]) -> None:
         proc = await asyncio.create_subprocess_exec(
             program, "-F", os.devnull, "-T", "-o", "ClearAllForwardings=yes",
             *_ssh_options(target, folder, key), target["host"], remote,
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
             env=prepare_python_child_env(dict(os.environ)))
         async with asyncio.timeout(COMMAND_SECONDS):
             with contextlib.suppress(BrokenPipeError, ConnectionResetError):   # ssh says why itself
