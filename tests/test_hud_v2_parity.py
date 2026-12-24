@@ -168,6 +168,7 @@ RULES = [
     ("/api/workshop", "build"),
     ("/api/creative/", "build"),  # P4 Creative pack — the Build surface (asset pipeline, modes2)
     ("/api/workflows", "build"),
+    ("/api/tools/toolsets", "build"),  # H147: the toolsets grid of the Skills page
     ("/api/skills", "build"),
     ("/skills", "build"),
     ("/sandbox", "build"),

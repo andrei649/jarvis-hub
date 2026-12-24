@@ -4712,7 +4712,13 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /**
+         * Skill Updates
+         * @description H147 — the installed pinned skills behind their source, and those with no commit to
+         *     compare with and why: what ``nerva skills check`` says. It reads what the hub already
+         *     holds and reaches no network, so a source is as new as its last refresh.
+         */
+        get: operations["skill_updates_api_skills_updates_get"];
         put?: never;
         /**
          * Skill Updates
@@ -4723,6 +4729,29 @@ export interface paths {
          *     removing the skill and installing it again starts opted in. ``skill`` is the folder slug; one that no pinned source installed answers 409 ``no_source``.
          */
         post: operations["skill_updates_api_skills_updates_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/skills/installed": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Skill Installed
+         * @description H147 — one installed skill as the Skills page opens it: SKILL.md and its other files as
+         *     text (bounded; a file cut short, binary or behind a link says so), what the code-pattern
+         *     check found, the ``fingerprint`` an edit is checked against, and ``not_editable``, the
+         *     reason a batch would refuse to change it now. It names no local path.
+         */
+        get: operations["skill_installed_api_skills_installed_get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -4768,7 +4797,8 @@ export interface paths {
          *     the upstream path or ``official/<category>/<skill>``. A skill a catalog install already
          *     wrote, or ``repair: true``, is repaired: deleted files are restored from the vendored
          *     bytes, an edited file refuses the repair (409 ``local_edits``) unless ``force``, which
-         *     keeps a copy first. A write is recorded in the intent log as ``skill.install`` or
+         *     keeps a copy first; with ``update`` a file the owner deleted or added refuses it as well.
+         *     A write is recorded in the intent log as ``skill.install`` or
          *     ``skill.repair``.
          */
         post: operations["catalog_install_api_skills_catalog_install_post"];
@@ -5158,7 +5188,11 @@ export interface paths {
          * @description The owner edits several skills in one call, applied atomically (H665): create,
          *     patch, write_file, remove_file and delete, in order, on staging copies first; the live
          *     folders are swapped only when every operation and every resulting SKILL.md passed, and
-         *     any failure in the swap puts every touched skill back. ``dry_run`` answers the diffs
+         *     any failure in the swap puts every touched skill back. With ``expect_fingerprints`` (the
+         *     answer of a dry run) a skill that changed since refuses the whole batch (409
+         *     ``skill_batch_drifted``), and only the bundles ``expect_bundles`` names are rewritten.
+         *     ``expect_references`` (its ``references_pin``) refuses it as well when what still names a
+         *     deleted skill is no longer what the dry run listed. ``dry_run`` answers the diffs
          *     without changing anything. A refusal is 422 with the failing operation, hints and a
          *     preview of the file as the batch had it.
          *
@@ -5632,6 +5666,33 @@ export interface paths {
         get: operations["taps_search_api_skills_taps_search_get"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/skills/taps/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Taps Preview
+         * @description H147 — one skill a source lists, read and scanned before it is installed.
+         *
+         *     The files are the ones an install would write: at the source's pinned commit, through
+         *     the kernel's egress gate, each equal to the digest the install checks (502
+         *     ``digest_mismatch`` otherwise). Nothing is written. What the scan has no rules for, or
+         *     did not finish, is named in ``scan.not_scanned`` and ``scan.complete`` is false; a
+         *     finding is advice, and an installed skill still waits for the owner's review. It is a
+         *     POST because it can reach GitHub, which a page from another site must not make it do.
+         */
+        post: operations["taps_preview_api_skills_taps_preview_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -14766,6 +14827,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/tools/toolsets": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Tools Toolsets
+         * @description H147 — the installed toolsets: which of their tools this hub registered, which need an
+         *     approval, and the settings, provider integrations, environment variables (set or not,
+         *     never a value) and Console pages that configure each. ``wired`` is false when the hub
+         *     has no tool server, so nothing is available.
+         */
+        get: operations["tools_toolsets_api_tools_toolsets_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/context/compress": {
         parameters: {
             query?: never;
@@ -20577,6 +20661,11 @@ export interface components {
              */
             repair: boolean;
             /**
+             * Update
+             * @default false
+             */
+            update: boolean;
+            /**
              * Force
              * @default false
              */
@@ -22305,6 +22394,8 @@ export interface components {
             idle_timeout_seconds?: number | null;
             /** Max Lifetime Seconds */
             max_lifetime_seconds?: number | null;
+            /** Lazy Connect */
+            lazy_connect?: boolean | null;
             /** Supports Parallel Tool Calls */
             supports_parallel_tool_calls?: boolean | null;
             /** Protocol */
@@ -22378,6 +22469,8 @@ export interface components {
             idle_timeout_seconds?: number | null;
             /** Max Lifetime Seconds */
             max_lifetime_seconds?: number | null;
+            /** Lazy Connect */
+            lazy_connect?: boolean | null;
             /** Supports Parallel Tool Calls */
             supports_parallel_tool_calls?: boolean | null;
             /** Protocol */
@@ -22440,6 +22533,8 @@ export interface components {
             idle_timeout_seconds?: number | null;
             /** Max Lifetime Seconds */
             max_lifetime_seconds?: number | null;
+            /** Lazy Connect */
+            lazy_connect?: boolean | null;
             /** Supports Parallel Tool Calls */
             supports_parallel_tool_calls?: boolean | null;
             /** Protocol */
@@ -24046,6 +24141,16 @@ export interface components {
              * @default false
              */
             dry_run: boolean;
+            /** Expect Fingerprints */
+            expect_fingerprints?: {
+                [key: string]: string | null;
+            } | null;
+            /** Expect Bundles */
+            expect_bundles?: {
+                [key: string]: string | null;
+            } | null;
+            /** Expect References */
+            expect_references?: string | null;
         };
         /** SkillBundleBody */
         SkillBundleBody: {
@@ -24470,6 +24575,13 @@ export interface components {
              * @default false
              */
             force: boolean;
+        };
+        /** TapPreviewBody */
+        TapPreviewBody: {
+            /** Tap */
+            tap: string;
+            /** Skill */
+            skill: string;
         };
         /** TasksResponse */
         TasksResponse: {
@@ -32675,6 +32787,26 @@ export interface operations {
             };
         };
     };
+    skill_updates_api_skills_updates_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
     skill_updates_api_skills_updates_post: {
         parameters: {
             query?: never;
@@ -32687,6 +32819,37 @@ export interface operations {
                 "application/json": components["schemas"]["SkillUpdatesBody"];
             };
         };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    skill_installed_api_skills_installed_get: {
+        parameters: {
+            query: {
+                name: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
         responses: {
             /** @description Successful Response */
             200: {
@@ -34157,6 +34320,39 @@ export interface operations {
             cookie?: never;
         };
         requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    taps_preview_api_skills_taps_preview_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TapPreviewBody"];
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {
@@ -48468,6 +48664,26 @@ export interface operations {
         };
     };
     workflow_hierarchical_api_workflows_hierarchical_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    tools_toolsets_api_tools_toolsets_get: {
         parameters: {
             query?: never;
             header?: never;
