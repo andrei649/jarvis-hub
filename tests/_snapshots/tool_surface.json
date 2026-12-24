@@ -168,7 +168,7 @@
       "gated": true,
       "capability_id": "tool:browser_run",
       "untrusted_output": true,
-      "live_overrides": false,
+      "live_overrides": true,
       "risk": "sensitive",
       "rollback": {
         "mode": "implementation_specific",
@@ -696,7 +696,7 @@
       "gated": true,
       "capability_id": "tool:file_patch",
       "untrusted_output": false,
-      "live_overrides": false,
+      "live_overrides": true,
       "risk": "sensitive",
       "rollback": {
         "mode": "implementation_specific",
@@ -764,7 +764,7 @@
       "gated": false,
       "capability_id": "tool:file_read",
       "untrusted_output": false,
-      "live_overrides": false,
+      "live_overrides": true,
       "risk": "read_only",
       "rollback": {
         "mode": "none",
@@ -876,7 +876,7 @@
       "gated": true,
       "capability_id": "tool:file_write",
       "untrusted_output": false,
-      "live_overrides": false,
+      "live_overrides": true,
       "risk": "sensitive",
       "rollback": {
         "mode": "implementation_specific",
@@ -909,7 +909,7 @@
       "gated": true,
       "capability_id": "tool:image_generate",
       "untrusted_output": false,
-      "live_overrides": false,
+      "live_overrides": true,
       "risk": "sensitive",
       "rollback": {
         "mode": "implementation_specific",
@@ -2743,7 +2743,7 @@
       "gated": true,
       "capability_id": "tool:video_analyze",
       "untrusted_output": true,
-      "live_overrides": false,
+      "live_overrides": true,
       "risk": "sensitive",
       "rollback": {
         "mode": "implementation_specific",
@@ -2785,7 +2785,7 @@
       "gated": true,
       "capability_id": "tool:video_generate",
       "untrusted_output": false,
-      "live_overrides": false,
+      "live_overrides": true,
       "risk": "sensitive",
       "rollback": {
         "mode": "implementation_specific",

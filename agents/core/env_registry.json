@@ -42,6 +42,27 @@
    "required_when": "",
    "doc": ".env.example, docs/FLAGS.md"
   },
+  "NERVA_A2A_HOST": {
+   "aliases": [
+    "JARVIS_A2A_HOST"
+   ],
+   "namespace": "hub",
+   "type": "text",
+   "default": null,
+   "default_rule": "none: only this computer is answered",
+   "default_varies": false,
+   "applies": {
+    "feature": "Agent-to-agent endpoint",
+    "when": "the endpoint is on (NERVA_A2A_ENABLED)",
+    "platform": "any",
+    "takes_effect": "after a restart of the hub",
+    "set_in": "a .env file or the process environment"
+   },
+   "section": "Admin / Security",
+   "purpose": "IP address at which other computers may reach the A2A routes; it counts only while a peer is allowed (unset: this computer only).",
+   "required_when": "",
+   "doc": ".env.example"
+  },
   "NERVA_A2A_KEY": {
    "aliases": [
     "JARVIS_A2A_KEY"
@@ -60,6 +81,27 @@
    },
    "section": "Admin / Security",
    "purpose": "Secret that HMAC-signs the hub's advertised A2A Agent Card; without it the card is advisory.",
+   "required_when": "",
+   "doc": ".env.example"
+  },
+  "NERVA_A2A_PORT": {
+   "aliases": [
+    "JARVIS_A2A_PORT"
+   ],
+   "namespace": "hub",
+   "type": "int",
+   "default": null,
+   "default_rule": "none: A2A shares the hub's port",
+   "default_varies": false,
+   "applies": {
+    "feature": "Agent-to-agent endpoint",
+    "when": "the endpoint is on (NERVA_A2A_ENABLED)",
+    "platform": "any",
+    "takes_effect": "after a restart of the hub",
+    "set_in": "a .env file or the process environment"
+   },
+   "section": "Admin / Security",
+   "purpose": "A port of its own for A2A that serves the agent card and the task route and nothing else (unset: the hub's port).",
    "required_when": "",
    "doc": ".env.example"
   },
@@ -3105,6 +3147,111 @@
    },
    "section": "Vision (VLM) ─ default OFF",
    "purpose": "Nous Portal address for account login (default https://portal.nousresearch.com).",
+   "required_when": "",
+   "doc": ".env.example"
+  },
+  "NERVA_OIDC_CLIENT_ID": {
+   "aliases": [
+    "JARVIS_OIDC_CLIENT_ID"
+   ],
+   "namespace": "hub",
+   "type": "text",
+   "default": null,
+   "default_rule": "none: sign-in with an identity provider is off",
+   "default_varies": false,
+   "applies": {
+    "feature": "Sign-in to the hub",
+    "when": "you sign in from another device with an account at an identity provider",
+    "platform": "any",
+    "takes_effect": "after a restart of the hub",
+    "set_in": "a .env file or the process environment"
+   },
+   "section": "Admin / Security",
+   "purpose": "The client you registered for this hub at the OpenID Connect provider the owner signs in with.",
+   "required_when": "",
+   "doc": ".env.example"
+  },
+  "NERVA_OIDC_CLIENT_SECRET": {
+   "aliases": [
+    "JARVIS_OIDC_CLIENT_SECRET"
+   ],
+   "namespace": "hub",
+   "type": "credential",
+   "default": null,
+   "default_rule": "none: the hub is a public client there, with PKCE alone",
+   "default_varies": false,
+   "applies": {
+    "feature": "Sign-in to the hub",
+    "when": "you sign in from another device with an account at an identity provider",
+    "platform": "any",
+    "takes_effect": "after a restart of the hub",
+    "set_in": "a .env file or the process environment"
+   },
+   "section": "Admin / Security",
+   "purpose": "Secret of that client, when the provider gave it one.",
+   "required_when": "",
+   "doc": ".env.example"
+  },
+  "NERVA_OIDC_ISSUER": {
+   "aliases": [
+    "JARVIS_OIDC_ISSUER"
+   ],
+   "namespace": "hub",
+   "type": "url",
+   "default": null,
+   "default_rule": "none: sign-in with an identity provider is off",
+   "default_varies": false,
+   "applies": {
+    "feature": "Sign-in to the hub",
+    "when": "you sign in from another device with an account at an identity provider",
+    "platform": "any",
+    "takes_effect": "after a restart of the hub",
+    "set_in": "a .env file or the process environment"
+   },
+   "section": "Admin / Security",
+   "purpose": "Address of the OpenID Connect provider the owner may sign in with from another device (https).",
+   "required_when": "",
+   "doc": ".env.example"
+  },
+  "NERVA_OIDC_NAME": {
+   "aliases": [
+    "JARVIS_OIDC_NAME"
+   ],
+   "namespace": "hub",
+   "type": "text",
+   "default": null,
+   "default_rule": "computed: the host name in NERVA_OIDC_ISSUER",
+   "default_varies": false,
+   "applies": {
+    "feature": "Sign-in to the hub",
+    "when": "you sign in from another device with an account at an identity provider",
+    "platform": "any",
+    "takes_effect": "after a restart of the hub",
+    "set_in": "a .env file or the process environment"
+   },
+   "section": "Admin / Security",
+   "purpose": "Name of that provider on the sign-in screen (default: its host name).",
+   "required_when": "",
+   "doc": ".env.example"
+  },
+  "NERVA_OIDC_OWNER": {
+   "aliases": [
+    "JARVIS_OIDC_OWNER"
+   ],
+   "namespace": "hub",
+   "type": "list",
+   "default": null,
+   "default_rule": "none: sign-in with an identity provider is off",
+   "default_varies": false,
+   "applies": {
+    "feature": "Sign-in to the hub",
+    "when": "you sign in from another device with an account at an identity provider",
+    "platform": "any",
+    "takes_effect": "after a restart of the hub",
+    "set_in": "a .env file or the process environment"
+   },
+   "section": "Admin / Security",
+   "purpose": "The owner's account there: its subject or a verified e-mail address, comma-separated.",
    "required_when": "",
    "doc": ".env.example"
   },
@@ -8970,6 +9117,44 @@
    "required_when": "",
    "doc": ".env.example"
   },
+  "RAMP_ROUTER_API_KEY": {
+   "aliases": [],
+   "namespace": "other",
+   "type": "credential",
+   "default": null,
+   "default_rule": "none: the service stays off until a key is set",
+   "default_varies": false,
+   "applies": {
+    "feature": "Cloud models",
+    "when": "strict local mode is off (NERVA_STRICT_LOCAL) and the provider is chosen",
+    "platform": "any",
+    "takes_effect": "at once when changed in Nerva or with `nerva config set`, else after a restart of the hub",
+    "set_in": "a .env file or the process environment"
+   },
+   "section": "LLM",
+   "purpose": "Ramp Router key: its models answer when you choose Ramp Router for chat; off until set.",
+   "required_when": "",
+   "doc": ".env.example"
+  },
+  "RAMP_ROUTER_API_KEYS": {
+   "aliases": [],
+   "namespace": "other",
+   "type": "credential",
+   "default": null,
+   "default_rule": "none: RAMP_ROUTER_API_KEY alone is used",
+   "default_varies": false,
+   "applies": {
+    "feature": "Cloud models",
+    "when": "the provider is chosen with llm.compatible_provider and strict local mode is off",
+    "platform": "any",
+    "takes_effect": "after a restart of the hub",
+    "set_in": "a .env file or the process environment"
+   },
+   "section": "",
+   "purpose": "Several keys of the service RAMP_ROUTER_API_KEY is for, separated by commas or spaces: when one is refused or used up, the next one answers.",
+   "required_when": "",
+   "doc": "scripts/gen_env_registry.py"
+  },
   "REQUESTS_CA_BUNDLE": {
    "aliases": [],
    "namespace": "other",
@@ -9024,6 +9209,25 @@
    },
    "section": "",
    "purpose": "RevenueCat project whose numbers the plugin reads.",
+   "required_when": "",
+   "doc": "scripts/gen_env_registry.py"
+  },
+  "ROUTER_API_KEY": {
+   "aliases": [],
+   "namespace": "other",
+   "type": "credential",
+   "default": null,
+   "default_rule": "none: the service stays off until a key is set",
+   "default_varies": false,
+   "applies": {
+    "feature": "Cloud models",
+    "when": "strict local mode is off (NERVA_STRICT_LOCAL) and the provider is chosen",
+    "platform": "any",
+    "takes_effect": "at once when changed in Nerva or with `nerva config set`, else after a restart of the hub",
+    "set_in": "a .env file or the process environment"
+   },
+   "section": "",
+   "purpose": "Another name for RAMP_ROUTER_API_KEY, read when that one is not set.",
    "required_when": "",
    "doc": "scripts/gen_env_registry.py"
   },
@@ -9349,6 +9553,44 @@
    "purpose": "In a Telegram group, answer only when @mentioned or replied to (1, the default).",
    "required_when": "",
    "doc": ".env.example"
+  },
+  "TOKENPLAN_API_KEY": {
+   "aliases": [],
+   "namespace": "other",
+   "type": "credential",
+   "default": null,
+   "default_rule": "none: the service stays off until a key is set",
+   "default_varies": false,
+   "applies": {
+    "feature": "Cloud models",
+    "when": "strict local mode is off (NERVA_STRICT_LOCAL) and the provider is chosen",
+    "platform": "any",
+    "takes_effect": "at once when changed in Nerva or with `nerva config set`, else after a restart of the hub",
+    "set_in": "a .env file or the process environment"
+   },
+   "section": "LLM",
+   "purpose": "Tencent Cloud TokenPlan key: its models answer when you choose Tencent TokenPlan for chat; off until set.",
+   "required_when": "",
+   "doc": ".env.example"
+  },
+  "TOKENPLAN_API_KEYS": {
+   "aliases": [],
+   "namespace": "other",
+   "type": "credential",
+   "default": null,
+   "default_rule": "none: TOKENPLAN_API_KEY alone is used",
+   "default_varies": false,
+   "applies": {
+    "feature": "Cloud models",
+    "when": "the provider is chosen with llm.compatible_provider and strict local mode is off",
+    "platform": "any",
+    "takes_effect": "after a restart of the hub",
+    "set_in": "a .env file or the process environment"
+   },
+   "section": "",
+   "purpose": "Several keys of the service TOKENPLAN_API_KEY is for, separated by commas or spaces: when one is refused or used up, the next one answers.",
+   "required_when": "",
+   "doc": "scripts/gen_env_registry.py"
   },
   "UPSTAGE_API_KEY": {
    "aliases": [],

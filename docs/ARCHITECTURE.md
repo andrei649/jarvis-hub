@@ -868,7 +868,7 @@ table, the snapshot, or a tool named in these docs drifts from the registry.
 | `a2a_history` | ungated | read_only | none | untrusted | static | `tool:a2a_history` |
 | `a2a_list` | ungated | read_only | none | untrusted | static | `tool:a2a_list` |
 | `a2a_orchestrate` | gated | sensitive | implementation_specific | untrusted | static | `tool:a2a_orchestrate` |
-| `browser_run` | gated | sensitive | implementation_specific | untrusted | static | `tool:browser_run` |
+| `browser_run` | gated | sensitive | implementation_specific | untrusted | narrowed live | `tool:browser_run` |
 | `canvas_point` | ungated | reversible | cancel | trusted | static | `tool:canvas_point` |
 | `channel_send` | gated | sensitive | implementation_specific | trusted | narrowed live | `tool:channel_send` |
 | `clarify` | ungated | read_only | none | untrusted | static | `tool:clarify` |
@@ -879,11 +879,11 @@ table, the snapshot, or a tool named in these docs drifts from the registry.
 | `execute_code` | ungated | sensitive | implementation_specific | untrusted | static; other shape per host: `session_kernels` | `tool:execute_code` |
 | `file_delete` | gated | sensitive | implementation_specific | trusted | static | `tool:file_delete` |
 | `file_list` | ungated | read_only | none | trusted | static | `tool:file_list` |
-| `file_patch` | gated | sensitive | implementation_specific | trusted | static | `tool:file_patch` |
-| `file_read` | ungated | read_only | none | trusted | static | `tool:file_read` |
+| `file_patch` | gated | sensitive | implementation_specific | trusted | narrowed live | `tool:file_patch` |
+| `file_read` | ungated | read_only | none | trusted | narrowed live | `tool:file_read` |
 | `file_search` | ungated | read_only | none | trusted | static | `tool:file_search` |
-| `file_write` | gated | sensitive | implementation_specific | trusted | static | `tool:file_write` |
-| `image_generate` | gated | sensitive | implementation_specific | trusted | static | `tool:image_generate` |
+| `file_write` | gated | sensitive | implementation_specific | trusted | narrowed live | `tool:file_write` |
+| `image_generate` | gated | sensitive | implementation_specific | trusted | narrowed live | `tool:image_generate` |
 | `kanban_attach` | ungated | sensitive | compensate | untrusted | static | `tool:kanban_attach` |
 | `kanban_attach_url` | ungated | sensitive | compensate | untrusted | static | `tool:kanban_attach_url` |
 | `kanban_attachments` | ungated | read_only | none | untrusted | static | `tool:kanban_attachments` |
@@ -912,8 +912,8 @@ table, the snapshot, or a tool named in these docs drifts from the registry.
 | `terminal_run` | gated | sensitive | implementation_specific | trusted | narrowed live | `tool:terminal_run` |
 | `time` | ungated | read_only | none | trusted | static | `tool:time` |
 | `todo` | ungated | reversible | compensate | trusted | static | `tool:todo` |
-| `video_analyze` | gated | sensitive | implementation_specific | untrusted | static | `tool:video_analyze` |
-| `video_generate` | gated | sensitive | implementation_specific | trusted | static | `tool:video_generate` |
+| `video_analyze` | gated | sensitive | implementation_specific | untrusted | narrowed live | `tool:video_analyze` |
+| `video_generate` | gated | sensitive | implementation_specific | trusted | narrowed live | `tool:video_generate` |
 | `web_extract` | ungated | read_only | none | untrusted | static | `tool:web_extract` |
 | `web_search` | ungated | read_only | none | untrusted | static | `tool:web_search` |
 
