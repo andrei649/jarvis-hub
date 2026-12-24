@@ -202,6 +202,8 @@ class ScheduledText:
 
     async def _attempt(self, row, destination):
         claimed = self.receipts.claim(row["id"], row["revision"])
+        # Written before the send: a hub that is killed now leaves "unknown", not an earlier run's "ok".
+        self._latest(claimed["job_id"], claimed["run_id"])
         outcome, token = delivery_ledger.begin_outcome()
         status = "unknown"
         try:
@@ -292,7 +294,8 @@ class ScheduledText:
                 return
             states = {r[0] for r in conn.execute(
                 "SELECT status FROM job_deliveries WHERE job_id=? AND run_id=?", (job_id, run_id))}
-            status = "ok" if states == {"sent"} else "held" if states <= {"sent", "held"} else "failed"
+            status = ("unknown" if "sending" in states else "ok" if states == {"sent"}
+                      else "held" if states <= {"sent", "held"} else "failed")
             conn.execute("UPDATE jobs SET last_delivery_status=? WHERE id=?", (status, job_id))
 
     async def flush_one(self, item):

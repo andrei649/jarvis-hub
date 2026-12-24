@@ -300,6 +300,10 @@ nerva jobs deliveries retry DELIVERY_ID --revision REVISION
 nerva jobs deliveries acknowledge DELIVERY_ID --revision REVISION
 ```
 
+`nerva jobs status JOB_ID` also gives `last_delivery_status`, one word for the job's newest run. It reads
+`unknown` while a message is being sent. If the hub is killed during that send, the word stays `unknown` until
+a later run has a message to deliver. The entry itself stays Unknown until you acknowledge it.
+
 Choose one action for the revision you reviewed. Neither action runs the model,
 script or job again, changes a pause, consumes a repeat, rewrites run history or
 acknowledges an incident. A retry can deliver a spent one-shot result. Safe mode,

@@ -16,6 +16,7 @@ import React from 'react';
 import { render, screen, waitFor, fireEvent } from '@testing-library/react';
 import { webcrypto } from 'node:crypto';
 import { JobsPanel } from './jobs';
+import AFTER_CRASH from '../test/fixtures/job-deliveries-after-crash.json';
 
 // jsdom does not implement native dialog methods; focus/keyboard behavior stays production code.
 HTMLDialogElement.prototype.showModal ||= function () { this.setAttribute('open', ''); };
@@ -320,6 +321,35 @@ describe('JobsPanel', () => {
     await waitFor(() => expect(screen.getByRole('status').textContent).toContain('unknown'));
     await waitFor(() => expect(calls.filter(c => c.url.includes('/api/jobs/deliveries?')).length).toBeGreaterThan(1));
     expect(confirm).toHaveBeenCalledWith(expect.stringContaining('does not rerun'));
+    confirm.mockRestore();
+  });
+
+  // The rows are a real hub's answer: tests/test_sw05_unattended_rehearsal.py compares them with it.
+  it('offers a retry only for the refused message after a hub was killed during a send', async () => {
+    const calls = mockFetch({
+      'GET /api/jobs/deliveries?limit=50&open_only=false': {deliveries: AFTER_CRASH, next_before: null},
+      'GET /api/jobs/deliveries?': {deliveries: AFTER_CRASH.filter(row => row.status !== 'sent'), next_before: null},
+      'GET /api/jobs/blueprints': BLUEPRINTS,
+      'GET /api/jobs': {jobs: [{...JOB, id: 'harvest', name: 'harvest'}], scheduler: {alive: true}},
+    });
+    render(<JobsPanel />);
+    fireEvent.click(await screen.findByRole('button', {name: 'deliveries'}));
+    fireEvent.click(await screen.findByLabelText('Include closed deliveries'));
+    const region = screen.getByRole('region', {name: 'Scheduled delivery review'});
+    await waitFor(() => expect(region.textContent).toContain('#1'));
+    for (const [id, target, state, offered] of [
+      [1, '#accepts', 'sent', []], [2, '#refuses', 'unsent', ['retry', 'acknowledge']], [3, '#drops', 'unknown', ['acknowledge']],
+      [4, '#accepts', 'sent', []], [5, '#refuses', 'unsent', ['retry', 'acknowledge']], [6, '#drops', 'unknown', ['acknowledge']],
+    ]) {
+      const row = screen.getByText(`#${id}`, {exact: true}).parentElement;
+      expect(row.textContent).toContain(`run #${id > 3 ? 2 : 1} · ${target}${state}`);
+      expect(['retry', 'acknowledge'].filter(verb => screen.queryByRole('button', {name: `${verb} #${id}`}))).toEqual(offered);
+    }
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    fireEvent.click(screen.getByRole('button', {name: 'acknowledge #3'}));
+    await waitFor(() => expect(calls.filter(c => c.method === 'POST').map(c => [c.url.split('/').pop(), c.body]))
+      .toEqual([['3', {action: 'acknowledge', revision: 'revision-3'}]]));
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining('without sending it'));
     confirm.mockRestore();
   });
 
