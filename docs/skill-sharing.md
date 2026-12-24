@@ -63,7 +63,7 @@ member gave: anyone who holds the organisation's key can write any name.
 - Turning a share off stops further sending. It does not remove the skill from a hub that
   already installed it.
 - `nerva sync org-leave`, or joining another organisation, takes back what you proposed. When the
-  mirror cannot be reached, or sync is off, the reply says that it is still there.
+  mirror cannot be reached, or sync is off, the reply says that it may still be there.
 - A received skill you edited stays as you left it: only another version is offered again.
 - `nerva skills snapshot export` is something else: it writes a list of your catalog and tap
   skills and your taps to a file. It does not carry a skill you wrote yourself; sharing does.

@@ -181,7 +181,7 @@ class DirectorySyncTransport:
         self.unreached: list[str] = []
 
     def send_manifest(self, manifest: dict[str, Any]) -> dict[str, Any]:
-        if self.owner and not self.spool_dir.is_dir():
+        if self.owner and not os.path.isdir(self.spool_dir):        # False too for a mount that fails
             return {"ok": False, "transport": self.name, "errors": [f"the shared folder of {self.owner} is not there"]}
         safe_dev = _DEVICE_ID_SAFE_RE.sub("_", str(manifest.get("device") or "device"))[:64] or "device"
         target = self.spool_dir / f"manifest_{safe_dev}.json"
@@ -193,12 +193,17 @@ class DirectorySyncTransport:
 
     def fetch_manifests(self, *, exclude_device: str = "") -> list[dict[str, Any]]:
         self.unreached = []
-        if not self.spool_dir.is_dir():
-            if self.owner:
-                self.unreached.append(self.owner)
+        try:
+            names = os.listdir(self.spool_dir)
+        except OSError as exc:
+            if self.owner or not isinstance(exc, (FileNotFoundError, NotADirectoryError)):
+                self.unreached.append(self.owner or "the shared folder")
             return []
         out: list[dict[str, Any]] = []
-        for candidate in sorted(self.spool_dir.glob("manifest_*.json")):
+        for name in sorted(names):
+            if not (name.startswith("manifest_") and name.endswith(".json")):
+                continue
+            candidate = self.spool_dir / name
             try:
                 if candidate.stat().st_size > _MAX_MAILBOX_JSON_BYTES:
                     logger.warning("E2E sync: a manifest in the shared folder is too large and was not read")
@@ -349,6 +354,9 @@ class E2ESync:
         self._org_cipher: tuple[str, Any] = ("", None)
         self._former_device_id = ""
         self._lock = threading.Lock()
+        #: Held while the organisation's mirror is used, so that leaving waits for a push under
+        #: way and then takes back what it wrote. Taken before ``_lock``, never inside it.
+        self._org_use = threading.RLock()
         self._state_path = Path(state_path) if state_path is not None else None
         self._skills_dir = Path(skills_dir) if skills_dir is not None else None
         self._device_label = (device_label or env_str("JARVIS_DEVICE_LABEL")).strip()[:80]
@@ -653,11 +661,15 @@ class E2ESync:
         if url:
             url = _hub_url(url, with_token=bool(token))
         else:
-            if not Path(folder).is_absolute() or not Path(folder).is_dir():
+            if not Path(folder).is_absolute() or not os.path.isdir(folder):
                 raise E2ESyncError("the mirror's folder must be the full path of a folder that exists")
             spool = env_str(_ENV_SPOOL).strip()
             if spool and Path(spool).resolve() == Path(folder).resolve():
                 raise E2ESyncError("that folder already carries your own devices' sync; use another one")
+        with self._org_use:
+            return self._use_org(clean_name, clean_author, key, folder, url, token)
+
+    def _use_org(self, clean_name: str, clean_author: str, key: str, folder: str, url: str, token: str) -> dict[str, Any]:
         same = self._org.get("name") == clean_name
         moved = bool(self._org) and not (same and (self._org["folder"], self._org["url"]) == (folder, url))
         warning = self._take_back() if moved else ""      # at the address it was sent to
@@ -686,9 +698,13 @@ class E2ESync:
                 return ""
             why = "it could not be reached, or did not take the change"
         logger.warning("what this hub proposed to an organisation could not be taken back from its mirror")
-        return f"what you proposed to {self._org['name']} is still in its mirror: {why}"
+        return f"what you proposed to {self._org['name']} may still be in its mirror: {why}"
 
     def leave_org(self) -> dict[str, Any]:
+        with self._org_use:
+            return self._leave_org()
+
+    def _leave_org(self) -> dict[str, Any]:
         if not self._org:
             return {"ok": False}
         warning = self._take_back()
@@ -1233,8 +1249,11 @@ class E2ESync:
         organisation's mirror. Each has its own key and either works without the other."""
         self._ensure_device_id()
         pushed = self._push_devices(include_config=include_config, include_skills=include_skills)
-        if include_skills and self._org and sync_enabled():
-            org = self._push_org()
+        org = None
+        with self._org_use:
+            if include_skills and self._org and sync_enabled():
+                org = self._push_org()
+        if org is not None:
             pushed["org"] = org
             if pushed["enabled"]:
                 pushed["ok"] = pushed["ok"] and org["ok"]
@@ -1287,8 +1306,11 @@ class E2ESync:
         """Fetch what the owner's devices and the organisation sent, and keep it for review."""
         self._ensure_device_id()
         pulled = self._pull_devices(manifest=manifest)
-        if self._org and sync_enabled():
-            org = self._pull_org()
+        org = None
+        with self._org_use:
+            if self._org and sync_enabled():
+                org = self._pull_org()
+        if org is not None:
             pulled["org"] = org
             if pulled["enabled"]:
                 pulled["ok"] = pulled["ok"] and org["ok"]

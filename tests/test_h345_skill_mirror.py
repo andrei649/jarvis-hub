@@ -828,6 +828,57 @@ def test_a_mirror_folder_that_is_not_there_is_a_failure_and_not_an_empty_mirror(
     assert pulled["ok"] is False and pulled["org"]["unreached"] == ["Example Team"]
 
 
+def test_a_mirror_on_a_broken_mount_is_out_of_reach_and_can_still_be_left(team, monkeypatch):
+    """A mount whose server is gone answers with an error, not with "no such folder"; a folder
+    this account may not list answers one only when it is read."""
+    desk, laptop, mirror = team
+    propose(desk)
+    for call in ("listdir", "scandir", "stat"):
+        real = getattr(os, call)
+
+        def broken(path=".", *args, _real=real, **kwargs):
+            if str(path) == str(mirror):
+                raise OSError(107, "Transport endpoint is not connected")
+            return _real(path, *args, **kwargs)
+
+        monkeypatch.setattr(os, call, broken)
+        pulled = laptop.pull()
+        assert pulled["ok"] is False and pulled["org"]["unreached"] == ["Example Team"]
+    assert desk.push()["org"]["ok"] is False
+    again = {"name": "Other Team", "author": "Ops Desk", "key": ORG_KEY, "folder": str(mirror)}
+    assert desk.call("PUT", "/api/sync/org", again).status_code == 400
+    assert "still" in desk.ok("DELETE", "/api/sync/org")["warning"]
+    assert desk.ok("GET", "/api/sync")["org"] is None
+
+
+def test_a_push_that_is_under_way_cannot_leave_a_proposal_behind_after_leaving(team, monkeypatch):
+    desk, laptop, _mirror = team
+    propose(desk)
+    sync, sending, go_on = desk.orch.e2e_sync, threading.Event(), threading.Event()
+    real = e2e_sync.DirectorySyncTransport.send_manifest
+
+    def slow(self, manifest):
+        if manifest["kind"] == "org_skills" and manifest["entries"]:
+            sending.set()
+            go_on.wait(5)
+        return real(self, manifest)
+
+    monkeypatch.setattr(e2e_sync.DirectorySyncTransport, "send_manifest", slow)
+    said: list[dict] = []
+    push = threading.Thread(target=lambda: sync.push_state(include_config=False))
+    leave = threading.Thread(target=lambda: said.append(sync.leave_org()))
+    push.start()
+    assert sending.wait(5)
+    leave.start()
+    leave.join(0.2)                                                # long enough to finish, if nothing made it wait
+    go_on.set()
+    push.join(5)
+    leave.join(5)
+    assert said == [{"ok": True}]
+    laptop.pull()
+    assert laptop.offers() == []
+
+
 def test_the_mirror_works_for_a_hub_that_has_no_device_key(team, monkeypatch):
     desk, laptop, _mirror = team
     monkeypatch.setenv("JARVIS_E2E_SYNC_KEY", "")
