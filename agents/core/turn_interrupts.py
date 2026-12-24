@@ -53,6 +53,13 @@ class LiveTurn:
     interrupt_consumed: bool = False
     #: It holds its conversation's lease. Before that it only waits behind another turn.
     began: bool = False
+    #: The conversation its reply goes to, when that is no longer *session_id* (a ``/retry``).
+    moved_to: str = ""
+
+    @property
+    def sessions(self) -> set[str]:
+        """The conversations a Stop finds it by, and holds."""
+        return {self.session_id, self.moved_to} - {""}
 
 
 _live: dict[str, set[LiveTurn]] = {}
@@ -85,6 +92,16 @@ def unregister(turn: LiveTurn | None) -> None:
             del _live[turn.actor]
 
 
+def moved(session_id: str) -> None:
+    """H060: the current task's turn goes on in *session_id*. A window that still names the
+    conversation it left finds it too."""
+    task = asyncio.current_task()
+    for turns in _live.values():
+        for turn in turns:
+            if turn.task is task:
+                turn.moved_to = str(session_id or "")
+
+
 @contextmanager
 def track(actor: str | None, session_id: str | None,
           turn_id: str | None = None) -> Iterator[LiveTurn | None]:
@@ -110,7 +127,7 @@ def matching(actor: str | None, session_id: str | None = None, turn_id: str | No
     if not actor or (session_id is None and turn_id is None):
         return []
     return [turn for turn in tuple(_live.get(actor, ()))
-            if (session_id is None or turn.session_id == session_id)
+            if (session_id is None or session_id in turn.sessions)
             and (turn_id is None or turn.turn_id == turn_id) and _stoppable(turn)]
 
 
@@ -135,7 +152,7 @@ def stop_and_hold(turns: list[LiveTurn], pause: Callable[[str], bool], *, named:
     began = [turn for turn in turns if turn.began]
     if not turns or (named and not began):
         return len(_cancel(turns)), False
-    paused = [pause(session) for session in {turn.session_id for turn in turns}]     # every one of them
+    paused = [pause(session) for session in set().union(*(turn.sessions for turn in turns))]     # every one
     held = all(paused)
     # Nothing holds a waiting message where the pause did not take: it is stopped as before.
     return len(_cancel(turns if not held else began)), held
@@ -145,7 +162,7 @@ def in_conversations(sessions: Iterable[str]) -> list[LiveTurn]:
     """Every turn on one of *sessions*, whoever started it: for the owner's own ``/stop``."""
     wanted, current = set(sessions), asyncio.current_task()
     return [turn for turns in tuple(_live.values()) for turn in tuple(turns)
-            if turn.session_id in wanted and turn.task is not current and _stoppable(turn)]
+            if turn.sessions & wanted and turn.task is not current and _stoppable(turn)]
 
 
 def running(actor: str | None) -> int:

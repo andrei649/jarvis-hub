@@ -2448,6 +2448,7 @@ async def _chat_with_usage(req: ChatRequest, request: Request, collector, stops)
             turn_notices_mod.record_turn_notice(turn_interrupts.NOTICE_CODE, turn_interrupts.NOTICE_TEXT)
         finally:
             turn_interrupts.unregister(live)
+            entry.give_back()
             measured_outcome = outcome_sink.close(usage=collector.snapshot(), status=collector.status_snapshot())
             reset_turn_outcome(outcome_token)
             reset_session_transition(transition_token)
@@ -2794,6 +2795,8 @@ async def _chat_event_stream(orch, message: str, agent: str, agent_override, pri
                                        moved and moved.session_id, moved and moved.instance_id)))
         finally:
             turn_interrupts.unregister(live)
+            if entry is not None:
+                entry.give_back()
             reset_session_transition(transition_token)
             outcome_sink.close()
             reset_turn_outcome(outcome_token)

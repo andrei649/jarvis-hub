@@ -3461,6 +3461,7 @@ class Orchestrator:
         """Run a ``/retry``'s message as its own turn, in the session it was moved to. What
         is said about it comes last, also when the turn was stopped: the move stands."""
         held_input.went_on(self, retry.session_id, held_input.scope_for(current_principal()))   # H060
+        turn_interrupts.moved(retry.session_id)            # a Stop holds what is written there
         try:
             async with self.turn_lease(retry.session_id) as acquired:
                 return await turn() if acquired else await out.finish(turn_runtime.refusal_reply(TURN_BUSY_REPLY))

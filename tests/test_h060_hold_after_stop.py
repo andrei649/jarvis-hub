@@ -321,6 +321,29 @@ async def test_a_sent_message_whose_reply_was_cut_off_reads_as_unconfirmed_and_i
     assert dropped["ok"] is True and dropped["items"] == []
 
 
+@pytest.mark.parametrize("door", ["/chat", "/chat/stream"])
+async def test_a_stop_before_the_sent_message_began_leaves_it_waiting(hub, door):
+    """The message is claimed, and the Stop comes before the model or the transcript got it."""
+    await hub.paused()
+    ident = (await hub.say("keep me"))["held"]["id"]
+    claimed, original = asyncio.Event(), web._bind_status_scope
+
+    async def slow(*args):
+        claimed.set()
+        await asyncio.Event().wait()
+
+    hub.patch.setattr(web, "_bind_status_scope", slow)
+    send = {"message": "keep me", "held_id": ident, "session_id": SID}
+    task = asyncio.create_task(hub.post(door, send, "5" * 32))
+    await asyncio.wait_for(claimed.wait(), 4)
+    assert (await hub.stop(turn_id="5" * 32))["interrupted"] == 1
+    assert "Interrupted" in (await task).text
+    hub.patch.setattr(web, "_bind_status_scope", original)
+    assert texts(await hub.held()) == [(1, "keep me", "held")] and len(hub.asked) == 1
+    assert (await hub.say("keep me", held_id=ident))["reply"].endswith("answer")
+    assert (await hub.say("keep me", held_id=ident))["held"]["state"] == "already_sent"
+
+
 async def test_what_the_person_saw_is_what_is_sent(hub):
     await hub.paused()
     receipt = (await hub.say("pay the small one", reasoning="low"))["held"]
@@ -443,6 +466,25 @@ async def test_retry_goes_on_and_a_moved_conversation_takes_what_waits_along(hub
     copied = await hub.say("/branch", session=undone["session_id"])
     listed = (await hub.say("/queue", session=copied["session_id"]))["reply"]
     assert "Nothing waits in this chat." in listed and f"1 more in another conversation, {undone['session_id']}" in listed
+
+
+@pytest.mark.parametrize("named", ["turn", "old session", "typed"])
+async def test_stopping_a_retry_holds_what_is_written_in_the_conversation_it_moved_to(hub, named):
+    await hub.paused()
+    hub.running.clear()
+    task = asyncio.create_task(hub.say("/retry", turn="2" * 32))
+    await asyncio.wait_for(hub.running.wait(), 4)
+    behind = asyncio.create_task(hub.say("behind it", turn="3" * 32))
+    await asyncio.sleep(0.05)
+    if named == "typed":
+        assert "was stopped" in (await hub.say("/stop"))["reply"]
+    else:
+        body = {"turn_id": "2" * 32} if named == "turn" else {"session_id": SID}
+        assert await hub.stop(**body) == {"ok": True, "interrupted": 1, "held": True}
+    moved = (await task)["session_id"]
+    assert moved != SID and (await behind)["held"]["state"] == "held"
+    assert (await hub.say("after", session=moved))["held"]["state"] == "held"
+    assert hub.asked == [LONG, LONG]
 
 
 @pytest.mark.parametrize("how", ["forget", "delete", "replace"])

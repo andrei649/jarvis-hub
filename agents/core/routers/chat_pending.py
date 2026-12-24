@@ -231,7 +231,7 @@ async def interrupt_turn(request: Request, body: TurnInterrupt):
                             headers={"Cache-Control": "no-store"})
     orch, actor = get_orch(), http_actor(request)
     turns = turn_interrupts.matching(actor, body.session_id, body.turn_id)
-    sessions = sorted({turn.session_id for turn in turns})
+    sessions = sorted(set().union(*(turn.sessions for turn in turns)))
     if body.hold:
         scope = _held_scope(request)
         stopped, held = turn_interrupts.stop_and_hold(

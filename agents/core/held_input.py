@@ -524,6 +524,7 @@ class Entry:
         words = queue_words(text)
         self.number = number_in(words[1]) if words and words[0] == "send" else None
         self.taken: Taken | None = None
+        self.begun = False
 
     def _new(self, session: str | None) -> Receipt | None:
         return gate(self.orch, session, self.scope, self.text, agent=self.agent, surface=self.surface,
@@ -556,13 +557,31 @@ class Entry:
         return None
 
     async def note_sent(self, session: str | None) -> None:
+        """Called last before the turn's own work: from here on it may have had effects."""
         if self.taken is not None:
             await record(self.orch, "chat.held.send", session=session, surface=self.surface, number=self.taken.number)
+        self.begun = True
+
+    def give_back(self) -> None:
+        """A Stop or a lost client that came between the claim and the turn's own work: nothing
+        of the message ran, so it waits again."""
+        taken, cp = self.taken, _store(self.orch)
+        if taken is None or self.begun or cp is None:
+            return
+        self.taken = None
+        try:
+            with cp._lock, cp._conn as db:
+                db.execute("UPDATE held_inputs SET state='held', run='', changed_at=? WHERE id=? AND state='sent'",
+                           (time.time(), taken.id))
+        except sqlite3.Error:
+            logger.warning("a message that did not run could not be put back; it reads as unconfirmed after a restart",
+                           exc_info=True)
 
     @contextmanager
     def running(self) -> Iterator[None]:
         """Around the turn. One that finished, failed or was stopped here ended; one that was
-        cut off (the hub stopping, a lost client) stays unconfirmed."""
+        cut off (the hub stopping, a lost client) stays unconfirmed; one that never began waits
+        again (:meth:`give_back`, also called by a door that ends before it gets here)."""
         ended = False
         try:
             yield
@@ -571,6 +590,7 @@ class Entry:
             ended = True
             raise
         finally:
+            self.give_back()
             if self.taken is not None:
                 _settle(self.orch, self.taken.id, ended)
 
