@@ -6,7 +6,7 @@
    Nothing of this file is drawn while a picture is taken: the person may choose this very page.
    A picture is sent once and not kept. A key that works while another program has the focus, and
    a grab without the browser's picker, need the desktop shell and are not here. */
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { apiGet, apiPost } from './api/client';
 import { appUrl } from './base-path';
@@ -194,6 +194,14 @@ export function ScreenAskBox({ screen, lang, onPanel }: { screen: ScreenAsk; lan
   const { shown, close, choose } = screen;
   const s = pick(SCREEN_ASK_STRINGS, lang);
   const open = !!shown;
+  const box = useRef<HTMLDivElement>(null);
+  // A modal dialog paints above every z-index; only the browser's top layer paints above it.
+  useLayoutEffect(() => {
+    const el = box.current;
+    if (!open || typeof el?.showPopover !== 'function') return;
+    el.setAttribute('popover', 'manual');
+    el.showPopover();
+  }, [open]);
   useEffect(() => {
     if (!open) return undefined;
     const h = (e: KeyboardEvent) => {
@@ -208,8 +216,8 @@ export function ScreenAskBox({ screen, lang, onPanel }: { screen: ScreenAsk; lan
   if (!shown) return null;
   const small: React.CSSProperties = { ...note, fontSize: 'var(--n-fs-meta)', marginTop: 8, overflowWrap: 'anywhere' };
   return (
-    <div role="dialog" aria-label={s.title} data-screen-ask={shown.step}
-      style={{ position: 'fixed', zIndex: 95, right: 24, bottom: 24, width: 'min(520px, calc(100vw - 48px))', maxHeight: '60vh',
+    <div ref={box} role="dialog" aria-label={s.title} data-screen-ask={shown.step}
+      style={{ position: 'fixed', zIndex: 95, inset: 'auto 24px 24px auto', margin: 0, width: 'min(520px, calc(100vw - 48px))', maxHeight: '60vh',
         display: 'flex', flexDirection: 'column', boxSizing: 'border-box', padding: '12px 16px', background: 'var(--void-2)', color: 'var(--ink)',
         border: '1px solid var(--accent-light)', borderRadius: 'var(--radius)', boxShadow: 'var(--n-shadow-2)' }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 6 }}>

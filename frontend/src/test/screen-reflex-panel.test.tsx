@@ -278,6 +278,23 @@ describe('the screen shortcut, from any HUD page (T-0.65)', () => {
     expect(document.querySelector('.cinema')).toBeNull();
   });
 
+  it('answers above an open modal dialog, which paints over every z-index', async () => {
+    browserWithAPicker();
+    const shownOnTop = [];
+    const had = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'showPopover');
+    Object.defineProperty(HTMLElement.prototype, 'showPopover', { configurable: true, writable: true,
+      value() { shownOnTop.push([this.getAttribute('aria-label'), this.getAttribute('popover')]); } });
+    try {
+      await open();
+      press();
+      await waitFor(() => expect(document.querySelector('[data-screen-ask="answer"]')).not.toBeNull());
+      expect(shownOnTop).toEqual([['Answer about the screen', 'manual']]);
+    } finally {
+      if (had) Object.defineProperty(HTMLElement.prototype, 'showPopover', had);
+      else delete HTMLElement.prototype.showPopover;
+    }
+  });
+
   it('answers while the message box or the conversation has the focus, and types nothing', async () => {
     const browser = browserWithAPicker();
     await open();
