@@ -420,6 +420,28 @@ def record(findings: Iterable[Finding], surface: str, audit_log: Any = _HUB) -> 
 
 # ── what a surface is choosing ───────────────────────────────────────────────────
 
+#: The settings that give an agent, a channel or a chat its own model (H260, H076).
+_OVERRIDES = frozenset({"agent_overrides", "channel_overrides"})
+
+
+def _override_pins(table: Any) -> dict[str, tuple[str, str]]:
+    """``{place: (server, model)}`` for each local model such a setting names."""
+    from agents.core.session_runtime import PROVIDER_ALIASES
+
+    pins = {}
+    for name, entry in (table.items() if isinstance(table, dict) else ()):
+        if not isinstance(entry, dict):
+            continue
+        channels = entry.get("channels")
+        for place, row in ((name, entry), *((f"{name}.{channel}", row) for channel, row in
+                                            (channels.items() if isinstance(channels, dict) else ()))):
+            if isinstance(row, dict) and isinstance(row.get("model"), str) and row["model"].strip():
+                provider = PROVIDER_ALIASES.get(str(row.get("provider")).lower())
+                if provider in SERVERS:
+                    pins[str(place)] = provider, row["model"].strip()
+    return pins
+
+
 def _local_choices(values: dict, current: Callable[[str], Any]) -> list[Choice]:
     """H634: the local models an ``llm`` write chooses. One that is saved already is not asked
     about again, so a model in use never stops an unrelated change."""
@@ -432,14 +454,18 @@ def _local_choices(values: dict, current: Callable[[str], Any]) -> list[Choice]:
     def named(value: Any) -> str:
         return value.strip() if isinstance(value, str) else ""
 
-    if not {"default_model", "howard_model", "ollama_num_ctx", "auxiliary_models", "local_fallbacks"} & set(values):
+    if not {"backend_type", "default_model", "howard_model", "ollama_num_ctx", "auxiliary_models", "local_fallbacks",
+            *_OVERRIDES} & set(values):
         return []
     rows = []
-    backend = values.get("backend_type") if "backend_type" in values else current("backend_type")
-    server = backend if backend in SERVERS else ""
+    saved_backend = current("backend_type")
+    backend = values.get("backend_type") if "backend_type" in values else saved_backend
+    server = backend if backend in (*SERVERS, "auto") else ""
     model = named(values.get("default_model"))
     if model and model != named(current("default_model")):
         rows.append(("default_model", model, LocalFit(server, **terms)))
+    elif server != saved_backend and server:             # the same name, answered by another server
+        rows.append(("backend_type", model or named(current("default_model")), LocalFit(server, **terms)))
     model = named(values.get("howard_model"))
     if model and model != named(current("howard_model")):
         rows.append(("howard_model", model, LocalFit("ollama", **terms)))
@@ -458,6 +484,11 @@ def _local_choices(values: dict, current: Callable[[str], Any]) -> list[Choice]:
                  for row in values["local_fallbacks"]
                  if isinstance(row, dict) and row.get("provider") in SERVERS and isinstance(row.get("origin"), str)
                  and row not in saved]
+    for key in _OVERRIDES & set(values):
+        saved = _override_pins(current(key))
+        rows += [(f"{key}.{place}", model, LocalFit(provider, **terms))
+                 for place, (provider, model) in _override_pins(values[key]).items()
+                 if saved.get(place) != (provider, model)]
     return [Choice(f"llm.{key}", "local", model, fit=fit) for key, model, fit in rows if model]
 
 

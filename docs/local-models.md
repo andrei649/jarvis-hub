@@ -33,7 +33,8 @@ Nerva sends made-up text to that model. None of your conversations are used. It 
 
 - **The context that really works.** It fills the context with one word near the start and one in the middle, and
   asks for both. The size counts only when the server read all of it and the model gave back both words. A server
-  can report 32,768 tokens and still drop the start of a prompt without an error.
+  can report 32,768 tokens and still drop the start of a prompt without an error. A model that was still thinking when
+  its answer had to end is shown as not measured.
 - **Memory.** Ollama says how much the loaded model takes and how much of that is on the graphics card. The part
   that is not on the card runs more slowly. LM Studio does not say it, so you see the size of the file beside the
   memory of the card.
@@ -57,8 +58,9 @@ A model is refused when you choose it, with the reason, if:
 | Its file is larger than the memory of this computer | Choose a smaller one, or measure it if you know that it fits |
 | It was measured here and lost part of a prompt that fits its context | Set the context to the size that worked, then measure it again |
 
-This holds for the default model, Howard's model, local fallback models, `/model` in a chat, an agent's own model,
-a job's or a sub-agent's model, and a settings import. A model for a background task needs 2,048 tokens. There is no
+This holds for the default model, a change of `llm.backend_type` that gives its name to another server, Howard's model,
+local fallback models, `/model` in a chat, the model of an agent, a channel or a chat, a job's or a sub-agent's model,
+and a settings import. A model for a background task needs 2,048 tokens. There is no
 "choose it anyway".
 
 The minimum is yours. A first message is about 11,000 tokens with Nerva's tools on and about 3,000 without them;
@@ -66,7 +68,8 @@ the rest is for the conversation. To accept a shorter context: `nerva config set
 
 The model in use is never switched off by this. It is marked **unsafe** in the list, and you decide. "Not measured"
 means what it says: nothing is known against the model, and nothing for it. Resetting settings, undoing a reset and
-restoring a backup put the old choice back without this check; the list still marks it.
+restoring a backup put the old choice back without this check; the list still marks it. A board task's own model and the
+models of a Mixture-of-Agents preset are not checked either.
 
 When a server does not start, does not list the model or answers slowly, see
 [local model servers](TROUBLESHOOTING.md#local-model-servers).

@@ -373,6 +373,9 @@ async def test_lm_studio_is_measured_by_the_clock_and_its_refusals_are_told_apar
     record["context"].update(reported=None, measured=16384, tried=16384)
     assert local_fitness.assess(None, record)["verdict"] == "ok"
     assert local_fitness.assess(None, record, floor=32768)["code"] == "measured_below_minimum"
+    record["context"].update(measured=6000, result="refused")
+    said = local_fitness.assess(None, record)["reason"]
+    assert said == "the server refused a prompt of 16,384 tokens: 6,000 tokens really work", "it reported nothing"
     assert overstated["verdict"] == "unsafe", "enough for the minimum, but long conversations would lose their start"
     assert 19000 < overstated["context"]["measured"] <= 20000 and "20" in overstated["remedy"]
 
@@ -476,6 +479,92 @@ async def test_the_terminal_measures_a_model_explains_it_and_is_told_why_a_choic
         assert code == EXIT_FAILED and "liar is not safe to choose" in text and "Set llm.ollama_num_ctx to" in text
         assert "unconfirmed" not in text
     assert settings_db.get_value("llm", "default_model") == "daily"
+
+
+async def test_a_settings_write_cannot_give_an_unsafe_model_to_an_agent_a_channel_or_a_chat(box):
+    box.ollama.add("liar", num_ctx=32768, really=9000)
+    liar = {"provider": "ollama", "model": "liar"}
+    async with box.client() as http:
+        await _measure(http, "liar")
+        for key, value in (("agent_overrides", {"friday": liar}), ("agent_overrides", {"friday": {"channels": {"telegram": liar}}}),
+                           ("channel_overrides", {"telegram": liar}), ("channel_overrides", {"telegram:42": liar})):
+            for answer in (await http.put("/api/admin/settings/llm", json={"values": {key: value}}),
+                           await http.post("/api/admin/settings/import", json={"settings": {"llm": {key: value}}})):
+                assert (answer.status_code, answer.json().get("error")) == (409, "local_model_unsafe"), (key, answer.text)
+            assert settings_db.get_value("llm", key) == {}
+        # One that is saved already never stops another change to the same table.
+        settings_db.put_category("llm", {"channel_overrides": {"telegram": liar}})
+        more = {"telegram": liar, "voice": {"provider": "ollama", "model": "daily"}}
+        assert (await http.put("/api/admin/settings/llm", json={"values": {"channel_overrides": more}})).status_code == 200
+
+
+@pytest.mark.parametrize("backend", ["lm-studio", "auto"])
+async def test_the_ollama_window_does_not_refuse_a_model_that_lm_studio_runs(box, backend):
+    box.lm.add("good", loaded=32768)
+    settings_db.put_category("llm", {"backend_type": backend, "ollama_num_ctx": 8192})
+    rows = [{"provider": "lm-studio", "origin": box.lm.url, "model": "good"}]
+    async with box.client() as http:
+        for values in ({"default_model": "good"}, {"local_fallbacks": rows}):
+            answer = await http.put("/api/admin/settings/llm", json={"values": {**values, "ollama_num_ctx": 8192}})
+            assert answer.status_code == 200, answer.text
+
+
+async def test_giving_the_default_name_to_another_server_is_a_choice_too(box):
+    box.lm.add("daily", loaded=4096)
+    async with box.client() as http:
+        for backend in ("lm-studio", "auto"):
+            answer = await http.put("/api/admin/settings/llm", json={"values": {"backend_type": backend}})
+            assert (answer.status_code, answer.json().get("reason")) == (409, "context_below_minimum"), answer.text
+        box.lm.models["daily"].loaded = 32768
+        assert (await http.put("/api/admin/settings/llm", json={"values": {"backend_type": "lm-studio"}})).status_code == 200
+
+
+async def test_a_measurement_that_ran_out_of_time_does_not_make_a_too_large_model_choosable(box, monkeypatch):
+    async def endless(*_args):
+        await asyncio.sleep(20)
+
+    box.ollama.add("huge", size=60 * GIB, num_ctx=32768)
+    monkeypatch.setattr(local_fitness, "_try_size", endless)
+    monkeypatch.setattr(local_fitness, "CONTEXT_LIMIT_SECONDS", 0.2)
+    async with box.client() as http:
+        assert (await _measure(http, "huge"))["status"] == "done"
+        assert (await _switch(http, "huge")).json().get("reason") == "model_too_large"
+
+
+@pytest.mark.parametrize("needs,said,verdict,result", [
+    (700, "", "ok", "worked"), (5000, "", "unknown", "unanswered"), (5000, "I will list some boats.", "unsafe", "lost")])
+async def test_a_model_that_is_still_thinking_at_its_limit_is_not_said_to_have_lost_the_prompt(
+        box, monkeypatch, needs, said, verdict, result):
+    real = Server.post
+
+    def thinking(self, path, body):
+        code, answer = real(self, path, body)
+        limit = body.get("options", {}).get("num_predict", 0)
+        if path == "/api/generate" and "first word" in body["prompt"] and limit < needs:
+            answer.update(response=said, thinking="Let me see what is asked of me.", eval_count=limit)
+        return code, answer
+
+    monkeypatch.setattr(Server, "post", thinking)
+    box.ollama.add("thinker", num_ctx=32768)
+    async with box.client() as http:
+        assert (await _measure(http, "thinker"))["status"] == "done"
+        fit = (await _row(http, "thinker"))["fitness"]
+    assert (fit["verdict"], fit["context"]["result"]) == (verdict, result), fit
+
+
+async def test_a_model_that_lm_studio_loads_for_the_measurement_is_filled_to_the_window_it_then_names(box, monkeypatch):
+    real = Server.post
+
+    def loads(self, path, body):
+        self.models[body["model"]].loaded = self.models[body["model"]].loaded or 32768
+        return real(self, path, body)
+
+    monkeypatch.setattr(Server, "post", loads)
+    box.lm.add("asleep")
+    async with box.client() as http:
+        assert (await _measure(http, "asleep", "lm-studio"))["status"] == "done"
+        fit = (await _row(http, "asleep", "lm-studio"))["fitness"]
+    assert (fit["verdict"], fit["context"]["reported"], fit["context"]["measured"]) == ("ok", 32768, 32768)
 
 
 async def test_a_model_that_was_measured_here_fits_whatever_the_sum_says(box):

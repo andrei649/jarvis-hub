@@ -40,7 +40,7 @@ export function useMeasurement(done: () => void) {
   useEffect(() => {
     if (!running) return undefined;
     const timer = window.setInterval(() => {
-      read().catch((err) => setError(refusalReason(err, 'hub unavailable')));
+      read().then(() => setError('')).catch((err) => setError(refusalReason(err, 'hub unavailable')));
     }, POLL_MS);
     return () => window.clearInterval(timer);
   }, [running, read]);

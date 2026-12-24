@@ -81,8 +81,9 @@ class Facts:
 
 @dataclass(frozen=True)
 class LocalFit:
-    """The local half of a model choice, for ``selection_guards``. ``server`` "" means either;
-    ``floor`` and ``num_ctx`` are set when the same write changes those settings."""
+    """The local half of a model choice, for ``selection_guards``. ``server`` "" means the
+    saved ``llm.backend_type``, "auto" either server; ``floor`` and ``num_ctx`` are set when the
+    same write changes those settings."""
 
     server: str = ""
     origin: str = ""
@@ -361,8 +362,11 @@ def assess(facts: Facts | None, record: dict | None, *, floor: int | None = None
     if window and window < floor:
         return unsafe("context_below_minimum", f"it runs with a context of {window:,} tokens and Nerva needs at least "
                       f"{floor:,}", _window_remedy(server, floor))
-    # A model that was loaded and measured here fits, whatever the sum says.
-    if facts and current is None and (big := _too_large(facts.origin, facts.size_bytes)):
+    # A model that was loaded and measured here fits, whatever the sum says. One that ran out of
+    # time before it had filled the minimum proved nothing of the kind.
+    proved = current is not None and (current["context"]["result"] != "unfinished"
+                                      or (current["context"].get("measured") or 0) >= floor)
+    if facts and not proved and (big := _too_large(facts.origin, facts.size_bytes)):
         return unsafe("model_too_large", *big)
     if current is None:
         if stale:
@@ -374,17 +378,20 @@ def assess(facts: Facts | None, record: dict | None, *, floor: int | None = None
     if context["result"] == "unfinished" and works < floor:
         return {**out, "code": "measurement_unfinished", "remedy": "Free the computer and measure it again",
                 "reason": "The measurement ran out of time before it had filled the smallest context Nerva needs"}
+    if context["result"] == "unanswered" and works < floor:
+        return {**out, "code": "measurement_unanswered", "remedy": "Measure it again, or turn its thinking off in the server",
+                "reason": "The model was still thinking when its answer had to end, so nothing is known of its context"}
     if context["result"] == "worked" and works < floor:
         # The server names no window, and the owner asks for more now than was filled then.
         return {**out, "code": "measured_below_minimum", "remedy": "Measure it again",
                 "reason": f"It was measured with {works:,} tokens of context, less than the {floor:,} asked for now"}
     if works < floor or context["result"] in ("cut", "refused"):
-        said = f"{window or context.get('reported') or floor:,}"
+        said = window or context.get("reported")
+        full = (f"the server reports a context of {said:,} tokens, but {{}} a prompt that fills it" if said
+                else f"the server {{}} a prompt of {context.get('tried') or floor:,} tokens")
         reason = {
-            "cut": f"the server reports a context of {said} tokens, but dropped part of a prompt that fills it: "
-                   f"{works:,} tokens really work",
-            "refused": f"the server reports a context of {said} tokens, but refused a prompt that fills it: "
-                       f"{works:,} tokens really work",
+            "cut": f"{full.format('dropped part of')}: {works:,} tokens really work",
+            "refused": f"{full.format('refused')}: {works:,} tokens really work",
         }.get(context["result"], f"it lost part of a prompt of {context.get('tried') or floor:,} tokens: "
                                  f"{works:,} tokens really work")
         if works < floor:
@@ -393,6 +400,7 @@ def assess(facts: Facts | None, record: dict | None, *, floor: int | None = None
                   else f"Reload it in LM Studio with a context length of {works:,}")
         return unsafe("context_not_usable", reason, remedy + ", and measure it again")
     partly = {"unfinished": "the measurement ran out of time before it had filled the whole window",
+              "unanswered": f"in a prompt of {context.get('tried') or 0:,} tokens it was still thinking when its answer had to end",
               "lost": f"in a prompt of {context.get('tried') or 0:,} tokens it lost one of two words"}.get(context["result"])
     return {**out, "verdict": "ok", "code": "measured_partly" if partly else "measured", "remedy": "",
             "reason": f"{works:,} tokens of context were filled and read back on this computer"
@@ -412,7 +420,7 @@ def _servers(fit: LocalFit) -> tuple[str, ...]:
     """Where the choice would run: the named server, the chosen one, or either in the
     router's own order."""
     if fit.server:
-        return (fit.server,)
+        return SERVERS if fit.server == "auto" else (fit.server,)
     from agents.core import settings_db
 
     try:
@@ -464,10 +472,10 @@ def judge(model: str, fit: LocalFit) -> dict | None:
     floor = TASK_FLOOR if fit.task else (fit.floor or floor_tokens())
     from .local_model_inventory import provider_urls
 
-    if fit.num_ctx and fit.num_ctx < floor:
-        return {**assess(Facts("ollama", "", model, window=fit.num_ctx, window_source="setting"), None, floor=floor),
-                "server": "ollama"}
     for server in _servers(fit):
+        if server == "ollama" and fit.num_ctx and fit.num_ctx < floor:      # LM Studio does not read it
+            return {**assess(Facts("ollama", "", model, window=fit.num_ctx, window_source="setting"), None, floor=floor),
+                    "server": "ollama"}
         origin = _origin(fit.origin or provider_urls(_router())[server])
         seen = _facts.get((server, _named(server, model), fit.num_ctx))
         facts = seen[1] if seen and time.monotonic() - seen[0] < _FACTS_SECONDS else None
@@ -507,10 +515,14 @@ _FILLER = ("The harbour was quiet in the early morning.\n"
            "Rain was expected later in the day.\n"
            "The ferry left with only a few people.\n"
            "Nobody was in a hurry at that hour.\n")
-_ANSWER_TOKENS = 256                # room for a model that thinks before it answers
 _SPEED_TOKENS = 128
 _CALIBRATION_ROUNDS = 12
 _COUNT_SLACK = 0.05
+
+
+def _answer_tokens(size: int) -> int:
+    """Room for a model that thinks before it answers, in a window of *size* tokens."""
+    return max(256, min(1024, size // 16))
 
 
 class MeasurementRefused(RuntimeError):
@@ -531,6 +543,7 @@ class _Answer:
     write_seconds: float | None = None
     load_seconds: float | None = None
     refused: bool = False               # the server said the prompt is too long
+    only_thought: bool = False          # nothing but thinking came back
 
 
 def _seconds(value: Any) -> float | None:
@@ -558,16 +571,20 @@ async def _ask(client: httpx.AsyncClient, facts: Facts, prompt: str, answer_toke
                                  "not enough free memory for it with this context")
     if response.status_code != 200:
         raise MeasurementRefused("server_error", f"{SERVER_LABELS[facts.server]} answered HTTP {response.status_code}")
+    from .base import strip_thinking
+
     try:
         data = response.json()
         if facts.server == "ollama":
             return _Answer(f"{data.get('response') or ''} {data.get('thinking') or ''}",
                            _number(data.get("prompt_eval_count")), _number(data.get("eval_count")), seconds,
                            _seconds(data.get("prompt_eval_duration")), _seconds(data.get("eval_duration")),
-                           _seconds(data.get("load_duration")))
+                           _seconds(data.get("load_duration")),
+                           only_thought=not strip_thinking(data.get("response") or "").strip())
         said, usage = data["choices"][0].get("message") or {}, data.get("usage") or {}
         return _Answer(f"{said.get('content') or ''} {said.get('reasoning_content') or ''}",
-                       _number(usage.get("prompt_tokens")), _number(usage.get("completion_tokens")), seconds)
+                       _number(usage.get("prompt_tokens")), _number(usage.get("completion_tokens")), seconds,
+                       only_thought=not strip_thinking(said.get("content") or "").strip())
     except (ValueError, LookupError, AttributeError, TypeError) as exc:
         raise MeasurementRefused("bad_answer", f"{SERVER_LABELS[facts.server]} sent an answer Nerva cannot read") from exc
 
@@ -588,18 +605,21 @@ def _filled(rounds: int) -> tuple[str, tuple[str, str]]:
 
 
 async def _try_size(client, facts, size: int, per_round: float, fixed: float) -> tuple[str, _Answer]:
-    """Fill *size* tokens, answer included: ``worked``, ``cut``, ``refused`` or ``lost``."""
-    room = size - _ANSWER_TOKENS - fixed - size * 0.01
+    """Fill *size* tokens, answer included: ``worked``, ``cut``, ``refused``, ``lost``, or
+    ``unanswered`` when it was still thinking at the end of its answer."""
+    room = size - _answer_tokens(size) - fixed - size * 0.01
     rounds = max(2, int(room / per_round))
     prompt, words = _filled(rounds)
-    answer = await _ask(client, facts, prompt, _ANSWER_TOKENS)
+    answer = await _ask(client, facts, prompt, _answer_tokens(size))
     if answer.refused:
         return "refused", answer
     sent = fixed + rounds * per_round
     if answer.read is not None and answer.read < sent * (1 - _COUNT_SLACK) - 32:
         return "cut", answer
     said = answer.text.lower()
-    return ("worked" if all(word in said for word in words) else "lost"), answer
+    if all(word in said for word in words):
+        return "worked", answer
+    return ("unanswered" if answer.only_thought and (answer.wrote or 0) >= _answer_tokens(size) else "lost"), answer
 
 
 async def _memory(client, facts: Facts) -> dict:
@@ -630,7 +650,7 @@ def _speed(short: _Answer, long: _Answer) -> dict:
             "clock": "server" if own else "nerva", "load_seconds": round(short.load_seconds or 0, 1) or None}
 
 
-async def _measure(facts: Facts, floor: int, say) -> dict:
+async def _measure(facts: Facts, floor: int, say, router: Any = None) -> dict:
     # A quick reply comes first: it loads the model, so the server can say what it takes.
     async with _client(facts.server, facts.url, CONTEXT_LIMIT_SECONDS) as client:
         say("speed")
@@ -644,6 +664,9 @@ async def _measure(facts: Facts, floor: int, say) -> dict:
             raise MeasurementRefused("not_counted", f"{SERVER_LABELS[facts.server]} did not say how many tokens it read, "
                                      "or the model has almost no context, so a dropped part could not be noticed")
         reported = facts.window or memory.pop("window", None)
+        if not reported:                    # LM Studio names the window once the model is loaded: now
+            loaded = await read_facts(facts.server, facts.model, router=router, force_refresh=True)
+            reported = loaded.window if loaded else None
         if reported and facts.max_window:
             reported = min(reported, facts.max_window)
         # One round, the two words, the question and what the model's own template adds.
@@ -700,7 +723,7 @@ async def measure(server: str, model: str, *, router: Any = None, say=lambda *_:
     if facts is None:
         raise MeasurementRefused("not_available", f"{SERVER_LABELS[server]} does not list a local model named {model}")
     try:
-        found = await _measure(facts, floor_tokens(), say)
+        found = await _measure(facts, floor_tokens(), say, router)
     except TimeoutError as exc:
         raise MeasurementRefused("out_of_time", f"The first answer took more than {SPEED_LIMIT_SECONDS / 60:.0f} "
                                  "minutes") from exc

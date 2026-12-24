@@ -73,6 +73,19 @@ describe('a local model is measured on this computer', () => {
     expect(screen.getByText(WHY)).toBeTruthy();
   });
 
+  it('gives Stop back after one failed look at the hub', async () => {
+    render(<LMStudioPanel />);
+    await settle();
+    await press(screen.getByRole('button', { name: 'measure' }));
+    const hub = globalThis.fetch;
+    globalThis.fetch = vi.fn(() => Promise.reject(new Error('offline'))) as unknown as typeof fetch;
+    await settle(2000);
+    expect(screen.queryByRole('button', { name: 'Stop' })).toBeNull();
+    globalThis.fetch = hub;
+    await settle(2000);
+    expect(screen.getByRole('button', { name: 'Stop' })).toBeTruthy();
+  });
+
   it('stops a measurement and says that nothing was saved', async () => {
     render(<LMStudioPanel />);
     await settle();
