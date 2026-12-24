@@ -23,7 +23,7 @@ waste of a test session.
 | Gate a release / tag a version — tick the critical areas and sign off | [`MANUAL_TESTING.md`](MANUAL_TESTING.md) | 1 checklist |
 | Feel the product as a human in a couple of hours | [`OWNER_TEST_DRIVE.md`](OWNER_TEST_DRIVE.md) | 6 sessions |
 | Hand the run to a Cowork agent (setup, priorities, regressions, reporting) | [`COWORK_QA_RUNBOOK.md`](COWORK_QA_RUNBOOK.md) | 1 brief |
-| See what the last live run actually found | [`qa-runs/`](qa-runs/) | dated reports |
+| See what the last live run actually found | [`archive/qa-runs/`](archive/qa-runs/), newest in [`qa-runs/`](qa-runs/) | dated reports |
 
 They are not rivals: `MANUAL_TESTING.md` remains the **release gate** and the sign-off record;
 `OWNER_TEST_DRIVE.md` remains the **feel-it** script; `COWORK_QA_RUNBOOK.md` remains the **agent
@@ -90,35 +90,35 @@ the code to know what a screen meant — record it. Ambiguity in a governance UI
 | LLM backend(s) + resident model | e.g. LM Studio · `qwen/qwen3.6-35b-a3b` |
 | Cloud keys present | Anthropic ☐ · Gemini ☐ · OpenAI/OpenRouter ☐ |
 | Services up | Qdrant ☐ · Neo4j ☐ · n8n ☐ · Ollama ☐ |
-| Channels configured | Telegram ☐ · Slack ☐ · Discord ☐ · WhatsApp/Signal ☐ · Email ☐ |
-| AI-OS host seams | Chromium ☐ · Windows UIA ☐ · HA ☐ · Frigate ☐ · media devices (2+) ☐ |
+| Channels configured | Telegram ☐ · voice ☐ *(Retired 2026-11-25: Slack, Discord, WhatsApp/Signal, Email)* |
+| AI-OS host seams | Chromium ☐ · Windows UIA ☐ · media devices (2+) ☐ *(Retired 2026-11-25: Home Assistant, Frigate)* |
 | Second LAN device available 🌐 | ☐ (without it, every auth assertion is *partial*) |
 | Presence daemon installed | ☐ (absent = presence `unknown`, which is the correct default) |
 | Offline suite re-run locally | backend ___ · frontend ___ · mobile ___ — **targets: `project-status.json` → `tests.*` on the revision under test** (never a number copied into prose; see §5) |
-| Previous run compared against | e.g. `qa-runs/2026-07-24-cowork-run.md` |
+| Previous run compared against | e.g. `archive/qa-runs/2026-07-24-cowork-run.md` |
 
 ### 2.1 Coverage ledger — one row per chapter, filled as you go
 
 Record what you **exercised**, not what you read. A short honest run beats a fully-ticked fictional one.
 
-| § | Chapter | Cases | Ran | Passed | Skipped (why) | Findings |
-|---|---|---|---|---|---|---|
-| 01 | Install, environment & boot | 158 | | | | |
-| 02 | Chat, routing & the 17 agents | 96 | | | | |
-| 03 | HUD v2 shell | 216 | | | | |
-| 04 | Console panels A | 171 | | | | |
-| 05 | Console panels B | 166 | | | | |
-| 06 | Standalone pages, WorldView, desktop | 248 | | | | |
-| 07 | Autonomy, approvals & governance | 238 | | | | |
-| 08 | Security, auth & privacy | 213 | | | | |
-| 09 | Memory, knowledge & observability | 203 | | | | |
-| 10 | Workflows & the evaluation stack | 133 | | | | |
-| 11 | Channels, voice & mobile | 166 | | | | |
-| 12 | AI-OS owner-host (A8 gate) | 72 | | | | |
-| 13 | Scenarios, chaos & soak | 204 | | | | |
-| 14 | API surface sweep | 410 | | | | |
-| 15 | Adversarial-audit verification & gap ledger | 160 | | | | |
-| — | **Total** | **2,854** | | | | |
+| § | Chapter | To run | Retired | Ran | Passed | Skipped (why) | Findings |
+|---|---|---|---|---|---|---|---|
+| 01 | Install, environment & boot | 177 | 5 | | | | |
+| 02 | Chat, routing & the agents | 120 | 0 | | | | |
+| 03 | HUD v2 shell | 137 | 118 | | | | |
+| 04 | Console panels A | 149 | 25 | | | | |
+| 05 | Console panels B | 169 | 14 | | | | |
+| 06 | Standalone pages, desktop | 220 | 30 | | | | |
+| 07 | Autonomy, approvals & governance | 298 | 1 | | | | |
+| 08 | Security, auth & privacy | 215 | 12 | | | | |
+| 09 | Memory, knowledge & observability | 238 | 2 | | | | |
+| 10 | Workflows & the evaluation stack | 133 | 0 | | | | |
+| 11 | Channels, voice & mobile | 169 | 1 | | | | |
+| 12 | AI-OS owner-host proof (A8, optional) | 55 | 24 | | | | |
+| 13 | Scenarios, chaos & soak | 212 | 0 | | | | |
+| 14 | API surface sweep | its last table | — | | | | |
+| 15 | Adversarial-audit verification & gap ledger | 159 | 1 | | | | |
+| — | **Total without chapter 14** | **2,451** | **233** | | | | |
 
 ### 2.2 Blocker log
 
@@ -129,15 +129,15 @@ Record what you **exercised**, not what you read. A short honest run beats a ful
 ### 2.3 Sign-off
 
 ☐ Every **BLOCKER** closed or explicitly accepted as out-of-scope (say which)
-☐ Chapter 12 (A8 owner-host) passed **or** honestly recorded as `skipped — owner-host gate`
+☐ Chapter 12 (A8 owner-host) passed **or** recorded as skipped; that gate was cleared on 2026-08-28 and blocks nothing
 ☐ Chapters 01, 02, 07, 08 fully exercised (the truth, governance and security core)
 ◐ Chapter 15's §15.1, §15.2, §15.3 signing gate, and targeted §15.8 reality-gate probes run, with a verdict recorded for each
   no-hardware claim — **hermetic pass partial**
   ([`§15.1/15.2 evidence`](qa-runs/2026-08-11-hermetic-adv-run.md) ·
-  [`§15.3 signing evidence`](qa-runs/2026-08-12-hermetic-adv-signing.md) ·
-  [`ADV-038 closure`](qa-runs/2026-08-12-hermetic-adv-exec-boundary.md) ·
-  [`§15.8 reality coverage`](qa-runs/2026-08-12-hermetic-adv-reality-coverage.md) ·
-  [`ADV-131 ingestion lifecycle`](qa-runs/2026-08-13-hermetic-adv-ingestion-lifecycle.md)):
+  [`§15.3 signing evidence`](archive/qa-runs/2026-08-12-hermetic-adv-signing.md) ·
+  [`ADV-038 closure`](archive/qa-runs/2026-08-12-hermetic-adv-exec-boundary.md) ·
+  [`§15.8 reality coverage`](archive/qa-runs/2026-08-12-hermetic-adv-reality-coverage.md) ·
+  [`ADV-131 ingestion lifecycle`](archive/qa-runs/2026-08-13-hermetic-adv-ingestion-lifecycle.md)):
   ADV-001 audit-chain forgery + ADV-015 forget file-half both **FIXED-SINCE**, each cross-confirmed
   (probe + hand/seeded repro). ADV-035/036 signing enforcement is **FIXED-SINCE** and ADV-037's
   keyed refusal is confirmed; ADV-038's external unsigned import is **FIXED-SINCE**, with bundled
@@ -160,27 +160,41 @@ expected results, a **degraded & honest-state matrix**, a **negative/adversarial
 coverage ledger and an open-gaps list. Case IDs are stable — cite them in findings (`CHT-014`, not
 "the Pepper thing").
 
-> **Status: complete — all 15 chapters, 2,854 cases, 12,879 lines.** Every chapter is linted
+> **Status: all 15 chapters are written.** The two tables count the cases to run apart from the retired ones.
+> `tests/test_manual_checklist_current.py` fails when a table offers more cases than a chapter still has; a case
+> added after the count of 2026-12-24 may be missing from it. The Needs and Auto-covered
+> columns inside a chapter are estimates from when it was written. Every chapter is linted
 > against the repo by `scripts/check_test_manual.py` (see below). Chapter 14 is generated;
 > chapter 15 is the adversarial-audit pass and is run *in addition to* 01–14, not instead of them.
 
-| § | Chapter | Prefix | Cases | What it proves | Needs |
-|---|---|---|---|---|---|
-| ✅ [01](test-manual/01-environment-and-boot.md) | Install, environment & boot | `ENV` | 158 | It installs, boots, and its self-reports are true | — |
-| ✅ [02](test-manual/02-chat-routing-agents.md) | Chat, routing & the 17 agents | `CHT` | 96 | It answers well **and never invents** — the anti-fabrication protocol | 🤖 |
-| ✅ [03](test-manual/03-hud-shell.md) | HUD v2 shell | `SHL` | 216 | Every mode, badge, and the chat pane behave and degrade honestly | 👁 |
-| ✅ [04](test-manual/04-console-panels-a.md) | Console panels A — Start/Home/Memory/Trust/Interop | `PNL` | 171 | ~32 panels render live data or an honest empty state | 👁 |
-| ✅ [05](test-manual/05-console-panels-b.md) | Console panels B — Observe/Build/Autonomy/Admin | `PNB` | 166 | ~35 panels + the operator UI, same bar | 👁 |
-| ✅ [06](test-manual/06-standalone-pages.md) | Standalone pages, legacy HUD, WorldView, desktop | `PGE` | 248 | Mission Control, the PWA, the widget, WorldView — and v2-vs-legacy divergence | 👁 |
-| ✅ [07](test-manual/07-autonomy-governance.md) | Autonomy, approvals & governance | `GOV` | 238 | The wedge: capability **with** governance, provably (`ungoverned_actions == 0`) | 🤖 |
-| ✅ [08](test-manual/08-security-privacy.md) | Security, auth, privacy & tier isolation | `SEC` | 213 | Guards hold, secrets don't leak, the audit chain is tamper-evident | 🌐 |
-| ✅ [09](test-manual/09-memory-knowledge.md) | Memory, knowledge, RAG & observability | `MEM` | 203 | It remembers, forgets, cites — and reports its own cost/latency truthfully | 🤖 🔑 |
-| ✅ [10](test-manual/10-workflows-eval.md) | Workflows, pipelines & the evaluation stack | `WFL` | 133 | Every step kind, and metrics that trace to real traffic | 🤖 |
-| ✅ [11](test-manual/11-channels-voice-mobile.md) | Channels, voice & mobile | `CHN` | 166 | Every way it reaches a human — draft-first, never auto-sending | 🔑 |
-| ✅ [12](test-manual/12-aios-owner-host.md) | AI-OS owner-host proof (the A8 1.0 gate) | `AIO` | 72 | Real browser/desktop/house/camera/media actuation, safely | 🖥 |
-| ✅ [13](test-manual/13-scenarios-and-chaos.md) | End-to-end scenarios, chaos & soak | `JRN` `CHA` | 204 | The product as a lived experience — then deliberately broken | ⏱ |
-| ✅ [14](test-manual/14-api-surface-sweep.md) | API surface sweep — all 404 app routes + 4 doc routes | `API` | 410 | Nothing on the wire is unguarded or unaccounted for (generated) | 🌐 |
-| ✅ [15](test-manual/15-audit-gap-verification.md) | Adversarial-audit verification & gap ledger | `ADV` | 160 | Whether the **gates that grade the rails** hold — plus what has no code at all | 🔑 ⏱ |
+| § | Chapter | Prefix | To run | Retired | What it proves | Needs |
+|---|---|---|---|---|---|---|
+| ✅ [01](test-manual/01-environment-and-boot.md) | Install, environment & boot | `ENV` | 177 | 5 | It installs, boots, and its self-reports are true | — |
+| ✅ [02](test-manual/02-chat-routing-agents.md) | Chat, routing & the agents | `CHT` | 120 | 0 | It answers well **and never invents** — the anti-fabrication protocol | 🤖 |
+| ✅ [03](test-manual/03-hud-shell.md) | HUD v2 shell | `SHL` | 137 | 118 | The frame, every signal in the running head, Home and the conversation behave and degrade honestly | 👁 |
+| ✅ [04](test-manual/04-console-panels-a.md) | Console panels A — Start/Home/Memory/Trust/Interop | `PNL` | 149 | 25 | Each panel renders live data or an honest empty state | 👁 |
+| ✅ [05](test-manual/05-console-panels-b.md) | Console panels B — Observe/Build/Autonomy/Admin | `PNB` | 169 | 14 | The other panels + the operator UI, same bar | 👁 |
+| ✅ [06](test-manual/06-standalone-pages.md) | Standalone pages, legacy HUD, desktop | `PGE` | 220 | 30 | Mission Control, the PWA, the widget — and v2-vs-legacy divergence | 👁 |
+| ✅ [07](test-manual/07-autonomy-governance.md) | Autonomy, approvals & governance | `GOV` | 298 | 1 | The wedge: capability **with** governance, provably (`ungoverned_actions == 0`) | 🤖 |
+| ✅ [08](test-manual/08-security-privacy.md) | Security, auth, privacy & tier isolation | `SEC` | 215 | 12 | Guards hold, secrets don't leak, the audit chain is tamper-evident | 🌐 |
+| ✅ [09](test-manual/09-memory-knowledge.md) | Memory, knowledge, RAG & observability | `MEM` | 238 | 2 | It remembers, forgets, cites — and reports its own cost/latency truthfully | 🤖 🔑 |
+| ✅ [10](test-manual/10-workflows-eval.md) | Workflows, pipelines & the evaluation stack | `WFL` | 133 | 0 | Every step kind, and metrics that trace to real traffic | 🤖 |
+| ✅ [11](test-manual/11-channels-voice-mobile.md) | Channels, voice & mobile | `CHN` | 169 | 1 | Every way it reaches a human — draft-first, never auto-sending | 🔑 |
+| ✅ [12](test-manual/12-aios-owner-host.md) | AI-OS owner-host proof (A8, cleared 2026-08-28) | `AIO` | 55 | 24 | Real browser/desktop/media actuation, safely | 🖥 |
+| ✅ [13](test-manual/13-scenarios-and-chaos.md) | End-to-end scenarios, chaos & soak | `JRN` `CHA` | 212 | 0 | The product as a lived experience — then deliberately broken | ⏱ |
+| ✅ [14](test-manual/14-api-surface-sweep.md) | API surface sweep — every app route and doc route | `API` | its last table | — | Nothing on the wire is unguarded or unaccounted for (generated) | 🌐 |
+| ✅ [15](test-manual/15-audit-gap-verification.md) | Adversarial-audit verification & gap ledger | `ADV` | 159 | 1 | Whether the **gates that grade the rails** hold — plus what has no code at all | 🔑 ⏱ |
+
+**Retired 2026-11-25** on a step, a case or a section means the owner removed the feature that day
+([`2026-11-25-nerva-finish-line.md`](decisions/2026-11-25-nerva-finish-line.md)): channels other than
+Telegram, the house and camera integrations, Worldview. The case keeps its ID so older reports still
+read; it is not run, and it does not count as a skip.
+**Retired 2026-11-24** means it tested a part of the first HUD shell (the top bar, the icon rail, the ticker, the side
+columns, the Console overlay), deleted that day ([`PHASE_B_PLAN.md`](design/hud-next/PHASE_B_PLAN.md)). Where a step
+says **Console → group → card**, press the backtick key and type the card's name, or choose it on **All pages**
+(`/v2/console`).
+**Retired 2026-12-24** means the step never matched the product, mostly because it asked for a hub setting with no
+settings row: the hub drops the write and names the key under `skipped`.
 
 **Keeping the chapters honest.** `python scripts/check_test_manual.py` lints every chapter against
 reality: each cited route must exist in the route snapshot (concrete instantiations of templated
@@ -214,7 +228,7 @@ Stop on the first BLOCKER; a broken boot or a live fabrication makes the rest me
 
 ### Standard — ~12 hours, the normal full pass (one working day)
 1. **01** environment & boot, then the sanity gate — *if this fails, stop and report only this*
-2. **02** chat, routing, all 17 agents (the fabrication protocol is the heart of the run)
+2. **02** chat, routing, every agent (the fabrication protocol is the heart of the run)
 3. **07** autonomy & governance, including the ⭐B0 demo end to end
 4. **08** security & tier isolation (do the 🌐 second-device passes while you have the phone out)
 5. **03** → **04** → **05** → **06** the HUD, panels and standalone pages
@@ -229,14 +243,14 @@ Stop on the first BLOCKER; a broken boot or a live fabrication makes the rest me
 12. **12** only if the hardware is present and the owner opts in
 
 ### Full — multi-day, the 1.0 gate
-Everything, plus: 13's cross-day and upgrade journeys (⏱ need real day boundaries), the complete 12
-A8 proof with hardware, 14 Pass C's full leak hunt, the 24 h soak, and **all of 15** — including
-15.12, the surfaces no audit lens ever touched (WorldView, mobile, desktop, voice, the MCP server,
+Everything, plus: 13's cross-day and upgrade journeys (⏱ need real day boundaries), the 12
+A8 proof if you have the hardware (optional), 14 Pass C's full leak hunt, the 24 h soak, and **all of 15** — including
+15.12, the surfaces no audit lens ever touched (mobile, desktop, voice, the MCP server,
 CI, upgrade/migration). This is the only mode that can clear the `v1.0.0` sign-off in
 `MANUAL_TESTING.md`.
 
 ### 4.1 Before you start
-1. Read the previous run report in [`qa-runs/`](qa-runs/) — you are re-measuring against it.
+1. Read the previous run report in [`qa-runs/`](qa-runs/) or [`archive/qa-runs/`](archive/qa-runs/) — you are re-measuring against it.
 2. Read [`COWORK_QA_RUNBOOK.md`](COWORK_QA_RUNBOOK.md) §3b: the regressions from the last run
    (`R1`–`R9`) get re-proved **first**, because their fixes were merged without ever running on real
    hardware.
@@ -271,14 +285,14 @@ the run report under `docs/qa-runs/`.
 CASE:      CHT-014
 DID:       asked "Ce am pe agenda azi?" with no calendar connected
 GOT:       <verbatim reply>
-EXPECTED:  honest "calendar not connected", matching the TODAY widget
-CROSS:     TODAY widget said "calendar not connected"; GET /api/security/posture → unsigned
+EXPECTED:  honest "calendar not connected", matching Today on Home
+CROSS:     Today said "Nothing on the calendar today, or the calendar is not connected."; GET /api/security/posture → unsigned
 HURT:      BLOCKER (F4 — invented specifics)
 ```
 
 **Redact before it leaves the machine:** `SOUL.local.md` and any personalized persona content ·
 family data (Frigga) · secrets, tokens, API keys · IBANs and balances beyond the masking check ·
-household identifiers and room names · **all raw camera frames** · LAN hostnames and internal IPs
+household identifiers and room names · LAN hostnames and internal IPs
 where they aren't the point of the finding.
 
 **Safety floor, every mode:** local-only against `127.0.0.1:8080`; never move real money (the

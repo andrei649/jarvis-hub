@@ -27,6 +27,15 @@
 > exploratory work — budget a half-day and stop when you stop finding things, recording where you
 > stopped. The probe tool (below) collapses the nine source-level reproductions to about 30 seconds.
 
+> **Retired 2026-11-24**: the first HUD shell was deleted that day (`docs/design/hud-next/PHASE_B_PLAN.md`), and
+> with it the Console overlay. Each panel is a page now. Where a step says **Console → group → CARD**, press the
+> backtick key, type the card's name and press Enter, or choose it on **All pages** (`/v2/console`).
+
+> **Retired 2026-11-25** on a case means it tested something the owner removed that day
+> (`docs/decisions/2026-11-25-nerva-finish-line.md`),
+> here the Worldview bridge and the house adapter.
+> The case is kept for older run reports; skip it.
+
 ---
 
 ## 15.0 How to run this chapter
@@ -503,7 +512,7 @@ owner who did harden.
 - **Expected:** the unsigned external marker does not appear; the skill remains visible with `sandboxed=true` and no loaded module. Repository-bundled behavior is unchanged, and a keyed external skill may load in-process. Marketplace extraction stamps external provenance and discards any package-supplied owner-approval marker. Bundled-root links/junctions remain external; approval fingerprints all relevant nested source/artifact bytes; execution uses the validated snapshot; missing/corrupt live registry state denies; and concurrent store instances/processes merge approvals under a shared lock.
 - **FAIL if:** unsigned owner/imported/marketplace code reaches `exec_module`, or if the boundary disables repository-bundled skills. Treat either result as a **BLOCKER**.
 - **CROSS:** `POST /api/skills/marketplace/install-zip` (admin) — does the HTTP path reach the same loader? Check before claiming remote reachability.
-- **Evidence:** [`2026-08-12 ADV-038 execution-boundary run`](../qa-runs/2026-08-12-hermetic-adv-exec-boundary.md). SEC-B8 remediation tests additionally cover discovery-root junctions, nested artifact drift, check-to-exec swaps, live registry loss/corruption, and concurrent merge behavior.
+- **Evidence:** [`2026-08-12 ADV-038 execution-boundary run`](../archive/qa-runs/2026-08-12-hermetic-adv-exec-boundary.md). SEC-B8 remediation tests additionally cover discovery-root junctions, nested artifact drift, check-to-exec swaps, live registry loss/corruption, and concurrent merge behavior.
 - **Residual:** approval rows and their lock file are not pruned/revoked automatically when a skill is removed. They cannot authorize missing or changed bytes, but recreating identical bytes at the same canonical path remains approved until an explicit lifecycle/revoke follow-up is implemented.
 
 #### ADV-039 — What tier can reach the installer?  🌐
@@ -715,7 +724,7 @@ reproduced it with the real router on a turn targeting two agents where one is p
 `learning.record calls: [('stark','local'), ('athena','local')]` and `locality(): local_pct 100`.
 
 Scope, corrected: the HUD's **streaming** path is unaffected (it selects the backend inside the
-per-agent loop). Mis-attribution is confined to `handle_input` callers — Telegram, Discord, voice,
+per-agent loop). Mis-attribution is confined to `handle_input` callers — Telegram, voice,
 `/chat`, MCP, rooms, webhooks, eval, workflows.
 
 #### ADV-059 — Reproduce the scalar collapse  🤖
@@ -749,7 +758,7 @@ per-agent loop). Mis-attribution is confined to `handle_input` callers — Teleg
 - **Surface:** `agents/core/orchestrator.py`
 - **Why it matters:** turns "some callers" into a list the owner can act on.
 - **Steps:** grep every caller of `handle_input` (as opposed to `handle_input_stream`).
-- **Expected:** a concrete list — the audit names Telegram, Discord, voice, `/chat`, MCP, rooms, webhooks, eval, workflows.
+- **Expected:** a concrete list — the audit names Telegram, voice, `/chat`, MCP, rooms, webhooks, eval, workflows.
 - **FAIL if:** your list is longer → report yours.
 - **CROSS:** each caller's module.
 - **Evidence:** the grep output.
@@ -800,7 +809,7 @@ per-agent loop). Mis-attribution is confined to `handle_input` callers — Teleg
 - **Evidence:** the two lists.
 
 #### ADV-068 — Live: does the privacy dashboard show the same wrong number?  👁
-- **Surface:** Console → the privacy/locality surface · `frontend/src/gap.tsx`
+- **Surface:** **Local route** in the running head
 - **Why it matters:** the HUD is where the owner forms a belief.
 - **Steps:** after ADV-059, look at the locality display.
 - **Expected:** it shows whatever the API says.
@@ -977,7 +986,7 @@ Three cost endpoints are wired and all green-looking.
 - **Evidence:** the ledger scope plus the metric.
 
 #### ADV-085 — Does any HUD surface promise cost tracking?  👁
-- **Surface:** the Console cost/APM panels · `frontend/src/gap.tsx`
+- **Surface:** Home › Usage and cost, Observe › Performance
 - **Why it matters:** a panel titled "cost" showing 0.00 is a stronger claim than an empty endpoint.
 - **Steps:** find every cost display; screenshot each after real traffic.
 - **Expected:** an inventory with each one's honesty grade.
@@ -1009,12 +1018,12 @@ build a gate, watch it go green, write the green into `STATUS.md`. This section 
 - **Expected:** the probe reports implementation resolution; a nonexistent actuator fails closed; a green result names the resolved implementation in evidence metadata.
 - **FAIL if:** a missing implementation still passes or the green evidence cannot identify what it certified.
 - **CROSS:** ADV-088's import-blocking run — that is the empirical half.
-- **Evidence:** fixed by PR #897; cross-confirmed in the [ADV-098 coverage run](../qa-runs/2026-08-12-hermetic-adv-reality-coverage.md).
+- **Evidence:** fixed by PR #897; cross-confirmed in the [ADV-098 coverage run](../archive/qa-runs/2026-08-12-hermetic-adv-reality-coverage.md).
 
 #### ADV-088 — Block the actuator imports; the pack still passes  ⏱
 - **Surface:** `agents/core/observability/reality_harness.py`
 - **Why it matters:** the skeptic went further than the original finding, and this is the step that makes it undeniable.
-- **Steps:** install a `sys.meta_path` blocker that raises on import of the payments, node-mesh, house-actuation, call-broker and desktop-operator modules; run the action reality cases.
+- **Steps:** install a `sys.meta_path` blocker that raises on import of the payments, node-mesh, call-broker and desktop-operator modules; run the action reality cases.
 - **Expected:** the same pass and promote counts as without the blocker.
 - **FAIL if:** confirmed → the criterion measures nothing about actuators. Record the exact counts both ways.
 - **CROSS:** ADV-087's static reading. Static + empirical is the two-source rule satisfied.
@@ -1030,7 +1039,7 @@ build a gate, watch it go green, write the green into `STATUS.md`. This section 
 - **Evidence:** all three.
 
 #### ADV-090 — The real packs are marked not-promotable, and that was the honest call  ⏱
-- **Surface:** `agents/core/observability/operator_reality.py` · `agents/core/observability/house_reality.py`
+- **Surface:** `agents/core/observability/operator_reality.py` · `agents/core/observability/media_reality.py`
 - **Why it matters:** fairness, and it sharpens the finding: the owner refused to let the *real* packs promote while the stub-handler case promotes the same capability ids.
 - **Steps:** read the metadata on the real packs — `promotable` and `live_owner_validation`.
 - **Expected:** not promotable; live owner validation required.
@@ -1108,7 +1117,7 @@ build a gate, watch it go green, write the green into `STATUS.md`. This section 
 - **Expected:** `PENDING_VERIFY` exactly equals the computed gap IDs, with a reason for each. On current `main`: 94 records, 93 proof-eligible, 133 cases, 0 gaps.
 - **FAIL if:** the computed gap IDs differ from `PENDING_VERIFY`, or any malformed binding is accepted as coverage.
 - **CROSS:** `GET /api/metrics/capabilities` (open).
-- **Evidence:** [2026-08-12 hermetic ADV reality-coverage run](../qa-runs/2026-08-12-hermetic-adv-reality-coverage.md).
+- **Evidence:** [2026-08-12 hermetic ADV reality-coverage run](../archive/qa-runs/2026-08-12-hermetic-adv-reality-coverage.md).
 
 #### ADV-099 — The route-auth matrix is the counter-example — verify it  ⏱
 - **Surface:** `tests/_snapshots/route_auth.json` · `tests/test_hud_v2_parity.py`
@@ -1237,7 +1246,7 @@ limit. **Not memory exfiltration** — do not report it as such.
 - **Evidence:** the code and the number.
 
 #### ADV-110 — Does the HUD show inbound Telegram provenance?  👁
-- **Surface:** `GET /api/channels/inbox` · Console → Comms
+- **Surface:** `GET /api/channels/inbox` · Connect › Inbox
 - **Why it matters:** an owner who can see "this came from an unpaired stranger" is in a different position from one who cannot.
 - **Steps:** look at how an inbound thread from an unknown sender is labelled.
 - **Expected:** visible provenance and taint.
@@ -1398,8 +1407,8 @@ refutation will re-file the claim. **A REFUTED verdict here is a PASS.**
 
 #### ADV-126 — "Simulators feed fake verdicts into the registry" — REFUTED  ⏱
 - **Surface:** `agents/core/observability/`
-- **Why it matters:** a forced-promotion run promoted nothing; the packs drive the real adapters through a declared host seam, and mutating the real house adapter drops that pack sharply, so drift is loud. Directory placement only.
-- **Steps:** mutate the real house adapter; re-run the house pack; compare pass counts.
+- **Why it matters:** a forced-promotion run promoted nothing; the packs drive the real adapters through a declared host seam, and mutating a real adapter drops its pack sharply, so drift is loud. *(Retired 2026-11-25: the house adapter the audit mutated.)* Directory placement only.
+- **Steps:** mutate the real media director (`agents/core/media_director.py`); re-run the media pack (`tests/test_h29_media_reality.py`); compare pass counts.
 - **Expected:** a large drop.
 - **FAIL if:** the pack stays green → the refutation fails and this becomes a live finding. **Revert the mutation.**
 - **CROSS:** ADV-088 tests the *opposite* property for action capabilities and is expected to reproduce. Both results together are the real picture: the packs drive real adapters, but the action-promotion criterion does not.
@@ -1445,8 +1454,7 @@ refutation will re-file the claim. **A REFUTED verdict here is a PASS.**
 
 ## 15.12 Never measured — the surfaces no lens touched
 
-The audit names these so their absence is not mistaken for a clean bill: **the WorldView Node stack
-and its bridge contract, the mobile and desktop apps, the voice pipeline, the workflow engine, the
+The audit names these so their absence is not mistaken for a clean bill: **the mobile and desktop apps, the voice pipeline, the workflow engine, the
 MCP client and server surfaces including the OAuth path, licensing and vendoring, and the CI
 workflows themselves.** Two July findings need a live network or a browser host and remain unchecked.
 Nothing credential- or hardware-gated could be exercised at all.
@@ -1466,7 +1474,7 @@ The audit flags three as most likely to hide something. Do those first.
 - **Upgrade safety:** a non-empty pre-G35 repo-local `data/` stays watched but is reported as outside authority; export and forget cannot claim completion until the owner resolves it.
 - **Live retention:** the scheduled path clears both the watcher writer and the distinct shared RAG reader, including raw-text embedding keys.
 - **CROSS:** the hermetic proof seeds raw text plus SQLite/JSONL/profile/cache markers, exports every marker, prunes stale roots and verifies a full forget leaves no marker bytes.
-- **Evidence:** [`2026-08-13 hermetic ingestion-lifecycle run`](../qa-runs/2026-08-13-hermetic-adv-ingestion-lifecycle.md).
+- **Evidence:** [`2026-08-13 hermetic ingestion-lifecycle run`](../archive/qa-runs/2026-08-13-hermetic-adv-ingestion-lifecycle.md).
 
 #### ADV-132 — The MCP server surface (flagged: most likely)  🌐 ✅
 - **Verdict:** **CONFIRMED → initial candidate HOLD → owner-authorized remediation implemented; fresh independent review required.** The initial G36 candidate closed route-tool and hidden-skill bypasses, but independent review found that the pre-routing LM Studio lifecycle fast-path was still reachable through `ask_*` without MCP-specific identity/kernel/audit mediation. The owner then explicitly authorized governed LM Studio **and Ollama** lifecycle autonomy; the same run now closes that remaining path without weakening review separation.
@@ -1477,7 +1485,7 @@ The audit flags three as most likely to hide something. Do those first.
 - **No-token proof:** default server mode returns 403; enabled mode with a configured user token returns 401 without the token; unset-token non-local access returns 403. Local-dev read/conversation posture remains available, but mutation still cannot cross the kernel requirement.
 - **CROSS:** a real bound kernel over the default policy records an `mcp.mutating` `queue` delta while the adapter call count stays zero; production-topology evidence also proves an ordinary `ask_jarvis` call changes the dedicated transcript before/after state exactly as inventoried.
 - **Lifecycle CROSS:** hostile tests bind fake controllers behind the production authorization function and prove `kernel → audit → effect` order for LM Studio and Ollama. Missing/wrong identity, non-Jarvis agent, direct MCP context, permission denial, kernel-off/unbound/raising, `DENY`, `QUEUE`, audit failure and invalid model id all leave effect count zero. Ollama start is fixed argv/no-shell; load/unload use only localhost `keep_alive=-1/0`.
-- **Evidence:** [`2026-08-13 hermetic MCP RPC governance run`](../qa-runs/2026-08-13-hermetic-mcp-rpc-governance.md).
+- **Evidence:** [`2026-08-13 hermetic MCP RPC governance run`](../archive/qa-runs/2026-08-13-hermetic-mcp-rpc-governance.md).
 
 #### ADV-133 — Upgrade and migration safety (flagged: most likely)  ⏱ 🖥
 - **Surface:** `agents/core/persistence/migrations.py` · `agents/core/paths.py`
@@ -1497,7 +1505,7 @@ The audit flags three as most likely to hide something. Do those first.
 - **CROSS:** grep the logs after a deliberate failure.
 - **Evidence:** the failure output with the token field visible only as a redaction marker.
 
-#### ADV-135 — The WorldView bridge contract  ⏱
+#### ADV-135 — The WorldView bridge contract  ⏱ — retired 2026-11-25
 - **Surface:** `worldview/` · `agents/core/plugins/worldview.py` · `agents/core/mcp/worldview_write.py`
 - **Why it matters:** an entire stack with a write path into the core, untouched by every lens.
 - **Steps:** identify the bridge's trust boundary. What can the Node side ask the Python side to do, and what validates it?
@@ -1833,20 +1841,20 @@ does not prove it. They get triaged differently.
 
 | § | Cases | Needs | Offline coverage | The payload |
 |---|---|---|---|---|
-| 15.1 Audit chain | 14 (001–014) | 🔑, python shell | ⚠️ single-row test only | The one new break; run it first — every governance claim rests on this log |
-| 15.2 Forget | 20 (015–034) | 🖥 throwaway data root | ❌ | The one finding that hurts a person; ADV-023's diff is the ground truth |
-| 15.3 Skill signing | 12 (035–046) | python shell | ❌ | The exec primitive outranks the hash — do not lead with the crypto |
-| 15.4 Strict-local synthesis | 12 (047–058) | 🤖 🔑 | ❌ (that is the finding) | A hole with no compensating guard, not an active leak; ADV-055 explains why it exists |
-| 15.5 Per-agent identity | 10 (059–068) | 🤖 | ❌ | Streaming is fine; `handle_input` callers are not — a metric that gates a release |
-| 15.6 Honesty badge | 9 (069–077) | 🖥 keyless boot | ⚠️ rendering only | Wrong in both directions, on exactly the plugins it was written for |
-| 15.7 Cost | 9 (078–086) | 🤖 🔑 | ❌ | The risk is the missing cap; the zero dashboard is the symptom |
-| 15.8 Evidence machinery | 16 (087–102) | ⏱ mutation runs | ⚠️ tests pin current behaviour | The systemic finding; ADV-101 is the highest-value exploratory case |
-| 15.9 Telegram | 8 (103–110) | 🔑 🌐 | ⚠️ | Heavily narrowed — report the real residue, not memory exfiltration |
-| 15.10 Doc promises | 10 (111–120) | ⏱ | ❌ | Includes ADV-120: the claims that hold, which a fair report must carry |
-| 15.11 Refuted claims | 10 (121–130) | mixed | ⚠️ | A REFUTED verdict is a PASS; ADV-127 is the methodology lesson |
-| 15.12 Never measured | 16 (131–146) | 🌐 🖥 🔑 ⏱ | ❌ | Exploratory; the three flagged surfaces first; record where you stopped |
-| 15.Y Negative & adversarial | 14 (147–160) | ⏱ | ❌ | Attacks this chapter's own conclusions, including its tooling |
-| **Total** | **160 cases (ADV-001 … ADV-160)** | 🔑 ≈ 16 · 🖥 ≈ 14 · 🤖 ≈ 10 · 🌐 ≈ 7 · ⏱ ≈ 40 | **~9 automated by the probe tool; the rest are live or exploratory** | The offline suite cannot prove any of this, because the offline suite is one of the things under test |
+| 15.1 Audit chain | 14 (ADV-001…014) | 🔑, python shell | ⚠️ single-row test only | The one new break; run it first — every governance claim rests on this log |
+| 15.2 Forget | 20 (ADV-015…034) | 🖥 throwaway data root | ❌ | The one finding that hurts a person; ADV-023's diff is the ground truth |
+| 15.3 Skill signing | 12 (ADV-035…046) | python shell | ❌ | The exec primitive outranks the hash — do not lead with the crypto |
+| 15.4 Strict-local synthesis | 12 (ADV-047…058) | 🤖 🔑 | ❌ (that is the finding) | A hole with no compensating guard, not an active leak; ADV-055 explains why it exists |
+| 15.5 Per-agent identity | 10 (ADV-059…068) | 🤖 | ❌ | Streaming is fine; `handle_input` callers are not — a metric that gates a release |
+| 15.6 Honesty badge | 9 (ADV-069…077) | 🖥 keyless boot | ⚠️ rendering only | Wrong in both directions, on exactly the plugins it was written for |
+| 15.7 Cost | 9 (ADV-078…086) | 🤖 🔑 | ❌ | The risk is the missing cap; the zero dashboard is the symptom |
+| 15.8 Evidence machinery | 16 (ADV-087…102) | ⏱ mutation runs | ⚠️ tests pin current behaviour | The systemic finding; ADV-101 is the highest-value exploratory case |
+| 15.9 Telegram | 8 (ADV-103…110) | 🔑 🌐 | ⚠️ | Heavily narrowed — report the real residue, not memory exfiltration |
+| 15.10 Doc promises | 10 (ADV-111…120) | ⏱ | ❌ | Includes ADV-120: the claims that hold, which a fair report must carry |
+| 15.11 Refuted claims | 10 (ADV-121…130) | mixed | ⚠️ | A REFUTED verdict is a PASS; ADV-127 is the methodology lesson |
+| 15.12 Never measured | 15 (ADV-131…134, 136…146), 1 retired | 🌐 🖥 🔑 ⏱ | ❌ | Exploratory; the three flagged surfaces first; record where you stopped |
+| 15.Y Negative & adversarial | 14 (ADV-147…160) | ⏱ | ❌ | Attacks this chapter's own conclusions, including its tooling |
+| **Total** | **159 to run · 1 retired** | 🔑 ≈ 16 · 🖥 ≈ 14 · 🤖 ≈ 10 · 🌐 ≈ 7 · ⏱ ≈ 40 | **~9 automated by the probe tool; the rest are live or exploratory** | The offline suite cannot prove any of this, because the offline suite is one of the things under test |
 
 ---
 

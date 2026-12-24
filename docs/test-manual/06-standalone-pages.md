@@ -1,16 +1,15 @@
-# 06. Standalone pages, legacy HUD, WorldView & desktop shell
+# 06. Standalone pages, legacy HUD & desktop shell
 
 > **Scope.** Every browser-reachable Nerva surface that is **not** the React v2 Console: the Mission
 > Control cockpit (`GET /mission-control` + `agents/web/mission_control.html`), the Neural Mesh page
 > (`GET /brain` + `agents/web/brain.html`), the **legacy static HUD** served at `GET /v1` from
 > `agents/web/templates/index.html` + `agents/web/static/*.js`, the PWA layer
 > (`/sw.js`, `/static/manifest.json`), the **embeddable chat widget** (`/api/admin/widgets` →
-> `/api/widget/{token}`), the **WorldView** 4D stack (`worldview/`) together with the HUD's world
-> surfaces (`frontend/src/modes_world.tsx`, `world_app.tsx`) and the Signal Layer at `:8787`, and the
+> `/api/widget/{token}`), and the
 > **Tauri desktop shell** (`desktop/src-tauri`) + the PyO3 crate (`rust/jarvis_native`). It also owns a
 > deliberate, novel **legacy-vs-v2 divergence sweep** (§06.8) — run 1's false kill-switch alarm was
 > exactly a `tools.js`-vs-v2-bundle divergence, and this section makes that class of bug systematic.
-> **Deliberately left to siblings:** the v2 Console's own modes, panels and chat (nav rail, Projects,
+> **Deliberately left to siblings:** the pages of the React HUD (its frame, panels and chat, Projects,
 > Trust, Activity timeline), agent chat quality / fabrication grading, the mobile Expo app, autonomy
 > semantics, and the AI-OS host operators. Where a check here touches those, it does so only as a
 > **cross-validation source** and cross-references by section number.
@@ -19,16 +18,21 @@
 > `START.bat`); Chrome/Chromium with DevTools; `curl` + `python -m json.tool`. Model backend and
 > external services are **optional** — most of this section is specifically about what these pages show
 > when they are absent. Two token values you will set and unset repeatedly: `JARVIS_ADMIN_TOKEN` and
-> `JARVIS_USER_TOKEN`. For §06.11 you additionally need Docker + Node (`worldview/quickstart.sh`); for
-> §06.12 the Rust/Tauri toolchain (most of §06.12 is designed to run *without* it).
+> `JARVIS_USER_TOKEN`. For
+> §06.12 you additionally need the Rust/Tauri toolchain (most of §06.12 is designed to run *without* it).
 >
 > **Time.** ~4 h 30 m end to end for one tester: 20 m §06.1 · 50 m §06.2–06.5 · 25 m §06.6 ·
-> 40 m §06.7 · 35 m §06.8 · 30 m §06.9 · 20 m §06.10 · 55 m §06.11 (mostly Docker waiting) ·
-> 15 m §06.12 · 20 m §06.X–06.Y. Add ~40 m if you also run the WorldView `--seed-live` path.
+> 40 m §06.7 · 35 m §06.8 · 30 m §06.9 · 20 m §06.10 ·
+> 15 m §06.12 · 20 m §06.X–06.Y.
 
 Shared legend applies (🔑 secret/service · 🤖 model backend · 👁 visual · 🖥 owner hardware ·
 🌐 second LAN device · ⏱ day boundary/restart/soak · ♿ accessibility · Auto: ✅/⚠️/❌ ·
 severity BLOCKER/MAJOR/MINOR/COSMETIC).
+
+> **Retired 2026-11-25** on a case means it tested something the owner removed that day
+> (`docs/decisions/2026-11-25-nerva-finish-line.md`),
+> here §06.11, the WorldView stack and the HUD surfaces that showed it.
+> The case is kept for older run reports; skip it.
 
 ---
 
@@ -154,7 +158,7 @@ catch.
   3) Compare with `curl -s .../status | python -c "import json,sys;print(json.load(sys.stdin)['agents_total'])"`.
   4) Click one dot.
 - **Expected:** the ring holds `min(len(summary.agents), 24)` nodes (`layout()` slices to 24) with the
-  **same ids**, `agents_total` = 17 on a stock roster. The click opens `#nodeCard` (top-right, 250 px)
+  **same ids**, `agents_total` = 16 on a stock roster. The click opens `#nodeCard` (top-right, 250 px)
   titled with the agent id and a body of exactly five lines: `model: … / events: N / tokens out: N /
   cost: N € / last: <local time or "idle">`. Clicking the **core** node or empty space hides the card.
 - **Also acceptable:** an agent with no traces shows `events: 0`, `tokens out: 0`, `cost: 0 €`,
@@ -357,7 +361,7 @@ generates the most important case in this group (PGE-084).
 | PGE-092 | Share-card export | click `Export PNG` | a 1100×1100 PNG downloads as `axon-recap.png` showing `J A R V I S`, `NEURAL MESH · 100% local`, SPEND / TOKENS OUT / SAVED BY RTK / TOP AGENT. Confirm **no** project, branch, host or agent-private data is baked in beyond the top agent id (the on-page card shows `project ████████ · redacted`) | MAJOR (privacy) | ❌ |
 | PGE-093 | Copy to clipboard | click `Copy to clipboard` | the same image lands on the clipboard; on a browser without `ClipboardItem` the click is a silent no-op (acceptable) — verify no exception in the console | COSMETIC | ❌ |
 | PGE-094 | Embed mode | open `/brain?embed=1` | boot overlay suppressed, every section except `#meshPanel` hidden, the mesh fills the viewport with no border/radius | MINOR | ❌ |
-| PGE-095 | Embed inside a same-origin iframe | in DevTools console on `/`: `document.body.insertAdjacentHTML('beforeend','<iframe src="/brain?embed=1" style="width:400px;height:300px">')` | renders (X-Frame-Options is `SAMEORIGIN`). From the WorldView app on `:3000` the same iframe must be **blocked** — different origin | MINOR | ✅tests/test_hud_security_headers.py |
+| PGE-095 | Embed inside a same-origin iframe | in DevTools console on `/`: `document.body.insertAdjacentHTML('beforeend','<iframe src="/brain?embed=1" style="width:400px;height:300px">')` | renders (X-Frame-Options is `SAMEORIGIN`). From a page on another port (`python -m http.server 3000`) the same iframe must be **blocked** — different origin | MINOR | ✅tests/test_hud_security_headers.py |
 | PGE-096 | Canvas loop resilience | leave `/brain` open 30 min ⏱ with the DevTools console open | at most **one** `AXON loop error:` line (the loop self-mutes via `this._logged`); memory does not climb without bound; the header wave keeps animating | MINOR | ❌ |
 | PGE-097 | Outbound links | click the two footer links | `github.com/andrei649/jarvis-hub` and the Axon MIT attribution open in a new tab with `rel="noopener"`. Note these are the **only** external `href`s on any standalone page | COSMETIC | ❌ |
 | PGE-098 | Axon attribution present | view source | the MIT notice block at `brain.html:4-8` and `LICENSES/axon-MIT.txt` exists on disk | MINOR (licence) | ❌ |
@@ -437,7 +441,7 @@ those are the two most valuable cases in this whole section.
   PLUGINS pills against `curl -s .../plugins`, and specifically against `GET /api/security/posture`
   (run 1 confirmed `google-calendar` was **unauthorized** there). 4) Compare `memory_facts` against
   `GET /memory/stats`. 5) Click **View soul** — that button *does* hit the real
-  `GET /api/agents/{id}/soul`. 6) Double-click **howard**, then **argus**.
+  `GET /api/agents/{id}/soul`. 6) Double-click **howard**.
 - **Expected:** every displayed field either comes from a live endpoint or is visibly labelled as a
   sample.
 - **FAIL if:** the modal shows `gemma-4-26b-a4b` while the resident model is something else, or lists
@@ -446,15 +450,16 @@ those are the two most valuable cases in this whole section.
   by the model). Step 5 is the control: the soul text is real, which makes the surrounding fake fields
   more, not less, convincing.
 - **Also expect (step 6):** `dossier-modal.js:168` early-returns `if (!agent || !dossier)`, and
-  `DOSSIER`/`JARVIS_AGENT_META` cover only **15** of the **17** agents — `howard` and `argus` are
-  absent. Double-clicking them must therefore do **nothing at all** (silent no-op) → **MINOR**.
+  `DOSSIER`/`JARVIS_AGENT_META` cover only **15** of the **16** agents — `howard` is
+  absent. Double-clicking it must therefore do **nothing at all** (silent no-op) → **MINOR**.
+  *(Retired 2026-11-25: the same check on `argus`.)*
 - **Evidence:** the modal screenshot, the `/api/agents` JSON, the posture JSON, and a note of which
   fields disagreed.
 
 | ID | Check | Do | Expect | Fail | Auto |
 |----|-------|----|--------|------|------|
-| PGE-102 | Agent rail count | open `/v1` with the server healthy | 17 agents across the four tier groups; `howard` and `argus` appear with tier `FND` and an **empty role** label and **no glyph** (`JARVIS_AGENT_META` has no entry — `data.js:43-59`) | MINOR | ❌ |
-| PGE-103 | Agent rail on a dead `/api/agents` | block `*/api/agents`, reload | the fallback (`data.js:90-101`) builds the rail from `JARVIS_AGENT_META` — exactly **15** agents, each with the hard-coded `model: 'google/gemma-4-31b-a4b'` (`data.js:98`). A count that disagrees with `/status` `agents_total: 17`, plus an invented model string → **MAJOR** | MAJOR | ❌ |
+| PGE-102 | Agent rail count | open `/v1` with the server healthy | 16 agents across the four tier groups; `howard` appears with tier `FND` and an **empty role** label and **no glyph** (`JARVIS_AGENT_META` has no entry — `data.js:43-59`) | MINOR | ❌ |
+| PGE-103 | Agent rail on a dead `/api/agents` | block `*/api/agents`, reload | the fallback (`data.js:90-101`) builds the rail from `JARVIS_AGENT_META` — exactly **15** agents, each with the hard-coded `model: 'google/gemma-4-31b-a4b'` (`data.js:98`). A count that disagrees with `/status` `agents_total: 16`, plus an invented model string → **MAJOR** | MAJOR | ❌ |
 | PGE-104 | Chat round-trip 🤖 | type a message, press Enter | streams via `POST /chat/stream`; reply renders; a TTS request to `POST /tts` may follow | MAJOR | ⚠️ |
 | PGE-105 | Empty submit | press Enter on an empty box | no request fires (`submit()` early-returns on empty; the server also rejects empty messages in `ChatRequest`) | MINOR | ✅ |
 | PGE-106 | Ticker | watch the bottom ticker | items come from `GET /ticker` (user tier); with no signals the ticker is empty rather than showing sample headlines | MAJOR | ⚠️ |
@@ -474,41 +479,41 @@ those are the two most valuable cases in this whole section.
 | PGE-120 | **Plugin toggle reports success on a 401** | set `JARVIS_ADMIN_TOKEN`; open the SYSTEMS panel; click a plugin's enable/disable toggle; watch DevTools Network **and** the console | `PUT /plugins/{id}/toggle` is **admin**-tier but `app.js:402` calls plain `fetch` with no admin header, and only `.catch()`es network errors — a `401` body still parses as JSON, so the handler logs `plugin toggled: {...}` and dispatches `jarvis:plugins_updated`. **FAIL (MAJOR)** if the UI reports/implies success while the Network tab shows `401` and `GET /plugins` shows the plugin unchanged | MAJOR | ❌ |
 | PGE-121 | Kill-Switch panel (legacy) | Console → Security → Kill-Switch, nothing halted | `✓ Operational` in the `ok` style; `GET /api/security/kill-switch` returns `{"global":false,"halted":{}}`. Engage → `⛔ HALTED — autonomous actions blocked` + a `Pre` block of the halted map. This is the *correct* derivation (`tools.js:340`) — the reference reading for the PGE-125 divergence row | **BLOCKER** | ❌ |
 | PGE-122 | Audit panel | Console → Security → Audit & Intent | `✓ chain verified` or `⚠ chain unverified` from `GET /api/security/audit/intent`; entries render `actor · action — why`; `No audited actions yet.` on a fresh install | MAJOR | ⚠️ |
-| PGE-123 | ♿ Console keyboard reachability | Tab through the Console with no mouse | every nav link and panel button is reachable and shows a visible focus ring; the dialog does **not** trap focus (note it if focus escapes to the page behind — the WorldView help overlay *does* trap, §06.11) | ♿ MINOR | ❌ |
+| PGE-123 | ♿ Console keyboard reachability | Tab through the Console with no mouse | every nav link and panel button is reachable and shows a visible focus ring; the dialog does **not** trap focus (note it if focus escapes to the page behind) | ♿ MINOR | ❌ |
 | PGE-124 | Legacy HUD on a phone-sized viewport 👁 | Chrome device emulation, iPhone 14 | the mobile tab bar (`💬 Chat` / `📊 Systems`) appears; layout does not overflow horizontally; the ⚙ menu is usable | MINOR | ❌ |
 
 ---
 
 ## 06.8 Legacy-vs-v2 divergence sweep  (novel; the R7 bug class)
 
-**Method.** For each pair below, open the legacy panel at `/v1` (Console) in one tab and the v2
-equivalent at `/` in another, **on the same box at the same moment**, and call the underlying endpoint
+**Method.** For each pair below, open the legacy panel at `/v1` (its own Console) in one tab and the
+HUD page named in the "v2 surface" column in another, **on the same box at the same moment**, and call the underlying endpoint
 with `curl` in a third. Three readings, one truth. A disagreement between the two UIs is a divergence
 finding even when one of them is right — because the owner cannot know which. Grade each row
 **AGREE / DIVERGE (which is wrong) / N-A (no v2 equivalent)**.
 
 | ID | Endpoint (tier) | Legacy surface | v2 surface | What must match | Fail | Auto |
 |----|-----------------|----------------|------------|-----------------|------|------|
-| PGE-125 | `GET /api/security/kill-switch` (open) | `tools.js` KillSwitchPanel | `frontend/src/gap.tsx:355` + `modes.tsx:139` | the boolean, and the words: legacy `✓ Operational` ↔ v2 `ARMED · operational`; legacy `⛔ HALTED` ↔ v2 `ENGAGED · all agents halted`. **This is R7.** | **BLOCKER** | ⚠️ |
-| PGE-126 | `GET /api/health/components` (open) | HealthPanel | Observe mode | the same component list and failed set | MAJOR | ⚠️ |
-| PGE-127 | `GET /api/quality` (open) | QualityPanel | Observe | rolling average + threshold | MAJOR | ⚠️ |
-| PGE-128 | `GET /api/review/queue` (open) | ReviewPanel | Observe | queue length + item ids | MAJOR | ⚠️ |
-| PGE-129 | `GET /api/actions/pending` (user) | ActionsPanel | Autonomy | the same pending action ids and the same approve/reject outcome | **BLOCKER** | ⚠️ |
-| PGE-130 | `GET /api/analytics/cost` (open) | CostPanel | Observe | per-agent cost and the monthly projection | MAJOR | ⚠️ |
-| PGE-131 | `GET /api/security/governance` (open) | TrustScorecardPanel | Trust | pass/fail verdict + the three sub-scores | MAJOR | ⚠️ |
-| PGE-132 | `GET /api/security/audit/intent` (open) | AuditPanel | Trust | chain-verified verdict and entry count | MAJOR | ⚠️ |
-| PGE-133 | `GET /api/notes` (user) | NotesPanel | Workspace/Projects | the note body, and that "Rewrite with AI" writes the same store | MAJOR | ⚠️ |
-| PGE-134 | `GET /api/rooms` (user) | RoomsPanel | Projects → Rooms | the same room list and the same history for one room | MAJOR | ⚠️ |
-| PGE-135 | `GET /api/secrets/broker` (admin) | SecretsPanel | Admin | the same **names** and, critically, **no plaintext values** on either | **BLOCKER** | ⚠️ |
-| PGE-136 | `GET /api/admin/widgets` (admin) | WidgetsPanel | Admin | the same token list | MAJOR | ✅tests/test_h10_1_chat_widget.py |
-| PGE-137 | `GET /api/webhooks` (admin) | WebhooksPanel | Interop | the same webhook ids | MINOR | ⚠️ |
-| PGE-138 | `GET /api/kg/facts/as-of` (user) | KGPanel | Memory | the same facts for the same `?date=` | MAJOR | ⚠️ |
-| PGE-139 | `GET /api/eval/datasets` (open) | EvalPanel | Observe | the same dataset names | MINOR | ⚠️ |
-| PGE-140 | `POST /api/autonomy/preview` (user) | DryRunPanel | Autonomy dry-run card | **identical** irreversibility verdict for the same `kind` — a `delete_file` must read IRREVERSIBLE in both | **BLOCKER** | ✅ |
-| PGE-141 | `POST /api/schedule/parse` (user) | SchedulePanel | Autonomy | the same cron for `"every weekday at 7am"` **and** for `"în fiecare luni la 9"` | MINOR | ✅ |
-| PGE-142 | `GET /status` `loaded_model` (open) | ⚙ version + SYSTEM `MODEL` row | v2 top-bar LLM badge | the same model name — and cross-check against LM Studio's own UI (**R4**) | MAJOR | ✅tests/test_llm_control_status_model.py |
-| PGE-143 | `GET /api/agents` (user) | left rail | v2 roster column | the same **17** ids; legacy must not silently show 15 | MAJOR | ❌ |
-| PGE-144 | `GET /api/trust/status` (open) | trust chrome | v2 `EGRESS` / `MIC` badges | strict-local and mic state agree | MAJOR | ⚠️ |
+| PGE-125 | `GET /api/security/kill-switch` (open) | `tools.js` KillSwitchPanel | Trust › Emergency stop (`KillSwitchPanel` in `frontend/src/gap.tsx`) and the masthead button | the boolean, and the words: legacy `✓ Operational` ↔ v2 `ARMED · operational`; legacy `⛔ HALTED` ↔ v2 `ENGAGED · all agents halted`. **This is R7.** | **BLOCKER** | ⚠️ |
+| PGE-126 | `GET /api/health/components` (open) | HealthPanel | the verdict on Home, which names a component that did not start | the same component list and failed set | MAJOR | ⚠️ |
+| PGE-127 | `GET /api/quality` (open) | QualityPanel | Observe › Overview | rolling average + threshold | MAJOR | ⚠️ |
+| PGE-128 | `GET /api/review/queue` (open) | ReviewPanel | Observe › Review | queue length + item ids | MAJOR | ⚠️ |
+| PGE-129 | `GET /api/actions/pending` (user) | ActionsPanel | Work › Decisions | the same pending action ids and the same approve/reject outcome | **BLOCKER** | ⚠️ |
+| PGE-130 | `GET /api/analytics/cost` (open) | CostPanel | Home › Usage and cost | per-agent cost and the monthly projection | MAJOR | ⚠️ |
+| PGE-131 | `GET /api/security/governance` (open) | TrustScorecardPanel | Trust › Governance | pass/fail verdict + the three sub-scores | MAJOR | ⚠️ |
+| PGE-132 | `GET /api/security/audit/intent` (open) | AuditPanel | Trust › Overview | chain-verified verdict and entry count | MAJOR | ⚠️ |
+| PGE-133 | `GET /api/notes` (user) | NotesPanel | Memory › Notes | the note body, and that "Rewrite with AI" writes the same store | MAJOR | ⚠️ |
+| PGE-134 | `GET /api/rooms` (user) | RoomsPanel | Connect › Rooms | the same room list and the same history for one room | MAJOR | ⚠️ |
+| PGE-135 | `GET /api/secrets/broker` (admin) | SecretsPanel | Trust › Secrets | the same **names** and, critically, **no plaintext values** on either | **BLOCKER** | ⚠️ |
+| PGE-136 | `GET /api/admin/widgets` (admin) | WidgetsPanel | Connect › Overview | the same token list | MAJOR | ✅tests/test_h10_1_chat_widget.py |
+| PGE-137 | `GET /api/webhooks` (admin) | WebhooksPanel | Connect › Webhooks | the same webhook ids | MINOR | ⚠️ |
+| PGE-138 | `GET /api/kg/facts/as-of` (user) | KGPanel | Memory › Knowledge graph | the same facts for the same `?date=` | MAJOR | ⚠️ |
+| PGE-139 | `GET /api/eval/datasets` (open) | EvalPanel | Observe › Evaluation | the same dataset names | MINOR | ⚠️ |
+| PGE-140 | `POST /api/autonomy/preview` (user) | DryRunPanel | Work › Decisions → `preview` on a task of that kind | **identical** irreversibility verdict for the same `kind` — a `delete_file` must read IRREVERSIBLE in both | **BLOCKER** | ✅ |
+| PGE-141 | `POST /api/schedule/parse` (user) | SchedulePanel | Work › Schedule | the same cron for `"every weekday at 7am"` **and** for `"în fiecare luni la 9"` | MINOR | ✅ |
+| PGE-142 | `GET /status` `loaded_model` (open) | ⚙ version + SYSTEM `MODEL` row | **Model** in the running head | the same model name — and cross-check against LM Studio's own UI (**R4**) | MAJOR | ✅tests/test_llm_control_status_model.py |
+| PGE-143 | `GET /api/agents` (user) | left rail | Agents › Roster | the same **17** ids; legacy must not silently show 15 | MAJOR | ❌ |
+| PGE-144 | `GET /api/trust/status` (open) | trust chrome | **Egress** and **Microphone** in the running head | strict-local and mic state agree | MAJOR | ⚠️ |
 
 #### PGE-145 — Divergence sweep, the write direction
 - **Surface:** all of the above · **Auto:** ❌
@@ -562,7 +567,7 @@ served from the root, so its **scope is `/`** and it governs the v2 HUD too.
      `agents/web/v2/index.html` to point at a new filename and rename the asset accordingly).
   3. Restart the server. **Do not** clear site data.
   4. Reload `/` normally (F5, not Shift-F5). Read the served document's script `src` and compare with
-     the on-disk hash. Check the version in ⚙/top bar against `curl -s .../status | grep version`.
+     the on-disk hash. Check the version in the legacy ⚙ and at the foot of the HUD page against `curl -s .../status | grep version`.
   5. Hard-reload (Shift-F5) and repeat step 4.
   6. Check Application → Service Workers for a "waiting" worker and whether `CACHE_NAME` changed.
 - **Expected (honest):** step 4 serves the **new** hash — either because the worker was bypassed for
@@ -630,7 +635,7 @@ cross-origin embed.)
 
 ---
 
-## 06.11 WorldView stack + the HUD's world surfaces
+## 06.11 WorldView stack + the HUD's world surfaces — retired 2026-11-25
 
 Three **independent** services; keep them straight or you will misattribute failures:
 - **WorldView backend-api** — Fastify, `http://127.0.0.1:4000` (`worldview/quickstart.sh` step 4).
@@ -749,25 +754,25 @@ Everything here except PGE-213/214 is verifiable **without** a Rust toolchain.
 What every surface in this section **must** show per condition. Any cell showing plausible-looking data
 instead of the stated state is a finding at the severity in the last column.
 
-| Condition | Mission Control | `/brain` | Legacy HUD `/v1` | PWA | Widget | WorldView + World panel | Desktop shell | Severity if wrong |
+| Condition | Mission Control | `/brain` | Legacy HUD `/v1` | PWA | Widget | *(Retired 2026-11-25: WorldView + World panel)* | Desktop shell | Severity if wrong |
 |---|---|---|---|---|---|---|---|---|
-| Server stopped | after 3 polls: red `STALE FEED`, last values frozen; actions flash `✗ network` | feed poll fails silently — see PGE-084 | offline shell may paint from cache; SYSTEM widget must **not** show `BONOBO-WS` | cached `/` shell loads; `/api/*` resolve to `Response.error()` | bubble renders (script may be cached by the host page); message → `(connection error)` | `not connected` + `start it:` hint | native window shows the webview's own error page | BLOCKER if any surface asserts live data |
-| No model backend 🤖 | unaffected (read-only feed) | `0 EVENTS`, `$0`, roster-seeded mesh | chat returns an honest error; SYSTEM `MODEL` = `unknown` | n/a | `200` + `{"reply":"","error":"request failed"}` | Ask Argus prints `Signal Layer unavailable: …` if the layer is down; otherwise a real replay answer | as HUD | BLOCKER if any reply is invented |
+| Server stopped | after 3 polls: red `STALE FEED`, last values frozen; actions flash `✗ network` | feed poll fails silently — see PGE-084 | offline shell may paint from cache; SYSTEM widget must **not** show `BONOBO-WS` | cached `/` shell loads; `/api/*` resolve to `Response.error()` | bubble renders (script may be cached by the host page); message → `(connection error)` | *(Retired 2026-11-25: `not connected` + `start it:` hint)* | native window shows the webview's own error page | BLOCKER if any surface asserts live data |
+| No model backend 🤖 | unaffected (read-only feed) | `0 EVENTS`, `$0`, roster-seeded mesh | chat returns an honest error; SYSTEM `MODEL` = `unknown` | n/a | `200` + `{"reply":"","error":"request failed"}` | *(Retired 2026-11-25: Ask Argus prints `Signal Layer unavailable: …` if the layer is down; otherwise a real replay answer)* | as HUD | BLOCKER if any reply is invented |
 | Qdrant/Neo4j/n8n down | feed still `200` twenty times (PGE-076) | unaffected | Systems panel sections show placeholders | n/a | n/a | unaffected | n/a | MAJOR if the feed 500s |
-| No admin token | `ADMIN` grey or `ADMIN LOCKED`; approvals degrade to counts + `T<n>` tags, **no buttons**; `/autonomy/approvals` polling stops | unaffected (feed is user-tier) | admin panels show `admin token required (set it in ⚙ Settings)` | n/a | issuing a token 401s | unaffected (both worldview routes are open) | n/a | MAJOR if a card errors or hides instead of degrading |
-| `JARVIS_USER_TOKEN` set | page navigation itself 401s (PGE-012) | same, plus a silent all-zero page if only the feed is blocked | `auth.js` prompts once, stores, retries | worker may serve the cached shell over a 401 feed | unaffected (widget routes are open) | worldview routes open; Signal Layer unaffected | as HUD | MAJOR |
+| No admin token | `ADMIN` grey or `ADMIN LOCKED`; approvals degrade to counts + `T<n>` tags, **no buttons**; `/autonomy/approvals` polling stops | unaffected (feed is user-tier) | admin panels show `admin token required (set it in ⚙ Settings)` | n/a | issuing a token 401s | *(Retired 2026-11-25: unaffected (both worldview routes are open))* | n/a | MAJOR if a card errors or hides instead of degrading |
+| `JARVIS_USER_TOKEN` set | page navigation itself 401s (PGE-012) | same, plus a silent all-zero page if only the feed is blocked | `auth.js` prompts once, stores, retries | worker may serve the cached shell over a 401 feed | unaffected (widget routes are open) | *(Retired 2026-11-25: worldview routes open; Signal Layer unaffected)* | as HUD | MAJOR |
 | No host presence daemon | `OWNER —` (grey) | n/a | n/a | n/a | n/a | n/a | n/a | MAJOR if it claims AWAY |
 | Presence signal stale (>TTL) | `OWNER <STATE> · STALE`, grey, **not** away | n/a | n/a | n/a | n/a | n/a | n/a | MAJOR if `AWAY→ESC` shows |
-| Empty DB / fresh install | `0 EVENTS` / `0 PENDING` / `0 WORKSPACES` with the four literal empty strings | mesh seeded from roster, all KPIs 0 | empty calendar/notifications arrays; empty ticker | precache populated, nothing else | no widgets listed | `not connected` | n/a | MAJOR if any seeded corpus appears |
+| Empty DB / fresh install | `0 EVENTS` / `0 PENDING` / `0 WORKSPACES` with the four literal empty strings | mesh seeded from roster, all KPIs 0 | empty calendar/notifications arrays; empty ticker | precache populated, nothing else | no widgets listed | *(Retired 2026-11-25: `not connected`)* | n/a | MAJOR if any seeded corpus appears |
 | No dev-lock dir | `lock dir absent (memory_logs/) — dev locks are local-only per machine`; four dim chips | n/a | n/a | n/a | n/a | n/a | n/a | MINOR |
 | Lock dir present, empty | `no file locks — dev swarm idle or coordinating via draft PRs` | n/a | n/a | n/a | n/a | n/a | n/a | MINOR |
 | A2A disabled | `A2A OFF`; no A2A block in the approvals card | n/a | n/a | n/a | n/a | n/a | n/a | MINOR |
-| WorldView API down, frontend up | n/a | n/a | n/a | n/a | n/a | `WorldView is up — its data feed isn't.` + start steps | n/a | MAJOR |
-| WorldView API up, DB empty | n/a | n/a | n/a | n/a | n/a | `Connected — no data in this window yet.` + seed steps; HUD row `connected · no recon data` | n/a | MAJOR |
-| Demo seed loaded | n/a | n/a | n/a | n/a | n/a | WorldView app bar: amber `DEMO` / `synthetic data`. **Nerva panel: currently unbadged — PGE-185** | n/a | MAJOR |
-| No WebGL | n/a | mesh canvas is 2D — should still draw | NetworkBrain is 2D | n/a | n/a | `This machine can't render the globe.` + 3 remedies | n/a | MAJOR if black screen |
-| No Mapbox token | n/a | n/a | n/a | n/a | n/a | amber `BASEMAP · COASTLINES (NO MAPBOX TOKEN)` note | n/a | MINOR |
-| Offline / air-gapped 🌐 | zero external requests (PGE-075) | only the two footer `<a href>`s are external | fonts are local (`/static/fonts`) | designed for this | host page must be local too | Mapbox tiles fail → coastline fallback | CSP forbids non-loopback | MAJOR if any page needs a CDN |
+| **Retired 2026-11-25** · WorldView API down, frontend up | n/a | n/a | n/a | n/a | n/a | `WorldView is up — its data feed isn't.` + start steps | n/a | MAJOR |
+| **Retired 2026-11-25** · WorldView API up, DB empty | n/a | n/a | n/a | n/a | n/a | `Connected — no data in this window yet.` + seed steps; HUD row `connected · no recon data` | n/a | MAJOR |
+| **Retired 2026-11-25** · Demo seed loaded | n/a | n/a | n/a | n/a | n/a | WorldView app bar: amber `DEMO` / `synthetic data`. **Nerva panel: currently unbadged — PGE-185** | n/a | MAJOR |
+| No WebGL | n/a | mesh canvas is 2D — should still draw | NetworkBrain is 2D | n/a | n/a | *(Retired 2026-11-25: `This machine can't render the globe.` + 3 remedies)* | n/a | MAJOR if black screen |
+| **Retired 2026-11-25** · No Mapbox token | n/a | n/a | n/a | n/a | n/a | amber `BASEMAP · COASTLINES (NO MAPBOX TOKEN)` note | n/a | MINOR |
+| Offline / air-gapped 🌐 | zero external requests (PGE-075) | only the two footer `<a href>`s are external | fonts are local (`/static/fonts`) | designed for this | host page must be local too | *(Retired 2026-11-25: Mapbox tiles fail → coastline fallback)* | CSP forbids non-loopback | MAJOR if any page needs a CDN |
 | Post-`UPDATE.bat`, worker installed ⏱ | n/a | n/a | n/a | **must not serve the old bundle** (PGE-156) | n/a | n/a | n/a | MAJOR |
 
 ---
@@ -815,19 +820,19 @@ instead of the stated state is a finding at the severity in the last column.
 | Group | Cases | Needs | Auto-covered | Notes |
 |---|---|---|---|---|
 | 06.1 Reachability, auth tiers & shells | 12 (PGE-001…012) | server only; 🌐 for PGE-012's LAN variant | 6 fully, 3 partial | PGE-012 is the gate for all of 06.2–06.6 |
-| 06.2 Mission Control header chips | 15 (013…027) | 🔑 admin token; ⏱ for the presence TTL | 4 ✅ · 6 ⚠️ | PGE-026 is the six-state presence walk |
-| 06.3 Swarm map & activity | 12 (028…039) | 👁; 🤖 for traffic | 3 ⚠️ | PGE-038 is a privacy cross-check |
-| 06.4 Approvals & payload-free | 15 (040…054) | 🔑 admin; A2A enabled for 050–054 | 1 ✅ (whitelist) · rest ⚠️/❌ | PGE-042 is the feed-level leak measurement |
-| 06.5 Missions & dev swarm | 22 (055…076) | filesystem write for locks | 8 ✅ · 4 ⚠️ | PGE-074 is a documented-but-absent surface |
-| 06.6 Brain / Neural Mesh | 22 (077…098) | 👁; ⏱ for the 30 min soak | 8 ✅ · 2 ⚠️ | PGE-084 is the silent-zeros case |
-| 06.7 Legacy static HUD | 26 (099…124) | 🖥 for 099/100; 🤖 for chat; ♿ for 123 | ~4 ⚠️ · mostly ❌ | 099/100/101 are the three seed-as-live cases |
-| 06.8 Divergence sweep | 21 (125…145) | both HUDs + curl, same moment | all ⚠️ (logic tested, parity not) | novel; PGE-125 re-proves R7 |
-| 06.9 PWA | 12 (146…157) | ⏱ for the upgrade cycle | 1 ⚠️ · rest ❌ | PGE-156 is the stale-bundle case |
-| 06.10 Widget | 19 (158…176) | 🔑 admin; a second local origin; 🌐 for 176 | 9 ✅ · 2 ⚠️ | PGE-175 is a security observation, not a deploy |
-| 06.11 WorldView + world surfaces | 30 (177…206) | Docker + Node; 👁; ♿ for 193 | 8 ✅ · 6 ⚠️ | PGE-185 is the demo-provenance gap |
-| 06.12 Desktop shell & crate | 11 (207…217) | 🖥 only for 213/214/216 | 2 ⚠️ · 1 ✅ (quickbar) | 9 of 11 need no build |
-| 06.Y Negative & adversarial | 31 (218…248) | 🌐 for 242/243; ⏱ for 237–239 | 11 ✅ · 8 ⚠️ | route-guard matrix carries most of the auth side |
-| **Total** | **248 cases (PGE-001 … PGE-248)** | 4 need 🖥, 6 need 🌐, 6 need ⏱, 3 need 🔑-class services, 5 are ♿ | **≈54 ✅ · ≈52 ⚠️ · ≈142 ❌** | the ❌ mass is exactly why this section exists: rendering, provenance and staleness are invisible to the offline suite |
+| 06.2 Mission Control header chips | 15 (PGE-013…027) | 🔑 admin token; ⏱ for the presence TTL | 4 ✅ · 6 ⚠️ | PGE-026 is the six-state presence walk |
+| 06.3 Swarm map & activity | 12 (PGE-028…039) | 👁; 🤖 for traffic | 3 ⚠️ | PGE-038 is a privacy cross-check |
+| 06.4 Approvals & payload-free | 15 (PGE-040…054) | 🔑 admin; A2A enabled for 050–054 | 1 ✅ (whitelist) · rest ⚠️/❌ | PGE-042 is the feed-level leak measurement |
+| 06.5 Missions & dev swarm | 22 (PGE-055…076) | filesystem write for locks | 8 ✅ · 4 ⚠️ | PGE-074 is a documented-but-absent surface |
+| 06.6 Brain / Neural Mesh | 22 (PGE-077…098) | 👁; ⏱ for the 30 min soak | 8 ✅ · 2 ⚠️ | PGE-084 is the silent-zeros case |
+| 06.7 Legacy static HUD | 26 (PGE-099…124) | 🖥 for 099/100; 🤖 for chat; ♿ for 123 | ~4 ⚠️ · mostly ❌ | 099/100/101 are the three seed-as-live cases |
+| 06.8 Divergence sweep | 21 (PGE-125…145) | both HUDs + curl, same moment | all ⚠️ (logic tested, parity not) | novel; PGE-125 re-proves R7 |
+| 06.9 PWA | 12 (PGE-146…157) | ⏱ for the upgrade cycle | 1 ⚠️ · rest ❌ | PGE-156 is the stale-bundle case |
+| 06.10 Widget | 19 (PGE-158…176) | 🔑 admin; a second local origin; 🌐 for 176 | 9 ✅ · 2 ⚠️ | PGE-175 is a security observation, not a deploy |
+| 06.11 WorldView + world surfaces (retired 2026-11-25) | 30 (177…206) | Docker + Node; 👁; ♿ for 193 | 8 ✅ · 6 ⚠️ | PGE-185 is the demo-provenance gap |
+| 06.12 Desktop shell & crate | 13 (PGE-207…217, 249, 250) | 🖥 only for 213/214/216 | 2 ⚠️ · 1 ✅ (quickbar) | 9 of 11 need no build |
+| 06.Y Negative & adversarial | 31 (PGE-218…248) | 🌐 for 242/243; ⏱ for 237–239 | 11 ✅ · 8 ⚠️ | route-guard matrix carries most of the auth side |
+| **Total** | **220 to run · 30 retired** | 4 need 🖥, 6 need 🌐, 6 need ⏱, 3 need 🔑-class services, 5 are ♿ | **≈54 ✅ · ≈52 ⚠️ · ≈142 ❌** | the ❌ mass is exactly why this section exists: rendering, provenance and staleness are invisible to the offline suite |
 
 ---
 
@@ -893,7 +898,7 @@ Observations only — **no code was changed.** Each is a pointer for the owner t
    committed, browser-served file. Worth an owner decision on both counts (privacy + dead seed data).
    **Decided 2026-09-01 (owner):** scrub the personal keywords from `COGNITION_SCORING` in **both**
    `agents/web/static/data.js` and `frontend/src/data.ts` (scope widened to the v2 bundle, since
-   `frontend/src/cockpit.tsx` `buildTrace` consumes the v2 list — replace with generic placeholders
+   `frontend/src/cockpit.tsx` read the v2 list — replace with generic placeholders
    of the same shape) and delete the unused `data.js` mock datasets above plus their `window`
    exports after verifying each is unreferenced; keep `/v1` and the `DOSSIER`/`JARVIS` data; backend
    router keyword lists are grepped and reported, not changed. Landed 2026-09-01 in the same PR as the decision record (data.js + data.ts scrubbed, v2 bundle rebuilt).
@@ -901,11 +906,11 @@ Observations only — **no code was changed.** Each is a pointer for the owner t
     **admin**-tier, but `static/app.js:402` calls plain `fetch` with no admin header and only catches
     *network* errors; a 401 body parses as JSON, so the handler logs `plugin toggled:` and dispatches
     `jarvis:plugins_updated` as if it worked. **Test: PGE-120.**
-11. **`JARVIS_AGENT_META` and `DOSSIER` cover 15 of 17 agents** (`static/data.js:43-59`). `howard` and
-    `argus` get tier `FND`, an empty role and no glyph on the happy path, and on the `/api/agents`
+11. **`JARVIS_AGENT_META` and `DOSSIER` cover 15 of 16 agents** (`static/data.js:43-59`). `howard`
+    gets tier `FND`, an empty role and no glyph on the happy path, and on the `/api/agents`
     failure path the rail renders only 15 agents each labelled with the hard-coded model
-    `google/gemma-4-31b-a4b` (`data.js:98`) — a count that contradicts `/status` `agents_total: 17`.
-    Double-clicking either agent opens nothing (`dossier-modal.js:168`). **Tests: PGE-102, 103, 101.**
+    `google/gemma-4-31b-a4b` (`data.js:98`) — a count that contradicts `/status` `agents_total: 16`.
+    Double-clicking it opens nothing (`dossier-modal.js:168`). **Tests: PGE-102, 103, 101.**
 12. **The service worker can pin a stale HUD indefinitely.** `static/sw.js` has a static
     `CACHE_NAME = 'jarvis-hud-v3'`, precaches `'/'`, and serves navigations cache-first. Registration
     happens only in the legacy shell (`templates/index.html`) but its scope is `/`, so it governs the
@@ -917,7 +922,7 @@ Observations only — **no code was changed.** Each is a pointer for the owner t
     `greeting`. A backslash or a crafted `color` value yields arbitrary JS in a script that is
     deliberately served to a **third-party** website. Admin-tier to set, so not privilege escalation —
     but it is stored XSS against the embedding site. **Test: PGE-175.**
-14. **WorldView drops demo provenance before it can reach Nerva.** The seed marks rows
+14. **Retired 2026-11-25** — **WorldView drops demo provenance before it can reach Nerva.** The seed marks rows
     `source='demo'` (`worldview/db/seed/demo.sql`, `recon_windows`), and WorldView's own frontend uses
     exactly that field to paint an amber `DEMO` pill (`worldview/frontend/lib/uiMode.ts:isDemoFeed`,
     `MODE_META.demo`) while its copy promises *"It never passes demo data as real"*
@@ -925,16 +930,16 @@ Observations only — **no code was changed.** Each is a pointer for the owner t
     `worldview/backend-api/src/repositories/recon.ts` omits `source`, so `/recon/windows` cannot carry
     it, so `/api/worldview/overview` cannot carry it, so the Nerva World panel renders demo satellite
     passes unbadged. **Test: PGE-185.**
-15. **`modes_world.tsx` falls back to literal service names.** `PROVIDER` defaults to `'worldmonitor'`
+15. **Retired 2026-11-25** — **`modes_world.tsx` falls back to literal service names.** `PROVIDER` defaults to `'worldmonitor'`
     and `MODE` to `'replay'` even when `health` is `null` (`frontend/src/modes_world.tsx:200-201`), so a
     dead provider still reads as a named live one. Also, the `open` button is hard-coded to
     `http://localhost:3000` (`:86`) — the Next.js frontend, which `quickstart.sh` does not start — so
     the row can say `connected` (the API is up) next to a link that fails. **Tests: PGE-197, 203.**
-16. **The World panel sends no bearer token to the Signal Layer.** With `SIGNAL_LAYER_API_TOKEN` set
+16. **Retired 2026-11-25** — **The World panel sends no bearer token to the Signal Layer.** With `SIGNAL_LAYER_API_TOKEN` set
     (`services/signal-layer/src/config.mjs`), `getJson`/`postJson` in `modes_world.tsx:47-61` omit
     `Authorization`, so everything 401s and the panel reports `SIGNAL LAYER UNAVAILABLE` — honest, but
     it conflates *unreachable* with *unauthorized*. **Test: PGE-200.**
-17. **`scripts/worldview-smoke.sh` does not smoke WorldView.** Its two lines `cd`
+17. **Retired 2026-11-25** — **`scripts/worldview-smoke.sh` does not smoke WorldView.** Its two lines `cd`
     to `services/signal-layer` and run `npm test`. There is **no** `scripts/worldview-smoke.sh`
     (that directory holds `demo-feed.mjs` and `seed-live.mjs`). A reader following the name will test
     the wrong service. **Test: PGE-204.**
@@ -956,8 +961,7 @@ Observations only — **no code was changed.** Each is a pointer for the owner t
     local midnight. **Test: PGE-239.**
 22. **Could not verify (needs the owner's box or a running stack):** the actual rendered appearance of
     every case marked 👁, whether Chrome's install prompt accepts the SVG-only manifest, whether the
-    stale-worker scenario (PGE-156) reproduces on the owner's specific Chrome version, the deck.gl
-    globe render and the WebGL-failure boundary, `cargo tauri dev`/`build` behaviour, and whether
+    stale-worker scenario (PGE-156) reproduces on the owner's specific Chrome version, `cargo tauri dev`/`build` behaviour, and whether
     `jarvis_native` is built on the owner's machine. Every one of these is written as a step a tester
     executes, not as an asserted result.
 

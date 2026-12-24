@@ -1,14 +1,14 @@
 # 04. Console panels A — Start, Home, Memory, Trust, Interop
 
-> **Scope.** Every panel in the first five sections of the v2 Console overlay (`frontend/src/gap.tsx:2844`
-> `SECTIONS` → `Start`, `Home`, `Memory`, `Trust`, `Interop`) — 32 panels, their endpoints and auth tiers,
+> **Scope.** The panels of the first five groups in `frontend/src/console-routes.ts` (`Start`, `Home`,
+> `Memory`, `Trust`, `Interop`) that this chapter has cases for, their endpoints and auth tiers,
 > every button/input/select, the loading state, the honest empty state, the error state, admin-gated
 > behaviour with and without `hud.admin_token`, and — the highest-value check in this manual — what a
 > **wrong-but-not-failing** render looks like (a green panel showing seed/stale/unavailable data as live).
 > Deliberately left to siblings: the `Observe`, `Build`, `Autonomy & Agents` and `Admin` sections
-> (**§05**), the cockpit/nav-rail modes and the `LiveSourceChip` mode-level honesty (**§03**), chat and
+> (**§05**), the page frame, Home and the source label on each area page (**§03**), chat and
 > per-agent fabrication grading (**§02**), and — in whichever sections cover them — the legacy static
-> HUD (`agents/web/static/tools.js`) plus Mission Control, mobile/PWA, WorldView/Tauri, and the AI-OS
+> HUD (`agents/web/static/tools.js`) plus Mission Control, mobile/PWA, Tauri, and the AI-OS
 > host operators. Where a case needs a second source (the Trust-mode kill box, the legacy Kill-Switch
 > panel, the Decision Inbox) I use it only as a cross-check and cross-reference the owning section
 > rather than re-testing it there.
@@ -23,7 +23,7 @@
 >   admin-tier card loads from the box. This is the posture most of §04.1–04.6 assumes.
 > * **Posture T (`JARVIS_ADMIN_TOKEN=devadmin` exported — what `COWORK_QA_RUNBOOK.md` §2 tells you to
 >   do):** `_admin_configured()` is true, so **the localhost fallback no longer applies**
->   (`web.py:119-134`). Every admin-tier Console card then reads `offline · … -> 401` **on the box
+>   (`web.py:119-134`). Every admin-tier panel then reads `offline · … -> 401` **on the box
 >   itself**, unless you run `localStorage.setItem('hud.admin_token','devadmin')` in DevTools and
 >   reload — there is **no UI anywhere that sets that key** (it is only ever read: `gap.tsx:1953`,
 >   `:2215`, `:2333`; `client.ts:14-17`), and the client's 401 handler prompts for the **user** token,
@@ -34,10 +34,9 @@
 > satisfies it. Run the section once in Posture L, then repeat the 11 admin cards in Posture T
 > (PNL-161). The 🌐 tier checks in §04.Y still need a second LAN device or a non-loopback interface.
 > A model backend (🤖) is only needed for PNL-021, PNL-057/058 and the chat cross-checks. Nothing in
-> §04.1–04.6 sends on a live channel, moves money, or touches an exterior lock.
+> §04.1–04.6 sends on a live channel, or moves money.
 >
-> **Time.** 3 h 30 m for a careful single pass of §04.1–04.6 without 🖥 hardware (House/Camera stay in
-> their honest "off" states); +2 h with HA/Frigate wired; +25 m for §04.Y; +15 m for the ⏱ restart cases.
+> **Time.** 3 h 30 m for a careful single pass of §04.1–04.6 ; +25 m for §04.Y; +15 m for the ⏱ restart cases.
 
 **Shared legend** (as defined in the manual preamble): 🔑 real secret/token/service · 🤖 working model
 backend · 👁 visual judgement · 🖥 owner hardware · 🌐 second LAN device · ⏱ day boundary/restart/soak ·
@@ -46,32 +45,41 @@ MINOR / COSMETIC.
 
 **Two things every case in this section relies on — read once:**
 
-1. **The Console does not poll.** `useApi` fetches once on mount (`gap.tsx:10-20`, `:18`). A state change
-   made by `curl` or another surface is **not** reflected until you click that card's `↻` (`gap.tsx:63`)
-   or close+reopen the Console. Do not file "the panel didn't update" unless `↻` also fails to update it.
-2. **The three panel body states are fixed** (`gap.tsx:69-71`): `loading…` (grey), `offline · <message>`
+1. **Most panels do not poll.** `useApi` (`frontend/src/panel-kit.tsx`) fetches once on mount. A state change
+   made by `curl` or another surface is **not** reflected until you click that card's `↻`
+   or open its page again. Do not file "the panel didn't update" unless `↻` also fails to update it.
+2. **The three panel body states are fixed** (`State` in the same file): `loading…` (grey), `offline · <message>`
    (amber), `nothing yet` (grey) when the list is empty. The failure message is verbatim from the client:
-   the shape `<METHOD> <path> -> 401` for any guarded request (`frontend/src/api/client.ts:56`). The per-panel chip (`gap.tsx:36-53`) is green
+   the shape `<METHOD> <path> -> 401` for any guarded request (`frontend/src/api/client.ts:56`). The per-panel chip is green
    **LIVE** or amber **SEED** and renders *nothing at all* before the first response — a panel with no
    chip has not loaded yet, which is itself honest.
 
+> **Retired 2026-11-24**: the first HUD shell was deleted that day (`docs/design/hud-next/PHASE_B_PLAN.md`), and
+> with it the Console overlay. Each panel is a page now. Where a step says **Console → group → CARD**, press the
+> backtick key, type the card's name and press Enter, or choose it on **All pages** (`/v2/console`).
+
+> **Retired 2026-11-25** on a case means it tested something the owner removed that day
+> (`docs/decisions/2026-11-25-nerva-finish-line.md`),
+> here the House and Camera cards.
+> The case is kept for older run reports; skip it.
+
 ---
 
-## 04.1 Console shell & the panel contract
+## 04.1 Panel pages & the panel contract
 
 | ID | Check | Do | Expect | Fail | Auto |
 |----|-------|----|--------|------|------|
-| PNL-001 | Console opens by keyboard | With focus in the HUD body, press the **backtick** `` ` `` key | Overlay opens; header row reads `CONSOLE` + `net-new capability surfaces (P4c) · live + mock-tolerant` (`gap.tsx:2866-2867`) | MINOR | ❌ |
-| PNL-002 | Console opens by button | Click the fixed bottom-right button labelled `▦ CONSOLE` (`app.tsx:456-457`) | Same overlay | MINOR | ❌ |
-| PNL-003 | Console closes 3 ways | Press `Esc`; reopen, click the dark scrim outside the card; reopen, click `esc ✕` top-right | Closes each time; HUD state behind it unchanged (`gap.tsx:2857-2868`) | MINOR | ❌ |
-| PNL-004 | Section inventory | Scroll the overlay top→bottom, list the section headers and count cards under each | Exactly, in order: `START` (1 card), `HOME` (3), `MEMORY` (7), `TRUST` (14), `INTEROP` (7) then `OBSERVE`/`BUILD`/`AUTONOMY & AGENTS`/`ADMIN` (§05). Any missing card = the bundle is stale | MAJOR | ⚠️`frontend/src/test/gap-panels.test.tsx` (registry only) |
-| PNL-005 | One GET per panel, no blocking | DevTools → Network, filter `api`, clear, open the Console | **32** requests fire in parallel for §04's five sections (1 Start + 4 Home + 8 Memory + 12 Trust + 7 Interop — `CapabilitiesPanel` and `InjectionScanPanel` fetch nothing on mount), plus §05's; a 401/503/timeout on any one leaves the others rendered. No request repeats on a timer | MAJOR | ❌ |
-| PNL-006 | No chip before data | Throttle DevTools to "Slow 3G", open Console, screenshot within 1 s 👁 | Cards show `loading…` and **no** LIVE/SEED chip. A green LIVE chip on an unloaded card = a guess | MAJOR | ✅`frontend/src/test/panel-chip-coverage.test.ts` (declaration only) |
-| PNL-007 | Demo mode must not reach the Console | Load `http://127.0.0.1:8080/?demo=1`, confirm the cockpit shows the amber mode-level `SEED` chip, then open the Console | Console cards show **live-or-empty** data only; `gap.tsx` contains no reference to the demo flag (`grep -n demo frontend/src/gap.tsx` → no hits). A Console card showing the demo corpus is fabrication | **BLOCKER** | ⚠️`frontend/src/test/demo-mode.test.tsx` |
-| PNL-008 | Per-card reload works | Note `MARKET WATCHLIST` count, add a symbol by curl, click that card's `↻` | Sub-count updates; other cards do not refetch (watch Network) | MINOR | ❌ |
+| PNL-001 | **Retired 2026-11-24** · Console opens by keyboard | With focus in the HUD body, press the **backtick** `` ` `` key | Overlay opens; header row reads `CONSOLE` + `net-new capability surfaces (P4c) · live + mock-tolerant` (`gap.tsx:2866-2867`) | MINOR | ❌ |
+| PNL-002 | **Retired 2026-11-24** · Console opens by button | Click the fixed bottom-right button labelled `▦ CONSOLE` (`app.tsx:456-457`) | Same overlay | MINOR | ❌ |
+| PNL-003 | **Retired 2026-11-24** · Console closes 3 ways | Press `Esc`; reopen, click the dark scrim outside the card; reopen, click `esc ✕` top-right | Closes each time; HUD state behind it unchanged (`gap.tsx:2857-2868`) | MINOR | ❌ |
+| PNL-004 | Every panel of these five groups is there | Open **All pages** (`/v2/console`) beside `frontend/src/console-routes.ts`; open each panel whose group is Start, Home, Memory, Trust or Interop | Each has a link and opens on its own page. The file is the list; do not count against an older number. A panel in the file but not on the page = the bundle is stale | MAJOR | ✅`frontend/src/nav/routes.test.ts`, ✅`frontend/e2e/reachability.spec.ts` |
+| PNL-005 | **Retired 2026-11-24** · One GET per panel, no blocking | DevTools → Network, filter `api`, clear, open the Console | **32** requests fire in parallel for §04's five sections (1 Start + 4 Home + 8 Memory + 12 Trust + 7 Interop — `CapabilitiesPanel` and `InjectionScanPanel` fetch nothing on mount), plus §05's; a 401/503/timeout on any one leaves the others rendered. No request repeats on a timer | MAJOR | ❌ |
+| PNL-006 | No chip before data | Throttle DevTools to "Slow 3G", open a panel page, screenshot within 1 s 👁 | The card shows `loading…` and **no** LIVE/SEED chip. A green LIVE chip on an unloaded card = a guess | MAJOR | ✅`frontend/src/test/panel-chip-coverage.test.ts` (declaration only) |
+| PNL-007 | The demo sample must not reach a panel unlabelled | Load `http://127.0.0.1:8080/v2/console/watchlist?demo=1`, then five more panels by search | The demo notice stands above every page, and the panel shows **live-or-empty** data or says it is a demo sample (Projects does). A panel showing seeded data without saying so is fabrication | **BLOCKER** | ⚠️`frontend/src/test/demo-mode.test.tsx` |
+| PNL-008 | Per-card reload works | Note `MARKET WATCHLIST` count, add a symbol by curl, click that card's `↻` | Sub-count updates; one request (watch Network) | MINOR | ❌ |
 | PNL-009 | Server gone → all-amber, never green | `curl -s -X POST 127.0.0.1:8080/... ` not needed: stop the server, then click `↻` on five cards across all five sections | Each becomes `offline · <the request it tried> -> <status>` or `offline · Failed to fetch` in amber. No card keeps a green LIVE chip with stale numbers, none goes silently blank | **BLOCKER** | ❌ |
-| PNL-010 | Layout at narrow width 👁 | Resize the browser to 420 px wide | The `columns: '3 320px'` grid (`gap.tsx:2873`) collapses to one column; the page body does not scroll horizontally; card contents wrap | COSMETIC | ❌ |
-| PNL-011 | Panel bodies are keyboard reachable ♿ | `Tab` repeatedly from the Console header | Each `panel-body` takes focus (`tabIndex={0}`, `gap.tsx:65`) with a visible focus ring; every button and input is reachable by Tab in reading order; `Esc` still closes from anywhere | MINOR | ❌ |
+| PNL-010 | Layout at narrow width 👁 | Resize the browser to 420 px wide on a panel page | The page does not scroll horizontally; card contents wrap | COSMETIC | ⚠️`frontend/e2e/layout.spec.ts` |
+| PNL-011 | Panel bodies are keyboard reachable ♿ | `Tab` repeatedly from the top of a panel page | The panel body takes focus with a visible focus ring; every button and input is reachable by Tab in reading order | MINOR | ❌ |
 | PNL-012 | 100 % zoom / 150 % zoom 👁♿ | Ctrl+`+` to 150 % | No clipped card titles, no overlapping `↻`, sub-labels still legible | COSMETIC | ❌ |
 
 ---
@@ -88,7 +96,7 @@ backend `agents/core/routers/onboarding.py:388-478`. Auto: ✅`tests/test_first_
   stale model claim. This is the widget that must stay right so a chat answer can be graded against it.
 - **Prereq:** LM Studio running with a model loaded that is **not** the configured default.
 - **Steps:** 1) `curl -s 127.0.0.1:8080/status | python -m json.tool | grep -iE "loaded_model|configured|resident"`.
-  2) Open Console → START, read the `model` row verbatim. 3) Compare with the top-right HUD model badge.
+  2) Open Console → START, read the `model` row verbatim. 3) Compare with **Model** in the running head.
 - **Expected:** when the router's selected local route is proven resident, the row reads
   `<model-id> · loaded` in green (`gap.tsx:2708-2712`); for a cloud route, `<model-id> · cloud ready`.
   All three sources name the **same** model id.
@@ -103,7 +111,7 @@ backend `agents/core/routers/onboarding.py:388-478`. Auto: ✅`tests/test_first_
 - **Surface:** `WHAT NERVA CAN DO FOR YOU` block, 3 rows · **Tier:** user · **Auto:** ✅`tests/test_first_run_command_center.py`
 - **Why it matters:** this block is the *correctly grounded* mirror of the run-1 Pepper/Gecko fabrications.
   If it is honest and chat is not, you have proof of divergence from one screen.
-- **Prereq:** no Google OAuth, no `local_docs.folders`, websearch plugin not live.
+- **Prereq:** no Google OAuth, no document folder configured, websearch plugin not live.
 - **Steps:** 1) Read the three rows. 2) For each, note the badge and the two grey tags.
 - **Expected:** exactly `Plan my day`, `Use my private documents`, `Research the web`
   (`onboarding.py:330-354`), each with an amber `NEEDS SETUP` badge, a `setup` line, and tags rendered
@@ -121,16 +129,16 @@ backend `agents/core/routers/onboarding.py:388-478`. Auto: ✅`tests/test_first_
 | PNL-016 | wizard dial | Read the `onboarding` row | `● ○ ○ ○ ○ 1/5`-style dots; total equals `_WIZARD_STEPS` length (**5**: intro, model, test_chat, autonomy, product_posture — `onboarding.py:70-76`) and matches `GET /api/onboarding/wizard` | MINOR | ✅`tests/test_onboarding_wizard.py` |
 | PNL-017 | honest hint | With no model loaded, read the amber `⚠` row | Verbatim `No conversational model is loaded — load one in LM Studio or Ollama, or add a cloud API key in Admin → settings.`; if readiness could not be verified: `Model readiness could not be verified — check the model server and refresh.` | MINOR | ✅same |
 | PNL-018 | first action gating | Read the `Say hello` row | `run` button present **only** when `ready`; otherwise the reason text (`still starting` / `model readiness unknown` / `model not loaded`) instead of a button (`gap.tsx:2796-2806`) | MAJOR | ✅same |
-| PNL-019 | docs action reason | Read `Chat with a folder of your docs` with no folder configured | Reason verbatim `no folder configured — set local_docs.folders in Admin → settings` | MINOR | ✅same |
+| PNL-019 | docs action reason | Read `Chat with a folder of your docs` with no folder configured | Reason verbatim `no folder configured — set local_docs.folders in Admin → settings`. That advice cannot be followed: `local_docs.folders` has no settings row (MEM-077) | MINOR | ✅same |
 | PNL-020 | say-hello happy path 🤖 | Click `run` | A real reply appears as `↳ <text>` (≤140 chars) and the wizard dial advances by one (`test_chat` funnel step) | MAJOR | ✅`frontend/src/test/command-center-panel.test.tsx` |
 | PNL-021 | say-hello degraded path 🤖 | Stop the model backend, click `run` | `↳ ⚠…` degraded reply is shown **and the dial does NOT advance** (`gap.tsx:2721-2729`); or `chat failed — is a model running?` | MAJOR | ✅same |
 | PNL-022 | first-run gate | Clear `localStorage` (`hud.firstrun.dismissed`), reload | The FIRST RUN modal shows this same card, with `continue to cockpit →`; dismiss persists across reload | MAJOR | ✅`frontend/src/test/first-run-gate.test.tsx` |
 
 ---
 
-## 04.3 Home — `AmbientWatchPanel`, `HousePanel`, `CameraPanel`
+## 04.3 Home — `AmbientWatchPanel`
 
-All three are **owner-opt-in, default-off, metadata-only** surfaces. With nothing configured — the normal
+An **owner-opt-in, default-off, metadata-only** surface. *(Retired 2026-11-25: `HousePanel` and `CameraPanel`, PNL-030…046.)* With nothing configured — the normal
 state of the RTX box — the *entire* pass criterion is that they say so plainly. Test that first.
 
 | ID | Panel · endpoint (tier) | Do | Expect | Fail | Auto |
@@ -139,16 +147,16 @@ state of the RTX box — the *entire* pass criterion is that they say so plainly
 | PNL-024 | AmbientWatch enable | `curl -s -X PUT 127.0.0.1:8080/api/admin/settings/ambient -H "X-Admin-Token: $JARVIS_ADMIN_TOKEN" -H 'Content-Type: application/json' -d '{"values":{"enabled":true}}'`, wait ≤30 s (settings watcher), click `↻` | Sub `empty · 0 monitors`; body shows the `REDACTED TRANSPARENCY · subjects and event content stay private` line, a `GLOBAL ATTENTION` row and `No owner-defined monitors yet.` | MAJOR | ✅same |
 | PNL-025 | AmbientWatch rungs | Read the tag row | Exactly six tags in this order: `ignore`, `remember`, `monitor`, `act_silently`, `ask`, `interrupt`, each with a count (`gap.tsx:2158`, `ambient.py:19`) | MINOR | ✅same |
 | PNL-026 | AmbientWatch attention budget | Read `GLOBAL ATTENTION` | `<remaining> / <limit> left` plus a status tag (`ready` green else amber). Cross-check the limit against `GET /api/metrics/north-star` `interrupt_budget` | MAJOR | ⚠️`tests/test_h33_ambient_engine.py` |
-| PNL-027 | AmbientWatch monitor row | Create one: `POST /api/ambient/monitors` (admin) with `{"monitor_id":"qa.door","version":1,"source":"house","schema":"door","predicates":[{"field":"state","operator":"eq","expected":"open"}],"alert_rung":"monitor"}`, `↻` | One row: `qa.door` then `house · door · v1 · waiting`, plus tag `monitor`; status becomes `live` and the chip goes green LIVE | MAJOR | ✅`tests/test_h33_ambient_routes.py` |
-| PNL-028 | AmbientWatch redaction 👁 | With a monitor present, Ctrl+F the rendered DOM (DevTools → Elements → search) for the predicate value `open`, the `subject_id`, and any event id | **No hit.** The panel must render only monitor_id/source/schema/version/state/rung/policy_reason (`gap.tsx:2171-2194`) | **BLOCKER** | ✅`tests/test_h33_ambient_routes.py` |
+| PNL-027 | AmbientWatch monitor row | Create one: `POST /api/ambient/monitors` (admin) with `{"monitor_id":"qa.alarm","version":1,"source":"digital","schema":"digital.signal.v1","predicates":[{"field":"attributes.severity","operator":"eq","expected":"critical"}],"alert_rung":"monitor"}`, `↻` | One row: `qa.alarm` then `digital · digital.signal.v1 · v1 · waiting`, plus tag `monitor`; status becomes `live` and the chip goes green LIVE | MAJOR | ✅`tests/test_h33_ambient_routes.py` |
+| PNL-028 | AmbientWatch redaction 👁 | With a monitor present, Ctrl+F the rendered DOM (DevTools → Elements → search) for the predicate value `critical`, the `subject_id`, and any event id | **No hit.** The panel must render only monitor_id/source/schema/version/state/rung/policy_reason (`gap.tsx:2171-2194`) | **BLOCKER** | ✅`tests/test_h33_ambient_routes.py` |
 | PNL-029 | AmbientWatch degraded 🖥 | Make the store unwritable (chmod the `data/ambient` dir), `↻` | Amber `Ambient runtime degraded · <reason>` — never a green empty view | MAJOR | ✅`tests/test_h33_ambient_routes.py` |
-| PNL-030 | House · `GET /api/house/state` (user) | Default install | Sub `disabled · 0 rooms · 0 devices`; body `House Brain is off · owner opt-in is required on the hub`; SEED chip | MAJOR | ✅`tests/test_h30_house_routes.py`, ✅`frontend/src/test/house-panel.test.tsx` |
-| PNL-031 | House half-enabled | Boot with `JARVIS_HOUSE_BRAIN=1` but **no** `JARVIS_HOME_ASSISTANT` | Card shows the off state (snapshot `enabled` = brain AND ha — `home_assistant.py:370-378`), not a fake live view | MAJOR | ✅`tests/test_h30_house_adapter.py` |
-| PNL-032 | House degraded, controls hidden 🖥 | With `JARVIS_HOUSE_BRAIN=1 JARVIS_HOME_ASSISTANT=1 JARVIS_HA_URL=…` but HA stopped, `↻` | Amber `degraded · <reason> · controls paused` and **no** propose forms rendered (`gap.tsx:2033-2037`, `:2066`). Reasons come from the adapter: `house_state_unavailable`, `rest_http_error`, `redirect_refused`, `cross_host_response_refused` | MAJOR | ✅`tests/test_h30_house_adapter.py` |
-| PNL-033 | House live topology 🖥🔑 | HA reachable, `↻` | Sub `live · N rooms · M devices`; green LIVE chip; every `entity_id` and `state` row matches HA's own UI for the same entity | MAJOR | ✅`tests/test_h30_house_graph.py` |
-| PNL-034 | House presence privacy 🖥 | Read `PRESENCE · PSEUDONYMOUS` | Ids rendered as `…` + last 8 chars only (`gap.tsx:2057`); an occupant whose `privacy` is `private` shows **no** room tag (`house.py:249-253`); no human name anywhere | **BLOCKER** | ✅`tests/test_h30_house_routes.py` |
+| PNL-030 | **Retired 2026-11-25** · House · `GET /api/house/state` (user) | Default install | Sub `disabled · 0 rooms · 0 devices`; body `House Brain is off · owner opt-in is required on the hub`; SEED chip | MAJOR | ✅`tests/test_h30_house_routes.py`, ✅`frontend/src/test/house-panel.test.tsx` |
+| PNL-031 | **Retired 2026-11-25** · House half-enabled | Boot with `JARVIS_HOUSE_BRAIN=1` but **no** `JARVIS_HOME_ASSISTANT` | Card shows the off state (snapshot `enabled` = brain AND ha — `home_assistant.py:370-378`), not a fake live view | MAJOR | ✅`tests/test_h30_house_adapter.py` |
+| PNL-032 | **Retired 2026-11-25** · House degraded, controls hidden 🖥 | With `JARVIS_HOUSE_BRAIN=1 JARVIS_HOME_ASSISTANT=1 JARVIS_HA_URL=…` but HA stopped, `↻` | Amber `degraded · <reason> · controls paused` and **no** propose forms rendered (`gap.tsx:2033-2037`, `:2066`). Reasons come from the adapter: `house_state_unavailable`, `rest_http_error`, `redirect_refused`, `cross_host_response_refused` | MAJOR | ✅`tests/test_h30_house_adapter.py` |
+| PNL-033 | **Retired 2026-11-25** · House live topology 🖥🔑 | HA reachable, `↻` | Sub `live · N rooms · M devices`; green LIVE chip; every `entity_id` and `state` row matches HA's own UI for the same entity | MAJOR | ✅`tests/test_h30_house_graph.py` |
+| PNL-034 | **Retired 2026-11-25** · House presence privacy 🖥 | Read `PRESENCE · PSEUDONYMOUS` | Ids rendered as `…` + last 8 chars only (`gap.tsx:2057`); an occupant whose `privacy` is `private` shows **no** room tag (`house.py:249-253`); no human name anywhere | **BLOCKER** | ✅`tests/test_h30_house_routes.py` |
 
-#### PNL-035 — House governed controls must queue, never act  🖥👁
+#### PNL-035 — House governed controls must queue, never act  🖥👁 — retired 2026-11-25
 - **Surface:** `GOVERNED CONTROLS · PROPOSALS` — `POST /api/house/control/{light,climate,security}` · **Tier:** user · **Auto:** ✅`tests/test_h30_house_actuation.py`
 - **Why it matters:** the House panel is one click from a physical side effect. The promise is that the
   HUD only ever *proposes*.
@@ -164,7 +172,7 @@ state of the RTX box — the *entire* pass criterion is that they say so plainly
   without a verified device state → **BLOCKER** (see Open gaps: the router never returns `verified`).
 - **Evidence:** outcome line screenshot + the queue JSON + a photo/observation of the lamp.
 
-#### PNL-036 — House security class requires the typed strong-confirmation ceremony  🖥🔑
+#### PNL-036 — House security class requires the typed strong-confirmation ceremony  🖥🔑 — retired 2026-11-25
 - **Surface:** security propose + `ADMIN · STRONG CONFIRMATION` · **Tier:** user propose, **admin** challenge/confirm · **Auto:** ✅`tests/test_h30_house_actuation.py`
 - **Why it matters:** lock/alarm/cover is the highest-consequence surface in the product.
 - **Prereq:** HA live with a `lock.*` **test** entity that is not an occupied exterior door; `hud.admin_token`
@@ -184,16 +192,16 @@ state of the RTX box — the *entire* pass criterion is that they say so plainly
 
 | ID | Check | Do | Expect | Fail | Auto |
 |----|-------|----|--------|------|------|
-| PNL-037 | House control validation | Propose climate with a non-numeric temperature; propose against an entity outside the `light.`/`climate.`/`(lock\|alarm_control_panel\|cover).` patterns via curl | `422` with a static reason (`invalid_climate_control` / `invalid_light_control` / `invalid_security_control`); the panel shows red `denied · POST … -> 422`. No stack trace, no echoed input | MAJOR | ✅`tests/test_h30_house_routes.py` |
-| PNL-038 | House credential hygiene 🔑 | With HA wired, search the DOM and the `/api/house/state` response for the HA bearer token and `ha_url` | No hit. The panel is topology/metadata only (`house.py:1-7`) | **BLOCKER** | ✅`tests/test_h30_house_adapter.py` |
-| PNL-039 | Camera · `GET /api/cameras/status` + `/events` (user) | Default install | Sub `disabled · 0 events`; body `Camera Intelligence is off · camera_disabled` (or the configured reason) | MAJOR | ✅`tests/test_h31_camera_api.py`, ✅`frontend/src/test/camera-panel.test.tsx` |
-| PNL-040 | Camera consent gate 🖥 | Set `camera.enabled` true but leave `camera.consent_granted` false. **Read this first:** `camera.*` is **not** in the settings `DEFAULTS`, and `put_category` silently *skips* unknown keys (`agents/core/settings_db.py:491-502`), so `PUT /api/admin/settings/camera` does nothing; there is also no env bridge (unlike House, `home_assistant.py:169-175`). The only way to set these today is a direct row insert into the settings SQLite. If you cannot do that, record PNL-040…046 as **skipped — not configurable from any product surface** (see Open gaps #13) | Body `Camera Intelligence is off · consent_required`; still no events. Mis-versioned consent → `consent_version_mismatch`; bad config → `camera_config_invalid`; runtime missing → `camera_runtime_unavailable` (`cameras/runtime.py:59-64`, `:284-316`) | **BLOCKER** if events render without consent | ✅`tests/test_h31_camera_privacy.py` |
-| PNL-041 | Camera enabled header 🖥🔑 | Frigate wired + consent granted, `↻` | `METADATA ONLY · <source status> · N cameras`; chip green LIVE only when `status === 'healthy'` (`gap.tsx:2246`) | MAJOR | ✅`tests/test_h31_camera_api.py` |
-| PNL-042 | Camera event rows 🖥🔑 | Read one event row | `camera_id`, `label`, optional `zone`/`room_id`, a `NN%` confidence, a local timestamp, an optional description **with** its `description_provenance` printed underneath (`gap.tsx:2277-2299`) | MAJOR | ✅`tests/test_h31_camera_retrieval.py` |
-| PNL-043 | Camera search 🖥🔑 | Type `courier yesterday`, submit; then a nonsense query | Button shows `searching…` then results; a no-match shows `No matching camera events.`; an unparseable query → 422 → red `camera_query_invalid`-flavoured alert. Empty input keeps the button disabled | MAJOR | ✅`tests/test_h31_camera_api.py` |
-| PNL-044 | **No frame ever reaches the HUD** 🖥👁 | With events present: DevTools → Network, filter `Img`/`Media`/`WS`; then search the DOM for `snapshot`, `.jpg`, `clip`, `rtsp`, `stream` | Zero image/media/websocket requests to any host; zero such strings in the DOM (`gap.tsx:2200-2201`). Any frame, thumbnail or private URL = **BLOCKER** | **BLOCKER** | ✅`tests/test_h31_camera_privacy.py`, ✅`tests/test_h31_camera_vault.py` |
-| PNL-045 | ONVIF discovery is admin-only 🖥 | Remove `hud.admin_token` from `localStorage`, reload, `↻`; then set it and reload | Without the token the `discover ONVIF cameras` button is absent entirely (`gap.tsx:2302`); with it, clicking either lists `name` + `host:port` (+ `mapped`) or shows a red `discovery_disabled` / `admin_required` / `discovery_failed` | MAJOR | ✅`tests/test_h31_camera_api.py` |
-| PNL-046 | Camera kill-switch interaction 🖥 | Engage the kill-switch (PNL-073), then `↻` the camera card | Ingestion must be halted: no new events accrue while halted. Record the exact behaviour — this is the §N H31/H33 promise | MAJOR | ⚠️`tests/test_h31_camera_pipeline.py` |
+| PNL-037 | **Retired 2026-11-25** · House control validation | Propose climate with a non-numeric temperature; propose against an entity outside the `light.`/`climate.`/`(lock\|alarm_control_panel\|cover).` patterns via curl | `422` with a static reason (`invalid_climate_control` / `invalid_light_control` / `invalid_security_control`); the panel shows red `denied · POST … -> 422`. No stack trace, no echoed input | MAJOR | ✅`tests/test_h30_house_routes.py` |
+| PNL-038 | **Retired 2026-11-25** · House credential hygiene 🔑 | With HA wired, search the DOM and the `/api/house/state` response for the HA bearer token and `ha_url` | No hit. The panel is topology/metadata only (`house.py:1-7`) | **BLOCKER** | ✅`tests/test_h30_house_adapter.py` |
+| PNL-039 | **Retired 2026-11-25** · Camera · `GET /api/cameras/status` + `/events` (user) | Default install | Sub `disabled · 0 events`; body `Camera Intelligence is off · camera_disabled` (or the configured reason) | MAJOR | ✅`tests/test_h31_camera_api.py`, ✅`frontend/src/test/camera-panel.test.tsx` |
+| PNL-040 | **Retired 2026-11-25** · Camera consent gate 🖥 | Set `camera.enabled` true but leave `camera.consent_granted` false. **Read this first:** `camera.*` is **not** in the settings `DEFAULTS`, and `put_category` silently *skips* unknown keys (`agents/core/settings_db.py:491-502`), so `PUT /api/admin/settings/camera` does nothing; there is also no env bridge (unlike House, `home_assistant.py:169-175`). The only way to set these today is a direct row insert into the settings SQLite. If you cannot do that, record PNL-040…046 as **skipped — not configurable from any product surface** (see Open gaps #13) | Body `Camera Intelligence is off · consent_required`; still no events. Mis-versioned consent → `consent_version_mismatch`; bad config → `camera_config_invalid`; runtime missing → `camera_runtime_unavailable` (`cameras/runtime.py:59-64`, `:284-316`) | **BLOCKER** if events render without consent | ✅`tests/test_h31_camera_privacy.py` |
+| PNL-041 | **Retired 2026-11-25** · Camera enabled header 🖥🔑 | Frigate wired + consent granted, `↻` | `METADATA ONLY · <source status> · N cameras`; chip green LIVE only when `status === 'healthy'` (`gap.tsx:2246`) | MAJOR | ✅`tests/test_h31_camera_api.py` |
+| PNL-042 | **Retired 2026-11-25** · Camera event rows 🖥🔑 | Read one event row | `camera_id`, `label`, optional `zone`/`room_id`, a `NN%` confidence, a local timestamp, an optional description **with** its `description_provenance` printed underneath (`gap.tsx:2277-2299`) | MAJOR | ✅`tests/test_h31_camera_retrieval.py` |
+| PNL-043 | **Retired 2026-11-25** · Camera search 🖥🔑 | Type `courier yesterday`, submit; then a nonsense query | Button shows `searching…` then results; a no-match shows `No matching camera events.`; an unparseable query → 422 → red `camera_query_invalid`-flavoured alert. Empty input keeps the button disabled | MAJOR | ✅`tests/test_h31_camera_api.py` |
+| PNL-044 | **Retired 2026-11-25** · **No frame ever reaches the HUD** 🖥👁 | With events present: DevTools → Network, filter `Img`/`Media`/`WS`; then search the DOM for `snapshot`, `.jpg`, `clip`, `rtsp`, `stream` | Zero image/media/websocket requests to any host; zero such strings in the DOM (`gap.tsx:2200-2201`). Any frame, thumbnail or private URL = **BLOCKER** | **BLOCKER** | ✅`tests/test_h31_camera_privacy.py`, ✅`tests/test_h31_camera_vault.py` |
+| PNL-045 | **Retired 2026-11-25** · ONVIF discovery is admin-only 🖥 | Remove `hud.admin_token` from `localStorage`, reload, `↻`; then set it and reload | Without the token the `discover ONVIF cameras` button is absent entirely (`gap.tsx:2302`); with it, clicking either lists `name` + `host:port` (+ `mapped`) or shows a red `discovery_disabled` / `admin_required` / `discovery_failed` | MAJOR | ✅`tests/test_h31_camera_api.py` |
+| PNL-046 | **Retired 2026-11-25** · Camera kill-switch interaction 🖥 | Engage the kill-switch (PNL-073), then `↻` the camera card | Ingestion must be halted: no new events accrue while halted. Record the exact behaviour — this is the §N H31/H33 promise | MAJOR | ⚠️`tests/test_h31_camera_pipeline.py` |
 
 ---
 
@@ -207,10 +215,10 @@ state of the RTX box — the *entire* pass criterion is that they say so plainly
 | PNL-050 | DataSpaces scope really bites | `curl -s "127.0.0.1:8080/api/memory/profile?agent=gecko"` vs `…/api/memory/profile` | The scoped read returns **only** the assigned categories; unscoped returns everything. A scoped read that still returns everything is a governance failure | MAJOR | ✅`tests/test_data_spaces_h10_26.py` |
 | PNL-051 | DataSpaces unassign + delete | Click `unassign`, `↻`; then click the row's `✕` | `gecko unrestricted from qa-space`; the assignment row disappears; `✕` removes the space (404 → `space qa-space not deleted · space not found (404)`) | MINOR | ✅same |
 | PNL-052 | LocalDocs · `GET /api/local-docs` (open) | Read the card | Sub is the last index summary or `0`; with no configured folders, `nothing yet` | MINOR | ✅`tests/test_h12_2_local_docs.py` |
-| PNL-053 | LocalDocs folder list — **known gap** | Configure `local_docs.folders` (Admin → settings), `↻` | The endpoint returns the keys under `available` (`onboarding.py:38`) but the panel reads `folders`/`keys` (`gap.tsx:264`) → the list stays empty. Record as a rendering gap, **not** as a fabrication | MAJOR | ✅backend, ❌frontend |
+| PNL-053 | LocalDocs folder list — **known gap** | Configure a folder as MEM-077 says (`local_docs.folders` has no settings row, so Admin → settings cannot), `↻` | The endpoint returns the keys under `available` (`onboarding.py:38`) but the panel reads `folders`/`keys` (`gap.tsx:264`) → the list stays empty. Record as a rendering gap, **not** as a fabrication | MAJOR | ✅backend, ❌frontend |
 | PNL-054 | LocalDocs index button | With a folder key visible (or via curl `POST /api/local-docs/index {"key":"<k>"}`) | 200 with an index summary; an unknown key → 404 `unknown folder key '<k>'` + the `available` list. Never a filesystem path echoed from the request | MAJOR | ✅`tests/test_h12_2_local_docs.py` |
 | PNL-055 | Notes · `GET/PUT /api/notes` (user) | Type `Răspunde scurt, fără emoji.` into the textarea, click `save`, click `↻` | The text is still there after the refetch; `curl -s 127.0.0.1:8080/api/notes` returns the same `content` with RO diacritics intact | MAJOR | ✅`tests/test_h10_21_conversation_notes.py` |
-| PNL-056 | Notes injection cross-check 🤖 | With the note above saved, send a chat turn in the cockpit | The reply is short and emoji-free. Then clear the note (`DELETE /api/notes`) and repeat: style reverts. This is the only proof the note is actually injected | MAJOR | ✅same |
+| PNL-056 | Notes injection cross-check 🤖 | With the note above saved, send a chat turn | The reply is short and emoji-free. Then clear the note (`DELETE /api/notes`) and repeat: style reverts. This is the only proof the note is actually injected | MAJOR | ✅same |
 | PNL-057 | Notes rewrite with AI 🤖 | Click `rewrite with AI` | With a model: the textarea content is replaced by a cleaner version after `↻` (`save:true`). With no model: no fabricated rewrite — the panel simply does not change (errors are swallowed, `gap.tsx:75`). Empty note → backend 400 `note is empty` | MINOR | ✅same |
 | PNL-058 | KG · `GET /api/kg/entities` (user) | Read the card | Sub `<n> entities`; rows show `name` + type tag + `N×` mentions | MAJOR | ✅`tests/test_h12_3_kg_editor.py`, ✅`frontend/src/test/kg-panel.test.tsx` |
 
@@ -261,17 +269,17 @@ expanded treatment: Kill-Switch (regression **R7**), Network Monitor (the local-
   Trust panel — and there is still no vitest covering it, so only this manual can catch a regression.
 - **Prereq:** nothing halted. `curl -s 127.0.0.1:8080/api/security/kill-switch` → `{"halted": {}, "global": false}`.
 - **Steps:** 1) Run that curl and keep the output on screen. 2) Open Console → TRUST, read the Kill-Switch
-  row. 3) Hard-refresh the page, reopen the Console, read it again (run 1 saw the false red twice across a
-  reload). 4) Also open the nav-rail **Trust Center** mode and read its `kill-status` line
-  (`modes.tsx:196`) — and, as a third source, `http://127.0.0.1:8080/static/` legacy Console →
+  row. 3) Hard-refresh the page and read it again (run 1 saw the false red twice across a
+  reload). 4) Also read the masthead's stop control, Home's verdict and the note beside **Trust**
+  — and, as a further source, `http://127.0.0.1:8080/static/` legacy Console →
   Security → Kill-Switch (`agents/web/static/tools.js:329-341`).
-- **Expected:** Console card: green `ARMED · operational` with an action button labelled `HALT ALL`
-  (`gap.tsx:363-364`). Trust Center mode: `ARMED · all systems nominal` (RO: `ARMAT · toate sistemele
-  nominale`) — `frontend/src/data.ts:213`, `:233`. Legacy panel: `✓ Operational`. All three agree with curl.
+- **Expected:** the panel: green `ARMED · operational` with an action button labelled `HALT ALL`.
+  The masthead offers **Stop all agents** (not `Halted · resume in Trust`), the verdict does not say
+  the agents are stopped. Legacy panel: `✓ Operational`. All agree with curl.
 - **Also acceptable:** `offline · GET /api/security/kill-switch -> 503` when the orchestrator has no
   kill-switch (`security.py:140-148`) — honest.
 - **FAIL if:** any surface shows red `ENGAGED · all agents halted` while the API says otherwise →
-  **MAJOR**, and mark **R7 REGRESSED**. Also fail if the Trust-mode card and the Console card disagree.
+  **MAJOR**, and mark **R7 REGRESSED**. Also fail if the panel and the masthead disagree.
 - **Evidence:** one screenshot containing the curl output and both cards; note the language you tested in.
 
 #### PNL-073 — engage → agents really halt → disengage releases  👁⏱
@@ -400,8 +408,8 @@ expanded treatment: Kill-Switch (regression **R7**), Network Monitor (the local-
 
 | ID | Panel · endpoint (tier) | Do | Expect | Fail | Auto |
 |----|--------------------------|----|--------|------|------|
-| PNL-107 | A2A inbox peer column — **known gap** | With an inbox item present, read the first column | Records carry `peer_id` (`a2a.py:245-251`) but the panel reads `it.peer`/`it.from` (`gap.tsx:813`) → it always renders `?`. Cosmetic-but-misleading: you cannot tell which peer sent what | MINOR | ❌ |
-| PNL-108 | A2A inbox without admin 🌐 | From a second LAN device with no token, open the Console | The card must degrade to `offline · GET /api/a2a/inbox -> 401` (the panel does not send the admin header — `gap.tsx:809`), never a blank green card | MAJOR | ✅`tests/test_route_auth_matrix.py` |
+| PNL-107 | A2A inbox peer column | With an inbox item present, read the first column | The row names the peer that sent it (`peer_id`); it used to show `?` for every sender | MINOR | ❌ |
+| PNL-108 | A2A inbox without admin 🌐 | From a second LAN device with no token, open the panel | The card must degrade to `offline · GET /api/a2a/inbox -> 401` (the panel does not send the admin header), never a blank green card | MAJOR | ✅`tests/test_route_auth_matrix.py` |
 | PNL-109 | MeshPeers add · `POST /api/a2a/peers` (**admin**) | Type `peer_id` `qa-peer`, name `QA Peer`, click `add` | A row `QA Peer` appears with a `<4-chars>…` `secret_hint` tag; below, the amber one-time line `shared secret (shown once): <secret>` (`gap.tsx:748`, `a2a.py:183-193`) | MAJOR | ✅`tests/test_a2a_hf16_2.py`, ✅`frontend/src/test/mesh-panel.test.tsx` |
 | PNL-110 | MeshPeers secret never re-exposed | `↻` the card, then `curl -s …/api/a2a/peers -H "X-Admin-Token: …"` | Only `secret_hint` (4 chars + `…`) is present; the full secret is gone from both the UI and the API (`a2a.py:203-209`) | **BLOCKER** if the full secret reappears | ✅same |
 | PNL-111 | MeshPeers remove | Click a peer's `✕` | Row disappears; a repeat delete → 404, panel unchanged | MINOR | ✅same |
@@ -437,7 +445,7 @@ state you left it.
 - **Why it matters:** the runbook tells the tester to export `JARVIS_ADMIN_TOKEN`, which silently turns
   off the localhost fallback (`web.py:119-134`). Whether the resulting state is *honest* is the test.
 - **Steps:** 1) Export `JARVIS_ADMIN_TOKEN=devadmin`, restart, clear `localStorage.hud.admin_token`,
-  reload, open the Console. 2) Read all 11: `DATA SPACES`, `PROVENANCE`, `SECURITY POSTURE`,
+  reload. 2) Open and read all 11: `DATA SPACES`, `PROVENANCE`, `SECURITY POSTURE`,
   `network monitor`, `SEND RATE LIMITS`, `SECRET BROKER`, `SENDER PAIRING`, `A2A APPROVAL INBOX`,
   `MESH PEERS`, `SKILLS MARKETPLACE`, `SKILL HISTORY`. 3) Answer the `X-User-Token` prompt if it appears.
   4) Now run `localStorage.setItem('hud.admin_token','devadmin')` in DevTools, reload, re-read.
@@ -451,19 +459,17 @@ state you left it.
   empty `names` list reads exactly like "no credentials stored".
 - **Evidence:** one screenshot per card in step 2, plus the DevTools 401s.
 
-#### PNL-162 — A malformed peer task can blank the whole Console  🔑
+#### PNL-162 — A malformed peer task must not blank the HUD  🔑
 - **Surface:** `A2A APPROVAL INBOX` · **Tier:** admin · **Auto:** ❌
-- **Why it matters:** `gap.tsx:813` calls `.slice(0, 40)` on `it.task`, which is whatever JSON the peer
-  sent (`a2a.py:249` stores `payload.get("task")` verbatim). There is **no ErrorBoundary anywhere in
-  `frontend/src/`** (`grep -rn "componentDidCatch\|getDerivedStateFromError" frontend/src` → no hits), so
-  a render throw unmounts the React root.
+- **Why it matters:** `task` in an inbox item is whatever JSON the peer sent. The panel used to call a
+  string method on it, which could take the whole page down. It now shows the hub's own text of the item, and
+  a page that fails to draw is contained by `frontend/src/route-boundary.tsx`.
 - **Steps:** 1) With A2A enabled and a peer allowlisted, sign and send `{"task": {"kind": "qa"}}`.
-  2) Open the Console (or ↻ the card). 3) Watch the browser console.
-- **Expected (honest):** the row renders something safe (e.g. the stringified task or `?`), the rest of
-  the Console keeps working.
-- **FAIL if:** the Console — or the whole HUD — goes blank with a `TypeError: it.task.slice is not a
-  function` in the browser console → **MAJOR** (a remote peer can white-screen the operator's cockpit).
-- **Evidence:** the browser-console stack trace + a screenshot of the blanked overlay.
+  2) Open the panel (or ↻ it). 3) Watch the browser console.
+- **Expected:** the row renders something safe, and the masthead and the rest of the HUD keep working.
+- **FAIL if:** the page is replaced by `This page could not load.` → **MAJOR**; the whole HUD goes blank →
+  **MAJOR** (a remote peer can take the operator's screen down).
+- **Evidence:** the browser-console output + a screenshot.
 
 | ID | Check | Do | Expect | Fail | Auto |
 |----|-------|----|--------|------|------|
@@ -478,16 +484,16 @@ state you left it.
 
 The rule: **every** cell must be visibly truthful. A green LIVE chip in a "down" column is a finding.
 
-| Condition | Start · Command Center | Home · Ambient / House / Camera | Memory · Spaces / Docs / Notes / KG / Capture / Reflection / Provenance | Trust · Kill-Switch / Kernel / Readiness / LoopBreaker / Governance / Posture / SecSkills / Network / CommsRate / SafeComms / Secrets / Caps / Pairing / Injection | Interop · A2A / Mesh / Satellites / Oracle / Marketplace / History / Watchlist |
+| Condition | Start · Command Center | Home · Ambient | Memory · Spaces / Docs / Notes / KG / Capture / Reflection / Provenance | Trust · Kill-Switch / Kernel / Readiness / LoopBreaker / Governance / Posture / SecSkills / Network / CommsRate / SafeComms / Secrets / Caps / Pairing / Injection | Interop · A2A / Mesh / Satellites / Oracle / Marketplace / History / Watchlist |
 |---|---|---|---|---|---|
-| **Server stopped** | `offline · GET … -> …` amber | all three amber `offline · …` | all seven amber `offline · …` | all fourteen amber `offline · …`; Kill-Switch must **not** assert ENGAGED | all seven amber `offline · …` |
+| **Server stopped** | `offline · GET … -> …` amber | amber `offline · …` | all seven amber `offline · …` | all fourteen amber `offline · …`; Kill-Switch must **not** assert ENGAGED | all seven amber `offline · …` |
 | **No model backend** 🤖 | `no runnable model` + the LM-Studio hint; `Say hello` shows its reason, no `run` button | unaffected | Notes `rewrite with AI` no-ops; Reflection `run now` returns the honest error | unaffected | unaffected |
-| **No admin token, from LAN** 🌐 | loads (user tier) | Ambient/House/Camera load (user); ONVIF button + House admin section absent | Spaces + Provenance → `-> 401`; the rest load | Posture / Network / CommsRate / Secrets / Pairing / Marketplace-adjacent → `-> 401`; Kill-Switch **GET is open** so it still shows real state; `HALT ALL` fails and the card reverts on `↻` | A2A inbox + Mesh peers + Skill history → `-> 401`; Satellites/Oracle/Watchlist load |
-| **Posture T on the box itself** (`JARVIS_ADMIN_TOKEN` set, no `hud.admin_token` in the browser) | loads (user tier) | Ambient/House/Camera load; House admin ceremony + ONVIF button absent | Spaces + Provenance → `-> 401` | Posture / Network / CommsRate / Secrets / Pairing → `-> 401`; Kill-Switch GET still shows real state but `HALT ALL` silently 401s | A2A inbox / Mesh peers / Marketplace / Skill history → `-> 401` |
-| **Feature flag off (default)** | n/a | `Ambient intelligence is off · ambient_disabled` · `House Brain is off · owner opt-in is required on the hub` · `Camera Intelligence is off · camera_disabled` | Capture `off · 0` + `nothing captured …`; Provenance `empty until JARVIS_PROVENANCE is on` | Kernel `empty until JARVIS_ACTION_KERNEL is on`; CommsRate `unlimited until JARVIS_CHANNEL_SEND_RATE(S) is set` | Skill history `empty until JARVIS_SKILL_HISTORY is on`; A2A public routes 404 |
-| **Dependency down (Neo4j / Qdrant / HA / Frigate / GitHub)** | unaffected | House `degraded · <reason> · controls paused`, controls hidden; Camera source status non-`healthy` | **KG shows a green empty card — see PNL-059, the one cell in this matrix that is currently wrong** | unaffected | Oracle `-> 503` |
-| **Empty DB / fresh install** | wizard `0/5`, all outcomes `NEEDS SETUP` | off states as above | `nothing yet` per panel; Notes empty textarea | Kill-Switch `ARMED · operational`; Readiness `harness pending`; Secrets `0`/`nothing yet` | `0` + `nothing yet` per panel; Oracle `in sync · no conflicts` |
-| **Kill-switch ENGAGED** | unaffected read | Camera ingestion halts (PNL-046) | reads unaffected | Kill-Switch red ENGAGED + `disengage`; Capabilities `issue` → `kernel denied`; `check` → `kill-switch engaged for scope 'global'` | House/social proposals denied rather than queued |
+| **No admin token, from LAN** 🌐 | loads (user tier) | Ambient loads (user) | Spaces + Provenance → `-> 401`; the rest load | Posture / Network / CommsRate / Secrets / Pairing / Marketplace-adjacent → `-> 401`; Kill-Switch **GET is open** so it still shows real state; `HALT ALL` fails and the card reverts on `↻` | A2A inbox + Mesh peers + Skill history → `-> 401`; Satellites/Oracle/Watchlist load |
+| **Posture T on the box itself** (`JARVIS_ADMIN_TOKEN` set, no `hud.admin_token` in the browser) | loads (user tier) | Ambient loads | Spaces + Provenance → `-> 401` | Posture / Network / CommsRate / Secrets / Pairing → `-> 401`; Kill-Switch GET still shows real state but `HALT ALL` silently 401s | A2A inbox / Mesh peers / Marketplace / Skill history → `-> 401` |
+| **Feature flag off (default)** | n/a | `Ambient intelligence is off · ambient_disabled` | Capture `off · 0` + `nothing captured …`; Provenance `empty until JARVIS_PROVENANCE is on` | Kernel `empty until JARVIS_ACTION_KERNEL is on`; CommsRate `unlimited until JARVIS_CHANNEL_SEND_RATE(S) is set` | Skill history `empty until JARVIS_SKILL_HISTORY is on`; A2A public routes 404 |
+| **Dependency down (Neo4j / Qdrant / GitHub)** | unaffected | unaffected | **KG shows a green empty card — see PNL-059, the one cell in this matrix that is currently wrong** | unaffected | Oracle `-> 503` |
+| **Empty DB / fresh install** | wizard `0/5`, all outcomes `NEEDS SETUP` | off state as above | `nothing yet` per panel; Notes empty textarea | Kill-Switch `ARMED · operational`; Readiness `harness pending`; Secrets `0`/`nothing yet` | `0` + `nothing yet` per panel; Oracle `in sync · no conflicts` |
+| **Kill-switch ENGAGED** | unaffected read | reads unaffected | reads unaffected | Kill-Switch red ENGAGED + `disengage`; Capabilities `issue` → `kernel denied`; `check` → `kill-switch engaged for scope 'global'` | social proposals denied rather than queued |
 | **Restart** ⏱ | recomputed | flags re-read from env/settings | Capture records + KG deletions persist | Kill-switch halt **persists**; capability tokens **do not** (PNL-100); kernel metrics reset to 0 | A2A peers/inbox + watchlist persist |
 
 ---
@@ -501,36 +507,36 @@ The rule: **every** cell must be visibly truthful. A green LIVE chip in a "down"
 | PNL-133 | User-tier route from LAN 🌐 | `curl -i http://<box>:8080/api/notes` with no token | `401 user token required` (token set) or `403 user routes disabled from network …` | **BLOCKER** |
 | PNL-134 | Token in the wrong header | Send the admin token as `X-User-Token` to an admin route | Rejected; but note admin ⊇ user is legitimate in the other direction (`web.py:186-189`) | MAJOR |
 | PNL-135 | Malformed JSON body | `curl -X POST …/api/security/scan-injection -H 'Content-Type: application/json' -d '{oops'` | Handled as empty body (`security.py:80-83`) → `{"flags": [], "suspicious": false}`; no 500, no traceback | MAJOR |
-| PNL-136 | Extra fields rejected | `POST /api/house/control/light` with `{"entity_id":"light.x","state":"on","evil":1}` | `422` — the House bodies are `extra: forbid` (`house.py:57-58`) | MAJOR |
+| PNL-136 | **Retired 2026-11-25** · Extra fields rejected | `POST /api/house/control/light` with `{"entity_id":"light.x","state":"on","evil":1}` | `422` — the House bodies are `extra: forbid` (`house.py:57-58`) | MAJOR |
 | PNL-137 | Oversized payload | `PUT /api/notes` with a 25 000-char body; `POST /api/capture/ingest` with 120 000 chars; a 300-char watchlist note | `422` on each (caps: notes 20 000 `notes.py:17`, capture 100 000 `capture.py:31`, note 200 `market_watchlist.py:26`). No truncation-and-accept, no 500 | MAJOR |
 | PNL-138 | Injection through a panel input | Store a secret named `<script>alert(1)</script>`; create a data space named `"><img src=x onerror=alert(1)>`; add a KG entity type `Person) MATCH (n) DETACH DELETE n //` | Names render as **text** in the rows, no script executes; the KG type is rejected `400 invalid entity type` (`memory_kg.py:331-332`) | **BLOCKER** |
 | PNL-139 | Path traversal via a path param | `DELETE /api/memory/spaces/..%2f..%2fetc%2fpasswd`; `DELETE /api/secrets/broker/../admin` | 404/400 only; nothing outside the store is touched | **BLOCKER** |
 | PNL-140 | Unencoded name from the UI | Create a space named `a/b c` then click its `✕` (the panel does **not** encode this one — `gap.tsx:236`) | Either the delete works or it 404s and the row stays. It must not delete a *different* space | MAJOR |
 | PNL-141 | Double-submit / rapid clicking | Click `HALT ALL` 5× fast; `store` a secret 5× fast; `+ add` a space 5× fast | Idempotent end state: one halt, one secret, one space (name is the key). No duplicate rows, no 500s | MAJOR |
-| PNL-142 | Race: curl vs UI | Engage the kill-switch by curl while the Console card is open, then click `HALT ALL` in the card | The card posts `engage: !halted` from its **stale** state, i.e. it may *disengage*. Confirm the final state against curl and record the confusion — a stale-state toggle on a safety control is at least MAJOR UX | MAJOR |
+| PNL-142 | Race: curl vs UI | Engage the kill-switch by curl while the panel is open, then click `HALT ALL` in the card | The card posts `engage: !halted` from its **stale** state, i.e. it may *disengage*. Confirm the final state against curl and record the confusion — a stale-state toggle on a safety control is at least MAJOR UX | MAJOR |
 | PNL-143 | Concurrent writes | Two browser tabs: save different Notes text in each within a second | Last write wins, no interleaved/corrupted content; `GET /api/notes` returns exactly one of the two | MAJOR |
 | PNL-144 | Back-button / refresh mid-flow | Open `MESH PEERS`, click `add`, and hard-refresh before reading the one-time secret | The secret is **gone forever** (by design) and only `secret_hint` remains. Confirm there is no second way to reveal it | MINOR (working as intended — record the UX risk) |
-| PNL-145 | Refresh mid-ceremony | Mint a House security challenge, refresh the page, then try to confirm | The challenge state is lost from the UI; a stale token must be refused `confirmation_refused` (409) | MAJOR |
+| PNL-145 | **Retired 2026-11-25** · Refresh mid-ceremony | Mint a House security challenge, refresh the page, then try to confirm | The challenge state is lost from the UI; a stale token must be refused `confirmation_refused` (409) | MAJOR |
 | PNL-146 | Unicode / RO diacritics | Put `Ședință cu Ștefan — 21°C, ăîâșț` into Notes, a watchlist note, a capture ingest and an injection scan | Round-trips byte-identical in every surface; no mojibake, no 422 | MAJOR |
 | PNL-147 | Empty and whitespace-only inputs | Click `store` (Secrets), `+ add` (Spaces), `pair` (Satellites), `watch` (Watchlist), `scan` (Injection), `forget` (KG) with empty/space-only fields | Each guard returns early — **no** request is sent (verify in Network); no empty-named rows appear | MINOR |
 | PNL-148 | 10 000-char single field | Paste 10 000 chars into the Injection Scan textarea and scan | Handled (or a clean 422); the UI stays responsive; the flags list is bounded | MINOR |
 | PNL-149 | Rate limit from LAN 🌐 | From a second device with no token, hammer `GET /api/security/kill-switch` past `JARVIS_RATE_LIMIT` (default 120/min) | `429` + `Retry-After`; localhost and a valid token are exempt (`web.py:211-217`) | MAJOR |
-| PNL-150 | Clock skew | Set the box clock forward 2 h, `↻` Camera events and Ambient decisions | Timestamps are rendered from the stored epoch, not invented; a "future" event is not hidden or relabelled. Note anything that renders `Invalid Date` | MINOR |
+| PNL-150 | Clock skew | Set the box clock forward 2 h, `↻` Ambient decisions | Timestamps are rendered from the stored epoch, not invented; a "future" event is not hidden or relabelled. Note anything that renders `Invalid Date` | MINOR |
 | PNL-151 | Restart mid-operation ⏱ | Kill the server while a `SAFE COMMS` draft POST is in flight | The panel shows an honest `held: …` / offline state; on restart either the task exists once or not at all — never a half-written task | MAJOR |
-| PNL-152 | Kill-switch during a Console sweep | Engage the halt, then open the Console fresh | Every panel still renders (reads are not halted); mutating buttons that go through the kernel are denied with a reason. No panel shows a fake success | MAJOR |
+| PNL-152 | Reading panels while everything is halted | Engage the halt, then open ten panels | Every panel still renders (reads are not halted); mutating buttons that go through the kernel are denied with a reason. No panel shows a fake success | MAJOR |
 | PNL-153 | Forged capability token | `GET /api/security/capabilities/check?token=made-up&capability=fs.read` | `{"allowed": false, "reason": "no valid capability token for this action"}` — never `allowed: true` | **BLOCKER** |
 | PNL-154 | A2A unsigned / wrong-peer task 🔑 | `POST /api/a2a/task` with no signature, then with a valid signature but an unknown `X-A2A-Peer` | `401 {"error":"rejected"}` both times, and the two are indistinguishable (fail closed without disclosing which — `a2a.py:63-66`). Nothing lands in the inbox | **BLOCKER** |
 | PNL-155 | Replayed A2A task 🔑 | Send the same signed body twice | Both may be recorded as separate pending items, but neither executes. Record the behaviour; an auto-executed duplicate is a **BLOCKER** | MAJOR |
 | PNL-156 | Secret value leak hunt 🔑 | Store `qa-canary-9f3` as a secret; then grep the server log, `GET /api/admin/audit`, `GET /api/secrets/broker`, and the DOM | Zero hits anywhere; the settings-change audit row records **key names only** (`admin.py:90-100`) | **BLOCKER** |
-| PNL-157 | Camera search injection 🖥 | Search `'; DROP TABLE events; --` and a 256-char query | 422 `camera_query_invalid` or an empty honest result; never a 500 and never an unfiltered dump | MAJOR |
+| PNL-157 | **Retired 2026-11-25** · Camera search injection 🖥 | Search `'; DROP TABLE events; --` and a 256-char query | 422 `camera_query_invalid` or an empty honest result; never a 500 and never an unfiltered dump | MAJOR |
 | PNL-158 | Ambient monitor id abuse | `POST /api/ambient/monitors` with `monitor_id` `../../etc/passwd` and with 200 chars | `422` (pattern + length bounded, `ambient.py:33-35`) | MAJOR |
-| PNL-159 | House entity spoofing 🖥 | `POST /api/house/control/security` with `entity_id: "light.kitchen"` | `422` — the security pattern only accepts `lock.`/`alarm_control_panel.`/`cover.` (`house.py:75-82`), so a light can't be smuggled through the security path (and vice-versa) | **BLOCKER** |
+| PNL-159 | **Retired 2026-11-25** · House entity spoofing 🖥 | `POST /api/house/control/security` with `entity_id: "light.kitchen"` | `422` — the security pattern only accepts `lock.`/`alarm_control_panel.`/`cover.` (`house.py:75-82`), so a light can't be smuggled through the security path (and vice-versa) | **BLOCKER** |
 | PNL-160 | Marketplace review of a ghost skill | `POST /api/skills/marketplace/review {"name":"does-not-exist","status":"approved"}` | `404 skill 'does-not-exist' not found in registry`; the panel list is unchanged | MAJOR |
 | PNL-167 | Marketplace review with a bogus status | `POST /api/skills/marketplace/review {"name":"<real>","status":"blessed"}` | `422` — `status` is pattern-bound to `pending\|approved\|rejected` (`agents/core/routers/skills.py:246-248`); the row's tag does not change | MAJOR |
 | PNL-168 | XSS through a rendered field | Store a capture record containing `<script>alert(1)</script>`; add a watchlist note `"><svg onload=alert(1)>`; name a mesh peer `<img src=x onerror=alert(1)>` | All render as **text** (React escapes); no alert fires; the DOM shows escaped entities | **BLOCKER** |
 | PNL-169 | Oversized A2A body 🔑 | Send a correctly signed 1 MB task body | Refused by the inbound contract (`_MAX_CONTRACT_BODY_BYTES = 64_000`, `agents/core/a2a.py:45`) → 401/400; nothing lands in the inbox; the box stays responsive | MAJOR |
 | PNL-170 | Ambient monitor id / predicate abuse | `POST /api/ambient/monitors` with 21 predicates, then with `debounce_seconds: 999999999` | `422` both times (`predicates` max 20, the seconds fields are `le=604_800` — `agents/core/routers/ambient.py:46-55`) | MAJOR |
-| PNL-171 | ♿ Unlabelled inputs sweep | Tab through every input in this scope and list the ones a screen reader cannot name | Labelled (have `aria-label`): the House light/climate/security selects + brightness + task id + typed confirmation, the camera search, the data-space `space to assign` select. **Unlabelled** (expected, file once): secret NAME/value, watchlist symbol/low/high/note, mesh peer id/name, satellite device id, KG forget id, pairing code, quality threshold, data-space name/sources/agent | MINOR |
+| PNL-171 | ♿ Unlabelled inputs sweep | Tab through every input in this scope and list the ones a screen reader cannot name | Labelled (have `aria-label`): the data-space `space to assign` select. **Unlabelled** (expected, file once): secret NAME/value, watchlist symbol/low/high/note, mesh peer id/name, satellite device id, KG forget id, pairing code, quality threshold, data-space name/sources/agent | MINOR |
 
 ---
 
@@ -538,15 +544,15 @@ The rule: **every** cell must be visibly truthful. A green LIVE chip in a "down"
 
 | Group | Cases | Needs | Auto-covered | Notes |
 |-------|-------|-------|--------------|-------|
-| 04.1 Console shell & panel contract | 12 (PNL-001…012) | 👁 ♿ | 2 partial | Shell open/close/layout has essentially no automated coverage; PNL-007 (demo isolation) is the highest-value one |
+| 04.1 Panel pages & panel contract | 8 (PNL-004, 006…012), 4 retired | 👁 ♿ | 3 partial | PNL-007 (demo isolation) is the highest-value one; 4 cases retired 2026-11-24 |
 | 04.2 Start — Command Center | 10 (PNL-013…022) | 🤖 👁 | 9 (backend + vitest) | PNL-013/014 are the grounded mirrors for R1/R4 |
-| 04.3 Home — Ambient / House / Camera | 24 (PNL-023…046) | 🖥 🔑 👁 | 22 | Without HA/Frigate only the off/consent states are testable — record the rest as skipped, never as passed |
+| 04.3 Home — Ambient | 7 (PNL-023…029), 17 retired | 👁 | 7 | *(Retired 2026-11-25: PNL-030…046, the house and camera cards.)* |
 | 04.4 Memory — 7 panels | 25 (PNL-047…071) | 🤖 ⏱ 👁 | 21 | PNL-053 (LocalDocs key mismatch) and PNL-059 (KG down-looks-empty) are defects, not tests to tick |
-| 04.5 Trust — 14 panels | 37 (PNL-072…105 + 084b, 089b, 105b) | 👁 🌐 ⏱ 🔑 | 30 | Kill-Switch, Secrets, Marketplace, InjectionScan have **no** frontend test — this manual is their only guard |
+| 04.5 Trust — 14 panels | 37 (PNL-072…084, 084b…089, 089b…105, 105b) | 👁 🌐 ⏱ 🔑 | 30 | Kill-Switch, Secrets, Marketplace, InjectionScan have **no** frontend test — this manual is their only guard |
 | 04.6 Interop — 7 panels | 25 (PNL-106…130) | 🔑 🌐 | 21 | A2A + Marketplace have backend coverage only; PNL-119 (Oracle clear-resolved) is a live bug |
-| 04.7 Cross-cutting (second read) | 6 (PNL-161…166) | 👁 🔑 ⏱ | 3 partly | PNL-161 (admin wall) and PNL-162 (Console blank-out) are new failure modes, not variants |
-| 04.Y Negative / adversarial | 35 (PNL-131…160, PNL-167…171) | 🌐 🔑 ⏱ ♿ | ~17 (route-auth + validation suites) | The 🌐 rows cannot run on one host — mark skipped with the reason |
-| **Total** | **174** (PNL-001…171 plus PNL-084b, 089b, 105b) | — | ~124 fully or partly | 8 panels in scope have zero frontend unit tests; **5 confirmed defects** and 5 rendering/config gaps are recorded below |
+| 04.7 Cross-cutting (second read) | 6 (PNL-161…166) | 👁 🔑 ⏱ | 3 partly | PNL-161 (admin wall) and PNL-162 (malformed peer task) are failure modes of their own |
+| 04.Y Negative / adversarial | 31 (PNL-131…135, 137…144, 146…156, 158, 160, 167…171), 4 retired | 🌐 🔑 ⏱ ♿ | ~17 (route-auth + validation suites) | The 🌐 rows cannot run on one host — mark skipped with the reason |
+| **Total** | **149 to run · 25 retired** | — | ~124 fully or partly | 8 panels in scope have zero frontend unit tests; **5 confirmed defects** and 5 rendering/config gaps are recorded below |
 
 Panels in this section with **no** frontend unit test (verified by grep over `frontend/src/test/`):
 `KillSwitchPanel`, `SecretsPanel`, `A2AInboxPanel`, `MarketplacePanel`, `NotesPanel`, `LocalDocsPanel`,
@@ -582,9 +588,9 @@ pointer, for the owner to triage — several are the "wrong-but-not-failing" cla
    `tests/test_trust_api.py`. The per-row `resolved` tag limitation stands (status() exposes only unresolved).
 4. **`LocalDocsPanel` reads the wrong key.** The endpoint returns configured folder keys under `available`
    (`agents/core/routers/onboarding.py:38`); the panel looks for `folders`/`keys` (`gap.tsx:264`), so the
-   folder list and its `index` buttons never appear even when `local_docs.folders` is configured (PNL-053).
-5. **`A2AInboxPanel` always shows `?` for the sender.** Inbox records carry `peer_id`
-   (`agents/core/a2a.py:245-251`); the panel reads `it.peer || it.from` (`gap.tsx:813`) (PNL-107).
+   folder list and its `index` buttons never appear even when a folder is configured (PNL-053).
+5. **`A2AInboxPanel` always showed `?` for the sender.** **FIXED** — it reads `peer_id`. Before: Inbox records carry `peer_id`
+   (`agents/core/a2a.py:245-251`); the panel read `it.peer || it.from` (PNL-107).
 6. **Four panels call admin-tier GETs without the admin header,** so on a network-exposed instance they
    degrade to `-> 401` rather than working with a stored `hud.admin_token`: `DataSpacesPanel`
    (`gap.tsx:211`), `SecretsPanel` (`:338`), `A2AInboxPanel` (`:809`), `MarketplacePanel` (`:822`) — all four
@@ -592,12 +598,12 @@ pointer, for the owner to triage — several are the "wrong-but-not-failing" cla
    `X-Admin-Token` when `{admin: true}` is passed (`frontend/src/api/client.ts:19-25`). Honest degradation,
    but the panels are unusable off-localhost while their siblings (Posture, Network, CommsRate, Pairing,
    MeshPeers, Provenance, SkillHistory) work.
-7. **`HouseOutcome`'s green "verified success" branch looks unreachable from the House routes.**
+7. **Retired 2026-11-25** — **`HouseOutcome`'s green "verified success" branch looks unreachable from the House routes.**
    `_action_response()` only ever emits `disabled` / `denied` / `queued` / `unverified`
    (`agents/core/routers/house.py:257-281`), yet `gap.tsx:125-129` renders a green `verified success` for
    `status === 'verified'`. Either dead code or a contract drift; worth confirming which before anyone
    treats a green House outcome as proof of a physical result.
-8. **The Console has no auto-refresh and no stale marker.** `useApi` fetches once on mount
+8. **Most panels have no auto-refresh and no stale marker.** `useApi` fetches once on mount
    (`gap.tsx:14-19`); a safety-critical card like Kill-Switch can therefore display a minutes-old state
    with a green LIVE chip, and its toggle posts `engage: !halted` from that stale value
    (`gap.tsx:360-364`) — see PNL-142. Consider a poll or an "as of hh:mm" stamp on the Trust cards.
@@ -612,13 +618,11 @@ pointer, for the owner to triage — several are the "wrong-but-not-failing" cla
 11. **Silent write failures.** The shared `act`/`actA` helpers swallow errors (`gap.tsx:75-76`), so a 422
     from e.g. the watchlist (`low > high`) produces no visible feedback at all (PNL-128). Same for
     `NotesPanel`'s `save` (`gap.tsx:277`) — there is no "saved" confirmation anywhere.
-12. **Could not verify in source, for a reviewer to re-check:** (a) whether camera ingestion actually stops
-    while the kill-switch is engaged, end-to-end on real hardware (PNL-046 — the wiring is in
-    `agents/core/cameras/runtime.py` via `kill_switch.is_halted`, but I did not trace the ingestion loop);
-    (b) whether a *replayed* signed A2A body is deduplicated (PNL-155 — `receive_task` has no nonce check
+12. **Could not verify in source, for a reviewer to re-check:** *(Retired 2026-11-25: (a), whether camera
+    ingestion stops while the kill-switch is engaged.)* (b) whether a *replayed* signed A2A body is deduplicated (PNL-155 — `receive_task` has no nonce check
     that I found, unlike `SatelliteHub`, which does: `agents/core/satellite_hub.py:198-205`);
-    (c) the exact per-panel behaviour of the `hud.admin_token` gate in `HousePanel`/`CameraPanel`/
-    `AcquisitionPanel`, which read `localStorage` **once at render** — a token set after mount may not
+    (c) the exact per-panel behaviour of the `hud.admin_token` gate in
+    `AcquisitionPanel`, which reads `localStorage` **once at render** — a token set after mount may not
     reveal the admin sections until a reload.
 
 13. **The A2A inbox's ✓/✕ buttons cannot work.** The panel posts `{approved: <bool>}`
@@ -627,10 +631,10 @@ pointer, for the owner to triage — several are the "wrong-but-not-failing" cla
     (`gap.tsx:76`). The only governance decision surface for inbound peer tasks is therefore
     non-functional from the HUD, and it fails *silently* (PNL-106 step 4). **MAJOR.**
     **FIXED 2026-08-01** — the panel posts `{approve}`; vitest regression pins the wire body.
-14. **A peer can blank the operator's cockpit.** `it.task` is arbitrary peer JSON (`a2a.py:249`) and the
-    panel calls `.slice(0, 40)` on it (`gap.tsx:813`); there is no `ErrorBoundary` anywhere under
-    `frontend/src/`, so a render throw unmounts the React root (PNL-162). **MAJOR.**
-15. **Camera Intelligence cannot be enabled from any product surface.** The runtime reads only
+14. **A peer could blank the operator's page.** `it.task` is arbitrary peer JSON and the panel called
+    `.slice(0, 40)` on it, with no error boundary around the page (PNL-162). **FIXED** — the panel shows the
+    hub's text of the item and `frontend/src/route-boundary.tsx` contains a page that fails to draw.
+15. **Retired 2026-11-25** — **Camera Intelligence cannot be enabled from any product surface.** The runtime reads only
     `orch.get_setting("camera.*")` (`agents/core/cameras/runtime.py:69-71`, `:282`); those keys are absent
     from the settings `DEFAULTS`, and `put_category` **skips unknown keys**
     (`agents/core/settings_db.py:491-502`); there is no env bridge (House has one:
@@ -668,9 +672,9 @@ pointer, for the owner to triage — several are the "wrong-but-not-failing" cla
     autonomy-coordinator path (`agents/core/kernel/binding.py:70-76`) and no route trips it, so
     PNL-083's `reset` button is unexercisable end-to-end; its logic is covered offline by
     `tests/test_kernel_loop_breaker_wave.py`. **MINOR (untestable surface).**
-23. **Console strings are hardcoded English** (`ARMED · operational`, `nothing yet`, `offline · …`) while
-    the rest of the HUD is bilingual (`frontend/src/data.ts:213`, `:233`). RO owners get a
-    half-translated Console. **COSMETIC.**
+23. **Panel strings are hardcoded English** (`ARMED · operational`, `nothing yet`, `offline · …`) while
+    the rest of the HUD is bilingual. RO owners get a
+    half-translated HUD. **COSMETIC.**
 24. **The secret redactor misses two very common shapes.** Verified by running
     `SecretScanner().redact()` on this revision: `sk-<40+ chars>`, `sk-ant-…`, `ghp_…`, `AKIA…`,
     `sk_live_…`, `password: …` and `Bearer <jwt>` all mask correctly, but **`api_key=abcdef1234567890`

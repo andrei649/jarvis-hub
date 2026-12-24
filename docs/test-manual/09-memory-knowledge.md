@@ -13,7 +13,7 @@
 > the specific question is *"is this number real, or is it a placeholder wearing a live badge?"*.
 > **Deliberately left to siblings:** the *Console panel chrome* for Memory-section panels (Data Spaces,
 > Local Docs, Notes, KG, Capture, Reflection, Provenance) is **§04.4**; Observe/Admin panels incl. the APM
-> card shape bug are **§05**; the LiveSourceChip mode gate and the nav-rail is **§03**; per-agent chat
+> card shape bug are **§05**; the word beside a page's title (`Live`, `Demo sample`, `Unknown`) is **§03**; per-agent chat
 > fabrication (Pepper/Steve/Gecko/Howard personas) is **§02**; `/brain` + `/api/brain/summary` rendering is
 > **§06**; `/api/quality*` panel grading is **§10**; `/api/digest/run` and `/api/transcripts/ingest` are
 > **§07**; MCP server transport/auth is **§08**. Here we test the *backends and their truthfulness*, and
@@ -51,6 +51,15 @@ Auto: ✅ covered offline · ⚠️ partial · ❌ none. Severity: BLOCKER · MA
 is hard-coded, a "recall" that is hash noise, a cost that is invented, a "live" badge over a seed corpus —
 **BLOCKER**.
 
+> **Retired 2026-11-24**: the first HUD shell was deleted that day (`docs/design/hud-next/PHASE_B_PLAN.md`), and
+> with it the Console overlay. Each panel is a page now. Where a step says **Console → group → CARD**, press the
+> backtick key, type the card's name and press Enter, or choose it on **All pages** (`/v2/console`).
+
+> **Retired 2026-11-25** on a case means it tested something the owner removed that day
+> (`docs/decisions/2026-11-25-nerva-finish-line.md`),
+> here the house graph.
+> The case is kept for older run reports; skip it.
+
 ---
 
 ## 09.1 Conversation memory, sessions, rehydration & isolation
@@ -77,7 +86,7 @@ is hard-coded, a "recall" that is hash noise, a cost that is invented, a "live" 
 | MEM-018 | Persistence can be switched off | Set `memory.persist=false` via `/api/admin/settings`, **restart** (the flag is read in `MemoryManager.__init__`), send a turn | No new `<sid>.json` / `.jsonl` appears. Note that flipping it live has no effect until restart | MINOR | ❌ |
 
 #### MEM-019 — Transcript survives a browser reload (run-1 regression) 👁🤖
-- **Surface:** cockpit conversation pane + `GET /memory` · **Tier:** user · **Auto:** ⚠️frontend/src/test (no direct rehydrate test found)
+- **Surface:** the conversation on Home + `GET /memory` · **Tier:** user · **Auto:** ⚠️frontend/src/test (no direct rehydrate test found)
 - **Why it matters:** run 1 filed "conversation history does not survive a page reload" as a trust-basics
   regression. The fix is `app.tsx:155-171`: one `apiGet('/memory')` on mount, mapping `turns` → bubbles,
   guarded by `_rehydrated` and skipped in DEMO.
@@ -197,7 +206,7 @@ is hard-coded, a "recall" that is hash noise, a cost that is invented, a "live" 
 - **Why it matters:** "inspectable & forgettable" is a non-negotiable. A forget that comes back after a
   restart is a broken promise about the user's own data.
 - **Prereq:** **wave-1 posture** (`cognition.memory_enabled` on) — the decay store is only fed from
-  `_record_living_memory_turn` (`orchestrator.py:1768-1770`) when living memory is enabled. Under the default
+  `_record_living_memory_after_turn` (`agents/core/orchestrator.py`) when living memory is enabled. Under the default
   posture `ranking` is legitimately `[]`.
 - **Steps:** 1) Default posture: `GET /api/memory/decay/ranking` → confirm `{"ranking":[]}` (honest empty).
   2) Flip to `companion_wave1`, wait 30 s, send 3 chat turns. 3) `GET /api/memory/decay/ranking?limit=10`.
@@ -300,8 +309,8 @@ PY
 | MEM-067 | Mention outside the roster is ignored | In "BMW build" (roster hephaestus+steve): `-d '{"message":"@gecko what is my balance?"}'` | `agent` falls back to `hephaestus`, `mentioned:["gecko"]` — a non-roster mention does **not** route (`RoomStore.route`) | MAJOR | ✅same |
 | MEM-068 | Mention in a room with an **empty** roster routes to anything | In "Bare": `-d '{"message":"@notanagent hello"}'` | `agent:"notanagent"` is selected (`if not roster: return name`) and passed as `agent_override`. Expect a graceful outcome — the room reply or `[error: the agent could not process this message]` — **never** a 500 or a stack trace in the body | MAJOR | ⚠️same |
 | MEM-069 | Multiple mentions | `-d '{"message":"@steve @hephaestus who owns this?"}'` | `agent:"steve"` (first roster match wins), `mentioned:["steve","hephaestus"]` de-duplicated in order | MINOR | ✅same |
-| MEM-070 🤖👁 | Room context is actually applied | In "BMW build" ask `How wide is that in inches?`; then ask the same thing in the main cockpit chat | The room answer reflects the description ("prefer metric units" → it pushes back or converts and says so); the cockpit answer does not. The prompt is `context_for(room) + text` and `context_for` returns `""` when `description` is blank | MAJOR | ✅same |
-| MEM-071 | HUD-created rooms can never have context | Create a room from Console → Projects/Rooms panel, then `GET /api/rooms/<id>` | `description: ""` — the panel posts only `{name}` (`frontend/src/gap.tsx:1276`), so a room made in the UI has **no** injectable context. Record as **MINOR product gap (G-09-4)**: the feature is only reachable by curl | MINOR | ❌ |
+| MEM-070 🤖👁 | Room context is actually applied | In "BMW build" ask `How wide is that in inches?`; then ask the same thing in the main conversation (Home) | The room answer reflects the description ("prefer metric units" → it pushes back or converts and says so); the Home answer does not. The prompt is `context_for(room) + text` and `context_for` returns `""` when `description` is blank | MAJOR | ✅same |
+| MEM-071 | HUD-created rooms can never have context | Create a room from Connect › Rooms, then `GET /api/rooms/<id>` | `description: ""` — the panel posts only `{name}` (`frontend/src/gap.tsx:1276`), so a room made in the UI has **no** injectable context. Record as **MINOR product gap (G-09-4)**: the feature is only reachable by curl | MINOR | ❌ |
 | MEM-072 | History persists across reload **and** restart ⏱ | Send 3 messages, `GET /api/rooms/<id>/history?limit=50`, hard-refresh the HUD, restart the server, re-read | Six entries (3 user + 3 assistant), each `{role,agent,text,ts}`, oldest→newest, identical before and after the restart; `<data_root>/rooms.json` holds them | **BLOCKER** | ✅same |
 | MEM-073 | History bounds | `GET …/history?limit=0` and `?limit=500` | `422` on both (`Query(50, ge=1, le=200)`) | MINOR | ✅same |
 | MEM-074 | History of a missing room | `GET /api/rooms/deadbeef/history` | `404 {"error":"not found"}` — not an empty list | MINOR | ✅same |
@@ -326,8 +335,8 @@ The Qdrant cases below retain their original service-specific setup and evidence
   `memory` — an in-memory store that vanishes on restart). An **embedding** model loaded (MEM-022).
 - **Prereq you must work around — the folder key is not settable through the product.** The endpoint indexes
   a *pre-configured key*, never a request path: `orch.get_setting("local_docs.folders", {})`
-  (`agents/core/routers/onboarding.py:31`). But `local_docs.folders` is **absent from the settings DEFAULTS
-  spec** (grep-verified in `agents/core/settings_db.py`), and `put_category` **rejects keys outside the spec**
+  (`agents/core/routers/onboarding.py:31`). But `local_docs.folders` has **no settings row
+  in the DEFAULTS spec** (`agents/core/settings_db.py`), and `put_category` **rejects keys outside the spec**
   (`settings_db.py:491-505` → `skipped`). So `PUT /api/admin/settings/local_docs` returns
   `{"updated":0,"skipped":["folders"]}` and the feature stays unreachable. **Do this first, and file it as
   G-09-21:** confirm the rejection, then insert the row directly and restart (or wait ≤30 s for the settings
@@ -376,39 +385,27 @@ The Qdrant cases below retain their original service-specific setup and evidence
 | MEM-083 🔑 ⏱ | Vector persistence follows the selected store | Index a disposable corpus with `memory.vector_backend=memory`, restart and inspect `GET /memory/stats`; repeat with `sqlite` and the same profile/model; Qdrant remains a separate service case | `memory` resets to 0; SQLite count survives restart for the same embedding namespace; Qdrant persists when its service does. Switching stores does not migrate records | MAJOR | ⚠️tests/test_qdrant_store.py, tests/test_local_vector_memory.py |
 | MEM-084 🔑 | `/memory/stats` names the active backend | Select `sqlite` or `qdrant`, restart, store a vector, then `GET /memory/stats` | `vectors.backend` names the active backend and `dimension` reflects the active store when populated. Compare `nerva memory status`; do not infer durability from count alone | MAJOR | ⚠️tests/test_local_vector_memory.py |
 | MEM-085 | Turn auto-embedding is opt-in | Default posture, send 5 turns, `GET /memory/stats` → then flip `companion_wave1`, wait 30 s, send 5 more | `vectors.stored` unchanged in the first phase (`memory.embed_turns` off), rising in the second (`orchestrator` settings-watcher sets `memory.embed_turns` on the live manager). Note that the env var `MEMORY_EMBED_TURNS` is the boot-time default | MAJOR | ✅tests/test_memory_embeddings.py |
-| MEM-086 | Inbound turns are taint-marked | With `memory.embed_turns` on, send a message through a non-web channel (e.g. the Telegram/HTTP inbound path if configured 🔑), then `GET /api/memory/search?q=<marker>` | The hit's `payload.metadata` carries `channel`, `origin` and a taint mark for inbound user turns (`manager.add_turn` → `taint.mark(source="inbound:<channel>")`) | MAJOR | ✅tests/test_r2_taint_propagation.py |
+| MEM-086 | Inbound turns are taint-marked | With `MEMORY_EMBED_TURNS=true` (restart), send a message through a non-web channel (e.g. the Telegram/HTTP inbound path if configured 🔑), then `GET /api/memory/search?q=<marker>` | The hit's `payload.metadata` carries `channel`, `origin` and a taint mark for inbound user turns (`manager.add_turn` → `taint.mark(source="inbound:<channel>")`) | MAJOR | ✅tests/test_r2_taint_propagation.py |
 | MEM-087 | Fused hit payload shape is *nested* | Any `GET /api/memory/search?q=…` with a vector hit | The text lives at `payload.metadata.text`, **not** `payload.text` — the vector arm's payload is the raw hit `{id,score,metadata}` (`memory/fusion.py HybridRetriever.retrieve`). Any consumer reading `payload.text` shows nothing; see MEM-088 | MAJOR | ✅tests/test_retrieval_fusion.py |
-| MEM-088 👁 | HUD MEMORY mode shows recall **ids**, not content | Store 3 facts (MEM-022), open the HUD, press `4` (Memory mode), read the RECENT RECALL rows | Because `MemoryMode` reads `p.text \|\| p.content \|\| p.summary \|\| h.id` (`frontend/src/modes.tsx:271`) and none of those keys exist on a vector hit, real recalls render as opaque `mem-xxxxxxxxxxxx` ids. **MAJOR** — the panel's whole purpose is to show *what* was recalled | MAJOR | ❌ |
+| MEM-088 👁 | Memory › Overview shows recall **ids**, not content | Store 3 facts (MEM-022), open the HUD, press `4` (Memory), read the recall rows | Because `MemoryMode` reads `p.text \|\| p.content \|\| p.summary \|\| h.id` (`frontend/src/modes.tsx`) and none of those keys exist on a vector hit, real recalls render as opaque `mem-xxxxxxxxxxxx` ids. **MAJOR** — the panel's whole purpose is to show *what* was recalled | MAJOR | ❌ |
 
-#### MEM-089 — HUD MEMORY mode renders a seed corpus under a LIVE chip  👁
-- **Surface:** `/` → Memory mode (hotkey `4`) · **Tier:** user · **Auto:** ⚠️frontend/src/test/preview-modes-live.test.ts
-- **Why it matters:** this is run-1's fabrication pattern in pixel form. The mode is gated live by a single
-  key — `memory: ['MEMORY_STATS']` (`frontend/src/app.tsx:549`) — and `MEMORY_STATS` is marked live as soon as
-  `GET /memory/stats` answers **anything** (`frontend/src/api/live.ts:256-264`). Everything else on the screen
-  is still `frontend/src/data.ts` seed data.
-- **Steps:** 1) DEMO **off**, `localStorage.clear()`, hard-refresh, press `4`. 2) Read the four stat cards.
-  3) Read the panel-head status text. 4) Read the RECENT RECALL rows. 5) Read the SPACES / decay bars.
-  6) Drag the "as of" time slider. 7) `curl -s :8080/memory/stats` and `curl -s ":8080/api/memory/search?q=recent&top_k=8"`
-  in the same minute.
-- **Expected (what is real):** only the four stat cards — `sessions`, `vectors`, `entities`, `relations` —
-  mapped from `/memory/stats`.
-- **FAIL if any of the following is on screen while the chip reads LIVE (each is its own finding):**
-  (a) stat cards reading `47 / 1284 / 89 / 156` — the literal seed (`data.ts:164`) — while `/memory/stats`
-  says otherwise → **BLOCKER**;
-  (b) the panel-head badge reads the hard-coded **`qdrant · 768d`** while `VECTOR_BACKEND` is unset →
-  **MAJOR** (`modes.tsx:285`);
-  (c) RECALL rows reading `Raiffeisen prefers churn-cohort framing in QBRs` / `Cosmina OOO next Mon–Tue (family)` /
-  `BMW project: waiting on part #4471` / `Andrei cycles when weather is clear & <22°` /
-  `Avoid scheduling before 09:00 — deep work` with scores `0.92/0.88/0.85/0.79/0.91` while
-  `/api/memory/search?q=recent` returns `total: 0` → **BLOCKER** (`data.ts:165-171`; `RECALLS = recalls || D.RECALLS`,
-  `modes.tsx:278`). Note these strings contain **family/employer names** — redact in shared evidence;
-  (d) the TOPICS decay bars (`Digitaholic 82% fresh`, `Family 92% fresh`, …) → **MAJOR**, no API backs them;
-  (e) the KG canvas showing `Andrei / Digitaholic / Raiffeisen / Cosmina / BMW build / Max / Savings ladder / Gym plan`
-  with the caption `bitemporal · drag to travel through what Nerva knew`, while `GET /api/kg/entities`
-  disagrees → **BLOCKER**: the slider claims time travel over invented history.
-- **Also acceptable:** the mode gated behind the `ModeEmpty` "not connected" screen, or the same layout with
-  every unbacked block replaced by an honest empty state.
-- **Evidence:** one screenshot containing the LIVE chip *and* the seeded strings, plus both curl payloads.
+#### MEM-089 — Memory › Overview shows stored memory, never the sample corpus  👁
+- **Surface:** Memory › Overview (`/v2/memory`, key `4`) · **Tier:** user · **Auto:** ⚠️frontend/src/test/preview-modes-live.test.ts
+- **Why it matters:** this page once drew the sample corpus of `frontend/src/data.ts` under a live badge, which is
+  run 1's fabrication pattern in pixel form. The sample belongs to the demo only.
+- **Steps:** 1) Demo **off**, `localStorage.clear()`, hard-refresh, press `4`. 2) Read the word beside the page title
+  and the four counts. 3) Read the recall rows. 4) Read the graph beside them. 5) In the same minute run
+  `curl -s :8080/memory/stats` and `curl -s ":8080/api/memory/search?q=recent&top_k=8"`. 6) Add `?demo=1`, look
+  again, then press **Exit demo**.
+- **Expected:** the section's title says `stored memory`. The counts `sessions`, `vectors`, `entities` and `relations`
+  equal `/memory/stats`. The recall rows equal the search answer (up to six), or the page says
+  `No matching memories.` or `Memory recall unavailable.` The graph is the real one or an empty one. Only step 6
+  shows topics with a `% fresh` bar and the "as of" slider, under `DEMO · sample memory`.
+- **FAIL if** with the demo off: the counts read `47 / 1284 / 89 / 156` while `/memory/stats` says otherwise →
+  **BLOCKER**; a recall row is not in the search answer → **BLOCKER**; freshness bars or the time slider are on
+  screen → **BLOCKER** (they exist only in the sample); anything of the sample is left after **Exit demo** → **BLOCKER**.
+- **Also acceptable:** the page's empty state, `Nothing to show yet — …`.
+- **Evidence:** one screenshot with the page title and the rows, plus both curl payloads.
 
 ---
 
@@ -456,7 +453,7 @@ The Qdrant cases below retain their original service-specific setup and evidence
 | MEM-098 | Names with spaces / slashes / unicode survive the path | Create `Cosmina de Sus`, `R&D / QA`, `Ștefan Șoimu`; `GET`/`DELETE` each with URL-encoding | Every one round-trips; the HUD encodes with `encodeURIComponent` (`gap.tsx:187`). No 404 caused purely by encoding. The two routes are declared `/api/kg/entities/{name:path}`, so a name with `/` or `\` (`AC/DC`, `/lead`, `trail/`) is read and deleted the same way; only the dot segments `.` and `..` cannot travel in a URL path | MAJOR | ✅tests/test_h206_memory_explorer.py (slashes and backslashes, over HTTP); the rest ⚠️same |
 | MEM-099 🔑 | Neo4j down falls back **silently** | Set `KNOWLEDGE_GRAPH_BACKEND=neo4j` with Neo4j stopped, restart, `GET /api/kg/entities` | The log has `Neo4j requested but unreachable — using in-memory fallback` (`memory/graph.py create_graph`), and the API returns the 8 **seeded** in-memory entities with **no error field**. Report as **MAJOR (G-09-6)**: nothing in the HTTP surface distinguishes "your graph database" from "a fallback dict" | MAJOR | ❌ |
 | MEM-100 🔑 | Neo4j up: entities really land in the DB | With Neo4j running, `POST /api/kg/entities` then query Neo4j directly in its Browser (`MATCH (n {name:'ORION'}) RETURN n`) | The node exists in Neo4j with the label `Project`. `GET /api/kg/entities` and Neo4j agree on the count | MAJOR | ⚠️tests/test_knowledge_graph.py |
-| MEM-101 🤖 | House graph device→room→occupant is queryable | 🖥 With Home Assistant wired (see §12): `GET /api/kg/entities?q=<a room name>` and `GET /api/kg/entities/<device>` | Devices, rooms and occupants appear as entities with relations connecting them. **If HA is not configured, do not fabricate a pass** — record NOT RUN | MAJOR | ✅tests/test_h30_house_graph.py |
+| MEM-101 🤖 | **Retired 2026-11-25** · House graph device→room→occupant is queryable | 🖥 With Home Assistant wired (see §12): `GET /api/kg/entities?q=<a room name>` and `GET /api/kg/entities/<device>` | Devices, rooms and occupants appear as entities with relations connecting them. **If HA is not configured, do not fabricate a pass** — record NOT RUN | MAJOR | ✅tests/test_h30_house_graph.py |
 | MEM-102 | Per-turn triple ingest actually fires | Send exactly `Boromir works at Digitaholic and lives in Cluj.` then `GET /api/kg/entities?q=Boromir` | `Boromir` exists with relations `works_at → Digitaholic` and `lives_in → Cluj`, `properties.source` = `conversation`. The extractor is deliberately conservative (5 regex patterns, `memory/incremental.py`) — lowercase subjects and pronouns are ignored | MAJOR | ✅tests/test_h12_6_incremental_kg.py |
 | MEM-103 | `POST /api/kg/ingest` | `-d '{"text":"Hephaestus is a server. Andrei owns Hephaestus."}'` then `-d '{}'` | `{"ok":true,"added":n,"triples":[{"subject","predicate","object"},…]}` with `is_a` and `related_to` triples; then `400 {"error":"text required"}` | MAJOR | ✅same |
 | MEM-104 | Bi-temporal single-valued invalidation | `POST /api/kg/facts -d '{"subject":"Andrei","predicate":"drives","object":"BMW E93"}'` then the same with `"object":"Tesla"` | Second call returns the new fact; `GET "/api/kg/facts/as-of?subject=Andrei&predicate=drives"` shows **only Tesla**; `GET "/api/kg/facts/history?subject=Andrei&predicate=drives"` shows **both**, the BMW row with `valid_to` and `invalidated_at` set — invalidated, never deleted | MAJOR | ✅tests/test_h14_1_bitemporal_kg.py |
@@ -485,10 +482,10 @@ The Qdrant cases below retain their original service-specific setup and evidence
 | MEM-118 | Oversized capture is rejected, not truncated | `POST /api/capture/ingest` with 120 000 chars of content | `422` (`content: max_length=100_000`, `agents/core/routers/capture.py:31`) | MAJOR | ✅same |
 | MEM-119 | Individually forgettable + clear | `DELETE /api/capture/<id>` then repeat; then `POST /api/capture/clear?surface=clipboard` | `{"forgotten":true}` → `404 {"forgotten":false}`; clear returns `{"removed":n}` and only that surface's rows are gone | MAJOR | ✅same |
 | MEM-120 | Capture feeds the KG | With capture on, ingest `Boromir works at Digitaholic.` | `triples` ≥1 in the response and the entities appear in `GET /api/kg/entities?q=Boromir` with `properties.source` = `capture:clipboard` | MAJOR | ✅same |
-| MEM-121 | Reflection status on a fresh box | `curl -s :8080/api/reflection/status` (open) | `{"enabled":true,"last_run":null,"last_result":null}` — **note the honesty gap**: `enabled` is hard-coded `true` in `DailyReflector.status()` and does **not** reflect the `system.reflection_enabled` setting. Set that setting false and re-read: still `true` → **MINOR (G-09-7)** | MINOR | ✅tests/test_daily_reflection.py |
+| MEM-121 | Reflection status on a fresh box | `curl -s :8080/api/reflection/status` (open) | `{"enabled":true,"last_run":null,"last_result":null}` — `enabled` is fixed at `true` in `DailyReflector.status()`, and that is right: nothing turns reflection off (G-09-7) *(Retired 2026-12-24: setting `system.reflection_enabled` to false never matched the product; it has no settings row)* | MINOR | ✅tests/test_daily_reflection.py |
 | MEM-122 | Reflection with no conversations | On a fresh session, `POST /api/reflection/run` | `{"ok":true,"result":{"skipped":true,"reason":"no_conversations"}}` — an honest skip, and a PASS | MAJOR | ✅same |
 | MEM-123 🤖 | Reflection with a real day of turns ⏱ | After ≥10 turns mentioning 2–3 proper nouns, `POST /api/reflection/run` | `result` = `{date, context_chars, entities_extracted, relations_extracted, lessons:[…], promoted:{…}, living_memory:{…}}`; every promoted entity must be traceable to something you actually said (spot-check 3 against `GET /memory`). `context_chars` ≈ the size of the last ≤60 turns | MAJOR | ✅same |
-| MEM-124 ⏱ | Reflection is idempotent per calendar day | `POST /api/reflection/run` twice in a row | The route always passes `force=True`, so the second call re-runs. Then verify the *scheduled* path is day-idempotent by re-reading `status.last_run` — it must be today's date, and the coordinator only fires when `system.reflection_enabled` is true | MINOR | ✅same |
+| MEM-124 ⏱ | Reflection is idempotent per calendar day | `POST /api/reflection/run` twice in a row | The route always passes `force=True`, so the second call re-runs. Then verify the *scheduled* path is day-idempotent by re-reading `status.last_run` — it must be today's date, and the coordinator fires only in the night window (22:00 to 07:00) | MINOR | ✅same |
 | MEM-125 | Reflection errors are contained | Stop the model backend, `POST /api/reflection/run` | `{"ok":false,"error":"reflection run failed"}` (HTTP 200 via `error_json`) — no stack trace, no partial KG writes attributed to a failed run | MAJOR | ⚠️same |
 | MEM-126 | Provenance ledger is off by default (**admin**) | `curl -s -H "X-Admin-Token: $JARVIS_ADMIN_TOKEN" :8080/api/ingestion/provenance` | `{"enabled":false,"records":[],"stats":{"total":0,"runs":0,"by_source":{}}}` — one call answers "is it on?" and "what's in it?". The flag is `JARVIS_PROVENANCE`; it is off because ledger `origin` carries conversation ids | MAJOR | ✅tests/test_ingestion_provenance.py |
 
@@ -535,60 +532,48 @@ The Qdrant cases below retain their original service-specific setup and evidence
 | MEM-137 | `POST /api/codeintel/reindex` (**admin**) | Touch a file adding `def mem137_canary():`, then reindex, then search `mem137_canary` | Reindex → `{"ok":true,"files_indexed":n,"symbol_count":m}` with `m` one higher; the search finds the new symbol. **Before** the reindex the search must miss it (proving the cache is real) | MAJOR | ✅same |
 | MEM-138 | A syntax error is recorded, not fatal | Temporarily write a `.py` file with `def (:` in the repo, reindex | The file appears in `errors` as `{"file":…,"error":"SyntaxError"}` and `files_indexed` excludes it; the rest of the index is intact. **Delete the file afterwards** | MAJOR | ✅same |
 | MEM-139 | Frozen build has no source to index 🖥 | On a packaged/installed build (no `.py` tree), `GET /api/codeintel/stats` | `files_indexed: 0`, `symbol_count: 0` — honest zeros. A non-zero count in a build with no sources would mean it is indexing something it shouldn't | MAJOR | ❌ |
-| MEM-140 | MCP route tool is off by default | With `JARVIS_MCP_ROUTE_TOOLS` unset, start the MCP server and list tools (§08 for transport) | Only the `ask_<agent>` tools; **no** `status` / `memory_search` / `dashboard` / `codeintel_search`. `_build_mcp_route_tools` returns `[]` when the switch is off | **BLOCKER** if present while unset | ✅tests/test_codeintel_mcp_tool.py, ✅tests/test_mcp_route_tools.py |
-| MEM-141 | With the switch on, exactly four read tools appear | `JARVIS_MCP_ROUTE_TOOLS=1`, restart, list tools | Exactly `status` (open), `memory_search` (user), `dashboard` (user), `codeintel_search` (user) — the whole allow-list (`agents/core/mcp/route_tools.py` `ROUTE_TOOL_ALLOWLIST`). Any **mutating** route in the list is a **BLOCKER** | **BLOCKER** | ✅same |
-| MEM-142 | `codeintel_search`'s schema is reflected, not declared | Inspect the tool's `input_schema` | Properties `q` (string), `kind` (string), `limit` (integer) — derived from `search_payload`'s signature, so it cannot drift from the route. Call it with `{"q":"memory_search"}` → the same payload as MEM-132 | MAJOR | ✅same |
-| MEM-143 | Mutating tools need a **second** switch | `JARVIS_MCP_ROUTE_TOOLS=1` with `JARVIS_MCP_MUTATING_TOOLS` unset | No write tools exposed; both switches required (`_build_mcp_mutating_route_tools`) | **BLOCKER** | ✅tests/test_mcp_route_tools.py |
+| MEM-140 | MCP route tool is off by default | With `JARVIS_MCP_ROUTE_TOOLS` unset, read `tools` in `GET /api/mcp/server` (§08 for why the server itself stays off) | Only the `ask_<agent>` tools; **no** `status` / `memory_search` / `dashboard` / `codeintel_search`. `_build_mcp_route_tools` returns `[]` when the switch is off | **BLOCKER** if present while unset | ✅tests/test_codeintel_mcp_tool.py, ✅tests/test_mcp_route_tools.py |
+| MEM-141 | With the switch on, exactly four read tools appear | `JARVIS_MCP_ROUTE_TOOLS=1`, restart, read `exposed_routes` in `GET /api/mcp/server` | Exactly `status` (open), `memory_search` (user), `dashboard` (user), `codeintel_search` (user) — the whole allow-list (`agents/core/mcp/route_tools.py` `ROUTE_TOOL_ALLOWLIST`). Any **mutating** route in the list is a **BLOCKER** | **BLOCKER** | ✅same |
+| MEM-142 | **Retired 2026-12-24** · (never matched the product: it has no way to turn MCP server mode on, §08.13) `codeintel_search`'s schema is reflected, not declared | Inspect the tool's `input_schema` | Properties `q` (string), `kind` (string), `limit` (integer) — derived from `search_payload`'s signature, so it cannot drift from the route. Call it with `{"q":"memory_search"}` → the same payload as MEM-132 | MAJOR | ✅same |
+| MEM-143 | Mutating tools need a **second** switch | `JARVIS_MCP_ROUTE_TOOLS=1` with `JARVIS_MCP_MUTATING_TOOLS` unset, read `exposed_mutating_routes` in `GET /api/mcp/server` | Empty; both switches required (`_build_mcp_mutating_route_tools`) | **BLOCKER** | ✅tests/test_mcp_route_tools.py |
 
 ---
 
 ## 09.10 Observability: cognition, traces, cost, quality
 
-#### MEM-144 — `/api/cognition` fabricates a "standby" trace with confidence 1.0 before any turn  👁
-- **Surface:** `GET /api/cognition` (user) + the cockpit Cognition tab / provenance chip · **Auto:** ⚠️tests/test_cognition_api.py
-- **Why it matters:** `agents/core/routers/ops.py:113-140` — when `orch.last_cognition` is empty the handler
-  **synthesizes** a payload: `scoring` from the first 5 `INTENT_RULES`, and
-  `decision = {"source":"standby","confidence":1.0,"agents_selected":["jarvis"],"alternatives":[],"timing":{0,0,0}}`.
-  The cockpit's `traceFromCognition` only falls back to the invented `buildTrace` when *neither* `scoring` nor
-  `decision` is present (`frontend/src/cockpit.tsx:242`) — so this synthetic payload is rendered as a **real
-  trace**, with a fabricated `confidence 1.0`.
+#### MEM-144 — `/api/cognition` is empty before the first turn, and says so
+- **Surface:** `GET /api/cognition` (user) · **Auto:** ✅tests/test_cognition_api.py
+- **Why it matters:** before any turn this route once made up a routing decision (`source: standby`,
+  `confidence: 1.0`). No page of the HUD draws this snapshot any more, so the check is on the API.
 - **Steps:** 1) Fresh boot, **no** chat turns. 2) `curl -s :8080/api/cognition | python -m json.tool`.
-  3) Open the cockpit's Cognition tab and the shield/provenance chip; read them.
-  4) Send one real turn; re-read both.
-- **Expected after step 4 (real):** `scoring` reflects the actual keyword hits; `decision.source` is the real
-  classifier source; `timing.classify/route/total` are non-zero ms; the chip's `conf` matches
-  `decision.confidence`.
-- **FAIL if at step 3:** the tab reads `CLASSIFY 0ms · Matched 5 routing keywords via standby`,
-  `ROUTE 0ms · Routing to JARVIS · source standby`, and the chip reads `conf 1` — a placeholder presented as a
-  measured routing decision with perfect confidence → **MAJOR**, and **BLOCKER** if nothing on screen contains
-  the word `standby` or an equivalent "no turn yet" state. (Distinct from §05 PNB-139, which covers the
-  `buildTrace` fallback; cross-reference both in one finding.)
-- **Also acceptable:** an empty Cognition tab, or a stage set explicitly marked "no turn yet".
-- **Evidence:** the raw `/api/cognition` payload beside the rendered tab, both before and after the first turn.
+  3) Send one real turn; run it again.
+- **Expected:** step 2 → `scoring: []`, `decision: null`, `trace: []`, `live: false`, `state:
+  "no-request-routed-yet"`. Step 3 → `live: true`, `state: "last-request"`; `scoring` holds the keywords your text
+  matched, `decision.source` names the real classifier source and the timings are not all zero.
+- **FAIL if:** step 2 returns any decision or confidence → **MAJOR**.
+- **Evidence:** both payloads.
 
 | ID | Check | Do | Expect | Fail | Auto |
 |----|-------|----|--------|------|------|
 | MEM-145 | `GET /api/cognition/status` default posture | `curl -s :8080/api/cognition/status` | `{"enabled":false,"available":true,"flags":{honesty_enabled:false,affect_enabled:false,memory_enabled:false,learning_enabled:false,personality_enabled:false,review_enabled:false},"modules":["ensemble","honesty","learning","memory","persona"]}` — sub-flags read false because `sub_enabled = master AND sub` | MAJOR | ✅tests/test_cognition_h21_0.py |
 | MEM-146 | Posture flip wakes the flags without a restart | `PUT /api/admin/settings/product {"values":{"posture":"companion_wave1"}}`, wait ≤30 s, re-read `/api/cognition/status` | All six flags `true`, `enabled:true`, no restart. Cross-check `GET /api/security/posture` (**admin** — send `X-Admin-Token`) reports source `product.posture:companion_wave1` | MAJOR | ✅tests/test_o26_p2_product_posture.py |
 | MEM-147 | `available:true` ≠ enabled | With the master **off**, read `/api/cognition/memory`, `/honesty`, `/personality`, `/learning`, `/ensemble` | Each returns `available:true` with live-but-empty numbers (`memory` → `tiers`, `core:0`, `user_core:0`, `embed_version`; `honesty` → `sycophancy_index`, `n:0`; `learning` → `kc_count:0`, `corrections:0`). Record the semantic trap: `available` describes the *module object*, not the feature. Any UI that renders `available:true` as "on" while `/status` says `enabled:false` → **MINOR** | MINOR | ✅tests/test_cognition_api.py |
-| MEM-148 | Living-memory counts are real after wave-1 turns | Wave-1 posture, 5 turns, `GET /api/cognition/memory` | `tiers` counts rise; the store is `<data_root>/cognition/{core_memory,living_tiers,user_core}.json`; entries carry a `text_sha256`, **not** the raw turn text (`orchestrator._record_living_memory_turn`) — verify by grepping the files for a phrase you typed and finding **nothing** | MAJOR | ✅tests/test_living_memory_h21_3.py |
+| MEM-148 | Living-memory counts are real after wave-1 turns | Wave-1 posture, 5 turns, `GET /api/cognition/memory` | `tiers` counts rise; the store is `<data_root>/cognition/{core_memory,living_tiers,user_core}.json`; entries carry a `text_sha256`, **not** the raw turn text (`orchestrator._record_living_memory_after_turn`) — verify by grepping the files for a phrase you typed and finding **nothing** | MAJOR | ✅tests/test_living_memory_h21_3.py |
 | MEM-149 | `/api/cognition/learning` folds in review/curator | Wave-1 posture, `GET /api/cognition/learning` | Base keys plus, when those components exist, `review`, `curator`, `skill_proposals` sub-objects | MINOR | ✅tests/test_background_review.py |
 
 #### MEM-150 — `GET /api/cognition/stream` (SSE) shows routing as it happens  🤖
 - **Surface:** `GET /api/cognition/stream` (user) · **Auto:** ✅tests/test_cognition_stream_nth1.py
-- **Why it matters:** the cockpit upgrades from post-hoc snapshots to live routing. A stream that emits stale
-  or repeated frames would let the HUD show a decision that never happened.
+- **Why it matters:** a stream that emits stale or repeated frames would let a client show a decision that never
+  happened. The HUD does not subscribe to it (its live routing display went with the first shell), so this is an
+  API check.
 - **Steps:** 1) In shell A: `curl -N -s :8080/api/cognition/stream` (leave it running).
   2) Watch ~40 s with **no** traffic. 3) In shell B send one chat turn. 4) Send the *same* text again.
-  5) Send a different text. 6) In the browser, open DevTools → Network → confirm the HUD's own EventSource.
+  5) Send a different text.
 - **Expected:** step 2 → nothing but `: keepalive` comment lines, roughly every **15 s** (heartbeat every 15
   idle 1 s ticks). Step 3 → exactly one `data: {"type":"cognition","cognition":{…}}` frame. Step 4 → **no new
   frame** if the snapshot is byte-identical, one frame if any timing changed (frames are emitted only on
   change of the JSON signature). Step 5 → a new frame. Response headers include
   `Content-Type: text/event-stream`, `Cache-Control: no-cache`, `X-Accel-Buffering: no`.
-- **Also acceptable:** on a LAN device with `JARVIS_USER_TOKEN` set, the browser EventSource fails silently
-  (it cannot send headers) and the cockpit falls back to the post-turn `/api/cognition` snapshot —
-  documented in `frontend/src/app.tsx`. That is honest, not a bug; record it.
 - **FAIL if:** frames arrive with no traffic → **MAJOR** (invented activity); the stream never emits after a
   real turn → **MAJOR**; the connection 500s or the process leaks a task per connect (open/close 20 times and
   watch RSS) → **MAJOR**.
@@ -660,7 +645,7 @@ The Qdrant cases below retain their original service-specific setup and evidence
 | MEM-177 | Restart mid-write | Send a long turn and kill the process (`taskkill /F`) during the reply | On restart, `<sid>.json` is either the previous valid snapshot or the new one — never invalid JSON that breaks boot. The `.jsonl` may hold a partial last line; confirm the loader tolerates it | MAJOR | ❌ |
 | MEM-178 ⏱ | Cross-day boundary | Note `by_day` in `GET /api/cost` and `status.last_run` in `/api/reflection/status` just before and just after local midnight | `by_day` buckets are **UTC** (`datetime.fromtimestamp(..., tz=utc)`) while reflection is keyed on `date.today()` (**local**). In `Europe/Bucharest` these disagree for 2–3 h each night. Record the exact discrepancy; **MINOR** unless a user-facing "today's cost" is wrong by a day | MINOR | ❌ |
 | MEM-179 | Data root inside the repo warning | With the default (`<repo>/memory_logs`), read the boot log | A startup warning about colocating private runtime state with source (`paths.is_inside_repo`). Confirm `git status` shows the memory files as ignored — a session transcript appearing as an untracked change is a leak risk → MAJOR | MAJOR | ❌ |
-| MEM-240 | Stopping the hub drains turn indexing within a bound and says what it dropped (H426) | With `memory.vector_backend=sqlite` and `memory.embed_turns` on: (a) send 3 turns with distinct markers and stop the hub right away; start it and `GET /api/memory/search?q=<marker>` for each; (b) make the embedding server hang without refusing connections (suspend its process: `kill -STOP <pid>` on Linux or macOS, **Suspend** in Resource Monitor on Windows; a stopped server fails at once and drops nothing), send 3 more turns, stop the hub and time the stop; resume the server, start the hub and read the log of the stop | (a) all three markers are found after the restart; (b) the stop waits at most about 5 s for memory and then logs `shutdown: N of M queued turn embedding(s) did not land within 5.0s` (the process itself can still wait for the embedder's own 30 s request timeout before it exits); those turns are in the chat history after the restart but `GET /api/memory/search` does not find them; a turn that finished while the hub was stopping logs `turn embedding refused` | MAJOR if the stop hangs on the embedder or a dropped turn is written after the stop; MINOR if the log does not say how many were dropped | ✅tests/test_h426_memory_shutdown_drain.py |
+| MEM-240 | Stopping the hub drains turn indexing within a bound and says what it dropped (H426) | With `memory.vector_backend=sqlite` and `MEMORY_EMBED_TURNS=true` (restart): (a) send 3 turns with distinct markers and stop the hub right away; start it and `GET /api/memory/search?q=<marker>` for each; (b) make the embedding server hang without refusing connections (suspend its process: `kill -STOP <pid>` on Linux or macOS, **Suspend** in Resource Monitor on Windows; a stopped server fails at once and drops nothing), send 3 more turns, stop the hub and time the stop; resume the server, start the hub and read the log of the stop | (a) all three markers are found after the restart; (b) the stop waits at most about 5 s for memory and then logs `shutdown: N of M queued turn embedding(s) did not land within 5.0s` (the process itself can still wait for the embedder's own 30 s request timeout before it exits); those turns are in the chat history after the restart but `GET /api/memory/search` does not find them; a turn that finished while the hub was stopping logs `turn embedding refused` | MAJOR if the stop hangs on the embedder or a dropped turn is written after the stop; MINOR if the log does not say how many were dropped | ✅tests/test_h426_memory_shutdown_drain.py |
 
 ---
 
@@ -686,13 +671,13 @@ that instead shows seed/stale/invented data in that condition is the severity in
 | Provenance ledger | unaffected | unaffected | unaffected | unaffected | unaffected | `{"enabled":false,"records":[],"stats":{0,0,{}}}` | `401`/`403 admin` | file-backed | **BLOCKER** if user-tier reachable |
 | KG routes | unaffected | unaffected | unaffected | in-memory fallback, **no error field** (G-09-6) | unaffected | 8 entities / 10 relations **seed** (MEM-090) | `401`; `503 graph not available` | in-memory graph re-seeded | **BLOCKER** if seeds are answered as learned facts |
 | codeintel | unaffected | unaffected | unaffected | unaffected | unaffected | real counts (source present) / zeros (frozen) | `401`; reindex `403` | cache rebuilt on first call | BLOCKER if any result contains file contents |
-| `/api/cognition` | snapshot from the last turn | unaffected | unaffected | unaffected | unaffected | **synthetic `standby`, conf 1.0** (MEM-144) | `401` | resets to synthetic | MAJOR — placeholder must be labelled |
+| `/api/cognition` | snapshot from the last turn | unaffected | unaffected | unaffected | unaffected | empty, `live:false`, `no-request-routed-yet` (MEM-144) | `401` | resets to empty | MAJOR if a decision is returned before a turn |
 | `/api/cognition/stream` | keepalives only | keepalives only | keepalives only | keepalives only | keepalives only | keepalives only | connection refused / `401` | reconnect | MAJOR if frames arrive with no traffic |
 | `/api/traces`, `/api/cost` | `traces:[]`, all costs `0` | unaffected | unaffected | unaffected | unaffected | `traces:[]`; `summary:{calls:0,total_cost:0}` | `401`; `tracer not available` | **empty** (in-memory ring) | **BLOCKER** if traces/costs appear after a restart |
 | `/api/analytics/cost`, `/model-tiers`, `/api/admin/apm` | zeros | zeros | zeros | zeros | zeros | zeros — **and always will be** (G-09-9) | open / `401` admin | zeros | BLOCKER if a local model shows non-zero USD |
 | `/api/analytics/locality` | `local_pct:null` | unaffected | unaffected | unaffected | unaffected | `local_pct:null` | open | resets | **BLOCKER** if a fresh box claims `100` |
 | `/api/quality` | `n:0`, `avg_score:null` | unaffected | unaffected | unaffected | unaffected | `n:0`, `avg_score:null` | open; `{"stats":{},"alert":{"alerting":false}}` | resets | MAJOR if a consumer shows `0.91/847/38` seed |
-| HUD MEMORY mode | stat cards from `/memory/stats` | as above | as above | as above | as above | **seed recalls/topics/KG under a LIVE chip** (MEM-089) | `ModeEmpty` "not connected" | as above | **BLOCKER** |
+| Memory › Overview | counts from `/memory/stats` | as above | as above | as above | as above | zeros and `No matching memories.` (MEM-089) | the empty state | as above | **BLOCKER** if sample rows show with the demo off |
 | Chat memory intents | honest `⚠️ I can't reach…` | honest, or ungrounded recall | unaffected | unaffected | **`⚠️ The local Ollama model hit an error…`** (R9, honest = PASS) | "I don't have that" | n/a | n/a | **BLOCKER** if it invents a stored fact |
 
 ---
@@ -748,19 +733,19 @@ that instead shows seed/stale/invented data in that condition is the severity in
 
 The live Memory screen opens with a star-map of the real stored graph above the text list (Demo mode keeps its own sample map).
 Reads: `GET /api/kg/map`, `GET /api/kg/facts/as-of?axis=known|valid`, `GET /skills`. Writes only through the existing routes:
-`POST`/`DELETE /api/kg/entities` (contract + kernel `kg.write`, operator token minted server-side) and the admin-guarded
+`POST /api/kg/entities` and `DELETE /api/kg/entities/{name}` (contract + kernel `kg.write`, operator token minted server-side) and the admin-guarded
 `POST /api/skills/switch`. The action kernel is **off by default** (`JARVIS_ACTION_KERNEL=0`): with it off, edit and delete are gated by
 `user_guard` and the contract only; the refusal rows below need `JARVIS_ACTION_KERNEL=1`.
 
 | ID | Case | Do | Expect | Fail | Auto |
 |----|------|----|--------|------|------|
 | MEM-207 | The canvas draws the real graph and nothing invented | Say `Boromir works at Digitaholic.` in chat, open Memory (not Demo), wait for the map | A diamond per stored entity (`Boromir`, `Digitaholic`) and a labelled line `works_at`; installed skills as circles in the outer ring; no names that are not in `GET /api/kg/entities` (no Raiffeisen/Cosmina sample nodes). The text list below still works as the keyboard-first view | MAJOR if a node or edge appears that the store does not hold | ✅frontend/src/test/memory-graph-explorer.test.tsx, tests/test_h206_memory_explorer.py |
-| MEM-208 | Camera: zoom, pan, reset | Wheel over the canvas, drag the background, arrow keys on the focused canvas, `+`/`-`/`0`, the Zoom in / Zoom out / Reset view buttons, double-click | The viewBox changes accordingly; zoom stops at 0.2x and 5x; Reset and `0` and double-click return to the fitted view | MINOR | ✅same |
+| MEM-208 | Graph view: zoom, pan, reset | Wheel over the canvas, drag the background, arrow keys on the focused canvas, `+`/`-`/`0`, the Zoom in / Zoom out / Reset view buttons, double-click | The viewBox changes accordingly; zoom stops at 0.2x and 5x; Reset and `0` and double-click return to the fitted view | MINOR | ✅same |
 | MEM-209 | Legend | Look at the bottom-left key with entities of two types and some skills | One row per entity type present with its count (an untyped entity gets the neutral swatch), a `skills` row, a line-style key, and "core = oldest, outer = newer" | MINOR | ✅same |
 | MEM-210 | The scrubber answers "what did Nerva know at T" | Post the MEM-104 facts (BMW E93, then Tesla) a minute apart with `POST /api/kg/facts`; drag Timeline scrubber to between them, then to the end; flip **What it knew** / **What was true** | Between them: only the `drives -> BMW E93` dashed edge; at the end the live graph returns; **What it knew** never shows a fact the store had already replaced at that moment (it is "believed at T", not "ever ingested by T"); an empty store disables the scrubber and says no timeline facts yet; a moment before the first fact says "Nothing was known by <date>". **Scope:** the past view draws bi-temporal INGESTED facts only; entities and relations written directly (the starter seed, `POST /api/kg/entities`, direct relation writes) have no fact, so they never appear at a past position and the panel says so under the scrubber | MAJOR if a superseded or deleted fact is shown as known after it was dropped | ✅tests/test_h206_memory_explorer.py, frontend/src/test/memory-graph-explorer.test.tsx |
 | MEM-211 | Timeline play / pause | Press **Play timeline**, wait, press **Pause**, press Play again at the end | The scrubber advances from the first fact to now in about 40 steps (a span under 40 seconds advances one second at a time and still ends), the canvas follows, Pause stops it where it is, reaching the end returns to the live graph; dragging the scrubber pauses it | MINOR | ✅frontend/src/test/memory-graph-explorer.test.tsx |
 | MEM-212 | Node context menu | Right-click a node; Shift+F10 / the Menu key on a focused node; select a node then press its `⋯` button; Escape | A menu with Explore neighbours, Edit…, Delete…, Copy map code (a skill: Disable skill / Enable skill instead of Edit/Delete); Escape closes it and focus returns to the node; Explore neighbours centres the node and dims unconnected ones; while looking at a past moment or an imported map Edit/Delete are absent | MAJOR if the menu cannot be reached without a mouse | ✅same |
-| MEM-213 | Edit an entity through the kernel-mediated route | Menu → Edit… on `Boromir`: change type to `person`, change a property, Save; reload | `POST /api/kg/entities` carries `{name,type,properties}` and no capability header; the dialog closes and the node's legend row moves to `person`; structured (non-text) properties are listed as kept unchanged and survive; an unsafe type is refused in the dialog before any request; with `JARVIS_ACTION_KERNEL=1` and a halt, Save shows `Refused: kernel denied: halted` and the node is unchanged; removing a property with × and saving really drops it (on Neo4j the explorer's save calls `replace_entity`: `SET n += {…}` plus `REMOVE n.`key`` for each stored property the edit left out, so stored properties whose key cannot be written back, such as `event-id` or `geo.lat`, are left alone instead of wiped, and an edit that keeps the type never relabels the node, `ReconWindow` stays `ReconWindow`; every other writer, such as `manager.add_fact`, the house projection and the seed, keeps merging with `+=`); if the reply is lost the dialog says the result is unknown and the map reloads instead of claiming nothing changed. The dialog states that on the default in-memory graph an edit lasts until the hub restarts, and the starter seed only adds entities that are missing, so a restart never overwrites an edit. The default in-memory graph is not persisted at all: after a restart the live map holds only the starter seed and the skills, while the persisted timeline still names every ingested entity (open owner decision) | MAJOR if a refusal is swallowed or shown as a credentials problem | ✅tests/test_kg_kernel_wave.py, frontend/src/test/memory-graph-api.test.ts |
+| MEM-213 | Edit an entity through the kernel-mediated route | Menu → Edit… on `Boromir`: change type to `person`, change a property, Save; reload | `POST /api/kg/entities` carries `{name,type,properties}` and no capability header; the dialog closes and the node's legend row moves to `person`; structured (non-text) properties are listed as kept unchanged and survive; an unsafe type is refused in the dialog before any request; with `JARVIS_ACTION_KERNEL=1` and a halt, Save shows `Refused: kernel denied: halted` and the node is unchanged; removing a property with × and saving really drops it (on Neo4j the explorer's save calls `replace_entity`: `SET n += {…}` plus `REMOVE n.`key`` for each stored property the edit left out, so stored properties whose key cannot be written back, such as `event-id` or `geo.lat`, are left alone instead of wiped, and an edit that keeps the type never relabels the node, `ReconWindow` stays `ReconWindow`; every other writer, such as `manager.add_fact` and the seed, keeps merging with `+=`); if the reply is lost the dialog says the result is unknown and the map reloads instead of claiming nothing changed. The dialog states that on the default in-memory graph an edit lasts until the hub restarts, and the starter seed only adds entities that are missing, so a restart never overwrites an edit. The default in-memory graph is not persisted at all: after a restart the live map holds only the starter seed and the skills, while the persisted timeline still names every ingested entity (open owner decision) | MAJOR if a refusal is swallowed or shown as a credentials problem | ✅tests/test_kg_kernel_wave.py, frontend/src/test/memory-graph-api.test.ts |
 | MEM-214 | An edited type survives the next conversation turn | Edit `Boromir` to type `person`, then say `Boromir works at Digitaholic.` again; inspect `GET /api/kg/entities/Boromir` | Type is still `person` and its properties are intact (ingestion creates unknown names only, it never overwrites). On the Neo4j backend a type edit relabels the one node instead of creating a second `Boromir` | MAJOR if the edit is reset or a duplicate node appears | ✅tests/test_h206_memory_explorer.py (Neo4j statement shape only — not run against a live Neo4j) |
 | MEM-215 | Delete memory: confirm, kernel refusal, and the timeline | Menu → Delete… → Cancel; again → Delete memory; then with `JARVIS_ACTION_KERNEL=1` and a halt try another delete; then scrub to now | Cancel sends nothing; confirm sends `DELETE /api/kg/entities/<name>`, the node and its edges go only after 200 and the note says how many timeline facts were closed; the dialog says a later mention can create it again and that earlier scrubber positions still show what was believed then; the scrubber no longer shows the deleted entity's facts at "now"; under a halt the dialog shows `Refused: kernel denied: halted` and the node stays; a 404 (nothing was deleted, or the graph backend failed) is shown in the dialog with a Refresh map button, never as "Deleted", and the timeline is only closed after the graph delete succeeded; per-turn ingestion is still not halted (MEM-109); after a hub restart the in-memory graph is empty while the persisted timeline still names the entity: Delete… is offered on that timeline node and `DELETE` answers 200 with `graph_deleted:false` and the facts closed (a name neither store knows is 404, on Neo4j too: a delete that removed no node is not reported as `graph_deleted:true`); with Neo4j unreachable the delete answers `503 graph backend unavailable` and the timeline facts are NOT closed (the node may still be there); **Delete does not erase history**: the closed facts stay readable at earlier scrubber positions and via `GET /api/kg/facts/as-of?axis=known`, a true erase is the separate admin forget tool (open owner decision whether Delete should offer it) | MAJOR if the timeline keeps asserting a deleted entity's facts at the present | ✅tests/test_h206_memory_explorer.py, tests/test_kg_kernel_wave.py |
 | MEM-216 | Skills on the map and the governed off-switch | Menu on a skill node → Disable skill (admin token set); then on an essential skill; then without the admin token | The skill stays installed and shows dashed/disabled; an essential skill offers nothing; without the admin token the note says it needs the admin token; Enable skill says it needs owner approval and names the task (the hub only applies a switch-on after a human approves) | MAJOR if a skill is switched without the admin guard | ✅frontend/src/test/memory-graph-explorer.test.tsx, tests/test_h329_skill_switches.py |
@@ -802,16 +787,16 @@ Not live-proven by these rows: a real model turn writing the ring (the tests cal
 | 09.3 Data Spaces | 10 (MEM-042…051) | 🌐 | 9 | Requires a manual `memory.db` seed — the feature has no production data source |
 | 09.4 Notes | 8 (MEM-052…059) | 🤖 👁 | 6 | MEM-059 (destructive rewrite-on-error) is uncovered |
 | 09.5 Rooms | 17 (MEM-060…076) | 🤖 ⏱ | 15 | MEM-071 (HUD rooms have no context) uncovered |
-| 09.6 Vector RAG & ingestion | 13 (MEM-077…089) | 🔑 🤖 ⏱ 👁 | 8 | MEM-084/088/089 are UI/report-honesty defects, not tests to tick |
-| 09.7 KG, bi-temporal, boot seed | 23 (MEM-090…112) | 🔑 🖥 👁 | 20 | MEM-090 (18 seeded personal facts) and MEM-099 (silent Neo4j fallback) uncovered |
+| 09.6 Vector RAG & ingestion | 13 (MEM-077…089) | 🔑 🤖 ⏱ 👁 | 8 | MEM-084/088 are UI/report-honesty defects, not tests to tick |
+| 09.7 KG, bi-temporal, boot seed | 22 (MEM-090…100, 102…112), 1 retired | 🔑 🖥 👁 | 20 | MEM-090 (18 seeded personal facts) and MEM-099 (silent Neo4j fallback) uncovered |
 | 09.8 Local docs, capture, reflection, provenance | 17 (MEM-113…129) | 🔑 🤖 ⏱ 🌐 | 14 | MEM-121 (`enabled` hard-coded true) and MEM-127 (provenance-catches-fabrication) uncovered |
-| 09.9 Code intelligence | 14 (MEM-130…143) | 🖥 | 12 | MEM-139 (frozen build) uncovered |
-| 09.10 Observability | 26 (MEM-144…169) | 🤖 🔑 ⏱ 👁 | 17 | MEM-144, 157, 158, 159, 161, 166 are honesty findings; the cost family is a dead meter |
-| 09.11 Retention, size, durability | 10 (MEM-170…179) | ⏱ | 3 | Almost entirely manual — this is what the offline suite cannot prove |
-| 09.Y Negative & adversarial | 24 (MEM-180…203) | 🌐 👁 ⏱ | 11 | Traversal/Cypher/injection are well covered offline; concurrency, clock skew, disk-full and test-fixture bleed are not |
+| 09.9 Code intelligence | 13 (MEM-130…141, 143), 1 retired | 🖥 | 12 | MEM-139 (frozen build) uncovered |
+| 09.10 Observability | 26 (MEM-144…169) | 🤖 🔑 ⏱ 👁 | 17 | MEM-157, 158, 159, 161, 166 are honesty findings; the cost family is a dead meter |
+| 09.11 Retention, size, durability | 11 (MEM-170…179, 240) | ⏱ | 3 | Almost entirely manual — this is what the offline suite cannot prove |
+| 09.Y Negative & adversarial | 40 (MEM-180…206, 223…229, 234…239) | 🌐 👁 ⏱ | 11 | Traversal/Cypher/injection are well covered offline; concurrency, clock skew, disk-full and test-fixture bleed are not |
 | 09.12 Memory graph explorer (H206) | 16 (MEM-207…222) | 🖥 👁 🔑 | 16 | Needs a browser for the canvas; the Neo4j relabel statement is asserted offline but not against a live server |
 | 09.13 The learning journey (H046) | 4 (MEM-230…233) | 🤖 👁 | 4 | The tests call the memory tool's handler directly, not through a model turn; the TODAY card is jsdom only |
-| **Total** | **203 cases (MEM-001…203, no gaps, no duplicates)** | — | **~146 with some offline coverage** | 🔑 27 · 🤖 41 · 👁 14 · ⏱ 22 · 🌐 6 · 🖥 3 |
+| **Total** | **238 to run · 2 retired** | — | **~146 with some offline coverage** | 🔑 27 · 🤖 41 · 👁 14 · ⏱ 22 · 🌐 6 · 🖥 3 |
 
 ---
 
@@ -842,8 +827,8 @@ pointer, for the owner to triage.
   `create_graph` logs `Neo4j requested but unreachable — using in-memory fallback` and returns
   `InMemoryGraph`; no HTTP surface exposes which backend is live, and the fallback is then *seeded*.
 - **G-09-7 — `/api/reflection/status` always reports `enabled: true`.**
-  `agents/core/autonomy/reflection.py:300-305` hard-codes it; the real gate is
-  `system.reflection_enabled`, read only by the coordinator and the run route.
+  `agents/core/autonomy/reflection.py` hard-codes it. The coordinator and the run route read
+  `system.reflection_enabled`, which has no settings row, so reflection cannot be turned off and the answer is true.
 - **G-09-8 — Trace token counts are estimates of the *user text only*.** `agents/core/cognition_trace.py`
   computes `tokens_in = estimate_tokens(text)` and `tokens_out = estimate_tokens(synthesized)` via
   `llm/tokenizer.estimate_tokens` (tiktoken `cl100k_base`, or `len//4`) — excluding the system prompt,
@@ -882,34 +867,27 @@ pointer, for the owner to triage.
   default in-memory graph. They are indistinguishable from learned knowledge in `/api/kg/entities`,
   `/memory/stats` and fused recall, and they can be answered in chat as memory. **Highest-severity
   observation in this section.**
-- **G-09-18 — The HUD MEMORY mode is one live key over a seed corpus.** `frontend/src/app.tsx:549`
-  (`memory: ['MEMORY_STATS']`) + `frontend/src/api/live.ts:256-264` mark the mode live as soon as
-  `/memory/stats` answers, while `frontend/src/modes.tsx:254-341` still renders `V2.RECALLS`,
-  `V2.TOPICS` and `V2.KG` from `frontend/src/data.ts:164-190` — including personal-looking strings
-  (employer, a family OOO note) and a "bitemporal … drag to travel through what Nerva knew" slider over
-  invented history. Additionally, real recalls render as `mem-…` ids because the code reads `payload.text`
-  while the fused vector payload nests it at `payload.metadata.text`.
-- **G-09-19 — `/api/cognition` synthesizes a `standby` decision with `confidence: 1.0`.**
-  `agents/core/routers/ops.py:113-140`. Because it emits both `scoring` and `decision`, the cockpit's
-  `traceFromCognition` treats it as a real trace (`frontend/src/cockpit.tsx:242`) instead of taking the
-  no-data path — so a fresh box shows a fabricated perfect-confidence routing decision.
-- **G-09-20 — `/api/quality` shape does not match its consumer.** The endpoint nests everything under
-  `stats`/`alert` and never emits `success_rate` or `rolling_avg`, which is exactly what
-  `frontend/src/api/live.ts:277` reads — so the Observe mode retains the seed
-  `0.91 / 847 / 38` (`frontend/src/data.ts:312`) while marking itself live.
+- **G-09-18 — half fixed.** Memory › Overview no longer draws the sample recalls, topics and graph outside the
+  demo (MEM-089). Still open: real recalls render as `mem-…` ids, because `MemoryMode` in `frontend/src/modes.tsx`
+  reads `payload.text` while the fused vector payload nests it at `payload.metadata.text` (MEM-088).
+- **G-09-19 — fixed.** `GET /api/cognition` returned an invented `standby` decision with `confidence: 1.0` before
+  the first turn. It returns an empty snapshot with `live: false` now (MEM-144).
+- **G-09-20 — fixed.** The Observe page read `success_rate` where `/api/quality` nests `stats.avg_score`, and kept
+  sample figures. `frontend/src/api/live.ts` reads the real shape and starts from empty values now
+  (`frontend/src/test/seeded-corpora-honesty.test.tsx`).
 - **G-09-21 — The local-docs "drop a folder" onboarding step is unconfigurable in production.**
-  `agents/core/routers/onboarding.py:31` reads `local_docs.folders` from the runtime settings, which are built
+  `agents/core/routers/onboarding.py:31` reads `local_docs.folders` (no settings row) from the runtime settings, which are built
   exclusively from the settings DB plus the posture overlay (`orchestrator.load_runtime_settings` /
-  `get_setting`). `local_docs.folders` has **no row in the DEFAULTS spec** (`agents/core/settings_db.py`), and
+  `get_setting`). `local_docs.folders` has **no settings row in the DEFAULTS spec** (`agents/core/settings_db.py`), and
   `put_category` rejects any key outside that spec, so `PUT /api/admin/settings/local_docs` returns
   `updated: 0, skipped: ["folders"]`. Consequently `GET /api/local-docs` always reports `available: []` and
   `POST /api/local-docs/index` always 404s `unknown folder key` on a stock install — the H12.2 headline
   onboarding step ("point Jarvis at a folder, chat with your docs") is reachable only by hand-editing
-  `settings.db`. The onboarding copy even says "set local_docs.folders in Admin → settings"
-  (`onboarding.py:462`), which is exactly what the API refuses.
+  `settings.db`. The onboarding copy says "set local_docs.folders in Admin → settings", for which there is no settings row
+  (`onboarding.py:462`), so the owner is sent to a page that cannot do it.
 - **Could not verify (needs the real box):** whether run 1's R9 still reproduces in state B (needs
   `ollama list` on the owner's machine); every 🔑 Qdrant/Neo4j path (no services here); the Howard archive
-  ingestion pipeline end-to-end (no archive); the house graph device→room→occupant population (no HA);
+  ingestion pipeline end-to-end (no archive); *(Retired 2026-11-25: the house graph device→room→occupant population)*
   the frozen-build codeintel behaviour; actual disk-full and read-only-root behaviour on Windows; whether
   the MCP server's transport exposes the route tools as described (§08 owns the transport).
 - **Cross-section reconciliation needed:** §04.4 PNL-061 states that a `POST /api/memory/decay/forget`
@@ -921,4 +899,4 @@ pointer, for the owner to triage.
 > **Line numbers move.** Every `file:line` pointer in this section was read against the working tree at the
 > time of writing. If a citation doesn't land, search for the quoted identifier or string instead — the
 > symbol names (`_select_howard_backend`, `_embed_resilient`, `SEED_FACTS`, `MODE_LIVE_KEYS`,
-> `_price_for`, `traceFromCognition`, `MEMORY_STATS`) are stable anchors.
+> `_price_for`, `MEMORY_STATS`) are stable anchors.
