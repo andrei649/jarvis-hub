@@ -85,6 +85,37 @@ describe('MCP panel', () => {
     expect(calls.every(c => c.method === 'GET')).toBe(true);
   });
 
+  it('shows the agreed MCP version, and tells an empty catalog from a lost connection (H547)', async () => {
+    const live = { name: 'empty', transport: 'stdio', connected: true, tools: [],
+      protocol: { mode: 'auto', era: 'stateless', version: '2026-07-28', server: null } };
+    const down = { name: 'down', transport: 'stdio', connected: false, tools: [],
+      protocol: { mode: 'auto', era: null, version: null, server: null } };
+    hub((url, method) => url.endsWith('/api/admin/mcp')
+      ? { status: 200, body: { servers: [live, down] } } : base(url, method));
+    render(<McpPanel />);
+    const rows = within(await screen.findByRole('list', { name: 'your MCP servers' })).getAllByRole('listitem');
+    expect(within(rows[0]).getByText('MCP 2026-07-28')).toBeTruthy();
+    expect(within(rows[0]).getByText('Connected. This server offers no tools.')).toBeTruthy();
+    expect(within(rows[1]).queryByText(/^MCP /)).toBeNull();
+    expect(within(rows[1]).getByText('No tools listed. Check the connection and reload.')).toBeTruthy();
+  });
+
+  it('says which tools are missing from the list, and why (H547)', async () => {
+    const row = { transport: 'stdio', connected: true, tools: [], tools_hidden: 0, tools_unusable: 0 };
+    hub((url, method) => url.endsWith('/api/admin/mcp') ? { status: 200, body: { servers: [
+      { ...row, name: 'filtered', tools_hidden: 6 }, { ...row, name: 'unusable', tools_unusable: 1 },
+      { ...row, name: 'some', tools: [{ name: 'read', read_only: true }], tools_hidden: 1 },
+    ] } } : base(url, method));
+    render(<McpPanel />);
+    const rows = within(await screen.findByRole('list', { name: 'your MCP servers' })).getAllByRole('listitem')
+      .filter((r) => r.querySelector('details'));
+    expect(screen.queryByText('Connected. This server offers no tools.')).toBeNull();
+    expect(within(rows[0]).getByText('Connected. No tool of this server can be used.')).toBeTruthy();
+    expect(within(rows[0]).getByText('6 tools are hidden by your filter for this server.')).toBeTruthy();
+    expect(within(rows[1]).getByText(/^1 tool is left out:/)).toBeTruthy();
+    expect(within(rows[2]).getByText('1 tool is hidden by your filter for this server.')).toBeTruthy();
+  });
+
   it('lists the servers and the catalog, with a search', async () => {
     const calls = hub(base);
     render(<McpPanel />);

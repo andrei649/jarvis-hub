@@ -28,6 +28,7 @@ _FIELDS = frozenset({
     "timeout", "connect_timeout", "keepalive_interval", "idle_timeout_seconds",
     "max_lifetime_seconds", "supports_parallel_tool_calls", "ssl_verify", "client_cert",
     "client_key", "max_chat_spend_usd", "tool_costs", "require_tool_consent",
+    "protocol",
 })
 
 

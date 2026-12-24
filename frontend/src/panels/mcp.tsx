@@ -1,6 +1,6 @@
 /* MCP servers — the owner's servers, the reviewed catalog, install and sign-in (G9).
 
-   - Servers (`GET /api/admin/mcp`): each one's transport, how it signs in, which of its
+   - Servers (`GET /api/admin/mcp`): each one's transport and agreed MCP version, how it signs in, which of its
      secrets are set (names only), connect / disconnect / remove, and for an HTTP server the
      OAuth sign-in (`…/{name}/oauth/start`, `DELETE …/{name}/oauth`).
    - Catalog (`GET /api/admin/mcp/catalog?q=`): the Hermes manifests Nerva vendored as data
@@ -344,6 +344,7 @@ export function McpPanel() {
               <b>{s.name}</b><Tag>{s.transport}</Tag>{s.auth && s.auth !== 'none' && <Tag>{s.auth}</Tag>}
               {s.origin?.catalog && <Tag>catalog</Tag>}
               <Tag c={s.connected || s.health?.connected ? 'var(--green)' : 'var(--ink-2)'}>{s.connected || s.health?.connected ? 'connected' : 'not connected'}</Tag>
+              {s.protocol?.version && <Tag>{`MCP ${s.protocol.version}`}</Tag>}
               <span style={{ ...mono, color: 'var(--ink-2)', overflowWrap: 'anywhere' }}>{s.url || s.command}</span>
               <span style={{ marginLeft: 'auto', display: 'flex', gap: 4 }}>
                 <button className="tool-btn" onClick={() => void act(apiPost(`/api/admin/mcp/${encodeURIComponent(s.name)}/connect`, {}, { admin: true }), 'connected')}>connect</button>
@@ -383,7 +384,11 @@ export function McpPanel() {
                     )}
                   </div>
                 )}
-                {s.tools.length === 0 && <p>No tools listed. Check the connection and reload.</p>}
+                {s.tools.length === 0 && <p>{!s.connected ? 'No tools listed. Check the connection and reload.'
+                  : s.tools_hidden || s.tools_unusable ? 'Connected. No tool of this server can be used.'
+                  : 'Connected. This server offers no tools.'}</p>}
+                {s.tools_hidden > 0 && <p>{s.tools_hidden === 1 ? '1 tool is' : `${s.tools_hidden} tools are`} hidden by your filter for this server.</p>}
+                {s.tools_unusable > 0 && <p>{s.tools_unusable === 1 ? '1 tool is' : `${s.tools_unusable} tools are`} left out: the server asks for a request header that the MCP specification does not allow.</p>}
                 {s.tools.length > 0 && <>
                   {typeof s.options?.max_chat_spend_usd === 'number' && (
                     <p>Per-chat spend ceiling: ${s.options.max_chat_spend_usd.toFixed(2)} USD.</p>

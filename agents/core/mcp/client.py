@@ -59,6 +59,7 @@ import threading
 import time
 from collections.abc import Awaitable, Callable
 from contextlib import nullcontext, suppress
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
@@ -71,7 +72,7 @@ from agents.core.automation_contracts import (
 )
 from agents.core.env_alias import canonical
 from agents.core.env_config import env_flag, env_list, resolve_spellings
-from agents.core.mcp import process_guard
+from agents.core.mcp import process_guard, protocol
 from agents.core.mcp.guard import config_findings, definition_digest, inspect_tool
 from agents.core.mcp.host_requests import (
     ElicitationConfig,
@@ -80,7 +81,6 @@ from agents.core.mcp.host_requests import (
 )
 from agents.core.mcp.http_transport import (
     CLIENT_INFO,
-    CLIENT_PROTOCOL_VERSION,
     HTTP_CLIENT_FLAG,
     MAX_CONTENT_REPLY_BYTES,
     SUPPORTED_TRANSPORTS,
@@ -175,7 +175,7 @@ NUMERIC_OPTIONS: dict[str, tuple[float, float]] = {
 }
 OPTION_KEYS = frozenset(NUMERIC_OPTIONS) | {
     "supports_parallel_tool_calls", "ssl_verify", "client_cert", "client_key",
-    "max_chat_spend_usd", "tool_costs", "require_tool_consent",
+    "max_chat_spend_usd", "tool_costs", "require_tool_consent", "protocol",
 }
 _MAX_PATH_CHARS = 4096
 _USD_SCALE = 1_000_000
@@ -215,6 +215,8 @@ def operational_options(cfg: object, *, strict: bool = False) -> tuple[dict, str
     path, or a list of one (cert and key in one PEM) or two (cert, key) paths;
     ``client_key`` is the key's path when ``client_cert`` is a string. A key protected by a
     password is not accepted (no secret goes in this config).
+
+    ``protocol``: which MCP protocol is tried first (``agents/core/mcp/protocol.py``).
     """
     out: dict = {}
     if not isinstance(cfg, dict):
@@ -229,6 +231,12 @@ def operational_options(cfg: object, *, strict: bool = False) -> tuple[dict, str
             problems.append(key)
             continue
         out[key] = float(max(floor, value))
+    if cfg.get("protocol") is not None:
+        mode = protocol.normalize_mode(cfg["protocol"])
+        if mode is None:
+            problems.append("protocol")
+        else:
+            out["protocol"] = mode
     parallel = cfg.get("supports_parallel_tool_calls")
     if parallel is not None:
         if isinstance(parallel, bool):
@@ -573,6 +581,9 @@ def _set_line_limit(reader: Any, limit: int) -> None:
 _CONTENT_METHODS = frozenset({"resources/read", "prompts/get"})
 #: H553 — server requests (sampling, elicitation) answered per client call; more are refused.
 MAX_HOST_REQUESTS_PER_CALL = 2
+#: H547 — how often one stateless request may be sent on, each time with the input or the
+#: state the server asked for in its last answer.
+MAX_CONTINUATIONS = 4
 
 #: H556 — parallel connects at once, and the supervisor's cadence.
 CONNECT_CONCURRENCY = 4
@@ -634,6 +645,40 @@ class MCPTool:
 
 class _ToolAuthorizationChanged(Exception):
     """A queued call lost its admission before dispatch."""
+
+
+class _RequestAbandoned(ResourceError):
+    """H547 — a stateless server needs more before it does a request, and the request is not
+    sent again: the server has done nothing. ``reason`` says why."""
+
+
+#: The owner (or a limit of theirs) did not give the input.
+INPUT_REFUSED = "mcp_input_refused"
+#: The request never reached the server, or the connection that asked for input is gone.
+CONNECTION_LOST = "mcp_connection_lost"
+
+
+class _Delivery:
+    """How far one :meth:`MCPServer.call_tool` got. What was reserved for it is given back when
+    it is known that the server did not do it; without that knowledge it may have, and the
+    cost is kept."""
+
+    def __init__(self) -> None:
+        #: The server has not got the request, or answered that it needs something first.
+        self.undone = False
+        #: A read without an answer is not charged either.
+        self.waived = False
+
+
+#: The call under way in this task. The transports report to it.
+_DELIVERY: ContextVar[_Delivery | None] = ContextVar("mcp_delivery", default=None)
+
+
+def _delivered(reached: bool) -> None:
+    """Record whether the current call's request may have reached the server."""
+    delivery = _DELIVERY.get()
+    if delivery is not None:
+        delivery.undone = not reached
 
 
 class MCPServer:
@@ -715,6 +760,9 @@ class MCPServer:
         #: turns only, and it is never written to the saved server list (:meth:`MCPManager.to_config`).
         self.session_scope: str | None = None
         self.tools: list[MCPTool] = []
+        #: H547 — how many tools the server offers that :attr:`tools` leaves out: hidden by the
+        #: owner's filter, and with a header annotation the specification forbids.
+        self.tools_hidden = self.tools_unusable = 0
         #: H552 — list_resources / read_resource / list_prompts / get_prompt, offered only
         #: for the capabilities the server declared on ``initialize``.
         self.utility_tools: list[MCPTool] = []
@@ -727,6 +775,10 @@ class MCPServer:
         self.raw_credentials: list[str] = []
         #: The command the keys were last looked for in, and what was found there.
         self._argument_keys: tuple[str | None, list[tuple[str, str]]] | None = None
+        #: H547 — what was settled with the server, and the ``_meta`` each request to a
+        #: stateless one carries (None in the handshake era).
+        self.agreement: protocol.Agreement | None = None
+        self._request_meta: dict | None = None
         #: H553 — the owner's settings for requests the server sends back to Nerva.
         self.sampling = SamplingConfig.from_config(sampling)
         self.elicitation = ElicitationConfig.from_config(elicitation)
@@ -744,6 +796,7 @@ class MCPServer:
         self.keepalive_interval: float | None = self.options.get("keepalive_interval")
         self.idle_timeout: float | None = self.options.get("idle_timeout_seconds")
         self.max_lifetime: float | None = self.options.get("max_lifetime_seconds")
+        self.protocol_mode: str = self.options.get("protocol", protocol.MODE_AUTO)
         self.supports_parallel_tool_calls = self.options.get("supports_parallel_tool_calls") is True
         self.require_tool_consent: bool = self.options.get("require_tool_consent") is True
         self.max_chat_spend_usd: float | None = self.options.get("max_chat_spend_usd")
@@ -778,6 +831,13 @@ class MCPServer:
         # replies off the shared pipe.
         self._io_lock = asyncio.Lock()
         self._next_id = 0
+        #: H547 — requests to a stateless server not finished yet. The I/O lock is free while
+        #: the owner is asked for what one of them needs.
+        self._unfinished = 0
+
+    def in_use(self) -> bool:
+        """Is a request under way? Then the supervisor neither stops nor pings the server."""
+        return self._io_lock.locked() or self._unfinished > 0
 
     def _halted(self, *, include_estop: bool = True) -> str | None:
         kill = self.host.kill_switch() if self.host is not None else None
@@ -962,14 +1022,17 @@ class MCPServer:
                 self._http.on_server_request = self._http_server_request
             else:
                 caps = {}
-            result = await (self._http.initialize(caps) if caps else self._http.initialize())
-            if not result:
-                raise MCPTransportError("handshake_failed")
-            version = negotiated_version(result)
-            if version is None:
-                raise MCPTransportError("unsupported_protocol_version")
-            self.protocol_version = version
-            self._record_capabilities(result)
+            if hasattr(self._http, "negotiate"):
+                agreed = await self._http.negotiate(self.protocol_mode, caps)
+            else:
+                result = await (self._http.initialize(caps) if caps else self._http.initialize())
+                if not result:
+                    raise MCPTransportError("handshake_failed")
+                version = negotiated_version(result)
+                if version is None:
+                    raise MCPTransportError("unsupported_protocol_version")
+                agreed = protocol.Agreement(protocol.ERA_HANDSHAKE, version, result)
+            self._record_agreement(agreed, caps)
             if not await self._list_tools():
                 return False
         except MCPTransportError as exc:
@@ -1183,28 +1246,51 @@ class MCPServer:
             return {}
         return self.host.client_capabilities(self.sampling, self.elicitation)
 
-    def _record_capabilities(self, result: object) -> None:
-        caps = result.get("capabilities") if isinstance(result, dict) else None
+    def _record_agreement(self, agreed: protocol.Agreement, capabilities: dict) -> None:
+        self.agreement = agreed
+        self.protocol_version = agreed.version
+        self._request_meta = (
+            protocol.request_meta(agreed.version, CLIENT_INFO, capabilities)
+            if agreed.era == protocol.ERA_STATELESS else None)
+        caps = agreed.result.get("capabilities")
         self.server_capabilities = dict(caps) if isinstance(caps, dict) else {}
 
+    def _clear_agreement(self) -> None:
+        self.agreement = self.protocol_version = self._request_meta = None
+
+    def protocol_status(self) -> dict:
+        """H547 — the owner's ``protocol`` setting and what is spoken now (None: nothing)."""
+        agreed = self.agreement if self.is_connected() else None
+        return {"mode": self.protocol_mode,
+                "era": agreed.era if agreed else None,
+                "version": agreed.version if agreed else None,
+                "server": protocol.server_info(agreed) if agreed else None}
+
     async def _initialize(self) -> bool:
-        self.protocol_version = None
-        resp = await self._send({"jsonrpc": "2.0", "method": "initialize", "id": 1, "params": {
-            "protocolVersion": CLIENT_PROTOCOL_VERSION,
-            "capabilities": self.client_capabilities(),
-            "clientInfo": dict(CLIENT_INFO),
-        }})
-        result = resp.get("result") if isinstance(resp, dict) else None
-        if not isinstance(result, dict):
-            self.last_error = "handshake_failed"
+        """Settle the protocol on the pipe, then read the catalog."""
+        self._clear_agreement()
+        caps = self.client_capabilities()
+
+        async def handshake(version: str) -> dict:
+            return await self._send({"jsonrpc": "2.0", "method": "initialize", "id": 1, "params": {
+                "protocolVersion": version,
+                "capabilities": caps,
+                "clientInfo": dict(CLIENT_INFO),
+            }})
+
+        async def discover(version: str) -> dict:
+            return await protocol.probe(self._send({
+                "jsonrpc": "2.0", "method": "server/discover", "id": 1,
+                "params": {"_meta": protocol.request_meta(version, CLIENT_INFO, caps)}}))
+
+        try:
+            agreed = await protocol.negotiate(self.protocol_mode, handshake=handshake, discover=discover)
+        except protocol.NegotiationError as exc:
+            self.last_error = exc.reason
             return False
-        version = negotiated_version(result)
-        if version is None:
-            self.last_error = "unsupported_protocol_version"
-            return False
-        self.protocol_version = version
-        self._record_capabilities(result)
-        await self._notify("notifications/initialized")
+        self._record_agreement(agreed, caps)
+        if agreed.era == protocol.ERA_HANDSHAKE:
+            await self._notify("notifications/initialized")
         return await self._list_tools()
 
     async def _notify(self, method: str, params: dict | None = None) -> None:
@@ -1265,10 +1351,90 @@ class MCPServer:
         return list(self.tools) + list(self.utility_tools)
 
     async def request(self, method: str, params: dict | None = None) -> dict:
-        """One JSON-RPC round trip on whichever transport this server speaks."""
-        return await self._send({"jsonrpc": "2.0", "method": method, "params": params or {}, "id": 0})
+        """One JSON-RPC operation on whichever transport this server speaks."""
+        return await self._complete(method, params or {})
 
-    def _replace_tools(self, listed: list[MCPTool]) -> None:
+    async def _complete(self, method: str, params: dict, headers: dict | None = None) -> dict:
+        """Send one request and return its final answer.
+
+        In the handshake era that is one round trip. A stateless server may answer
+        ``input_required`` instead (H547): it has not done the work, and wants the owner's or
+        the model's input and the request again. The input goes through the same host as a
+        handshake server's own requests (H553), at most
+        :data:`MAX_HOST_REQUESTS_PER_CALL` per operation. Without it, or once the connection
+        that asked is gone, the request is not sent again (:class:`_RequestAbandoned`). An
+        answer of a kind this client does not know is no answer: ``{}``, so a write is
+        reported as unconfirmed and never sent again.
+        """
+        msg = {"jsonrpc": "2.0", "method": method, "params": params, "id": 0}
+        if self._request_meta is None:
+            return await self._send(msg)
+        self._unfinished += 1
+        try:
+            return await self._complete_stateless(method, params, msg, headers)
+        finally:
+            self._unfinished -= 1
+
+    async def _complete_stateless(self, method: str, params: dict, msg: dict,
+                                  headers: dict | None) -> dict:
+        admission = self._admission() if method == "tools/call" else None
+        epoch, link = self._revocation_epoch, self._proc or self._http
+
+        def check_same_connection() -> None:
+            gone = (self._proc or self._http) is not link or not self.is_connected()
+            # A disconnect by the owner also ends admission, and is reported as that.
+            if gone and (admission is None or self._revocation_epoch == epoch):
+                raise _RequestAbandoned(CONNECTION_LOST)
+            if admission is not None:
+                admission()
+
+        guard = admission
+        asked = 0
+        for _ in range(MAX_CONTINUATIONS + 1):
+            resp = await self._send(msg, headers=headers, guard=guard)
+            result = resp.get("result")
+            if not isinstance(result, dict):
+                return resp
+            kind = result.get("resultType", protocol.RESULT_COMPLETE)
+            if kind == protocol.RESULT_COMPLETE:
+                return {**resp, "result": {k: v for k, v in result.items() if k != "resultType"}}
+            if kind != protocol.RESULT_INPUT_REQUIRED or method not in protocol.INPUT_METHODS:
+                logger.warning("MCP %s answered %s with an unknown kind of result", self.name, method)
+                return {}
+            _delivered(False)
+            wanted, state = result.get("inputRequests"), result.get("requestState")
+            wanted = wanted if isinstance(wanted, dict) else {}
+            asked += len(wanted)
+            if asked > MAX_HOST_REQUESTS_PER_CALL or not (wanted or isinstance(state, str)):
+                break
+            more: dict = {}
+            if wanted:
+                more["inputResponses"] = {str(key): await self._input(ask) for key, ask in wanted.items()}
+            if isinstance(state, str):
+                more["requestState"] = state
+            if self._halted(include_estop=False):
+                break
+            msg = {**msg, "params": {**params, **more}}
+            guard = check_same_connection
+            guard()
+        raise _RequestAbandoned(INPUT_REFUSED)
+
+    async def _input(self, ask: object) -> dict:
+        """The host's answer to one thing a stateless server asked for.
+
+        A handshake server is told of a declined or cancelled question, because its call is
+        already running. Here the call has not started, so it is not sent to say so."""
+        method = ask.get("method") if isinstance(ask, dict) else None
+        if self.host is None or not isinstance(method, str):
+            raise _RequestAbandoned(INPUT_REFUSED)
+        self._cancel_reply = None
+        result = (await self.host.handle(self, method, ask.get("params"))).get("result")
+        if (not isinstance(result, dict) or self._halted()
+                or (method == "elicitation/create" and result.get("action") != "accept")):
+            raise _RequestAbandoned(INPUT_REFUSED)
+        return result
+
+    def _replace_tools(self, listed: list[MCPTool], *, hidden: int = 0, unusable: int = 0) -> None:
         # A grant belongs to the reviewed definition. Removal must invalidate it
         # even if a later refresh restores the original name and schema.
         with self._consent_lock:
@@ -1277,6 +1443,7 @@ class MCPServer:
             self._once_grants = {k: v for k, v in self._once_grants.items() if k[2] in keep}
             self._session_grants = {k for k in self._session_grants if k[2] in keep}
             self.tools = listed
+            self.tools_hidden, self.tools_unusable = hidden, unusable
 
     async def _list_tools(self) -> bool:
         # Some older peers offer tools without advertising the capability.
@@ -1292,12 +1459,27 @@ class MCPServer:
             tools, cut = await list_all(page, "tools/list", "tools", strict=True)
             if cut:
                 raise ResourceError("incomplete_catalog")
-            hidden = 0
+            hidden: set[str] = set()
+            unusable: set[str] = set()
             listed: list[MCPTool] = []
             seen_names: set[str] = set()
+            mirrored = self._request_meta is not None and self.transport == TRANSPORT_STREAMABLE_HTTP
             for t in tools:
                 if not isinstance(t.get("name"), str) or not t["name"].strip():
                     raise ResourceError("bad_tool_name")
+                if not self.tool_visible(t["name"]):
+                    hidden.add(t["name"])
+                    continue
+                if mirrored:
+                    try:
+                        protocol.parameter_headers(t.get("inputSchema"))
+                    except ValueError:
+                        # The spec has a client leave such a tool out: a call could not carry
+                        # the headers the server would check.
+                        logger.warning("MCP server %s: a tool with an invalid header "
+                                       "annotation is left out", self.name)
+                        unusable.add(t["name"])
+                        continue
                 tool = MCPTool(
                     name=t["name"],
                     description=t.get("description", ""),
@@ -1305,9 +1487,6 @@ class MCPServer:
                     server=self.name,
                     annotations=t.get("annotations"),
                 )
-                if not self.tool_visible(tool.name):
-                    hidden += 1
-                    continue
                 if tool.name in seen_names:
                     # A server listing one name twice: the first entry answers to it.
                     continue
@@ -1315,10 +1494,10 @@ class MCPServer:
                 listed.append(tool)
             # A listing replaces the previous one (H557): appending made every reconnect
             # (or a tools/list refresh) duplicate each tool.
-            self._replace_tools(listed)
+            self._replace_tools(listed, hidden=len(hidden), unusable=len(unusable))
             self._refresh_utilities()
             if hidden:
-                logger.info("MCP server %s: %d tool(s) hidden by the owner's filter", self.name, hidden)
+                logger.info("MCP server %s: %d tool(s) hidden by the owner's filter", self.name, len(hidden))
             return True
         except ResourceError:
             self._replace_tools([])
@@ -1551,20 +1730,38 @@ class MCPServer:
         spend_denied, reserved_units, spend_bucket = self._reserve_chat_spend(listed, sid)
         if spend_denied is not None:
             return spend_denied
-        if self.utility(name) is not None and not any(t.name == name for t in self.tools):
-            return await self._call_utility(name, arguments)
+        delivery = _Delivery()
+        token = _DELIVERY.set(delivery)
         try:
-            resp = await self._send({
-                "jsonrpc": "2.0",
-                "method": "tools/call",
-                "params": {"name": name, "arguments": arguments},
-                "id": 3,
-            })
+            if self.utility(name) is not None and not any(t.name == name for t in self.tools):
+                return await self._call_utility(name, arguments, delivery)
+            return await self._call_listed(listed, arguments, delivery, reserved_units)
+        finally:
+            # However the call ended, a cancellation included.
+            _DELIVERY.reset(token)
+            if delivery.undone or delivery.waived:
+                self._refund_chat_spend(spend_bucket, reserved_units)
+
+    async def _call_listed(self, listed: MCPTool, arguments: dict, delivery: _Delivery,
+                           reserved_units: int) -> Any:
+        """Send an admitted call of one of the server's own tools and read its answer."""
+        name = listed.name
+        try:
+            mirrored = self._request_meta is not None and self.transport == TRANSPORT_STREAMABLE_HTTP
+            resp = await self._complete(
+                "tools/call", {"name": name, "arguments": arguments},
+                protocol.argument_headers(listed.raw_input_schema, arguments) if mirrored else None)
+        except _RequestAbandoned as exc:
+            if exc.reason == CONNECTION_LOST:
+                return self._not_reached(name)
+            self.record_audit_event(name, exc.reason.removeprefix("mcp_"))
+            return {"error": exc.reason, "server": self.name, "tool": name, **DO_NOT_RETRY}
         except _ToolAuthorizationChanged:
-            self._refund_chat_spend(spend_bucket, reserved_units)
             self.record_audit_event(name, "consent_denied", "reason=tool_authorization_changed")
             return {"error": "tool_authorization_changed", "server": self.name, "tool": name, **DO_NOT_RETRY}
         if not resp:
+            if delivery.undone:
+                return self._not_reached(name)
             if not listed.read_only:
                 # The peer may have committed the write. Keep its spend reservation.
                 self.record_audit_event(name, "write_outcome_unknown")
@@ -1573,9 +1770,9 @@ class MCPServer:
                     "server": self.name, "tool": name,
                     "message": "No reply confirmed the action. Check the destination before trying again.",
                 }
-            self._refund_chat_spend(spend_bucket, reserved_units)
+            delivery.waived = True
             return resp
-        if reserved_units > 0:
+        if reserved_units > 0 and not delivery.undone:
             self.record_audit_event(name, "spend_charged", f"cost={round(reserved_units / _USD_SCALE, 6)}")
         if "result" in resp:
             # A remote server's text is untrusted: invisible TAG characters can carry an
@@ -1586,11 +1783,27 @@ class MCPServer:
                                                                                 server=self.name))
         return resp
 
-    async def _call_utility(self, op: str, arguments: dict) -> dict:
+    def _not_reached(self, name: str) -> dict:
+        self.record_audit_event(name, "connection_lost")
+        return {"error": CONNECTION_LOST, "server": self.name, "tool": name,
+                "message": "The connection to the server was lost before it could act. "
+                           "The action was not done."}
+
+    async def _call_utility(self, op: str, arguments: dict, delivery: _Delivery) -> dict:
         """H552 — run one resource/prompt op; its text comes back scanned and tainted."""
+        asked = False
+
+        async def request(method: str, params: dict | None = None) -> dict:
+            nonlocal asked
+            asked = True
+            return await self.request(method, params)
+
         try:
-            return await run_utility(op, arguments, self.request, server=self.name)
+            return await run_utility(op, arguments, request, server=self.name)
         except ResourceError as exc:
+            if delivery.undone and exc.reason in ("mcp_no_response", CONNECTION_LOST):
+                return self._not_reached(op)
+            delivery.waived = not asked or exc.reason == "mcp_no_response"
             return {"error": exc.reason, "tool": op, "server": self.name}
         except OSError:
             logger.warning("MCP %s: %s could not store a binary block", self.name, op, exc_info=True)
@@ -1634,16 +1847,26 @@ class MCPServer:
             return {"error": reason, "tool": name, "server": self.name, **DO_NOT_RETRY}
         return None
 
-    async def _send(self, msg: dict) -> dict:
-        # The transport may queue behind another request. Check again under its
-        # write lock, including the HTTP retry after credential renewal.
+    def _admission(self) -> Callable[[], None]:
+        """A check that what admitted a call now still holds when it is sent."""
         catalog, epoch, http = self.tools, self._revocation_epoch, self._http
 
         def check_admission() -> None:
             if self.tools is not catalog or self._revocation_epoch != epoch or self._http is not http:
                 raise _ToolAuthorizationChanged
 
-        guard = check_admission if msg.get("method") == "tools/call" else None
+        return check_admission
+
+    async def _send(self, msg: dict, *, headers: dict | None = None,
+                    guard: Callable[[], None] | None = None) -> dict:
+        _delivered(False)
+        # The transport may queue behind another request. Check again under its
+        # write lock, including the HTTP retry after credential renewal.
+        http = self._http
+        if guard is None and msg.get("method") == "tools/call":
+            guard = self._admission()
+        if self._request_meta is not None:
+            msg = {**msg, "params": protocol.with_meta(msg.get("params"), self._request_meta)}
         if self.transport == TRANSPORT_STREAMABLE_HTTP:
             if http is None:
                 logger.warning(f"MCP server {self.name} not connected")
@@ -1651,12 +1874,15 @@ class MCPServer:
             try:
                 method = msg.get("method", "")
                 cap = MAX_CONTENT_REPLY_BYTES if method in _CONTENT_METHODS else None
-                extra = {"before_send": guard} if guard else {}
+                extra = {**({"before_send": guard} if guard else {}),
+                         **({"on_send": lambda: _delivered(True)} if _DELIVERY.get() else {}),
+                         **({"headers": headers} if headers else {})}
                 try:
                     return await http.request(method, msg.get("params") or {}, max_bytes=cap, **extra)
                 except MCPUnauthorized as exc:
                     # G9: the token expired mid-session. A 401 means the server did not act,
                     # so the one retry with the refreshed token cannot run anything twice.
+                    _delivered(False)
                     if guard:
                         guard()
                     renewed = self._http is http and await self._renew_bearer(exc.sent)
@@ -1699,7 +1925,7 @@ class MCPServer:
         async with self._io_lock, gate:
             if before_send:
                 before_send()
-            if self._proc is None:
+            if self._proc is None or self._proc.stdin.is_closing():
                 return {}
             reader = self._proc.stdout
             buffered = len(getattr(reader, "_buffer", b"") or b"")
@@ -1719,12 +1945,14 @@ class MCPServer:
                 line = json.dumps({**msg, "id": req_id}) + "\n"
                 loop = asyncio.get_running_loop()
                 deadline = loop.time() + self.request_timeout
+                _delivered(True)
                 self._proc.stdin.write(line.encode())
                 await asyncio.wait_for(self._proc.stdin.drain(), self.request_timeout)
                 # Read until the reply whose id matches ours, skipping
                 # notifications and any stale reply from a timed-out call.
                 # Bounded so a peer echoing a fixed id can't spin forever.
                 host_requests = 0
+                stateless = protocol.request_version(msg.get("params")) is not None
                 for _ in range(32):
                     remaining = deadline - loop.time()
                     if remaining <= 0:
@@ -1755,6 +1983,8 @@ class MCPServer:
                     if not isinstance(resp, dict):
                         continue
                     if _is_server_request(resp):
+                        if stateless:
+                            continue            # H547: such a server may not send requests
                         # H553 — the server asks the client something mid-call (sampling,
                         # elicitation, ping). It is answered here, on the same pipe, and the
                         # time the owner or the model took does not count against our call.
@@ -1843,14 +2073,16 @@ class MCPServer:
     async def ping(self) -> bool:
         """Keepalive (H556): False when the server did not answer within the deadline."""
         last_io = self._last_io
-        resp = await self._send({"jsonrpc": "2.0", "method": "ping", "params": {}, "id": 0})
+        # The stateless protocol has no ping; discovery is its read without an effect (H547).
+        method = "ping" if self._request_meta is None else "server/discover"
+        resp = await self._send({"jsonrpc": "2.0", "method": method, "params": {}, "id": 0})
         # A keepalive is not use: it must not hold off the idle recycling (H556).
         self._last_io = last_io
         return bool(resp) and "result" in resp
 
     async def _teardown(self) -> None:
         """Stop the transport without changing whether the owner wants the server up."""
-        self.protocol_version = None
+        self._clear_agreement()
         if self._lease is not None:
             lease, self._lease = self._lease, None
             await self.host.gateway.detach(lease)
@@ -2446,10 +2678,10 @@ class MCPManager:
             if not srv.wanted or self._halted(srv.name):
                 continue
             if srv.is_connected():
-                if srv.transport == TRANSPORT_STDIO and not srv._io_lock.locked():
+                if srv.transport == TRANSPORT_STDIO and not srv.in_use():
                     # H547 / H556 — stdio recycling: a server past its lifetime is restarted
                     # now; one unused for its idle timeout is stopped and comes back on its
-                    # next call. Never mid-request (the I/O lock is free).
+                    # next call. Never mid-request, the owner's answer included.
                     if srv.max_lifetime and srv._spawned_at is not None \
                             and now - srv._spawned_at >= srv.max_lifetime:
                         await srv._teardown()
@@ -2463,7 +2695,7 @@ class MCPManager:
                         done[srv.name] = "recycled_idle"
                         continue
                 interval = srv.keepalive_interval or self.keepalive_interval
-                if (srv.transport == TRANSPORT_STDIO and not srv._io_lock.locked()
+                if (srv.transport == TRANSPORT_STDIO and not srv.in_use()
                         and now - self._last_ping.get(srv.name, 0.0) >= interval):
                     self._last_ping[srv.name] = now
                     if await srv.ping():

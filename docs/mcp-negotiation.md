@@ -1,10 +1,47 @@
 # Outbound MCP version negotiation
 
-Nerva offers MCP `2025-11-25` in `initialize`. A server may select that revision or the supported older `2025-06-18` and `2025-03-26` revisions. Any other, missing, or malformed version fails the connection before `notifications/initialized`, tool discovery, or a tool call. Reconnect starts a new handshake; a previous connection's version is never reused. Streamable HTTP sends the selected version in `MCP-Protocol-Version` after initialization.
+MCP has two kinds of protocol, and Nerva speaks both on stdio and Streamable HTTP:
 
-The older revision supports Nerva's tool, resource, prompt, and sampling paths. Nerva refuses server-initiated elicitation on that revision. Sampling and elicitation requests received before version agreement cannot reach the host. A failed reconnect closes the old transport; its tool list is kept only to route a later reconnect and is hidden from new model offers while disconnected. This compatibility does not enable the deprecated HTTP+SSE transport, loosen the owner-controlled HTTP flag, alter tool trust or approval checks, or retry a tool call after an ambiguous failure. A refused version appears as `unsupported_protocol_version` in the server's connection error.
+- **Handshake** revisions `2024-11-05`, `2025-03-26`, `2025-06-18` and `2025-11-25`: the connection opens with `initialize`, which settles one version for it. Nerva offers `2025-11-25`; the server may select any of the four. If it refuses instead and its error lists the versions it supports (`error.data.supported`), Nerva sends `initialize` once more with the newest of the four on that list.
+- **Stateless** revision `2026-07-28`: there is no handshake, session or ping. `server/discover` says what the server supports, and every request names its version, client and capabilities.
 
-Protocol basis: [MCP 2025-11-25 lifecycle](https://modelcontextprotocol.io/specification/2025-11-25/basic/lifecycle) and [Streamable HTTP transport](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports).
+A server entry's `protocol` setting (`POST /api/admin/mcp`, or the saved list) picks the order:
+
+| `protocol` | What is sent |
+|---|---|
+| `auto` (default) | `initialize`; if the server answers it with an error, one `server/discover` |
+| `stateless` (also `modern`, `2026-07-28`) | `server/discover`, given five seconds; if the server is not stateless, `initialize` |
+| `legacy` (also `handshake`) | `initialize` only |
+
+Finding out what a server speaks sends only those two kinds of request, which have no effect. No tool is ever called to test compatibility. A server that answers the handshake with another, missing or malformed version, or shares no version, fails the connection before tool discovery with `unsupported_protocol_version`. The owner's MCP list shows the setting, the agreed version and the name the server gives itself. A server whose catalog is empty is connected and offers no tools; the list says how many tools your `tools_allow` and `tools_deny` filter hides, and how many are left out for the reason under [Headers](#headers-for-stateless-http-servers).
+
+## Reconnecting
+
+Reconnect starts a new negotiation; a previous connection's version is never reused. An HTTP server can be replaced or restarted without Nerva noticing. When it then refuses a call as invalid (JSON-RPC `-32600`, `-32020` or `-32022`), or with HTTP 400, 404, 405, 410 or 426 and no error that belongs to the agreed protocol, the call is reported as failed, not sent again, and the next use negotiates again. A failed reconnect closes the old transport; its tool list is kept only to route a later reconnect and is hidden from new model offers while disconnected.
+
+Reconnecting never sends a tool call again. A call that never left, because the server could not be reached, is reported as `mcp_connection_lost`: it was not done, and what it would have cost is given back. When a write's answer is lost the caller reads `mcp_write_outcome_unknown` with `retry: false`; the action may have run, so check the destination; its cost is kept. The same is reported when a server answers a write with a kind of result this client does not know.
+
+## Requests a server makes of the owner
+
+A handshake server asks for sampling or elicitation with its own request in the middle of a call. Revisions `2024-11-05` and `2025-03-26` have no elicitation, so Nerva refuses it there. Requests received before version agreement cannot reach the host.
+
+A stateless server may not send requests; one that does is ignored. It answers a call with `input_required` instead, having done nothing yet. Nerva puts the question to the same approval queue, under the same per-server `sampling` and `elicitation` settings and the same limit of two per call, then sends the call again with the answer. If the answer cannot be given or delivered, nothing was done and what the call would have cost is given back:
+
+- `mcp_input_refused`: the owner rejected the question, let it expire or approved it without a field it requires, the setting is off (the default), or the server asked for more than the limit. A handshake server is told of a refusal, because its call is already running; a stateless one has not started and is not called to say so.
+- `tool_authorization_changed`: access to the tool was taken back, or the server was disconnected, while the owner was asked.
+- `mcp_connection_lost`: the server went away while the owner was asked. A stdio server that was started again meanwhile is another connection, and does not get the answer. An HTTP server has no connection to lose: if it can be reached when the owner answers, it gets the answer.
+
+The same holds when the call is cancelled while the owner is asked. If the connection breaks after the answer was sent, the call may have run: it ends as `mcp_write_outcome_unknown` and its cost is kept. A call that the server answers with an error also keeps its cost.
+
+A server waiting for the owner counts as in use: `idle_timeout_seconds`, `max_lifetime_seconds` and the keepalive leave it alone until the call is over.
+
+## Headers for stateless HTTP servers
+
+Each request repeats its version, method and target in `MCP-Protocol-Version`, `Mcp-Method` and `Mcp-Name`. A tool can ask for an argument to be repeated in a header (`x-mcp-header`); a tool whose annotation breaks the specification's rules is left out of the list and logged.
+
+None of this enables the deprecated HTTP+SSE transport, loosens the owner-controlled HTTP flag or alters tool trust and approval checks.
+
+Protocol basis: [MCP 2025-11-25 lifecycle](https://modelcontextprotocol.io/specification/2025-11-25/basic/lifecycle), [Streamable HTTP transport](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports) and [MCP 2026-07-28](https://modelcontextprotocol.io/specification/2026-07-28/basic).
 
 See the [independent consent trial](mcp-independent-consent.md) and [catalog change trial](mcp-catalog-change.md). Review runtime grants after reconnect. A refreshed credential cannot move a queued request to a replacement connection.
 

@@ -92,7 +92,9 @@ async def admin_mcp_list():
             "transport": srv.transport,
             "command": srv.command,
             "url": srv.url,
-            "connected": srv._proc is not None and srv._proc.returncode is None,
+            "connected": _safe_call(getattr(srv, "is_connected", None)) is True,
+            # H547 — the owner's ``protocol`` setting and what was agreed with the server.
+            "protocol": _protocol_of(srv),
             # True → the next spawn of this server gets the allow-listed env baseline
             # plus its own `env` only; False → it inherits the hub's whole
             # environment; None → the field does not apply, because this row spawns no
@@ -122,6 +124,10 @@ async def admin_mcp_list():
             "conversation_only": bool(getattr(srv, "session_scope", None)),
             "tools_allow": _patterns_of(srv, "tools_allow"),
             "tools_deny": _patterns_of(srv, "tools_deny"),
+            # H547 — tools the server offers that are not in the list: hidden by those two
+            # filters, or marked in a way a stateless HTTP client may not call.
+            "tools_hidden": getattr(srv, "tools_hidden", 0),
+            "tools_unusable": getattr(srv, "tools_unusable", 0),
             "tools_count": len(srv.tools),
             "tools": [
                 {
@@ -202,6 +208,11 @@ def _consent_summary(srv) -> dict:
         return {"once_total": 0, "session_total": 0, "tools": []}
 
 
+def _protocol_of(srv) -> Optional[dict]:
+    status = _safe_call(getattr(srv, "protocol_status", None))
+    return status if isinstance(status, dict) else None
+
+
 def _health_of(srv) -> Optional[dict]:
     health = getattr(srv, "health", None)
     status = _safe_call(getattr(health, "status", None))
@@ -271,6 +282,9 @@ class MCPServerConfig(BaseModel):
     idle_timeout_seconds: Optional[float] = None
     max_lifetime_seconds: Optional[float] = None
     supports_parallel_tool_calls: Optional[bool] = None
+    #: H547 — which MCP protocol is tried first: ``auto`` (default, the handshake),
+    #: ``stateless`` (2026-07-28 discovery) or ``legacy`` (the handshake alone).
+    protocol: Optional[str] = None
     #: WP-18 — runtime consent and per-chat spend ceiling validated strictly by
     #: ``operational_options`` (typed as ``Any`` so ``bool``/out-of-range values return
     #: ``400 invalid_option`` rather than Pydantic coercion).

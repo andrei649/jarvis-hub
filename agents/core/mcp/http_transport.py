@@ -11,7 +11,9 @@ the deprecated HTTP+SSE pair) — as a small, injectable object that
   JSON-RPC messages — the message whose ``id`` matches ours ends the read;
 * ``Mcp-Session-Id`` handed out on ``initialize`` is echoed on every later call
   and released with ``DELETE`` on close; a ``404`` on a session call drops it;
-* the negotiated ``MCP-Protocol-Version`` is echoed after the handshake.
+* the negotiated ``MCP-Protocol-Version`` is echoed after the handshake;
+* a stateless server (2026-07-28, ``protocol.py``) has neither a handshake nor a session:
+  the version, the method and its target are read off each request into headers.
 
 Governance (MOONSHOT §5 — every cloud hop opt-in and auditable):
 
@@ -53,6 +55,7 @@ from agents.core.http_client import (
     _address_mode,
     _host_of,
 )
+from agents.core.mcp import protocol
 
 logger = logging.getLogger("jarvis.mcp.http")
 
@@ -65,8 +68,8 @@ HTTP_CLIENT_FLAG = "JARVIS_MCP_HTTP_CLIENT"
 
 #: Protocol version this client offers on ``initialize`` (the server may pick an
 #: older one; we echo whatever it negotiated).
-CLIENT_PROTOCOL_VERSION = "2025-11-25"
-SUPPORTED_PROTOCOL_VERSIONS = frozenset({"2025-03-26", "2025-06-18", CLIENT_PROTOCOL_VERSION})
+CLIENT_PROTOCOL_VERSION = protocol.HANDSHAKE_VERSIONS[-1]
+SUPPORTED_PROTOCOL_VERSIONS = frozenset(protocol.HANDSHAKE_VERSIONS)
 CLIENT_INFO = {"name": "nerva-hub", "version": "1.0"}
 
 
@@ -91,12 +94,15 @@ MAX_REPLY_BYTES = 4 * 1024 * 1024
 #: :data:`MAX_REPLY_BYTES`.
 MAX_CONTENT_REPLY_BYTES = 72 * 1024 * 1024
 _ACCEPTED_STATUSES = frozenset({200, 202, 204})
+#: The cap on the JSON-RPC error read from a refused (4xx) request.
+_MAX_ERROR_BYTES = 64 * 1024
 _SESSION_HEADER = "Mcp-Session-Id"
 _VERSION_HEADER = "MCP-Protocol-Version"
 # Headers the transport owns; a caller-supplied header of the same name is
 # dropped so a config cannot desync the session/version handshake.
 _RESERVED_HEADERS = frozenset({
     "accept", "content-type", "host", _SESSION_HEADER.lower(), _VERSION_HEADER.lower(),
+    "mcp-method", "mcp-name",
 })
 
 
@@ -416,7 +422,15 @@ class StreamableHttpTransport:
 
     # ── headers ──────────────────────────────────────────────────────────────
 
-    def _request_headers(self) -> dict[str, str]:
+    def _request_headers(self, body: dict | None = None, extra: dict | None = None) -> dict[str, str]:
+        params = (body or {}).get("params")
+        stateless = protocol.request_version(params)
+        if stateless is not None:
+            return {**self.headers, **(extra or {}),
+                    **protocol.request_headers(str(body.get("method") or ""), params),
+                    "Accept": "application/json, text/event-stream",
+                    "Content-Type": "application/json",
+                    _VERSION_HEADER: stateless}
         headers = {
             **self.headers,
             "Accept": "application/json, text/event-stream",
@@ -431,33 +445,54 @@ class StreamableHttpTransport:
     # ── JSON-RPC ─────────────────────────────────────────────────────────────
 
     async def initialize(self, capabilities: dict | None = None) -> dict:
-        """``initialize`` + ``notifications/initialized``; returns the server result ({} on failure).
-        *capabilities* is what the client declares (H553: sampling / elicitation only when
-        the owner's settings and :attr:`on_server_request` can answer them)."""
+        """The handshake alone: ``initialize`` + ``notifications/initialized``; returns the
+        server result ({} on failure). *capabilities* is what the client declares (H553:
+        sampling / elicitation only when the owner's settings and :attr:`on_server_request`
+        can answer them)."""
+        try:
+            return (await self.negotiate(protocol.MODE_LEGACY, capabilities)).result
+        except MCPTransportError as exc:
+            if exc.reason == "handshake_failed":
+                return {}
+            raise
+
+    async def negotiate(self, mode: str, capabilities: dict | None = None) -> protocol.Agreement:
+        """Settle the protocol with the endpoint (:func:`protocol.negotiate`)."""
         self.initialized = False
         self.protocol_version = None
-        resp = await self.request("initialize", {
-            "protocolVersion": CLIENT_PROTOCOL_VERSION,
-            "capabilities": dict(capabilities or {}),
-            "clientInfo": dict(CLIENT_INFO),
-        })
-        result = resp.get("result") if isinstance(resp, dict) else None
-        if not isinstance(result, dict):
-            return {}
-        version = negotiated_version(result)
-        if version is None:
-            raise MCPTransportError("unsupported_protocol_version")
-        self.protocol_version = version
-        info = result.get("serverInfo")
-        self.server_info = dict(info) if isinstance(info, dict) else {}
+        caps = dict(capabilities or {})
+
+        async def handshake(version: str) -> dict:
+            self.session_id = None                      # a refused handshake opened none
+            return await self.request("initialize", {
+                "protocolVersion": version, "capabilities": caps,
+                "clientInfo": dict(CLIENT_INFO)})
+
+        async def discover(version: str) -> dict:
+            self.session_id = None                      # a stateless server has no sessions
+            return await protocol.probe(self.request("server/discover", {
+                "_meta": protocol.request_meta(version, CLIENT_INFO, caps)}))
+
+        try:
+            agreed = await protocol.negotiate(mode, handshake=handshake, discover=discover)
+        except protocol.NegotiationError as exc:
+            raise MCPTransportError(exc.reason) from None
+        self.protocol_version = agreed.version
+        info = agreed.result.get("serverInfo")
+        self.server_info = dict(info) if isinstance(info, dict) else (protocol.server_info(agreed) or {})
         self.initialized = True
-        await self.notify("notifications/initialized")
-        return result
+        if agreed.era == protocol.ERA_HANDSHAKE:
+            await self.notify("notifications/initialized")
+        return agreed
 
     async def request(self, method: str, params: dict | None = None, *,
-                      max_bytes: int | None = None, before_send: Callable[[], None] | None = None) -> dict:
+                      max_bytes: int | None = None, before_send: Callable[[], None] | None = None,
+                      headers: dict | None = None, on_send: Callable[[], None] | None = None) -> dict:
         """Send one request; return the matching JSON-RPC response (``{}`` on any failure).
-        *max_bytes* raises the reply cap for this request only (content reads)."""
+        *max_bytes* raises the reply cap for this request only (content reads); *headers* are
+        the arguments a stateless server's tool asked to have repeated as headers. *on_send* is
+        called when the request's body is about to leave: if it was not, the server never got
+        the request."""
         async with self._lock:
             if before_send:
                 before_send()
@@ -466,8 +501,13 @@ class StreamableHttpTransport:
             body = {"jsonrpc": "2.0", "id": req_id, "method": method, "params": params or {}}
             deadline = _Deadline(self.timeout)
             try:
-                return await deadline.run(self._post(body, req_id, max_bytes=max_bytes,
-                                                     deadline=deadline))
+                reply = await deadline.run(self._post(body, req_id, max_bytes=max_bytes,
+                                                      deadline=deadline, headers=headers,
+                                                      on_send=on_send))
+                if protocol.agreement_ended(self.last_status, reply.get("error")):
+                    # Agree again before the next use. This request is not resent.
+                    self.initialized = False
+                return reply
             except MCPTransportError:
                 raise
             except PluginEgressError as exc:
@@ -498,11 +538,20 @@ class StreamableHttpTransport:
                 logger.debug("MCP HTTP notification dropped (type=%s)", type(exc).__name__)
 
     async def _post(self, body: dict, req_id: int | None, *, max_bytes: int | None = None,
-                    deadline: _Deadline | None = None) -> dict:
+                    deadline: _Deadline | None = None, headers: dict | None = None,
+                    on_send: Callable[[], None] | None = None) -> dict:
         payload = json.dumps(body, separators=(",", ":")).encode("utf-8")
-        sent = self._request_headers()
+        sent = self._request_headers(body, headers)
+
+        async def content():
+            # Read only once there is a connection and the headers are on it.
+            if on_send:
+                on_send()
+            yield payload
+
+        stateless = protocol.request_version(body.get("params")) is not None
         async with self._client.stream(
-            "POST", self.url, headers=sent, content=payload,
+            "POST", self.url, headers={**sent, "Content-Length": str(len(payload))}, content=content(),
         ) as response:
             status = int(response.status_code)
             session = response.headers.get(_SESSION_HEADER.lower())
@@ -522,13 +571,13 @@ class StreamableHttpTransport:
                 raise MCPUnauthorized(next((v for k, v in sent.items() if k.lower() == "authorization"), ""))
             if status not in _ACCEPTED_STATUSES:
                 logger.warning("MCP HTTP %s returned status %s", self.name, status)
-                return {}
+                return await self._refusal(response, status, req_id)
             if req_id is None or status in (202, 204):
                 return {}
             ctype = (response.headers.get("content-type") or "").split(";")[0].strip().lower()
             if ctype == "text/event-stream":
                 return await self._read_sse(response, req_id, max_bytes=max_bytes,
-                                            deadline=deadline)
+                                            deadline=deadline, answer=not stateless)
             raw = await self._read_capped(response, max_bytes=max_bytes)
             try:
                 messages = json.loads(raw.decode("utf-8"))
@@ -536,6 +585,23 @@ class StreamableHttpTransport:
                 logger.warning("MCP HTTP %s returned a non-JSON body", self.name)
                 return {}
             return _match_response(messages, req_id) or {}
+
+    async def _refusal(self, response, status: int, req_id: int | None) -> dict:
+        """The JSON-RPC error in a 4xx answer, so the caller learns why; ``{}`` without one.
+        A server that refuses the whole request may not have read its id: such an answer has
+        none, or a text of its own. The number of another request is not ours.
+        A 5xx says nothing about whether the server acted, and stays ``{}``."""
+        ctype = (response.headers.get("content-type") or "").split(";")[0].strip().lower()
+        if req_id is None or not 400 <= status < 500 or ctype != "application/json":
+            return {}
+        try:
+            message = json.loads((await self._read_capped(response, max_bytes=_MAX_ERROR_BYTES)).decode("utf-8"))
+        except (MCPTransportError, UnicodeDecodeError, json.JSONDecodeError):
+            return {}
+        if not isinstance(message, dict) or not isinstance(message.get("error"), dict) \
+                or (isinstance(message.get("id"), int) and message["id"] != req_id):
+            return {}
+        return {"error": message["error"]}
 
     @staticmethod
     async def _read_capped(response, *, max_bytes: int | None = None) -> bytes:
@@ -594,9 +660,10 @@ class StreamableHttpTransport:
             raise MCPTransportError("egress_blocked", str(exc)) from exc
 
     async def _read_sse(self, response, req_id: int, *, max_bytes: int | None = None,
-                        deadline: _Deadline | None = None) -> dict:
+                        deadline: _Deadline | None = None, answer: bool = True) -> dict:
         """Consume an SSE stream until the response with our id arrives (or caps hit).
-        A request the server sends on the stream (H553) is answered on the way."""
+        A request the server sends on the stream (H553) is answered on the way, except by a
+        stateless server (*answer* False): it may not send one, and it is skipped."""
         cap = int(max_bytes or MAX_REPLY_BYTES)
         data_lines: list[str] = []
         events = 0
@@ -626,8 +693,9 @@ class StreamableHttpTransport:
             except json.JSONDecodeError:
                 continue
             if _is_server_request(message):
-                served += 1
-                await self._answer(message, served, deadline)
+                if answer:
+                    served += 1
+                    await self._answer(message, served, deadline)
                 if events >= MAX_SSE_EVENTS:
                     break
                 continue

@@ -64,6 +64,7 @@ from typing import Any
 
 from agents.core.env_config import env_str
 from agents.core.kernel.budget import BudgetLedger
+from agents.core.mcp.protocol import NO_ELICITATION_VERSIONS
 from agents.core.mcp.resilience import halted
 from agents.core.mcp.resources import clean_text
 from agents.core.security.boundary_gateway import BoundaryGateway
@@ -545,7 +546,7 @@ class MCPHost:
                 health.bump("sampling_answered" if "result" in out else "sampling_refused")
             return out
         if method == "elicitation/create":
-            if getattr(server, "protocol_version", None) == "2025-03-26":
+            if getattr(server, "protocol_version", None) in NO_ELICITATION_VERSIONS:
                 return _error(ERR_METHOD_NOT_FOUND, "elicitation is unavailable in this MCP version")
             out = await self._elicitation(server, params)
             if health is not None:
