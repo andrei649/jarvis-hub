@@ -418,13 +418,14 @@ def _files() -> list[dict]:
 def effective(environ: Mapping[str, str]) -> dict[str, Any]:
     """What is in force in the profile this process works on. *environ* is what its hub is
     started with. Raises ``RuntimeError`` for a refused profile name."""
+    from . import env_provenance as ep
     from . import managed_scope
     from .paths import profile_name
 
     variables, unread = _variables(environ)
     managed = managed_scope.describe(environ)
     return {"profile": profile_name(environ) or "default", "settings": _settings(environ), "variables": variables,
-            "unread": unread, "files": _files(), "managed": {"active": managed["active"], "writes": managed["writes"]},
+            "unread": unread, "unread_files": list(ep.unread_env_files(environ).values()), "files": _files(), "managed": {"active": managed["active"], "writes": managed["writes"]},
             "pending_restart": oc.pending_restart()}
 
 

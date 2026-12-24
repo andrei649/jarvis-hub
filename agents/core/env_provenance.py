@@ -1041,6 +1041,13 @@ def hub_env_files(environ: Mapping[str, str]) -> list[tuple[str, str, Path]]:
     return out
 
 
+def unread_env_files(environ: Mapping[str, str]) -> dict[str, str]:
+    """H268 — ``{layer: label}`` of the files the hub's load reads and :func:`_file_bindings`
+    does not (a link, a named pipe, one that is not readable): what they set is unknown here."""
+    return {layer: label for layer, label, path in hub_env_files(environ)
+            if is_file_or_fifo(path) and _file_bindings(path) is None}
+
+
 def values_after_files(environ: Mapping[str, str]) -> dict[str, str]:
     """H268 — *environ* with every ``.env`` file the hub reads laid under it, as its load
     would (:func:`after_repo_layer` for each): what a start would have, pins aside. Holds
@@ -1056,10 +1063,10 @@ def refresh_names(names) -> None:
     now, as the hub's load would set them: the process environment and the administrator's
     pins still win, a value a file no longer sets is taken out if a file had supplied it, and
     the record of where each came from moves with it. Every other name keeps what the start
-    loaded."""
+    loaded, and so does one from a file that cannot be looked into now."""
     base = env_alias.normalized(successor_environ(os.environ))
     found: dict[str, tuple[str, str]] = {}
-    merged = base
+    merged, unread = base, unread_env_files(base)
     for layer, _label, path in hub_env_files(base):
         after = after_repo_layer(path, merged)
         for name in names:
@@ -1069,6 +1076,8 @@ def refresh_names(names) -> None:
     for name in names:
         row = _TABLE.get(name)
         if name in base or name in FROM_PROCESS_ONLY or (row is not None and row["layer"] == MANAGED):
+            continue
+        if row is not None and row["layer"] in unread and found.get(name, ("",))[0] != REPO_ENV:
             continue
         if name in found:
             layer, value = found[name]
@@ -1183,6 +1192,6 @@ __all__ = [
     "REPO_ENV_FILE", "RUNTIME", "SPLIT_NOTES", "OPTIONAL_SPLIT_NOTES", "USER_ENV", "after_repo_layer", "derive", "derive_alias", "dotenv_disabled",
     "env_file_keys", "files", "hub_credential", "hub_env_files", "hub_values", "is_fifo", "is_file_or_fifo", "layer_values", "load_hub_env",
     "judge", "load_layered_env", "masked", "note_for", "problems", "profile_env_file", "provenance", "raw_values",
-    "refresh_names", "refusal_message", "spelling", "text_keys", "values_after_files",
+    "refresh_names", "refusal_message", "spelling", "text_keys", "unread_env_files", "values_after_files",
 ]
 

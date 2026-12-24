@@ -11,6 +11,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import sys
 import threading
 from types import SimpleNamespace
 
@@ -35,7 +36,7 @@ KEY = "h268-synthetic-key-0123456789-WXYZ"
 NAMES = ("EXA_API_KEY", "GEMINI_API_KEYS", "GOOGLE_CLIENT_ID", "NERVA_CODEX_IMAGE_OAUTH_TOKEN", "DEEPSEEK_API_KEY", "GEMINI_API_KEY", "DASHSCOPE_API_KEY", "GOOGLE_CLIENT_SECRET",
          "SPOTIFY_REFRESH_TOKEN", "TELEGRAM_BOT_TOKEN", "TELEGRAM_ALLOWED_USER_IDS", "SEARXNG_URL",
          *(prefix + tail for prefix in ("JARVIS_", "NERVA_") for tail in (
-             "PORT", "LOG_LEVEL", "STT_BEAM_SIZE", "SHUTDOWN_TIMEOUT", "WEB_BACKEND", "VIDEO_PROVIDER", "HARDENED",
+             "PORT", "LOG_LEVEL", "LSP_TIMEOUT_SECONDS", "SHUTDOWN_TIMEOUT", "WEB_BACKEND", "VIDEO_PROVIDER", "HARDENED",
              "DEVICE_LABEL", "CHANNEL_PAIRING", "CHANNEL_OPEN", "PROFILE", "MANAGED_DIR", "USER_HOME", "KEEP_AWAKE")))
 
 
@@ -309,7 +310,7 @@ def test_a_profile_writes_its_own_files_only(box):
 
 def test_two_writers_at_once_keep_both_lines(box):
     box.env.write_text("KEEP=1\n", encoding="utf-8")
-    pairs = [("NERVA_PORT", "9000"), ("NERVA_LOG_LEVEL", "debug"), ("NERVA_STT_BEAM_SIZE", "3"),
+    pairs = [("NERVA_PORT", "9000"), ("NERVA_LOG_LEVEL", "debug"), ("NERVA_LSP_TIMEOUT_SECONDS", "3"),
              ("NERVA_SHUTDOWN_TIMEOUT", "20")]
     codes = []
     threads = [threading.Thread(target=lambda p=p: codes.append(run(box, "set", *p)[0])) for p in pairs]
@@ -393,12 +394,12 @@ def put(hub, name, value, **flags):
 def test_the_hud_writes_through_the_same_path_and_the_value_is_in_effect_at_once(hub):
     from agents.core.env_config import env_int
 
-    reply = put(hub, "NERVA_STT_BEAM_SIZE", "3")
+    reply = put(hub, "NERVA_LSP_TIMEOUT_SECONDS", "3")
     assert reply.status_code == 200, reply.text
     body = reply.json()
     assert body["restart_required"] is False and body["stored_in"] == "the data-home .env"
-    assert env_int("JARVIS_STT_BEAM_SIZE", 5) == 3
-    assert hub.env.read_text(encoding="utf-8") == "NERVA_STT_BEAM_SIZE=3\n"
+    assert env_int("JARVIS_LSP_TIMEOUT_SECONDS", 5) == 3
+    assert hub.env.read_text(encoding="utf-8") == "NERVA_LSP_TIMEOUT_SECONDS=3\n"
     body = put(hub, "NERVA_PORT", 9000).json()
     assert body["restart_required"] is True and "restart" in body["applies"]
     names = hub.client.get("/api/admin/config/names", headers=ADMIN).json()
@@ -407,8 +408,8 @@ def test_the_hud_writes_through_the_same_path_and_the_value_is_in_effect_at_once
     assert "JARVIS_PORT" not in env_provenance.successor_environ(os.environ)
     # and a value the hub placed is still the owner's to change and to take out
     assert put(hub, "NERVA_PORT", 9001).status_code == 200
-    gone = hub.client.post("/api/admin/config/unset", json={"name": "NERVA_STT_BEAM_SIZE"}, headers=ADMIN)
-    assert gone.status_code == 200 and env_int("JARVIS_STT_BEAM_SIZE", 5) == 5
+    gone = hub.client.post("/api/admin/config/unset", json={"name": "NERVA_LSP_TIMEOUT_SECONDS"}, headers=ADMIN)
+    assert gone.status_code == 200 and env_int("JARVIS_LSP_TIMEOUT_SECONDS", 5) == 5
 
 
 def test_a_key_set_in_the_hud_is_stored_encrypted_and_used_without_a_restart(hub):
@@ -513,7 +514,7 @@ def test_only_the_owner_on_this_origin_reaches_it_and_a_bad_body_is_never_echoed
 def test_values_written_outside_the_running_hub_are_reloaded_and_counted(hub):
     from agents.core.env_config import env_str
 
-    put(hub, "NERVA_STT_BEAM_SIZE", "3")
+    put(hub, "NERVA_LSP_TIMEOUT_SECONDS", "3")
     hub.env.write_text("SEARXNG_URL=http://searx.lan:8888\nNERVA_HARDENED=0\nNERVA_CHANNEL_PAIRING=0\n", encoding="utf-8")
     assert run(hub, "set", "EXA_API_KEY", KEY)[0] == EXIT_OK      # the terminal, beside the running hub
     integration_keys.reset_for_tests()                            # that was another process
@@ -521,10 +522,10 @@ def test_values_written_outside_the_running_hub_are_reloaded_and_counted(hub):
     reply = hub.client.post("/api/admin/config/reload", json={}, headers=ADMIN)
     assert reply.status_code == 200, reply.text
     body = reply.json()
-    assert body["changed"] == ["EXA_API_KEY", "SEARXNG_URL"] and body["removed"] == ["NERVA_STT_BEAM_SIZE"]
+    assert body["changed"] == ["EXA_API_KEY", "SEARXNG_URL"] and body["removed"] == ["NERVA_LSP_TIMEOUT_SECONDS"]
     assert body["count"] == 3
     assert os.environ["EXA_API_KEY"] == KEY and env_str("SEARXNG_URL") == "http://searx.lan:8888"
-    assert "JARVIS_STT_BEAM_SIZE" not in os.environ
+    assert "JARVIS_LSP_TIMEOUT_SECONDS" not in os.environ
     # the hub's own security switches are never moved in a running hub: they are named
     assert "JARVIS_HARDENED" not in os.environ and "JARVIS_CHANNEL_PAIRING" not in os.environ
     assert set(body["needs_restart"]) >= {"NERVA_HARDENED", "NERVA_CHANNEL_PAIRING", "SEARXNG_URL"}
@@ -542,13 +543,122 @@ def test_values_written_outside_the_running_hub_are_reloaded_and_counted(hub):
 
 
 def test_the_terminal_has_the_running_hub_reload_and_says_what_waits(hub):
-    hub.env.write_text("NERVA_PORT=9000\nNERVA_STT_BEAM_SIZE=4\n", encoding="utf-8")
+    hub.env.write_text("NERVA_PORT=9000\nNERVA_LSP_TIMEOUT_SECONDS=4\n", encoding="utf-8")
     remote = SimpleNamespace(post=lambda path, body: hub.client.post(path, json=body, headers=ADMIN).json())
     out = io.StringIO()
     ctx = Context(environ=dict(hub.environ), out=out, err=io.StringIO(), client_factory=lambda env: remote)
     assert main(["config", "reload"], context=ctx) == EXIT_OK
     assert "2 value(s) reloaded" in out.getvalue() and "restart the hub to apply: NERVA_PORT" in out.getvalue()
-    assert os.environ["JARVIS_STT_BEAM_SIZE"] == "4"
+    assert os.environ["JARVIS_LSP_TIMEOUT_SECONDS"] == "4"
+
+
+def test_what_is_built_once_from_its_value_is_not_called_in_effect(hub, monkeypatch):
+    """Each of these is read when its owner object is built, and that object lives as long as the hub."""
+    from agents.core import owner_config
+    from agents.core.routers import voice
+    from agents.core.voice.stt import STTEngine
+
+    monkeypatch.setitem(sys.modules, "core.voice.stt", sys.modules[STTEngine.__module__])
+    monkeypatch.setattr(STTEngine, "_init_model", lambda self: None)
+    monkeypatch.setattr(voice, "_STT_ENGINE", None)
+    monkeypatch.setenv("JARVIS_STT_BEAM_SIZE", "x")
+    monkeypatch.delenv("JARVIS_STT_BEAM_SIZE")
+    assert voice._stt_engine().beam_size == 1
+    body = put(hub, "NERVA_STT_BEAM_SIZE", "3").json()
+    assert voice._stt_engine().beam_size == 1 and body["restart_required"] is True
+    for name, value in (("voice.stt_model_size", "small"), ("autonomy.max_subagent_spawns_per_boot", 9),
+                        ("ambient.quiet_hours_start", 21), ("ambient.quiet_hours_end", 6)):
+        assert put(hub, name, value).json()["restart_required"] is True, name
+    assert owner_config.setting_applies("mcp", "servers") == owner_config.RESTART
+    assert owner_config.resolve("NERVA_MEDIA_PRESENCE_ROOM").applies == owner_config.RESTART
+
+
+def test_a_number_the_reader_would_ignore_is_refused(box, monkeypatch):
+    from agents.core.codeintel.lsp.manager import LspManager
+
+    monkeypatch.setenv("JARVIS_LSP_IDLE_SECONDS", "29")
+    assert LspManager().idle_seconds != 29                         # below its floor the default is used
+    code, _, err = run(box, "set", "NERVA_LSP_IDLE_SECONDS", "29")
+    assert code == EXIT_FAILED and "from 30" in err
+
+
+@posix_fifo
+def test_a_reload_keeps_what_the_start_took_from_a_file_it_cannot_look_into(hub, monkeypatch):
+    """The hub's load follows a link; no view does. Its lines must not read as taken out."""
+    from agents.core import env_alias
+
+    monkeypatch.setenv(env_alias.MARKER, "")
+    monkeypatch.delenv(env_alias.MARKER)
+    real = hub.tmp / "elsewhere.env"
+    lines = f"EXA_API_KEY={KEY}\nSEARXNG_URL=http://searx.lan\nNERVA_CHANNEL_PAIRING=1\n"
+    real.write_text(lines, encoding="utf-8")
+    hub.env.symlink_to(real)
+    env_provenance.load_layered_env(env_provenance.REPO_ENV_FILE, hub.env)
+    assert os.environ["EXA_API_KEY"] == KEY
+    body = hub.client.post("/api/admin/config/reload", json={}, headers=ADMIN).json()
+    assert os.environ["EXA_API_KEY"] == KEY and os.environ["SEARXNG_URL"] == "http://searx.lan"
+    assert (body["changed"], body["removed"], body["needs_restart"]) == ([], [], [])
+    assert body["unread"] == ["the data-home .env"]
+    hub.env.unlink()
+    hub.env.write_bytes(lines.encode() + b"NOTE=caf\xe9\n")        # saved in another encoding, half way
+    body = hub.client.post("/api/admin/config/reload", json={}, headers=ADMIN).json()
+    assert body["removed"] == [] and body["unread"] == ["the data-home .env"] and os.environ["EXA_API_KEY"] == KEY
+
+
+@posix_fifo
+def test_a_linked_env_file_does_not_hold_a_stored_key_and_nothing_is_half_taken_out(box):
+    repo, real = env_provenance.REPO_ENV_FILE, box.tmp / "elsewhere.env"
+    real.write_text("NERVA_PORT=8080\n", encoding="utf-8")
+    box.env.symlink_to(real)
+    code, out, err = run(box, "set", "EXA_API_KEY", KEY)
+    assert code == EXIT_OK and "the data-home .env is not looked into" in out, (out, err)
+    assert "not looked into" in run(box, "effective")[1]
+    code, out, err = run(box, "unset", "EXA_API_KEY")
+    assert code == EXIT_OK and not stored("EXA_API_KEY") and "not looked into" in out, (out, err)
+    repo.parent.mkdir()
+    repo.write_text("NERVA_PORT=1\n", encoding="utf-8")
+    code, _, err = run(box, "unset", "NERVA_PORT")
+    assert code == EXIT_FAILED and "not changed" in err and repo.read_text(encoding="utf-8") == "NERVA_PORT=1\n"
+
+
+def test_a_password_inside_an_address_is_not_shown(hub):
+    hub.env.write_text("SEARXNG_URL=http://me:hunter2pw@searx.lan\n", encoding="utf-8")
+    for path in ("names", "map"):
+        text = hub.client.get(f"/api/admin/config/{path}", headers=ADMIN).text
+        assert "SEARXNG_URL" in text and "hunter2pw" not in text, path
+    for verb in (("effective",), ("effective", "--json")):
+        assert "hunter2pw" not in run(hub, *verb)[1]
+
+
+def test_a_secret_setting_is_piped_in_like_any_other_secret(box):
+    code, out, err = run(box, "set", "plugins.twilio_auth_token", "-", inp=KEY + "\n")
+    assert code == EXIT_OK and KEY not in out + err, err
+    assert settings_db.get_value("plugins", "twilio_auth_token") == KEY
+
+
+def test_the_hud_reads_a_typed_setting_as_the_terminal_does(hub):
+    for name, typed, value in (("autonomy.owner_chat_id", "123456789", "123456789"),
+                               ("display.memory_notifications", "on", "on"), ("plugins.weather", "off", False),
+                               ("general.wake_words", "nerva, hub", ["nerva", "hub"]), ("llm.temperature", "0.5", 0.5),
+                               ("llm.channel_tools", '{"telegram": ["web_*"]}', {"telegram": ["web_*"]})):
+        reply = put(hub, name, typed)
+        assert reply.status_code == 200, reply.text
+        assert settings_db.get_value(*name.split(".")) == value, name
+    reply = put(hub, "llm.temperature", KEY)
+    assert reply.status_code == 422 and "takes a number" in reply.json()["detail"] and KEY not in reply.text
+
+
+def test_a_retention_that_waits_for_approval_is_not_called_set(hub, monkeypatch):
+    from agents.core.routers import admin
+
+    async def ask(*_a, **_k):
+        return {"pending": 7}
+
+    monkeypatch.setattr(admin, "_request_retention_approval", ask)
+    reply = put(hub, "retention.enabled", "on")
+    body = reply.json()
+    assert reply.status_code == 202 and body["changed"] is False and "Approvals" in body["applies"]
+    assert settings_db.get_value("retention", "enabled") is False
 
 
 def test_every_write_is_audited_by_name_without_the_secret(hub):

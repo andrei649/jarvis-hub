@@ -40,6 +40,7 @@ from __future__ import annotations
 
 import difflib
 import io
+import json
 import logging
 import os
 import re
@@ -67,7 +68,9 @@ OFFLINE_NOW = "a running hub picks it up with `nerva config reload`, else at its
 
 #: Settings read once, at start (their readers, measured: the sandbox, the conversation
 #: memory, the log file, the web and voice channels, the task executor and the tools that
-#: are registered or left out when the hub composes its tool list). The H285 load set and
+#: are registered or left out when the hub composes its tool list; the speech model, the
+#: sub-agents' budget, the ambient monitor's quiet hours and the MCP servers are each built
+#: once from theirs). The H285 load set and
 #: every ``plugins.*`` switch, id and credential but the outbound-call one are read at
 #: start too (:func:`setting_applies`). What the model router reads is not here: a saved
 #: change is in use at once, one from a terminal within 30 s (H208, ``settings_moved``).
@@ -79,7 +82,9 @@ RESTART_SETTINGS = frozenset({
     ("channels", "config"),
     ("system", "log_level"), ("system", "log_to_file"), ("system", "log_max_mb"), ("system", "log_backups"),
     ("system", "channel_connect_timeout_seconds"), ("system", "startup_warmup_timeout_seconds"),
-    ("autonomy", "task_max_seconds"),
+    ("autonomy", "task_max_seconds"), ("autonomy", "max_subagent_spawns_per_boot"),
+    ("voice", "stt_model_size"), ("mcp", "servers"),
+    ("ambient", "quiet_hours_start"), ("ambient", "quiet_hours_end"),
     ("llm", "execute_code"), ("llm", "execute_code_sessions"), ("llm", "execute_code_image"),
     ("llm", "delegate_task"),
 })
@@ -131,13 +136,13 @@ ENV_KEYS: tuple[EnvKey, ...] = (
     EnvKey("JARVIS_VRAM_TOTAL_MB", "int", RESTART, 0, 1_048_576),
     EnvKey("JARVIS_STT_COMPUTE_TYPE", "choice", RESTART,
            choices=("int8", "int8_float16", "int8_float32", "int16", "float16", "float32")),
-    EnvKey("JARVIS_STT_BEAM_SIZE", "int", NOW, 1, 20),
+    EnvKey("JARVIS_STT_BEAM_SIZE", "int", RESTART, 1, 20),
     EnvKey("JARVIS_KEEP_AWAKE", "flag", NOW),
-    EnvKey("JARVIS_LSP_IDLE_SECONDS", "int", NOW, 1, 86_400),
+    EnvKey("JARVIS_LSP_IDLE_SECONDS", "int", NOW, 30, 86_400),
     EnvKey("JARVIS_LSP_TIMEOUT_SECONDS", "int", NOW, 1, 120),
     EnvKey("JARVIS_TERMINAL_TIMEOUT_S", "int", NOW, 1, 600),
     EnvKey("JARVIS_VOICE_COMMAND_TIMEOUT_S", "int", NOW, 1, 600),
-    EnvKey("JARVIS_MEDIA_PRESENCE_ROOM", "text", NOW),
+    EnvKey("JARVIS_MEDIA_PRESENCE_ROOM", "text", RESTART),
     EnvKey("SEARXNG_URL", "url", RESTART),
     EnvKey("TELEGRAM_GROUP_REQUIRE_MENTION", "flag", RESTART),
     EnvKey("TELEGRAM_GROUP_OBSERVE", "flag", RESTART),
@@ -221,6 +226,27 @@ def normalise(key: EnvKey, value: Any) -> str:
             raise _invalid(shown, "it takes numeric ids separated by commas")
         return ",".join(items)
     return text
+
+
+def typed(value: str, kind: str) -> Any:
+    """A setting's value as the owner types it, in the terminal or the HUD, by the setting's
+    kind. ``ValueError`` when it does not read as one."""
+    from .env_config import is_recognized_bool, truthy
+
+    if kind == "toggle":
+        if not is_recognized_bool(value):
+            raise ValueError(f"a toggle takes on/off (true/false, 1/0), got {value!r}")
+        return truthy(value)
+    if kind in ("number", "slider"):
+        try:
+            return int(value)
+        except ValueError:
+            return float(value)
+    if kind == "tags":
+        return [part.strip() for part in value.split(",") if part.strip()]
+    if kind == "json":
+        return json.loads(value)
+    return value
 
 
 # ── which place a name belongs to ────────────────────────────────────────────────
@@ -781,6 +807,16 @@ def _locked():
     return _write_lock
 
 
+def _unless_unread(environ: Mapping[str, str], live: bool) -> str:
+    """What a terminal adds to its answer when a ``.env`` file could still set the name: one
+    the hub's start reads and no view looks into."""
+    from .env_provenance import unread_env_files
+
+    labels = " and ".join(unread_env_files(environ).values())
+    return "" if live or not labels else (f"; {labels} is not looked into (a link, a pipe or unreadable): a line for "
+                                          "this name there wins")
+
+
 def _mapped(call, target: Target):
     """Run *call*, turning every refusal of the stores it uses into :class:`Refused`. An
     administrator's pin (``ManagedRefused``) passes through: both callers already show it."""
@@ -885,6 +921,7 @@ def set_value(target: Target, value: Any, *, environ: Mapping[str, str], audit: 
         out = _mapped(write, target)
         if target.lane == KEY and (pool := key_pool(target.name, environ)):
             out["applies"] = f"stored, but not used: chats use the keys in {pool} instead"
+        out["applies"] += _unless_unread(environ, live)
     if out["changed"]:
         _record(audit, f"config: {target.shown} set in {out['stored_in']}" + (f" (via {surface})" if surface else ""),
                 "config_value_set")
@@ -917,10 +954,13 @@ def unset_value(target: Target, *, environ: Mapping[str, str], audit: Any = None
             channel_config.front_door_check({target.name: None}, _start_environ(environ))
         held = _stored(target)
         places, path = [], None
-        for _layer_id, label, file in ep.hub_env_files(environ):
-            names_it = bool(set(_spelled(target.name)) & set(ep.env_file_keys(file)))
-            if (names_it or os.path.islink(file) or ep.is_fifo(file)) and _edit_file(
-                    target.shown, target.name, None, label, file):
+        unread = {} if held else ep.unread_env_files(environ)
+        files = [(label, file) for layer, label, file in ep.hub_env_files(environ)
+                 if layer in unread or set(_spelled(target.name)) & set(ep.env_file_keys(file))]
+        for label, file in files:                       # all of them can be edited, or none is
+            _read_env(target.shown, label, file)
+        for label, file in files:
+            if _edit_file(target.shown, target.name, None, label, file):
                 places.append(label)
                 path = file
         if live:
@@ -941,6 +981,7 @@ def unset_value(target: Target, *, environ: Mapping[str, str], audit: Any = None
     out = _mapped(write, target)
     if provider := external_sources().get(target.name):
         out["applies"] = f"{target.shown} still comes from {external_label(provider)}"
+    out["applies"] += _unless_unread(environ, live)
     if out["changed"]:
         _record(audit, f"config: {target.shown} taken out of {out['stored_in']}"
                 + (f" (via {surface})" if surface else ""), "config_value_unset")
@@ -953,7 +994,8 @@ def reload() -> dict:
     """Bring this running hub to what the ``.env`` files and the stores hold now, for the
     names on this path: ``changed`` and ``removed`` (names), their ``count``, and
     ``needs_restart``: everything that waits for one, with every other variable a ``.env``
-    file now sets differently, which only a start applies."""
+    file now sets differently, which only a start applies. ``unread`` names the files that
+    could not be looked into; what the start took from them stays as it is."""
     from . import channel_config, env_registry, integration_keys, managed_scope
     from . import env_provenance as ep
 
@@ -969,9 +1011,11 @@ def reload() -> dict:
     waiting = {targets[name].shown for name in (*changed, *removed) if targets[name].applies == RESTART}
     environ = live_environ()
     start, pins = ep.values_after_files(environ), managed_scope.env_pins(strict=False)
+    unread, supplied = ep.unread_env_files(environ), ep.provenance()
     for shown in env_registry.entries():
         name = _canonical(shown)
-        if name in targets or name in pins or name in ep.READ_BEFORE_LOAD or name in ep.FROM_PROCESS_ONLY:
+        if (name in targets or name in pins or name in ep.READ_BEFORE_LOAD or name in ep.FROM_PROCESS_ONLY
+                or supplied.get(name, {}).get("layer") in unread):
             continue
         if (start.get(name) or "") != (os.environ.get(name) or ""):
             waiting.add(shown)
@@ -981,13 +1025,14 @@ def reload() -> dict:
         _PENDING.update(waiting)
     return {"changed": sorted(targets[name].shown for name in changed),
             "removed": sorted(targets[name].shown for name in removed),
-            "count": len(changed) + len(removed), "needs_restart": pending_restart()}
+            "count": len(changed) + len(removed), "needs_restart": pending_restart(),
+            "unread": list(unread.values())}
 
 
 def listing(environ: Mapping[str, str]) -> list[dict]:
     """Every variable this path sets: what it takes, whether it is set and where, when a
     change applies. A plain one shows its value; a secret only that it is set."""
-    from . import channel_config, env_registry, integration_keys, managed_scope
+    from . import channel_config, env_registry, integration_keys, managed_scope, settings_db
     from . import env_provenance as ep
     from . import integrations_catalog as catalog
 
@@ -1020,7 +1065,7 @@ def listing(environ: Mapping[str, str]) -> list[dict]:
                "purpose": entry.get("purpose") or integration_keys.OWNER_KEYS.get(target.name) or "",
                "choices": list(target.env.choices) if target.env else choices.get(target.name, [])}
         if not target.secret:
-            row["value"] = value
+            row["value"] = settings_db.masked_leaves(value)     # an address may hold a password
         rows.append(row)
     return rows
 
@@ -1033,4 +1078,4 @@ def reset_for_tests() -> None:
 __all__ = ["APPLIES_TEXT", "ENV_KEYS", "EnvKey", "RESTART", "RESTART_SETTINGS", "Refused", "STORED_IN", "Target",
            "app_of", "edit_text", "external_label", "external_sources", "is_variable", "listing", "live_environ", "normalise", "note_restart",
            "outranked_by", "pending_restart",
-           "reload", "resolve", "set_value", "setting_applies", "shown_name", "unset_value", "variables"]
+           "reload", "resolve", "set_value", "setting_applies", "shown_name", "typed", "unset_value", "variables"]

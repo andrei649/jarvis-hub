@@ -43,13 +43,6 @@ export function refusalOf(err: any): Refusal {
     closest: typeof body.did_you_mean === 'string' ? body.did_you_mean : '' };
 }
 
-/** A setting (category.key) takes its JSON value: on/off, a number, a list. A variable is text. */
-export function typedValue(name: string, text: string): unknown {
-  if (!name.includes('.')) return text;
-  if (text === 'on' || text === 'off') return text === 'on';
-  try { return JSON.parse(text); } catch { return text; }
-}
-
 export function OwnerConfig() {
   const { d, e, loading, reload } = useApi(NAMES_PATH, true, true);
   const view = useApi(MAP_PATH, true, true);
@@ -70,9 +63,10 @@ export function OwnerConfig() {
     const wanted = name.trim();
     if (!wanted || value === '' || busy) return;
     setBusy(true); setRefused(null); setDone('');
-    apiPut(VALUE_PATH, { name: wanted, value: typedValue(wanted, value), ...flags }, { admin: true })
+    apiPut(VALUE_PATH, { name: wanted, value, ...flags }, { admin: true })
       .then((r: any) => {
         setValue('');
+        if (r?.pending != null) { setDone(`${r?.name || wanted} · ${r?.applies || ''}`); after(); return; }
         const where = r?.changed === false ? 'already set' : 'set';
         setDone(`${r?.name || wanted} ${where} in ${r?.stored_in || 'the hub'} · ${r?.applies || ''}`
           + (r?.outranked_by ? ` · ${r.outranked_by} is set and wins over it` : ''));
@@ -83,7 +77,7 @@ export function OwnerConfig() {
   const unset = () => apiPost(UNSET_PATH, { name: name.trim() }, { admin: true })
     .then((r: any) => {
       setRefused(null);
-      setDone(r?.changed === false ? `${r?.name || name} was not set in any file or store`
+      setDone(r?.pending != null ? `${r?.name || name} · ${r?.applies || ''}` : r?.changed === false ? `${r?.name || name} was not set in any file or store`
         : `${r?.name || name} taken out of ${r?.stored_in || 'the hub'} · ${r?.applies || ''}`);
       after();
       return true;
@@ -95,6 +89,7 @@ export function OwnerConfig() {
       setDone([`${plural(Number(r?.count) || 0, 'value')} reloaded`,
         arr(r, 'changed').length ? `changed: ${arr(r, 'changed').join(', ')}` : '',
         arr(r, 'removed').length ? `removed: ${arr(r, 'removed').join(', ')}` : '',
+        arr(r, 'unread').length ? `not read again (a link, a pipe or unreadable): ${arr(r, 'unread').join(', ')}` : '',
         arr(r, 'needs_restart').length ? `restart the hub to apply: ${arr(r, 'needs_restart').join(', ')}` : ''].filter(Boolean).join(' · '));
       after();
     })
@@ -152,6 +147,7 @@ function EffectiveView({ d, e }: { d: any; e: any }) {
         {arr(v, 'also_set_in').length ? ` · also in ${arr(v, 'also_set_in').join(', ')}` : ''}{v.wins_over ? ` · wins over ${v.wins_over}` : ''}
         {v.note ? ` · ${v.note}` : ''}</>))}
       {unread.length > 0 && <div style={{ ...small, color: 'var(--amber)' }}>in a .env file, but not names this build declares: {unread.join(', ')}</div>}
+      {arr(now, 'unread_files').length > 0 && <div style={{ ...small, color: 'var(--amber)' }}>not looked into (a link, a pipe or unreadable), and can win over what is shown: {arr(now, 'unread_files').join(', ')}</div>}
       {head('Which file each agent is given')}
       {arr(now, 'files').map((f) => line(f.name, <>{f.name}: <span style={mono}>{f.in_use || 'none'}</span></>))}
       {head('When each file is read')}

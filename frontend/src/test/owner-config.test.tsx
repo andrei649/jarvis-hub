@@ -137,11 +137,21 @@ describe('Settings → Configuration', () => {
   });
 
   it('reloads what was written outside the hub and says what moved', async () => {
-    answer = () => reply(200, { ok: true, changed: ['EXA_API_KEY'], removed: ['NERVA_PORT'], count: 2, needs_restart: ['NERVA_HARDENED'] });
+    answer = () => reply(200, { ok: true, changed: ['EXA_API_KEY'], removed: ['NERVA_PORT'], count: 2, needs_restart: ['NERVA_HARDENED'], unread: ['the data-home .env'] });
     await open();
     fireEvent.click(screen.getByRole('button', { name: 'reload files and keys' }));
-    await waitFor(() => expect(screen.getByRole('status').textContent).toMatch(/2 values reloaded.*EXA_API_KEY.*NERVA_PORT.*NERVA_HARDENED/));
+    await waitFor(() => expect(screen.getByRole('status').textContent).toMatch(/2 values reloaded.*EXA_API_KEY.*NERVA_PORT.*not read again.*the data-home .env.*NERVA_HARDENED/));
     expect(calls).toEqual([{ method: 'POST', url: '/api/admin/config/reload', body: {} }]);
+  });
+
+  it('sends a setting as it was typed and does not call a change set that waits for approval', async () => {
+    answer = () => reply(202, { ok: true, name: 'retention.enabled', changed: false, pending: 7, gated: ['retention.enabled'], restart_required: false, applies: 'not changed yet: it waits for your approval in Approvals' });
+    await open();
+    fireEvent.change(name(), { target: { value: 'retention.enabled' } });
+    fireEvent.change(value(), { target: { value: 'on' } });
+    fireEvent.click(screen.getByRole('button', { name: 'set' }));
+    await waitFor(() => expect(screen.getByRole('status').textContent).toBe('retention.enabled · not changed yet: it waits for your approval in Approvals'));
+    expect(calls[0].body).toEqual({ name: 'retention.enabled', value: 'on' });
   });
 
   it('shows the profile, the source of each value, a misspelled name and which file is read when', async () => {

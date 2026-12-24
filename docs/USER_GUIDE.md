@@ -281,6 +281,7 @@ One box that changes any value by its name, and the map of where everything is:
   rest of the file kept. A name the build does not declare is refused with the closest one.
 - The answer says whether the value is in effect or waits for a restart; what waits is listed.
 - **reload files and keys** has the running hub take what you changed in a terminal or an editor.
+  A `.env` file that is a link or a pipe is only read at start: it is named, and its values stay.
 - The hub's security switches, limits and folders are not changed here: edit `.env` and restart.
 - Below, what differs from the defaults and where each value comes from. The full page is
   [`CONFIGURATION.md`](CONFIGURATION.md).

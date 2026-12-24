@@ -46,6 +46,8 @@ router = APIRouter(route_class=_QuietRoute, tags=["config"])
 
 WRITE_GUARDS = [Depends(admin_guard), Depends(same_origin_write)]
 NEXT_USE = "saved; the hub uses it the next time it looks for its models"
+QUEUED = "not changed yet: it waits for your approval in Approvals"
+_KIND_TAKES = {"toggle": "on or off", "number": "a number", "slider": "a number", "json": "a JSON value"}
 
 
 class ValueBody(BaseModel):
@@ -129,7 +131,22 @@ async def _put_setting(target: core.Target, value: Any, body) -> JSONResponse:
             lambda: core.outranked_by(target.category, target.key, core.live_environ()))
         if winner:
             reply["outranked_by"] = winner
+    elif status == 202:         # H262: a retention that deletes deeper is a card, not a write
+        reply = {**reply, "ok": True, "name": target.name, "lane": target.lane, "changed": False,
+                 "restart_required": False, "applies": QUEUED}
     return nocache_json(reply, status_code=status)
+
+
+def _typed(target: core.Target, value: Any) -> Any:
+    """A text read by the setting's kind, as the terminal reads it; any other JSON value as sent."""
+    from agents.core import settings_db
+
+    kind = str(settings_db._SPEC[(target.category, target.key)].get("kind", "text"))
+    try:
+        return core.typed(value, kind) if isinstance(value, str) else value
+    except (ValueError, RecursionError):
+        raise core.Refused("invalid_value", f"{target.name}: it takes {_KIND_TAKES.get(kind, kind)}",
+                           name=target.name) from None
 
 
 @router.get("/api/admin/config/names", dependencies=[Depends(admin_guard)])
@@ -151,7 +168,7 @@ async def config_value_put(body: ValueBody):
     try:
         target = await asyncio.to_thread(core.resolve, body.name)
         if target.lane == core.SETTING:
-            return await _put_setting(target, body.value, body)
+            return await _put_setting(target, _typed(target, body.value), body)
         out = await asyncio.to_thread(
             lambda: core.set_value(target, body.value, environ=core.live_environ(), audit=_audit_log(), live=True,
                                    surface="hud", acknowledge_training=body.acknowledge_training,

@@ -30,6 +30,7 @@ from agents.core.extensions.manifest import MAX_DECLARATIONS
 
 # settings a running hub does not pick up (review-H667 nit 6); the routes report the same list (H268)
 from agents.core.owner_config import RESTART_SETTINGS as _RESTART_SETTINGS  # noqa: F401
+from agents.core.owner_config import typed as _coerce
 
 from . import service_install, skill_projects, skill_sources
 from .client import (
@@ -446,7 +447,8 @@ def build_parser() -> argparse.ArgumentParser:
     config_set.add_argument("name", help=path_help + "; or a variable's name (EXA_API_KEY, NERVA_PORT): a secret "
                             "goes to the encrypted store, a plain one to the .env file (H268)")
     config_set.add_argument("value", nargs="?",
-                            help="leave it out for a secret to be asked without echo; - reads one line from stdin")
+                            help="leave it out for a secret to be asked without echo; - reads a variable or a secret from "
+                                 "stdin; put -- before a list that starts with a minus sign")
     config_set.add_argument("--same-key", action="store_true",
                             help="for a key several providers read: it is the same key for all of them")
     config_set.add_argument("--force", action="store_true",
@@ -2441,25 +2443,6 @@ def _resolve_name(settings: Any, name: str, *, stored: bool = False) -> tuple[st
         raise argparse.ArgumentTypeError(str(exc)) from exc
 
 
-def _coerce(value: str, kind: str) -> Any:
-    from agents.core.env_config import is_recognized_bool, truthy
-
-    if kind == "toggle":
-        if not is_recognized_bool(value):
-            raise ValueError(f"a toggle takes on/off (true/false, 1/0), got {value!r}")
-        return truthy(value)
-    if kind in ("number", "slider"):
-        try:
-            return int(value)
-        except ValueError:
-            return float(value)
-    if kind == "tags":
-        return [part.strip() for part in value.split(",") if part.strip()]
-    if kind == "json":
-        return json.loads(value)
-    return value
-
-
 def _coerce_inner(value: str) -> Any:
     """H688 — a value written inside a json setting: JSON when it parses (a number, true,
     an object), else the text as typed."""
@@ -2594,6 +2577,9 @@ def cmd_config(ns: argparse.Namespace, ctx: Context) -> int:
             if not ns.value:
                 ctx.err.write(f"{ns.name}: nothing was typed; not changed\n")
                 return EXIT_USAGE
+        elif (ns.action == "set" and ns.value == "-" and not path
+              and settings.secret_for_view(category, key, str(spec.get("kind", "")))):
+            ns.value = ctx.inp.readline().rstrip("\r\n")
         if (category, key) in settings.ROUTE_ONLY:
             # review-H329 F1: a route-only row has one writer (the skill switches, which record a
             # switch-on; H613 the voice command providers, which ask for approval).
@@ -3178,7 +3164,7 @@ def _config_variable(ns: argparse.Namespace, ctx: Context) -> int:
 
 def _config_view(ns: argparse.Namespace, ctx: Context) -> int:
     """H632 — ``nerva config map`` (the page in docs/CONFIGURATION.md) and ``nerva config
-    effective`` (this profile). Both read; neither prints a secret or a path of this machine."""
+    effective`` (this profile). Both read; neither prints a secret or where a source is on this machine."""
     from agents.core import config_map
 
     if ns.action == "map":
@@ -3212,6 +3198,9 @@ def _config_view(ns: argparse.Namespace, ctx: Context) -> int:
                 + (f"  — {row['note']}" if row.get("note") else ""))
     if view["unread"]:
         ctx.say("\nin a .env file, but not names this build declares: " + ", ".join(view["unread"]))
+    if view["unread_files"]:
+        ctx.say("\nnot looked into (a link, a pipe or unreadable), though a start reads it and it can win over what is "
+                "shown here: " + ", ".join(view["unread_files"]))
     ctx.say("\nfiles the agents are given:")
     for row in view["files"]:
         ctx.say(f"  {row['name']}: {row['in_use'] or 'none'}")
@@ -3230,6 +3219,9 @@ def _config_reload(ns: argparse.Namespace, ctx: Context) -> int:
     ctx.say(f"{out.get('count', 0)} value(s) reloaded"
             + (f"; changed: {', '.join(_plain(n, 128) for n in changed)}" if changed else "")
             + (f"; removed: {', '.join(_plain(n, 128) for n in removed)}" if removed else ""))
+    if out.get("unread"):
+        ctx.say("not read again (a link, a pipe or unreadable), so what the start took from it stays: "
+                + ", ".join(_plain(n, 128) for n in out["unread"]))
     if out.get("needs_restart"):
         ctx.say("restart the hub to apply: " + ", ".join(_plain(n, 128) for n in out["needs_restart"]))
     return EXIT_OK
