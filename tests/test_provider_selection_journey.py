@@ -6,6 +6,8 @@ owner uses the routes the Model Setup card and the model menu call, the ``nerva`
 Telegram chat. The model servers and Telegram are stand-ins on loopback, and every claim about
 the model that was used is also read off the request the stand-in received.
 """
+import json
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -16,6 +18,8 @@ pytestmark = pytest.mark.timeout(240)
 
 DOWNLOADED, OTHER = "pocket:1b", "harbor:7b"
 PLAN, PULL, SWITCH = "/api/onboarding/model-plan", "/api/onboarding/model-pull", "/api/models/local/switch"
+#: The saved replies as the chat page gets them; frontend/src/test/two-model-replies.test.tsx draws them.
+SAVED = Path(__file__).resolve().parent / "_fixtures" / "two_model_replies.json"
 
 
 def download(hub, model):
@@ -121,3 +125,16 @@ def test_a_download_that_breaks_off_is_reported_and_offers_nothing_until_it_is_f
     assert (first.finished["status"], first.finished["reason"]) == ("done", "")
     assert set(first.offered) == set(first.installed) == {DOWNLOADED, OTHER}
     assert first.replies[0]["reply"] == f"{DOWNLOADED} answers."
+
+
+def test_after_a_restart_the_chosen_model_is_active_and_each_earlier_reply_names_its_own(first, second):
+    assert first.asked == [(f"127.0.0.1:{second.wire.port}", "/api/generate", model) for model in (DOWNLOADED, OTHER)]
+    models = second.get("/api/models/local")
+    assert models["active"] == DOWNLOADED                 # the last choice, not the newest model on the list
+    assert [row["id"] for row in models["models"]] == [OTHER, DOWNLOADED]
+    assert second.get("/memory")["session"] == first.session
+    turns = saved_turns(second, first.session)
+    assert turns == first.saved == json.loads(SAVED.read_text(encoding="utf-8"))["turns"]
+    replies = [turn for turn in turns if turn["role"] == "assistant"]
+    assert [reply["model_calls"] for reply in replies] == [
+        [{"provider": "ollama", "model": model}] for model in (DOWNLOADED, OTHER)]
