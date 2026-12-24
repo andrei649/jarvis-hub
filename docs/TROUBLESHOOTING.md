@@ -398,8 +398,8 @@ job's configuration and its last attempts.
   unsent, or unconfirmed. Review their receipts in Jobs. Retry only a confirmed unsent
   delivery. Acknowledge a held or unconfirmed one after checking the destination so
   an uncertain send is not duplicated.
-- `model_unavailable` means a scheduled agent or its model configuration cannot run. Restore the selected model or correct the job, then [recheck before resuming](automations-operations.md#check-a-job-before-it-starts).
-- `delivery_unavailable` means a required destination is unavailable for a direct ask or brief, or all destinations are unavailable for a model-backed script. Check the adapter and owner destination. The job pauses before preparing output and retains its run allowance.
+- `model_unavailable` means a scheduled agent is missing or turned off, or its model configuration cannot run. Restore the agent or the selected model, or correct the job, then [recheck before resuming](automations-operations.md#check-a-job-before-it-starts).
+- `delivery_unavailable` means a required destination is unavailable for a reminder, ask or brief, all destinations are unavailable for a script, or a media reminder can no longer be delivered as approved. Check the adapter and owner destination. The job pauses before preparing output and retains its run allowance.
 - `channel_unavailable` warns about a missing or unconfirmed destination. Other targets or held deliveries can still work (the default
   is telegram). Connect it in **Admin → settings**, or deliver elsewhere:
   `nerva jobs edit JOB_ID --deliver voice`. The job keeps its other options. With `--deliver none`,
@@ -428,10 +428,18 @@ job's configuration and its last attempts.
   so: point `NERVA_HUB_URL` at an https address, or run the verb on the hub itself.
 - **A script job waits** — a script needs a fresh approval on every run:
   `nerva approvals list`, then `nerva approvals accept 42` (the task id from the list).
-- `script_unavailable` / `script_required` / `workdir_unavailable` — the script is missing
-  or refused, `no_agent` was set without a script, or the working folder is not an approved
-  one; the problem's reason names which. `nerva jobs status JOB_ID` shows the options to
-  correct with `nerva jobs edit JOB_ID`.
+- `script_unavailable` / `script_required` / `workdir_unavailable` — the script is missing,
+  too large, not valid Python or refused, `no_agent` was set without a script, or the working
+  folder is not an approved one; the problem's reason names which. The job pauses before it
+  asks for an approval. `nerva jobs status JOB_ID` shows the options to correct with
+  `nerva jobs edit JOB_ID`.
+- `intake_unavailable` — the approval queue cannot take this job's work. A scheduled script
+  needs `JARVIS_TERMINAL_TARGETS=1`, `JARVIS_TERMINAL_LOCAL_HOST=1` and `JARVIS_ACTION_KERNEL=1` in
+  the hub's `.env`; a URL monitor needs `JARVIS_ACTION_KERNEL=1` and `JARVIS_TASK_MEDIATION=enforce`;
+  a task or a brief needs the queue. Restart the hub after a change.
+  Then `nerva jobs resume JOB_ID`.
+- `config_invalid` — the saved action or options are no longer accepted, for example after an
+  update. The reason names the field; correct it with `nerva jobs edit JOB_ID`, then resume.
 - **Create/edit refused with a model warning (409)** — a pinned model is expensive or its
   vendor may train on prompts: rerun with `--confirm-expensive` or
   `--acknowledge-training` if you mean it.

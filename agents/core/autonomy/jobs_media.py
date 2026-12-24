@@ -10,7 +10,7 @@ import re
 import secrets
 import time
 
-from ..artifact_store import MAX_UPLOAD, resolve_blob
+from ..artifact_store import MAX_UPLOAD, BinaryArtifactStore, data_root, resolve_blob
 from ..env_config import env_flag, env_str
 
 MAX_FILES = 8
@@ -130,6 +130,23 @@ class ScheduledMedia:
             blobs.append(data)
         return descriptors, blobs
 
+    @staticmethod
+    def _present(item_id):
+        """Whether the attachment is still stored: names and metadata only."""
+        from ..media_library import catalog_path
+
+        root = data_root()
+        try:
+            if item_id.startswith("ba-"):
+                store = BinaryArtifactStore(root)
+                return bool(env_flag("JARVIS_BINARY_ARTIFACTS") and store.get_meta(item_id)
+                            and (store.directory / item_id).is_file())
+            if item_id.startswith("md-"):
+                return bool(env_flag("JARVIS_MEDIA_CATALOG") and catalog_path(item_id, root).is_file())
+            return (root / "media" / "generated" / f"{item_id}.png").is_file()
+        except (ValueError, OSError):
+            return False
+
     def prepare(self, action, options=None):
         errors = validate_media(action, options)
         if errors:
@@ -233,6 +250,26 @@ class ScheduledMedia:
         if destination != binding["destination"]:
             raise MediaRefusal("media recipient or bot changed; re-save the action to deliver there")
         return adapter
+
+    def blocked_by(self, job):
+        """Why this job's attachments cannot leave now, or None: the checks a run makes first,
+        without claiming, sending or reading an attachment (H452). The run compares the bytes."""
+        try:
+            generation, binding = self._binding(job.id)
+            self.timeout()
+            if (_action_identity(job.action, job.options) != binding["identity"]
+                    or self._destination()[0] != binding["destination"]):
+                return "media job authorization changed; re-save its action"
+            for file in binding["files"]:
+                if not self._present(file["id"]):
+                    return "scheduled media is unavailable or invalid"
+            with self.store._lock:
+                unresolved = self.store._conn.execute(
+                    "SELECT 1 FROM job_media_receipts WHERE job_id=? AND generation=? "
+                    "AND status IN ('partial','unknown') LIMIT 1", (job.id, generation)).fetchone()
+        except MediaRefusal as exc:
+            return str(exc)
+        return "previous media delivery unresolved; review channel, re-save action" if unresolved else None
 
     @contextlib.contextmanager
     def _gate(self, job_id):

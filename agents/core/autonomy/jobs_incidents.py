@@ -48,12 +48,20 @@ _FAILURE_RULES = (
 )
 # A guard refusal is the job's configuration being refused, whatever words it quotes.
 _CONFIG_CODES = frozenset({"JobGuardBlocked", "SelectionError", "SettingsUnreadable"})
+# A readiness code (jobs_health.BLOCKING) names its cause; the reason beside it may quote anything.
+_CODE_TYPES = {
+    "config_invalid": "config", "workdir_unavailable": "config", "toolsets_unavailable": "config",
+    "intake_unavailable": "config", "script_required": "script", "script_unavailable": "script",
+    "model_unavailable": "agent", "delivery_unavailable": "delivery",
+}
 
 
 def classify_failure(error_code: object, error: object) -> str:
     """One of :data:`FAILURE_TYPES` for a failure's code and redacted diagnostic."""
     if str(error_code) in _CONFIG_CODES:
         return "config"
+    if str(error_code) in _CODE_TYPES:
+        return _CODE_TYPES[str(error_code)]
     text = f"{error_code} {error}"[:2 * MAX_ERROR]
     for name, rule in _FAILURE_RULES:
         if rule.search(text):

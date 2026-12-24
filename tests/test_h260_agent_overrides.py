@@ -521,6 +521,7 @@ async def test_the_refusal_of_an_agents_own_model_is_nowhere_taken_for_its_answe
     elif door == "job":
         ran = await _pinned_job(hub.orch, {}, tmp_path)
         assert why in ran and "'status': 'ok'" not in ran and "'status': 'fail" in ran, ran
+        assert "Paused before execution" in ran                                 # H452: no run was spent
     elif door == "notes":
         hub.orch.notes.set(hub.orch.session_id, "keep me")
         got = await http.post("/api/notes/rewrite", json={"instruction": "shorter", "save": True})

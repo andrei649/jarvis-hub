@@ -351,13 +351,13 @@ async def test_three_failures_pause_the_job_and_raise_one_incident(store, no_est
     import agents.core.autonomy.error_logger as error_logger
 
     monkeypatch.setattr(error_logger, "persist_problem", lambda log: incidents.append(log))
-    runner, scheduler = _runner(store, _orch(owner_chat="", telegram=_Telegram()))  # no owner chat → cannot deliver
+    runner, scheduler = _runner(store, _orch(telegram=_Telegram(ok=False)))  # refused by Telegram each time
     job = runner.create(name="stand up", schedule_text="every day at 9", action=REMIND)
 
     runs = [await runner.fire(job.id) for _ in range(MAX_FAILURES)]
 
     assert [r.status for r in runs] == ["failed"] * MAX_FAILURES
-    assert "owner chat" in runs[0].error
+    assert "refused the message" in runs[0].error
     after = store.get(job.id)
     assert after.consecutive_failures == MAX_FAILURES and after.paused_reason.startswith("3 consecutive failures")
     assert f"job-{job.id}" not in scheduler.jobs

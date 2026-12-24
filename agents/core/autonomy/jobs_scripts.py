@@ -318,7 +318,7 @@ class ScriptRuntime:
     def __init__(self, runner):
         self.runner = runner
         self.attempts = runner.store.script_attempts
-        self.submit = self.get = self.find = self.url_adapter = None
+        self.submit = self.get = self.find = self.intake_off = self.url_adapter = None
         self._cursor = 0
 
     def finish(self, row, *, error=None):
@@ -335,8 +335,8 @@ class ScriptRuntime:
                 self.runner._incident(job, str(error), job.consecutive_failures)
         return changed
 
-    def bind(self, *, submit, get, find):
-        self.submit, self.get, self.find = submit, get, find
+    def bind(self, *, submit, get, find, problem=None):
+        self.submit, self.get, self.find, self.intake_off = submit, get, find, problem
 
     def row(self, run_id):
         with self.runner.store._lock:

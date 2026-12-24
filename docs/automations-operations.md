@@ -193,6 +193,8 @@ Open **Chat → Options → Scheduled jobs** or the Jobs page. In Romanian choos
 
 The hub and the coordinator each keep a timer for a job. The first one to reach a scheduled time runs it. The other does nothing and adds nothing to the history, so each time runs once. A time that a starting hub catches up counts too. **Run now** is a separate request. If the owner ends, the other process becomes the owner within about 15 seconds.
 
+The coordinator has none of the hub's channels. It leaves a job that it cannot run itself, such as a reminder to Telegram, to the hub: it does not claim the time, record a failure or pause the job. A **Run now** request for such a job waits until the hub takes it. While the hub is stopped, the job waits for the hub's [missed-run check](#recover-after-downtime).
+
 Each process loads the list of jobs when it starts. A job created later runs only in the process that created it until the other one restarts. When you move a job, the process you used changes its timer at once. The other one keeps its old timer until that time comes, then takes the new schedule without running the job, unless the new schedule includes that time as well. Until then it does not know the new times.
 
 If a process ends while it runs a reminder, prompt, brief or task job, the run becomes **unknown** and is not repeated. The owner checks for this about every 15 seconds, whichever process ended. The history entry names the PID that claimed the run, when that process started and whether it has ended. A run whose process still holds the job stays pending.
@@ -336,17 +338,21 @@ so check the destination before allowing restored work to send.
 
 ## Check a job before it starts
 
-Open **Chat → Options → Scheduled jobs → Recheck job readiness**. In Romanian, choose **Verifică din nou pregătirea**. The terminal equivalent is `nerva jobs doctor`. Refresh after changing a model, channel or owner destination. This snapshot checks local configuration without sending a test message or asking a model to respond.
+Open **Chat → Options → Scheduled jobs → Recheck job readiness**. In Romanian, choose **Verifică din nou pregătirea**. The terminal equivalent is `nerva jobs doctor`. Refresh after changing a model, channel or owner destination. This snapshot checks local configuration without sending a test message, running a script or asking a model to respond.
 
 | Finding | What happens | How to recover |
 | --- | --- | --- |
-| Model unavailable | A missing scheduled agent, unusable model path or known provider conflict pauses the job before the turn. | Restore the intended provider or correct the job's model selection. Keep private work on a permitted local model. |
-| Delivery unavailable | Outside quiet hours, a direct ask or brief needs every requested destination. A model-backed script can still deliver to working targets and pauses only if all targets are unavailable. | Connect the channel, configure the owner chat or edit the delivery list. An empty list keeps results local. Preserve other options when replacing the list. |
-| Channel unavailable | A fixed reminder can still save a receipt. A script can still reach a working destination. Quiet hours can hold delivery. | Check each receipt separately. Repair the destination before retrying confirmed non-delivery. |
+| Model unavailable | A missing scheduled agent, one turned off for scheduled jobs, unusable model path, known provider conflict, a model set for the agent that cannot be used here, or a reasoning effort on a job that can only use a local model pauses the job before the turn. A reached daily cloud limit does not pause a job, because it ends by itself. | Restore the intended provider, turn the agent on or correct the model selection. Keep private work on a permitted local model. |
+| Toolsets unavailable | A tool group the job or the scheduled tool policy names is not installed. The job pauses before the turn. | Install the tools or choose other groups. |
+| Script unavailable, script required, workdir unavailable | The script is missing, larger than 2000 bytes, not valid Python, reached through a link or refused by the script guard, or its folder is gone. The job pauses before it asks for an approval. | Restore the file or folder, or edit the job. |
+| Intake unavailable | The approval queue cannot take the work: scheduled scripts need `JARVIS_TERMINAL_TARGETS=1`, `JARVIS_TERMINAL_LOCAL_HOST=1` and `JARVIS_ACTION_KERNEL=1`, a URL monitor needs `JARVIS_ACTION_KERNEL=1` and `JARVIS_TASK_MEDIATION=enforce`, a task or brief needs the queue. The job pauses before it asks for an approval. | Turn on what the reason names and restart the hub. |
+| Config invalid | The saved action or options are no longer accepted, for example after an update. The job pauses. | Edit the job. |
+| Delivery unavailable | Outside quiet hours, a reminder, ask or brief needs every requested destination, because a direct delivery sends to nobody unless all are there. A script can still deliver to working targets and pauses only if all targets are unavailable. A media reminder also pauses during quiet hours, and when its recipient, bot or action changed or an earlier delivery is unresolved. | Connect the channel, configure the owner chat or edit the delivery list. An empty list keeps results local. Preserve other options when replacing the list. For media, save the action again. |
+| Channel unavailable | Advice only. A script can still reach a working destination. Quiet hours can hold delivery. | Repair the destination before quiet hours end. |
 
 Creating a model job for an agent the hub does not have is refused, and so is an edit that moves a job to one. The answer lists the agents the hub has. A job whose agent goes away later is kept and paused by this check.
 
-A failed configuration check records a failure and an incident together with the pause. It spends no one-time or repeat allowance. The same check applies to manual runs and to new model-backed script submissions. An existing approval stays attached to its original attempt. Queue-only tasks, scripts that explicitly skip the model and media reminders retain their own execution paths.
+A failed configuration check records a failure and an incident together with the pause. It spends no one-time or repeat allowance, asks for no approval and prepares no message. The same check applies to scheduled, first and manual runs of every kind of job. An approval already waiting stays attached to its original attempt. If the scheduled tool policy cannot be read, the run is recorded as failed without spending the allowance and three in a row pause the job.
 
 For a local-only result, open **edit → Delivery**, select **Run history only** and save. Use **Recheck job readiness** to refresh both the diagnosis and the job controls. A previous failure can remain in the report after repair. Check the current blockers, inspect the schedule and **resume** deliberately. Acknowledging an incident leaves the job paused. An expired one-time schedule may need a new time or a deliberate manual run. Inspect history before doing either. A changed job cannot be paused by an obsolete check.
 

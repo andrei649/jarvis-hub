@@ -912,6 +912,23 @@ it('explains blocking and advisory readiness issues for active and paused jobs',
   expect(region.textContent).toMatch(/connect.*channel|change.*target/i);
 });
 
+it('says a missing script or a closed approval intake stops the job before it starts', async () => {
+  mockFetch({
+    'GET /api/jobs/doctor': {checked_at:'2026-12-09T10:00:00Z', problems:[
+      {job_id:PAUSED.id, code:'script_unavailable', reason:'script is missing or not a regular file'},
+      {job_id:JOB.id, code:'intake_unavailable', reason:'Scheduled scripts need JARVIS_TERMINAL_TARGETS set to 1'},
+    ]},
+    'GET /api/jobs/blueprints':BLUEPRINTS,
+    'GET /api/jobs':{jobs:[JOB,PAUSED],scheduler:{alive:true}},
+  });
+  render(<JobsPanel/>);
+  const region = await screen.findByRole('region',{name:'Scheduled job readiness'});
+  await waitFor(() => expect(region.textContent).toContain('script is missing or not a regular file'));
+  const [script, intake] = Array.from(region.querySelectorAll('li')).map(item => item.textContent);
+  expect(script).toMatch(/blocked before it starts.*restore the named file/i);
+  expect(intake).toMatch(/blocked before it starts.*restart the hub/i);
+});
+
 it('rechecks readiness after repair and resume without replaying a job', async () => {
   let repaired = false;
   const calls = mockFetch({

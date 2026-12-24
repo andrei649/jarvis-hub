@@ -1740,7 +1740,7 @@ class JobRunner:
         self._quiet = quiet
         from .jobs_scripts import ScriptRuntime
         self._script_runtime = ScriptRuntime(self)
-        self._submit_task = None
+        self._submit_task = self._task_problem = None
         from .jobs_media import ScheduledMedia
         self.media = ScheduledMedia(self)
         from .jobs_text import ScheduledText
@@ -1754,11 +1754,12 @@ class JobRunner:
         return {"scan": self._recovery_scan, "checked_at": self._recovery_checked_at,
                 "failures": self._recovery_failures, "recent": recent, "more": more}
 
-    def bind_scripts(self, *, submit, get, find):
-        self._script_runtime.bind(submit=submit, get=get, find=find)
+    def bind_scripts(self, *, submit, get, find, problem=None):
+        """*problem* says why *submit* would refuse now, or None (H452): it is asked before a run."""
+        self._script_runtime.bind(submit=submit, get=get, find=find, problem=problem)
 
-    def bind_task_intake(self, *, submit):
-        self._submit_task = submit
+    def bind_task_intake(self, *, submit, problem=None):
+        self._submit_task, self._task_problem = submit, problem
 
     def bind_url_monitor(self, adapter):
         self._script_runtime.url_adapter = adapter
@@ -2355,7 +2356,30 @@ class JobRunner:
             self.register(job)
             if timer_slot(job, job.cron, now, timezone) != slot:
                 return self._not_run(job_id, "The schedule has changed; the timer was updated")
+        left = self.left_to_hub(job)
+        if left:
+            logger.info("job %s is left to the hub: %s", job_id, left)
+            return self._not_run(job_id, f"Left to the hub: {left}")
         return await self.fire(job_id, slot=slot.isoformat())
+
+    def left_to_hub(self, job: Job) -> str | None:
+        """Why the runtime coordinator must not take *job*, or None.
+
+        It shares the hub's profile but has none of its channels. What stops a job here may
+        be fine in the hub, so the coordinator neither claims the time nor pauses the job:
+        the hub's own timer or its catch-up runs it, or finds the same problem and pauses it."""
+        from .jobs_health import BLOCKING, readiness
+        from .jobs_owner import _role
+
+        if _role() != "coordinator" or not job.has_attempt:
+            return None
+        # An urgent message is sent in quiet hours too, so a missing channel stops it at any time.
+        stops = BLOCKING | ({"channel_unavailable"} if job.action.get("urgent") is True else set())
+        try:
+            return next((reason for code, reason in readiness(self, job) if code in stops), None)
+        except Exception:
+            logger.warning("job %s could not be checked here", job.id, exc_info=True)
+            return "it could not be checked in this process"
 
     @staticmethod
     def _not_run(job_id: str, why: str) -> JobRun:
@@ -2432,8 +2456,11 @@ class JobRunner:
             guard_job(job.action, job.options, read_scripts=False)
         except JobGuardBlocked as exc:
             return self._guard_blocked(job, started, exc)
-        except ValueError as exc:
-            return self._failed(job, started, exc)
+        except Exception as exc:
+            # A record that is no longer valid pauses at once. One that could not be
+            # checked (an unreadable store) counts as a failure and spends no run.
+            blocked = self._preflight(job, started) if isinstance(exc, ValueError) else None
+            return blocked if blocked is not None else self._failed(job, started, exc)
         script_job = bool(job.options.get('script') or job.options.get('monitor_script')
                           or job.options.get('monitor_url'))
         if script_job:
@@ -2501,17 +2528,26 @@ class JobRunner:
             raise JobRunTimeout(f"run exceeded its {seconds}s deadline ({RUN_TIMEOUT_SETTING})") from exc
 
     def _preflight(self, job: Job, started: str) -> JobRun | None:
+        """Pause a job that is known not to run, before it reserves or spends anything (H452)."""
         from .jobs_health import BLOCKING, readiness
 
-        if not job.has_attempt or job.action.get("type") not in {"ask", "brief"} or job.options.get("no_agent"):
+        if not job.has_attempt:
             return None
-        for code, reason in readiness(self, job):
+        try:
+            found = list(readiness(self, job))
+        except Exception as exc:
+            return self._failed(job, started, exc)      # not checked: a failure that spends no run
+        for code, reason in found:
+            if code == "tool_policy_unreadable":
+                # Passing trouble with the settings file: three in a row pause the job, as any failure.
+                return self._failed(job, started, RuntimeError(reason))
             if code not in BLOCKING:
                 continue
             try:
                 run, failures = self.store.record_failure(
                     job.id, started_at=started, finished_at=utc_now(), error_code=code,
                     error=f"Paused before execution. {reason}", block=job,
+                    broker=getattr(self._orch, "secret_broker", None),
                 )
             except _ReadinessChanged:
                 return self.store.record_run(job.id, started_at=started, finished_at=utc_now(),

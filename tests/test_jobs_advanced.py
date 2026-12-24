@@ -252,7 +252,8 @@ async def test_history_only_preserves_bounded_generated_result(store, monkeypatc
     from agents.core.autonomy.jobs import MAX_TEXT
 
     text = "UNIQUE_OUTPUT" + "z" * MAX_TEXT
-    runner = JobRunner(store, orch=None, scheduler=lambda: None, quiet=lambda: False)
+    orch = SimpleNamespace(autonomy_queue=object())
+    runner = JobRunner(store, orch=orch, scheduler=lambda: None, quiet=lambda: False)
 
     async def brief(_):
         return text

@@ -910,6 +910,8 @@ export function JobsPanel() {
   const doctor: any = toolCatalog.d;
   const checkedProblems = !toolCatalog.loading && !toolCatalog.e && Array.isArray(doctor?.problems)
     ? doctor.problems as {job_id: string | null; code: string; reason: string}[] : null;
+  const blocks = ['model_unavailable', 'delivery_unavailable', 'script_unavailable', 'script_required', 'workdir_unavailable',
+    'toolsets_unavailable', 'intake_unavailable', 'config_invalid'];
   const issueHelp = (code: string) => {
     if (code === 'model_unavailable') return ro
       ? 'Execuția va fi blocată înainte de pornire dacă problema persistă. În Edit verifică modelul și furnizorul, încarcă modelul ales sau alege unul disponibil, apoi verifică din nou.'
@@ -917,6 +919,12 @@ export function JobsPanel() {
     if (code === 'delivery_unavailable') return ro
       ? 'Execuția va fi blocată înainte de pornire dacă problema persistă. Verifică destinația de livrare și conexiunea canalului, corectează acțiunea sau opțiunile în Edit, apoi verifică din nou.'
       : 'Execution will be blocked before it starts if this remains unresolved. Check the delivery target and channel connection, correct the action or options in Edit, then recheck.';
+    if (code === 'intake_unavailable') return ro
+      ? 'Execuția va fi blocată înainte de pornire dacă problema persistă. Activează ce indică motivul, repornește hub-ul, apoi verifică din nou.'
+      : 'Execution will be blocked before it starts if this remains unresolved. Turn on what the reason names, restart the hub, then recheck.';
+    if (blocks.includes(code)) return ro
+      ? 'Execuția va fi blocată înainte de pornire dacă problema persistă. Refă fișierul, dosarul sau uneltele numite ori corectează sarcina în Edit, apoi verifică din nou.'
+      : 'Execution will be blocked before it starts if this remains unresolved. Restore the named file, folder or tools, or correct the job in Edit, then recheck.';
     if (code === 'channel_unavailable') return ro
       ? 'Avertizare privind livrarea. Conectează canalul sau schimbă destinația în Edit, apoi verifică din nou. Unele livrări pot fi parțiale sau amânate.'
       : 'Advisory delivery warning. Connect the channel or change the target in Edit, then recheck. Some delivery may be partial or deferred.';
@@ -957,7 +965,7 @@ export function JobsPanel() {
                 return <li key={`${problem.job_id}-${problem.code}-${index}`} style={{overflowWrap:'anywhere',marginBottom:6}}>
                   <strong>{problem.job_id == null ? (ro ? 'Planificator' : 'Scheduler') : `${job?.name || (ro ? 'Sarcină' : 'Job')} (${problem.job_id})`}</strong>
                   {' · '}{String(problem.code || 'issue').replace(/_/g, ' ')}{' · '}{problem.reason}
-                  <Note c={['model_unavailable','delivery_unavailable'].includes(problem.code) ? 'var(--red)' : 'var(--amber)'}>{issueHelp(problem.code)}</Note>
+                  <Note c={blocks.includes(problem.code) ? 'var(--red)' : 'var(--amber)'}>{issueHelp(problem.code)}</Note>
                 </li>;
               })}</ul>}
           </>}

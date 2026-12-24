@@ -280,6 +280,9 @@ class ManualDispatch:
 
     async def _run_queued(self, runner, row):
         """Caller holds the per-job gate and, when available, admission."""
+        left_to_hub, job = getattr(runner, "left_to_hub", None), self.store.get(row["job_id"])
+        if left_to_hub is not None and job is not None and left_to_hub(job):
+            return      # stays queued for the hub, which has what this process lacks (H452)
         origin = self.claim(row["id"])
         if not origin:
             current = self.get(row["id"])

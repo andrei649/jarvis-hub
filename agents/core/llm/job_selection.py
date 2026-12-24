@@ -83,6 +83,9 @@ def model_problem(router, agent_id, options) -> str | None:
         return 'Choose a cloud provider for this cloud-only agent.'
     if provider and provider not in local_providers and (agent_id in LOCAL_ONLY_AGENTS or strict):
         return 'Choose a local provider for this local-only agent.'
+    if options.get('reasoning_effort') and (
+            provider in local_providers or agent_id in LOCAL_ONLY_AGENTS or strict or not cloud):
+        return 'Remove the reasoning effort. This job runs on a local model, which refuses one.'
 
     runtime = getattr(router, '_selected_provider_runtime', None)
     if (provider and provider not in local_providers and getattr(router, '_selected_provider_required', False)
