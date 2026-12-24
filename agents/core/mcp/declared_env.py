@@ -72,8 +72,10 @@ def _problem(name: Any, value: Any) -> str | None:
     if _write_refused(name):
         return "that variable may not be set for a server"
     text = _text(value)
-    if text is None or not text.strip() or len(text) > MAX_SECRET_CHARS or any(c in text for c in "\r\n\x00"):
+    if text is None or not text.strip() or any(c in text for c in "\r\n\x00"):
         return "its value is not one line of text"
+    if len(text) > MAX_SECRET_CHARS:
+        return f"its value is longer than {MAX_SECRET_CHARS} characters"
     if names_secret(text):
         return HOLDS_THE_VALUE
     if _REFERENCE.search(text):
@@ -126,7 +128,8 @@ def _move_row(row: dict) -> tuple[dict, list[str], dict[str, str]]:
         text = _text(value)
         if _problem(name, value) is not None:
             continue                                 # why_held says it from the value itself
-        if name in held and (stored := read_secret(server, name)) and stored != text:
+        if (stored := read_secret(server, name)) and stored != text:
+            # Named in this row or not: an old copy of the settings names no key it did not have yet.
             stays[name] = _OTHER
         elif len({*held, *ready, name}) > MAX_SECRETS:
             stays[name] = f"at most {MAX_SECRETS} keys for one server"

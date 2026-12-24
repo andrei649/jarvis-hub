@@ -195,10 +195,14 @@ async def test_each_cloud_provider_offers_its_own_models_and_options(hub, name):
     # Every model it names is one the provider's own check takes.
     for model in schema["properties"]["model"]["enum"]:
         assert await hub.call("image_generate", {**base, "model": model}) == "approval_required", model
-    for value in schema["properties"].get("resolution", {}).get("enum", ()):
-        taken = [await hub.call("image_generate", {**base, "model": model, "resolution": value})
-                 for model in schema["properties"]["model"]["enum"]]
-        assert "approval_required" in taken, value
+    # Every value it offers is taken with some model it offers.
+    for key, value in [(key, value) for key, prop in schema["properties"].items()
+                       if key not in ("backend", "model") for value in prop.get("enum", ())]:
+        for model in schema["properties"]["model"]["enum"]:
+            if await hub.call("image_generate", {**base, "model": model, key: value}) == "approval_required":
+                break
+        else:
+            pytest.fail(f"{key}={value} is offered and always refused")
     for key in set(IMAGE_SAMPLES) - set(schema["properties"]):
         assert await hub.call("image_generate", {**base, key: IMAGE_SAMPLES[key]}) != "approval_required", key
 

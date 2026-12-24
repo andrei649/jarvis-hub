@@ -67,7 +67,12 @@ CLOUD_OPTIONS = {
     'krea': _PROVIDER_OPTIONS['krea'] | {'resume_task_id', 'enhance_task_id'},
     'deepinfra': (_PROVIDER_OPTIONS['deepinfra'] - {'references'}) | {'refresh_catalog'},
 }
-_RESOLUTIONS = {'openrouter': ('512', '1K', '2K'), 'xai': xai_image.RESOLUTIONS}
+#: The values each backend takes of an option whose values differ between backends.
+_VALUES = {
+    'resolution': {'openrouter': ('512', '1K', '2K'), 'xai': xai_image.RESOLUTIONS},
+    'quality': {'openai': ('low', 'medium', 'high'), 'openrouter': ('auto', 'low', 'medium', 'high'),
+                'xai': xai_image.QUALITIES},
+}
 #: More model names than this are not listed; each backend's default is named instead.
 MAX_MODELS_LISTED = 64
 NOT_SET_UP = ('No image can be made on this hub now: no local image backend and no cloud image provider is '
@@ -105,9 +110,10 @@ class ImageToolDispatcher:
         elif named:
             properties['model'] = {'description': 'Leave out for the default of the chosen backend: ' + '; '.join(
                 f'{name}: {models[0]}' for name, models in named.items()) + '.'}
-        if 'resolution' in options:
-            allowed = {value for name in cloud for value in _RESOLUTIONS.get(name, ())}
-            properties['resolution'] = {'enum': [v for v in declared['resolution']['enum'] if v in allowed]}
+        for key, taken in _VALUES.items():
+            if key in options:
+                allowed = {value for name in cloud for value in taken.get(name, ())}
+                properties[key] = {'enum': [v for v in declared[key]['enum'] if v in allowed]}
         if 'references' in options:
             most = max((4 if name in local else row['references'] for name, row in {**local, **cloud}.items()
                         if name in cloud or row['edit']), default=16)

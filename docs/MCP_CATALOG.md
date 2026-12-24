@@ -100,7 +100,7 @@ backup or by hand, and such an entry may carry `env: {NAME: value}`. When the hu
 value into the store under that server, leaves only its name in the settings, and records the move
 (`mcp.env_moved`, names only). Copies of the settings made before, such as a backup, still hold the value.
 What cannot be moved stays in the entry as it was and the server is not started. The page and
-`nerva mcp log` then name the variable and why: a name a server may not set, a value that is not one
+`nerva mcp logs` then name the variable and why: a name a server may not set, a value that is not one
 line of text or that names another variable (`${GITHUB_TOKEN}`), a different value already stored, a
 store that cannot be written, a remote server, which has no environment. Type it as a key, or remove it
 on the form or with `nerva mcp edit <server> --remove-secret NAME`. `/reload_mcp` changes nothing while

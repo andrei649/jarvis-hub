@@ -109,6 +109,7 @@ def test_a_declared_variable_is_moved_to_the_store_and_reaches_the_program_it_wa
     ({"FORGE_TOKEN": ""}, "FORGE_TOKEN", "not one line of text"),
     ({"FORGE_TOKEN": True}, "FORGE_TOKEN", "not one line of text"),
     ({"FORGE_TOKEN": "a\nb"}, "FORGE_TOKEN", "not one line of text"),
+    ({"FORGE_TOKEN": "x" * 9000}, "FORGE_TOKEN", "longer than"),
     ({"FORGE_TOKEN": "${GITHUB_TOKEN}"}, "FORGE_TOKEN", "names another variable"),
     (["FORGE_TOKEN=" + KEY], "env", "not a list of names"),
     ("FORGE_TOKEN=" + KEY, "env", "not a list of names"),
@@ -173,6 +174,22 @@ def test_a_value_that_differs_from_the_stored_key_is_refused_rather_than_guessed
     assert world.connect() and world.started()[-1]["FORGE_TOKEN"] == KEY
 
 
+def test_an_old_copy_of_the_settings_does_not_bring_a_replaced_key_back(world):
+    """The entry as it was before its first move: it declares the value and names no stored key."""
+    before = world.row(env={"FORGE_TOKEN": "replaced-value-31"})
+    world.saved_as(before)
+    world.start()
+    code, out, err = cli(world.hub, "edit", "forge", "--secret", "FORGE_TOKEN", stdin=KEY + "\n")
+    assert code == 0, out + err
+    world.saved_as(before)
+    world.start()
+    assert world.connect() is False and catalog.read_secret("forge", "FORGE_TOKEN") == KEY
+    assert "another value is stored" in world.hub.row("forge")["failure"]["message"]
+    code, out, err = cli(world.hub, "edit", "forge", "--secret", "FORGE_TOKEN", stdin=KEY + "\n")
+    assert code == 0, out + err
+    assert world.connect() and world.started()[-1]["FORGE_TOKEN"] == KEY
+
+
 def test_a_store_that_cannot_be_written_leaves_the_settings_whole_and_the_server_down(world, monkeypatch):
     row = world.row(env={"FORGE_TOKEN": KEY})
     world.saved_as(row)
@@ -211,6 +228,18 @@ def test_a_remote_server_has_no_environment_so_the_variable_is_refused_before_an
         assert "env" not in world.settings()[0] and world.connect("far")
     finally:
         peer.close()
+
+
+def test_an_edit_that_makes_a_remote_server_local_keeps_the_variable_and_says_so(world):
+    world.saved_as({"name": "forge", "transport": "streamable-http", "url": "http://127.0.0.1:9/mcp",
+                    "env": {"FORGE_TOKEN": KEY}})
+    world.start()
+    world.hub.call("PATCH", "/forge", {"transport": "stdio", "command": world.command, "url": None})
+    assert world.settings()[0]["env"] == {"FORGE_TOKEN": KEY}
+    assert world.connect() is False and world.started() == []
+    assert "next start" in world.hub.row("forge")["failure"]["message"]
+    world.start()
+    assert world.connect() and world.started()[-1]["FORGE_TOKEN"] == KEY
 
 
 def test_a_managed_configuration_is_not_rewritten_and_its_server_says_who_can_change_it(world, monkeypatch, tmp_path):

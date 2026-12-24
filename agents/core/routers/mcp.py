@@ -524,13 +524,14 @@ def _checked_server(req, held=None):
         raise _ConfigRefused("invalid_option", option=bad_option.split(":", 1)[-1])
     same_kind = held is not None and held.transport == transport
     # H502: a variable the saved entry declares in the clear is answered by typing it as a key
-    # or removing it, under the same name; what is not answered keeps the server down.
-    declared = getattr(held, "declared_env", None) if same_kind else None
+    # or removing it, under the same name; what is not answered keeps the server down, also
+    # when the edit makes a remote server a local one or the other way round.
+    declared = getattr(held, "declared_env", None)
     secrets = dict(getattr(req, "secrets", None) or {})
     if declared is not None:
         waiting = set(declared_env.names(declared))
         declared = declared_env.without(declared, waiting.intersection(secrets))
-        known = {*held.secret_env, *secret_refs(held.secret_headers), *secret_refs(held.oauth)}
+        known = {*held.secret_env, *secret_refs(held.secret_headers), *secret_refs(held.oauth)} if same_kind else set()
         secrets = {n: v for n, v in secrets.items() if v is not None or n not in waiting - known}
     # The client of a sign-in the server no longer uses goes with it.
     keeps_pins = same_kind and getattr(req, "oauth", None) is None and (auth or "none") in (held.auth, "oauth")
