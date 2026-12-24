@@ -50,6 +50,14 @@ address `http://<your address>:<port>/api/a2a/task/answer` for **tell it at…**
 A peer that is not a Nerva is called with a bearer token instead, and has to answer in the same
 request: leave out the id of your hub there.
 
+## When a task needs a site you are signed in to
+
+An agent that answers a peer is a guest: it has no browser of yours, no files and no memory. Take such a
+task into a chat of your own (**take it**, or `nerva peers take <task>`) and let your agent there propose
+a plan for a browser you attached (`nerva browser attach`, [Playwright operator](PLAYWRIGHT_OPERATOR.md)).
+You approve the plan, take the browser over for a sign-in or a question it cannot answer, and hand it
+back. What the page said stays with you; the peer gets the answer you send, and nothing else.
+
 ## In the terminal
 
 ```
