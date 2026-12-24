@@ -22,7 +22,8 @@ from agents.core.skills.importer import (
 _SECTIONS = ("skills", "persona", "memory", "tokens", "mcp", "schedules")
 _DEFAULT_ONLY = "skills,persona,memory"          # the others are brought over only when --only names them
 _ONLY_HELP = (f"comma list: {','.join(_SECTIONS)} (default {_DEFAULT_ONLY}: tokens, MCP servers and schedules are "
-              "brought over only when named; the last two from Hermes, switched off, with the hub stopped)")
+              "brought over only when named; the last two switched off and with the hub stopped, schedules only from "
+              "Hermes)")
 
 
 def _load_import_module():

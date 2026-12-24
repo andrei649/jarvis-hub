@@ -44,6 +44,33 @@ Without `--exact` a restore only puts back the files that the archive holds. Imp
 
 The commands above connect to nothing outside this computer. Keys, Hermes' own permissions and the people it let in stay behind. The hub makes one lookup of its own, with or without an import: the public word list it counts tokens with, when this computer does not have it yet.
 
+<a id="move-in-desktop"></a>
+## Move in from the desktop
+
+**Console → Connect → Move in** (`/v2/console/migration`) does this while the hub runs, for Hermes, OpenClaw, Claude Code and Codex. It reads the installations in the home folder of the account the hub runs as (`~/.hermes`, `~/.openclaw`, `~/.claude` with `~/.claude.json`, `~/.codex`). It is for the administrator, and no path is sent from the page. Conversations move separately, as described below.
+
+1. **Read the plan.** It lists everything found, what would stay behind and why. Reading writes nothing, there or here, and shows no value of a key.
+2. **Tick what you want** and press **Bring over**. New lines are ticked for you, except keys and text that looks like an order to an assistant. If anything in the plan changed since you read it, here or there, nothing is brought over and you read it again.
+3. **Approve it again here.** Each part waits in the page that already decides such things:
+
+| Part | What you get | Where you approve it |
+| --- | --- | --- |
+| Skills | The `SKILL.md`, quarantined. Other files of the folder stay behind and are listed. | Pending skills |
+| Persona | A preview file that no agent reads. | You copy from it what you want. |
+| Memory | Each line, not remembered yet. | Long-term memory |
+| MCP servers | A saved server that is not connected, with read-only tools and none of them offered, without values and headers. | MCP servers |
+| Permissions | A card for each terminal command that ran there without asking. It keeps asking here until you approve the card. | Decision inbox |
+| Schedules (Hermes) | A paused job that delivers nowhere. | Jobs |
+| Keys | A copy in the encrypted store. | Nothing more: a provider's key can switch that provider on. |
+
+**Permissions.** Only a permission for a plain terminal command has an equal in Nerva: `Bash(...)` in Claude Code's `settings.json` and `settings.local.json` and in `allowedTools` of `~/.claude.json`, and `prefix_rule` lines in Codex' `rules/*.rules`. It becomes the request for a rule under [Terminal commands without asking](FLAGS.md), for your main agent on this computer, in the project's folder or else the terminal's default folder, with the same limits as a rule you ask for yourself, so the terminal has to be on. File and web permissions, tools of a server, approval modes, sandbox settings, Hermes' allowed kinds of command and OpenClaw's allowed programs are listed as not brought over. A denial brings nothing over, and no permission is offered that would let through what the other assistant refuses or asks about. When one of its rule files cannot be read, none of its permissions is offered. Rules kept inside a project's own folder (`.claude/settings.json` there) are not read.
+
+**Again.** Read the plan as often as you like. What is here already is listed as such and cannot be ticked. What you declined stays declined. A skill that changed there can be brought over again: it replaces the copy here, goes back to review, and the earlier copy is kept. A server or key of yours with the same name is never replaced.
+
+**Undo.** Every import is listed under **Imports made here** with how each line stands now. **Undo this import** takes out what it brought over, also what you approved since: the server is disconnected and removed, the command asks again, the fact leaves the agent notes, a new skill goes and an updated one returns to the earlier copy, waiting for review. What was changed since stays, and the page says which and why. A server that you gave keys stays too, since removing it would delete them. You can press it again after you dealt with those. An import that was cut short is listed and can be undone as well. The emergency stop and the kill switch hold an import. The emergency stop does not hold an undo; the kill switch can hold the part that puts a skill back.
+
+The record of an import is a file in `imports/runs` in the profile's data folder. It holds names and digests, no text of a memory and no value.
+
 ## Import skills, persona and memory
 
 This is a separate command with its own source selection. `--home` is the folder that contains `.hermes`. Put `-p NAME` before `import` for a named profile: everything it writes, `cleanup` archives included, then goes to that profile's folder, unless you choose another one with `--skills-dir` or `--archive-dir`.
@@ -65,7 +92,7 @@ Tokens stay where they are unless you name them. `plan` and `apply` say how many
 
 ## Bring MCP servers and schedules over, switched off
 
-These two come over only when you name them, only from Hermes, and only while the hub of the chosen profile is stopped. `plan` and `apply` without them say how many they left behind.
+These two come over only when you name them, and only while the hub of the chosen profile is stopped. Schedules are read from Hermes only. Servers also come from Claude Code (`~/.claude.json`), Codex (`config.toml`) and OpenClaw (`openclaw.json`): name it in `--from`. `plan` and `apply` without them say how many they left behind.
 
 ```text
 python -m agents.cli.nerva -p NAME import plan --from hermes --home "FOLDER_WITH_HERMES" --only mcp,schedules
@@ -332,4 +359,4 @@ Open that file in Sessions. The browser reads it in memory. Review omissions, re
 
 Check IDs against your own trusted source. A report can be edited. The CLI checks the review token, source bytes, destination and selection again, but the token cannot authenticate displayed titles. Copy the command before stopping the destination hub. Replace both paths and run it with the intended profile selected and offline. Keep the receipt for undo. Close the panel or reload to clear the browser selection. The file stays on disk until you remove it.
 
-The desktop trial used disposable copies of both upstream database layouts in the December audit. It exercised the browser selection, CLI import, repeat and undo, with unchanged source hashes. The native mobile client is unchanged. Wider profile migration and live acceptance remain open.
+The desktop trial used disposable copies of both upstream database layouts in the December audit. It exercised the browser selection, CLI import, repeat and undo, with unchanged source hashes. The native mobile client is unchanged. [Move in](#move-in-desktop) brings over the rest of a profile. Live acceptance remains open.

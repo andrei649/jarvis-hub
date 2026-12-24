@@ -968,6 +968,7 @@ NOT_MEMORY = {
     "agents/core/ambient/memory.py: decay",                                # asks whether it can add
     "agents/core/ambient/memory.py: kg",                                   # and add_fact
     "agents/core/learning/evolution.py: store",
+    "agents/core/routers/migration.py: log",                               # the audit log
     "agents/core/workflows/engine.py: store",
     "agents/cli/client.py: had",                                          # the pieces of an answer that arrived
     "agents/cli/pets.py: store",

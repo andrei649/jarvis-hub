@@ -25,6 +25,7 @@ import sqlite3
 import textwrap
 import threading
 import time
+from collections.abc import Callable
 from contextlib import closing
 from pathlib import Path
 from typing import Any
@@ -43,6 +44,9 @@ MAX_OFFERED = 20
 #: One entry of the agent notes (``memory_tool.MAX_FACT_CHARS``). A longer line is saved as
 #: several entries, all or none.
 ENTRY_CHARS = 300
+
+#: What a remover answers when the text is not in the agent notes any more (:func:`take_back`).
+ABSENT = "absent"
 
 PENDING = "pending"
 APPROVED = "approved"
@@ -143,6 +147,13 @@ class PendingMemoryStore:
 
     def count(self, status: str | None = None) -> int:
         return len(self.list(status))
+
+    def drop(self, fingerprints: Any) -> None:
+        """Take rows out for good: their import was undone (:func:`take_back`)."""
+        with self._lock, self._connect() as conn:
+            for fingerprint in fingerprints:
+                conn.execute("DELETE FROM pending_memory WHERE fingerprint = ?", (fingerprint,))
+                conn.execute("DELETE FROM imported_line WHERE fingerprint = ?", (fingerprint,))
 
 
 class ImportedMemoryView:
@@ -256,9 +267,67 @@ def _offer(store: Any, queue: Any, path: Path) -> dict:
     return {"waiting": len(waiting)}
 
 
+def take_back(store: Any, queue: Any, path: Path, fingerprints: list[str],
+              remove: Callable[[str], str]) -> dict[str, str]:
+    """Undo the import of these lines (H642): ``{fingerprint: why it stays, or ""}``.
+
+    A line nobody decided leaves the review with its card. What an approved line saved is taken
+    out of the agent notes through *remove* (``text -> ""``, :data:`ABSENT` or why not), only what
+    that approval itself added. A declined line stays declined, so a later import does not ask
+    again. One question can stand for the same line of several files: give all the lines of one
+    import together. Blocking."""
+    with store.imports_lock:
+        file = PendingMemoryStore(path) if path.is_file() else None
+        asked: dict[str, dict] = {}
+        for rec in store.list():               # oldest first: the newest proposal of a line counts
+            if valid_origins(rec.get("imported")):
+                asked.update(dict.fromkeys((item["fingerprint"] for item in rec["imported"]), rec))
+        out: dict[str, str] = {}
+        for fingerprint in fingerprints:
+            if fingerprint in out:
+                continue
+            rec = asked.get(fingerprint)
+            together = [fingerprint] if rec is None else list(dict.fromkeys(
+                item["fingerprint"] for item in rec["imported"] if item["fingerprint"] in fingerprints))
+            # The same line of an import that is not being undone. One undone before has no row.
+            shared = rec is not None and file is not None and any(
+                file.status(item["fingerprint"]) for item in rec["imported"] if item["fingerprint"] not in together)
+            why = "" if rec is None else _take_back_one(store, queue, rec, shared, remove)
+            out.update(dict.fromkeys(together, why))
+            if not why and file is not None:
+                file.drop([item for item in together if file.status(item) != REJECTED])
+        return out
+
+
+def _take_back_one(store: Any, queue: Any, rec: dict, shared: bool, remove: Callable[[str], str]) -> str:
+    status = rec["status"]
+    if status in ("pending", "applying"):
+        if shared:                             # the other import still asks
+            return ""
+        status = store.withdraw_import(rec["id"], queue)
+    if status == "applying":
+        return "your answer to it is still being saved; try again in a moment"
+    if status != "applied":
+        return ""
+    if shared:
+        return "the same line came with another import too, so it stays in memory"
+    added = [op["text"] for op in (store.get(rec["id"]) or rec)["operations"] if op.get("outcome") == "added"]
+    gone = 0
+    for text in added:
+        why = remove(text)
+        if why == ABSENT:
+            gone += 1
+        elif why:
+            return why
+    if added and gone == len(added):
+        return "you changed or removed it in memory since, so nothing was taken out"
+    store.import_taken_out(rec["id"])
+    return ""
+
+
 def _text(operations: list[dict]) -> str:
     return " ".join(str(op.get("text") or "") for op in operations)
 
 
-__all__ = ["APPROVED", "ENTRY_CHARS", "KG_WRITE_KIND", "MAX_OFFERED", "ORIGIN", "PENDING", "PendingMemoryStore",
-           "REASON", "REJECTED", "offer", "valid_origins"]
+__all__ = ["ABSENT", "APPROVED", "ENTRY_CHARS", "KG_WRITE_KIND", "MAX_OFFERED", "ORIGIN", "PENDING", "PendingMemoryStore",
+           "REASON", "REJECTED", "offer", "take_back", "valid_origins"]

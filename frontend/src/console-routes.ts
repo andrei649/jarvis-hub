@@ -47,6 +47,7 @@ export const CONSOLE_PANELS = [
   {"id": "marketplace-admin", "label": "Marketplace Admin", "group": "Interop", "component": "MarketplaceAdminPanel"},
   {"id": "skills", "label": "Skills", "group": "Interop", "component": "SkillManagerPanel"},
   {"id": "skills-import", "label": "Skills Import", "group": "Interop", "component": "SkillsImportPanel"},
+  {"id": "migration", "label": "Move In", "group": "Interop", "component": "MigrationPanel"},
   {"id": "writeback-digest", "label": "Writeback Digest", "group": "Interop", "component": "WritebackDigestPanel"},
   {"id": "webhooks", "label": "Webhooks", "group": "Interop", "component": "WebhooksPanel"},
   {"id": "mcp", "label": "MCP Servers", "group": "Interop", "component": "McpPanel"},

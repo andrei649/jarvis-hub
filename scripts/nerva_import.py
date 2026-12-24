@@ -33,7 +33,7 @@ What each foreign artefact becomes (and what it never becomes):
   original name, never printed (reports carry a masked form only). Copied only when
   ``--only`` names ``tokens``; otherwise the report says how many were left behind.
 
-* **mcp** (``mcp_servers``) and **schedules** (``cron/jobs.json``), Hermes only → a server
+* **mcp** (every assistant) and **schedules** (``cron/jobs.json``, Hermes only) → a server
   the hub never connects by itself and a paused job that delivers nowhere, without values,
   headers or consents (``scripts/import_inactive.py``). Brought over only when ``--only`` names
   them, and only while the profile's hub is stopped; otherwise the report counts them.

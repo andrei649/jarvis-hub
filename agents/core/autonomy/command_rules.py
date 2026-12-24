@@ -65,6 +65,8 @@ logger = logging.getLogger("jarvis.autonomy.command_rules")
 
 #: How a task a rule let through is marked. Neither word is a person's decision.
 DECIDER, DECISION = "command_rule", "command-rule"
+#: Who closes a card when the import that filed it is undone. Not an answer to the rule (H642).
+IMPORT_UNDONE = "import_undo"
 TASK_KIND = "toolrpc.terminal_run"
 #: The longest a terminal command may run (``terminal_contract.MAX_TIMEOUT_S``).
 RUN_WAIT_SECONDS = 600.0
@@ -549,7 +551,8 @@ class CommandRules:
 
     # ── asking for one ───────────────────────────────────────────────────
 
-    def terms(self, pattern: object, target: object, agent: object, folder: object) -> dict[str, str]:
+    def terms(self, pattern: object, target: object, agent: object, folder: object,
+              came_from: str = "") -> dict[str, str]:
         """The terms of the rule asked for, or :class:`CommandRuleRefused`."""
         parsed = parse_pattern(pattern)
         where, digest = self._place(target, agent, folder)
@@ -558,16 +561,18 @@ class CommandRules:
             raise CommandRuleRefused("flagged")
         terms = {"pattern": str(parsed), "target": str(target), "agent": str(agent), "folder": where,
                  "target_digest": digest}
-        if not valid_command_rule_terms(terms) or len(self.title(terms)) > _MAX_TITLE:
+        if not valid_command_rule_terms(terms) or len(self.title(terms, came_from)) > _MAX_TITLE:
             raise CommandRuleRefused("too_long")
         return terms
 
     @staticmethod
-    def title(terms: Mapping[str, str]) -> str:
-        """What the card says: every term in full, and what the star stands for."""
+    def title(terms: Mapping[str, str], came_from: str = "") -> str:
+        """What the card says: every term in full, what the star stands for, and the assistant
+        whose settings asked for it when the owner did not write it (H642)."""
         star = terms["pattern"].endswith(" *")
         where = f"in {terms['folder']}" if terms["folder"] else "in its default folder"
-        return (f"Run `{terms['pattern']}` without asking, for {terms['agent']} on {terms['target']}, only {where}, "
+        run = f"Imported from {came_from}: run" if came_from else "Run"
+        return (f"{run} `{terms['pattern']}` without asking, for {terms['agent']} on {terms['target']}, only {where}, "
                 "until you revoke it. "
                 + ("The * is any further words that are not options." if star else "Exactly this command."))
 
@@ -580,10 +585,14 @@ class CommandRules:
         return (isinstance(task.payload, Mapping) and task.payload.get("surface") == COMMAND_RULE
                 and valid_command_rule_terms(task.payload.get("terms")))
 
-    def request(self, pattern: object, target: object, agent: object, folder: object = None) -> int:
+    def request(self, pattern: object, target: object, agent: object, folder: object = None, *,
+                came_from: str = "") -> int:
         """File the card. Grants nothing."""
+        return self.request_terms(self.terms(pattern, target, agent, folder, came_from), came_from=came_from)
+
+    def request_terms(self, terms: Mapping[str, str], *, came_from: str = "") -> int:
+        """The card for exactly these terms, as :meth:`terms` gave them."""
         ledger = self._ready()
-        terms = self.terms(pattern, target, agent, folder)
         key = terms_key(terms)
         if any(grant.key == key for grant in ledger.command_rules()):
             raise CommandRuleRefused("already_active")
@@ -591,10 +600,26 @@ class CommandRules:
             raise CommandRuleRefused("already_waiting")
         try:
             return ledger.request(COMMAND_RULE, key, "always", "owner", self._orch.autonomy.govern_enqueue,
-                                  terms=terms, title=self.title(terms))
+                                  terms=terms, title=self.title(terms, came_from),
+                                  reason=f"imported from {came_from}" if came_from else "")
         except PermissionRequestError as exc:
             logger.warning("a command rule was refused: %s", exc.reason)
             raise CommandRuleRefused("refused") from None
+
+    def standings(self) -> dict[str, tuple[str, Any]]:
+        """By terms key, what the owner's last answer to each rule is: ``active`` with its grant,
+        ``waiting`` or ``declined`` with its card (H642). A key that is not here has no answer."""
+        out: dict[str, tuple[str, Any]] = {}
+        # Newest first. A later card says more than an older no.
+        for card in self._orch.autonomy_queue.list(kind=KIND, limit=HISTORY):
+            if self._is_card(card):
+                human = card.human_decision
+                said_no = (isinstance(human, Mapping) and human.get("action") in {"reject", "deny"}
+                           and human.get("by") != IMPORT_UNDONE)
+                out.setdefault(card.payload["key"], ("declined" if said_no else "none", card))
+        out.update({card.payload["key"]: ("waiting", card) for card in self.waiting()})
+        out.update({grant.key: ("active", grant) for grant in self._ready().command_rules()})
+        return {key: found for key, found in out.items() if found[0] != "none"}
 
     # ── what the audited history suggests ────────────────────────────────
 

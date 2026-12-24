@@ -1,7 +1,8 @@
-"""MCP servers and schedules from Hermes, brought over so that nothing starts (SW-02).
+"""MCP servers and schedules of another assistant, brought over so that nothing starts (SW-02, H642).
 
-``nerva import apply --only mcp,schedules`` reads ``mcp_servers`` in ``config.yaml`` and
-``cron/jobs.json`` of an offline Hermes folder and writes Nerva's own two stores:
+``nerva import apply --only mcp,schedules`` reads the servers of Hermes, Claude Code, Codex and
+OpenClaw (``import_sources.servers_of``) and Hermes' ``cron/jobs.json``, and writes Nerva's own two
+stores:
 
 * **A server** joins ``mcp.servers`` marked ``imported``: the hub loads and lists it, and
   connects it only when the owner says so (``MCPManager.start`` passes it over). Its variables
@@ -33,7 +34,10 @@ from typing import Any
 from urllib.parse import parse_qsl, unquote, urlsplit, urlunsplit
 
 SECTIONS: tuple[str, ...] = ("mcp", "schedules")
-SOURCE = "hermes"
+SOURCE = "hermes"                      # the one whose schedules are read
+#: The file that a report names when the servers in it cannot be read.
+SERVER_FILES = {"hermes": "config.yaml", "claude-code": ".claude.json", "codex": "config.toml",
+                "openclaw": "openclaw.json"}
 MAX_ITEMS = 500
 MAX_SERVERS = 128                      # what ``mcp.saved_reload`` reads
 _MAX_FILE_BYTES = 1024 * 1024
@@ -104,17 +108,17 @@ class Keys:
 # ── reading the other installation ───────────────────────────────────────────
 
 
-def _read(root: Path, relative: str) -> str | None:
+def _read(root: Path, relative: str, limit: int = _MAX_FILE_BYTES) -> str | None:
     """The text of one plain file under *root*, None when it is not there."""
     from scripts.nerva_import import _plain_file, _preview_bytes
 
-    kind = _plain_file(root, relative, max_bytes=_MAX_FILE_BYTES)
+    kind = _plain_file(root, relative, max_bytes=limit)
     if kind == "missing":
         return None
     if kind != "file":
         raise ValueError(f"{relative} is {kind.replace('_', ' ')}")
     try:
-        return bytes(_preview_bytes(root, relative, _MAX_FILE_BYTES)).decode("utf-8-sig")
+        return bytes(_preview_bytes(root, relative, limit)).decode("utf-8-sig")
     except UnicodeDecodeError as exc:
         raise ValueError(f"{relative} is not UTF-8 text") from exc
     except (OSError, ValueError) as exc:
@@ -176,17 +180,16 @@ def _named_values(root: Path, config: dict) -> Iterator[tuple[str, str]]:
             waiting += [(str(k), v) for k, v in value.items()] if isinstance(value, dict) else [(name, v) for v in value]
 
 
-def _known_keys(source: Any, config: dict) -> Keys:
+def known_keys(source: Any, config: dict, servers: Iterable[tuple[Any, Any]]) -> Keys:
     """The keys in the installation's own files and every value its servers were given."""
     from agents.core.security.key_recognition import MIN_KNOWN, credential_named, is_key
     from scripts.nerva_import import collect_tokens
 
-    servers = config.get("mcp_servers")
     keys = Keys(token.value for token in collect_tokens(source))
     for name, value in _named_values(source.root, config):
         if is_key(name, value, min_named=MIN_KNOWN):       # not the word in ``api_key: ollama``
             keys.add(value)
-    for server in list(servers.values())[:MAX_ITEMS] if isinstance(servers, dict) else ():
+    for _name, server in list(servers)[:MAX_ITEMS]:
         if not isinstance(server, dict):
             continue
         headers, env, oauth = (server.get(field) if isinstance(server.get(field), dict) else {}
@@ -196,7 +199,7 @@ def _known_keys(source: Any, config: dict) -> Keys:
             keys.add(value)
         with contextlib.suppress(ValueError):
             url = urlsplit(_text(server.get("url")))
-            for _name, value in parse_qsl(url.query):
+            for _param, value in parse_qsl(url.query):
                 keys.add(value)
             keys.add(unquote(url.password or ""))
     return keys
@@ -324,8 +327,8 @@ def _tool_filter(server: dict, keys: Keys, dropped: list[str]) -> dict[str, list
     return out
 
 
-def server_row(raw_name: Any, server: Any, keys: Keys) -> tuple[dict, list[str]]:
-    """One Hermes server as a row of ``mcp.servers``, and what of it did not come along."""
+def server_row(raw_name: Any, server: Any, keys: Keys, source: str = SOURCE) -> tuple[dict, list[str]]:
+    """One server of *source* as a row of ``mcp.servers``, and what of it did not come along."""
     from agents.core.mcp.catalog import NAME_RE
     from agents.core.mcp.client import MCPServer, operational_options
     from agents.core.mcp.http_transport import (
@@ -349,7 +352,7 @@ def server_row(raw_name: Any, server: Any, keys: Keys) -> tuple[dict, list[str]]
     if transport != (TRANSPORT_STREAMABLE_HTTP if remote else TRANSPORT_STDIO):
         raise _Stays("Nerva does not speak its transport")
     row: dict[str, Any] = {"name": name, "transport": transport, "command": None, "url": None, "cwd": None,
-                           "trust": "read-only", "imported": SOURCE, "tools_selected": [],
+                           "trust": "read-only", "imported": source, "tools_selected": [],
                            "sampling": "off", "elicitation": False}
     used = {"url" if remote else "command", "enabled", "transport", "env", "tools", *_SERVER_OPTIONS}
     if remote:
@@ -442,23 +445,25 @@ class ServerImport:
             raise ValueError("Nerva's own list of MCP servers cannot be read; nothing was added to it")
         return list(rows or []) if found else []
 
-    def run(self, servers: dict, keys: Keys) -> list[dict]:
-        from agents.core.mcp.client import new_grant_id
-
-        saved = self.saved()
+    def classify(self, saved: list, servers: Iterable[tuple[Any, Any]], keys: Keys,
+                 source: str = SOURCE) -> Iterator[tuple[dict, dict | None]]:
+        """Each server as a line of the report and, for a new one, its row of ``mcp.servers``.
+        *saved* is Nerva's own list. Nothing is written."""
         by_name = {row["name"]: row for row in saved if isinstance(row, dict) and isinstance(row.get("name"), str)}
-        out, fresh, held = [], [], None
-        for place, (raw_name, server) in enumerate(servers.items(), start=1):
+        fresh: set[str] = set()
+        held = None
+        for place, (raw_name, server) in enumerate(servers, start=1):
             label = keys.label(raw_name) or f"server {place}"
             try:
                 if place > MAX_ITEMS:
                     raise _Stays(f"only the first {MAX_ITEMS} are read")
-                row, dropped = server_row(raw_name, server, keys)
+                row, dropped = server_row(raw_name, server, keys, source)
                 name = row["name"]
                 if there := by_name.get(name):
                     same = _same_target(there, row)
-                    out.append(_row(name, "already_there" if same else "conflict",
-                                    "" if same else "Nerva has another server of this name; it was not changed", dropped))
+                    why = "" if same else ("another server of this name comes before it" if name in fresh else
+                                           "Nerva has another server of this name; it was not changed")
+                    yield _row(name, "already_there" if same else "conflict", why, dropped), None
                     continue
                 if len(saved) + len(fresh) >= MAX_SERVERS:
                     raise _Stays(f"Nerva holds {MAX_SERVERS} servers already")
@@ -468,16 +473,27 @@ class ServerImport:
                     raise _Stays("Nerva's encrypted store still holds keys for an earlier server of this name; add a server "
                                  "of that name in the MCP panel and remove it, which deletes them, then import again")
             except _Stays as exc:
-                out.append(_row(label, "left_out", str(exc)))
+                yield _row(label, "left_out", str(exc)), None
                 continue
             by_name[name] = row
-            # H150: a name used before starts clean, whatever was approved for it.
-            fresh.append({**row, "grant_id": new_grant_id()})
-            out.append(_row(name, "would_import" if self.write is None else "imported", "", dropped))
+            fresh.add(name)
+            yield _row(name, "would_import", "", dropped), row
+
+    def run(self, servers: Iterable[tuple[Any, Any]], keys: Keys, source: str = SOURCE) -> list[dict]:
+        from agents.core.mcp.client import new_grant_id
+
+        saved = self.saved()
+        out, fresh = [], []
+        for line, row in self.classify(saved, servers, keys, source):
+            if row is not None and self.write is not None:
+                line["status"] = "imported"
+                # H150: a name used before starts clean, whatever was approved for it.
+                fresh.append({**row, "grant_id": new_grant_id()})
+            out.append(line)
         if fresh and self.write is not None and (problems := self.write([*saved, *fresh])):
-            for row in out:
-                if row["status"] == "imported":
-                    row.update(status="failed", reason="; ".join(problems))
+            for line in out:
+                if line["status"] == "imported":
+                    line.update(status="failed", reason="; ".join(problems))
         return out
 
 
@@ -852,28 +868,30 @@ def _write_servers(rows: list) -> list[str]:
 
 def run(source: Any, data_root: Path, sections: Iterable[str], *, apply: bool) -> dict[str, list[dict]]:
     """The rows of the report for *sections* of one detected install. A plan writes nothing."""
+    from scripts import import_sources
+
     chosen = wanted(sections)
-    if source.source != SOURCE:
-        return {name: [_row(f"of {source.source}", "left_out", "only a Hermes folder is read for these")] for name in chosen}
     _check_store(data_root)
     out: dict[str, list[dict]] = {}
-    unreadable, config = "", {}
+    unreadable, config, servers = "", {}, []
     try:
-        config = _config(source.root)
+        config, servers = import_sources.servers_of(source)
     except ValueError as exc:
         unreadable = str(exc)
-    servers = config.get("mcp_servers")
-    keys = _known_keys(source, config)
+        if source.source == SOURCE:            # its schedules can still be read
+            with contextlib.suppress(ValueError):
+                config = _config(source.root)
+    keys = known_keys(source, config, servers)
     if "mcp" in chosen:
         try:
             if unreadable:
                 raise ValueError(unreadable)
-            if servers is not None and not isinstance(servers, dict):
-                raise ValueError("mcp_servers in config.yaml is not a list of servers by name")
-            out["mcp"] = ServerImport(data_root, write=_write_servers if apply else None).run(servers or {}, keys)
+            out["mcp"] = ServerImport(data_root, write=_write_servers if apply else None).run(servers, keys, source.source)
         except ValueError as exc:
-            out["mcp"] = [_row("config.yaml", "failed", str(exc))]
-    if "schedules" in chosen:
+            out["mcp"] = [_row(SERVER_FILES[source.source], "failed", str(exc))]
+    if "schedules" in chosen and source.source != SOURCE:
+        out["schedules"] = [_row(f"of {source.source}", "left_out", "only a Hermes folder is read for these")]
+    elif "schedules" in chosen:
         zone_name = config.get("timezone")
         try:
             out["schedules"] = import_jobs(_jobs(source.root), keys, data_root, zone=_zone(not apply), apply=apply,
@@ -920,14 +938,14 @@ def left_line(reports: list[dict]) -> str:
 
 def count(source: Any) -> dict[str, int]:
     """How many servers and schedules an install has, for :func:`left_line`."""
+    from scripts import import_sources
+
     out = dict.fromkeys(SECTIONS, 0)
-    if source.source != SOURCE:
-        return out
     with contextlib.suppress(ValueError):
-        servers = _config(source.root).get("mcp_servers")
-        out["mcp"] = len(servers) if isinstance(servers, dict) else 0
-    with contextlib.suppress(ValueError):
-        out["schedules"] = len(_jobs(source.root))
+        out["mcp"] = len(import_sources.servers_of(source)[1])
+    if source.source == SOURCE:
+        with contextlib.suppress(ValueError):
+            out["schedules"] = len(_jobs(source.root))
     return out
 
 

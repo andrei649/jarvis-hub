@@ -312,6 +312,7 @@ const SPEC: readonly AreaSpec[] = [
         panel('mesh-peers', 'Mesh peers', 'Noduri mesh', MORE),
         panel('satellites', 'Satellites', 'Sateliți', MORE),
         panel('device-sync', 'Device sync', 'Sincronizare dispozitive'),
+        panel('migration', 'Move in', 'Mutare', { aliases: ['Import from Hermes', 'Import from Claude Code', 'Import from Codex', 'Migration'] }),
       ] },
       { id: 'tools', en: 'Tools and feeds', ro: 'Unelte și fluxuri', pages: [
         panel('mcp', 'MCP servers', 'Servere MCP'),

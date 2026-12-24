@@ -1078,6 +1078,30 @@ class MemoryProposalStore(JsonStore):
                 closed += 1
         return closed
 
+    def withdraw_import(self, proposal_id: str, queue: Any) -> str:
+        """The import that asked *proposal_id* is being undone (H642): a proposal nobody has
+        decided is closed with its card. Its status afterwards; ``applying`` when the owner's
+        yes is still being carried out. Blocking."""
+        with self._apply_lock:
+            rec = self.get(proposal_id)
+            if rec is None:
+                return ""
+            if rec["status"] == STATUS_PENDING:
+                item = _card(queue, rec.get("card"))
+                if item is not None and item.get("status") != "pending":
+                    return STATUS_APPLYING          # decided, and not settled yet
+                if item is not None:
+                    _withdraw(queue, rec["card"], "superseded")
+                self._mark(proposal_id, STATUS_EXPIRED)
+                return STATUS_EXPIRED
+            return str(rec["status"])
+
+    def import_taken_out(self, proposal_id: str) -> None:
+        """What an approved import saved was taken out again (H642): its line is undecided, so
+        the same line can be imported and asked about once more."""
+        with self._apply_lock:
+            self._mark(proposal_id, STATUS_EXPIRED)
+
     def _superseded_by(self, proposal_id: str) -> dict | None:
         """The proposal that took over the rows of *proposal_id* when more were found."""
         with self._lock:
