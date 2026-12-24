@@ -47,6 +47,7 @@ export function ReleaseAdvisories({ value, reload }) {
     </div>
     <p style={meta}>
       {checked > 0 && `Checked against the ${checked} incident${checked === 1 ? '' : 's'} this version of Nerva knows, without the network. `}
+      An MCP command that names no exact version is not judged.{' '}
       Other known vulnerabilities: run <span style={mono}>nerva security audit</span>.
     </p>
     {!clean && (errors > 0 || !hits.length) && <div role="alert" style={{ ...meta, color: 'var(--amber)' }}>

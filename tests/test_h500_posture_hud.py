@@ -148,6 +148,12 @@ def test_two_acknowledgements_at_once_are_both_kept(box):
     "uvx --with=LiteLLM==1.82.7 some-server==1.0",
     "/usr/local/bin/uv run --with litellm==1.82.7 server.py",
     "uvx --from https://files.example/litellm-1.82.7-py3-none-any.whl litellm",
+    "uvx litellm==1.82.7 --root /srv/npm",                 # a folder is not the launcher
+    "uvx --directory /work/yarn litellm@1.82.7",
+    "uvx --with litellm==1.82.7 mcp-proxy npx -y @acme/server@1.0.0",
+    'uvx "litellm"==1.82.7',                                # read as it is run: quotes joined
+    "uvx litellm==v1.82.7",
+    "uvx -wlitellm==1.82.7 some-server",
 ])
 def test_a_recorded_release_pinned_by_an_mcp_server_is_warned_like_an_installed_one(box, command):
     box.servers(("office tools", command))
@@ -163,6 +169,7 @@ def test_a_recorded_release_pinned_by_an_mcp_server_is_warned_like_an_installed_
 @pytest.mark.parametrize("command", [
     "uvx litellm==1.82.9", "uvx litellm", "uvx litellm@latest", "uvx not-litellm==1.82.7",
     "uvx litellm-extras==1.82.7", "npx -y litellm@1.82.7", "npx -y @acme/litellm@1.82.7", "uvx litellm==1.82.70",
+    "cmd /c npx.cmd -y litellm@1.82.7",
 ])
 def test_another_release_or_another_package_is_not_a_hit(box, command):
     box.servers(("tools", command))

@@ -68,6 +68,7 @@ describe('PosturePanel — known-compromised releases', () => {
     expect(view.getByText('none found')).toBeTruthy();
     expect(view.queryByRole('alert')).toBeNull();
     expect(view.getByText(/Checked against the 2 incidents/)).toBeTruthy();
+    expect(view.getByText(/names no exact version is not judged/)).toBeTruthy();
   });
 
   it.each([

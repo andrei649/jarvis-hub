@@ -881,26 +881,36 @@ def detect_compromised(
     return hits, errors
 
 
-#: Launchers whose package names are npm's: the catalogue records PyPI releases only.
+#: Launchers whose package names are npm's (the catalogue records PyPI releases only), and
+#: the ones that take a PyPI package as ``name@version``.
 _NPM_LAUNCHERS = frozenset({"npx", "npm", "pnpm", "pnpx", "yarn", "bun", "bunx"})
-_PIN_VERSION = r"[0-9][A-Za-z0-9._+!]*"
+_PYPI_LAUNCHERS = frozenset({"uv", "uvx", "pipx"})
+_PIN_VERSION = r"v?[0-9][A-Za-z0-9._+!]*"
+
+
+def _names_npm_package(before: str) -> bool:
+    """Whether a package named after *before* in a command is npm's: an npm launcher comes
+    before it and no PyPI one does. In doubt it is PyPI's, so the owner is warned."""
+    words = {re.sub(r"\.(?:cmd|exe)$", "", PurePath(word.replace("\\", "/")).name.lower())
+             for word in before.split()}
+    return bool(words & _NPM_LAUNCHERS) and not words & _PYPI_LAUNCHERS
 
 
 def _recorded_pins(command: str, catalog: Sequence[Advisory]) -> list[tuple[Advisory, str, str]]:
     """Recorded releases named exactly in one MCP command, whatever launches it: ``name==1.2``
-    or uvx's ``name@1.2``, with or without extras, or a wheel or source archive of that release."""
-    launchers = {re.sub(r"\.(?:cmd|exe)$", "", PurePath(word.strip("\"'").replace("\\", "/")).name.lower())
-                 for word in command.split()}
-    if launchers & _NPM_LAUNCHERS:
-        return []
+    or uvx's ``name@1.2``, with or without extras, or a wheel or source archive of that release.
+    ``==`` and a wheel are never npm's; the other forms are PyPI's unless npm launches them."""
+    command = re.sub("[\"']", "", command)            # as the launcher receives it
     found = []
     for advisory in catalog:
         for package, versions in advisory.compromised:
             name = r"[-_.]+".join(re.escape(part) for part in canonicalize_name(package).split("-"))
-            pins = re.findall(rf"(?<![A-Za-z0-9._/@-]){name}(?:\[[^\]]*\])?\s*(?:===?|@)\s*({_PIN_VERSION})",
-                              command, re.IGNORECASE)
-            pins += re.findall(rf"(?<![A-Za-z0-9._-]){name}-({_PIN_VERSION}?)(?:-[^/\s]*\.whl|\.tar\.gz|\.zip)",
-                               command, re.IGNORECASE)
+            named = [*re.finditer(rf"(?:(?<=\s-w)|(?<![A-Za-z0-9._/@-])){name}(?:\[[^\[\]]*\])?\s*(===?|@)\s*"
+                                  rf"({_PIN_VERSION})", command, re.IGNORECASE),
+                     *re.finditer(rf"(?<![A-Za-z0-9._-]){name}(-)({_PIN_VERSION}?)(?:-[^/\s]*\.whl|\.tar\.gz|\.zip)",
+                                  command, re.IGNORECASE)]
+            pins = [pin[2] for pin in named if pin[1].startswith("==") or pin[0].lower().endswith(".whl")
+                    or not _names_npm_package(command[:pin.start()])]
             found += [(advisory, canonicalize_name(package), version) for version in versions
                       if any(_same_release(pin, version) for pin in pins)]
     return found
