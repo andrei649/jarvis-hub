@@ -28,7 +28,7 @@ import base64
 import binascii
 import json
 import re
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from functools import lru_cache
 from typing import Any, NamedTuple
 
@@ -395,8 +395,8 @@ class _Walk:
                               else Place(start, end, _FIELD_MASK, '"'))
 
 
-def _json_places(text: str) -> list[Place] | None:
-    """:func:`find_credentials` for a JSON text; None for any other."""
+def _json_walk(text: str) -> _Walk | None:
+    """The strings and the named values of a JSON text; None for any other text."""
     if not _like_json(text):
         return None
     try:
@@ -410,7 +410,16 @@ def _json_places(text: str) -> list[Place] | None:
         walk.walk(value)
     except RecursionError:
         raise _TooDeep from None
-    found = [place for place in walk.named if text[place.start:place.end] != place.mask]
+    walk.named = [place for place in walk.named if text[place.start:place.end] != place.mask]
+    return walk
+
+
+def _json_places(text: str) -> list[Place] | None:
+    """:func:`find_credentials` for a JSON text; None for any other."""
+    walk = _json_walk(text)
+    if walk is None:
+        return None
+    found = walk.named
     masked = shown_each([string for _, string in walk.strings])
     for (start, string), shown in zip(walk.strings, masked, strict=True):
         if shown == string:
@@ -474,8 +483,23 @@ def shown_each(texts: Sequence[str]) -> list[str]:
     return out
 
 
-def holds_credential(texts: Sequence[str]) -> bool:
-    return shown_each(texts) != list(texts)
+def holds_credential(texts: Iterable[str]) -> bool:
+    """Whether :func:`scrub_stored_text` changes one of *texts*. Their strings are read together, those of
+    several JSON texts too: a store asks once for a batch of rows, not once for each."""
+    together: dict[str, None] = {}
+    for text in dict.fromkeys(texts):
+        try:
+            walk = _json_walk(text)
+        except Exception:                   # shown_each reads it by itself, and withholds it when it cannot
+            walk = None
+        if walk is None:
+            together[text] = None
+        elif walk.named:
+            return True
+        else:
+            together.update(dict.fromkeys(string for _, string in walk.strings))
+    read = list(together)
+    return shown_each(read) != read
 
 
 def replace_places(text: str, places: Sequence[Place], put: Callable[[str, Place], str]) -> str:

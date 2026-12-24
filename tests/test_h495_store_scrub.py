@@ -29,8 +29,8 @@ from fastapi.testclient import TestClient
 
 from agents.core import settings_db
 from agents.core.persistence import JsonStore
-from agents.core.security import log_redaction, store_seal
-from agents.core.security.store_scrub import scrub_stored_text
+from agents.core.security import log_redaction, store_scrub, store_seal
+from agents.core.security.store_scrub import holds_credential, scrub_stored_text
 from tests.test_h066_chat_edit_permission import Hub, Model
 
 CORE = Path(__file__).resolve().parent.parent / "agents" / "core"
@@ -943,7 +943,7 @@ def _check(text: str) -> None:
             assert "first" in kept and "last" in kept and '"n": 1' in kept, kept      # and nothing else is gone
 
 
-@pytest.mark.parametrize("text", [
+_NO_CREDENTIAL = (
     "token = get_token()", 'os.environ["API_KEY"]', "API_KEY=$KEY", "API_KEY=<your key>", "max_tokens=512",
     "tokens: 12345678", "git push -u origin:main", "rsync -u host:/srv/a1 .", "docker run --user 1000:1000 img", "docker run -u app:app img", "run it with -u 1000:1000",
     "COMPASS=north12", "BYPASS=route66x", "TOKEN: ERC20 standard", "PASS: test_h495_store", "PWD=/home/a1/work",
@@ -951,9 +951,42 @@ def _check(text: str) -> None:
     "the token is **one-use**, expires", "**Password:** **required**", "`token`: `string`", "PASSWORD=`cat /run/secret`",
     '["CF-Access-Client-Secret", "X-Edge"]', '["api_key", "model"]', '{"required": ["token", "channel_name"]}',
     "https://example.com:8080/a@b", "3d8dc3d7ccef58090212ad85f1713657f1fb99aa", "5f2b6c1e-9a47-4d3e-8b21-7c6f0e4d9a12",
-    "/home/a/projects/nerva/agents/core/security/store_seal.py", '{"secret_names": ["openai"], "token_count": 12}'])
+    "/home/a/projects/nerva/agents/core/security/store_seal.py", '{"secret_names": ["openai"], "token_count": 12}')
+
+
+@pytest.mark.parametrize("text", _NO_CREDENTIAL)
 def test_what_is_no_credential_stays_as_it_is(text):
     assert scrub_stored_text(text) == text == store_seal.seal_text(text)
+
+
+def test_a_credential_is_found_among_a_hundred_other_texts_that_are_read_with_it(data):
+    others = [*_NO_CREDENTIAL, *(json.dumps({"path": f"/srv/{n}", "said": [n, "words of it"]}) for n in range(100))]
+    assert holds_credential(others) is False
+    for text in [form.replace("{V}", PLAIN).replace("{bob}", "bob") for form in _FORMS] + list(_WHOLE):
+        for how, written in _written(text).items():
+            assert holds_credential([*others[:60], written, *others[60:]]) is True, (how, written)
+
+
+def test_a_batch_of_rows_is_read_once_and_only_the_row_with_a_credential_is_sealed(data, monkeypatch):
+    """One event writes a row for each of a hundred monitors. A search in each of them took six times as
+    long as the rest of the work."""
+    reads, read = [], store_scrub._read_plain
+    monkeypatch.setattr(store_scrub, "_read_plain",         # the hub of this file has threads that read other texts
+                        lambda text: ("/srv/project-" in text and reads.append(1), read(text))[1])
+    rows = [[n, f"/srv/project-{n}", json.dumps({"said": f"the words of {n}"})] for n in range(450)]
+    with sqlite3.connect(data / "x.db", factory=store_seal.SealedConnection) as conn:
+        conn.execute("CREATE TABLE t (n INTEGER, path TEXT, body TEXT)")
+        conn.executemany("INSERT INTO t VALUES (?,?,?)", (row for row in rows))          # read as they are asked for
+        assert len(reads) <= 3
+        rows[300][2] = json.dumps({"command": QUOTED})
+        conn.execute("DELETE FROM t")
+        conn.executemany("INSERT INTO t VALUES (:n,:path,:body)", [dict(zip(("n", "path", "body"), row, strict=True)) for row in rows])
+        assert conn.execute("SELECT n,path,body FROM t ORDER BY n").fetchall() == [tuple(row) for row in rows]
+    conn.close()
+    with sqlite3.connect(data / "x.db") as conn:                                          # as it is in the file
+        assert [n for n, body in conn.execute("SELECT n,body FROM t") if "[sealed" in body] == [300]
+    conn.close()
+    assert leaks(data) == []
 
 
 def test_sealing_is_exact_whatever_the_text(data):
@@ -1073,7 +1106,8 @@ _WRITES_NO_TEXT = {
         acquisition/store.py plugins/oauth.py secrets.py vault.py""",
     "pictures, sound, video, programs and packages": """agent_card.py artifact_store.py browser_recording.py creative/export_render.py
         creative/video_generation.py mcp/resources.py security/secret_sources/install.py skills/loader.py
-        skills/marketplace.py skills/mutation_ledger.py voice/local_providers.py voice/pipeline.py""",
+        skills/marketplace.py skills/mutation_ledger.py voice/kokoro_local.py voice/local_providers.py
+        voice/pipeline.py""",
     "what comes here is masked already": """day_report.py diagnostic_commands.py session_copy.py""",
     "copies, moves or empties files of the hub as they are": """backup.py data_purge.py memory/vault_sync.py paused_clone.py
         profile_bundle_import.py session_archive.py paths.py""",

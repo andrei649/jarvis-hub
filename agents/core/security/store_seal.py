@@ -31,6 +31,7 @@ import threading
 import time
 import zlib
 from collections.abc import Callable, Iterable, Mapping
+from itertools import chain, islice
 from pathlib import Path
 from typing import Any
 
@@ -222,17 +223,28 @@ def _cell(raw: bytes) -> str:
     return open_text(text) if b"[sealed" in raw else text
 
 
+def _texts(parameters: Any) -> list[str]:
+    values = parameters.values() if isinstance(parameters, Mapping) else parameters or ()
+    return [value for value in values if isinstance(value, str) and len(value) >= 8]
+
+
 def _sealed_parameters(parameters: Any) -> Any:
     if not parameters:
         return parameters
-    values = list(parameters.values() if isinstance(parameters, Mapping) else parameters)
-    texts = [value for value in values if isinstance(value, str) and len(value) >= 8]
-    if not texts:
+    if not isinstance(parameters, Mapping):
+        parameters = tuple(parameters)              # read twice below; it may be read only once
+    if not holds_credential(_texts(parameters)):    # asked once for the whole row
         return parameters
-    if not holds_credential(texts):                 # asked once for the whole row
-        return parameters
+    values = parameters.values() if isinstance(parameters, Mapping) else parameters
     sealed = [seal_text(value) if isinstance(value, str) and len(value) >= 8 else value for value in values]
     return dict(zip(parameters, sealed, strict=True)) if isinstance(parameters, Mapping) else tuple(sealed)
+
+
+def _sealed_rows(rows: Iterable) -> Iterable:
+    """:func:`_sealed_parameters` of each row, asked once for :data:`_TOGETHER` of them."""
+    rows = iter(rows)
+    while batch := [row if isinstance(row, Mapping) else tuple(row) for row in islice(rows, _TOGETHER)]:
+        yield from (map(_sealed_parameters, batch) if holds_credential(chain.from_iterable(map(_texts, batch))) else batch)
 
 
 class _SealedCursor(sqlite3.Cursor):
@@ -240,7 +252,7 @@ class _SealedCursor(sqlite3.Cursor):
         return super().execute(sql, _sealed_parameters(parameters))
 
     def executemany(self, sql: str, rows: Iterable, /) -> sqlite3.Cursor:
-        return super().executemany(sql, (_sealed_parameters(row) for row in rows))
+        return super().executemany(sql, _sealed_rows(rows))
 
 
 class SealedConnection(sqlite3.Connection):
