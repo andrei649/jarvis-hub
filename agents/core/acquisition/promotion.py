@@ -843,6 +843,10 @@ class PromotionBroker:
         if trouble := self.key_trouble(name):
             # No earlier version could be checked either, and the rollback would remove this one.
             raise SigningKeyUnusable(trouble)
+        earlier = self.packages.previous(name)
+        if earlier is not None and not self.packages.signing.verify(earlier.manifest, earlier.signature):
+            raise SigningKeyUnusable(f"the earlier version of {name} was signed with another key and cannot come "
+                                     "back, and nothing was changed; revoke stops the version that is installed now")
         await self._unregister(name)
         self._emit_package("registry.unregistered", current, status="rolling_back")
         prior = self.packages.rollback(name)

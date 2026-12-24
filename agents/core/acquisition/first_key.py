@@ -71,7 +71,12 @@ def make_first_key(signing: ManagedSigningKeyStore, *, providers: Path | None = 
         if signing.trouble() is None:
             return False
         record()
-        signing.provision(key_id="owner", version=1, key=secrets.token_bytes(32))
+        try:
+            signing.provision(key_id="owner", version=1, key=secrets.token_bytes(32))
+        except SigningError as exc:
+            raise SigningError(
+                f"the signing key could not be made: {exc.__cause__ or exc}. Nothing is signed yet, so if the folder "
+                f"{signing.root} is what is damaged, stop the hub, move it away and ask again") from exc
         return True
 
 

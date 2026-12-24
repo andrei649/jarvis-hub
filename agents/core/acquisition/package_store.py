@@ -315,18 +315,23 @@ class AcquiredPackageStore:
                 return None
             return self.rollback(name)
 
-    def rollback(self, name: str) -> AcquiredRecord | None:
+    def previous(self, name: str) -> AcquiredRecord | None:
+        """The earlier version a rollback brings back, checked or not; None when there is none."""
         with self._lock:
-            records = self._load()
-            current = next((row for row in records if row.name == name and row.active), None)
-            prior = next(
+            return next(
                 (
                     row
-                    for row in reversed(records)
+                    for row in reversed(self._load())
                     if row.name == name and not row.active and row.status == "retained"
                 ),
                 None,
             )
+
+    def rollback(self, name: str) -> AcquiredRecord | None:
+        with self._lock:
+            records = self._load()
+            current = next((row for row in records if row.name == name and row.active), None)
+            prior = self.previous(name)
             if prior is None or not self._verify_record(prior):
                 return None
             updated_prior = replace(prior, active=True, status="active")

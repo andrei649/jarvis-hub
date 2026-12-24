@@ -10025,6 +10025,48 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/llm/provider-packages": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Provider Packages Overview
+         * @description What is ready, what waits for the owner and what is installed. With the switch off it
+         *     names the switch and creates nothing.
+         */
+        get: operations["provider_packages_overview_api_llm_provider_packages_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/llm/provider-packages/signing-key": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Provider Packages Signing Key
+         * @description Create this hub's first package-signing key; it stays in the hub, and one that exists is
+         *     never replaced.
+         */
+        post: operations["provider_packages_signing_key_api_llm_provider_packages_signing_key_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/llm/provider-packages/stage": {
         parameters: {
             query?: never;
@@ -10053,7 +10095,11 @@ export interface paths {
         get: operations["provider_packages_inspect_api_llm_provider_packages__artifact_id__get"];
         put?: never;
         post?: never;
-        delete?: never;
+        /**
+         * Provider Packages Discard
+         * @description Forget a signed copy that is not active, with the key saved for it.
+         */
+        delete: operations["provider_packages_discard_api_llm_provider_packages__artifact_id__delete"];
         options?: never;
         head?: never;
         patch?: never;
@@ -26717,7 +26763,7 @@ export interface components {
              * @default user
              * @enum {string}
              */
-            source: "user" | "legacy" | "bundled";
+            source: "user" | "legacy" | "bundled" | "pip";
             /** Profile */
             profile: {
                 [key: string]: unknown;
@@ -45296,6 +45342,46 @@ export interface operations {
             };
         };
     };
+    provider_packages_overview_api_llm_provider_packages_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    provider_packages_signing_key_api_llm_provider_packages_signing_key_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
     provider_packages_stage_api_llm_provider_packages_stage_post: {
         parameters: {
             query?: never;
@@ -45330,6 +45416,37 @@ export interface operations {
         };
     };
     provider_packages_inspect_api_llm_provider_packages__artifact_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                artifact_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    provider_packages_discard_api_llm_provider_packages__artifact_id__delete: {
         parameters: {
             query?: never;
             header?: never;

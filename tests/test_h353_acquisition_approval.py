@@ -579,3 +579,30 @@ def test_a_rollback_without_the_key_deletes_neither_version(hub, how):
     assert hub.runtime.package_store.get(NAME).package_hash == newer
     assert hub.post(f"/api/acquisition/{NAME}/rollback")["status"] == "restored"
     assert hub.call()["result"] == [7, 9]
+
+
+def test_a_rollback_to_a_version_another_key_signed_does_not_remove_the_running_one(hub):
+    hub.post("/api/acquisition/signing-key")
+    assert hub.decide(hub.propose()["proposal_id"])["status"] == "installed"
+    _lose_the_key(hub, LOST[2])
+    hub.boot()
+    hub.source["generate"] = _writes("second")
+    assert hub.decide(hub.propose("order warehouse shipments by weight")["proposal_id"])["status"] == "installed"
+    newer = hub.runtime.package_store.get(NAME).package_hash
+    refused = hub.post(f"/api/acquisition/{NAME}/rollback", status=409)
+    assert refused["reason"] == "signing_store_unavailable" and "signed with another key" in refused["needs"][0]
+    assert hub.runtime.package_store.get(NAME).package_hash == newer and hub.call()["result"] == [7, 9]
+    assert hub.post(f"/api/acquisition/{NAME}/revoke")["status"] == "revoked"
+
+
+def test_a_first_key_that_cannot_be_written_names_the_reason_and_the_folder(hub):
+    hub.post("/api/acquisition/signing-key")
+    signing = hub.home / "acquisition" / "signing"
+    (signing / "keys.enc").unlink()
+    (signing / "key-cipher.json.key").write_text("nerva-wrapped:v1:cut off", encoding="utf-8")
+    hub.boot()
+    refused = hub.post("/api/acquisition/signing-key", status=503)
+    assert "is damaged" in refused["needs"][0] and str(signing) in refused["needs"][0]
+    shutil.rmtree(signing)
+    hub.boot()
+    assert hub.post("/api/acquisition/signing-key") == {"status": "created"}
