@@ -31,7 +31,8 @@ from agents.core.skills import transfer
 from agents.core.skills.package_scan import ScanStore
 
 USER, ADMIN = "user-gate-for-tests", "admin-gate-for-tests"
-DEVICE_KEY, ORG_KEY = "one owner, two hubs", "a key the whole team holds"
+# Ready-made keys: a passphrase costs a third of a second to stretch, for every hub of every test.
+DEVICE_KEY, ORG_KEY = (base64.urlsafe_b64encode(name * 32).decode() for name in (b"d", b"o"))
 SKILL = "---\nname: {name}\ndescription: Turns notes into a brief\nversion: 1.2.0\nlicense: MIT\n---\n\nRead the notes.\n"
 
 
@@ -263,6 +264,26 @@ def test_a_key_written_as_a_plain_setting_keeps_its_skill_here(hubs):
         desk.write(f"set-{n}", {"SKILL.md": SKILL.format(name=f"set-{n}"), "run.sh": f"# run\n{start}{'A1b2C3d4E5f6G7h8' * 2}\n"})
         said = desk.ok("PUT", f"/api/sync/skills/set-{n}", {"enabled": True})
         assert "run.sh line 2" in said.get("warning", ""), start
+
+
+@pytest.mark.parametrize("encoding", ["utf-16", "utf-16-le", "cp1252"])
+def test_a_key_in_a_file_that_is_not_utf_8_keeps_its_skill_here(hubs, encoding):
+    desk, _laptop = hubs
+    text = "# caf\u00e9\n$env:SAMPLE_API_KEY = '" + "A1b2C3d4E5f6G7h8" * 2 + "'\n"
+    desk.write("set-up", {"SKILL.md": SKILL.format(name="set-up"), "run.ps1": text.encode(encoding)})
+    said = desk.ok("PUT", "/api/sync/skills/set-up", {"enabled": True})
+    assert "run.ps1 line 2" in said.get("warning", "")
+
+
+def test_a_key_in_a_file_name_or_in_the_recorded_source_keeps_its_skill_here(hubs):
+    desk, _laptop = hubs
+    key = "ghp_" + "A1b2C3d4" * 5
+    record = {"imported": True, "source_repository": f"https://x:{key}@example.com/team/skills"}
+    for folder, extra in (("in-name", {f"docs/{key}.md": "x\n"}), ("in-source", {"manifest.json": json.dumps(record)})):
+        desk.write(folder, {"SKILL.md": SKILL.format(name=folder), **extra})
+        said = desk.ok("PUT", f"/api/sync/skills/{folder}", {"enabled": True})
+        assert "looks like a key" in said.get("warning", "") and key not in str(said)
+    assert key not in str(desk.push()["skills_left_out"])
 
 
 def test_the_import_record_with_this_computers_folders_stays_here_and_its_public_source_travels(hubs):
@@ -745,14 +766,66 @@ def test_leaving_the_organisation_forgets_its_key_and_what_was_shared(team):
     assert desk.ok("GET", "/api/sync")["org"]["skills"] == []
 
 
-def test_leaving_says_when_the_mirror_could_not_take_back_what_was_proposed(team):
+@pytest.mark.parametrize("gone", ["a file", "missing", "sync off"])
+def test_leaving_says_when_the_mirror_could_not_take_back_what_was_proposed(team, monkeypatch, gone):
     desk, _laptop, mirror = team
     propose(desk)
-    mirror.rename(mirror.with_name("away"))
-    mirror.write_text("not a folder", encoding="utf-8")
+    if gone == "sync off":
+        monkeypatch.setenv("JARVIS_E2E_SYNC", "0")
+    else:
+        mirror.rename(mirror.with_name("away"))
+    if gone == "a file":
+        mirror.write_text("not a folder", encoding="utf-8")
     left = desk.ok("DELETE", "/api/sync/org")
     assert left["ok"] is True and "still" in left["warning"]
+    assert gone != "missing" or not mirror.exists()                # no look-alike in place of the real one
     assert desk.ok("GET", "/api/sync")["org"] is None
+
+
+def test_a_skill_no_longer_proposed_is_taken_back_on_leaving_even_without_another_push(team):
+    desk, laptop, _mirror = team
+    propose(desk)
+    desk.ok("PUT", "/api/sync/org/skills/team-brief", {"enabled": False})
+    desk.start()
+    assert "warning" not in desk.ok("DELETE", "/api/sync/org")
+    laptop.pull()
+    assert laptop.offers() == []
+
+
+def test_joining_another_organisation_takes_back_what_the_first_one_was_offered(team, tmp_path):
+    desk, laptop, mirror = team
+    other = tmp_path / "other-mirror"
+    other.mkdir()
+    join = {"name": "Other Team", "author": "Ops Desk", "key": "another key for another team", "folder": str(other)}
+    propose(desk)
+    assert "warning" not in desk.ok("PUT", "/api/sync/org", join)
+    laptop.pull()
+    assert laptop.offers() == []
+    propose(desk)
+    other.rename(other.with_name("away"))
+    back = desk.ok("PUT", "/api/sync/org", {**join, "name": "Example Team", "key": ORG_KEY, "folder": str(mirror)})
+    assert "Other Team" in back["warning"] and "still" in back["warning"]
+
+
+def test_a_mirror_that_moves_is_emptied_at_its_old_address_and_the_proposal_goes_on(team, tmp_path):
+    desk, laptop, _mirror = team
+    moved = tmp_path / "moved-mirror"
+    moved.mkdir()
+    propose(desk)
+    back = desk.ok("PUT", "/api/sync/org", {"name": "Example Team", "author": "Ops Desk", "key": ORG_KEY, "folder": str(moved)})
+    assert "warning" not in back and back["org"]["skills"] == ["team-brief"]
+    laptop.pull()                                                  # still reads the old address
+    assert laptop.offers() == []
+    assert [s["skill"] for s in desk.push()["org"]["skills"]] == ["team-brief"] and len(list(moved.iterdir())) == 1
+
+
+def test_a_mirror_folder_that_is_not_there_is_a_failure_and_not_an_empty_mirror(team):
+    desk, laptop, mirror = team
+    propose(desk)
+    mirror.rename(mirror.with_name("away"))
+    assert desk.push()["org"]["ok"] is False and not mirror.exists()
+    pulled = laptop.pull()
+    assert pulled["ok"] is False and pulled["org"]["unreached"] == ["Example Team"]
 
 
 def test_the_mirror_works_for_a_hub_that_has_no_device_key(team, monkeypatch):
@@ -820,6 +893,9 @@ def test_an_organisations_mirror_can_be_a_hub_that_asks_for_its_token(hubs, serv
     now = laptop.ok("POST", "/api/sync/now")                      # with no device key at all
     assert now["pull"]["org"]["offers"][0]["status"] == "offered"
     assert [o["label"] for o in laptop.offers()] == ["[org-shared: by Ops Desk]"]
+    assert sync.leave_org() == {"ok": True}                       # and the hub gives back what was proposed
+    laptop.enter()
+    assert [m["count"] for m in laptop.orch.e2e_sync.list_peer_manifests() if m["entries"]] == []
 
 
 def test_a_skill_reaches_another_hub_over_http_with_that_hubs_user_token(hubs, server, monkeypatch):

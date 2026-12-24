@@ -56,11 +56,14 @@ member gave: anyone who holds the organisation's key can write any name.
   A replaced skill is copied to `skill-update-backups` first. The change is in the skill ledger
   too, where it can be undone; what comes back may wait for your review again.
 - Not sent: a skill that waits for your own review, one over 1 MB or 200 files, and one where a
-  file holds something that looks like a key. The push names each and the reason.
+  file, a file name or the recorded source holds something that looks like a key. The push names each
+  and the reason.
 - A decision is about the skill's content in that folder: the same skill is not offered again when it
   comes over the other way, your devices or the organisation.
 - Turning a share off stops further sending. It does not remove the skill from a hub that
   already installed it.
+- `nerva sync org-leave`, or joining another organisation, takes back what you proposed. When the
+  mirror cannot be reached, or sync is off, the reply says that it is still there.
 - A received skill you edited stays as you left it: only another version is offered again.
 - `nerva skills snapshot export` is something else: it writes a list of your catalog and tap
   skills and your taps to a file. It does not carry a skill you wrote yourself; sharing does.

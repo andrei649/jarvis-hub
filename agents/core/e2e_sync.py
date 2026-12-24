@@ -173,10 +173,16 @@ class DirectorySyncTransport:
 
     name = "directory"
 
-    def __init__(self, spool_dir: str | Path) -> None:
+    def __init__(self, spool_dir: str | Path, *, owner: str = "") -> None:
+        """``owner`` names whose folder it is when it is not this hub's to make: one that is
+        missing is then out of reach, not empty."""
         self.spool_dir = Path(spool_dir)
+        self.owner = owner
+        self.unreached: list[str] = []
 
     def send_manifest(self, manifest: dict[str, Any]) -> dict[str, Any]:
+        if self.owner and not self.spool_dir.is_dir():
+            return {"ok": False, "transport": self.name, "errors": [f"the shared folder of {self.owner} is not there"]}
         safe_dev = _DEVICE_ID_SAFE_RE.sub("_", str(manifest.get("device") or "device"))[:64] or "device"
         target = self.spool_dir / f"manifest_{safe_dev}.json"
         try:
@@ -186,7 +192,10 @@ class DirectorySyncTransport:
         return {"ok": True, "transport": self.name, "path": str(target)}
 
     def fetch_manifests(self, *, exclude_device: str = "") -> list[dict[str, Any]]:
+        self.unreached = []
         if not self.spool_dir.is_dir():
+            if self.owner:
+                self.unreached.append(self.owner)
             return []
         out: list[dict[str, Any]] = []
         for candidate in sorted(self.spool_dir.glob("manifest_*.json")):
@@ -223,7 +232,7 @@ class HttpPeerSyncTransport:
         self._requester = requester
         self._token_of = token_of or (lambda _peer_id: "")
 
-    def _default_request(
+    def _default_request(  # nosec B107 - empty means that hub asks for no token
         self, method: str, url: str, body: Optional[dict[str, Any]] = None, token: str = ""
     ) -> dict[str, Any]:
         import asyncio
@@ -412,7 +421,7 @@ class E2ESync:
         self._former_device_id = str(doc.get("former_device_id") or "")
         org = doc.get("org")
         if isinstance(org, dict) and isinstance(org.get("name"), str) and isinstance(org.get("member"), str):
-            self._org = {key: str(org.get(key) or "") for key in ("name", "author", "member", "folder", "url")}
+            self._org = {key: str(org.get(key) or "") for key in ("name", "author", "member", "folder", "url", "proposed")}
             self._org_skills = {str(slug) for slug in doc.get("org_skills") or []
                                 if transfer.FOLDER.match(str(slug))}
         if isinstance(doc.get("last_push_at"), (int, float)):
@@ -568,7 +577,8 @@ class E2ESync:
         slug = (skill_name or "").strip().lower()
         return self._skill_policies.get(slug, True)
 
-    def add_peer(self, peer_id: str, url: str, label: str = "", token: str = "") -> dict[str, Any]:
+    def add_peer(  # nosec B107 - empty means that hub asks for no token
+            self, peer_id: str, url: str, label: str = "", token: str = "") -> dict[str, Any]:
         """``token`` is the other hub's user token, kept in the secret store. Without one, the
         token given earlier stays only while the address does."""
         pid = (peer_id or "").strip()[:64]
@@ -648,33 +658,41 @@ class E2ESync:
             spool = env_str(_ENV_SPOOL).strip()
             if spool and Path(spool).resolve() == Path(folder).resolve():
                 raise E2ESyncError("that folder already carries your own devices' sync; use another one")
+        same = self._org.get("name") == clean_name
+        moved = bool(self._org) and not (same and (self._org["folder"], self._org["url"]) == (folder, url))
+        warning = self._take_back() if moved else ""      # at the address it was sent to
         self._store().set(_ORG_KEY, key)
         if token:
             self._store().set(_ORG_TOKEN, token)
         else:
             self._forget(_ORG_TOKEN)
         with self._lock:
-            same = self._org.get("name") == clean_name
             self._org = {"name": clean_name, "author": clean_author, "folder": folder, "url": url,
-                         "member": self._org["member"] if same else uuid.uuid4().hex[:16]}
+                         "member": self._org["member"] if same else uuid.uuid4().hex[:16],
+                         "proposed": self._org["proposed"] if same and not moved else ""}
             if not same:
-                self._org_skills = set()     # what was shared with another organisation stays there
+                self._org_skills = set()     # what was named for one organisation is not for the next
             self._save_state()
         self._refresh_reach()
-        return {"ok": True, "org": self.org_status()}
+        return {"ok": True, "org": self.org_status(), **({"warning": warning} if warning else {})}
+
+    def _take_back(self) -> str:
+        """Withdraw everything this member has in the mirror; "" or why it is still there."""
+        if not self._org.get("proposed"):
+            return ""
+        why = "encrypted sync is switched off"
+        if sync_enabled():
+            if self._push_org(withdraw=True)["ok"]:
+                return ""
+            why = "it could not be reached, or did not take the change"
+        logger.warning("what this hub proposed to an organisation could not be taken back from its mirror")
+        return f"what you proposed to {self._org['name']} is still in its mirror: {why}"
 
     def leave_org(self) -> dict[str, Any]:
         if not self._org:
             return {"ok": False}
-        out: dict[str, Any] = {"ok": True}
-        if sync_enabled() and self._org_skills:
-            # What this member proposed is taken back; if the mirror is out of reach it stays there.
-            with self._lock:
-                self._org_skills = set()
-            if not self._push_org()["ok"]:
-                logger.warning("the organisation's mirror could not be reached to take back what was proposed")
-                out["warning"] = ("left the organisation; its mirror could not be reached, so what you proposed "
-                                  "is still in it")
+        warning = self._take_back()
+        out: dict[str, Any] = {"ok": True, **({"warning": f"left the organisation; {warning}"} if warning else {})}
         self._forget(_ORG_KEY)
         self._forget(_ORG_TOKEN)
         with self._lock:
@@ -712,24 +730,36 @@ class E2ESync:
 
     def _org_transport(self) -> SyncTransport:
         if self._org["folder"]:
-            return DirectorySyncTransport(self._org["folder"])
+            return DirectorySyncTransport(self._org["folder"], owner=self._org["name"])
         return HttpPeerSyncTransport(
             peers_provider=lambda: [{"peer_id": self._org["name"], "url": self._org["url"]}],
             requester=self._peer_requester, token_of=lambda _peer_id: self._secret(_ORG_TOKEN))
 
-    def _push_org(self) -> dict[str, Any]:
+    def _push_org(self, *, withdraw: bool = False) -> dict[str, Any]:
         cipher = self._org_fernet()
-        if cipher is None:
+        if cipher is None and not withdraw:       # an empty list needs no key
             return {"ok": False, "reason": "org_key_missing", "skills": [], "left_out": []}
         # An author the skill already has stays its author; the rest carry this member's name.
         entries, sent, left_out = self._skill_entries(
-            sorted(self._org_skills), cipher, {"device_id": self._org["member"], "device_label": self._org["author"]},
+            [] if withdraw else sorted(self._org_skills), cipher,
+            {"device_id": self._org["member"], "device_label": self._org["author"]},
             author=self._org["author"], outer=f"org-{self._org['member']}")
         manifest = {"enabled": True, "device": f"org-{self._org['member']}", "kind": "org_skills",
                     "count": len(entries), "entries": entries,
                     "digest": hashlib.sha256("".join(e["ct"] for e in entries).encode("ascii")).hexdigest()}
+        if entries:
+            self._note_proposed("yes")            # before it is sent: a reply that gets lost is no proof it was not
         delivery = self._org_transport().send_manifest(manifest)
+        if not entries and delivery.get("ok"):
+            self._note_proposed("")
         return {"ok": bool(delivery.get("ok")), "skills": sent, "left_out": left_out, "delivery": delivery}
+
+    def _note_proposed(self, state: str) -> None:
+        """Whether the mirror may hold something of this member's: leaving takes it back."""
+        with self._lock:
+            if self._org and self._org.get("proposed") != state:
+                self._org["proposed"] = state
+                self._save_state()
 
     def _pull_org(self) -> dict[str, Any]:
         cipher = self._org_fernet()

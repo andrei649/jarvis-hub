@@ -183,10 +183,8 @@ def _credential_at(name: str, content: bytes) -> str:
     leaf, shown = name.rsplit("/", 1)[-1], label(name, 200)
     if (_ENV_FILE.match(leaf) and not leaf.lower().endswith((".example", ".sample"))) or _KEY_FILE.match(leaf):
         return shown
-    try:
-        text = _NOT_A_KEY.sub("", content.decode("utf-8"))
-    except UnicodeDecodeError:
-        return ""
+    # Whatever the encoding, a key is plain ASCII: UTF-16 puts a zero byte beside each letter.
+    text = _NOT_A_KEY.sub("", content.replace(b"\0", b"").decode("utf-8", "replace"))
     if not _holds_key(text):
         return ""
     line = next((n for n, row in enumerate(text.split("\n"), 1) if _holds_key(row)), 0)
@@ -226,6 +224,10 @@ def pack(folder: Path) -> Package:
         raise TransferRefused("invalid_skill_md", "its SKILL.md is not valid", status=422) from exc
     _check_paths(files)
     held = next(filter(None, (_credential_at(name, files[name]) for name in sorted(files))), "")
+    if any(map(_holds_key, provenance.values())):
+        held = "the recorded source"
+    if any(map(_holds_key, files)):
+        held = "a file name"                    # first: any other answer would repeat that name
     if held:
         raise TransferRefused("holds_credential", f"{held} holds something that looks like a key or password; take it "
                                                   "out, or write a placeholder such as <your key>, to share the skill")
