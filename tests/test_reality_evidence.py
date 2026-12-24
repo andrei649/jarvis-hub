@@ -535,6 +535,8 @@ assert refused(lambda: sqlite3.connect(address.replace("file://", "file://localh
 assert refused(lambda: os.link(db, os.path.join({str(scratch)!r}, "second-name")))
 for linked in {linked!r}:               # a file reached through a linked folder
     assert refused(lambda: open(os.path.join(linked, "settings.db"))), linked
+os.chdir({str(daily)!r})
+assert not refused(lambda: open(os.path.join({str(scratch)!r}, "mine"), "r").close())   # "r" is no path
 assert refused(lambda: socket.create_connection(("192.0.2.7", 80), 0.1))
 assert refused(lambda: socket.getaddrinfo("models.example.com", 80))
 """

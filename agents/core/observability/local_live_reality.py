@@ -115,6 +115,7 @@ class Isolation:
     _FILES = frozenset({"open", "sqlite3.connect", "os.listdir", "os.scandir", "os.mkdir",
                         "os.remove", "os.rename", "os.rmdir", "os.truncate", "os.link",
                         "os.symlink", "os.chmod"})
+    _TWO_FILES = frozenset({"os.rename", "os.link", "os.symlink"})     # elsewhere the second is a mode
 
     def __init__(self, protected: Iterable, allowed: Iterable) -> None:
         self._protected = {name for path in protected for name in _spellings(path)}
@@ -126,7 +127,7 @@ class Isolation:
 
     def _hook(self, event: str, args: tuple) -> None:
         if event in self._FILES:
-            if any(self._is_protected(arg) for arg in args[:2]):
+            if any(self._is_protected(arg) for arg in args[:2 if event in self._TWO_FILES else 1]):
                 self.opened += 1
                 raise PermissionError("the reality case may not open the hub's data")
         elif event == "socket.connect":
