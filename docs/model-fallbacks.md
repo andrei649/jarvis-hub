@@ -9,6 +9,7 @@ the hub. Providers without a key are named on their own line.
 ```bash
 nerva model            # list
 nerva model --pick     # choose one
+nerva model --find NAME                   # which providers serve a model
 nerva model --try PROVIDER MODEL          # what choosing it would do; sends nothing
 nerva model --try PROVIDER MODEL --send   # the same, with one real test message
 nerva model --measure MODEL   # check a local model: context, memory, speed
@@ -23,6 +24,38 @@ with it and what the provider answered. Where no chat could go, nothing is sent.
 Your own endpoints, signed packages and the ChatGPT plan are checked after you
 activate or choose them, with the test message on the Integrations page.
 
+### Names instead of IDs
+
+Every provider writes the same model another way. The hub has a list of the models
+of its cloud providers, so you can use the name you know:
+
+```bash
+nerva model --find "opus 5.5"          # the model, and each provider's ID, limits and list price for it
+nerva model --find openrouter:glm      # only at one provider
+nerva model --try claude opus          # the newest released Opus, at Anthropic
+nerva model --refresh-catalog          # read the public list at models.dev once
+```
+
+- A model's own name means that model. A family's name ("opus", "qwen-max") means its
+  newest released model: not a preview, not one its maker retired, and not a special
+  version such as "fast". A name that fits several models is answered with their IDs.
+- Providers have names too: `claude`, `kimi`, `glm`, `qwen`, `hf`. Each means one provider.
+- A choice is always of one exact model. `--pick` shows the ID that a name means before
+  you accept it. The Integrations page puts the ID in the field and waits for you to
+  press the button again. `/model anthropic:opus` answers with the ID it chose.
+- The settings `llm.compatible_model`, `llm.claude_model` and `llm.gemini_model`, the
+  fallback rows and a job's own model take the exact ID.
+- An ID the list does not have is sent as you typed it. Providers add models first. So is
+  every ID for a provider you pointed at your own address (`OPENROUTER_BASE_URL`).
+
+The list comes with Nerva and works without a network. It is a copy of
+[models.dev](https://models.dev) (MIT license) for the providers Nerva knows, and shows
+its date. The hub never updates it by itself: `--refresh-catalog`, or the button under
+**Find a model** on the Integrations page, reads the public list once and sends nothing of
+yours. A list that arrives damaged or without Nerva's providers is not used. A provider
+that is missing there, has another address or lost most of its models keeps the rows it
+had. Prices in it are list prices to compare with. What a chat cost is counted separately.
+
 A built-in provider also has a row marked `(type a model ID)`. Gemini, xAI and
 OpenAI Responses accept only the listed models. The command shows the
 destination host and the provider's data policy, and writes only after you type
@@ -33,6 +66,12 @@ the next turn.
 When the chosen provider has no key, a chat that goes to a cloud is answered by
 Gemini if that has one. With DeepInfra, the ChatGPT plan or a provider this build
 does not know, the message is refused instead.
+
+Ramp Router (`router`) and Tencent TokenPlan (`tencent-tokenplan`) are off until you save
+a key for them, and choosing one asks you to accept that its data handling and prices are
+not verified. Ramp Router has other models for each account: after "test" on the
+Integrations page the first of them are offered, with the efforts the account's list names.
+Until that list was read, a message to it carries no reasoning effort.
 
 Gemini and Claude each keep their own model setting. Every other built-in
 provider uses the compatible route, which replaces an active custom endpoint or

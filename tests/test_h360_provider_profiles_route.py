@@ -100,7 +100,8 @@ async def test_a_declared_provider_is_set_up_checked_chosen_and_answers_chats_by
     # The model picker offers it with its address, and writes the choice.
     view = (await hub.app.get("/api/admin/llm/builtin-models")).json()
     offered = next(row for row in view["providers"] if row["provider"] == ACME)
-    assert offered["configured"] is True and [m["model"] for m in offered["models"]] == [LARGE]
+    # The declared model first, then what the account's own list named when the key was tested (H680).
+    assert offered["configured"] is True and [m["model"] for m in offered["models"]] == [LARGE, MODEL]
     chosen = await hub.app.put("/api/admin/llm/builtin-models", json={
         "revision": view["revision"], "provider": ACME, "model": LARGE, "confirm_expensive": True})
     assert chosen.status_code == 200, chosen.text

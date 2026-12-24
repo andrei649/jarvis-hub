@@ -270,10 +270,22 @@ async def _send(profile: ProviderProfile, key: str, environ, client_factory) -> 
     except Exception:
         logger.warning("provider probe for %s failed", profile.id, exc_info=False)
         return _result(profile, "error")
+    if check is None and verdict == "ok" and not _owner_set_host(profile, url):
+        # H680: the account's own models (and what they take), read here and nowhere else.
+        await _keep_list(profile, key, response)
     counted = _count(response) if check is None and verdict in ("ok", "not_proven") else None
     result = _result(profile, verdict, status=response.status_code, models=counted)
     # A gateway too busy to answer the read without a key may answer it next time.
     return result if lasting else {**result, "_ttl": TRANSIENT_TTL_SECONDS}
+
+
+async def _keep_list(profile: ProviderProfile, key: str, response: httpx.Response) -> None:
+    from . import live_models
+
+    try:
+        await asyncio.to_thread(live_models.keep_listing, profile.id, key, response.json())
+    except ValueError:
+        logger.info("the model list of %s is not JSON", profile.id)
 
 
 def _list_beside(provider: str, request_url: str) -> str:

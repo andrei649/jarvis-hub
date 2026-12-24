@@ -60,6 +60,21 @@ async def _local_models() -> tuple[list[tuple[str, str]], set[str]]:
     return rows, {str(p.get("name")) for p in listing.get("providers") or [] if p.get("online")}
 
 
+async def _other_name(prefix: str, rest: str, compatible: str, target: str) -> bool:
+    """Whether "glm:glm-5.2" is the hub's cloud provider under another name (H359). A local model
+    may be written the same way ("glm:9b"), so the catalog has to know the model there."""
+    from .llm import model_catalog
+    from .llm.catalog_identity import provider_id
+
+    if provider_id(prefix) != compatible:
+        return False
+    try:
+        known = model_catalog.about(compatible, model_catalog.choice(compatible, rest)) is not None
+    except model_catalog.AmbiguousModel:
+        known = True
+    return known and all(model != target for _server, model in (await _local_models())[0])
+
+
 async def choose_model(orch: Any, target: str, scope: str, *, command: str = "/model ") -> dict[str, str]:
     """The provider and model *target* names, checked against what this hub can use now.
     *command* is how the caller's own surface is told a name."""
@@ -67,7 +82,8 @@ async def choose_model(orch: Any, target: str, scope: str, *, command: str = "/m
     router = getattr(orch, "llm_router", None)
     compatible = str(getattr(router, "_compatible_provider_id", "") or "")
     provider = runtime.PROVIDER_ALIASES.get(prefix.lower()) if separator else None
-    if provider is None and separator and compatible and prefix.lower() == compatible:
+    if provider is None and separator and compatible and (
+            prefix.lower() == compatible or await _other_name(prefix, rest, compatible, target)):
         provider = compatible
     if prefix.lower() == "moa":
         raise runtime.RuntimeChoiceError(
@@ -104,6 +120,12 @@ async def choose_model(orch: Any, target: str, scope: str, *, command: str = "/m
             "conversation is the admin setting llm.cloud_fallback; nothing changed.")
     if provider == "gemini" and "/" in name.removeprefix("google/"):
         raise runtime.RuntimeChoiceError("Gemini does not serve that model; nothing changed.")
+    from .llm import model_catalog
+
+    try:                                                    # H359: "opus", "Claude Opus 5.5"
+        name = model_catalog.choice(provider, name)
+    except model_catalog.AmbiguousModel as exc:
+        raise runtime.RuntimeChoiceError(f"{exc}. Nothing changed.") from None
     allowed = runtime._setting(orch, runtime.CLOUD_SETTING, False) is True
     problem = runtime.cloud_problem(router, provider, name, allowed=allowed)
     if problem:

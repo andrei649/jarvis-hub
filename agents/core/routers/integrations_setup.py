@@ -542,6 +542,9 @@ async def integration_try(body: TryBody, principal: Annotated[Any, Depends(owner
     model = body.model.strip()
     if not model:
         return nocache_json({"error": "model_required", "detail": "name the model to try"}, status_code=422)
+    model, refused = admin._exact_model(entry.name, model)
+    if refused is not None:
+        return refused
     values = admin._builtin_values(entry.name, model)
     try:                                          # G1: what a pin forbids to choose is not tried either
         for key, value in values.items():
@@ -907,9 +910,12 @@ async def _use_model(entry, body: UseBody):
     if not entry.selectable:
         return nocache_json({"error": "not_selectable",
                              "detail": "this provider is used as soon as its key is set"}, status_code=409)
-    model = body.model.strip() or (entry.models[0] if entry.models else "")
+    model = body.model.strip() or entry.extra["default_model"]
     if not model:
         return nocache_json({"error": "model_required", "detail": "name the model to use"}, status_code=422)
+    refused = admin._other_name(entry.name, model)
+    if refused is not None:
+        return refused
     values = {"compatible_provider": entry.name, "compatible_model": model}
     changes = {"llm": values}
     from agents.core.managed_scope import ManagedRefused, check_setting_write

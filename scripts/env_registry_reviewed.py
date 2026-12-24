@@ -291,6 +291,9 @@ DECLARED: dict[str, Default] = {
     "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": _rule("flag", "none: that coding agent's own default"),
     "CURL_CA_BUNDLE": _rule("path", "none: those programs use their own certificates"),
     "DEEPINFRA_API_KEY": _rule("credential", _KEY_UNSET),
+    "RAMP_ROUTER_API_KEY": _rule("credential", _KEY_UNSET),
+    "ROUTER_API_KEY": _rule("credential", _KEY_UNSET),
+    "TOKENPLAN_API_KEY": _rule("credential", _KEY_UNSET),
     "DEEPINFRA_BASE_URL": Default("url", "https://api.deepinfra.com/v1/openai"),
     "DEV_MODE": Default("flag", False),
     "DISABLE_TELEMETRY": _rule("flag", "none: that coding agent's own default"),
@@ -465,7 +468,7 @@ AREAS: tuple[Area, ...] = (
          "NERVA_AUX_ACQUISITION_CAPABILITY_MODEL NERVA_AUX_ACQUISITION_DRAFT_MODEL NERVA_ACQUISITION_SANDBOX_IMAGE"),
     Area("Cloud models", "strict local mode is off (NERVA_STRICT_LOCAL) and the provider is chosen",
          "ANTHROPIC_API_KEY GEMINI_API_KEY OPENAI_API_KEY OPENROUTER_API_KEY XAI_API_KEY DEEPINFRA_API_KEY DEEPINFRA_BASE_URL "
-         "OPENAI_BASE_URL OPENROUTER_BASE_URL"),
+         "OPENAI_BASE_URL OPENROUTER_BASE_URL RAMP_ROUTER_API_KEY ROUTER_API_KEY TOKENPLAN_API_KEY"),
     Area("Signed model-provider packages", "always", "NERVA_PROVIDER_PLUGINS"),
     Area("Nous account", "you sign in to Nous", "NERVA_NOUS_CLIENT_ID NERVA_NOUS_PORTAL_URL NERVA_NOUS_INFERENCE_BASE_URL"),
     Area("Nous account", "Nous is the vision provider", "NERVA_NOUS_ANTHROPIC_WIRE NERVA_ROLE_VISION_PROFILE"),

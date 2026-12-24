@@ -82,6 +82,7 @@ _MANAGED_NAMES = frozenset({
     "VERCEL_PROJECT_ID", "VERCEL_TEAM_ID", "AWS_BEARER_TOKEN_BEDROCK",
     # Nerva's builtin provider registry and host controls.
     "GEMINI_API_KEY", "DEEPINFRA_API_KEY", "OPENROUTER_BASE_URL",
+    "RAMP_ROUTER_API_KEY", "ROUTER_API_KEY", "TOKENPLAN_API_KEY",      # H680
     "DEEPINFRA_BASE_URL", "JARVIS_NOUS_INFERENCE_BASE_URL",
     "JARVIS_LM_STUDIO_URL", "JARVIS_OLLAMA_URL", "GITHUB_TOKEN",
     # Nerva's native search key (the HUD's Integrations panel can set it).

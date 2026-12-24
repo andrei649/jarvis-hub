@@ -25,7 +25,7 @@ import sys
 from datetime import date
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
@@ -61,6 +61,59 @@ def _web():
     # `_list_local_models` is monkeypatched on `agents.web` by the local-models
     # test suite, so it must be resolved here on each call.
     return sys.modules.get("agents.web")
+
+
+@router.get("/api/llm/catalog", dependencies=[Depends(admin_guard)])
+async def llm_catalog(find: str = Query("", max_length=200), provider: str = Query("", max_length=128),
+                      name: str = Query("", max_length=256)):
+    """The model list on this hub (H359): its date; with ``find``, the models with that name and
+    the providers that serve each; with ``provider`` and ``name``, the exact model they mean.
+    No provider and no public list is contacted."""
+    view = await asyncio.to_thread(_catalog_view, find)
+    if provider:
+        view["means"] = await asyncio.to_thread(_catalog_name, provider, name)
+    return nocache_json(view)
+
+
+def _catalog_name(provider: str, name: str) -> dict:
+    """What a provider's and a model's name stand for; empty ``provider`` when no provider has it."""
+    from agents.core.llm import catalog_identity, model_catalog
+
+    exact = catalog_identity.provider_id(provider)
+    out: dict = {"provider": exact or "", "model": name.strip(), "candidates": [], "about": None}
+    if exact and out["model"]:
+        try:
+            out["model"] = model_catalog.choice(exact, out["model"])
+        except model_catalog.AmbiguousModel as exc:
+            out["candidates"] = list(exc.candidates)
+        else:
+            out["about"] = model_catalog.about(exact, out["model"])
+    return out
+
+
+def _catalog_view(find: str) -> dict:
+    from agents.core.llm import model_catalog
+    from agents.core.llm.catalog_identity import group_of
+    from agents.core.llm.fallback_settings import cloud_fallback_providers
+    from agents.core.llm.providers import get_profile, provider_catalog
+
+    keyed = [row["id"] for row in provider_catalog() if row["configured"] and row["id"] in cloud_fallback_providers()]
+    found = model_catalog.find(find, keyed=keyed) if find.strip() else {"models": [], "more": 0, "provider": None}
+    for model in found["models"]:
+        for offer in model["offers"]:
+            offer.update(provider_name=get_profile(offer["provider"]).display_name, group=group_of(offer["provider"]))
+    return {**model_catalog.summary(), "find": found}
+
+
+@router.post("/api/llm/catalog/refresh", dependencies=[Depends(admin_guard)])
+async def llm_catalog_refresh():
+    """Read https://models.dev once, because the owner asked. The request holds nothing of the
+    hub or its owner; when it fails, the list in use stays."""
+    from agents.core.llm import model_catalog
+
+    done = await model_catalog.refresh()
+    return nocache_json({**done, **await asyncio.to_thread(model_catalog.summary)},
+                        status_code=200 if done["ok"] else 502)
 
 
 @router.post("/api/llm/grammar", dependencies=[Depends(user_guard)])

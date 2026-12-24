@@ -325,6 +325,10 @@ def build_parser() -> argparse.ArgumentParser:
     mode = model.add_mutually_exclusive_group()
     mode.add_argument("--pick", action="store_true", help="review and select one model interactively")
     mode.add_argument("--json", action="store_true", help="list choices as JSON without changing anything")
+    mode.add_argument("--find", metavar="NAME", help="search the hub's model list: which providers serve a model, with "
+                      "its limits and list price; start with a provider to search only there, as in openrouter:glm")
+    mode.add_argument("--refresh-catalog", action="store_true",
+                      help="let the hub read the public list at models.dev once; the list that came with Nerva is used until then")
     mode.add_argument("--measure", metavar="MODEL", help="measure an installed local model on the hub's computer: the "
                       "context that works, memory and speed (minutes; it loads the model). Write ollama:NAME or "
                       "lm-studio:NAME when both servers have it")

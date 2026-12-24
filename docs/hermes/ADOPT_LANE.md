@@ -184,7 +184,7 @@ against the vendored profile.
 | `openai-codex` | ChatGPT OAuth sign-in on the Responses wire; Nerva's `openai-responses` route serves OpenAI API keys |
 | `tencent-tokenhub` | the profile has no base URL; the endpoint lives in `hermes_cli/auth.py` |
 | `opencode-zen` | needs `httpx` (account usage) and `hermes_cli.runtime_provider` |
-| `router` | needs `hermes_constants`, `hermes_cli.config`, disk caches and its own catalog fetches |
+| `router` | needs `hermes_constants`, `hermes_cli.config`, disk caches and its own catalog fetches; Nerva has its own `router` provider (`agents/core/llm/ramp_router.py`) |
 | `solstice` | OAuth PKCE plugin and its own transport |
 | `vertex` | Gemini wire through `agent.transports` |
 | `custom` | needs `utils`; Nerva's custom endpoints cover it |

@@ -99,6 +99,22 @@ def _xai(profile, key, base, model, settings, pool):
                          if isinstance(profile, AdmittedProviderProfile) else {}))
 
 
+def _ramp_router(profile, key, base, model, settings, pool):
+    from .ramp_router import RampRouterBackend
+    _at_home("router", base)
+    return RampRouterBackend(key, auth_pool=pool, profile=profile,
+                             reasoning_effort=_setting(settings, "reasoning_effort", ""),
+                             effort_declarations=_setting(settings, "compatible_effort_declarations", ""))
+
+
+def _anthropic_compatible(profile, key, base, model, settings, pool):
+    from .anthropic_compatible import AnthropicCompatibleBackend
+    _at_home(profile.id, base)
+    return AnthropicCompatibleBackend(key, profile=profile, model=model, auth_pool=pool,
+                                      reasoning_effort=_setting(settings, "reasoning_effort", ""),
+                                      effort_overrides=_setting(settings, "reasoning_effort_overrides", ""))
+
+
 def _gemini(profile, key, base, model, settings, pool):
     from .gemini import GeminiBackend
     from .providers.admitted_profiles import AdmittedProviderProfile
@@ -145,6 +161,8 @@ _KINDS = {
     "deepinfra-chat": ("chat_completions", _deepinfra),
     "openai-responses": ("responses", _responses),
     "xai-responses": ("responses", _xai),
+    "ramp-router": ("responses", _ramp_router),
+    "anthropic-compatible": ("anthropic_messages", _anthropic_compatible),
     "gemini": ("gemini_generate_content", _gemini),
     "anthropic": ("anthropic_messages", _anthropic),
     "openai-compatible-local": ("chat_completions", _local_chat),

@@ -516,6 +516,10 @@ OTHER_PURPOSES = {
                                    "a vault index build.",
     "OPENAI_API_KEY": "OpenAI API key for the OpenAI provider profiles and the hybrid router's OpenAI Responses "
                       "route.",
+    "RAMP_ROUTER_API_KEY": "Ramp Router key: its models answer when you choose Ramp Router for chat; off until set.",
+    "ROUTER_API_KEY": "Another name for RAMP_ROUTER_API_KEY, read when that one is not set.",
+    "TOKENPLAN_API_KEY": "Tencent Cloud TokenPlan key: its models answer when you choose Tencent TokenPlan for chat; off "
+                         "until set.",
     "PARALLEL_API_KEY": "Parallel API key: adds Parallel as a web search backend adopted from Hermes; off until "
                         "set.",
     "PARALLEL_SEARCH_MODE": "How Parallel searches: agentic, fast or one-shot (any other word means agentic).",

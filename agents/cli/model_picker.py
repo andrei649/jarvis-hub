@@ -17,6 +17,8 @@ POLICIES = ("local", "no-training", "trains-on-inputs", "unknown")
 RUNTIME = "/api/status/runtime"
 MEASURE = "/api/models/local/measure"
 TRY = "/api/admin/integrations/model.{}/try"
+CATALOG = "/api/llm/catalog"
+REFRESH_SECONDS = 60.0       # the public list is several megabytes
 TRY_SECONDS = 120.0          # the hub waits up to 90 for the provider's answer
 POLL_SECONDS = 2.0
 
@@ -134,27 +136,116 @@ def _builtin(client, unavailable):
     for row in catalog["providers"]:
         provider = _label(row["provider"])
         if row["configured"] is not True:
-            setup.append(provider)
+            setup.append((provider, _group(row.get("group"))))
             continue
         if row["managed"] is not False:
             unavailable.append(provider + " (set by an administrator)")
             continue
         active = row.get("active_model")
-        models = [(_label(entry["model"]), entry["data_policy"]) for entry in row["models"]]
+        models = [(_label(entry["model"]), entry["data_policy"], entry.get("about")) for entry in row["models"]]
         if row["any_model"] is True:
-            models.append((None, row["data_policy"]))  # the owner types the model ID
-        for model, policy in models:
+            models.append((None, row["data_policy"], None))  # the owner types the model
+        for model, policy, about in models:
             if policy not in POLICIES:
                 raise ValueError("unknown policy")
-            choices.append({
+            item = {
                 "kind": "builtin", "provider": provider, "model": model,
                 "active": model is not None and model == active,
                 "host": _label(row["host"]), "data_policy": policy, "revision": catalog["revision"],
-            })
+            }
+            if isinstance(about, dict):
+                item["about"] = about
+            choices.append(item)
     compatible = catalog.get("compatible")
     if compatible is not None:
         compatible = _label(compatible["provider"]) + "/" + _label(compatible["model"])
     return choices, setup, compatible
+
+
+def _group(value):
+    return _label(value["label"]) if isinstance(value, dict) else ""
+
+
+def _without_key(setup):
+    """The providers without a key; the routes of one vendor stand together under its name."""
+    said, named = [], set()
+    for provider, group in setup:
+        if not group:
+            said.append(provider)
+        elif group not in named:
+            named.add(group)
+            said.append(f"{group}: " + " ".join(name for name, its in setup if its == group))
+    return ", ".join(said)
+
+
+def _about_line(about):
+    """What the hub's model list says of one model: list prices, not what a call will cost."""
+    said = [_plain(about.get("name") or "")]
+    if about.get("retired"):
+        said.append("retired by its maker")
+    if about.get("preview"):
+        said.append("preview")
+    if type(about.get("context_tokens")) is int and about["context_tokens"]:
+        said.append(f"reads {about['context_tokens']:,} tokens")
+    if about.get("efforts"):
+        said.append("effort " + "/".join(_plain(level) for level in about["efforts"]))
+    prices = about.get("input_usd"), about.get("output_usd")
+    if all(type(price) in (int, float) for price in prices):
+        said.append(f"list price ${prices[0]:g} in, ${prices[1]:g} out per million tokens")
+    return ", ".join(part for part in said if part)
+
+
+def _dated(catalog):
+    where = "refreshed from models.dev" if catalog["origin"] == "refreshed" else "came with Nerva, from models.dev"
+    line = f"Model list of {_plain(catalog['as_of'])[:10] or 'no date'} ({where})."
+    return line + (f" {_plain(catalog['problem'])}." if catalog.get("problem") else "")
+
+
+def _find(client, text, ctx):
+    """One model across providers, from the list on the hub. No provider is asked."""
+    from .nerva import EXIT_FAILED, EXIT_OK
+
+    catalog = client.get(CATALOG + "?find=" + quote(text, safe=""))
+    found = catalog["find"]
+    for model in found["models"]:
+        ctx.say(_plain(f"{model['name']}  ({model['model']}, released {model['released']})"))
+        for offer in model["offers"]:
+            state = "key set" if offer["keyed"] else "no key"
+            ctx.say(_plain(f"   {offer['provider']}  {offer['model']}  {state}"))
+            ctx.say("      " + _about_line(offer))
+    if found["more"]:
+        ctx.say(f"{found['more']} more. Add a word, or start with a provider, as in openrouter:{_plain(text)[:40]}.")
+    if not found["models"]:
+        ctx.err.write(f"The hub's list has no model with that name: {_plain(text)}. A provider may still have it.\n")
+    ctx.say(_dated(catalog))
+    return EXIT_OK if found["models"] else EXIT_FAILED
+
+
+def _refresh(client, ctx):
+    from .nerva import EXIT_FAILED, EXIT_OK
+
+    try:
+        done = client.post(CATALOG + "/refresh", {}, timeout=REFRESH_SECONDS)
+    except HubError as exc:
+        if exc.status != 502:
+            raise
+        ctx.err.write(_plain(exc.reason) + "\n")
+        return EXIT_FAILED
+    ctx.say(f"{_dated(done)} {done['models']} models at {done['providers']} providers.")
+    if done["kept"]:
+        ctx.say("Kept as they were, because the new list lost most of their models or names another address: "
+                + ", ".join(map(_plain, done["kept"])))
+    return EXIT_OK
+
+
+def _means(client, provider, model):
+    """What two names stand for on this hub; None from a hub that has no model list."""
+    try:
+        return client.get(f"{CATALOG}?provider={quote(provider, safe='')}&name={quote(model, safe='')}").get("means")
+    except HubError as exc:
+        if exc.status != 404:
+            raise
+        return None
 
 
 def _plain(text):
@@ -312,6 +403,8 @@ def _try(client, provider, model, send, ctx):
     """What choosing *provider* and *model* would do (H360). The hub's choice stays as it is."""
     from .nerva import EXIT_FAILED, EXIT_OK
 
+    means = _means(client, provider, model)
+    provider = means["provider"] or provider if means else provider
     try:
         trial = client.post(TRY.format(quote(provider, safe="")), {"model": model, "send": send},
                             timeout=TRY_SECONDS if send else None)["trial"]
@@ -362,6 +455,10 @@ def run(ns, ctx):
             return _measure(client, ns.measure, ctx)
         if ns.try_model:
             return _try(client, *ns.try_model, ns.send, ctx)
+        if ns.find:
+            return _find(client, ns.find, ctx)
+        if ns.refresh_catalog:
+            return _refresh(client, ctx)
         if ns.send:
             raise argparse.ArgumentTypeError("--send goes with --try PROVIDER MODEL")
         choices, unavailable, setup, compatible = _catalog(client)
@@ -373,7 +470,7 @@ def run(ns, ctx):
                     "scope": scope,
                     "choices": choices,
                     "unavailable": unavailable,
-                    "needs_setup": setup,
+                    "needs_setup": [provider for provider, _group_name in setup],
                 }
             )
             return EXIT_OK
@@ -381,7 +478,7 @@ def run(ns, ctx):
         if unavailable:
             ctx.say("Unavailable catalogs — " + ", ".join(unavailable))
         if setup:
-            ctx.say("Built-in providers without a key — " + ", ".join(setup))
+            ctx.say("Built-in providers without a key — " + _without_key(setup))
         ctx.say(
             "Local choices switch the local model. Custom and signed choices set the compatible route."
         )
@@ -400,6 +497,8 @@ def run(ns, ctx):
                 f"{n}. {'*' if item['active'] else ' '} {item['kind']}  {item['provider']}  "
                 f"{item['model'] or '(type a model ID)'}  {item.get('host', '')}"
             )
+            if item.get("about"):
+                ctx.say("   " + _about_line(item["about"]))
             if item.get("details"):
                 ctx.say("   " + _details_line(item["details"]))
             if item.get("fitness"):
@@ -417,11 +516,18 @@ def run(ns, ctx):
             raise argparse.ArgumentTypeError("choose a listed number")
         item = choices[int(answer) - 1]
         if item["model"] is None:
-            ctx.say(f"Model ID on {item['provider']}, or press Enter to cancel.")
+            ctx.say(f"Model on {item['provider']}: its ID or its name, as in nerva model --find. Press Enter to cancel.")
             typed = ctx.inp.readline().strip()
             if not typed:
                 return EXIT_OK
-            item = {**item, "model": _label(typed)}
+            means = _means(client, item["provider"], _label(typed))
+            if means and means["candidates"]:
+                ctx.err.write(f"{_plain(typed)} fits several models here: "
+                              + ", ".join(map(_plain, means["candidates"])) + ". Choose again and name one of them.\n")
+                return EXIT_FAILED
+            item = {**item, "model": _label(means["model"] if means else typed)}
+            if means and means["about"]:
+                item["about"] = means["about"]
         ctx.say(json.dumps(item, ensure_ascii=False))
         word = "select"
         if item["kind"] != "local":

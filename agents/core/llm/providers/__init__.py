@@ -475,6 +475,26 @@ BUILTIN_PROFILES: tuple[ProviderProfile, ...] = (
         default_aux_model="gpt-4.1", default_aux_vision_model="gpt-4.1",
         data_policy="no-training", data_policy_note="OpenAI's API terms: API inputs are not used for training by default",
     ),
+    # Ramp Router answers natively on Responses; its /chat/completions is a partial copy.
+    # Which models it has depends on the account, so none is listed until its key is checked.
+    ProviderProfile(
+        id="router", display_name="Ramp Router", backend_kind="ramp-router", api_mode="responses",
+        auth_type="bearer", auth_env="RAMP_ROUTER_API_KEY", env_vars=("RAMP_ROUTER_API_KEY", "ROUTER_API_KEY"),
+        default_base_url="https://api.router.com/v1", signup_url="https://app.router.com/keys",
+        description="One key for many vendors' models; Ramp Router picks the vendor that answers",
+        capabilities=frozenset({"chat", "streaming", "cloud", "reasoning-effort", "prompt-cache-key", "model-catalog"}),
+        fixed_temperature=OMIT_TEMPERATURE, is_aggregator=True,
+        data_policy_note="depends on the vendor that Ramp Router sends the request to; not verified",
+    ),
+    ProviderProfile(
+        id="tencent-tokenplan", display_name="Tencent TokenPlan (China)", backend_kind="anthropic-compatible",
+        api_mode="anthropic_messages", auth_type="bearer", auth_env="TOKENPLAN_API_KEY",
+        default_base_url="https://api.lkeap.cloud.tencent.com/plan/anthropic/v1",
+        signup_url="https://console.cloud.tencent.com/tokenhub/apikey",
+        description="Tencent Cloud's token subscription, over Anthropic Messages",
+        capabilities=frozenset({"chat", "streaming", "cloud"}),
+        data_policy_note="Tencent Cloud's handling of TokenPlan prompts has not been verified",
+    ),
     ProviderProfile(
         id="openai-compatible",
         display_name="Custom OpenAI-Compatible",

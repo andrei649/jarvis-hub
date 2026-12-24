@@ -19,7 +19,8 @@ from .direct_transport import require_direct_async_transport
 from .egress import llm_async_client
 
 CATALOG_URL = "https://models.dev/api.json"
-MAX_BYTES = 8 * 1024 * 1024
+#: The public list was 7.5 MB in December 2026 and grows with every model.
+MAX_BYTES = 32 * 1024 * 1024
 TIMEOUT_SECONDS = 5.0
 TTL_SECONDS = 4 * 3600.0
 RETRY_SECONDS = 300.0
@@ -108,14 +109,15 @@ def _metadata_transport_factory() -> httpx.AsyncBaseTransport:
     )
 
 
-async def _fetch_catalog() -> dict[str, dict[str, bool]] | None:
-    """Fetch one fixed public URL over direct transport with a strict body cap."""
+async def fetch_payload(*, timeout: float = TIMEOUT_SECONDS) -> object | None:
+    """The public list as JSON: one fixed URL over direct transport with a strict body cap.
+    None on any failure. Nothing of the hub or its owner is in the request."""
     expected = httpx.URL(CATALOG_URL)
     try:
-        async with asyncio.timeout(TIMEOUT_SECONDS):
+        async with asyncio.timeout(timeout):
             async with llm_async_client(
                 "models-dev", transport=_metadata_transport_factory(), trust_env=False,
-                follow_redirects=False, cookies=None, timeout=httpx.Timeout(TIMEOUT_SECONDS),
+                follow_redirects=False, cookies=None, timeout=httpx.Timeout(timeout),
             ) as client:
                 require_direct_async_transport(client, expected)
 
@@ -135,11 +137,15 @@ async def _fetch_catalog() -> dict[str, dict[str, bool]] | None:
                             if len(body) + len(chunk) > MAX_BYTES:
                                 return None
                             body.extend(chunk)
-        return parse_catalog(json.loads(body))
+        return await asyncio.to_thread(json.loads, body)
     except Exception:
         # HTTPX/AnyIO can group transport failures (including blocked sockets)
         # under ExceptionGroup. A catalog miss is unknown, never proof of false.
         return None
+
+
+async def _fetch_catalog() -> dict[str, dict[str, bool]] | None:
+    return parse_catalog(await fetch_payload())
 
 
 async def _refresh(now: float, generation: int) -> None:

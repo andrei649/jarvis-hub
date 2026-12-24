@@ -156,7 +156,14 @@ class ClaudeBackend(AdmittedClientMixin, LLMBackend):
         reasoning_effort: str = "",
         effort_overrides=None,
         profile=None,
+        *,
+        provider: str = "anthropic",
+        base_url: str = ANTHROPIC_API_BASE,
+        transport=None,
     ):
+        # The name of this route in the egress ledger, the quota guard and the error reports.
+        # Another vendor's endpoint of the same wire has its own (``anthropic_compatible``).
+        self.provider = provider
         self.api_key = api_key
         self.model = model
         self.profile = profile or DEFAULT_REGISTRY.get("anthropic")
@@ -173,15 +180,16 @@ class ClaudeBackend(AdmittedClientMixin, LLMBackend):
         # under us: it can widen or, by naming an empty list, silence a model.
         self.reasoning_effort = str(reasoning_effort or "")
         self._signed_base = (str(self.profile.default_base_url).rstrip('/')
-                             if isinstance(self.profile, AdmittedProviderProfile) else ANTHROPIC_API_BASE)
+                             if isinstance(self.profile, AdmittedProviderProfile) else base_url)
         self.effort_overrides = parse_overrides(effort_overrides)
         # H12.20 — optional multi-key auth pool. When set, the active key is drawn
         # from the pool and a rotatable error (401/402/403/429) fails over to the next
         # healthy key. None → single-key behavior, unchanged.
         self.auth_pool = auth_pool
+        options = {} if transport is None else {"transport": transport}
         self.client = (native_admitted_client(self.profile, api_key, model)
                        if isinstance(self.profile, AdmittedProviderProfile)
-                       else llm_async_client("anthropic", timeout=120.0, own_pool=True))
+                       else llm_async_client(provider, timeout=120.0, own_pool=True, **options))
 
     def _lease(self, tried: dict | None = None) -> AuthLease | None:
         """The key the next request takes, by the pool's strategy; with *tried* (profile id ->
@@ -196,9 +204,18 @@ class ClaudeBackend(AdmittedClientMixin, LLMBackend):
                 return lease             # an empty pool still answers for a guest's own key (H496)
         return None if tried else AuthLease(profile_id="", api_key=self.api_key)
 
+    def _credential(self, key: str) -> dict[str, str]:
+        return {"x-api-key": key}
+
+    def _marker(self, exc: BaseException | None, *, stream: bool = False, exhausted: bool = False) -> str:
+        return _error_marker(exc, stream=stream, exhausted=exhausted)
+
+    def _stream_marker(self, status: int) -> str:
+        return f"[Claude API stream error: HTTP {status}]"
+
     def _headers(self, profile=None, key: str | None = None) -> dict:
         return profile_headers(profile or self.profile, {
-            "x-api-key": self._lease().api_key if key is None else key,
+            **self._credential(self._lease().api_key if key is None else key),
             "anthropic-version": ANTHROPIC_VERSION,
             "content-type": "application/json",
         })
@@ -367,20 +384,20 @@ class ClaudeBackend(AdmittedClientMixin, LLMBackend):
                 if following := self._after_refusal(lease, tried, status, refused(e.response)):
                     lease = following
                     continue
-                note_provider_failure("anthropic", model, e)
+                note_provider_failure(self.provider, model, e)
                 if self._all_refused(tried):
-                    return None, _error_marker(e, exhausted=True), None
-                return None, _error_marker(e), status
+                    return None, self._marker(e, exhausted=True), None
+                return None, self._marker(e), status
             except ProviderRateLimited as e:
                 # H373 — held by the shared 429 guard, refused before sending: the next key.
                 if following := self._after_held(lease, tried, e):
                     lease = following
                     continue
-                note_provider_failure("anthropic", model, e, kind="rate_limited", status=429)
-                return None, _error_marker(e, exhausted=self._all_refused(tried)), None
+                note_provider_failure(self.provider, model, e, kind="rate_limited", status=429)
+                return None, self._marker(e, exhausted=self._all_refused(tried)), None
             except Exception as e:
-                note_provider_failure("anthropic", model, e)
-                return None, _error_marker(e), None
+                note_provider_failure(self.provider, model, e)
+                return None, self._marker(e), None
             if self.auth_pool is not None:
                 self.auth_pool.report_success(lease.profile_id)
             return data, "", None
@@ -543,18 +560,18 @@ class ClaudeBackend(AdmittedClientMixin, LLMBackend):
                     if following := self._after_refusal(lease, tried, refused_status, refusal):
                         lease = following
                         continue
-                    full = f"[Claude API stream error: HTTP {refused_status}]"
-                    note_provider_failure("anthropic", model, status=refused_status,
+                    full = self._stream_marker(refused_status)
+                    note_provider_failure(self.provider, model, status=refused_status,
                                           kind=("rate_limited" if refused_status == 429 else
                                                 "auth" if refused_status in (401, 403) else "server_error"))
             except ProviderRateLimited as e:
                 usage_failed = True
                 errored = True
-                full = _error_marker(e, stream=True)
+                full = self._marker(e, stream=True)
                 if following := self._after_held(lease, tried, e):
                     lease = following
                     continue
-                note_provider_failure("anthropic", model, e, kind="rate_limited", status=429)
+                note_provider_failure(self.provider, model, e, kind="rate_limited", status=429)
             except httpx.HTTPStatusError as e:
                 usage_failed = True
                 errored = True
@@ -562,13 +579,13 @@ class ClaudeBackend(AdmittedClientMixin, LLMBackend):
                 if following := self._after_refusal(lease, tried, _safe_http_status(e), refused(e.response)):
                     lease = following
                     continue
-                full = _error_marker(e, stream=True)
-                note_provider_failure("anthropic", model, e)
+                full = self._marker(e, stream=True)
+                note_provider_failure(self.provider, model, e)
             except Exception as e:
                 usage_failed = True
                 errored = True
-                full = _error_marker(e, stream=True)
-                note_provider_failure("anthropic", model, e)
+                full = self._marker(e, stream=True)
+                note_provider_failure(self.provider, model, e)
             break
         answer = self._finalize_cloud(full, stop_reason, model)
         # H393: withheld text reaches the bubble iff the answer was kept. Any

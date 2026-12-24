@@ -644,9 +644,10 @@ def _known_models(item):
     chosen = get_value("llm", setting) if setting else (
         get_value("llm", "compatible_model") if get_value("llm", "compatible_provider") == item["id"] else "")
     from agents.core.llm.fallback_settings import fixed_models
+    from agents.core.llm.model_catalog import offered as listed
 
     offered = fixed_models(item["id"])
-    models = (chosen, *(item["fallback_models"] if offered is None else offered))
+    models = (chosen, *(listed(item["id"]) if offered is None else offered))
     return [m for m in models if _displayable_model(m) and (offered is None or m in offered)]
 
 
@@ -737,6 +738,27 @@ class BuiltinModelEdit(BaseModel):
     acknowledge_training: bool = False
 
 
+def _exact_model(provider: str, typed: str):
+    """``(exact model ID, refusal)`` for a name typed for *provider* (H359): one of them None."""
+    from agents.core.llm.model_catalog import AmbiguousModel, choice
+
+    try:
+        return choice(provider, typed), None
+    except AmbiguousModel as exc:
+        return None, nocache_json({"error": "model_ambiguous", "detail": f"{exc}.",
+                                   "candidates": list(exc.candidates)}, status_code=409)
+
+
+def _other_name(provider: str, model: str):
+    """The answer to choosing *model* by another name than its ID, or None. The owner agrees to
+    one exact model, so a name is answered with the ID it means and nothing is chosen."""
+    exact, refused = _exact_model(provider, model)
+    if refused is not None or exact == model:
+        return refused
+    return nocache_json({"error": "model_alias", "model": exact, "detail":
+                         f"{model} is another name for {exact}. Choose {exact} to use it."}, status_code=409)
+
+
 def _builtin_values(provider, model):
     own = _own_model_setting(provider)
     return {own: model} if own else {"compatible_provider": provider, "compatible_model": model}
@@ -750,6 +772,8 @@ def _builtin_view(identity):
         fixed_models,
         provider_host,
     )
+    from agents.core.llm.catalog_identity import group_of
+    from agents.core.llm.model_catalog import about
     from agents.core.llm.providers import get_profile, provider_catalog
 
     profile, scope = identity
@@ -781,7 +805,9 @@ def _builtin_view(identity):
             "any_model": provider != "gemini" and fixed_models(provider) is None,
             "managed": any(managed_scope.setting_pin("llm", key, policy) is not None
                            for key in _builtin_values(provider, "")),
-            "models": [{"model": m, "data_policy": declared.data_policy_for(m)[0]} for m in models],
+            "models": [{"model": m, "data_policy": declared.data_policy_for(m)[0], "about": about(provider, m)}
+                       for m in models],
+            "group": group_of(provider),
             "data_policy": item["data_policy"]["policy"],
         })
     # What answers on the compatible route now: it goes before Gemini.
@@ -812,6 +838,9 @@ def _edit_builtin(identity, edit):
         return stale
     if not row["configured"]:
         return nocache_json({"error": "provider_not_configured"}, status_code=409)
+    refused = _other_name(edit.provider, edit.model)
+    if refused is not None:
+        return refused
     values = _builtin_values(edit.provider, edit.model)
     if validate_category("llm", values) or route_only_problems("llm", values):
         return invalid

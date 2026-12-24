@@ -189,7 +189,7 @@ def key_page(entry: Entry) -> str:
 
 #: Host countries Nerva's own data names (the profile's display name says "China"). No
 #: other country is recorded anywhere in Nerva, so every other entry reads "not recorded".
-_CHINA_IDS = frozenset({"alibaba-cn", "alibaba-token-plan-cn", "alibaba-coding-plan-cn", "kimi-coding-cn"})
+_CHINA_IDS = frozenset({"tencent-tokenplan", "alibaba-cn", "alibaba-token-plan-cn", "alibaba-coding-plan-cn", "kimi-coding-cn"})
 
 
 def entry_id(kind: str, name: str) -> str:
@@ -230,9 +230,10 @@ def search_entries() -> list[Entry]:
 
 
 def _model_entry(profile, origin: str, selectable: bool) -> Entry:
+    from agents.core.llm.model_catalog import offered
     from agents.core.llm.selection_guards import price_of
 
-    models = tuple(profile.fallback_models)
+    models = offered(profile.id)
     priced = sum(1 for model in models if price_of(model) is not None)
     if models and priced == len(models):
         known, note = "yes", "Nerva knows the price of its listed models"
@@ -247,7 +248,10 @@ def _model_entry(profile, origin: str, selectable: bool) -> Entry:
         host=str(profile.get_hostname() or ""),
         host_country="China (mainland)" if profile.id in _CHINA_IDS else None,
         data_policy=profile.data_policy, data_policy_note=profile.data_policy_note,
-        price_known=known, price_note=note, selectable=selectable, models=models)
+        price_known=known, price_note=note, selectable=selectable, models=models,
+        # What an empty model field means: the declaration's own first model. A list of several
+        # vendors' models is a choice for the owner to make.
+        extra={"default_model": next(iter(profile.fallback_models), "")})
 
 
 def model_entries() -> list[Entry]:
@@ -536,7 +540,7 @@ def as_dict(entry: Entry, *, selected: str, backend: str, primary: str,
                      else False if entry.kind in (KIND_IMAGE, KIND_VOICE)
                      else (selected == entry.name if entry.selectable else (key["set"] and key["own"]) or bool(pool_of(entry)))),
         "choice_editable": not choice_env,
-        "models": list(entry.models),
+        "models": list(entry.models), "default_model": entry.extra.get("default_model", ""),
         "last_test": LAST_TEST.get(entry.id),
     }
 

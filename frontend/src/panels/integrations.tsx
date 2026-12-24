@@ -34,6 +34,7 @@ import { guardFlags, guardRefusal, type GuardFlags, type GuardRefusal } from '..
 import { AccountRows, accountsMatch, type AccountApps } from './accounts';
 import { ChatGptPlan } from './chatgpt-plan';
 import { LocalEndpoints, type LocalServer } from './local-endpoints';
+import { ModelFinder } from './model-finder';
 import { ModelInUse, ProofResult, ProveRoute, sentence, type Proof, type RouteInUse } from './model-in-use';
 import { SecretSources } from './secret-sources';
 
@@ -47,6 +48,8 @@ export type Integration = {
   id: string; kind: 'search' | 'model' | 'video' | 'image' | 'voice'; name: string; display_name: string; origin: 'native' | 'hermes';
   status: 'not_set_up' | 'key_set' | 'shared' | 'active' | 'error'; key: KeyState; facts: Facts;
   selectable: boolean; selected: boolean; choice_editable: boolean; models: string[];
+  /** What the model field starts with; empty when the list is several vendors' models. */
+  default_model?: string;
   last_test?: { ok: boolean; message: string } | null; key_page?: string; used?: string; key_label?: string; problem?: string;
   /** Several keys of the hub's environment that chats use instead of a key saved here. */
   pool?: { name: string; count: number } | null;
@@ -96,12 +99,12 @@ export function ConsentCard({ item, refusal, onConfirm, onCancel }: {
   );
 }
 
-export function IntegrationDetail({ item, route, onChanged }: { item: Integration; route?: RouteInUse; onChanged: () => void }) {
+export function IntegrationDetail({ item, route, wanted, onChanged }: { item: Integration; route?: RouteInUse; wanted?: string; onChanged: () => void }) {
   const [value, setValue] = useState('');
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
   const [testMsg, setTestMsg] = useState<string | null>(item.last_test ? item.last_test.message : null);
-  const [model, setModel] = useState(item.models[0] || '');
+  const [model, setModel] = useState(wanted || (item.default_model ?? item.models[0]) || '');
   const [consent, setConsent] = useState<{ refusal: GuardRefusal; forKey: boolean } | null>(null);
   const [shared, setShared] = useState<string | null>(null);
   // The key waiting for the owner's answer (same key for the siblings? the consent card),
@@ -157,11 +160,14 @@ export function IntegrationDetail({ item, route, onChanged }: { item: Integratio
     if (item.kind === 'model') body.model = model;
     // The hub's "this needs your say-so" (409 selection_guard) is the expected first answer,
     // not a failed action: it opens the consent card instead of the failure banner.
-    const asksConsent = (status: number, b: any) => status === 409 && !!b && b.error === 'selection_guard';
+    // So is "that is a name, not a model" (H359): nothing is chosen until the exact one is agreed on.
+    const asksConsent = (status: number, b: any) => status === 409 && !!b && ['selection_guard', 'model_alias', 'model_ambiguous'].includes(b.error);
     apiPost(`/api/admin/integrations/${item.id}/use`, body, { admin: true, accept: asksConsent })
       .then((r: any) => {
         const refusal = guardRefusal({ status: r?.error === 'selection_guard' ? 409 : 200, body: r });
         if (refusal) { setConsent({ refusal, forKey: false }); return; }
+        if (r?.error === 'model_alias') { setModel(r.model); setMsg(`not chosen yet · ${model.trim()} means ${r.model} here. Press the button again to choose it.`); return; }
+        if (r?.error === 'model_ambiguous') { setMsg(`not chosen · ${r.detail}`); return; }
         setMsg(item.kind === 'search' ? 'searches use it now' : item.kind === 'video'
           ? 'videos use it now · each video still asks your approval with its cost' : `in use now · ${model}`);
         onChanged();
@@ -332,6 +338,12 @@ export function IntegrationsPanel() {
   const [kind, setKind] = useState<Kind>('all');
   const [q, setQ] = useState('');
   const [open, setOpen] = useState<string | null>(null);
+  const [wanted, setWanted] = useState<{ id: string; model: string } | null>(null);
+  const pick = (provider: string, model: string) => {
+    const id = `model.${provider}`;
+    setWanted({ id, model }); setKind('all'); setQ(''); setOpen(id);
+    window.setTimeout(() => document.getElementById(`integration-${id}`)?.scrollIntoView({ block: 'start' }), 0);
+  };
   const [note, setNote] = useState<string | null>(null);
   const rows: Integration[] = Array.isArray((d as any)?.integrations) ? (d as any).integrations : [];
   const skills = (d as any)?.skills;
@@ -410,7 +422,7 @@ export function IntegrationsPanel() {
           return (
             <React.Fragment key={r.id}>
             {(i === 0 || shown[i - 1].kind !== r.kind) && <Heading>{GROUPS[r.kind] || r.kind}</Heading>}
-            <li style={{ borderBottom: '1px solid var(--panel-line)' }}>
+            <li id={`integration-${r.id}`} style={{ borderBottom: '1px solid var(--panel-line)' }}>
               <div style={{ display: 'flex', gap: 8, alignItems: 'center', padding: '5px 0', flexWrap: 'wrap' }}>
                 <span style={{ fontSize: 'var(--n-fs-meta)' }}>{r.display_name}</span>
                 <Tag>{r.kind}</Tag>
@@ -423,7 +435,8 @@ export function IntegrationsPanel() {
                   aria-label={`${expanded ? 'close' : r.status === 'not_set_up' ? 'set up' : 'manage'} ${r.display_name}`}
                   onClick={() => setOpen(expanded ? null : r.id)}>{expanded ? 'close' : r.status === 'not_set_up' ? 'set up' : 'manage'}</button>
               </div>
-              {expanded && <IntegrationDetail item={r} onChanged={reload}
+              {expanded && <IntegrationDetail key={wanted?.id === r.id ? wanted.model : ''} item={r} onChanged={reload}
+                wanted={wanted?.id === r.id ? wanted.model : undefined}
                 route={r.kind === 'model' ? routes.find((used) => used.provider === r.name && used.ready) : undefined} />}
             </li>
             </React.Fragment>
@@ -433,6 +446,7 @@ export function IntegrationsPanel() {
       {d && !shown.length && !showChatGptPlan && !showAccounts && <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>nothing matches</div>}
       {d && <SecretSources onChanged={reload} />}
     </Card>
+    {!demo && <ModelFinder onPick={pick} />}
     </section>
     <section id="integrations-endpoints" aria-label="Local and your own endpoints">
       {servers.length > 0 && <LocalEndpoints servers={servers} onChanged={reload} />}

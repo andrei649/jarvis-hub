@@ -272,14 +272,20 @@ def data_policy_guard(choice: Choice) -> Finding | None:
     return None
 
 
+#: H680 — built-in providers that ask as the adopted ones do: nobody has verified with an
+#: account how they handle prompts or what they bill.
+UNVERIFIED_PROVIDERS = frozenset({"router", "tencent-tokenplan"})
+
+
 def _adopted_profile_for(choice: Choice):
-    """The adopted-from-Hermes profile *choice* selects, or None (a signed package that uses
-    the same id is the owner's own declaration and is not this)."""
+    """The adopted-from-Hermes or otherwise unverified profile *choice* selects, or None (a
+    signed package that uses the same id is the owner's own declaration and is not this)."""
     from .hermes_profiles import is_adopted_profile
 
     if not choice.provider or not choice.model:
         return None
-    profile = next((p for p in _profiles_for(choice.provider, choice.model) if is_adopted_profile(p)), None)
+    profile = next((p for p in _profiles_for(choice.provider, choice.model)
+                    if is_adopted_profile(p) or p.id in UNVERIFIED_PROVIDERS), None)
     return None if profile is None or _current_signed_choice(choice) else profile
 
 

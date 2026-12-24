@@ -128,6 +128,10 @@ own, see [Write a skill](SKILL_AUTHORING.md).
   stays in use. Gemini and Claude answer as soon as they have a key, so their lines have no such
   button. In a terminal, for those two as well: `nerva model --try PROVIDER MODEL`, with `--send`
   for the message.
+- **Find a model**, under the list: type a name such as "opus" or "glm" to see which providers
+  serve it, with each one's ID, limits and list price. A click opens that provider with the ID
+  filled in. The list comes with Nerva and works offline; "update the list from models.dev" reads
+  the public one once. More in [Choose a cloud model](model-fallbacks.md).
 - **Another model in the settings.** A model, provider or address saved in the Admin settings, an
   import, a reset or its undo is in use as soon as it is saved. One written another way (the
   terminal, a restored backup) is in use within half a minute; until then the line says what the
