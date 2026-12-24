@@ -374,6 +374,8 @@ class TelegramDraft:
         async with self._frame:
             self._status = status
             shown = self._preview()
+            if shown == self._last_shown:
+                return True
             edited = await self._channel._edit_message(
                 self._chat_id, self._message_id, shown, plain=to_plain(self._preview_source()))
             self._last_edit = self._clock()
@@ -1761,10 +1763,10 @@ class TelegramChannel(ChannelAdapter):
             else:
                 resp = await self._post(f"{self.api_base}/sendMessage", json={
                     **body, "disable_notification": True, **self._topic_args(target)})
-            return _message_id_of(resp) or None
+            return _message_id_of(resp) or (0 if resp.status_code == 429 else None)
         except Exception as exc:
             logger.debug("Telegram progress line not shown: %s", type(exc).__name__)
-            return None
+            return 0 if delivery_ledger.classify_send_failure(exc=exc).kind == "not_connected" else None
 
     async def clear_progress(self, target, message_id: int, instead: str) -> bool:
         try:
@@ -1774,7 +1776,7 @@ class TelegramChannel(ChannelAdapter):
         except Exception as exc:
             logger.debug("Telegram progress line not removed: %s", type(exc).__name__)
             return False
-        return await self.show_progress(target, instead, message_id=message_id) is not None
+        return bool(await self.show_progress(target, instead, message_id=message_id))
 
     async def send_card(self, chat_id: int, card: dict) -> SendResult:
         """Send a decision-inbox card (text + inline keyboard) built by inbox.py."""

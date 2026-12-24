@@ -271,7 +271,7 @@ class ChannelAdapter(ABC):
 
     async def show_progress(self, target: Hashable, line: str, *, message_id: Optional[int] = None) -> Optional[int]:
         """Show *line* in *target* as a message that rings no phone, or change the one that shows
-        it. Its id, or None when that did not happen."""
+        it. Its id; 0 when the platform surely did not take it, None when nobody knows."""
         return None
 
     async def clear_progress(self, target: Hashable, message_id: int, instead: str) -> bool:

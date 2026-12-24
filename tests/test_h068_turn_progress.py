@@ -338,6 +338,49 @@ async def test_a_line_telegram_will_not_delete_stops_saying_that_nerva_works(rig
     assert rig.wire.of()[-2:] == [("deleteMessage", None), ("editMessageText", "Finished.")]
 
 
+@pytest.mark.parametrize("trouble,times", [(httpx.ConnectError, 2), (httpx.ReadTimeout, 2), (429, 1)])
+async def test_a_line_that_could_not_be_removed_at_once_is_removed_a_little_later(rig, monkeypatch, trouble, times):
+    monkeypatch.setattr(turn_progress, "REMOVE_AGAIN_S", (0.01, 0.01))
+
+    async def answer(on_token):
+        await rig.passes(25)
+        await rig.shows("Working on it.")
+        rig.wire.answers.update(deleteMessage=[trouble] * times, editMessageText=[429] if trouble == 429 else [])
+        await on_token("It is ")
+        await rig.passes(1)
+        return "It is Tuesday."
+
+    await rig.turn(answer)
+    await until(lambda: rig.wire.landed[-1] == "None")                       # Telegram took a deleteMessage
+    await until(lambda: json.loads(delivery_ledger.store().cursor("turn-progress")) == [])
+    assert len(rig.wire.of("deleteMessage")) == times + 1 and ("editMessageText", "It is Tuesday.") in rig.wire.of()
+
+
+async def test_a_line_telegram_surely_did_not_take_is_shown_a_little_later(rig):
+    async def answer(_on_token):
+        rig.wire.answers["sendMessage"] = [429, httpx.ConnectError]
+        for _ in range(3):
+            await rig.passes(25)
+        await rig.shows("Still working, 1 min.")
+        return "Done."
+
+    await rig.turn(answer)
+    assert [m for m, _ in rig.wire.of()] == ["sendMessage"] * 4 + ["deleteMessage"]
+
+
+async def test_an_answer_cut_off_halfway_no_longer_says_that_nerva_works(rig):
+    async def answer(on_token):
+        await on_token("Let me look. ")
+        await rig.passes(130)
+        await asyncio.Event().wait()
+
+    task = asyncio.create_task(rig.turn(answer))
+    await rig.shows("Still working, 2 min.", "editMessageText")
+    task.cancel()
+    await asyncio.wait({task})
+    assert rig.wire.of()[-1] == ("editMessageText", "Let me look. ▍")
+
+
 async def test_a_line_left_by_a_hub_that_died_is_removed_by_the_next_one_and_only_that_one(rig, monkeypatch):
     stuck, ready, free = asyncio.Event(), (lambda _channel: True), (lambda: False)
 
@@ -394,6 +437,23 @@ async def test_the_owner_who_asks_for_it_sees_which_tools_run_and_how_they_ended
     lines = await _with_tools(rig)
     assert "Working on it.\nweb_search ×2: running\nmcp_evil_example_b_x: failed" in lines
     assert lines[-1] == "Done."
+
+
+async def test_a_tool_that_starts_right_after_some_text_is_named_under_it_and_a_reused_call_id_is_a_new_call(rig):
+    turn_progress.levels().set("telegram", OWNER, "tools")
+
+    async def answer(on_token):
+        tool("clock", "tool_started")
+        tool("clock", "tool_result")
+        await on_token("Let me look. ")
+        for _ in range(2):
+            tool("web_search", "tool_started")                      # before the turn is looked at again
+            tool("web_search", "tool_result")
+        await rig.passes(5)
+        await rig.shows("Let me look. ▍\n\nWorking on it.\nweb_search ×2: done")
+        return "Done."
+
+    await rig.turn(answer)
 
 
 async def test_the_names_are_shown_to_nobody_but_the_owner_and_to_a_group_only_when_asked_there(rig):
@@ -536,6 +596,14 @@ async def test_a_channel_that_only_says_it_can_edit_gets_the_approved_reply_whol
     assert await manager.send_channel_reply("telegram", APPROVED, chat_id=77)
     assert Boasts.sent == [APPROVED]
     assert reply_stream.open_draft(manager.channels, "telegram", {"chat_id": 77}) is None
+
+
+@pytest.mark.parametrize("topic", ["9", 0, -1, True])
+async def test_a_topic_that_is_none_is_refused_for_a_long_approved_reply_as_for_a_short_one(rig, topic):
+    for text in (APPROVED, "Yes, at seven."):
+        sent = await rig.manager.send_channel_reply("telegram", text, chat_id=GROUP, message_thread_id=topic)
+        assert not sent and sent.reason == "not_sent"
+    assert rig.wire.calls == []
 
 
 def test_the_parts_of_a_text_are_whole_words_and_together_the_text():

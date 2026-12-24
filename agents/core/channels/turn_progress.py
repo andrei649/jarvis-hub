@@ -12,8 +12,9 @@ shown or kept, never an argument or a result. The names are for the owner: a gue
 shows them, and a group shows them only when the owner chose so in that group.
 
 The line is a sign, like the typing one: it has no delivery receipt, is not copied to the chat's
-inbox thread and is never spoken. The ledger's cursor table holds the ids of the lines on screen,
-so that a hub that starts after a crash removes what the dead one left standing.
+inbox thread and is never spoken. The ledger's cursor table holds the ids of the messages that
+show it, so that a hub that starts after a crash removes what the dead one left standing. A line
+under a half-written answer is part of that answer, and stays with it when the hub dies.
 """
 
 from __future__ import annotations
@@ -57,6 +58,8 @@ TICK_S = 1.0
 EDIT_EVERY_S = 4.0
 #: How long the end of a turn waits for the line to be gone; after that it is removed beside it.
 CLOSE_WAIT_S = 2.0
+#: When a line the platform did not remove is tried again after the turn. The next hub tries once more.
+REMOVE_AGAIN_S = (3.0, 30.0)
 WAITING = "Waiting for an answer."
 #: What replaces a line that the platform will not delete.
 OVER, INTERRUPTED = "Finished.", "Interrupted: Nerva restarted."
@@ -232,7 +235,7 @@ class TurnProgress:
         self._rested_since: float | None = None
         self._written = 0
         self._line = ""
-        self._next_change = 0.0
+        self._next_change = self._next_removal = 0.0
         self._message: int | None = None
         self._given_up = False
         self._ended = asyncio.Event()
@@ -256,16 +259,21 @@ class TurnProgress:
         with self._lock:
             fresh = call not in self._calls
             began = self._calls.setdefault(call, _now())
+            if state != "running":
+                self._calls.pop(call)       # a model may use the id again for its next call
             if len(self._calls) > _MAX_CALLS:
                 self._calls.pop(next(iter(self._calls)))
             if self._level == TOOLS:
-                entry = self._tools.setdefault(name, [0, state])
-                entry[:] = [entry[0] + fresh, state]
+                entry = self._tools.setdefault(name, [0, state, 0])
+                entry[:] = [entry[0] + fresh, state, self._length()]
                 self._tools.move_to_end(name)
             elif state != "running":
                 self._records.append({"at": datetime.now(UTC).isoformat(timespec="seconds"), "turn": self._turn,
                                       "channel": self._adapter.channel_id, "tool": name, "ended": state,
                                       "seconds": round(_now() - began, 1)})
+
+    def _length(self) -> int:
+        return 0 if self._draft is None else len(self._draft.text)
 
     def stop(self) -> None:
         """The answer is ready: the line changes no more."""
@@ -282,8 +290,15 @@ class TurnProgress:
     async def _finish(self) -> None:
         if self._task is not None:
             await asyncio.wait({self._task})        # a line being posted now has no id to delete yet
-        await self._remove()
+        if self._draft is not None and not self._draft.finished:
+            await self._draft.refresh("")           # cut off halfway: nothing works on it any more
         await self._write_log()
+        await self._remove()
+        for pause in REMOVE_AGAIN_S:
+            if self._message is None:
+                return
+            await asyncio.sleep(pause)
+            await self._remove()
 
     async def _run(self) -> None:
         while True:
@@ -307,14 +322,18 @@ class TurnProgress:
             self._begun, self._silent_since = self._begun + rested, self._silent_since + rested
         written = self._draft is not None and self._draft.started
         if written:
-            await self._remove()
-            if (length := len(self._draft.text)) != self._written:
+            if now >= self._next_removal:
+                await self._remove()
+                self._next_removal = _now() + EDIT_EVERY_S * 5
+            if (length := self._length()) != self._written:
                 self._written, self._silent_since, self._line = length, now, ""
-                with self._lock:
-                    self._tools.clear()
+                with self._lock:            # what ended before the new text is no news; the rest is
+                    for name in [name for name, (_count, state, at) in self._tools.items()
+                                 if state != "running" and at < length]:
+                        del self._tools[name]
                 return
         with self._lock:
-            tools = [(name, count, state) for name, (count, state) in self._tools.items()]
+            tools = [(name, count, state) for name, (count, state, _at) in self._tools.items()]
         if waiting:
             if not self._line:
                 return                                          # the question itself is in the chat
@@ -345,7 +364,7 @@ class TurnProgress:
         shown = await self._adapter.show_progress(self._chat, line, message_id=self._message)
         if self._message is None:
             if not shown:
-                self._given_up = True       # it may stand there without an id: never a second one
+                self._given_up = shown is None      # it may stand there without an id: never a second one
                 return False
             self._message = shown
             _note_screen(self._row(), shown=True)
@@ -357,10 +376,10 @@ class TurnProgress:
     async def _remove(self) -> None:
         if self._message is None:
             return
-        row, message, self._message = self._row(), self._message, None
         self._given_up, self._line = True, ""
-        if await self._adapter.clear_progress(self._chat, message, OVER):
-            _note_screen(row, shown=False)
+        if await self._adapter.clear_progress(self._chat, self._message, OVER):
+            _note_screen(self._row(), shown=False)
+            self._message = None
 
     async def _write_log(self) -> None:
         with self._lock:

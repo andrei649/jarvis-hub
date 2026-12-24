@@ -460,8 +460,9 @@ On Telegram Nerva shows the typing sign while it works. After 20 seconds without
 posts one line, "Still working, 2 min.", without a sound. The line changes in place, and it goes
 when the answer begins, when the turn ends silent and when you stop it. When an answer pauses
 halfway, the line stands under its text instead. While the turn waits for a person it says
-"Waiting for an answer." or, when nothing was shown yet, nothing. A line that was on screen when
-the hub died is removed after the next start.
+"Waiting for an answer." or, when nothing was shown yet, nothing. A line that Telegram did not
+remove is tried again twice within the minute. A line that was on screen when the hub died is
+removed after the next start; one that stood under a half-written answer stays with that text.
 
 With `tools` the line comes at the first tool and lists the last six. Only names and "running",
 "done" or "failed" are shown, never what a tool was given or found. They are shown while the

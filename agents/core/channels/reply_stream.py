@@ -1,7 +1,7 @@
 """One reply written in place, on every channel that can edit a message (H068).
 
 A channel says so with ``ChannelDescriptor.supports_edit`` and supplies ``begin_stream``: a draft
-with ``push`` (the text so far), ``refresh`` (a status line under it) and ``finish`` (the final
+with ``push`` (the text so far), ``refresh`` (a status line under it, "" for none) and ``finish`` (the final
 text, rendered as ``send`` renders it). Both kinds of reply use that one draft:
 
 * the answer of a turn (:func:`open_draft`). The ``channel.send`` contract is judged once, when
@@ -72,6 +72,9 @@ def _frames(text: str) -> list[str]:
 
 def written_in_place(adapter: Any, text: Any, options: dict) -> bool:
     """Whether an approved *text* is long enough, and of the plain kind, to be written in place."""
+    topic = options.get("message_thread_id")
+    if topic is not None and (type(topic) is not int or topic <= 0):
+        return False            # ``send`` refuses it
     return (can_edit(adapter) and isinstance(text, str) and not isinstance(text, EphemeralReply)
             and not set(options) - _PLACE and len(text) > SHORT_CHARS and not is_silence(text))
 
