@@ -14,8 +14,8 @@ upgrade/rollback:
    when same-UID and same-device (falling back to a real-file copy when cross-device or
    foreign-UID so ``scripts/venv_ownership.py:preflight_venv`` always passes).
 3. Stages a real-file copy (never a symlink) of the managed interpreter inside ``.venv/bin/``,
-   pins an ad-hoc signature with a stable identifier (``ai.nerva.python``) via
-   ``/usr/bin/codesign --force --sign -``, and runs a pre-commit boot gate
+   pins an ad-hoc signature with a stable identifier (``ai.nerva.python``) and a requirement
+   that names it (:data:`TCC_REQUIREMENT`) via ``/usr/bin/codesign``, and runs a pre-commit boot gate
    (``import encodings`` and ``Path(sys.prefix).resolve() == venv.resolve()``).
 4. Atomically replaces ``.venv/bin/python*`` interpreter symlinks/binaries with real-file
    copies only after the boot gate passes; attempts rollback on ordinary exceptions and
@@ -36,6 +36,10 @@ from collections.abc import Callable
 from pathlib import Path
 
 TCC_IDENTIFIER = "ai.nerva.python"
+#: macOS keeps a permission together with the program's own requirement and compares the two at each use.
+#: Without this line the requirement of an ad-hoc signature is the hash of the file, so every new Python
+#: would lose the permission although its path and its identifier stayed the same.
+TCC_REQUIREMENT = f'=designated => identifier "{TCC_IDENTIFIER}"'
 CODESIGN_BIN = "/usr/bin/codesign"
 BOOT_CHECK_CODE = (
     "import encodings, pathlib, sys; "
@@ -331,7 +335,8 @@ def anchor_venv_interpreter(
             os.chmod(staged_py, stat.S_IRWXU)
 
             sign_proc = run(
-                [codesign_bin, "--force", "--sign", "-", "--identifier", TCC_IDENTIFIER, str(staged_py)],
+                [codesign_bin, "--force", "--sign", "-", "--identifier", TCC_IDENTIFIER,
+                 "--requirements", TCC_REQUIREMENT, str(staged_py)],
                 capture_output=True,
                 text=True,
                 timeout=30,

@@ -1,0 +1,83 @@
+name: H690 macOS permissions survive a Python upgrade (native)
+
+# agents/core/macos_tcc_anchor.py promises that a permission given to Nerva's Python on a Mac (Accessibility,
+# Screen Recording) is still there after Python is upgraded. Only macOS can answer that. The runner is a
+# throw-away Mac: the test writes the row that the switch in System Settings writes, upgrades Python and asks.
+# A skipped case is not a pass, so this job fails on any.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - "agents/core/macos_tcc_anchor.py"
+      - "scripts/bootstrap.py"
+      - "tests/test_h690_macos_tcc_*.py"
+      - ".github/workflows/h690-macos-tcc-native.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: h690-macos-tcc-native-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  permissions-survive-an-upgrade:
+    runs-on: macos-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-beta.lock
+      - run: pip install --require-hashes -r requirements.lock
+      - run: pip install --require-hashes -r requirements-beta.lock
+      - run: pip install --require-hashes -r requirements-dev.lock
+      - name: Two patch releases of one managed Python
+        run: |
+          cat > "$RUNNER_TEMP/uv.txt" <<'TXT'
+          uv==0.13.14 --hash=sha256:a1d70549ff14511278c6617326c3e19e4e27c4715c0573bdcb2e672f119cbda0 --hash=sha256:4e5768e68ca3eabea1be2b44d19e0c0d5cf8336b27399da18f787dcc7ecd8563
+          TXT
+          pip install --require-hashes -r "$RUNNER_TEMP/uv.txt"
+          uv python install 3.12.10 3.12.11
+          echo "NERVA_TCC_OLD_PYTHON=$(uv python find --managed-python 3.12.10)" >> "$GITHUB_ENV"
+          echo "NERVA_TCC_NEW_PYTHON=$(uv python find --managed-python 3.12.11)" >> "$GITHUB_ENV"
+      - name: What Homebrew's Python is made of
+        # Not a test: the facts that decide how that kind of Python has to be anchored.
+        run: |
+          set +e
+          for python in /opt/homebrew/bin/python3.1[2-9]; do
+            real=$(python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$python")
+            app="$(dirname "$real")/../Resources/Python.app/Contents/MacOS/Python"
+            echo "== $python -> $real"
+            for file in "$real" "$app"; do ls -l "$file"; otool -L "$file"; codesign -d -r- "$file"; done
+            venv="$RUNNER_TEMP/$(basename "$python")"
+            "$python" -m venv --without-pip "$venv"; cat "$venv/pyvenv.cfg"
+            running='import ctypes, os, sys; b = ctypes.create_string_buffer(4096); ctypes.CDLL("/usr/lib/libproc.dylib").proc_pidpath(os.getpid(), b, 4096); print(b.value.decode(), sys.prefix, sys.executable)'
+            "$venv/bin/python" -c "$running"
+            for file in "$real" "$app"; do
+              cp "$file" "$venv/bin/copied" && chmod u+w "$venv/bin/copied"
+              codesign --force --sign - --identifier ai.nerva.python "$venv/bin/copied"
+              echo "-- a signed copy of $file runs as"; "$venv/bin/copied" -c "$running"
+            done
+          done
+      - name: The permission before and after the upgrade, asked of macOS
+        run: >-
+          python -m pytest tests/test_h690_macos_tcc_native.py -v --tb=short -s
+          --junitxml=h690-native-junit.xml
+        env:
+          JARVIS_TESTING: "1"
+          NERVA_TCC_NATIVE: "1"
+      - name: Require that every case ran here
+        run: |
+          python - <<'PY'
+          import xml.etree.ElementTree as ET
+          root = ET.parse('h690-native-junit.xml').getroot()
+          suite = root if root.tag == 'testsuite' else root.find('testsuite')
+          counts = {key: int(suite.get(key, '-1')) for key in ('tests', 'failures', 'errors', 'skipped')}
+          print('H690 native JUnit:', counts)
+          assert counts['tests'] >= 3 and all(counts[key] == 0 for key in ('failures', 'errors', 'skipped'))
+          PY
