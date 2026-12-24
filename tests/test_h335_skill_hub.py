@@ -23,7 +23,7 @@ from agents.core.autonomy import irreversible
 from agents.core.security import auth_audit
 from agents.core.security.audit import AuditLogger
 from agents.core.skills import mutation_ledger, site_sources, taps
-from tests.test_h024_pinned_update import ADMIN, COMMITS, NEW, OLD, Hub, _md
+from tests.test_h024_pinned_update import ADMIN, COMMITS, NEW, OLD, Hub, _md, installed_as
 
 LOCK, TAPS = "/api/skills/lock", "/api/skills/taps"
 SITE = "docs.example.com"
@@ -181,6 +181,13 @@ def test_a_ledger_line_the_audit_log_does_not_know_locks_nothing(hub):
     assert hub.lock()["state"] == "verified"                      # an install of the hub's own would be
     hub.audit._conn.execute("DELETE FROM security_events WHERE id > (SELECT MAX(id) - 2 FROM security_events)")
     hub.audit._conn.commit()
+    # The line it added does not soften the refusal: the confirmed record still says acme/skills.
+    assert (hub.lock()["state"], hub.lock()["from"]) == ("mismatch", "acme/skills")
+    code, text = hub.cli("update", "lint", "--commit", NEW, "--force")
+    assert code == EXIT_FAILED and "source_repository" in text and hub.requests == []
+    # With no confirmed record left at all, the owner is asked, and told what the folder claims.
+    hub.audit._conn.execute("DELETE FROM security_events")
+    hub.audit._conn.commit()
     assert hub.lock()["state"] == "unconfirmed"
     code, text = hub.cli("update", "lint", "--commit", NEW)
     assert code == EXIT_FAILED and "audit log does not confirm" in text and "evil/skills" in text
@@ -243,6 +250,25 @@ def test_a_catalog_update_checks_the_lock_too(net):
         answer = net.http.post(path, json=body, headers=ADMIN)
         assert answer.status_code == 409 and answer.json()["reason"] == "lock_mismatch", (path, answer.text)
     assert net.tree() == before
+
+
+@pytest.mark.parametrize("change", [{"source_commit": None}, {"source_catalog": ""}])
+def test_a_catalog_record_cannot_be_changed_so_that_the_lock_is_not_asked(net, change):
+    """One that claims the catalog's own commit looks like a repair, and one without the catalog's
+    mark like an older import: neither is written over, nor called intact."""
+    assert net.cli("install", "agentmail", "--from", "hermes-catalog")[0] == EXIT_OK
+    net.target = net.skills_dir / "agentmail"
+    now = net.manifest()["source_commit"]
+    files = {f["path"]: f["sha256"] for f in net.lock("agentmail")["files"]}
+    assert len(net.lock("agentmail")["files"]) == len(files) > 1
+    assert files == {path: sha(body) for path, body in net.tree().items() if path == "SKILL.md" or "/" in path}
+    installed_as(net.target, {**net.manifest(), "source_commit": OLD})
+    rewrite(net, **{field: value if value is not None else now for field, value in change.items()})
+    before = net.tree()
+    answer = net.http.post("/skills/import", json={"source": "hermes-catalog", "skill": "agentmail"}, headers=ADMIN)
+    assert answer.status_code == 409 and answer.json()["reason"] == "lock_mismatch", answer.text
+    answer = net.http.post("/api/skills/catalog/install", json={"skill": "agentmail", "repair": True, "force": True}, headers=ADMIN)
+    assert answer.status_code == 409 and net.tree() == before and net.lock("agentmail")["state"] == "mismatch"
 
 
 # ── the adapters: a website ─────────────────────────────────────────────────────
@@ -311,6 +337,19 @@ def test_a_skill_of_one_site_is_never_updated_from_another(net):
     assert code == EXIT_FAILED and "has no commits" in text
 
 
+@pytest.mark.parametrize("kind,origin", [("well-known", "https://[x"), ("well-known", "https://a.example.com; reboot"),
+                                         ("clawhub", "https://clawhub.ai"), ("skills.sh", "https://skills.sh/a/b/$(c)")])
+def test_an_address_another_program_wrote_in_a_record_is_never_repeated_as_a_command(net, kind, origin):
+    """Nor does it stop the check of the other skills."""
+    net.site()
+    net.add("well-known", f"https://{SITE}")
+    assert net.cli("install", "lint")[0] == EXIT_OK
+    rewrite(net, source=kind, source_origin=origin)
+    assert net.http.get("/api/skills/updates", headers=ADMIN).status_code == 200
+    code, text = net.cli("check")
+    assert code == EXIT_OK and "lint: not checked" in text and "tap add" not in text
+
+
 def test_the_newer_list_format_is_held_to_the_digest_it_states(net):
     good, bad = _md("Steps."), _md("Steps.", name="liar")
     net.web[SITE] = {
@@ -345,10 +384,12 @@ def test_one_skill_file_at_an_address_brings_the_references_it_names(net):
 
 def registry_of(net, commit):
     """skills.sh lists ``acme-lint``; its repository keeps it in ``skills/lint`` (as many do)."""
-    net.web["skills.sh"] = {"/api/search?q=acme-lint&limit=100": {"skills": [
+    net.web["skills.sh"] = {"/api/search?q=acme%2Fskills%2Facme-lint&limit=100": {"skills": [
         {"id": "acme/skills/acme-lint", "source": "acme/skills", "skillId": "acme-lint", "installs": 7},
         {"id": "docs.example.com/lint", "source": "docs.example.com", "skillId": "lint", "installs": 3}]}}
-    net.web["skills.sh"]["/api/search?q=acme-lint&limit=50"] = net.web["skills.sh"]["/api/search?q=acme-lint&limit=100"]
+    # Asked by the skill's name alone, skills.sh cuts the list: over 100 repositories share some names.
+    net.web["skills.sh"]["/api/search?q=acme-lint&limit=100"] = {"skills": []}
+    net.web["skills.sh"]["/api/search?q=acme-lint&limit=50"] = next(iter(net.web["skills.sh"].values()))
     net.web["api.github.com"] = {
         "/repos/acme/skills/commits?per_page=1": [{"sha": commit}],
         f"/repos/acme/skills/git/trees/{commit}?recursive=1": {"tree": [

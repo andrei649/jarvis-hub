@@ -53,7 +53,8 @@ def site_of(manifest: Mapping) -> str:
     from . import site_sources
 
     kind, origin = manifest.get("source"), manifest.get("source_origin")
-    return site_sources.ident(kind, origin) if kind in site_sources.KINDS and isinstance(origin, str) else ""
+    known = kind in site_sources.KINDS and isinstance(origin, str) and site_sources.origin_ok(kind, origin)
+    return site_sources.ident(kind, origin) if known else ""
 
 
 def tap_of(label: Any, repo: str) -> str:

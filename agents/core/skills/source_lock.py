@@ -18,7 +18,7 @@ one that fetches (``pinned_update``) again right before the folders are swapped:
   ledger existed, or copied in by hand);
 * ``unconfirmed``: there is a record that agrees, but the audit log does not confirm it (its
   row was dropped after ``retention.audit_ttl_days``, could not be written, or the line was
-  added by someone else).
+  added by someone else), and no confirmed record says otherwise: that is a ``mismatch``.
 
 For the last two the owner can decide: the refusal names the source and takes ``force``.
 """
@@ -110,6 +110,7 @@ def _follow(book: SkillMutationLedger, trail: list[tuple[dict, bool]]) -> tuple[
     lock: tuple[dict, dict] | None = None
     known: dict[str, tuple[dict, dict]] = {}
     loose: list[dict] = []
+    doubted: list[dict] = []
 
     def read(state: dict | None) -> dict | None:
         try:
@@ -124,7 +125,7 @@ def _follow(book: SkillMutationLedger, trail: list[tuple[dict, bool]]) -> tuple[
             continue
         if not confirmed or status == "unfinished":
             if places and (found := read(entry["after"])) is not None:
-                loose.append(found)
+                (loose if confirmed else doubted).append(found)
             continue
         if places and status == "applied":
             for state in (entry["before"], entry["after"]):         # an update starts from a record it checked
@@ -138,7 +139,8 @@ def _follow(book: SkillMutationLedger, trail: list[tuple[dict, bool]]) -> tuple[
             now = read(entry["after"])
             # A placing that failed or was cut short vouches for nothing new.
             lock = known.get(_digest(now)) if now is not None else None
-    return lock, loose
+    # A line anyone could have added counts only where no confirmed record contradicts it.
+    return lock, loose if lock is not None else loose + doubted
 
 
 def _judge(record: Mapping, lock: tuple[dict, dict] | None, loose: list[dict]) -> Lock:
@@ -185,9 +187,12 @@ def listing(skills_dir: str | Path) -> list[dict]:
         held = found.held or _held(record) or {}
         rows.append({"skill": name, **found.as_dict(), "source": str(held.get("source") or ""), "from": source_of(held),
                      "revision": revision_of(held), "path": str(held.get("source_path") or ""),
+                     # A catalog install lists its SKILL.md with the other files, and calls the digest ``sha256``.
                      "files": [{"path": "SKILL.md", "sha256": str(held.get("skill_md_sha256") or held.get("content_sha256") or "")},
-                               *({"path": str(item.get("path") or ""), "sha256": str(item.get("content_sha256") or "")}
-                                 for item in held.get("source_files") or [] if isinstance(item, dict))]})
+                               *({"path": str(item.get("path") or ""),
+                                  "sha256": str(item.get("content_sha256") or item.get("sha256") or "")}
+                                 for item in held.get("source_files") or []
+                                 if isinstance(item, dict) and item.get("path") != "SKILL.md")]})
     return rows
 
 

@@ -277,7 +277,8 @@ The hub records what it installs in the skill ledger: the source, the commit or 
 and the sha256 of every file. The digest of each ledger line is in the hash-chained audit log. This
 is the lockfile; `nerva skills lock` and `GET /api/skills/lock` print it. The `manifest.json` in the
 skill's folder says the same, but any program can change that file. So an update of a tap, website,
-registry, import-pin or catalog skill compares the two before it fetches or writes anything:
+registry, import-pin or catalog skill compares the two before it fetches or writes anything, and so
+does the repair of a catalog skill:
 
 - **locked**: they agree, and the update goes on.
 - **changed**: another program changed the record in the folder. The update is refused, and
@@ -288,7 +289,8 @@ registry, import-pin or catalog skill compares the two before it fetches or writ
   from there, keeps a copy and records it from then on.
 - **not confirmed**: the audit log does not have the line. That happens to an install older than
   the audit log's retention (365 days unless you change it), and to a line that was added by
-  someone else. `--force` works as above.
+  someone else. `--force` works as above. When an older line that the audit log does confirm says
+  something else, the record counts as changed.
 
 Your edits of the skill's own files are not a changed record: they refuse an update as before, and
 `--force` replaces them. Undoing an update from the history takes the lock back with the files. A

@@ -468,8 +468,9 @@ async def install(importer, slug: str, *, root: Path | None = None) -> tuple[boo
 def _may_not_move(target: Path, catalog: Catalog, *, force: bool = False) -> InstallRefusal | None:
     """H024 — why ``target`` may not move to the catalog's commit: the owner opted that skill
     out of updates (or the list of those choices cannot be read), or its install record is not
-    the one the hub locked (H335, ``source_lock``). None when it may, or when it is at that
-    commit already, where a write is a repair and not an update."""
+    the one the hub locked (H335, ``source_lock``). None when it may. At that commit already a
+    write is a repair and not an update: only a record another program changed refuses it, since
+    the record alone says which commit it is."""
     from .pinned_update import UpdateRefused, refuse_opted_out
 
     if not target.is_dir():
@@ -478,14 +479,17 @@ def _may_not_move(target: Path, catalog: Catalog, *, force: bool = False) -> Ins
         data = json.loads((target / "manifest.json").read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError):
         return None                       # no install record: the importer refuses that folder
-    if isinstance(data, dict) and data.get("source_catalog") and data.get("source_commit") == catalog.commit:
-        return None
-    try:
-        refuse_opted_out(target)
-    except UpdateRefused as exc:
-        return InstallRefusal(exc.reason, exc.message)
-    if isinstance(data, dict) and data.get("source_catalog"):
-        refused = source_lock.refusal(target, data, force=force)
+    ours = isinstance(data, dict) and bool(data.get("source_catalog"))
+    current = ours and data.get("source_commit") == catalog.commit
+    if not current:
+        try:
+            refuse_opted_out(target)
+        except UpdateRefused as exc:
+            return InstallRefusal(exc.reason, exc.message)
+    # The importer writes over any folder with the catalog's label, so one that lost the mark
+    # of a catalog install is asked about as well.
+    if ours or (isinstance(data, dict) and data.get("source") == INSTALL_SOURCE):
+        refused = source_lock.refusal(target, data, force=force or current or not ours)
         if refused is not None:
             return InstallRefusal(*refused)
     return None

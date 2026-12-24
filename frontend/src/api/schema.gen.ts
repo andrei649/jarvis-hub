@@ -6081,7 +6081,11 @@ export interface paths {
         put?: never;
         /**
          * Taps Add
-         * @description Queue an approval card for a new trusted source; nothing is fetched or trusted yet.
+         * @description Queue an approval card for a new trusted source; nothing is trusted yet.
+         *
+         *     A GitHub source names its commit, so nothing is fetched. A website or a registry has
+         *     none: the hub reads the address once through the kernel's egress gate, on the hosts of
+         *     that kind only, and the card names the sha256 of what it served (H335).
          */
         post: operations["taps_add_api_skills_taps_post"];
         delete?: never;
@@ -6171,6 +6175,52 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/skills/registries/search": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Registry Search
+         * @description H335 — ask a public registry for skills. The words of the search go to that registry;
+         *     nothing is trusted, stored or installable afterwards. Each row says in ``add`` what to
+         *     ask for as a source (``POST /api/skills/taps``). It is a POST because it leaves the
+         *     machine, which a page from another site must not make it do.
+         */
+        post: operations["registry_search_api_skills_registries_search_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/skills/lock": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Skill Lock
+         * @description H335 — the lockfile: for each skill from a pinned source, its source, revision, path and
+         *     the sha256 of every file as the hub recorded them when it placed the skill, and whether
+         *     the folder still says the same (``state``). The record is the skill ledger's, whose lines
+         *     the hash-chained audit log confirms.
+         */
+        get: operations["skill_lock_api_skills_lock_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/skills/taps/install": {
         parameters: {
             query?: never;
@@ -6189,7 +6239,8 @@ export interface paths {
          *     With ``update`` the copy this source installed earlier is moved to the source's current
          *     commit in place (H024): same import, same gates, quarantined for review again, the
          *     replaced folder kept outside the skills folder. An edited, opted-out or foreign folder
-         *     refuses it (409).
+         *     refuses it (409), and so does one whose install record is not the one the hub locked
+         *     (H335, ``lock_mismatch``).
          */
         post: operations["taps_install_api_skills_taps_install_post"];
         delete?: never;
@@ -26122,6 +26173,21 @@ export interface components {
              */
             initial_url: string;
         };
+        /** RegistrySearchBody */
+        RegistrySearchBody: {
+            /**
+             * Registry
+             * @enum {string}
+             */
+            registry: "skills.sh" | "clawhub";
+            /** Q */
+            q: string;
+            /**
+             * Limit
+             * @default 20
+             */
+            limit: number;
+        };
         /** ReloadBody */
         ReloadBody: Record<string, never>;
         /** RenameBoardBody */
@@ -27322,11 +27388,21 @@ export interface components {
              */
             reason: string;
         };
-        /** TapAddBody */
+        /**
+         * TapAddBody
+         * @description A GitHub folder (``repo``, ``commit``, ``path``), or with ``kind`` a website or registry
+         *     source at ``address``; ``snapshot`` is the one the owner expects there.
+         */
         TapAddBody: {
-            /** Repo */
+            /**
+             * Repo
+             * @default
+             */
             repo: string;
-            /** Commit */
+            /**
+             * Commit
+             * @default
+             */
             commit: string;
             /**
              * Path
@@ -27338,6 +27414,22 @@ export interface components {
              * @default community
              */
             trust: string;
+            /**
+             * Kind
+             * @default github
+             * @enum {string}
+             */
+            kind: "github" | "well-known" | "url" | "skills.sh" | "clawhub";
+            /**
+             * Address
+             * @default
+             */
+            address: string;
+            /**
+             * Snapshot
+             * @default
+             */
+            snapshot: string;
         };
         /** TapInstallBody */
         TapInstallBody: {
@@ -38130,6 +38222,59 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    registry_search_api_skills_registries_search_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RegistrySearchBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    skill_lock_api_skills_lock_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
                 };
             };
         };

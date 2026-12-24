@@ -114,6 +114,19 @@ def address_of(row: Mapping) -> str:
     return "/".join(parts if row["kind"] == SKILLS_SH else (parts[0], parts[-1]))
 
 
+def origin_ok(kind: str, origin: str) -> bool:
+    """Whether ``origin`` is an address a reading of this kind could have recorded. A skill's own
+    folder says where it came from, and any program can write there."""
+    try:
+        if kind in (WELL_KNOWN, URL):
+            return _checked_url(origin) == origin
+        parts = _registry_parts(kind, address_of({"kind": kind, "origin": origin}))
+    except (TapRefused, ValueError):
+        return False
+    return origin == (f"https://skills.sh/{'/'.join(parts)}" if kind == SKILLS_SH else
+                      f"https://clawhub.ai/{parts[0]}/skills/{parts[1]}")
+
+
 def ident(kind: str, origin: str) -> str:
     """The id of the source: readable, and one for each kind and address."""
     parts = urlsplit(origin)
@@ -385,7 +398,8 @@ async def _skills_sh(reader: _Reader, address: object) -> Reading:
 
     owner, repo_name, skill = _registry_parts(SKILLS_SH, address)
     repo, named = f"{owner}/{repo_name}", f"{owner}/{repo_name}/{skill}"
-    listed = await reader.json(f"https://skills.sh/api/search?q={quote(skill, safe='')}&limit=100")
+    # By its full name: more repositories than one answer holds share the name of some skills.
+    listed = await reader.json(f"https://skills.sh/api/search?q={quote(named, safe='')}&limit=100")
     if not any(row["add"]["address"] == named for row in _skills_sh_rows(listed) if row["kind"] == SKILLS_SH):
         raise TapRefused("not_listed", f"skills.sh does not list {named}")
     newest = await reader.json(f"https://api.github.com/repos/{repo}/commits?per_page=1")
@@ -502,5 +516,5 @@ async def registry_search(registry: str, query: str, fetch: Fetch, *, limit: int
 
 
 __all__ = ["CLAWHUB", "KINDS", "REGISTRIES", "SKILLS_SH", "URL", "WELL_KNOWN", "Reading", "SitePin", "address_of", "hosts_of",
-           "ident", "pin_of", "read", "registry_search", "request_hosts", "row_ok", "search_hosts",
+           "ident", "origin_ok", "pin_of", "read", "registry_search", "request_hosts", "row_ok", "search_hosts",
            "snapshot_of"]
