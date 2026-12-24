@@ -235,6 +235,19 @@ def test_the_owner_turns_an_imported_server_on_and_only_then_is_it_one_of_theirs
         assert hub.row("notes")["imported"] == "hermes"
 
 
+def test_a_connect_the_owner_asked_for_counts_also_when_it_works_only_later(world, monkeypatch, profile):
+    """The usual way: connect, read that the key is missing, type it. The edit connects the server."""
+    profile.peer.need = "Bearer typed-by-the-owner"
+    bring(world, only="mcp")
+    with hub_app(monkeypatch, world) as hub:
+        hub.mcp.load_from_config(servers())
+        assert hub.call("POST", "/remote/connect", {})["connected"] is False
+        assert "imported" not in hub.saved[-1][1] and hub.saved[-1][0]["imported"] == "hermes"
+        edit = {"auth": "api_key", "secrets": {"API_KEY": "typed-by-the-owner"}}
+        assert hub.call("PATCH", "/remote", edit)["connected"] is True
+        assert hub.row("remote")["imported"] == "" and "imported" not in hub.saved[-1][1]
+
+
 # ── what stays behind, and why ───────────────────────────────────────────────
 
 KEY = "zq81Hx" + "Vt27Lm93Rk"
@@ -249,6 +262,7 @@ HOLDS_KEY = {
     "the value of its own variable": {"command": "srv", "args": ["--as", "violet pony"], "env": {"SRV_PASSWORD": "violet pony"}},
     "a part of the address": {"url": f"https://h.example/s/{KEY}/mcp"},
     "a coded part of the address": {"url": "https://h.example/s/%7A%7181Hx%56t27Lm93Rk/mcp"},
+    "a named part of the address": {"url": "https://h.example/mcp;token=violet"},
     "a filter": {"command": "srv", "env": {"SRV_TOKEN": KEY}, "tools": {"include": [KEY]}},
 }
 
@@ -260,7 +274,7 @@ def test_a_server_with_a_key_where_it_cannot_be_taken_out_stays_and_the_key_is_n
     assert (rows["odd"]["status"], rows["fine"]["status"]) == ("left_out", "imported"), rows
     assert rows["odd"]["reason"] and [row["name"] for row in servers()] == ["fine"]
     said = json.dumps(rows)
-    for secret in (KEY, KEY[:6], "violet pony", "%7A%7181Hx"):
+    for secret in (KEY, KEY[:6], "violet", "%7A%7181Hx"):
         assert secret not in said and secret.encode() not in written(world)
 
 
@@ -279,6 +293,28 @@ def test_a_key_in_the_place_of_a_name_or_a_setting_is_neither_stored_nor_printed
     assert two["url"] == "https://h.example/mcp" and two["oauth"] == {"client_id": "public-app"}
     assert "url sign-in" in rows["two"]["not_carried_over"] and "oauth.client_secret" in rows["two"]["not_carried_over"]
     assert "not shown" in rows["job d"]["delivered_to"] and rows["job e"]["status"] == "left_out"
+
+
+def test_a_key_of_the_profile_is_known_wherever_it_is_written_there(world):
+    """An ordinary word is a key when the profile's own files say so, under any name for one."""
+    root = hermes(world / "copy", {"odd": {"command": "srv", "args": ["-p", "marigold"]}},
+                  [job("a", prompt="Sign in with violet pony and look."), job("b", prompt="Say marigold."),
+                   job("c", prompt="Report the default model of ollama.")],
+                  mail={"accounts": [{"password": "marigold", "auth": "default"}]}, model={"api_key": "ollama"})
+    (root / ".env").write_text("export SMTP_PASS='violet pony'\n", encoding="utf-8")
+    rows = bring(world)
+    assert [rows[name]["status"] for name in ("odd", "job a", "job b", "job c")] == [*["left_out"] * 3, "imported"]
+    assert not any(word in json.dumps(rows) or word.encode() in written(world) for word in ("violet pony", "marigold"))
+
+
+def test_a_place_that_is_not_plain_text_is_not_written_out(world):
+    nested = {"password": "violet pony"}
+    hermes(world / "copy", jobs=[
+        job("a", deliver=["telegram:1", nested]), job("b", deliver=nested),
+        job("c", deliver="origin", origin={"platform": "telegram", "chat_id": nested})])
+    rows = bring(world, only="schedules")
+    assert all(row["status"] == "imported" and "not shown" in row["delivered_to"] for row in rows.values()), rows
+    assert "violet" not in json.dumps(rows) and b"violet" not in written(world)
 
 
 def test_a_server_nerva_could_not_run_as_it_ran_there_is_left_out_with_the_reason(world):
@@ -342,6 +378,11 @@ def test_a_schedule_means_the_same_here_or_the_job_stays_with_the_reason(world):
         assert bool(rows[f"job s{n}"]["reason"]) is (cron is None)
     assert found["job daily"].cron == "40 9 * * *"                          # 06:40 UTC on a Bucharest clock
     assert "Asia/Tokyo" in found["job both"].paused_reason and "both are true" in found["job both"].paused_reason
+    # Hermes without a time zone of its own went by its computer's clock, which the files do not name.
+    hermes(world / "copy", jobs=[job("clock"), job("often", schedule={"kind": "interval", "minutes": 30})])
+    bring(world, only="schedules")
+    found = {j.name: j.paused_reason for j in jobs(world)}
+    assert "clock of the computer it was on" in found["job clock"] and "clock of" not in found["job often"]
     trigger, at, days = schedule_trigger("0 8 * * 0,1,2,3,4", UTC), datetime(2026, 8, 1, tzinfo=UTC), set()
     for _ in range(7):
         at = trigger.get_next_fire_time(None, at) + timedelta(seconds=1)

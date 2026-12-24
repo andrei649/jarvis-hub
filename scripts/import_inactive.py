@@ -157,12 +157,35 @@ def _set(value: Any) -> bool:
     return value not in (None, "", [], {}, False)
 
 
-def _known_keys(source: Any, servers: Any) -> Keys:
-    """The tokens of the installation's own files and every value its servers were given."""
-    from agents.core.security.key_recognition import credential_named
+def _named_values(root: Path, config: dict) -> Iterator[tuple[str, str]]:
+    """Each plain value of ``.env`` and ``config.yaml`` with the name it stands behind."""
+    from scripts.nerva_import import _ENV_LINE_RE, _strip_quotes
+
+    with contextlib.suppress(ValueError):
+        for line in (_read(root, ".env") or "").splitlines():
+            if found := _ENV_LINE_RE.match(line):
+                yield found.group(1), _strip_quotes(found.group(2))
+    waiting: list[tuple[str, Any]] = [("", config)]
+    seen: set[int] = set()                 # a YAML value can repeat, or hold, itself
+    while waiting:
+        name, value = waiting.pop()
+        if not isinstance(value, (dict, list)):
+            yield name, _text(value)
+        elif id(value) not in seen:
+            seen.add(id(value))
+            waiting += [(str(k), v) for k, v in value.items()] if isinstance(value, dict) else [(name, v) for v in value]
+
+
+def _known_keys(source: Any, config: dict) -> Keys:
+    """The keys in the installation's own files and every value its servers were given."""
+    from agents.core.security.key_recognition import MIN_KNOWN, credential_named, is_key
     from scripts.nerva_import import collect_tokens
 
+    servers = config.get("mcp_servers")
     keys = Keys(token.value for token in collect_tokens(source))
+    for name, value in _named_values(source.root, config):
+        if is_key(name, value, min_named=MIN_KNOWN):       # not the word in ``api_key: ollama``
+            keys.add(value)
     for server in list(servers.values())[:MAX_ITEMS] if isinstance(servers, dict) else ():
         if not isinstance(server, dict):
             continue
@@ -197,6 +220,7 @@ class _Stays(Exception):
 
 def _address(raw: Any, keys: Keys, dropped: list[str]) -> str:
     from agents.core.mcp.http_transport import validate_mcp_url
+    from agents.core.security.key_recognition import is_key
 
     try:
         parts = urlsplit(_text(raw))
@@ -216,7 +240,8 @@ def _address(raw: Any, keys: Keys, dropped: list[str]) -> str:
         raise _Stays("its address is not a usable web address")
     if "$" in unquote(address):
         raise _Stays("its address names a variable, which Nerva does not fill in")
-    if _opaque(unquote(address)) or keys.in_text(address) or keys.in_text(unquote(address)):
+    named_key = any(is_key(*piece.partition("=")[::2]) for piece in re.split(r"[/;,]", unquote(parts.path)))
+    if named_key or _opaque(unquote(address)) or keys.in_text(address) or keys.in_text(unquote(address)):
         raise _Stays("its address looks like it holds a key; add the server by hand")
     return address
 
@@ -504,11 +529,12 @@ def _moment(value: Any, zone: Any) -> datetime | None:
 
 
 def _schedule_text(job: dict, their_zone: Any, zone: Any, notes: list[str]) -> str:
-    """The job's schedule in words Nerva reads the same way, or :class:`_Stays`."""
-    if str(their_zone) != str(zone) and not (isinstance(job.get("schedule"), dict)
-                                             and job["schedule"].get("kind") in ("once", "interval")):
-        notes.append(f"Its times were in {their_zone}; here they are in {zone}.")
+    """The job's schedule in words Nerva reads the same way, or :class:`_Stays`. *their_zone* is
+    None for a Hermes that named none: it went by its computer's clock."""
     schedule = job.get("schedule")
+    if str(their_zone) != str(zone) and not (isinstance(schedule, dict) and schedule.get("kind") in ("once", "interval")):
+        notes.append(f"Its times were in {their_zone or 'the clock of the computer it was on'}; here they are in {zone}.")
+    their_zone = their_zone or zone
     if isinstance(schedule, str):
         return schedule.strip()
     if not isinstance(schedule, dict):
@@ -545,15 +571,17 @@ def _destination(job: dict, keys: Keys) -> str:
     """Where the job delivered there, as text for a person. A list of places, a chat's own
     address when it answered where it was made."""
     given = job.get("deliver")
-    given = given if isinstance(given, list) else str(given or "").split(",")
+    given = given.split(",") if isinstance(given, str) else given if isinstance(given, list) else [given]
     places = []
-    for place in (str(item).strip() for item in given):
-        origin = job.get("origin")
+    for item in (item for item in given if _set(item.strip() if isinstance(item, str) else item)):
+        place, origin = _text(item), job.get("origin")
+        parts = [place]
         if place == "origin" and isinstance(origin, dict):
-            parts = [str(origin[field]) for field in ("platform", "chat_id", "thread_id") if _set(origin.get(field))]
+            parts = [_text(origin[field]) for field in ("platform", "chat_id", "thread_id") if _set(origin.get(field))]
             place = f"the chat it was made in ({':'.join(parts)})" if parts else place
-        if place:
-            places.append(place)
+        if "" in parts:
+            return "a place that is not written as plain text, so it is not shown"
+        places.append(place)
     text = ", ".join(places)
     if not text or text == "local":
         return "nowhere (its output stayed in files)"
@@ -625,14 +653,14 @@ def job_fields(job: Any, keys: Keys, *, zone: Any, their_zone: str = "") -> tupl
     dropped += [field for field in ("skills", "skill") if _set(job.get(field))][:1]
     dropped += [keys.name(field) for field in job
                 if field not in _JOB_USED and field not in _JOB_HISTORY and _set(job[field])]
-    their_place: Any = zone
+    their_place: Any = None
     if their_zone:
         from zoneinfo import ZoneInfo
 
         try:
             their_place = ZoneInfo(their_zone)
         except (ValueError, OSError, LookupError):
-            their_place = zone             # not a time zone: the hours are read as they stand
+            their_place = None             # not a time zone: the hours are read as they stand
     schedule = _schedule_text(job, their_place, zone, notes)
     try:
         cron, _said = resolve_schedule(schedule, zone=zone)
@@ -835,7 +863,7 @@ def run(source: Any, data_root: Path, sections: Iterable[str], *, apply: bool) -
     except ValueError as exc:
         unreadable = str(exc)
     servers = config.get("mcp_servers")
-    keys = _known_keys(source, servers)
+    keys = _known_keys(source, config)
     if "mcp" in chosen:
         try:
             if unreadable:

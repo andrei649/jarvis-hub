@@ -3037,6 +3037,7 @@ class MCPManager:
         if srv is None:
             return False
         srv.wanted = True                                # only the owner sets this
+        srv.imported = ""        # asked for here, so one of theirs, also when it comes up only later
         if srv.transport == TRANSPORT_STREAMABLE_HTTP:
             # The owner asks now: a breaker left open by earlier failures must not answer
             # in the endpoint's place.
@@ -3046,8 +3047,6 @@ class MCPManager:
         if not ok and joined and srv.wanted and srv.last_error == "closed_by_owner":
             # It joined a connect the owner's last disconnect had already undone.
             ok = await self._wake(srv, supervised=False)
-        if ok:
-            srv.imported = ""                            # the owner turned it on: it is one of theirs now
         return ok
 
     async def reload_wanted(self) -> dict:

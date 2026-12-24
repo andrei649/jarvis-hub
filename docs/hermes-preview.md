@@ -56,10 +56,12 @@ python -m agents.cli.nerva -p NAME import plan --from hermes --home "FOLDER_WITH
 python -m agents.cli.nerva -p NAME import apply --from hermes --home "FOLDER_WITH_HERMES" --only mcp,schedules
 ```
 
-- **A server** is saved and not connected. The hub also passes it over at start when `JARVIS_MCP_AUTOCONNECT` connects your other servers. Its variables arrive as names without values, its headers not at all. It may use read-only tools, and none is offered until you choose it. In the MCP panel, edit the server to type the keys it needs, then use **choose tools…** or **connect**. `nerva mcp list` shows it as `imported, waits for you`.
+- **A server** is saved and not connected. The hub also passes it over at start when `JARVIS_MCP_AUTOCONNECT` connects your other servers. Its variables arrive as names without values, its headers not at all. It may use read-only tools, and none is offered until you choose it. In the MCP panel, edit the server to type the keys it needs, then use **choose tools…** or **connect**. `nerva mcp list` shows it as `imported, waits for you`. Once you press **connect** it is like any other server of yours, also when that first try fails.
 - **A schedule** is a paused job that delivers nowhere (`deliver: []`). The reason it is paused, in the Jobs panel, names the place it delivered to in Hermes and what did not come along. Choose where it delivers here, read it, then resume it. Resuming clears that text, so choose first.
 
 The report has a line for each one and lists by name what Nerva has no place for, never with its value. A server is left in Hermes, with the reason, when its command, address or tool filter looks like it holds a key, names a variable such as `${HOME}`, or has a shape Nerva refuses to start. So is a job that runs a script, watches a page or works in a folder of the other installation, one that is over, and one whose schedule Nerva cannot keep. Weekday names, ranges and steps in a cron expression are rewritten to the same days. A job "every 24 hours" becomes one at its time of day. An interval runs on the clock here, so `every 2 hours` means at even hours.
+
+A key is recognized by the name in front of it, by its form, or because the profile's `.env` or `config.yaml` holds it under such a name. A short key with none of these, as in `-p swordfish` or "the password swordfish" in a prompt, comes over as part of the text. Read the commands and prompts for such words first.
 
 Run it again whenever you like: what is already in Nerva stays as it is, also after you edited it, and a job you deleted comes back paused. A server of yours with the same name is never replaced. If the import is cut short, run it again.
 
