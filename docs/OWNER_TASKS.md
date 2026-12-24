@@ -444,20 +444,18 @@ About 30 minutes for each card.
 Why this is yours: the rows need real cards of those sizes. A 24 GB card with a memory limit shows whether a model fits, not how fast a smaller card is. Nothing has to be bought. Borrow a card or ask a tester who has one.
 
 1. Open [HARDWARE_BENCHMARKS.md](HARDWARE_BENCHMARKS.md) and choose an empty row for the card. `<tag>` below is the model tag in that row.
-2. Close games and other programs that use the card, then note it: `nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv`
-3. Download and run the model:
+2. Close games and other programs that use the card.
+3. From the Nerva folder, download the model and measure it:
    ```powershell
    ollama pull <tag>
-   ollama run <tag> --verbose "Explain in 200 words how a bicycle stays upright."
+   python scripts\bench_local_model.py --model <tag>
    ```
-4. Run the second command six times. Ignore the first run, which includes loading. From the other five take the middle value of `eval rate` (tokens per second) and of `load duration` plus `prompt eval duration` (close to the time to the first token).
-5. While the model is loaded run `ollama ps` and copy the `PROCESSOR`, `CONTEXT` and `SIZE` columns. Anything other than `100% GPU` means that part of the model ran on the processor. Write that in the row.
 
-It worked if the five runs are within about 10 percent of each other.
+It worked if it prints a table row and the name of a small JSON file, and does not say that the runs differ by more than 10%. `split` in the row means that part of the model ran on the processor. That is a result too, so keep it.
 
 To undo: `ollama rm <tag>` frees the disk space.
 
-Record: card, driver, system, tag and quantisation, context length, both numbers and the GPU share. An agent enters them in the table.
+Record: the row and the JSON file. They hold the card, driver, system, tag and quantisation, context length, both numbers and the GPU share, and no user name, computer name or folder. An agent enters the row in the table.
 
 Unblocks: DRA-62 and an honest answer to "is 8 GB enough?". If no such card is available, write that the row waits for the first tester who has one.
 

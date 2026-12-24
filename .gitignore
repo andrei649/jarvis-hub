@@ -58,3 +58,6 @@ apps/jarvis-os/vault/
 
 # graft's local repository settings — not committed.
 /.graft/
+
+# What scripts/bench_local_model.py writes for a tester to send back.
+nerva-bench-*.json
