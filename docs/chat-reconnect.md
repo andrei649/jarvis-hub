@@ -450,7 +450,8 @@ A few things to know:
 - **Pressing Stop while the hub is out of reach**: the page and the terminal
   offer the Stop again until the hub answers, then say what happened. The page
   does so while it stays open, the terminal for up to 5 minutes. Until then the
-  hub can go on with the reply.
+  hub can go on with the reply. A message you type in that chat meanwhile waits in
+  the page, and goes to the list on the hub, still unsent, once the hub answers.
 - At most 32 messages wait per conversation, each up to 32 KB. A further one is
   neither sent nor kept, and Nerva says so.
 - `/undo`, `/retry`, `/compress` and `/new` move a chat to another conversation,
@@ -620,7 +621,12 @@ the retained window. On completion or abandonment, send the same credentials
 and private headers to `POST /chat/stream/discard` to release the buffer
 and cancel remaining work.
 
-The [interrupted reply tests](../tests/test_interrupted_reply.py) reopen both
+The [incomplete turn tests](../tests/test_h678_incomplete_turns.py) cut a reply
+off before its last word, compress the conversation, restart the hub and find the
+words once, under a question that is marked. The
+[Stop test](../tests/test_h395_stop_while_disconnected.py) does the whole journey
+with no option turned on. The
+[interrupted reply tests](../tests/test_interrupted_reply.py) reopen both
 local databases after a stopped chat and a later approved file write. The
 [storage tests](../tests/test_interrupted_reply_store.py) also exit the process
 inside a handler after it writes a disposable marker. The outcome stays

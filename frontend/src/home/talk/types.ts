@@ -79,7 +79,9 @@ export type SubmitFn = (text: string, vision?: unknown, excerpts?: readonly unkn
 /** Ordinary text waiting in this tab for an explicit send. */
 export interface HeldFollowup { readonly id: number; readonly text: string; readonly agent: string; readonly session: string | null; readonly samePrincipal: () => boolean; readonly instance: string | null; readonly originTurn: number; readonly guidance?: { queue?: string; position?: number; workshop?: boolean };
   /** H060: the hub keeps it under this id, and sends it once. */
-  readonly hub?: string }
+  readonly hub?: string;
+  /** H395: written while a Stop waited for the hub's answer. */
+  readonly forStop?: boolean }
 
 /** Today's Conversation props (cockpit.tsx), unchanged. */
 export interface ConversationProps {
@@ -121,6 +123,8 @@ export interface InputBarProps {
   readonly heldFollowups?: readonly HeldFollowup[];
   readonly heldBusy?: boolean;
   readonly holdAfterStop?: boolean;
+  /** H395: the hub has not answered a Stop pressed here, so a new message waits in this tab. */
+  readonly stopUnanswered?: boolean;
   readonly heldProblem?: 'unsupported' | 'stale' | 'busy' | null;
   readonly onHoldFollowupsChange?: (enabled: boolean) => void;
   readonly onReleaseHeld?: (id: number) => Promise<boolean>;

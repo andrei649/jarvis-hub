@@ -160,6 +160,32 @@ it('offers a Stop again when the hub was out of reach, and says when it arrived'
   expect(hub.stops).toEqual([{ turn_id: streams[0].turn, hold: true }]);
 }, 20_000);
 
+it('keeps what is written while a Stop waits for the hub, and hands it over unsent when the hub answers', async () => {
+  await open();
+  send('First');
+  await waitFor(() => expect(streams).toHaveLength(1));
+  hub.down = true;
+  fireEvent.click(screen.getByRole('button', { name: 'Stop this reply' }));
+  await waitFor(() => expect(document.body.textContent).toContain('Stop could not be confirmed'));
+  await waitFor(() => expect(document.querySelector('[data-composer-send]')?.textContent).toBe('Hold'));
+  send('Later');
+  expect(await screen.findByText('1 held follow-up')).toBeTruthy();
+  expect(composer().value).toBe('');
+  expect(streams).toHaveLength(1);
+
+  hub.down = false;
+  act(() => { window.dispatchEvent(new Event('online')); });
+  await waitFor(() => expect(waiting()?.textContent).toContain('Message #1: Later'));
+  expect(screen.queryByText('1 held follow-up')).toBeNull();
+  expect(hub.posts.map(([path, body]) => [path, body.text])).toEqual([['/chat/held', 'Later']]);
+  expect(streams).toHaveLength(1);                         // nothing was sent by itself
+  const button = screen.getByRole('button', { name: 'Send this message' });
+  fireEvent.click(button);
+  fireEvent.click(button);
+  await waitFor(() => expect(streams).toHaveLength(2));
+  expect(streams[1].body).toMatchObject({ message: 'Later', held_id: 'c'.repeat(32) });
+}, 20_000);
+
 it('stops a turn on a hub from before the hold', async () => {
   hub.older = true;
   await open();

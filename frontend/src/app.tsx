@@ -296,6 +296,11 @@ function App({ floating = false }: {
   const heldSerial = useRef(0);
   const releasingHeld = useRef(false);
   const holdAfterStop = useRef(false);
+  // Replies whose Stop the hub has not answered yet, each with its conversation: what is written
+  // there meanwhile waits here (H395).
+  const [unansweredStops, setUnansweredStops] = useState<ReadonlyMap<number, string | null>>(() => new Map());
+  const unansweredStopsNow = useRef(unansweredStops);
+  unansweredStopsNow.current = unansweredStops;
   const [heldProblem, setHeldProblem] = useState<'unsupported' | 'stale' | 'busy' | null>(null);
   const updateHeld = useCallback((change: (items: HeldFollowup[]) => HeldFollowup[]) => {
     heldNow.current = change(heldNow.current);
@@ -1400,7 +1405,20 @@ function App({ floating = false }: {
         // No answer from the hub. It goes on with a reply nobody reads, so the Stop is offered
         // again until it answers (H060); a page that closes meanwhile gives that up.
         if (error instanceof HubRefusal || demo) return false;
-        void stopWhenBack(stop).then(stopped => {
+        const stoppedIn = sessionId.current;
+        const waits = (on: boolean) => setUnansweredStops(current => {
+          const next = new Map(current);
+          if (on) next.set(id, stoppedIn); else next.delete(id);
+          return next;
+        });
+        waits(true);
+        void stopWhenBack(stop).then(async stopped => {
+          waits(false);
+          // What was written meanwhile joins the hub's own list, still unsent.
+          for (const item of heldNow.current.filter(entry => entry.forStop && entry.session === sessionId.current
+            && entry.instance === sessionInstance.current && entry.samePrincipal())) {
+            if (await hubHeldNow.current.hold(item.text, item.agent)) updateHeld(items => items.filter(entry => entry !== item));
+          }
           if (stopped !== null) setMessages(messages => messages.map(message => message._turnId === id ? { ...message,
             _turnNotice: lang === 'ro'
               ? stopped ? 'Hubul a răspuns din nou și a oprit răspunsul. Un pas deja început se poate totuși încheia.'
@@ -1484,15 +1502,16 @@ function App({ floating = false }: {
       warnReplacement();
       return false;
     }
-    if (holdFollowups && !releasing && (turnBusy.current || textTurns.current.size > 0 || thinking ||
-        reconnectingTurns.size || holdAfterStop.current || heldNow.current.some(item => !item.guidance))) {
+    const forStop = !demo && [...unansweredStopsNow.current.values()].includes(sessionId.current) && !text.trim().startsWith('/');
+    if (!releasing && (forStop || (holdFollowups && (turnBusy.current || textTurns.current.size > 0 || thinking ||
+        reconnectingTurns.size || holdAfterStop.current || heldNow.current.some(item => !item.guidance))))) {
       const ordinary = !vision && !excerpts?.length && !options && !directReply && !text.trim().startsWith('/') && !/@file:/.test(text);
       if (!ordinary) { setHeldProblem('unsupported'); return false; }
       if (text.trim()) {
         if (!activeId || recipientPrincipalAtChoice.current !== recipientPrincipal()) { setHeldProblem('stale'); return false; }
         const principal = recipientPrincipal();
         const inThisTab = { text, agent: activeId, session: sessionId.current, instance: sessionInstance.current,
-          samePrincipal: () => recipientPrincipal() === principal, originTurn: latestTextTurn.current };
+          samePrincipal: () => recipientPrincipal() === principal, originTurn: latestTextTurn.current, ...(forStop ? { forStop } : {}) };
         const keepHere = () => {
           updateHeld(items => [...items, { id: ++heldSerial.current, ...inThisTab }]);
           holdAfterStop.current = false;
@@ -1501,7 +1520,7 @@ function App({ floating = false }: {
         };
         // The hub keeps it for every window (H060). A chat it has not named yet, an older hub or
         // one out of reach leaves it in this tab.
-        if (!inThisTab.session || !inThisTab.instance || !hubHeldNow.current.list) return keepHere();
+        if (forStop || !inThisTab.session || !inThisTab.instance || !hubHeldNow.current.list) return keepHere();
         return hubHeldNow.current.hold(text, activeId).then(kept => {
           if (kept === null) return keepHere();
           if (kept) { holdAfterStop.current = false; setHeldProblem(null); }
@@ -1977,7 +1996,7 @@ function App({ floating = false }: {
     onReconnectChatChange: enabled => { setReconnectChat(enabled); saveReconnect(enabled); }, composerDraft,
     draftInstance: sessionInstance.current, saveInterruptedText, onSaveInterruptedTextChange: enabled => { setSaveInterruptedText(enabled); saveCutOff(enabled); },
     holdFollowups, heldFollowups: heldFollowups.filter(item => item.samePrincipal()),
-    holdAfterStop: holdAfterStop.current,
+    holdAfterStop: holdAfterStop.current, stopUnanswered: [...unansweredStops.values()].includes(activeSessionId),
     heldBusy: !!thinking || textTurns.current.size > 0 || turnBusy.current || reconnectingTurns.size > 0,
     heldProblem, onHoldFollowupsChange: enabled => { holdEnabledNow.current = enabled; setHoldFollowups(enabled); if (!enabled) holdAfterStop.current = false; setHeldProblem(null); },
     hubHeld, onSendHubHeld: sendHubHeld, onReleaseHeld: releaseHeld, onDiscardHeld: id => { updateHeld(items => items.filter(item => item.id !== id)); setHeldProblem(null); },
