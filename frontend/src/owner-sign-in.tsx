@@ -7,13 +7,16 @@
    never stored by the page; the hub answers with an HttpOnly cookie the page cannot read.
    A guest with a user token can still use that token instead (kept in this browser, as
    before). While signed in, a small corner control offers sign-out and sign-out
-   everywhere. */
+   everywhere.
+
+   On loopback, a hub that asks for a user token and refused the one this page had (or got none)
+   is asked again here: the first question was a browser prompt, and that comes once. */
 import React, { useEffect, useState } from 'react';
 import {
   isNetworkedOrigin, loadOwnerSession, onOwnerSession, ownerSession, signIn, signInWanted,
   signOut, signOutEverywhere, type OwnerSession,
 } from './api/owner-session';
-import { getToken, setToken } from './api/client';
+import { getToken, onTokenWanted, setToken, tokenRefused, tokenWanted } from './api/client';
 import { LABEL } from './theme/type';
 
 function needsSignIn(s: OwnerSession | null, wanted: boolean): boolean {
@@ -33,6 +36,37 @@ const NO_SIGN_IN: Record<string, string> = {
   no_owner_credential: 'No owner secret works on this hub, so nobody can sign in as the owner from another device: none was set up, or the last one expired or was revoked. On the machine it runs on, run scripts/token_recover.py rotate admin. A hub that never had one also takes JARVIS_ADMIN_TOKEN and a restart.',
 };
 
+function UserTokenAsk() {
+  const [wanted, setWanted] = useState<boolean>(tokenWanted());
+  const [token, setTyped] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  useEffect(() => onTokenWanted(setWanted), []);
+  if (!wanted) return null;
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const typed = token.trim();
+    if (!typed || busy) return;
+    setBusy(true); setError('');
+    const refused = await tokenRefused(typed);
+    setBusy(false); setTyped('');
+    if (refused) { setError('The hub refused this token. Check it and enter it again.'); return; }
+    setToken(typed);
+    window.location.reload();
+  };
+  return (
+    <form data-testid="user-token-ask" onSubmit={(e) => { void submit(e); }}
+      style={{ ...LABEL, position: 'fixed', left: 12, bottom: 12, zIndex: 900, display: 'flex', flexWrap: 'wrap', gap: 6,
+        alignItems: 'center', maxWidth: 'calc(100vw - 24px)', padding: 8, background: 'var(--surface)',
+        border: '1px solid var(--panel-line)', borderRadius: 4, fontSize: 'var(--n-fs-meta)' }}>
+      <label htmlFor="user-token">This Nerva asks for its user token</label>
+      <input id="user-token" type="password" autoComplete="off" value={token} onChange={(e) => setTyped(e.target.value)} />
+      <button className="tool-btn" type="submit" disabled={busy || !token.trim()}>{busy ? 'CHECKING…' : 'USE TOKEN'}</button>
+      {error && <span role="alert" style={{ color: 'var(--red)' }}>{error}</span>}
+    </form>
+  );
+}
+
 export function OwnerSignIn() {
   const networked = isNetworkedOrigin();
   const [session, setSession] = useState<OwnerSession | null>(ownerSession());
@@ -50,7 +84,7 @@ export function OwnerSignIn() {
     return off;
   }, [networked]);
 
-  if (!networked) return null;
+  if (!networked) return <UserTokenAsk />;
 
   if (session?.signed_in) {
     return (

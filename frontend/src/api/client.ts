@@ -5,7 +5,8 @@ import { csrfToken, isNetworkedOrigin, loadOwnerSession, ownerSession, requireSi
 /* HUD v2 · API client — same-origin fetch with an optional user token and graceful
    errors. The guarded endpoints (/api/agents, /dashboard, /tasks, /ticker) are
    localhost-exempt, so the single-user local case needs no token; on a loopback origin a
-   401 prompts once for X-User-Token and retries (mirrors v1 auth.js). On a networked
+   401 prompts once for X-User-Token and retries (mirrors v1 auth.js). A token the hub
+   refuses is dropped, and a control on the page (owner-sign-in.tsx) takes another. On a networked
    origin (H509) the owner signs in instead: the hub keeps an HttpOnly session cookie,
    every write carries the session's X-CSRF-Token, and a 401 opens the sign-in screen. */
 
@@ -19,7 +20,36 @@ export function getToken(): string {
 }
 export function setToken(v: string): void {
   try { v ? localStorage.setItem(TOKEN_KEY, v) : localStorage.removeItem(TOKEN_KEY); } catch { /* ignore */ }
+  if (v) wantToken(false);
   window.dispatchEvent(new Event(TOKEN_CHANGED));
+}
+
+/* On a loopback page: the hub asks for a user token and this page has none that it takes. */
+let _tokenWanted = false;
+const _tokenSubs = new Set<(wanted: boolean) => void>();
+export function tokenWanted(): boolean { return _tokenWanted; }
+export function onTokenWanted(fn: (wanted: boolean) => void): () => void {
+  _tokenSubs.add(fn);
+  return () => { _tokenSubs.delete(fn); };
+}
+function wantToken(wanted: boolean): void {
+  if (_tokenWanted === wanted) return;
+  _tokenWanted = wanted;
+  _tokenSubs.forEach((fn) => fn(wanted));
+}
+
+let _checking: { token: string; refused: Promise<boolean> } | null = null;
+/** Whether the hub refuses this user token ('' for none) where one is enough. A 401 alone does not say
+    so: an owner's route answers it to a good user token too. Many reads that fail at once ask once. */
+export function tokenRefused(token: string): Promise<boolean> {
+  if (_checking?.token === token) return _checking.refused;
+  const headers: Record<string, string> = { Accept: 'application/json', ...pageOriginHeaders() };
+  if (token) headers['X-User-Token'] = token;
+  const refused = fetch(appUrl('/api/agents'), { headers, credentials: 'same-origin', cache: 'no-store' })
+    .then((r) => r.status === 401, () => false);
+  const mine = _checking = { token, refused };
+  void refused.then(() => { if (_checking === mine) _checking = null; });
+  return refused;
 }
 export function getAdminToken(): string {
   try { return localStorage.getItem(ADMIN_KEY) || ''; } catch { return ''; }
@@ -120,11 +150,20 @@ let _prompted = false;
 
 type ReadOptions = { admin?: boolean; cache?: RequestCache; redirect?: RequestRedirect; timeoutMs?: number; headers?: Record<string, string> };
 
+/** A read is given up after this long, the end of its answer included, and the page shows its error instead
+    of loading for ever. A write has no limit of its own: it may be done already, and a worried owner would
+    send it again. `timeoutMs: 0` asks for no limit. */
+export const READ_LIMIT_MS = 30_000;
+/** Reads the hub may honestly work on for longer: it asks other programs, goes through a whole log or packs a file. */
+const SLOW_READ = /^\/api\/(?:[a-z-]+\/)*(?:doctor|export)\b|^\/api\/security\/audit\/verify\b|^\/api\/models\/local\b|[?&]include_models=true\b/;
+const SLOW_READ_LIMIT_MS = 180_000;
+export const readLimit = (path: string): number => (SLOW_READ.test(path) ? SLOW_READ_LIMIT_MS : READ_LIMIT_MS);
+
 async function request(
   method: string,
   path: string,
   body?: unknown,
-  opts: ReadOptions & { signal?: AbortSignal; _retried?: boolean } = {},
+  opts: ReadOptions & { signal?: AbortSignal; _retried?: boolean; _asked?: () => void } = {},
 ): Promise<Response> {
   // Awaited only when needed: on loopback the fetch still starts synchronously.
   const stop = isStop(path, body);
@@ -169,14 +208,20 @@ async function request(
     if (res.status === 401 && !getToken()) requireSignIn();
     return res;
   }
-  if (res.status === 401 && !opts._retried && typeof window !== 'undefined') {
+  if (res.status === 401 && typeof window !== 'undefined') {
+    const sent = mergedHeaders['X-User-Token'] || '';
+    // The owner's route, or a token that is still good elsewhere: another user token would not open it.
+    if (getToken() === sent && (sent || opts.admin) && !(await tokenRefused(sent))) return res;
+    if (sent && getToken() === sent) setToken('');
     let tok = getToken();
-    if (!tok && !_prompted) {
+    if (!tok && !sent && !_prompted) {
       _prompted = true;
       tok = window.prompt('This Nerva instance is network-exposed. Enter your X-User-Token:') || '';
       if (tok) setToken(tok);
+      opts._asked?.();
     }
-    if (tok) return request(method, path, body, { ...opts, _retried: true });
+    if (tok && tok !== sent && !opts._retried) return request(method, path, body, { ...opts, _retried: true });
+    if (!tok) wantToken(true);
   }
   return res;
 }
@@ -245,22 +290,48 @@ function failWithBody(method: string, path: string, status: number, body: unknow
 export type AcceptRefusal = (status: number, body: unknown) => boolean;
 
 export async function apiGet<T = unknown>(path: string, opts?: ReadOptions): Promise<T> {
-  const res = await request('GET', path, undefined, opts);
-  if (!res.ok) {
-    // The refusal body rides along (`err.body`), as it does for a mutation: a caller can
-    // tell the hub's own answer from a proxy's. A non-JSON body leaves it undefined.
-    let body: unknown;
-    try { body = await res.json(); } catch { /* non-JSON, empty, or already-consumed body */ }
-    throw Object.assign(new Error(`GET ${path} -> ${res.status}`), { status: res.status, body });
-  }
-  return res.json() as Promise<T>;
+  const limit = opts?.timeoutMs ?? readLimit(path);
+  const read = async (signal?: AbortSignal, asked?: () => void): Promise<T> => {
+    const res = await request('GET', path, undefined, { ...opts, timeoutMs: undefined, ...(signal && { signal, _asked: asked }) });
+    if (!res.ok) {
+      // The refusal body rides along (`err.body`), as it does for a mutation: a caller can
+      // tell the hub's own answer from a proxy's. A non-JSON body leaves it undefined.
+      let body: unknown;
+      try { body = await res.json(); } catch { /* non-JSON, empty, or already-consumed body */ }
+      throw Object.assign(new Error(`GET ${path} -> ${res.status}`), { status: res.status, body });
+    }
+    return res.json() as Promise<T>;
+  };
+  if (!(limit > 0)) return read();
+  const ctrl = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let giveUp!: (reason: unknown) => void;
+  const late = new Promise<never>((_, reject) => { giveUp = reject; });
+  const start = () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      const reason = new DOMException('Request timed out', 'TimeoutError');
+      giveUp(reason);
+      ctrl.abort(reason);
+    }, limit);
+  };
+  start();
+  // The time the owner takes to answer the prompt is not the hub's.
+  try { return await Promise.race([read(ctrl.signal, start), late]); }
+  finally { clearTimeout(timer); }
 }
 
 /** A file's bytes (G21 file browser download). Same credentials as apiGet, no prompt retry. */
 export async function apiGetBlob(path: string, opts?: { admin?: boolean }): Promise<Blob> {
   const headers = buildHeaders(opts?.admin);
   headers.Accept = 'application/octet-stream';
-  const res = await fetch(appUrl(path), { method: 'GET', headers, credentials: 'same-origin', cache: 'no-store' });
+  // A file may take long to arrive; that the hub starts to answer may not.
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(new DOMException('Request timed out', 'TimeoutError')), readLimit(path));
+  let res: Response;
+  try {
+    res = await fetch(appUrl(path), { method: 'GET', headers, credentials: 'same-origin', cache: 'no-store', signal: ctrl.signal });
+  } finally { clearTimeout(timer); }
   if (!res.ok) {
     let body: unknown;
     try { body = await res.json(); } catch { /* non-JSON */ }

@@ -28,6 +28,7 @@ import { noticeMessages } from './turn-notices';
 import { HistoryRecovery, historyProblem, useHistoryRecovery } from './home/talk/HistoryRecovery';
 import { toolActivity, turnOutcome, type TurnOutcome } from './turn-outcome';
 import { createLatestRefreshRunner, loadJarvisData } from './api/loaders';
+import { startRefreshLoop } from './api/refresh-loop';
 import { PREVIEW_MODE_LIVE_KEYS, useLiveModes } from './api/live';
 import { postStream, postReconnectStream, type ReconnectEnd, apiGet, apiFetchOnce, getToken, getAdminToken } from './api/client';
 import type { CloudHistoryPreview, CloudHistorySend } from './cloud-history';
@@ -1579,11 +1580,13 @@ function App({ floating = false }: {
   // below commits the new cycle.
   useEffect(() => { setHub(initialHubSnapshot(demo)); }, [demo]);
 
-  // P1 — load live data and poll every 30s. A generation guard prevents a
-  // slower, older poll from replacing a newer evidence snapshot.
+  // P1 — load live data and read it again every 30s, sooner while the hub does not answer
+  // (api/refresh-loop.ts). A generation guard prevents a slower, older read from replacing a
+  // newer evidence snapshot.
   useEffect(() => {
     let active = true;
     let lifecycle = 0;
+    let reached = false;
     const makeRunner = () => createLatestRefreshRunner({
       loadData: () => {
         const id = lifecycle;
@@ -1591,6 +1594,7 @@ function App({ floating = false }: {
       },
       loadLocality: demo ? undefined : () => apiGet<any>('/api/analytics/locality'),
       commitData: (d) => {
+        reached = demo || !!d.serverUp;
         noteRosterNames(knownNames.current, d.agents);
         setAgents(d.agents); setRosterPolled(true);
         setTasks(Array.isArray(d.tasks) ? d.tasks : []); setCalendar(d.calendar);
@@ -1615,29 +1619,28 @@ function App({ floating = false }: {
       },
     });
     let runner = makeRunner();
-    const stop = () => { active = false; lifecycle++; runner.stop(); };
+    const poll = () => startRefreshLoop(async () => { reached = false; await runner.refresh(); return reached; });
+    let loop = poll();
+    const stop = () => { active = false; lifecycle++; runner.stop(); loop.stop(); };
     const invalidate = () => { lifecycle++; runner.stop(); runner = makeRunner(); };
     const resume = (event: PageTransitionEvent) => {
       if (event.persisted && !active) {
         active = true;
         lifecycle++;
         runner = makeRunner();
-        void runner.refresh();
+        loop = poll();
       }
     };
     window.addEventListener('beforeunload', invalidate);
     window.addEventListener('pagehide', stop);
     window.addEventListener('pageshow', resume);
-    void runner.refresh();
     refreshNow.current = () => { void runner.refresh(); };
-    const iv = setInterval(() => { void runner.refresh(); }, 30000);
     return () => {
       refreshNow.current = () => {};
       stop();
       window.removeEventListener('beforeunload', invalidate);
       window.removeEventListener('pagehide', stop);
       window.removeEventListener('pageshow', resume);
-      clearInterval(iv);
     };
   }, [demo]);
 

@@ -926,3 +926,5 @@ Native mobile ⬜ has none of this structure and keeps its own tabs. What it lac
 **2026-12-24 (H604):** Trust → Skill curator marks a damaged archive and offers its deletion instead of a restore, and says when the hub stopped in the middle of a restore. mobile: frozen, 2026-11-25.
 2026-12-23 local H424/H443/H488 memory write review: with `memory.write_approval` on, graph edits, consolidation, folder and Drive indexing, new message exports, notes for the vault, situation awareness, the nightly reflection and the names a chat turn mentions wait for the owner like model memory writes; captured text and untrusted conversations wait whatever the switch says. Decided in the desktop Long-Term Memory panel, `/memory` and `nerva memory pending|approve|reject|approval`. Mobile: frozen, 2026-11-25.
 **2026-12-24 (AUD-18):** the plugin list shows FAILED, with the reason, for a plugin that could not start. mobile: frozen, 2026-11-25.
+
+**2026-12-24 (AUD-15, AUD-18, TASK-4):** the console gives up a read after 30 seconds, asks again within seconds after the hub was away, and takes another user token on the page when the hub refused the last one. mobile: frozen, 2026-11-25.
