@@ -99,6 +99,10 @@ def carry_identity(checkpoints, source: str, target: str, *, branch_from: dict |
                 return
             if kept.get("project_id") is not None:
                 meta["project_id"] = kept["project_id"]
+            if not emptied and conn.execute(
+                    f"SELECT 1 FROM sessions WHERE id=? AND {checkpoints.TELEGRAM_SQL}",  # nosec B608 - fixed SQL
+                    (source,)).fetchone():
+                meta["delivery_channel"] = "telegram"     # D45: the copy holds those messages too
             if branch_from is not None:
                 meta["branch_from"] = branch_from
             automatic = _automatic(kept)

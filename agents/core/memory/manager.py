@@ -487,6 +487,8 @@ class MemoryManager:
             if hasattr(self, '_checkpoint_mgr') and self._checkpoint_mgr:
                 turn_count = len(self.conversation.sessions.get(session_id, []))
                 self._checkpoint_mgr.update_session(session_id, turn_count=turn_count)
+                if role == "user" and channel == "telegram":
+                    self._checkpoint_mgr.note_telegram(session_id)   # D45
 
         # Long-term recall: embed the turn into the vector store so it can be
         # retrieved later via fused recall. Opt-in (MEMORY_EMBED_TURNS) and never

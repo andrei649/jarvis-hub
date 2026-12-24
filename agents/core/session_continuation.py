@@ -288,8 +288,11 @@ def _title_standing(conn, source, root):
 
 
 def _lineage_stamps(conn, source):
-    """Keep the conversation’s pin, archive status and project when continuing it."""
-    row = conn.execute("SELECT metadata FROM sessions WHERE id=?", (source,)).fetchone()
+    """Keep the conversation’s pin, archive status, project and Telegram mark when continuing it."""
+    from .checkpoint import CheckpointManager
+
+    row = conn.execute(f"SELECT metadata, {CheckpointManager.TELEGRAM_SQL} FROM sessions WHERE id=?",  # nosec B608 - fixed SQL
+                       (source,)).fetchone()
     try:
         meta = json.loads((row[0] if row else None) or "{}")
     except (TypeError, ValueError):
@@ -300,6 +303,8 @@ def _lineage_stamps(conn, source):
     project = meta.get("project_id")
     if isinstance(project, str) and PROJECT_ID_RE.fullmatch(project):
         stamps["project_id"] = project
+    if row and row[1]:      # D45: the list shows the new part in its place
+        stamps["delivery_channel"] = "telegram"
     return stamps
 
 

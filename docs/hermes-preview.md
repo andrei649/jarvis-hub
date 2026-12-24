@@ -102,12 +102,29 @@ If the desktop reports that counts are unavailable, you can still page through s
 
 The owner page reads saved histories only when requested. Browsing does not send their contents to a model or execute any listed tools.
 
+### Show only Telegram chats, or hide them
+
+In **Sessions**, set **Channel** to **Only Telegram** or **Hide Telegram**. The hub applies the choice before it cuts the list into pages, so it also reaches chats you have not loaded yet. It combines with the project and the archive tab, and stays set when you change either of them. In the terminal:
+
+```text
+nerva sessions history --telegram only
+nerva sessions history --telegram hide --archived --json
+```
+
+A Telegram chat is one that holds a message a person sent from Telegram. The row carries a `telegram` mark (`delivery_channel` in JSON). A chat shared between Telegram and the desktop has the mark too, and so does a chat you continue from a Telegram one or copy with `/branch`, `/undo` or `/retry`. A branch made in **Sessions** is a separate text import and has no mark. A message that Nerva alone sent to your phone does not add it.
+
+The mark is separate from the import source above. A conversation imported from Hermes keeps its source and is not marked, even if it once took place on Telegram.
+
+Every other chat reads `unknown`, which means that no Telegram message is recorded there. Older versions of Nerva did not record it. Their chats are recognised by the ID that Nerva gives a Telegram chat. An older chat that was shared with the desktop, or continued under another ID, stays unknown until a new Telegram message arrives in it. **Hide Telegram** still lists those.
+
+The other channels have no filter.
+
 ### Track unread replies
 
 Open **Sessions** as the owner and enable **Show read status**. This option reads the retained histories on the pages you load. The browser remembers the switch locally. The hub stores the actual mark in the current profile, so another tab can see it after refresh.
 
 - **Unread** means the latest saved assistant reply needs attention. A new reply changes a previously read conversation back to unread. Sending a question alone leaves its previous reply's status intact while that reply remains in history.
-- **Read** means you explicitly marked that reply read. Previewing, resuming, searching and opening another panel leave the mark alone.
+- **Read** means you explicitly marked that reply read. Previewing, resuming, searching and opening another panel, such as Settings, leave the mark alone.
 - **Unmarked** identifies an inherited reply in a copy, import or continuation with no explicit choice. Each conversation has its own mark.
 - **Empty** means no assistant reply is available. **Unknown** means Nerva could not verify the saved state. Neither counts as read.
 

@@ -85,6 +85,16 @@ class CheckpointManager:
         "COALESCE(CASE WHEN json_valid(metadata) THEN json_extract(metadata, '$.startup_placeholder') END, 0) != 1 OR "
         "COALESCE(CASE WHEN json_valid(metadata) THEN json_extract(metadata, '$.title') END, '') != '')"
     )
+    #: D45 — a chat known to hold a person's Telegram message: one was recorded in it
+    #: (``note_telegram``), or its id is one ``channels.session.build_session_key`` makes for a
+    #: Telegram chat, which also covers chats from before that was recorded. Everything else
+    #: is unknown, not "never on Telegram": an older shared or continued chat says nothing of
+    #: it. Where a chat was imported from is a separate fact (``session_imports``).
+    TELEGRAM_SQL = (
+        "(COALESCE(CASE WHEN json_valid(metadata) THEN json_extract(metadata, '$.delivery_channel') END, '')"
+        " = 'telegram' OR " + " OR ".join(
+            f"id GLOB 'ch_telegram_{kind}_{'[0-9a-f]' * 20}*'" for kind in ("thread", "sender", "client")) + ")"
+    )
     _IS_EXPIRED_SQL = (
         "SELECT 1 FROM sessions WHERE id = ? AND (CASE WHEN json_valid(metadata) THEN "
         "json_extract(metadata, '$.archived_at') END) IS NOT NULL AND (CASE WHEN json_valid(metadata) "
@@ -1395,6 +1405,19 @@ class CheckpointManager:
             logger.warning(f"Failed to update session: {e}")
 
 
+    def note_telegram(self, session_id: str) -> None:
+        """D45 — remember that a Telegram message was recorded in this chat. Written once."""
+        if not self._conn:
+            return
+        try:
+            with self._lock, self._conn:
+                self._conn.execute(
+                    "UPDATE sessions SET metadata=json_set(CASE WHEN json_valid(metadata) AND "  # nosec B608 - fixed SQL
+                    "json_type(metadata)='object' THEN metadata ELSE '{}' END, '$.delivery_channel', 'telegram') "
+                    f"WHERE id=? AND NOT {self.TELEGRAM_SQL}", (session_id,))
+        except Exception as e:
+            logger.warning(f"Failed to note the channel of a session: {e}")
+
     def _sessions_sql(self, *, archived: bool | None, native_only: bool, hide_continuations: bool) -> str:
         """The list statement for one view: fixed clauses joined, one ``?`` (the limit)."""
         clauses = []
@@ -1441,13 +1464,18 @@ class CheckpointManager:
 
     def get_sessions_page(self, limit: int = 20, *, archived: bool = False,
                           before: tuple[str | None, str] | None = None,
-                          project_id: str | None = None) -> tuple[list[dict], bool]:
+                          project_id: str | None = None,
+                          telegram: str | None = None) -> tuple[list[dict], bool]:
         """Return one bounded, deterministic page of listed sessions for owner UI.
 
         This deliberately leaves ``get_sessions`` and its callers unchanged. The
         cursor boundary is ``(started_at, id)`` in descending order; null timestamps
         follow dated rows and are ordered by id descending. Existing archive and
         continuation predicates run before the page limit.
+
+        D45: each row says ``delivery_channel``, ``"telegram"`` or ``"unknown"``
+        (``TELEGRAM_SQL``); ``telegram`` ``"only"`` or ``"hide"`` keeps or drops the first
+        kind, also before the limit.
 
         Unlike the compatibility list helper, failures are raised so an API caller
         cannot mistake an unavailable page for the end of history.
@@ -1474,6 +1502,10 @@ class CheckpointManager:
                 raise ValueError("invalid project ID")
             clauses.append("(CASE WHEN json_valid(metadata) THEN json_extract(metadata, '$.project_id') END) = ?")
             params.append(project_id)
+        if telegram is not None:
+            if telegram not in ("only", "hide"):
+                raise ValueError("invalid telegram filter")
+            clauses.append(self.TELEGRAM_SQL if telegram == "only" else f"NOT {self.TELEGRAM_SQL}")
         if before is not None:
             started_at, session_id = before
             if started_at is None:
@@ -1482,7 +1514,8 @@ class CheckpointManager:
             else:
                 clauses.append("(started_at IS NULL OR started_at < ? OR (started_at = ? AND id < ?))")
                 params.extend((started_at, started_at, session_id))
-        sql = (f"SELECT * FROM sessions WHERE {' AND '.join(clauses)} "
+        sql = (f"SELECT *, CASE WHEN {self.TELEGRAM_SQL} THEN 'telegram' ELSE 'unknown' END AS delivery_channel "
+               f"FROM sessions WHERE {' AND '.join(clauses)} "
                "ORDER BY started_at DESC, id DESC LIMIT ?")  # nosec B608 - fixed clauses only; values are bound
         params.append(limit + 1)
         with self._lock:

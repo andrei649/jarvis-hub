@@ -131,12 +131,17 @@ const READ_STATES: ReadState[] = ['read', 'unread', 'unmarked', 'empty', 'unknow
 const readRevision = (value: unknown): value is string => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 const readStatusKey = 'hud.sessions.read-state';
 
-function sessionPagePath(archived: boolean, cursor?: string, projectId = '', activity = false, readState = false): string {
+/** D45 — Telegram chats: only these, or all but these. The hub filters, so this reaches older pages. */
+type TelegramFilter = '' | 'only' | 'hide';
+
+function sessionPagePath(archived: boolean, cursor?: string, projectId = '', activity = false, readState = false,
+  telegram: TelegramFilter = ''): string {
   const params = new URLSearchParams({ archived: String(archived), limit: String(SESSION_PAGE_SIZE) });
   if (cursor !== undefined) params.set('cursor', cursor);
   if (projectId) params.set('project_id', projectId);
   if (activity) params.set('activity', 'true');
   if (readState) params.set('read_state', 'true');
+  if (telegram) params.set('telegram', telegram);
   return `/sessions/page?${params.toString()}`;
 }
 
@@ -146,15 +151,18 @@ function legacySessionPath(archived: boolean): string {
 
 const SOURCES = ['native', 'hermes', 'claude', 'codex', 'nerva', 'unknown'];
 
-function validSessionPage(value: any, projectId = '', activity = false, readState = false): value is { sessions: any[]; next_cursor: string | null } {
+function validSessionPage(value: any, projectId = '', activity = false, readState = false,
+  telegram: TelegramFilter = ''): value is { sessions: any[]; next_cursor: string | null } {
   return !!value && typeof value === 'object' && Array.isArray(value.sessions)
     && (!projectId || value.project_id === projectId)
+    && (!telegram || value.telegram === telegram)
     && value.sessions.length <= SESSION_PAGE_SIZE && value.sessions.every((row: any) => {
       if (!row || typeof row !== 'object' || Array.isArray(row)) return false;
       const id = row.session_id ?? row.id;
       return validId(id) && (!projectId || row.project_id === projectId)
         && (!activity || (SOURCES.includes(row.source)
           && (row.tool_calls === null || (Number.isSafeInteger(row.tool_calls) && row.tool_calls >= 0))))
+        && (!telegram || row.delivery_channel === (telegram === 'only' ? 'telegram' : 'unknown'))
         && (!readState || READ_STATES.includes(row.read_state));
     })
     && (value.next_cursor === null || (typeof value.next_cursor === 'string'
@@ -238,6 +246,7 @@ export function partDeleted(err: any): string {
 export function SessionsPanel() {
   const [archived, setArchived] = useState(false);
   const [projectFilter, setProjectFilter] = useState('');
+  const [telegramFilter, setTelegramFilter] = useState<TelegramFilter>('');
   const [projects, setProjects] = useState<{id: string; title: string}[] | null>(null);
   const [projectsLoading, setProjectsLoading] = useState(false);
   const [projectsError, setProjectsError] = useState('');
@@ -314,9 +323,11 @@ export function SessionsPanel() {
     setActivityUnavailable(false);
     setReadStatusUnavailable(false);
     try {
-      const result: any = await apiGet(sessionPagePath(archived, undefined, projectFilter, showActivity, showReadStatus), { admin: true });
+      const result: any = await apiGet(sessionPagePath(archived, undefined, projectFilter, showActivity, showReadStatus, telegramFilter), { admin: true });
       if (!current()) return;
-      if (!validSessionPage(result, projectFilter)) throw new Error('The hub returned an invalid session page');
+      if (telegramFilter && Array.isArray((result as any)?.sessions) && !('telegram' in (result as any)))
+        throw new Error('This hub cannot filter Telegram chats. Update it, or choose All channels.');
+      if (!validSessionPage(result, projectFilter, false, false, telegramFilter)) throw new Error('The hub returned an invalid session page');
       // Older hubs ignore the optional query and still support ordinary pagination.
       const missing = showActivity && result.sessions.length > 0
         && result.sessions.every(row => !('source' in row) && !('tool_calls' in row));
@@ -332,7 +343,7 @@ export function SessionsPanel() {
       setNextCursor(result.next_cursor);
     } catch (error: any) {
       if (!current()) return;
-      if (projectFilter || (error?.status !== 401 && error?.status !== 403 && error?.status !== 404 && error?.status !== 405)) {
+      if (projectFilter || telegramFilter || (error?.status !== 401 && error?.status !== 403 && error?.status !== 404 && error?.status !== 405)) {
         setListError(error?.message || 'Failed to load sessions');
         return;
       }
@@ -351,7 +362,7 @@ export function SessionsPanel() {
     } finally {
       if (current()) setLoading(false);
     }
-  }, [archived, projectFilter, showActivity, showReadStatus, clearPreview]);
+  }, [archived, projectFilter, telegramFilter, showActivity, showReadStatus, clearPreview]);
 
   useEffect(() => {
     void loadInitialPage();
@@ -384,9 +395,9 @@ export function SessionsPanel() {
       asking = true;
       const generation = requestGeneration.current;
       try {
-        const result: any = await apiGet(sessionPagePath(archived, undefined, projectFilter, activityReady, readStatusReady), { admin: true });
+        const result: any = await apiGet(sessionPagePath(archived, undefined, projectFilter, activityReady, readStatusReady, telegramFilter), { admin: true });
         if (stopped || !mounted.current || generation !== requestGeneration.current || loadedOlder.current || pageBusy.current
-          || !validSessionPage(result, projectFilter, activityReady, readStatusReady)) return;
+          || !validSessionPage(result, projectFilter, activityReady, readStatusReady, telegramFilter)) return;
         const rows = uniqueSessions(result.sessions);
         setList((previous) => JSON.stringify(previous) === JSON.stringify(rows) ? previous : rows);
         seenCursors.current = new Set(result.next_cursor === null ? [] : [result.next_cursor]);
@@ -395,7 +406,7 @@ export function SessionsPanel() {
     };
     const timer = setInterval(() => void refresh(), activityReady || readStatusReady ? REFRESH_DETAILS_MS : REFRESH_MS);
     return () => { stopped = true; clearInterval(timer); };
-  }, [idle, archived, projectFilter, activityReady, readStatusReady]);
+  }, [idle, archived, projectFilter, telegramFilter, activityReady, readStatusReady]);
 
   const invalidateListRequests = () => {
     ++requestGeneration.current;
@@ -427,11 +438,11 @@ export function SessionsPanel() {
     setLoadingOlder(true);
     setOlderError('');
     try {
-      const result: any = await apiGet(sessionPagePath(archived, cursor, projectFilter, activityReady, readStatusReady), { admin: true });
+      const result: any = await apiGet(sessionPagePath(archived, cursor, projectFilter, activityReady, readStatusReady, telegramFilter), { admin: true });
       if (!current()) return;
       const missingRead = readStatusReady && Array.isArray(result?.sessions) && result.sessions.length > 0
         && result.sessions.every((row: any) => row && typeof row === 'object' && !('read_state' in row));
-      if (!validSessionPage(result, projectFilter, activityReady, readStatusReady && !missingRead)
+      if (!validSessionPage(result, projectFilter, activityReady, readStatusReady && !missingRead, telegramFilter)
         || (result.next_cursor !== null && seenCursors.current.has(result.next_cursor))) {
         throw new Error('The hub returned an invalid session page cursor');
       }
@@ -448,7 +459,7 @@ export function SessionsPanel() {
         setLoadingOlder(false);
       }
     }
-  }, [archived, projectFilter, activityReady, readStatusReady, loading, nextCursor]);
+  }, [archived, projectFilter, telegramFilter, activityReady, readStatusReady, loading, nextCursor]);
 
   const openPreview = async (sid: string, from?: number) => {
     const generation = ++previewGeneration.current;
@@ -528,7 +539,7 @@ export function SessionsPanel() {
   // Retain a selected agent if a same-scope refresh removes its last loaded row.
   if (agentFilter.startsWith('agent:') && !agentOptions.includes(agentFilter.slice(6))) agentOptions.push(agentFilter.slice(6));
   const invalidRange = activityReady && minTools !== '' && maxTools !== '' && Number(minTools) > Number(maxTools);
-  const filtersActive = agentFilter !== 'all' || dateFilter !== 'all' || !!projectFilter
+  const filtersActive = agentFilter !== 'all' || dateFilter !== 'all' || !!projectFilter || !!telegramFilter
     || (activityReady && (sourceFilter !== 'all' || noTools || minTools !== '' || maxTools !== ''))
     || (readStatusReady && readFilter !== 'all');
   const now = Date.now();
@@ -563,7 +574,7 @@ export function SessionsPanel() {
     setRenaming(null);
   };
   const resetFilters = () => {
-    if (projectFilter) { flip(archived, ''); return; }
+    if (projectFilter || telegramFilter) { flip(archived, '', ''); return; }
     clearFilterContext();
     setAgentFilter('all');
     setDateFilter('all');
@@ -663,8 +674,8 @@ export function SessionsPanel() {
       .finally(() => { if (current()) setBusy(''); });
   };
   const confirmingMore = Number(list.find((s: any) => (s?.session_id || s?.id) === confirming)?.continuations) || 0;
-  const flip = (next: boolean, nextProject = projectFilter) => {
-    if (next === archived && nextProject === projectFilter) return;
+  const flip = (next: boolean, nextProject = projectFilter, nextTelegram = telegramFilter) => {
+    if (next === archived && nextProject === projectFilter && nextTelegram === telegramFilter) return;
     clearPreview();
     ++scopeGeneration.current;
     ++mutationGeneration.current;
@@ -683,6 +694,7 @@ export function SessionsPanel() {
     seenCursors.current.clear();
     setArchived(next);
     setProjectFilter(nextProject);
+    setTelegramFilter(nextTelegram);
     setQuery('');
     setAgentFilter('all');
     setDateFilter('all');
@@ -716,7 +728,7 @@ export function SessionsPanel() {
     }
   };
   const afterRestore = (result: { archived: boolean }) => {
-    if (result.archived !== archived || projectFilter) flip(result.archived, '');
+    if (result.archived !== archived || projectFilter || telegramFilter) flip(result.archived, '', '');
     else {
       clearPreview();
       setQuery(''); setAgentFilter('all'); setDateFilter('all');
@@ -744,7 +756,16 @@ export function SessionsPanel() {
           <option value={projectFilter}>Missing Workshop board ({projectFilter})</option>}
       </select></label>}
       {projectsError && <span role="alert">{projectsError}</span>}
+      <label style={{ fontSize: 'var(--n-fs-meta)' }}>Channel <select aria-label="Filter sessions by Telegram" value={telegramFilter}
+        onChange={event => flip(archived, projectFilter, event.target.value as TelegramFilter)}>
+        <option value="">All channels</option>
+        <option value="only">Only Telegram</option>
+        <option value="hide">Hide Telegram</option>
+      </select></label>
     </div>
+    {telegramFilter && <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginBottom: 5 }}>
+      Telegram chats are the ones that hold a message sent from Telegram. A chat shared with the desktop or continued there before Nerva recorded this can be missing from them.
+    </div>}
     <div style={{ display: 'flex', gap: 6, alignItems: 'center', marginBottom: 4 }}>
       <input aria-label="Search loaded recent sessions" type="search" maxLength={256}
         placeholder="Search loaded recent sessions" value={query}
@@ -809,7 +830,7 @@ export function SessionsPanel() {
       {filtersActive && <button className="tool-btn" aria-label="Reset filters for sessions" onClick={resetFilters}>reset filters</button>}
     </div>
     <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginBottom: 5 }}>
-      Filters apply to all pages loaded here. Project filtering also reaches older saved pages. Dates use your local calendar and recent ranges exclude future dates. Tool filters skip unknown counts.
+      Filters apply to all pages loaded here. Project and channel filtering also reach older saved pages. Dates use your local calendar and recent ranges exclude future dates. Tool filters skip unknown counts.
     </div>
     <State e={listError || null} loading={loading} n={list.length} />
     {preview && !list.some(row => sessionIdentity(row) === preview.sid) && !loading && <div role="status">
@@ -858,6 +879,8 @@ export function SessionsPanel() {
           onClick={() => flip(archived, s.project_id)}
           title={`filed under project ${s.project_id}`}
           style={{ ...LABEL, fontSize: 'var(--n-fs-meta)', padding: '1px 5px', border: '1px solid var(--panel-line)', borderRadius: 3, color: 'var(--ink-2)' }}>project · {s.project_id}</button>}
+        {s?.delivery_channel === 'telegram' && <span data-testid="telegram-badge" title="holds a message sent from Telegram"
+          style={{ ...LABEL, fontSize: 'var(--n-fs-meta)', padding: '1px 5px', border: '1px solid var(--panel-line)', borderRadius: 3, color: 'var(--ink-2)' }}>telegram</span>}
         {archived && (s?.archived_reason === 'auto_idle' || s?.archived_reason === 'imported' || s?.archived_reason === 'manual') && <span data-testid="archive-origin-badge"
           title={`archive origin: ${s.archived_reason}`}
           style={{ ...LABEL, fontSize: 'var(--n-fs-meta)', padding: '1px 5px', border: '1px solid var(--panel-line)', borderRadius: 3, color: 'var(--ink-2)' }}>{s.archived_reason === 'auto_idle' ? 'auto-idle' : s.archived_reason}</span>}

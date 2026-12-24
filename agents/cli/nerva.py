@@ -1221,7 +1221,8 @@ def build_parser() -> argparse.ArgumentParser:
                     "This is not a fixed snapshot or a completeness claim. Age uses started_at "
                     "and one UTC time per run; naive timestamps are interpreted as UTC.",
         epilog="Resume with --cursor TOKEN and repeat the same filters. The raw server cursor "
-               "is not bound to filters; the age anchor advances on the next invocation.")
+               "is bound to --archived and --telegram, which the hub applies, and not to the other "
+               "filters; the age anchor advances on the next invocation.")
     history.add_argument("--archived", dest="history_archived", action="store_true")
     history.add_argument("--limit", type=int, default=100, help="matching result cap, 1..1000 (default 100)")
     history.add_argument("--max-pages", type=int, default=10, help="scan page cap, 1..100 (default 10)")
@@ -1233,6 +1234,9 @@ def build_parser() -> argparse.ArgumentParser:
     history.add_argument("--query", help="literal case-insensitive metadata text, 1..256 characters")
     history.add_argument("--source", choices=("native", "hermes", "claude", "codex", "nerva", "unknown"),
                          help="exact recorded session source")
+    history.add_argument("--telegram", choices=("only", "hide"),
+                         help="show only chats that hold a message sent from Telegram, or hide them; "
+                              "the hub filters before paging")
     history.add_argument("--min-tool-calls", type=int, help="minimum retained assistant tool calls (inclusive)")
     history.add_argument("--max-tool-calls", type=int, help="maximum retained assistant tool calls (inclusive)")
     history.add_argument("--interactive", action="store_true", help="browse pages and inspect a selected recap")
@@ -7754,14 +7758,23 @@ def cmd_sessions(ns: argparse.Namespace, ctx: Context) -> int:
     return EXIT_OK
 
 
+_NO_TELEGRAM_FILTER = "This hub cannot filter by Telegram; update it or leave out --telegram.\n"
+
+
 def _session_history(ns: argparse.Namespace, ctx: Context) -> int:
-    from .session_history import collect_history, display_text, encode_history, validate_options
+    from .session_history import (
+        FilterUnsupported,
+        collect_history,
+        display_text,
+        encode_history,
+        validate_options,
+    )
 
     options = {"archived": ns.history_archived, "limit": ns.limit, "max_pages": ns.max_pages,
                "cursor": ns.cursor, "agent": ns.agent, "unassigned": ns.unassigned,
                "older_than_days": ns.older_than_days, "query": ns.query,
                "source": ns.source, "min_tool_calls": ns.min_tool_calls,
-               "max_tool_calls": ns.max_tool_calls}
+               "max_tool_calls": ns.max_tool_calls, "telegram": ns.telegram}
     if ns.interactive and (ns.json or not (_is_tty(ctx.inp) and _is_tty(ctx.out))):
         ctx.err.write("Interactive history needs a terminal on stdin and stdout and cannot use --json.\n")
         return EXIT_USAGE
@@ -7781,6 +7794,9 @@ def _session_history(ns: argparse.Namespace, ctx: Context) -> int:
     except HubError as exc:
         ctx.err.write("Session history request refused.\n")
         return EXIT_AUTH if exc.status in (401, 403) else EXIT_FAILED
+    except FilterUnsupported:
+        ctx.err.write(_NO_TELEGRAM_FILTER)
+        return EXIT_FAILED
     except (ValueError, TypeError, RecursionError, UnicodeError, OverflowError):
         ctx.err.write("Could not read session history.\n")
         return EXIT_FAILED
@@ -7795,6 +7811,8 @@ def _session_history(ns: argparse.Namespace, ctx: Context) -> int:
             if "source" in row:
                 fields += (row["source"],
                            row["tool_calls"] if row["tool_calls"] is not None else "unknown")
+            if row.get("delivery_channel") == "telegram":
+                fields += ("[telegram]",)
             lines.append("  ".join(display_text(value) for value in fields).rstrip())
         ctx.say("\n".join(lines) if lines else "No matching sessions in this scan.")
         ctx.err.write(f"Bounded client-side metadata scan: {document['scanned_pages']} pages, "
@@ -7806,7 +7824,7 @@ def _session_history(ns: argparse.Namespace, ctx: Context) -> int:
 
 
 def _browse_session_history(ctx: Context, options: dict) -> int:
-    from .session_history import collect_history, display_text
+    from .session_history import FilterUnsupported, collect_history, display_text
 
     try:
         client = ctx.client()
@@ -7824,6 +7842,9 @@ def _browse_session_history(ctx: Context, options: dict) -> int:
         except HubError as exc:
             ctx.err.write("Session history request refused.\n")
             return EXIT_AUTH if exc.status in (401, 403) else EXIT_FAILED
+        except FilterUnsupported:
+            ctx.err.write(_NO_TELEGRAM_FILTER)
+            return EXIT_FAILED
         except (ValueError, TypeError, RecursionError, UnicodeError, OverflowError):
             ctx.err.write("Could not read session history.\n")
             return EXIT_FAILED
@@ -7833,7 +7854,8 @@ def _browse_session_history(ctx: Context, options: dict) -> int:
             title = display_text(row.get("title") or row.get("summary"))[:120]
             calls = row["tool_calls"] if row["tool_calls"] is not None else "unknown"
             ctx.say(f"{number}. {sid}  {display_text(row.get('started_at'))[:32]}  "
-                    f"{title}  [{row['source']} · {calls} retained tool call{'s' if calls != 1 else ''}]")
+                    f"{title}  [{row['source']} · {calls} retained tool call{'s' if calls != 1 else ''}"
+                    f"{' · telegram' if row.get('delivery_channel') == 'telegram' else ''}]")
         if not rows:
             ctx.say("No matching sessions in this scan.")
         pages = document["scanned_pages"]

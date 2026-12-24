@@ -2,6 +2,9 @@
 
 **Every message of a long conversation is found, read and saved (`H640`, mobile: frozen, 2026-11-25).**
 Desktop Sessions preview turns pages (`frontend/src/panels/sessions.tsx`, `from_turn` on `GET /sessions/{session_id}/transcript`), a search result opens at its own message, and `nerva sessions transcript ID --all` writes the whole conversation. Mobile: frozen, 2026-11-25.
+**Show only Telegram chats, or hide them (`D45`, mobile: frozen, 2026-11-25).**
+The Channel choice in Sessions, `telegram=only|hide` and `delivery_channel` on `GET /sessions/page`, and `nerva sessions history --telegram only|hide`.
+
 **Named channels, a home channel and sent messages kept in their conversation (`H062`, mobile: frozen, 2026-11-25).**
 Telegram commands `/sethome` and `/channels`, `nerva send --channel '#name'`, `#name` in a scheduled job's delivery list, `names` in `GET /api/channels/targets`, and the message on the approval cards that send one (Decision Inbox, Docket, CLI, Telegram; a reply too long for one Telegram card is cut there and the card says so). No mobile change.
 **Conversation lifecycle commands in every chat (`H064`, 2026-12-23, mobile: frozen, 2026-11-25).**

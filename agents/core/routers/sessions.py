@@ -202,15 +202,18 @@ async def import_session(body: ImportSessionRequest | RestoreSessionRequest):
 
 
 def _encode_sessions_cursor(started_at: str | None, session_id: str, archived: bool,
-                            project_id: str | None = None) -> str:
+                            project_id: str | None = None, telegram: str | None = None) -> str:
     payload = {"v": 1, "archived": archived, "started_at": started_at, "id": session_id}
     if project_id is not None:
         payload["project_id"] = project_id
+    if telegram is not None:
+        payload["telegram"] = telegram
     raw = json.dumps(payload, ensure_ascii=True, separators=(",", ":"), sort_keys=True).encode("ascii")
     return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
 
 
-def _decode_sessions_cursor(token: str, archived: bool, project_id: str | None = None) -> tuple[str | None, str]:
+def _decode_sessions_cursor(token: str, archived: bool, project_id: str | None = None,
+                            telegram: str | None = None) -> tuple[str | None, str]:
     from agents.core.validation import is_valid_session_id
 
     if (not isinstance(token, str) or not 1 <= len(token) <= _CURSOR_MAX_CHARS
@@ -226,7 +229,10 @@ def _decode_sessions_cursor(token: str, archived: bool, project_id: str | None =
     fields = {"v", "archived", "started_at", "id"}
     if project_id is not None:
         fields.add("project_id")
+    if telegram is not None:
+        fields.add("telegram")
     if (not isinstance(value, dict) or set(value) != fields or value.get("project_id") != project_id
+            or value.get("telegram") != telegram
             or type(value["v"]) is not int or value["v"] != 1
             or type(value["archived"]) is not bool or value["archived"] is not archived
             or (value["started_at"] is not None
@@ -244,6 +250,7 @@ async def get_sessions_page(
     project_id: str | None = None,
     activity: bool = False,
     read_state: bool = False,
+    telegram: Literal["only", "hide"] | None = None,
 ):
     """Owner-only keyset page over the full saved-session list.
 
@@ -254,6 +261,10 @@ async def get_sessions_page(
     Opt in to inspect each saved history for its origin and recorded assistant
     tool calls. A null count means unavailable. Optional read state refers to the
     latest saved assistant reply. Listing never marks a reply or selects a chat.
+    Each row's ``delivery_channel`` is ``telegram`` when a Telegram message is recorded in
+    the chat and ``unknown`` otherwise; it says nothing about where a chat was imported from
+    (``source``). ``telegram=only`` or ``telegram=hide`` filters by it before pagination,
+    together with the project and archive filters, and is echoed in the response.
     """
     from ..session_document import PROJECT_ID_RE
 
@@ -263,12 +274,12 @@ async def get_sessions_page(
     if not orch:
         return JSONResponse({"error": "not initialized"}, status_code=503, headers=_NO_STORE)
     try:
-        before = _decode_sessions_cursor(cursor, archived, project_id) if cursor is not None else None
+        before = _decode_sessions_cursor(cursor, archived, project_id, telegram) if cursor is not None else None
     except HTTPException:
         return JSONResponse({"error": "invalid_cursor"}, status_code=400, headers=_NO_STORE)
     try:
         rows, has_more = orch.checkpoints.get_sessions_page(limit, archived=archived, before=before,
-                                                           project_id=project_id)
+                                                           project_id=project_id, telegram=telegram)
     except Exception:
         _log.exception("Failed to read a session page")
         return JSONResponse({"error": "session_page_unavailable"}, status_code=503, headers=_NO_STORE)
@@ -295,9 +306,10 @@ async def get_sessions_page(
     next_cursor = None
     if has_more and rows:
         last = rows[-1]
-        next_cursor = _encode_sessions_cursor(last.get("started_at"), last["id"], archived, project_id)
+        next_cursor = _encode_sessions_cursor(last.get("started_at"), last["id"], archived, project_id, telegram)
     return JSONResponse({"sessions": enriched, "next_cursor": next_cursor,
-                         **({"project_id": project_id} if project_id is not None else {})}, headers=_NO_STORE)
+                         **({"project_id": project_id} if project_id is not None else {}),
+                         **({"telegram": telegram} if telegram is not None else {})}, headers=_NO_STORE)
 
 
 class ReviewPruneRequest(BaseModel):
