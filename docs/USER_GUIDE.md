@@ -49,6 +49,8 @@ Key surfaces:
 - **Command Center (V2 HUD):** http://127.0.0.1:8080/v2 (also at `/`; legacy at `/v1`).
 - **Admin panel:** http://127.0.0.1:8080/admin
 - **CLI REPL:** `python agents/run.py`
+- **Commands:** `python scripts/nerva.py --help`. If you come from Hermes,
+  [`cli-command-families.md`](cli-command-families.md) says what each of its commands became.
 - **Health:** `GET /healthz` (live), `GET /readyz` (ready).
 - **From a phone / second device:** not reachable by default, by design — the
   token-gated LAN path is [`PHONE_ACCESS.md`](PHONE_ACCESS.md).
