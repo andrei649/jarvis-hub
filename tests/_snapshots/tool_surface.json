@@ -297,6 +297,41 @@
       }
     },
     {
+      "name": "channel_send",
+      "gated": true,
+      "capability_id": "tool:channel_send",
+      "untrusted_output": false,
+      "live_overrides": true,
+      "risk": "sensitive",
+      "rollback": {
+        "mode": "implementation_specific",
+        "description": "Use the rollback declared by the selected tool.",
+        "automatic": false,
+        "handler_ref": null,
+        "limitations": "The action is not reversible when the tool declares no rollback."
+      },
+      "description": "Send a text message to one of the owner's named channels, such as #dev. Every message waits for the owner's approval before it is sent.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "channel": {
+            "type": "string",
+            "description": "A named channel, such as #dev."
+          },
+          "text": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 3000
+          }
+        },
+        "required": [
+          "channel",
+          "text"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
       "name": "clarify",
       "gated": false,
       "capability_id": "tool:clarify",

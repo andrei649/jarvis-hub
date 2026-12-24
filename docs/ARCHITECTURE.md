@@ -804,6 +804,7 @@ table, the snapshot, or a tool named in these docs drifts from the registry.
 | `a2a_orchestrate` | gated | sensitive | implementation_specific | untrusted | static | `tool:a2a_orchestrate` |
 | `browser_run` | gated | sensitive | implementation_specific | untrusted | static | `tool:browser_run` |
 | `canvas_point` | ungated | reversible | cancel | trusted | static | `tool:canvas_point` |
+| `channel_send` | gated | sensitive | implementation_specific | trusted | narrowed live | `tool:channel_send` |
 | `clarify` | ungated | read_only | none | untrusted | static | `tool:clarify` |
 | `delegate_task` | ungated | sensitive | implementation_specific | untrusted | narrowed live | `tool:delegate_task` |
 | `desktop_plan` | ungated | read_only | none | trusted | static | `tool:desktop_plan` |
