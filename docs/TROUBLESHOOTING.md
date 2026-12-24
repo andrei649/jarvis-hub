@@ -145,9 +145,11 @@ Quality regressions are almost always configuration, not the model getting worse
 this order — the first ones are the most common and the cheapest to rule out:
 
 1. **Is it the model you think it is?** `nerva status` (`model:` and `runnable:` lines) and
-   the doctor's `runtime_resolves` row (`resolves:PROVIDER/MODEL`). A swapped default
+   the doctor's `runtime_resolves` row (`resolves:PROVIDER/MODEL`). `runnable: yes` only
+   says that the model works, so compare its name with the one you want. A swapped default
    (`nerva config get llm.default_model`) or the wrong backend
-   (`nerva config get llm.backend_type`) is the most common cause.
+   (`nerva config get llm.backend_type`) is the most common cause. Set the default with
+   `nerva config set llm.default_model MODEL`.
 2. **Did routing change models?** Check [Provider Quota](DAILY_USE_P0.md#check-daily-cloud-spending)
    for today's estimated spend, calls without a price and the effective
    `llm.daily_cost_cap_usd`. A limit can keep an automatic turn local or
@@ -166,14 +168,21 @@ this order — the first ones are the most common and the cheapest to rule out:
 6. **Sampling and reasoning.** `llm.temperature` (default 0.7; high values ramble) and
    `llm.reasoning_effort` (empty asks for nothing; cloud models only).
 7. **Are its tools and skills there?** `nerva inspect jarvis --section tools` and
-   `nerva inspect jarvis --section skills`; a skill switched off shows in
-   `nerva skills list`. The agent tool loop is opt-in: `llm.tool_loop_enabled`. With it on,
-   two symptoms point at the model rather than the tools. On Ollama, a model without tool
-   support fails every turn with "The local Ollama model can't call tools" (the hub log
-   says "does not support tools") — see the "model has no tool support" row under
-   [Ollama](#ollama). A reply that shows a tool call as text (`{"name": …, "arguments": …}`)
-   instead of running it means a model that takes tools wrote the call into its answer —
-   see the "tool calls appear as text" rows under [local model servers](#local-model-servers).
+   `nerva inspect jarvis --section skills`, which shows only skills that add commands.
+   `nerva skills list` shows every installed skill. `off everywhere` or `off on CHANNEL`:
+   switch it back with `nerva skills on NAME`, then accept the task it names
+   (`nerva approvals accept 12`); it runs within about a minute. This approval needs the
+   Action Kernel: the command says so when `NERVA_ACTION_KERNEL=1` is not set. `missing`: a
+   skill that ships with Nerva lost its files; put them back (`git restore skills` in the
+   checkout, or install a packaged Nerva again) and restart. A skill of your own that is
+   not in the list is not installed: install it again, or put its folder back and restart.
+   The agent tool loop is opt-in: `llm.tool_loop_enabled`. With it on, two symptoms point
+   at the model rather than the tools. On Ollama, a model without tool support fails every
+   turn with "The local Ollama model can't call tools" (the hub log says "does not support
+   tools") — see the "model has no tool support" row under [Ollama](#ollama). A reply that
+   shows a tool call as text (`{"name": …, "arguments": …}`) instead of running it means a
+   model that takes tools wrote the call into its answer — see the "tool calls appear as
+   text" rows under [local model servers](#local-model-servers).
 8. **Is it in safe mode?** Safe mode drops your skills, overlays and the memory a turn is
    given. `GET /healthz` says so; restart without `--safe-mode`.
 9. **Is a role pointed somewhere unexpected?** The doctor's `model_roles` row lists which
@@ -469,7 +478,8 @@ job's configuration and its last attempts.
   settings store, so it cannot say which groups a job gets. Run `nerva config check`; a
   store that is locked or corrupt is the usual cause.
 - **The skill is switched off** — `nerva skills list` shows where each is off;
-  `nerva skills on SKILL_NAME` switches it back.
+  `nerva skills on SKILL_NAME` asks for an approval card that switches it back (it needs
+  `NERVA_ACTION_KERNEL=1`; the command says so when it is not set).
 - **The skill does not load at all** — a malformed `SKILL.md` is refused at discovery:
   `nerva skills lint PATH` names the error.
 - **Only shipped skills appear** — the hub is in safe mode; restart without `--safe-mode`.

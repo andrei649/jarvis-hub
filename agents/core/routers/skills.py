@@ -231,8 +231,10 @@ async def list_skills():
             # H354: how often it ran, was viewed and was patched, and when last.
             "usage": usage_summary(usage_store, skill.name),
         }
+    from agents.core.skills.loader import missing_shipped_skills
+
     # H285: what the owner's load set switched off at discovery, and what it names in vain.
-    return {"skills": result, "load_set": load_set.status("skills"), "switches": switched}
+    return {"skills": result, "missing_shipped": await asyncio.to_thread(missing_shipped_skills), "load_set": load_set.status("skills"), "switches": switched}
 
 
 def skill_switch_view(orch) -> dict:
@@ -336,10 +338,16 @@ async def switch_skill(body: SkillSwitchBody):
         else:
             outcome = await asyncio.to_thread(switch_approval.disable, targets, channel=channel, actor="owner")
     except Exception as exc:
+        from agents.core.kernel.flags import kernel_enabled
         from agents.core.permission_ledger import PermissionRequestError
         from agents.core.settings_db import SettingsUnreadable
 
         logger.warning("skill switch request failed", exc_info=True)
+        if isinstance(exc, PermissionRequestError) and not kernel_enabled():
+            return JSONResponse({"error": "switching a skill on needs your approval, and approvals of this kind need "
+                                          "the Action Kernel, which is off: set NERVA_ACTION_KERNEL=1 in the hub's "
+                                          ".env, restart it and try again", "reason": "approval_unavailable"},
+                                status_code=503)
         reason = ("approval_unavailable" if isinstance(exc, PermissionRequestError) else
                   "switches_unavailable" if isinstance(exc, SettingsUnreadable) else "write_failed")
         return JSONResponse({"error": "the skill switch could not be requested or saved", "reason": reason},

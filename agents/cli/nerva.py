@@ -1674,7 +1674,22 @@ def cmd_doctor(ns: argparse.Namespace, ctx: Context) -> int:
         argv.append("--fix-acl")
     if getattr(ns, "ack", None) is not None:
         argv += ["--ack", ns.ack]
-    return int(doctor.main(argv, env=ctx.environ))
+    return int(doctor.main(argv, env=_doctor_environ(ctx, doctor.PROFILE_HUB)))
+
+
+def _doctor_environ(ctx: Context, key: str) -> Mapping[str, str]:
+    """The doctor's environment with the address of the selected named profile's hub under *key*,
+    so that it checks the hub ``nerva status`` reads. The client asks for the profile's own run
+    first: a stale record never sends the doctor, or a token, to another program."""
+    if not any(name != "default" for name in profile_endpoint.selections(ctx.environ)) or (
+            ctx.environ.get("NERVA_HUB_URL") or "").strip():
+        return ctx.environ
+    try:
+        client = ctx.client()
+        client.get("/healthz")
+    except HubError:                      # none runs: the doctor says so itself
+        return ctx.environ
+    return {**ctx.environ, key: client.base_url}
 
 
 def _extension_descriptor(path, ctx):
@@ -6029,6 +6044,9 @@ def _skill_switches(ns: argparse.Namespace, ctx: Context) -> int:
                      "off on " + ", ".join(row["disabled_channels"]) if row.get("disabled_channels") else "on")
             ctx.say(f"{name}: {where}{' (essential)' if row.get('essential') else ''}"
                     f"{_skill_usage_suffix(row.get('usage'))}{_skill_origin_suffix(row.get('usage'))}")
+        for folder in reply.get("missing_shipped") or []:
+            ctx.say(f"{_plain(str(folder), 130)}: missing — ships with Nerva, but skills/{_plain(str(folder), 130)} "
+                    "holds no SKILL.md")
         return EXIT_OK
     bundle = getattr(ns, "bundle", None)
     if sum(1 for target in (ns.name, ns.category, bundle) if target) != 1:

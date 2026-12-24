@@ -687,6 +687,11 @@ def check_runtimes(opener=urllib.request.urlopen) -> Check:
     return _result("runtimes", False, "no_local_runtime", detail)
 
 
+#: Where ``nerva -p NAME doctor`` puts the address of that profile's running hub. The hyphens keep
+#: it from being an environment variable, so no shell or .env file sets it and no table lists it.
+PROFILE_HUB = "profile-hub-url"
+
+
 def hub_url(env=None) -> str:
     """The hub the doctor probes — the address ``nerva status`` reads, derived the same
     way (``agents.cli.client.hub_url``: ``NERVA_HUB_URL``, else ``JARVIS_HOST`` /
@@ -694,7 +699,7 @@ def hub_url(env=None) -> str:
     ``tests/test_doctor.py`` pins the two equal. /readyz and the route read share it, so
     the readyz verdict vouches for the hub the credential goes to."""
     env = os.environ if env is None else env
-    explicit = (env.get("NERVA_HUB_URL") or "").strip()
+    explicit = (env.get("NERVA_HUB_URL") or env.get(PROFILE_HUB) or "").strip()
     if explicit:
         return explicit.rstrip("/")
     host = (env.get("JARVIS_HOST") or "127.0.0.1").strip() or "127.0.0.1"

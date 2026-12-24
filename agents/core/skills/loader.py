@@ -284,6 +284,11 @@ def _shipped_location(path: Path) -> bool:
         return False
 
 
+def missing_shipped_skills() -> list[str]:
+    """The folders of the skills that ship with Nerva and have no ``SKILL.md`` in this install."""
+    return sorted(name for name in _BUNDLED_SKILL_MANIFEST if not (SKILLS_DIR / name / "SKILL.md").is_file())
+
+
 def _snapshot_matches_bundled(
     snapshot: signing.SkillSourceSnapshot,
     skill_name: str,

@@ -344,3 +344,24 @@ def test_update_status_without_the_profiles_hub_or_the_owner_key_says_so_and_fai
         assert house == []
         code, out, err = _update_status(install, "house", admin="wrong")
         assert (code, out) == (4, "") and "JARVIS_ADMIN_TOKEN" in err
+
+
+def test_the_doctor_of_a_named_profile_checks_the_hub_that_runs_that_profile(tmp_path, monkeypatch):
+    from scripts import doctor
+
+    install, seen = tmp_path / "install", []
+    monkeypatch.setattr(doctor, "main", lambda argv, *, env: seen.append(doctor.hub_url(env)) or 0)
+
+    def address(name, **environ):
+        ctx = nerva.Context(environ={"JARVIS_HOME": str(install), **environ}, out=io.StringIO(), err=io.StringIO())
+        assert nerva.main(["-p", name, "doctor"], context=ctx) == 0
+        return seen[-1]
+
+    with _profile_hub(install, "demo", {}):
+        port = json.loads((tmp_path / "install-profiles" / "demo" / "hub.endpoint.json").read_text())["port"]
+        assert address("demo") == f"http://127.0.0.1:{port}"
+        assert address("demo", NERVA_HUB_URL="http://127.0.0.1:9") == "http://127.0.0.1:9", "the owner's own address wins"
+        (tmp_path / "install-profiles" / "house").mkdir()
+        (tmp_path / "install-profiles" / "house" / "hub.endpoint.json").write_text(
+            json.dumps({"port": port, "run": "a" * 32}), encoding="utf-8")
+        assert address("house") == "http://127.0.0.1:8080", "a stale record does not lead to another profile's hub"

@@ -157,7 +157,9 @@ never `ok`.
 
 The doctor talks to the hub `nerva status` talks to: `NERVA_HUB_URL`, else
 `JARVIS_HOST`/`JARVIS_PORT` (default `http://127.0.0.1:8080`; a `0.0.0.0` bind is
-dialled over loopback). When the hub has `JARVIS_USER_TOKEN` set, export it for the doctor
+dialled over loopback). For a named profile (`nerva -p NAME doctor`) without
+`NERVA_HUB_URL` it is the hub that runs that profile.
+When the hub has `JARVIS_USER_TOKEN` set, export it for the doctor
 too (or `JARVIS_ADMIN_TOKEN` if you have only that), or the row reads `needs_token`. It
 sends one credential, the user token when both are set. The doctor never uploads
 anything: the diagnostics bundle (`GET /api/support/bundle`, admin) is built and kept on
