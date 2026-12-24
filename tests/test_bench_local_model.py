@@ -1,13 +1,16 @@
-"""DRA-62: a tester measures one local model on one card with one command.
+"""DRA-62: a tester measures one local model on one card with one command. H13.3: the same command
+compares a load with a draft model against one without. H22.4: it shows if two requests overlap.
 
 Every test runs the command itself (``main()``, once as a separate process) against a fake
 Ollama or LM Studio on loopback, which reports known counts and times.
 """
 
 import contextlib
+import io
 import json
 import os
 import re
+import shlex
 import socket
 import subprocess
 import sys
@@ -44,6 +47,11 @@ class Fake:
         self.lines = None                       # replaces the reply to a measured prompt
         self.status, self.redirect = 200, None
         self.reply_extra = {}
+        self.texts = [("Hm", "A bicycle")]      # thoughts and answer, one for each prompt, the last one repeats
+        self.answer_seconds = [50.0]            # from the first token to the end, the same way
+        self.slots = None                       # requests served at once: 1 or 2, for the overlap tests
+        self.calls, self.turn, self.told = 0, threading.Lock(), threading.Condition()
+        self.both = threading.Barrier(2, action=self._write_together)
         self.installed = [{"name": "qwen2.5:7b", "size": 4_683_087_332,
                            "details": {"quantization_level": "Q4_K_M", "parameter_size": "7.6B"}}]
         self.running = [{"name": "qwen2.5:7b", "size": 6 * GB, "size_vram": 6 * GB, "context_length": 4096,
@@ -51,6 +59,9 @@ class Fake:
         self.lm_models = [{"id": "qwen2.5-7b-instruct", "type": "llm", "quantization": "Q4_K_M", "state": "loaded",
                            "loaded_context_length": 8192, "max_context_length": 32768}]
         self.lm_sizes = [{"key": "qwen2.5-7b-instruct", "size_bytes": 4_683_087_332}]
+        self.served = [{"id": "qwen3-14b", "object": "model", "owned_by": "llamacpp",
+                        "meta": {"n_ctx": 16384, "size": 9_001_752_960, "ftype": "Q4_K - Medium"}}]
+        self.also_lists_tags = False            # llama-server answered Ollama's list too, until late 2026
         outer = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -80,6 +91,10 @@ class Fake:
                     self._json(200, {"object": "list", "data": outer.lm_models})
                 elif (outer.kind, self.path) == ("lm", "/api/v1/models"):
                     self._json(200, {"models": outer.lm_sizes})
+                elif (outer.kind, self.path) == ("openai", "/v1/models") or (
+                        outer.kind == "openai" and outer.also_lists_tags and self.path == "/api/tags"):
+                    self._json(200, {"object": "list", "data": outer.served,
+                                     "models": [{"name": row["id"]} for row in outer.served]})
                 else:
                     self._json(200 if outer.kind == "lm" else 404, {"error": "Unexpected endpoint or method."})
 
@@ -90,10 +105,21 @@ class Fake:
                 outer.bodies.append(body)
                 delay = outer.first_token[min(nth, len(outer.first_token) - 1)]
                 tokens, nanoseconds = outer.counts[min(nth, len(outer.counts) - 1)]
+                thought, answer = outer.texts[min(nth, len(outer.texts) - 1)]
+                seconds = outer.answer_seconds[min(nth, len(outer.answer_seconds) - 1)]
+                if outer.kind != "ollama":
+                    outer.now += delay + seconds
+                if outer.kind == "openai":
+                    outer.prompts.append(body["messages"])
+                    self._json(outer.status, {
+                        "model": body["model"], "usage": {"completion_tokens": tokens},
+                        "choices": [{"message": {"content": answer, "reasoning_content": thought}}],
+                        **outer.reply_extra})
+                    return
                 if outer.kind == "lm":
                     outer.prompts.append(body["messages"])
                     self._json(outer.status, {
-                        "model": body["model"], "choices": [{"message": {"content": "A bicycle"}}],
+                        "model": body["model"], "choices": [{"message": {"content": answer, "reasoning_content": thought}}],
                         "usage": {"completion_tokens": tokens},
                         "stats": {"tokens_per_second": tokens / (nanoseconds / GB), "time_to_first_token": delay},
                         "model_info": {"quant": "Q4_K_M", "context_length": 8192},
@@ -107,20 +133,50 @@ class Fake:
                 self.send_response(200)
                 self.send_header("Transfer-Encoding", "chunked")
                 self.end_headers()
-                if outer.lines is not None:
+                if outer.slots:
+                    self._overlap(outer, nth, {"done": True, "eval_count": tokens, "eval_duration": nanoseconds})
+                elif outer.lines is not None:
                     for line in outer.lines:
                         self._line(line)
                 else:
                     outer.read_clock.clear()
                     self._line({"response": "", "done": False})         # nothing written yet
                     outer.now += delay
-                    self._line({"response": "", "thinking": "Hm", "done": False})
+                    self._line({"response": "", "thinking": thought or None, "done": False})
+                    if not thought:
+                        self._line({"response": answer[:1], "done": False})
+                        answer = answer[1:]
                     outer.read_clock.wait(5)                            # the bench noted the first token
-                    outer.now += 50.0
-                    self._line({"response": "A bicycle", "done": False})
+                    outer.now += seconds
+                    self._line({"response": answer, "done": False})
                     self._line({"response": "", "done": True, "eval_count": tokens, "eval_duration": nanoseconds,
                                 "load_duration": 30_000_000, **outer.reply_extra})
                 self.wfile.write(b"0\r\n\r\n")
+
+            def _overlap(self, outer, nth, end):
+                """The bench loads the model, then asks one alone and two together, again and again.
+                It reads the clock three times a request: start, first token, end."""
+                loaded, turn = nth > 0, (nth - 1) % 3
+                read = 3 + 9 * ((nth - 1) // 3) if loaded else 0        # clock readings before this round
+                if not loaded or turn == 0:
+                    self._line({"response": "A"})
+                    outer.until(read + 2)
+                    outer.now += 4.0
+                    self._line(end)
+                elif outer.slots == 2:
+                    self._line({"response": "A"})
+                    outer.pair_read = read + 3 + 4                      # two starts and two first tokens
+                    outer.both.wait(5)
+                    self._line(end)
+                else:
+                    outer.until(read + 3 + 2)                           # both were sent
+                    with outer.turn:
+                        read = outer.calls
+                        self._line({"response": "A"})
+                        outer.until(read + 1)
+                        outer.now += 4.0
+                        self._line(end)
+                        outer.until(read + 2)
 
             def _line(self, body):
                 data = json.dumps(body).encode() + b"\n"
@@ -134,7 +190,18 @@ class Fake:
     def clock(self):
         value = self.now
         self.read_clock.set()
+        with self.told:
+            self.calls += 1
+            self.told.notify_all()
         return value
+
+    def until(self, calls):
+        with self.told:
+            assert self.told.wait_for(lambda: self.calls >= calls, 5), (self.calls, calls)
+
+    def _write_together(self):
+        self.until(self.pair_read)
+        self.now += 5.0
 
     def close(self):
         self.server.shutdown()
@@ -148,7 +215,7 @@ def fake(monkeypatch, tmp_path):
     def start(kind="ollama"):
         server = Fake(kind)
         servers.append(server)
-        monkeypatch.setattr(bench, "_clock", server.clock)
+        monkeypatch.setattr(bench, "_clock", lambda: sum(one.clock() for one in servers))
         return server
 
     monkeypatch.setattr(bench, "_nvidia_smi", lambda: RTX_3060_TI)
@@ -266,20 +333,23 @@ def test_a_second_loaded_model_is_named_in_the_deep_slot_column(fake, capsys):
     assert "| 1 other model loaded |" in _row(said) and record["other_models_loaded"] == 1
 
 
+@pytest.mark.parametrize("mode", [[], ["--overlap"], ["--compare"], ["--compare", "--url", "http://127.0.0.1:1", "--compare-url"]],
+                         ids=["measure", "overlap", "compare", "second load"])
 @pytest.mark.parametrize("url", [
     "http://192.168.1.20:11434", "http://10.0.0.5:11434", "http://ollama.example:11434", "https://ollama.com",
     "http://127.0.0.1.example.com:11434", "http://127.0.0.1@evil.example:11434", "http://0.0.0.0:11434",
     "http://[::ffff:8.8.8.8]:11434", "http://localhost.example:11434", "file:///etc/hosts", "", "11434",
     "http://127.0.0.1:99999", "http://[::1",
 ])
-def test_an_address_that_is_not_this_computer_is_refused_before_any_connection(monkeypatch, capsys, tmp_path, url):
+def test_an_address_that_is_not_this_computer_is_refused_before_any_connection(monkeypatch, capsys, tmp_path, url, mode):
     def no_network(*args, **_kwargs):
         raise AssertionError(f"a connection was tried: {args}")
 
     for name in ("create_connection", "getaddrinfo"):
         monkeypatch.setattr(socket, name, no_network)
     monkeypatch.chdir(tmp_path)
-    assert bench.main(["--model", "qwen2.5:7b", "--url", url]) == 1
+    argv = [*mode, url] if "--compare-url" in mode else [*mode, "--url", url]
+    assert bench.main(["--model", "qwen2.5:7b", *argv]) == 1
     said = capsys.readouterr()
     assert "only this computer" in said.err and not said.out
     assert not list(tmp_path.iterdir())
@@ -544,6 +614,264 @@ def test_an_apple_chip_is_not_filed_under_a_graphics_card_tier(fake, capsys, mon
         "unified_memory_total_mb": 24576, "measured": True})
     _, said, _ = _run(capsys, fake())
     assert _row(said).startswith("| **24 GB unified memory** (Apple Silicon")
+
+
+# With and without a draft model
+
+SAME = "A bicycle stays upright because it steers into the fall."
+
+
+def _pair(fake, kind="openai", with_seconds=3.75, without_seconds=7.75):
+    """Two loads on two ports: 200 tokens in 4 seconds with the draft model, in 8 without."""
+    drafted, plain = fake(kind), fake(kind)
+    for server, seconds in ((drafted, with_seconds), (plain, without_seconds)):
+        server.texts, server.answer_seconds = [("", SAME)], [seconds]
+    return drafted, plain
+
+
+def _compare(capsys, drafted, plain, *extra, model="qwen3-14b"):
+    code = bench.main(["--model", model, "--url", drafted.url, "--compare", "--compare-url", plain.url, *extra])
+    said = capsys.readouterr()
+    return code, said, json.loads(said.out) if said.out else None
+
+
+class _Keyboard:
+    """Each Enter first does what the owner does before pressing it; then nobody is there."""
+
+    def __init__(self, *steps):
+        self.steps = list(steps)
+
+    def readline(self):
+        if not self.steps:
+            return ""
+        self.steps.pop(0)()
+        return "\n"
+
+
+@pytest.mark.parametrize(("kind", "model"), [("openai", "qwen3-14b"), ("lm", "qwen2.5-7b-instruct"), ("ollama", "qwen2.5:7b")])
+def test_compare_reports_identical_text_and_the_right_speed_ratio(fake, capsys, kind, model):
+    code, said, result = _compare(capsys, *_pair(fake, kind), model=model)
+    assert code == 0, said.err
+    assert result["identical"] is True and result["speed_ratio"] == 2.0 and result["verdict"].startswith("helps")
+    assert result["with_draft"]["tokens_per_second"] == {"p50": 50.0, "min": 50.0, "max": 50.0}
+    assert result["without_draft"]["tokens_per_second"]["p50"] == 25.0
+    assert result["same_characters"] == result["with_draft"]["characters"] == len(SAME)
+    assert result["cards"][0]["name"] == "NVIDIA GeForce RTX 3060 Ti"
+    assert not list(Path.cwd().iterdir())                           # only printed
+
+
+@pytest.mark.parametrize("other", [("", SAME[:-5] + "wind."), ("", SAME + " Yes."), ("Hm", SAME), (SAME, "")])
+def test_compare_reports_a_difference_when_one_reply_differs(fake, capsys, other):
+    drafted, plain = _pair(fake)
+    drafted.texts = [("", SAME)] * 3 + [other]                      # the loading answer, two counted ones, the third
+    code, said, result = _compare(capsys, drafted, plain)
+    assert code == 0, said.err
+    assert result["identical"] is False and result["speed_ratio"] == 2.0
+    assert "helps" not in result["verdict"]
+    assert result["with_draft"]["same_text_every_time"] is False and result["without_draft"]["same_text_every_time"] is True
+
+
+def test_a_load_that_always_writes_another_text_is_a_difference_and_the_place_is_given(fake, capsys):
+    drafted, plain = _pair(fake)
+    drafted.texts = [("", SAME[:9] + "?" + SAME[10:])]
+    _, _, result = _compare(capsys, drafted, plain)
+    assert result["identical"] is False and result["same_characters"] == 9
+    assert result["verdict"].startswith("do not use it")
+    assert result["with_draft"]["same_text_every_time"] is True
+
+
+@pytest.mark.parametrize(("seconds", "ratio", "verdict"), [
+    ([9.75], 0.8, "slower"),
+    ([7.75], 1.0, "no clear difference"),
+    ([3.75, 3.75, 9.75, 3.75], 2.0, "no clear difference"),         # one counted answer was slower than without
+    ([7.55], 1.03, "no clear difference"),
+])
+def test_the_verdict_follows_every_counted_answer_and_not_only_the_middle_one(fake, capsys, seconds, ratio, verdict):
+    drafted, plain = _pair(fake)
+    drafted.answer_seconds = seconds
+    _, _, result = _compare(capsys, drafted, plain)
+    assert result["identical"] is True and result["speed_ratio"] == ratio
+    assert result["verdict"].startswith(verdict)
+
+
+def test_both_loads_get_the_same_prompt_at_temperature_0(fake, capsys):
+    drafted, plain = _pair(fake)
+    _compare(capsys, drafted, plain, "--runs", "4")
+    assert len(drafted.bodies) == len(plain.bodies) == 5
+    assert all(body == drafted.bodies[0] for body in drafted.bodies + plain.bodies)
+    assert drafted.bodies[0]["temperature"] == 0 and drafted.prompts[0][0]["content"] == bench.PROMPT
+
+
+def test_one_address_is_measured_before_and_after_the_owner_loads_the_model_again(fake, capsys, monkeypatch):
+    """A card holds one of the two loads, so the second one takes the place of the first."""
+    server = fake("openai")
+    server.texts, server.answer_seconds = [("", SAME)], [3.75]
+    served = server.served
+
+    def stop():
+        assert len(server.prompts) == 4                             # the first load is done
+        server.served = []
+
+    def start_plain():
+        server.served, server.answer_seconds = served, [7.75]
+
+    monkeypatch.setattr(sys, "stdin", _Keyboard(stop, start_plain))
+    code = bench.main(["--model", "qwen3-14b", "--url", server.url, "--compare"])
+    said = capsys.readouterr()
+    assert code == 0, said.err
+    assert json.loads(said.out)["speed_ratio"] == 2.0 and len(server.prompts) == 8
+    assert said.err.count("press Enter") == 2                       # too early once: said, and asked again
+
+
+def test_the_second_load_can_have_its_own_name(fake, capsys, monkeypatch):
+    server = fake("lm")
+    server.lm_models = [{"id": name, "type": "llm", "state": "loaded"} for name in ("nerva-spec", "nerva-plain")]
+    monkeypatch.setattr(sys, "stdin", _Keyboard())
+    code = bench.main(["--model", "nerva-spec", "--url", server.url, "--compare", "nerva-plain"])
+    said = capsys.readouterr()
+    assert code == 0, said.err
+    assert [body["model"] for body in server.bodies] == ["nerva-spec"] * 4 + ["nerva-plain"] * 4
+    result = json.loads(said.out)
+    assert result["without_draft"]["model"] == "nerva-plain" and "1 other model" in said.err
+
+
+def test_without_a_second_load_there_is_no_result(fake, capsys, monkeypatch):
+    server = fake("openai")
+    monkeypatch.setattr(sys, "stdin", _Keyboard())
+    code = bench.main(["--model", "qwen3-14b", "--url", server.url, "--compare", "--json-out", "x.json"])
+    said = capsys.readouterr()
+    assert code == 1 and not said.out and not list(Path.cwd().iterdir())
+    assert "--compare-url" in said.err and "Traceback" not in said.err
+
+
+@pytest.mark.parametrize(("kind", "model", "reported"), [
+    ("openai", "qwen3-14b", {"timings": {"draft_n": 90, "draft_n_accepted": 60}}),
+    ("lm", "qwen2.5-7b-instruct", {"stats": {"tokens_per_second": 50, "time_to_first_token": 0.2,
+                                             "total_draft_tokens_count": 90, "accepted_draft_tokens_count": 60}}),
+])
+def test_a_second_load_that_still_has_the_draft_model_is_refused(fake, capsys, kind, model, reported):
+    drafted, plain = _pair(fake, kind)
+    drafted.reply_extra = reported
+    code, said, result = _compare(capsys, drafted, plain, model=model)
+    assert code == 0 and result["with_draft"]["draft_tokens"] == {"proposed": 270, "accepted": 180}      # of the three counted answers
+    assert result["without_draft"]["draft_tokens"] is None
+    plain.reply_extra = reported
+    plain.prompts.clear()
+    code, said, result = _compare(capsys, drafted, plain, model=model)
+    assert code == 1 and result is None and len(plain.prompts) == 1
+    assert "still uses a draft model" in said.err
+
+
+def test_a_first_load_that_shows_no_draft_tokens_is_pointed_out(fake, capsys):
+    _, said, result = _compare(capsys, *_pair(fake))
+    assert result["with_draft"]["draft_tokens"] is None and "did not report any draft tokens" in said.err
+
+
+def test_llama_server_is_not_taken_for_ollama_when_it_answers_ollamas_list(fake, capsys):
+    drafted, plain = _pair(fake)
+    drafted.also_lists_tags = plain.also_lists_tags = True
+    code, said, result = _compare(capsys, drafted, plain)
+    assert code == 0, said.err
+    assert result["with_draft"]["server"]["name"] == "llama.cpp"
+    assert result["with_draft"]["context_length"] == 16384
+    assert result["with_draft"]["gpu"] == {
+        "label": "split", "percent": 83, "at_most": True,
+        "source": "memory in use on the card against the size of the model file"}
+
+
+def test_a_gateway_that_can_send_the_prompt_elsewhere_gets_none(fake, capsys):
+    drafted, plain = _pair(fake)
+    drafted.served[0]["owned_by"] = "openai"
+    code, said, result = _compare(capsys, drafted, plain)
+    assert code == 1 and result is None and not drafted.prompts and "llama.cpp or vLLM" in said.err
+
+
+@pytest.mark.parametrize(("change", "why"), [
+    ({"choices": []}, "no text"), ({"choices": [{"message": {"content": ""}}]}, "no text"),
+    ({"usage": None}, "did not report"), ({"usage": {"completion_tokens": 3}}, "too short"),
+    ({"error": {"message": "out of memory"}}, "out of memory"),
+])
+def test_a_reply_that_cannot_be_compared_gives_no_result(fake, capsys, change, why):
+    drafted, plain = _pair(fake)
+    plain.reply_extra = change
+    code, said, result = _compare(capsys, drafted, plain)
+    assert code == 1 and result is None and why in said.err and "Traceback" not in said.err
+
+
+# Two requests at once
+
+@pytest.mark.parametrize(("slots", "overlap", "ratio"), [(2, True, 1.25), (1, False, 2.0)])
+def test_overlap_tells_two_requests_written_together_from_two_that_wait(fake, capsys, slots, overlap, ratio):
+    server = fake()
+    server.slots = slots                                            # one takes 4 s; two take 5 s together, or 8 s in turn
+    code, said, written = _run(capsys, server, "--overlap")
+    assert code == 0, said.err
+    result = json.loads(said.out)
+    assert result["overlap"] is overlap and result["time_ratio"] == ratio
+    assert result["one_request_seconds"] == 4.0 and result["two_requests_seconds"] == 4.0 * ratio
+    assert [round_["overlap"] for round_ in result["rounds"]] == [overlap] * 3
+    assert result["model"] == "qwen2.5:7b" and result["gpu"]["percent"] == 100 and not written
+    assert ("OLLAMA_NUM_PARALLEL" in said.err) is not overlap
+    assert len(server.prompts) == 1 + 3 * 3
+    assert not any("keep_alive" in body for body in server.bodies)  # the owner's OLLAMA_KEEP_ALIVE stays in force
+
+
+def test_overlap_is_a_question_for_ollama_only(fake, capsys):
+    server = fake("lm")
+    code, said, _ = _run(capsys, server, "--overlap", model="qwen2.5-7b-instruct")
+    assert code == 1 and "Start Ollama and repeat" in said.err and not server.prompts
+
+
+def test_a_failure_of_one_of_the_two_requests_is_no_result(fake, capsys):
+    server = fake()
+    server.lines = [{"response": "A"}, {"done": True, "eval_count": 200, "eval_duration": GB}]
+    ask, asked = bench.Ollama.ask, []
+
+    def third_fails(self, row):
+        asked.append(row)
+        if len(asked) == 3:
+            server.lines = [{"error": "llama runner process has terminated"}]
+        return ask(self, row)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(bench.Ollama, "ask", third_fails)
+        code, said, _ = _run(capsys, server, "--overlap")
+    assert code == 1 and not said.out and "has terminated" in said.err
+
+
+@pytest.mark.parametrize("argv", [["--compare", "--overlap"], ["--compare-url", "http://127.0.0.1:1"],
+                                  ["--compare", "--runs", "2"]])
+def test_options_that_do_not_go_together_are_refused(argv, capsys):
+    with pytest.raises(SystemExit) as stopped:
+        bench.main(["--model", "m", *argv])
+    assert stopped.value.code == 2 and capsys.readouterr().err
+
+
+def test_a_comparison_names_neither_a_folder_nor_the_address_and_is_also_written_when_asked(fake, capsys, tmp_path):
+    drafted, plain = _pair(fake)
+    drafted.served[0]["id"] = plain.served[0]["id"] = "/home/some one/qwen.gguf"
+    code, said, result = _compare(capsys, drafted, plain, "--json-out", "mine.json", model="/home/some one/qwen.gguf")
+    assert code == 0, said.err
+    assert json.loads((tmp_path / "mine.json").read_text(encoding="utf-8")) == result
+    assert result["with_draft"]["model"] == "qwen.gguf"
+    for private in ("some one", drafted.url, plain.url):
+        assert private not in said.out + said.err
+
+
+@pytest.mark.parametrize(("section", "kind", "expected"), [("H13.3", "openai", "speed_ratio"), ("H22.4", "ollama", "time_ratio")])
+def test_the_command_of_the_runbook_gives_the_answer(fake, capsys, monkeypatch, section, kind, expected):
+    page = (REPO / "docs/GPU_RUNBOOK.md").read_text(encoding="utf-8").split(f"## {section} ", 1)[1].split("\n## ", 1)[0]
+    (command,) = [line.strip() for line in page.splitlines() if "bench_local_model.py --" in line]
+    names = dict(re.findall(r'^ *\$(\w+) = "([^"]+)"', page, re.M))
+    server = fake(kind)
+    server.slots = 2 if kind == "ollama" else None
+    server.installed[0]["name"] = server.served[0]["id"] = names["model"]
+    argv = [server.url if part == "$server" else names[part[1:]] if part[0] == "$" else part for part in shlex.split(command.replace("\\", "/"))]
+    assert argv[:2] == ["./.venv/Scripts/python.exe", "scripts/bench_local_model.py"]
+    monkeypatch.setattr(bench, "DEFAULT_URLS", (server.url,))
+    monkeypatch.setattr(sys, "stdin", io.StringIO("\n"))
+    assert bench.main(argv[2:]) == 0
+    assert json.loads(capsys.readouterr().out)[expected]
 
 
 def test_the_command_runs_from_any_folder_with_nothing_but_python(tmp_path):

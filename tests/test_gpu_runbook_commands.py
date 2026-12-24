@@ -367,7 +367,7 @@ def test_the_speed_check_names_the_model_and_the_address_of_each_server():
     llama, vllm, lm_studio = (served.split(f"### Option {letter} ", 1)[1].split("\n### ", 1)[0] for letter in "ABC")
     alias, port = re.search(r"--alias (\S+) --port (\d+)", llama).groups()
     assert f'\n$model = "{alias}"\n$server = "http://localhost:{port}"\n' in verify
-    assert '-Uri "$server/v1/chat/completions"' in verify
+    assert "--model $model --url $server --compare\n" in verify
     model, same_port = re.search(r"^model: (\S+)\nport: (\d+)$", vllm, re.M).groups()
     assert f'`$model = "{model}"`' in verify and same_port == port
     assert re.search(r"^speculative-config:\n(?:  .+\n){3}(?! )", vllm, re.M), "the three lines to take out"

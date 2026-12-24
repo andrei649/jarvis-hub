@@ -16,9 +16,11 @@ folder of your Nerva checkout, after `INSTALL.bat` has made its `.venv`.
 > **What was run and what was not (2026-12-24).** On a Linux computer without a graphics card,
 > PowerShell 7.7 accepted the syntax of every block. The H12.14 steps from the exported file to
 > `ollama create`, with training switched to the processor, ran there with a very small random model.
-> `llama-server` answered with such a model and a draft, and Ollama answered the H22.4 check.
+> `llama-server` answered with such a model and a draft. The H13.3 check compared that load with one without
+> the draft, and the H22.4 check told Ollama with `OLLAMA_NUM_PARALLEL` at `1` from Ollama at `2`. The speeds
+> measured there say nothing about a graphics card.
 > **Not run:** anything on Windows, Windows PowerShell 5.1, the installers, training on a graphics card or
-> with a base model of real size, WSL and vLLM. There the commands follow the tools' own documentation.
+> with a base model of real size, WSL, vLLM, and the H13.3 check with LM Studio. There the commands follow the tools' own documentation.
 > Only the LM Studio record below comes from a Windows computer with a graphics card.
 
 ---
@@ -365,8 +367,16 @@ $env:NERVA_DEEP_MODEL = "qwen3-14b"                  # the id the server lists; 
 
 ### Verify (the key acceptance check)
 
-Start the server **with** the draft model and run this block twice; the first run also warms the server
-up. Then start the server **without** the draft model, change `$run` to `"without-draft"` and run it twice again.
+Start the server **with** the draft model and run this:
+
+```powershell
+$model = "qwen3-14b"
+$server = "http://localhost:8001"
+.\.venv\Scripts\python.exe scripts\bench_local_model.py --model $model --url $server --compare
+```
+
+It asks one question at temperature 0 (one answer that is not counted, then three that are) and waits. Then stop
+the server, start it **without** the draft model and press Enter. It asks the same question again and prints JSON.
 
 - **Option A, llama.cpp:** the block fits as it is. Without the draft: leave out `-hfd`, the `--spec-` options
   and `-ngld`.
@@ -376,28 +386,22 @@ up. Then start the server **without** the draft model, change `$run` to `"withou
   `lms unload --all`, then the same `load` command with `--no-speculative-draft-mtp` in place of the
   `--speculative-draft-` options.
 
-```powershell
-$run = "with-draft"
-$model = "qwen3-14b"
-$server = "http://localhost:8001"
-$ask = @{ model = $model; temperature = 0; seed = 42; max_tokens = 400
-  messages = @(@{ role = "user"; content = "List the planets in order, one line each." }) } | ConvertTo-Json -Depth 5
-$start = Get-Date
-$reply = Invoke-RestMethod -Uri "$server/v1/chat/completions" -Method Post -ContentType "application/json" -Body $ask
-$seconds = ((Get-Date) - $start).TotalSeconds
-$reply.choices[0].message | ConvertTo-Json -Depth 5 | Set-Content -Encoding utf8 "$env:TEMP\$run.json"
-"{0}: {1:n1} tokens per second" -f $run, ($reply.usage.completion_tokens / $seconds)
-```
+If the card holds both loads, run both and add `--compare-url` with the address of the one without the draft; on one
+server, write its name after `--compare`. Every address must be on this computer.
 
-1. **Output identity** — this must print `True`:
+1. **Output identity** — `identical` must be `true`: all six counted answers, thoughts included, are the same
+   text. `same_characters` says how far the first answers of the two loads agree. If `same_text_every_time` is `false`
+   for a load, that load answers one question in different ways, and the check says nothing about the draft model.
+2. **Speedup** — `speed_ratio` is the speed with the draft model divided by the speed without it. Expect
+   **1.5–2.5×** on interactive (low-batch) loads. The speed is the tokens of an answer divided by the time
+   from sending the question to the end of the answer. If throughput *drops*, the draft acceptance
+   rate is too low → try a smaller/closer draft or fewer speculative tokens. `draft_tokens` shows
+   how many were proposed and accepted, when the server reports it.
+3. **`verdict`** says whether it helps. It says so only when the text is the same, the ratio is at least 1.05 and
+   the slowest answer with the draft model was faster than the fastest one without it.
 
-   ```powershell
-   (Get-FileHash "$env:TEMP\with-draft.json").Hash -eq (Get-FileHash "$env:TEMP\without-draft.json").Hash
-   ```
-
-2. **Speedup** — expect **1.5–2.5×** the tokens per second on
-   interactive (low-batch) loads. If throughput *drops*, the draft acceptance
-   rate is too low → try a smaller/closer draft or fewer speculative tokens.
+`gpu` shows how much of each load was on the card, as far as the server says. For LM Studio add
+the layers that its load settings show, for example `--gpu-layers 48/48`.
 
 Mark **H13.3 ✅** once output-identity holds and you see the speedup.
 
@@ -437,14 +441,11 @@ you run `ollama stop <model>`, so stop it before training or before loading a la
    ```powershell
    $model = "qwen3:0.6b"
    ollama pull $model
-   $request = { param($name) Invoke-RestMethod -Uri http://localhost:11434/api/generate -Method Post -ContentType "application/json" -Body (@{ model = $name; prompt = "Count from 1 to 300."; stream = $false; options = @{ num_predict = 1000; temperature = 0 } } | ConvertTo-Json) }
-   & $request $model | Out-Null
-   $one = (Measure-Command { & $request $model }).TotalSeconds
-   $two = (Measure-Command { 1..2 | ForEach-Object { Start-Job $request -ArgumentList $model } | Wait-Job | Receive-Job }).TotalSeconds
-   "one request: {0:n1} s, two together: {1:n1} s" -f $one, $two
+   .\.venv\Scripts\python.exe scripts\bench_local_model.py --model $model --overlap
    ```
 
-   The second number includes about a second or two for starting the jobs.
+   `overlap` must be `true`: in each of three rounds the second answer had begun well before the first one ended.
+   `time_ratio` is the time of two requests together divided by the time of one.
 2. **Warm start** — `ollama ps` must show `Forever` under UNTIL, and the first
    turn after boot should skip the cold load.
 3. **Flash-attn / KV quant** — confirm no quality regression or crashes on your

@@ -42,6 +42,9 @@ the row never says `100% GPU`, whatever was typed. Turn LM Link off first: it ca
 `--card "Radeon RX 7800 XT" --vram-gb 16`. A server on another port needs `--url http://127.0.0.1:<port>`;
 an address that is not this computer is refused, and so is a model that Ollama runs in its cloud.
 
+The same script says whether a draft model helps (`--compare`) and whether Ollama serves two requests at once
+(`--overlap`); both are explained in [GPU_RUNBOOK.md](GPU_RUNBOOK.md).
+
 `scripts/install_smoke.py` answers another question: whether a fresh install starts and replies.
 
 ## Local model throughput by VRAM
