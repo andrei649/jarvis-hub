@@ -50,6 +50,9 @@ BUILTIN_KINDS: dict[str, tuple[str, str]] = {
     "report.export": ("agents.core.session_save", "apply_approved"),
     "backup.restore": ("agents.core.backup", "apply_approved"),   # H010: staged, then the hub restarts
     "skills.tap_add": ("agents.core.skills.taps", "apply_approved"),   # H025: a skill source is a trust root
+    # H352: a repository skills may be published to, and each pull request opened or closed there.
+    "skills.publish_target": ("agents.core.skills.publish_targets", "apply_target"),
+    "skills.publish": ("agents.core.skills.remote_publish", "apply_approved"),
     # G21 · H142: the HUD file browser's rename and delete, re-walked before they apply.
     "files.delete": ("agents.core.file_browser", "apply_approved"),
     "files.rename": ("agents.core.file_browser", "apply_approved"),

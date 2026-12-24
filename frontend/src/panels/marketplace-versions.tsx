@@ -5,6 +5,7 @@ import { ConfirmAction, RISK_TIER } from '../confirm';
 import { useRomanian } from './memory-removal';
 import { PackageScan, scanBlocks, type Scan } from './package-scan';
 import { SkillAsks, type Asks } from './skill-asks';
+import { SkillPublish } from './marketplace-publish';
 import { showDateTime } from '../clock';
 
 type Revision = {
@@ -177,6 +178,7 @@ export function MarketplacePanel() {
           disabled={busy} repeatConfirms={false}
           onConfirm={() => mutate(`/api/skills/marketplace/${encodeURIComponent(name)}/rollback`, { expected_revision: current.revision, target_revision: target.revision })}
         />}
+        <SkillPublish name={name} revision={current.revision} approved={current.review_status === 'approved'} />
         <h3 style={{ ...noteS, margin: '10px 0 2px' }}>{t('Installed files', 'Fișiere instalate')}</h3>
         {previewError && <div role="alert" style={{ color: 'var(--red)' }}>{previewError}</div>}
         {!preview && !previewError && <div role="status">{t('Installed files not checked yet.', 'Fișierele instalate nu au fost verificate încă.')}</div>}

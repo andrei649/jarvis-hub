@@ -105,8 +105,33 @@ def _v3_acquired_metadata(conn: sqlite3.Connection) -> None:
     """)
 
 
+def _v4_publish_targets(conn: sqlite3.Connection) -> None:
+    """H352 — the repositories a skill may be published to and what was published there
+    (:mod:`.publish_targets`). ``package_zip`` holds the approved bytes until the pull
+    request is open; afterwards the repository has them."""
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS marketplace_publish_targets (
+            id TEXT PRIMARY KEY,
+            status TEXT NOT NULL,
+            task_id INTEGER,
+            detail TEXT NOT NULL
+        )
+    """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS marketplace_publications (
+            id TEXT PRIMARY KEY,
+            target TEXT NOT NULL,
+            folder TEXT NOT NULL,
+            state TEXT NOT NULL,
+            task_id INTEGER,
+            detail TEXT NOT NULL,
+            package_zip BLOB
+        )
+    """)
+
+
 # Forward-only, append-only. Never edit/reorder a shipped entry — only append.
-_MIGRATIONS = [_v1_moderation_columns, _v2_version_archive, _v3_acquired_metadata]
+_MIGRATIONS = [_v1_moderation_columns, _v2_version_archive, _v3_acquired_metadata, _v4_publish_targets]
 
 # Prior package snapshots retained per skill (oldest pruned on archive).
 _VERSION_KEEP = 20

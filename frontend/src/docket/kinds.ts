@@ -80,6 +80,8 @@ const SENTENCES = {
   'lsp.install': ['Installs a language server.', 'Instalează un server de limbaj.'],
   'extensions.install': ['Installs an extension.', 'Instalează o extensie.'],
   'skills.tap_add': ['Trusts a new source of skills.', 'Acordă încredere unei surse noi de abilități.'],
+  'skills.publish_target': ['Allows skills to be published to a GitHub repository.', 'Permite publicarea abilităților într-un depozit GitHub.'],
+  'skills.publish': ['Opens or closes a pull request with a skill on GitHub.', 'Deschide sau închide un pull request cu o abilitate pe GitHub.'],
   'hooks.define': ['Activates a hook program.', 'Activează un program de tip hook.'],
   'note.write': ['Writes a note.', 'Scrie o notă.'],
   'comms.send': ['Sends a message.', 'Trimite un mesaj.'],

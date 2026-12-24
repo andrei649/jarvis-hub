@@ -3256,6 +3256,7 @@ from agents.core.routers.skills import router as _skills_router  # noqa: E402
 from agents.core.routers.skill_curator import router as _skill_curator_router  # noqa: E402
 from agents.core.routers.skill_setup import router as _skill_setup_router  # noqa: E402  (G20, H342)
 from agents.core.routers.skill_taps import router as _skill_taps_router  # noqa: E402  (G20, H025)
+from agents.core.routers.skill_publish import router as _skill_publish_router  # noqa: E402  (H352)
 from agents.core.routers.skill_projects import router as _skill_projects_router  # noqa: E402  (H343)
 from agents.core.routers.status import router as _status_router  # noqa: E402
 from agents.core.routers.status import status  # noqa: E402  (re-export: MCP route-tool + drift guard resolve web.status)
@@ -3301,6 +3302,7 @@ app.include_router(_skills_router)
 app.include_router(_skill_curator_router)
 app.include_router(_skill_setup_router)   # G20: a skill's declared variables (H342)
 app.include_router(_skill_taps_router)   # G20: skill taps, the trusted sources (H025)
+app.include_router(_skill_publish_router)   # H352: publishing a skill to a GitHub repository
 app.include_router(_skill_projects_router)   # H343: the skills of a trusted project
 app.include_router(_status_router)
 app.include_router(_data_spaces_router)

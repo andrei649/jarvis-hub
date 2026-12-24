@@ -80,3 +80,5 @@ member gave: anyone who holds the organisation's key can write any name.
 - A received skill you edited stays as you left it: only another version is offered again.
 - `nerva skills snapshot export` is something else: it writes a list of your catalog and tap
   skills and your taps to a file. It does not carry a skill you wrote yourself; sharing does.
+- To offer a skill to people outside your own hubs, publish it to a GitHub repository by pull request:
+  [Publish a skill to a GitHub repository](skill-versions.md#publish-a-skill-to-a-github-repository).

@@ -1303,6 +1303,8 @@ def _exercise(kind, spy, tmp_path, monkeypatch=None):
         "lsp.install",
         "session.purge",
         "settings.retention",
+        "skills.publish",
+        "skills.publish_target",
         "skills.tap_add",
     }:
         # Every request of these goes through ``irreversible.enqueue`` (their routes are

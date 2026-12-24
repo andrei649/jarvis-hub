@@ -42,11 +42,11 @@ ADMIN = {"X-Admin-Token": "adm-owner-kinds"}
 COMMIT = "c" * 40
 
 #: What the owner may ask for besides ``hub.update``, ``hub.restart``, ``memory.forget``,
-#: ``report.export`` and ``settings.voice_command``, which have their own test files.
+#: ``report.export``, ``settings.voice_command`` and ``skills.publish``, which have their own test files.
 OWNER_KINDS = (
     "backup.restore", "extensions.install", "files.delete", "files.rename", "hooks.define",
     "hub.update_rollback", "hub.update_trust", "lsp.install", "session.purge", "settings.retention",
-    "skills.tap_add",
+    "skills.publish_target", "skills.tap_add",
 )
 
 
@@ -189,6 +189,15 @@ def _ask_skill_source(rig):
         for row in taps.listing()["taps"])
 
 
+def _ask_publish_target(rig):
+    from agents.core.skills import publish_targets
+    from agents.core.skills.marketplace import SkillMarketplace
+
+    rig.orch.marketplace = SkillMarketplace(skills_dir=rig.tmp / "skills", db_path=rig.tmp / "market.db")
+    asked = _post(rig, "/api/skills/publishing/targets", {"repo": "example-org/skills"})
+    return asked["task_id"], lambda: [row["status"] for row in publish_targets.targets(rig.orch)] == ["active"]
+
+
 def _ask_trust(rig):
     asked = _post(rig, "/api/admin/ops/update/trust", {"mode": "pinned", "commit": COMMIT})
     return asked["task_id"], lambda: hub_update_apply.trust_status().get("commit") == COMMIT
@@ -212,6 +221,7 @@ ASK = {
     "files.rename": _ask_rename, "hooks.define": _ask_hook, "hub.update_rollback": _ask_rollback,
     "hub.update_trust": _ask_trust, "lsp.install": _ask_language_server,
     "session.purge": _ask_erase_chats, "settings.retention": _ask_retention, "skills.tap_add": _ask_skill_source,
+    "skills.publish_target": _ask_publish_target,
 }
 
 

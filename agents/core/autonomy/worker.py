@@ -497,6 +497,8 @@ _REFUSALS_BY_KIND: dict[str, tuple[str, ...]] = {
     "hub.update_trust": (),
     "lsp.install": (),
     "settings.retention": (),
+    "skills.publish": (),
+    "skills.publish_target": (),
     "skills.tap_add": (),
 }
 REFUSAL_REASONS_BY_KIND: dict[str, frozenset[str]] = {

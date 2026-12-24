@@ -230,6 +230,10 @@ r skills list-modified
 h skills install weather --from owner/repo
 h skills inspect weather --from owner/repo
 h skills reset weather --yes
+h skills publish Weather --to owner/repo
+h skills published --check 0123456789ab
+h skills published --take-back 0123456789ab
+h skills publish-target add owner/repo --base main --path skills --key-name github_token
 ! update rollback --offline --yes
 h update trust --gpg-key x --fingerprint 0123456789012345678901234567890123456789
 h update trust --ssh-key x --principal owner

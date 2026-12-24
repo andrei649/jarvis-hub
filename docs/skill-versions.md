@@ -24,6 +24,36 @@ Use a disposable local profile with normal skill loading. Safe mode skips person
 5. Review the files that installation would add, change or remove, and what the package may do or needs: its code, its programs, and the values, files and tools it asks for. For an update, the page starts with what the installed copy did not ask for. Save anything you want to keep outside the folder. Confirm installation by typing `INSTALL`. If the package, review or local contents changed, open the comparison again. Check the actual file after installation.
 6. Reopen the hub in the same profile. In a new owner conversation with a local model, try `/trial-notes We chose the shorter agenda.` Check that the original instruction loads. Actual model wording can vary. To return to the newer package, select it in the archive and repeat the review and installation.
 
+## Publish a skill to a GitHub repository
+
+You can offer an approved catalog package to a repository as a pull request, see what its people decide, and take it back later.
+
+1. On GitHub, create a fine-grained key for that one repository that may write contents and pull requests. Store it in **Secrets** under the name `github_token`, or `github_token_` and a word of yours. Without a key of your own the hub cannot publish.
+2. In **Marketplace**, review revisions of the skill and open **Add a repository** under *Publish to GitHub*. Give the repository, the branch pull requests go to and the folder that holds one folder per skill. This asks for your approval on the Decisions page. Nothing is sent when you give it.
+3. Approve the catalog revision, then choose **ask to publish**. The approval card names the repository, the folder, the licence, every file with its SHA-256, the result of the package check and the text of the pull request. When you accept it, Nerva opens one pull request on a new branch. It never writes to the branch the pull request goes to.
+4. Choose **check** to see what the repository decided: accepted (merged) or rejected (closed). Nerva does not ask by itself. Their decision never changes your own review of the catalog package.
+5. To take it back, choose **ask to close it** while the pull request is open. Once it is merged, **ask to restore the earlier folder** opens a second pull request that returns the folder to exactly what it held before: your earlier package, what somebody else had there, or no folder. Each is a card of its own. A rollback can be taken back in the same way.
+
+In a terminal (administrator):
+
+```text
+nerva skills publish-target add owner/repo [--base main] [--path skills] [--key-name github_token]
+nerva skills publish trial-notes --to owner/repo
+nerva skills published [--check ID | --take-back ID]
+```
+
+What to know before you publish:
+
+- **It cannot be unpublished.** Whoever can read the repository can read the files as soon as the pull request is open. Closing it or rolling it back leaves the commits in the history.
+- A package without a licence is refused. Write `license:` in its `SKILL.md` or add a `LICENSE` file. For a skill you imported, check that its licence lets you share it. The pull request names the repository and commit it came from when the import recorded them.
+- A package is refused when the package check calls it dangerous or sees a key in it, and when a file holds a value from your secret store in plain text. A key in another form, for example encoded, is not recognised for certain, so read the files.
+- `SKILL.sig` and Nerva's own import record stay on this computer. The first may be made with your own signing key and proves nothing elsewhere; the second can hold a path of this computer.
+- The folder will hold exactly the files of the package. Files that somebody else added to that folder go, and the rollback returns them.
+- One skill has one undecided pull request per repository. When GitHub's answer is lost, the entry says that it is not known whether the pull request was opened. **Check** settles it, and publishing again goes on with the same branch, so no second pull request is opened.
+- A rollback is refused when the folder changed after the merge. Restore the version you want in the catalog, approve it and publish it instead.
+- The key must be able to write to the repository itself. Publishing from a fork is not supported. A package has at most 60 files and 5 MB.
+- Removing a repository from the list takes effect at once. Open pull requests stay there, and to check one or take it back you add the repository again.
+
 ## Undo a change to a skill
 
 Every change Nerva makes to an installed skill is recorded, whoever asked for it: an edit or a delete, a marketplace install or uninstall, an import, an update, an approved proposal, a skill Nerva wrote, your approval or rejection, and the curator. That includes a file of a skill that an agent writes, patches or deletes with the file tools, and a `/rollback` of it. There is no setting that turns this off. A change made by another program is seen only later, as described below. The record keeps the whole folder before and after the change. A change whose earlier files cannot be kept is refused and nothing is written.
@@ -98,6 +128,8 @@ Every skill package is read and scored before its folder is placed: a catalog in
 `safe` means these rules found nothing serious. It does not show that a package is harmless, and new wording can get past any list of rules. The rules know the usual ways to write a command and many variants of them, not every possible one. Some folders are not checked at the moment they are written, only before they load ([below](#a-skill-is-checked-again-before-it-loads)): one you copy into the skills directory by hand, one whose files an editor, a terminal command or a file tool changes (file tools have their own approval rules), and a skill that is put back as it was, from the archive, from a backup, by undoing a curator pass, a consolidation or any recorded change, or after an update that was cut short. What is put back was on this machine before; a skill installed since this check exists was scored then. A skill you had approved comes back for your review when you undo a recorded change, and the approval scores it. Opting a skill out of updates or back in changes none of its files. A skill in a profile bundle arrives in the new profile waiting for your review, and the approval scores it.
 
 ## For clients
+
+Publishing is under `/api/skills/publishing` for administrators: `GET` lists the targets and publications, `POST …/targets` and `DELETE …/targets/{id}` keep the targets, `POST …/publish` takes `name`, `target` and the approved `expected_revision`, and `POST …/{id}/refresh` and `POST …/{id}/rollback` follow one publication. What waits for a card answers 202 with `task_id`; a refusal has a code in `error` and a sentence in `detail`.
 
 A package held for review answers `200` with `quarantined: true`, `status: installed_review_required` and a `scan` object. A refused one answers `403` with `reason: scan_dangerous` and the same `scan`. A clean install answers as it did before. `install-preview` always carries `scan`, with the `decision` an install would get.
 

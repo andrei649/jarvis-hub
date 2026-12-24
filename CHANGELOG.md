@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- An approved skill can be offered to a GitHub repository as a pull request, from the Marketplace page or with `nerva skills publish`. Each repository, publication and rollback waits for your approval. Nerva shows whether the repository accepted or closed it, and a rollback returns the folder to exactly what it held before.
 - Scheduled jobs can fire although no hub runs. With `jobs.wake` set to `computer`, the timer of Linux, macOS or Windows starts the hub shortly before its next job; it runs the job with all its checks and ends again when nothing is left to do. `file` leaves the start to another scheduler of yours.
 - A model is told what your hub can do now, not everything the code knows. The image tool names the backends you set up with their models and options, the video tool the provider you chose, the browser tool the sites it may open, the file tools your size limit, delegation your limits, and memory whether it is on or you review its changes. What is not set up says so, so a turn is not spent on a call that would be refused.
 - A variable written for an MCP server in the settings themselves (`env` in `mcp.servers`) is no longer left out without a word. When the hub starts it moves the value to the encrypted store, under that server only; what it cannot move keeps the server from starting, and the MCP page and `nerva mcp logs` name the variable and why.

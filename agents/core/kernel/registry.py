@@ -234,6 +234,8 @@ ACTION_REGISTRY: dict[str, Mediation] = {
     "hub.update_trust": Mediation.KERNEL,
     "lsp.install": Mediation.KERNEL,
     "settings.retention": Mediation.KERNEL,
+    "skills.publish": Mediation.KERNEL,
+    "skills.publish_target": Mediation.KERNEL,
     "skills.tap_add": Mediation.KERNEL,
 }
 
