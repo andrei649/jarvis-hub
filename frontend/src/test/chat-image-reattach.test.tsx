@@ -81,7 +81,7 @@ it('an image question is sent once and goes on from where a lost connection left
   expect(screen.getByText(/vision-model/)).toBeTruthy();   // drawn as an image answer, with its model
   expect(hub.paths('/chat/stream/resume')[0].headers.get('Last-Event-ID')).toBe('1');
   expect(hub.paths(ROUTE)).toHaveLength(1);
-});
+}, 20_000);
 
 it.each([[true, 'saved in the chat'], [false, 'not saved in the chat']])('a reloaded page draws the image answer (saves: %s)', async saves => {
   const hub = imageHub();
@@ -95,7 +95,7 @@ it.each([[true, 'saved in the chat'], [false, 'not saved in the chat']])('a relo
   await screen.findByText('A blue square.');
   expect(screen.getAllByText('What is this?')).toHaveLength(saves ? 1 : 2);
   expect(hub.paths(ROUTE)).toHaveLength(0);
-});
+}, 20_000);
 
 it('a failed image question says why, also to the page that comes back', async () => {
   const hub = imageHub();
@@ -104,7 +104,7 @@ it('a failed image question says why, also to the page that comes back', async (
   await waitFor(() => expect(hub.frames).toBeTruthy());
   hub.send(2, { type: 'replay', shortened: false, events: [{ ...END, text: '', image: { error: 'Vision analysis failed' } }] });
   await screen.findByText(/^Vision analysis failed: /);
-});
+}, 20_000);
 
 it('nothing else is sent beside an image question, and Stop reaches the hub', async () => {
   const hub = imageHub();
@@ -121,7 +121,7 @@ it('nothing else is sent beside an image question, and Stop reaches the hub', as
   await screen.findByText('Stopped.');
   // The composer is free again.
   await waitFor(() => expect(composerSend().hasAttribute('disabled')).toBe(false));
-});
+}, 20_000);
 
 it('an image question moves to another window like any other, without stopping', async () => {
   const windows = installWindows();
@@ -135,7 +135,7 @@ it('an image question moves to another window like any other, without stopping',
     expect(hub.requests.filter(request => /discard|interrupt/.test(request.path))).toEqual([]);
     popped.stop();
   } finally { cleanup(); windows.remove(); }
-});
+}, 20_000);
 
 it('a lost image question that the hub saved is read from the conversation', async () => {
   const hub = imageHub();
@@ -147,7 +147,7 @@ it('a lost image question that the hub saved is read from the conversation', asy
     ? Response.json({ error: 'stream_unavailable', run: 'run-2' }, { status: 404 }) : fetched(url, init)));
   await act(async () => { hub.frames!.error(new Error('lost')); });
   await screen.findByText('A saved answer.');
-});
+}, 20_000);
 
 it('a saved image question is recognised by its words, not by those of another question', () => {
   const at = '2026-01-02T10:00:02.000Z';

@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from functools import partial
 
 from starlette.responses import JSONResponse, StreamingResponse
 
@@ -23,16 +24,25 @@ async def _still_here() -> bool:
 class ImageTurn:
     """What the work of one image question needs to know about the page that asked."""
 
-    def __init__(self, request, binding=None):
+    def __init__(self, request, binding=None, paused=lambda: None):
         self.disconnected = request.is_disconnected if binding is None else _still_here
         self.binding = binding
+        self.paused = paused
         self.live = None
         self.sent = False  # the model has the question, and nothing further is being sent
 
     def begin(self):
-        """The conversation's lease is held: rows saved from here on can be this turn's."""
+        """The conversation's lease is held: rows saved from here on can be this turn's. Returns
+        the refusal to answer with when the chat was paused while the question waited for the
+        lease (H060); None when it may run."""
+        refused = self.paused()
+        if refused is not None:
+            return refused
+        if self.live is not None:
+            self.live.began = True
         if self.binding is not None:
             self.binding.begin()
+        return None
 
     def watch(self, client):
         """Notice each request to the model, a repeated one too, and each answer it begins."""
@@ -69,8 +79,8 @@ async def _answer(turn, work, actor, turn_id, session, agent, instance):
     end = {"agent": agent, "session_id": session, "session_instance": instance}
     try:
         live = turn.live = turn_interrupts.register(actor, session, turn_id)
-        if live is not None:
-            live.began = True
+        if live is not None and not turn.binding.saves:
+            live.began = True              # it takes no lease, so it runs already; see begin()
         response = await work(turn)
         result = json.loads(response.body)
         if response.status_code == 200 and result.get("ok") is True:
@@ -130,17 +140,18 @@ async def respond(request, work, *, session, question, agent, saves):
     from .turn_interrupts import TURN_ID_HEADER, turn_id_from
 
     orch, actor = get_orch(), http_actor(request)
-    waits = _paused(orch, request, session, actor)
-    if waits is not None:
-        return waits
+    paused = partial(_paused, orch, request, session, actor)
+    refused = paused()
+    if refused is not None:
+        return refused
     if "x-nerva-reconnect" not in request.headers:
-        return await work(ImageTurn(request))
+        return await work(ImageTurn(request, paused=paused))
     session = session or getattr(orch, "session_id", None)
     if orch is None or not session or not actor:
-        return await work(ImageTurn(request))
+        return await work(ImageTurn(request, paused=paused))
     binding = chat_reconnect.Binding(orch, session, request, question=question, agent=agent, saves=saves)
     instance = (binding.sessions[session] or (None, None))[1]
-    source = _events(ImageTurn(request, binding), work, actor,
+    source = _events(ImageTurn(request, binding, paused), work, actor,
                      turn_id_from(request.headers.get(TURN_ID_HEADER)), session, agent, instance, agent=agent)
     if binding.bound() and chat_reconnect.make_room():
         return chat_reconnect.start(request, source, binding)

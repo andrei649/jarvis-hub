@@ -321,9 +321,11 @@ async def test_a_sent_message_whose_reply_was_cut_off_reads_as_unconfirmed_and_i
     assert dropped["ok"] is True and dropped["items"] == []
 
 
+@pytest.mark.parametrize("hold", [True, False])
 @pytest.mark.parametrize("door", ["/chat", "/chat/stream"])
-async def test_a_stop_before_the_sent_message_began_leaves_it_waiting(hub, door):
-    """The message is claimed, and the Stop comes before the model or the transcript got it."""
+async def test_a_stop_before_the_sent_message_began_leaves_it_waiting_and_the_chat_paused(hub, door, hold):
+    """The message is claimed, and the Stop comes before the model or the transcript got it. An
+    older client's Stop asks for no pause: the one from before the message was sent stays."""
     await hub.paused()
     ident = (await hub.say("keep me"))["held"]["id"]
     claimed, original = asyncio.Event(), web._bind_status_scope
@@ -336,10 +338,11 @@ async def test_a_stop_before_the_sent_message_began_leaves_it_waiting(hub, door)
     send = {"message": "keep me", "held_id": ident, "session_id": SID}
     task = asyncio.create_task(hub.post(door, send, "5" * 32))
     await asyncio.wait_for(claimed.wait(), 4)
-    assert (await hub.stop(turn_id="5" * 32))["interrupted"] == 1
+    assert (await hub.stop(turn_id="5" * 32, hold=hold))["interrupted"] == 1
     assert "Interrupted" in (await task).text
     hub.patch.setattr(web, "_bind_status_scope", original)
-    assert texts(await hub.held()) == [(1, "keep me", "held")] and len(hub.asked) == 1
+    shown = await hub.held()
+    assert shown["paused"] is True and texts(shown) == [(1, "keep me", "held")] and len(hub.asked) == 1
     assert (await hub.say("keep me", held_id=ident))["reply"].endswith("answer")
     assert (await hub.say("keep me", held_id=ident))["held"]["state"] == "already_sent"
 
@@ -370,13 +373,54 @@ async def test_another_sign_in_neither_sees_sends_nor_drops_it_and_is_not_paused
     assert shown["paused"] is False and shown["items"] == []
     dropped = await hub.post(f"/chat/held/{ident}/drop", {"session_id": SID}, who=GUEST)
     assert dropped.status_code == 404
-    sent = await hub.say("the owner's", held_id=ident, who=GUEST)
-    assert sent["held"]["state"] == "unknown" and len(hub.asked) == 1
+    for words in ("the owner's", "a guess"):       # the answer does not tell whether it exists
+        sent = await hub.say(words, held_id=ident, who=GUEST)
+        assert sent["held"]["state"] == "unknown" and len(hub.asked) == 1
     assert "owner" in (await hub.say("/queue send 1", who=GUEST))["reply"]
     assert (await hub.post("/chat/held/resume", {"session_id": SID}, who=GUEST)).json()["resumed"] is False
     assert (await hub.say("a guest's own", who=GUEST))["reply"].endswith("answer")
     assert texts(await hub.held()) == [(1, "the owner's", "held")] and (await hub.held())["paused"] is True
     assert turn_interrupts._live == {}
+
+
+def image_question(**more):
+    return {"session_id": SID, "prompt": "what is it", "agent": "jarvis", "expected_destination": "http://127.0.0.1",
+            "expected_binding": "a" * 64, "review_token": "t" * 43, "images": [f"data:image/png;base64,{PIXEL}"], **more}
+
+
+async def test_an_image_question_is_refused_to_the_one_who_paused_the_chat_and_to_nobody_else(hub):
+    await hub.paused()
+    ask = "/api/vlm/composer/chat-prepared"
+    owner = await hub.post(ask, image_question())
+    assert owner.status_code == 409 and "Resume the chat" in owner.json()["error"]
+    guest = await hub.post(ask, image_question(), who=GUEST)      # as in a chat nobody paused: its review is judged
+    assert (guest.status_code, guest.json()["reason"]) == (422, "vlm_selected_turn_required")
+
+
+@pytest.mark.parametrize("path,more", [
+    ("chat-prepared", {"selected_turn": True}), ("selected-chat", {})])
+@pytest.mark.parametrize("kept", [False, True])
+async def test_an_image_question_behind_the_stopped_reply_is_not_asked_after_it(hub, path, more, kept):
+    task = await hub.begin()
+    headers = {**OWNER, "X-Nerva-Turn-Id": "2" * 32, **({"X-Nerva-Reconnect": "c" * 64} if kept else {})}
+    behind = asyncio.create_task(hub.post(f"/api/vlm/composer/{path}", image_question(**more), who=headers))
+    await asyncio.sleep(0.1)
+    assert not behind.done(), "it waits for the running reply"
+    assert await hub.stop(turn_id="1" * 32) == {"ok": True, "interrupted": 1, "held": True}
+    await task
+    answer = await behind
+    assert "Not sent: you stopped a reply in this chat" in answer.text, answer.text
+
+
+async def test_taking_back_an_image_question_that_still_waits_pauses_nothing(hub):
+    task = await hub.begin()
+    headers = {**OWNER, "X-Nerva-Turn-Id": "2" * 32, "X-Nerva-Reconnect": "c" * 64}
+    behind = asyncio.create_task(hub.post("/api/vlm/composer/selected-chat", image_question(), who=headers))
+    await asyncio.sleep(0.1)
+    assert await hub.stop(turn_id="2" * 32) == {"ok": True, "interrupted": 1, "held": False}
+    assert "Interrupted" in (await behind).text
+    hub.finish.set()
+    assert (await task)["reply"].endswith("answer") and (await hub.held())["paused"] is False
 
 
 async def test_commands_act_at_once_in_a_paused_chat_and_an_instruction_to_the_model_waits(hub):
@@ -398,10 +442,6 @@ async def test_a_message_that_cannot_wait_is_refused_and_says_what_to_do(hub):
     await hub.paused()
     told = await hub.say("read this", attachments=[{"name": "a.txt", "text": "x"}])
     assert told["held"]["state"] == "refused" and "/queue resume" in told["reply"]
-    image = await hub.post("/api/vlm/composer/chat-prepared", {
-        "session_id": SID, "prompt": "what is it", "agent": "jarvis", "expected_destination": "http://127.0.0.1", "expected_binding": "a" * 64, "review_token": "t" * 43,
-        "images": [f"data:image/png;base64,{PIXEL}"]})
-    assert image.status_code == 409 and "Resume the chat" in image.json()["error"], image.text
     for n in range(held_input.MAX_WAITING):
         assert (await hub.say(f"m{n}"))["held"]["state"] == "held"
     full = await hub.say("one more")

@@ -415,7 +415,8 @@ A few things to know:
   so they wait. `/retry` sends the stopped message again and, when nothing
   waits, ends the pause.
 - **A message with an attachment, an image or a reviewed source cannot wait.**
-  It is not sent, and the answer says so. Resume the chat first.
+  It is not sent, and the answer says so, also when it was already waiting
+  behind the reply you stopped. Resume the chat first.
 - **If a message was sent and its reply was cut off**, for example because the
   hub stopped, the list says so. It may have had effects. Check the
   conversation and activity; it is never sent again by itself.
@@ -438,7 +439,7 @@ A few things to know:
   not paused by yours.
 - **Stop** in an editor connected through `nerva acp` ends the turn without a
   pause. `/loop`, reminders and jobs follow their own controls and the
-  emergency stop.
+  emergency stop. Requests to the OpenAI-compatible API are not held.
 
 To go back to a Stop that only stops, turn off **After Stop, keep new messages
 in that chat waiting** in the channel settings (`channels.hold_after_stop`).

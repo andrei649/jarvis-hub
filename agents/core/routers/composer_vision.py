@@ -634,7 +634,9 @@ async def _composer_chat_prepared(body: PreparedComposerVisionBody, asked: Image
         if not acquired:
             return nocache_json({"error": "Conversation is busy",
                                  "reason": "vlm_turn_busy"}, status_code=409)
-        asked.begin()
+        paused = asked.begin()
+        if paused is not None:
+            return paused
         try:
             turn, config, active_turns, active_check = await _consume_prepared_review(
                 body, require_main=True)
@@ -1082,7 +1084,9 @@ async def _composer_selected_chat(body: SelectedImageSend, asked: ImageTurn, pro
     async with orch.turn_lease(body.session_id) as acquired:
         if not acquired:
             return nocache_json({"error": "Conversation is busy", "reason": "vlm_turn_busy"}, status_code=409)
-        asked.begin()
+        paused = asked.begin()
+        if paused is not None:
+            return paused
         try:
             turn, destination = await _selected_turn(orch, body)
             if (body.expected_destination != destination or body.expected_binding != body.review_token

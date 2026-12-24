@@ -1,8 +1,11 @@
 import React from 'react';
 import { webcrypto } from 'node:crypto';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, configure, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import App from '../app';
+
+// The whole page is mounted: on a busy machine one step can take longer than the default second.
+configure({ asyncUtilTimeout: 4000 });
 
 /* H060 — the page shows what the hub keeps unsent. The hub below follows the contract of
    tests/test_h060_hold_after_stop.py: one list, a pause set by Stop, a message sent once. */

@@ -319,6 +319,8 @@ _TIER_CALLS = {"_web_principal", "owner_web_principal", "_admin_credential_ok", 
                "_mcp_identity_check", "_mcp_agent_identity_check"}
 _DEPENDENCY_WRAPPERS = {"Depends", "Security"}
 _H441 = "tests/test_h441_foreign_access_review.py::"
+_H060 = ("tests/test_h060_hold_after_stop.py::"
+         "test_another_sign_in_neither_sees_sends_nor_drops_it_and_is_not_paused")
 IN_HANDLER_TIER_SITES = {
     # The primitives themselves (agents/web.py).
     "agents/web.py:_admin_guard": ("tests/test_admin_guard_hf7.py::test_admin_guard_token_path_unaffected",),
@@ -368,6 +370,14 @@ IN_HANDLER_TIER_SITES = {
     # H058: the web door's busy path judges a command as the credentialed principal.
     "agents/web.py:_busy_command_refusal": (
         "tests/test_h058_slash_access.py::test_the_web_door_refuses_a_command_at_once_while_its_session_runs_a_turn",),
+    # H060: whose waiting messages, and whose pause, a request is about. A look at the list, the
+    # sending of one, and an image question in a paused chat: each is the signed-in person's own.
+    "agents/core/routers/chat_pending.py:_held_scope": (_H060,),
+    "agents/web.py:_held_request": (_H060,),
+    "agents/web.py:_held_entry": (_H060,),
+    "agents/core/image_reply.py:_paused": (
+        "tests/test_h060_hold_after_stop.py::"
+        "test_an_image_question_is_refused_to_the_one_who_paused_the_chat_and_to_nobody_else",),
     # H441 foreign-history fences: an imported (tainted) session is owner-only.
     "agents/core/foreign_history.py:http_owner_guard": (
         _H441 + "test_explicit_and_effective_default_chat_stream_and_active_memory_are_private",),

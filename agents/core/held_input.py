@@ -293,8 +293,8 @@ def resume(orch: Any, session: str | None, scope: str | None) -> bool:
 
 
 def went_on(orch: Any, session: str | None, scope: str | None) -> None:
-    """The person sent the stopped message again with ``/retry``. With nothing left waiting
-    there is nothing to choose from, so the chat goes on."""
+    """The person sent the stopped message again with ``/retry``, or the last one that waited.
+    With nothing left waiting there is nothing to choose from, so the chat goes on."""
     if paused(orch, session, scope) and not any(
             item["state"] == "held" for item in listing(orch, session, scope)["items"]):
         resume(orch, session, scope)
@@ -422,8 +422,7 @@ def find(orch: Any, session: str | None, scope: str | None, *, ident: str | None
 
 def take(orch: Any, session: str | None, scope: str | None, ident: str) -> Taken | Receipt:
     """Claim a held message for the turn that is about to run it. The caller holds the
-    conversation's turn lease, so nothing else runs in between. Sending the last one that
-    waited also ends the pause."""
+    conversation's turn lease, so nothing else runs in between."""
     session = str(session or "")
     cp = _store(orch)
     gone = Receipt("unknown", "There is no such waiting message in this chat. Nothing was sent.")
@@ -439,9 +438,6 @@ def take(orch: Any, session: str | None, scope: str | None, ident: str) -> Taken
             return gone
         if not won:
             return _receipt(db, row[:6])
-        if not _waiting(db, session, scope):
-            db.execute("DELETE FROM held_pauses WHERE session_id=? AND scope=?", (session, scope))
-            _unsaved.discard((session, scope))
     return Taken(row[0], row[3], row[6], row[7], json.loads(row[8]))
 
 
@@ -557,10 +553,16 @@ class Entry:
         return None
 
     async def note_sent(self, session: str | None) -> None:
-        """Called last before the turn's own work: from here on it may have had effects."""
+        """Called last before the turn's own work: from here on it may have had effects. Only
+        now does sending the last one that waited end the pause; one that never began does not."""
         if self.taken is not None:
             await record(self.orch, "chat.held.send", session=session, surface=self.surface, number=self.taken.number)
         self.begun = True
+        if self.taken is not None:
+            try:
+                went_on(self.orch, session, self.scope)
+            except sqlite3.Error:
+                logger.warning("the pause of a chat could not be lifted; /queue resume lifts it", exc_info=True)
 
     def give_back(self) -> None:
         """A Stop or a lost client that came between the claim and the turn's own work: nothing
