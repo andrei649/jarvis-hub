@@ -79,3 +79,13 @@ def require_component(name: str, message: str) -> ResolvedComponent:
     if value is None:
         return ResolvedComponent(orch, None, component_unavailable(message))
     return ResolvedComponent(orch, value, None)
+
+
+def task_intake(orch: object | None):
+    """How a route's request enters the approval queue: the worker's governed intake (risk
+    policy, Action Kernel, signed receipt). A hub without a worker keeps the raw queue, which
+    refuses mediated kinds itself; ``None`` when there is no queue at all."""
+    governed = getattr(getattr(orch, "autonomy", None), "govern_enqueue", None)
+    if callable(governed):
+        return governed
+    return getattr(getattr(orch, "autonomy_queue", None), "enqueue", None)

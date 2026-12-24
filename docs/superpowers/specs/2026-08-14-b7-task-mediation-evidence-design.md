@@ -193,6 +193,30 @@ seconds is refused and opens the breaker. The nine steps before it have run by t
 `ambient.decision` only records what a monitor noticed. `ambient.action` is refused when it
 runs, because the hub binds no silent action.
 
+A meeting's action items (`create_task`), a cloud media request (`media.image`,
+`media.thumbnail`, `media.video`) and the three cards of a room member on another machine
+(`roompeer.invite`, `roompeer.confirm`, `roompeer.call`) are admitted by exact kind. Their
+routes use the worker's governed intake, not the raw queue. A member's arguments keep their
+taint mark, so its card always waits for a person. A refused request names its reason: per
+action item for a transcript, and to the member for a remote call. All items of one
+transcript count once for the loop breaker, so a long meeting does not open it. No provider
+makes an image or a video from a `media.*` card yet: an accepted one is refused with that
+reason, where the language model used to answer it with text. Cloud images and videos asked
+for in chat or in Console have their own cards (`plugin.egress`).
+
+`toolrpc.a2a_call`, `toolrpc.a2a_orchestrate` and `toolrpc.channel_send` are under the
+contracts of their effects: `a2a.outbound` and `channel_send`. The names of MCP tools come
+from the servers the owner connects, so the queue asks the running tool server: a kind
+`toolrpc.<name>` is under the `tool.rpc` contract while a gated tool of exactly that name is
+registered, and refused otherwise. There is no prefix rule. A tool can leave while its card
+waits (a restart, a server that disconnected). The signed receipt then keeps the card from
+being quarantined. The run of an MCP card looks for the tool again, so a card approved after
+a restart runs before any chat turn; a tool that is gone is answered `tool_not_allowed`, and
+one whose definition or access changed is refused.
+
+Every `toolrpc.*` card and the kinds of this section wait for a person under `enforce`,
+whoever proposes them: the policy alone would approve a tool named `..._search`.
+
 `tests/test_mediate_desktop_and_speak_cards.py` reads every call that queues a task from the
 source and fails when one can propose a kind without a classification. The kinds that are
 still refused are listed there by name (`STILL_REFUSED`). It does not see a proposal built

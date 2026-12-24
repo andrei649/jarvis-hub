@@ -228,8 +228,9 @@ async def autonomy_call(body: CallRequestBody):
     orch = get_orch()
     cb = getattr(orch, "call_broker", None) if orch else None
     if cb is None:
-        q = getattr(orch, "autonomy_queue", None) if orch else None
-        cb = CallBroker(enqueue=q.enqueue if q is not None else None)
+        from agents.core.routers._component import task_intake
+
+        cb = CallBroker(enqueue=task_intake(orch))
     result = cb.request(body.to, body.message, provider=body.provider,
                         reason=body.reason, agent=body.agent)
     return nocache_json(result, status_code=200 if result.get("ok") else 422)

@@ -473,7 +473,7 @@ async def media_status():
 
 
 @router.post("/api/media/generate", dependencies=[Depends(user_guard)], responses={
-    202: {"description": "Image proposal queued for human approval"},
+    202: {"description": "Image or video proposal queued for human approval"},
 })
 async def media_generate(body: MediaGenBody):
     """Propose a local image through ToolRPC or use the existing cloud approval queue.
@@ -546,13 +546,14 @@ async def media_generate(body: MediaGenBody):
     orch = get_orch()
     from agents.core.media_catalog import default_catalog_if_enabled
     from agents.core.media_gen import MediaGenManager
-    q = getattr(orch, "autonomy_queue", None) if orch else None
+    from agents.core.routers._component import task_intake
     # 0.46 (opt-in): catalog the generation when JARVIS_MEDIA_CATALOG is set; else
     # catalog=None → byte-identical (no prompt history written).
-    m = MediaGenManager(enqueue=q.enqueue if q is not None else None,
+    m = MediaGenManager(enqueue=task_intake(orch),
                         catalog=default_catalog_if_enabled())
     result = await m.generate(body.kind, body.prompt, cloud=body.cloud)
-    return nocache_json(result, status_code=200 if result.get("ok") else 422)
+    queued = result.get("reason") == "approval_required" and "task_id" in result
+    return nocache_json(result, status_code=200 if result.get("ok") else 202 if queued else 422)
 
 
 @router.get("/api/media/generated/{artifact_id}", dependencies=[Depends(user_guard)],

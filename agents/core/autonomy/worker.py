@@ -456,6 +456,26 @@ _REFUSALS_BY_KIND: dict[str, tuple[str, ...]] = {
     "monitor.log_trend": (),
     "monitor.log_daily": (),
     "tech_scout.finding": (),
+    # What an ambient monitor proposes: its handlers never return ``failed``.
+    "ambient.decision": (),
+    "ambient.action": (),
+    # create_task — WriteBackBroker.execute, as for ``writeback.*``.
+    "create_task": ("credential_not_configured", "writeback_credential_not_configured"),
+    # media.* — refuse_without_a_maker always answers ``refused``.
+    "media.image": (),
+    "media.thumbnail": (),
+    "media.video": (),
+    # roompeer.* — RoomPeerService.approve_invitation, confirm_member and execute read the
+    # invitation, the membership, the grant and the kill switch before anything happens. A
+    # call then runs ToolRPCServer.execute, so its own refusals (``tool.rpc``) count too.
+    "roompeer.invite": ("unknown_invitation", "invitation_approved", "invitation_accepted",
+                        "invitation_expired", "terms_changed"),
+    "roompeer.confirm": ("unknown_member", "membership_active", "membership_revoked",
+                         "membership_refused", "key_changed", "room_gone", "member_id_in_use"),
+    "roompeer.call": ("membership_revoked", "principal_mismatch", "tool_not_granted",
+                      "room_reauthorization_required", "room_gone", "kernel_denied",
+                      "tool_unavailable", "tool_not_offerable", "tool_not_allowed",
+                      "approval_class_mismatch", "trusted_execution_required"),
     # The owner's irreversible requests: ``irreversible.execute`` and every apply function
     # answer ``refused`` when they declined; ``failed`` from them is a real failure.
     "backup.restore": (),
@@ -580,6 +600,20 @@ def _guard_refusal(result: dict) -> TaskQueueError:
         error.reason = reason
         error.task_record = {"guard_reason": reason}
     return error
+
+
+#: Cards that exist only to ask a person, besides every tool call card (``toolrpc.<name>``).
+_PERSON_CARDS = frozenset({"create_task", "media.image", "media.thumbnail", "media.video",
+                           "roompeer.invite", "roompeer.confirm", "roompeer.call"})
+
+
+def _asks_a_person(kind: str) -> bool:
+    """Whether a mediated card waits for a person whatever the policy reads in its name.
+
+    The producers of these cards always ask. Someone else can propose the same kind (a posted
+    task, a scheduled job, a step of a goal), and the policy would approve a tool called
+    ``..._search`` by itself."""
+    return kind.startswith("toolrpc.") or kind in _PERSON_CARDS
 
 
 def _failure_record(error: BaseException) -> dict:
@@ -1625,6 +1659,8 @@ class AutonomyWorker:
         effective = self._force_ask_for_taint(effective, tainted)
         if mediated:
             tier, effective = self._apply_kernel_floor(kernel_decision, tier, effective)
+            if _asks_a_person(kind):
+                effective = ASK
         elif kernel_decision is not None:
             from ..kernel import Verdict
 
@@ -1857,6 +1893,8 @@ class AutonomyWorker:
             effective = ASK
         if mediated:
             tier, effective = self._apply_kernel_floor(kernel_decision, tier, effective)
+            if _asks_a_person(kind):
+                effective = ASK
         elif kernel_decision is not None:
             from ..kernel import Verdict
 

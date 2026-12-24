@@ -464,7 +464,15 @@ def test_refusal_vocabulary_is_per_kind_and_names_refusals_only():
         # round 6, item 6: plugin.egress's execution guards report a missing credential
         # and an approval record that no longer binds the task, before any attempt.
         "credential_not_configured": {"call.outbound", "social.*", "writeback.*",
-                                      "plugin.egress"},
+                                      "plugin.egress", "create_task"},
+        # A meeting's action item is written by the write-back executor.
+        "writeback_credential_not_configured": {"writeback.*", "create_task"},
+        # A room member's approved call is checked by the room, then by the tool server.
+        "tool_not_allowed": {"tool.rpc", "roompeer.call"},
+        "approval_class_mismatch": {"tool.rpc", "roompeer.call"},
+        "trusted_execution_required": {"tool.rpc", "roompeer.call"},
+        "membership_revoked": {"roompeer.confirm", "roompeer.call"},
+        "room_gone": {"roompeer.confirm", "roompeer.call"},
         "approved_payload_changed": {"tool.rpc", "plugin.egress"},
         "human_decision_required": human_approval,
         "decision_not_approval": human_approval,
@@ -475,7 +483,7 @@ def test_refusal_vocabulary_is_per_kind_and_names_refusals_only():
         "not_requested": {"settings.voice_command", "hub.update", "host.control"},
         "payload_changed": {"settings.voice_command", "hub.update", "memory.forget", "host.control"},
         "action_running": {"hub.update", "host.control"},
-        "kernel_denied": {"tool.rpc", "host.control"},
+        "kernel_denied": {"tool.rpc", "host.control", "roompeer.call"},
         # An extension install runs the same promotion as an acquired skill.
         "promotion_refused": {"skill.install", "extensions.install"},
     }

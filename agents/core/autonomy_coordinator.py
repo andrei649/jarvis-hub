@@ -2119,6 +2119,7 @@ class AutonomyCoordinator:
         # gated unless declared read-only, output fenced as untrusted; a built-in name
         # is reserved against them on every sync. The loop syncs at each turn's start.
         from .mcp.model_bridge import MCPModelBridge
+        from .mcp.schema_normalize import PROVIDER_NAME_PREFIX
         from .tool_search import config_from_settings as tool_search_config
 
         mcp_bridge = MCPModelBridge(server, lambda: getattr(self._orch, "mcp", None))
@@ -2170,6 +2171,21 @@ class AutonomyCoordinator:
         bind_external_orchestrator_attribute(self._orch, "tool_rpc", server)
         bind_external_orchestrator_attribute(self._orch, "agent_tool_runtime", runtime)
         self._bind_job_intake()
+        # Under JARVIS_TASK_MEDIATION=enforce the queue asks which gated tools exist right now:
+        # the names of MCP tools come from the servers the owner connects.
+        bind_gated_tools = getattr(getattr(self._orch, "autonomy_queue", None), "bind_gated_tools", None)
+        if callable(bind_gated_tools):
+            bind_gated_tools(server.queues_as_tool_call)
+
+        async def _tool_call_execute(task):
+            """An approved card may run before any chat turn since the hub started, and only a
+            turn registers the MCP tools: a missing one is looked for first."""
+            name = task.payload.get("tool") if isinstance(task.payload, dict) else None
+            if isinstance(name, str) and name.startswith(PROVIDER_NAME_PREFIX) and not server.allows(name):
+                await mcp_bridge.sync()
+            return await server.execute(task)
+
+        self._tool_call_execute = _tool_call_execute
 
         async def _approved_desktop_tool_rpc_execute(task):
             # Publish the durable row for the length of this turn so a gated tool can
@@ -2452,6 +2468,12 @@ class AutonomyCoordinator:
 
         register_ambient_refusal_handlers(executor)
 
+        from .media_gen import KINDS as media_kinds
+        from .media_gen import refuse_without_a_maker
+
+        for kind in media_kinds:
+            executor.register(f"media.{kind}", refuse_without_a_maker)
+
         # Safe system recovery remediation handler (H6 / Antigravity recovery)
         from .autonomy.remediation import RemediationRunner
 
@@ -2646,7 +2668,7 @@ class AutonomyCoordinator:
         # run via this executor only after approval). Starter allowlist is safe
         # built-ins; integrations register more (incl. gated) over time.
         self._wire_agent_tool_runtime(action_kernel=_broker_kernel)
-        executor.register("toolrpc", self._orch.tool_rpc.execute)
+        executor.register("toolrpc", self._tool_call_execute)
         executor.register(
             "toolrpc.desktop_run",
             self._approved_desktop_tool_rpc_execute,

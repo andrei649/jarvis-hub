@@ -290,9 +290,9 @@ CHOSEN_AT_RUN_TIME = {
     "._file_mutation_intake": _file_tools,
     "agents/core/checkpoint_controller.py::CheckpointController.request":
         _registered("agents.core.checkpoint_controller", "CHECKPOINT_KINDS"),
-    # The name comes from the MCP server the owner connected; this one stands for all of them.
-    "agents/core/mcp/model_bridge.py::MCPModelBridge.sync":
-        lambda: {"toolrpc.<a gated MCP tool>"},
+    # The names come from the MCP servers the owner connects, so none is known here: the queue
+    # asks the running tool server (test_mediate_remaining_producers.py).
+    "agents/core/mcp/model_bridge.py::MCPModelBridge.sync": set,
     "agents/core/media_gen.py::MediaGenManager._queue_cloud": _media_kinds,
     "agents/core/routers/files.py::_queue": lambda: {"files.delete", "files.rename"},
     "agents/core/social.py::SocialBroker.request": _brokered("agents.core.social", "SocialBroker"),
@@ -315,17 +315,6 @@ PASSED_ON = {
 #: Real producers that ``enforce`` still refuses, by name, with the reason. Nothing is added
 #: here to make the test pass: classify the kind (``kernel/registry.py``), and take the line out.
 STILL_REFUSED = {
-    "create_task": "mediate-remaining-producers",
-    "media.image": "mediate-remaining-producers",
-    "media.thumbnail": "mediate-remaining-producers",
-    "media.video": "mediate-remaining-producers",
-    "roompeer.invite": "mediate-remaining-producers",
-    "roompeer.confirm": "mediate-remaining-producers",
-    "roompeer.call": "mediate-remaining-producers",
-    "toolrpc.a2a_call": "mediate-remaining-producers",
-    "toolrpc.a2a_orchestrate": "mediate-remaining-producers",
-    "toolrpc.channel_send": "mediate-remaining-producers",
-    "toolrpc.<a gated MCP tool>": "mediate-remaining-producers",
     "identity.change": "nothing in the hub asks for one yet (see the test below)",
 }
 

@@ -870,6 +870,69 @@ ACTION_CAPABILITY_MANIFESTS: dict[str, CapabilityManifest] = {
         ),
         implementation="agents.core.ambient.execution:register_ambient_refusal_handlers",
     ),
+    "create_task": _action(
+        "create_task",
+        "Create one task from a meeting's action item in Todoist or Notion, after a person accepts.",
+        required=("system", "text"),
+        supports=("create",),
+        rollback=RollbackContract(
+            mode="cancel",
+            description="Reject the card to create nothing.",
+            limitations="A task already created is deleted by hand in Todoist or Notion.",
+        ),
+        implementation="agents.core.writeback:WriteBackBroker.execute",
+    ),
+    **{
+        _kind: _action(
+            _kind,
+            f"Ask for one cloud {_kind.partition('.')[2]}. No provider makes one from this card yet, "
+            "so an accepted card generates and pays nothing.",
+            required=("kind", "prompt"),
+            supports=("propose",),
+            rollback=RollbackContract(
+                mode="none",
+                description="An accepted card is refused with the reason, so there is nothing to roll back.",
+            ),
+            implementation="agents.core.media_gen:refuse_without_a_maker",
+        )
+        for _kind in ("media.image", "media.thumbnail", "media.video")
+    },
+    "roompeer.invite": _action(
+        "roompeer.invite",
+        "Let one member on another machine be invited into a room, with the listed tools.",
+        required=("invite_id", "room_id", "member_id", "policy", "target_url", "terms"),
+        supports=("invite",),
+        rollback=RollbackContract(
+            mode="revoke",
+            description="Revoke the member; its waiting cards are withdrawn.",
+            limitations="Calls that already ran keep their effects.",
+        ),
+        implementation="agents.core.room_peers:RoomPeerService.approve_invitation",
+    ),
+    "roompeer.confirm": _action(
+        "roompeer.confirm",
+        "Activate a room member after a person compared the fingerprint of its machine's key.",
+        required=("membership_id", "key_fingerprint"),
+        supports=("confirm",),
+        rollback=RollbackContract(
+            mode="revoke",
+            description="Revoke the member; its waiting cards are withdrawn.",
+            limitations="Calls that already ran keep their effects.",
+        ),
+        implementation="agents.core.room_peers:RoomPeerService.confirm_member",
+    ),
+    "roompeer.call": _action(
+        "roompeer.call",
+        "Run one tool for a room member on another machine, with that member's arguments.",
+        required=("membership_id", "tool", "args", "pd"),
+        supports=("tool-rpc",),
+        rollback=RollbackContract(
+            mode="implementation_specific",
+            description="Use the rollback declared by the selected tool.",
+            limitations="The action is not reversible when the tool declares no rollback.",
+        ),
+        implementation="agents.core.room_peers:RoomPeerService.execute",
+    ),
     # DRA-59 — the owner's own requests that cannot be undone (``autonomy/irreversible.py``).
     **{
         _kind: CapabilityManifest(

@@ -1,9 +1,13 @@
 """Integrations endpoints (transcripts / write-back / social / webhook channels) — extracted from web.py (CLN-3)."""
 
+import asyncio
+from functools import partial
+
 from fastapi import APIRouter, Depends
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
+from agents.core.routers._component import task_intake
 from agents.core.routers._deps import admin_guard, refused_to_guests, user_guard
 
 from agents.core.web_helpers import nocache_json
@@ -24,14 +28,19 @@ async def transcript_ingest(body: TranscriptIngestBody):
     """H12.25 — meeting transcript → action items → approval queue (governed).
 
     Nothing is created externally here; each item lands as an ask-tier task the
-    owner approves. Without a live queue, returns an extraction-only preview."""
+    owner approves, or says why it was refused. Without a live queue, returns an
+    extraction-only preview."""
     orch = get_orch()
     from agents.core.autonomy.transcript_watcher import TranscriptWatcher
     from agents.core.routers.capture import _get_capture
 
-    q = getattr(orch, "autonomy_queue", None) if orch else None
-    watcher = TranscriptWatcher(enqueue=q.enqueue if q is not None else None)
-    out = dict(watcher.ingest(body.transcript, source=body.source, target=body.target))
+    intake = task_intake(orch)
+    # One meeting can leave a hundred cards: they wait in the inbox and the digest, and do
+    # not take the day's interruptions. Off the loop, because each is signed and stored.
+    watcher = TranscriptWatcher(
+        enqueue=partial(intake, attention_mode="digest") if intake is not None else None)
+    out = await asyncio.to_thread(
+        watcher.ingest, body.transcript, source=body.source, target=body.target)
     try:
         out["capture"] = _get_capture().sync_transcript(
             body.transcript, source=body.source or "transcript"
@@ -73,8 +82,7 @@ async def writeback_request(body: WriteBackBody):
     from agents.core.writeback import WriteBackBroker
     wb = getattr(orch, "writeback", None) if orch else None
     if wb is None:
-        q = getattr(orch, "autonomy_queue", None) if orch else None
-        wb = WriteBackBroker(enqueue=q.enqueue if q is not None else None)
+        wb = WriteBackBroker(enqueue=task_intake(orch))
     result = wb.request(
         body.target,
         body.action,
@@ -117,8 +125,7 @@ async def social_request(body: SocialActionBody):
     from agents.core.social import SocialBroker
     sb = getattr(orch, "social", None) if orch else None
     if sb is None:
-        q = getattr(orch, "autonomy_queue", None) if orch else None
-        sb = SocialBroker(enqueue=q.enqueue if q is not None else None)
+        sb = SocialBroker(enqueue=task_intake(orch))
     result = sb.request(body.platform, body.action, body.fields,
                         agent=body.agent, source=body.source)
     return nocache_json(result, status_code=200 if result.get("ok") else 422)

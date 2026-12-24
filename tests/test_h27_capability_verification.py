@@ -198,8 +198,8 @@ async def test_all_executable_capability_cases_pass_hermetically_without_flag_le
     assert {case.capability_id for case in ACTION_CAPABILITY_CASES if
             case.capability_id == "action:plugin.load"} == {"action:plugin.load"}
     assert any(case.capability_id == "action:memory.forget" for case in ACTION_CAPABILITY_CASES)
-    assert result["total"] == 83
-    assert result["passed"] == 83, rh.format_reality_failures(result)
+    assert result["total"] == 90
+    assert result["passed"] == 90, rh.format_reality_failures(result)
     assert result["skipped"] == 0
     assert result["promoted"] == []
     assert all(item["passed"] for item in result["results"]), rh.format_reality_failures(result)
@@ -339,11 +339,11 @@ def test_every_boot_registry_verification_ref_matches_one_real_case():
     assert ("reality-v1:action-provider-selection-kernel-halt", "action:provider.selection") in verification_pairs
     assert ("reality-v1:action-provider-custom_endpoint-owner-receipt-unavailable",
             "action:provider.custom_endpoint") in verification_pairs
-    assert len(ACTION_CAPABILITY_MANIFESTS) == 84
+    assert len(ACTION_CAPABILITY_MANIFESTS) == 91
     assert len(tool_records) == 2
     # + the three default-off cloud video providers, + channel_sms (G16), + hook.exec (G17),
-    # + plugin:room-peers (H658), browser_broker, pets, and 40 DRA-59 task kinds; - osint_enrich (F25)
-    assert len(verification_pairs) == 84 + 2 + 74 == 160
+    # + plugin:room-peers (H658), browser_broker, pets, and 47 DRA-59 task kinds; - osint_enrich (F25)
+    assert len(verification_pairs) == 91 + 2 + 74 == 167
     for verification_ref, capability_id in verification_pairs:
         matches = [case for case in combined if case.ref == verification_ref]
         assert len(matches) == 1

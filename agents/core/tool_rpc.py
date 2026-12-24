@@ -915,6 +915,13 @@ class ToolRPCServer:
     def allows(self, name: str) -> bool:
         return name in self._tools
 
+    def queues_as_tool_call(self, name: str) -> bool:
+        """Whether *name* is registered right now as a gated tool whose approval card is
+        ``toolrpc.<name>`` (a tool with an intake of its own queues a kind of its own).
+        A tool hidden from this conversation counts: its card is still its card."""
+        spec = self._tools.get(name)
+        return spec is not None and spec["gated"] is True and spec.get("gated_intake") is None
+
     def registered_capabilities(self) -> dict[str, str | None]:
         """Every registered tool name and its capability id (``None`` when it declared
         none), hidden tools included. Read-only; H566 uses it to keep an extension from

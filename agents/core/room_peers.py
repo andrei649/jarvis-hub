@@ -313,6 +313,19 @@ def member_turn(member: dict):
         reset_turn_principal(p_token)
 
 
+@contextlib.contextmanager
+def refusals_named():
+    """A card the approval queue refuses is a named reason, not a server error."""
+    from agents.core.autonomy.queue import TaskNotSignable, TaskQueueError, intake_refusal
+
+    try:
+        yield
+    except TaskQueueError as exc:
+        logger.warning("room peer card refused", exc_info=True)
+        raise RoomPeerError(intake_refusal(exc)["reason"],
+                            422 if isinstance(exc, TaskNotSignable) else 503) from None
+
+
 def withdraw_queued_task(queue: Any, task_id: int, reason: str) -> bool:
     """Withdraw a revoked member's card that has not run (review m1): a card still
     waiting, or approved but not started, is rejected with the reason as its decision.
@@ -831,6 +844,7 @@ class RoomPeerService:
         policy = self._norm_policy(tools, permissions, max_calls_per_hour)
         self._check_tools_offerable(policy["tools"])
         from agents.core.a2a import is_lan_host, url_origin, validate_outbound_url
+        from agents.core.autonomy.irreversible import card_title
 
         try:
             _scheme, host, _port = url_origin(str(target_url or ""))
@@ -847,12 +861,13 @@ class RoomPeerService:
                "bundle_issued": False}
         title = (f"Invite remote member '{member_id}' into room '{room.get('name', room_id)}' "
                  f"— tools: {', '.join(policy['tools'])}; may {', '.join(policy['permissions'])}")
-        task_id = self._enqueue("jarvis", INVITE_KIND, title,
-                                payload={"invite_id": inv["id"], "room_id": room_id,
-                                         "member_id": member_id, "policy": policy,
-                                         "target_url": url, "target": room_id,
-                                         "terms": self._terms_digest(inv)},
-                                risk_tier=3, autonomy_level="ask", origin="generated")
+        with refusals_named():
+            task_id = self._enqueue("jarvis", INVITE_KIND, card_title(title),
+                                    payload={"invite_id": inv["id"], "room_id": room_id,
+                                             "member_id": member_id, "policy": policy,
+                                             "target_url": url, "target": room_id,
+                                             "terms": self._terms_digest(inv)},
+                                    risk_tier=3, autonomy_level="ask", origin="generated")
         inv["task_id"] = task_id
         with self._lock:
             self._state.data["invitations"][inv["id"]] = inv
@@ -1090,13 +1105,15 @@ class RoomPeerService:
             inv.pop("code_box", None)
             self._state.save()
             grant = self._issue_grant(member)
+        from agents.core.autonomy.irreversible import card_title
+
         key_fp = fingerprint(member_key)
         room = self._room(member["room_id"]) or {}
         title = (f"Confirm remote member '{member['member_id']}' in room "
                  f"'{room.get('name', member['room_id'])}': its machine's key fingerprint is "
                  f"{key_fp} — compare it with the one the member's hub shows before approving")
         try:
-            task_id = self._enqueue("jarvis", CONFIRM_KIND, title,
+            task_id = self._enqueue("jarvis", CONFIRM_KIND, card_title(title),
                                     payload={"membership_id": mid, "room_id": member["room_id"],
                                              "member_id": member["member_id"],
                                              "key_fingerprint": key_fp, "member_hub": member_hub,
@@ -1307,11 +1324,12 @@ class RoomPeerService:
                    "member": member["member_id"], "tool": tool, "args": args, "target": tool,
                    "pd": self._digest_for(member), **labels}
         from agents.core.action_origin import INBOUND_ACTION_ORIGIN
+        from agents.core.autonomy.irreversible import card_title
 
         # review M1: the governed intake sees an untrusted origin, so the member's
         # arguments are taint-marked and the card can never be relaxed below ask
-        with member_turn(member):
-            task_id = self._enqueue(member["principal"], CALL_KIND, title, payload=payload,
+        with member_turn(member), refusals_named():
+            task_id = self._enqueue(member["principal"], CALL_KIND, card_title(title), payload=payload,
                                     risk_tier=2, autonomy_level="ask",
                                     origin=INBOUND_ACTION_ORIGIN)
         self._remember_task(member, task_id)

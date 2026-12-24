@@ -201,9 +201,8 @@ export function CapturePanel() {
     if (!text) return;
     act('/api/transcripts/ingest', { transcript: text, source: 'hud.capture' }, (r) => {
       setTranscript('');
-      const items = Array.isArray(r?.items) ? r.items.length : (r?.queued ?? 0);
       const cap = r?.capture?.captured ? 'inbox synced' : 'inbox off';
-      setSyncNote(`transcript processed (${items} item(s) · ${cap})`);
+      setSyncNote(`transcript processed (${transcriptOutcome(r)} · ${cap})`);
       reload();
       status.reload();
     }, (err) => setSyncNote(`sync refused · ${err?.message || 'error'}`));
@@ -2846,6 +2845,15 @@ function HeartbeatPanel() {
       </span></Row>; })}
   </Card>;
 }
+/** What became of a transcript's action items: how many wait for the owner, and why the others do not. */
+function transcriptOutcome(r) {
+  const items = arr(r, 'items');
+  const found = `${items.length} action item(s)`;
+  if (typeof r?.enqueued !== 'number') return `${found} · preview only (queue offline)`;
+  const refused = items.filter((it) => it.queued === false);
+  const why = [...new Set(refused.map((it) => it.detail || it.reason || 'no reason given'))].join('; ');
+  return `${found} · ${r.enqueued} waiting for approval` + (refused.length ? ` · ${refused.length} refused: ${why}` : '');
+}
 function TranscriptPanel() {
   const [text, setText] = useState('');
   const [src, setSrc] = useState('');
@@ -2859,7 +2867,7 @@ function TranscriptPanel() {
     </div>
     {out != null && (typeof out === 'string' ? <div style={{ ...noteS, fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginTop: 6 }}>{out}</div>
       : <div style={{ ...noteS, fontSize: 'var(--n-fs-meta)', color: 'var(--accent-light)', marginTop: 6 }}>
-        {(out.items || out.tasks || []).length} action item(s) {out.enqueued != null ? `· ${out.enqueued} queued for approval` : '· preview only (queue offline)'}
+        {transcriptOutcome(out)}
         {(out.items || out.tasks || []).slice(0, 5).map((it, i) => <div key={i} style={{ color: 'var(--ink-2)' }}>· {(it.title || it.text || it).toString().slice(0, 60)}</div>)}
       </div>)}
     <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginTop: 6 }}>governed — every item is an ask-tier task you approve (H12.25)</div>

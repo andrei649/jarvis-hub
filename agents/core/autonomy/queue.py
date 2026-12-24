@@ -203,6 +203,9 @@ def _canonical_mediation_classification(kind: str) -> bool | None:
             "toolrpc.browser_run": "browser.step",
             "toolrpc.desktop_run": "desktop.step",
             "toolrpc.speak": "media.present",
+            "toolrpc.channel_send": "channel_send",
+            "toolrpc.a2a_call": "a2a.outbound",
+            "toolrpc.a2a_orchestrate": "a2a.outbound",
         }.get(kind, kind)
         mediation = classify(registry_kind)
         if mediation is Mediation.KERNEL:
@@ -262,6 +265,16 @@ _TRANSITIONS: dict[TaskStatus, set[TaskStatus]] = {
 
 class TaskQueueError(Exception):
     """Raised on an illegal state transition."""
+
+
+def intake_refusal(exc: Exception) -> dict:
+    """Why a request did not become a task, as ``reason`` and, when the queue said it,
+    ``detail``: the words a route or a card shows instead of a bare "not queued"."""
+    if isinstance(exc, TaskNotSignable):
+        return {"reason": "request_cannot_be_signed", "detail": str(exc)}
+    if isinstance(exc, TaskQueueError):
+        return {"reason": "approval_queue_refused", "detail": str(exc)}
+    return {"reason": "enqueue_failed"}
 
 
 class TaskNotSignable(TaskQueueError):
@@ -406,6 +419,7 @@ class TaskQueue:
         self._owner_once_claims: dict[int, OwnerOnceClaim] = {}
         self._mediation_head_anchor = mediation_head_anchor or MonotonicHeadAnchor(None, None)
         self._mediation_classifier = mediation_classifier or _canonical_mediation_classification
+        self._gated_tool: Callable[[str], bool] | None = None
         self._mediation_scope = str(mediation_scope or "").strip()
         self._mediation_policy_revision = str(mediation_policy_revision or "").strip()
         self._mediation_clock_ms = mediation_clock_ms or (lambda: int(time.time() * 1000))
@@ -858,6 +872,8 @@ class TaskQueue:
             if not callable(self._mediation_classifier):
                 return None
             value = self._mediation_classifier(str(kind))
+            if value is None and self._is_live_gated_tool(str(kind)):
+                value = self._mediation_classifier("tool.rpc")
             if isinstance(value, bool):
                 return value
             if value is None:
@@ -870,6 +886,28 @@ class TaskQueue:
             return None
         except Exception:
             return None
+
+    def bind_gated_tools(self, holds: Callable[[str], bool]) -> None:
+        """Let the hub's tool server say which gated tools it holds right now. Such a tool's
+        card (``toolrpc.<name>``) is under the ``tool.rpc`` contract; no other kind is."""
+        self._gated_tool = holds
+
+    def _is_live_gated_tool(self, kind: str) -> bool:
+        prefix, _dot, name = kind.partition(".")
+        return (prefix == "toolrpc" and bool(name) and callable(self._gated_tool)
+                and self._gated_tool(name) is True)
+
+    def _row_classification(self, row: sqlite3.Row) -> bool | None:
+        """The classification of a stored row, for a caller that verifies its receipt next.
+
+        A tool can leave while its card waits (a restart, an MCP server that is gone). The
+        receipt was issued while the tool was registered, so the card keeps the contract it
+        was admitted under, and the run says the tool is missing. Without a receipt the kind
+        stays unclassified."""
+        value = self._classification(row["kind"])
+        if value is None and row["mediation_receipt"] and str(row["kind"]).startswith("toolrpc."):
+            return self._classification("tool.rpc")
+        return value
 
     def _clock_ms(self) -> int:
         try:
@@ -2078,7 +2116,7 @@ class TaskQueue:
                 if row['decided_by'] == 'owner_once' or row['decision'] == 'owner-once':
                     self._conn.rollback()
                     return None
-                if self._classification(row["kind"]) is not True:
+                if self._row_classification(row) is not True:
                     self._quarantine_locked(row, verified_state=verified_state)
                     self._conn.commit()
                     return None
@@ -2165,7 +2203,7 @@ class TaskQueue:
                 if (
                     row is None
                     or row["status"] != TaskStatus.RUNNING.value
-                    or self._classification(row["kind"]) is not True
+                    or self._row_classification(row) is not True
                     or not self._row_requires_mediation_locked(row)
                 ):
                     return False
@@ -2241,7 +2279,7 @@ class TaskQueue:
                    ORDER BY id"""
             ).fetchall()
             for row in rows:
-                classification = self._classification(row["kind"])
+                classification = self._row_classification(row)
                 if classification is False and not self._row_requires_mediation_locked(row):
                     continue
                 valid = False

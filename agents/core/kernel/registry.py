@@ -207,6 +207,17 @@ ACTION_REGISTRY: dict[str, Mediation] = {
     # records the decision, and the silent action, refused until an action is bound to it.
     "ambient.decision": Mediation.KERNEL,
     "ambient.action": Mediation.KERNEL,
+    # DRA-59 — a meeting's action item (``autonomy/transcript_watcher.py``) and the media
+    # request that no provider runs yet (``media_gen.py``).
+    "create_task": Mediation.KERNEL,
+    "media.image": Mediation.KERNEL,
+    "media.thumbnail": Mediation.KERNEL,
+    "media.video": Mediation.KERNEL,
+    # DRA-59 — a room member on another machine (``room_peers.py``): the owner's invitation,
+    # the confirmation of its key, and each call that waits for the owner.
+    "roompeer.invite": Mediation.KERNEL,
+    "roompeer.confirm": Mediation.KERNEL,
+    "roompeer.call": Mediation.KERNEL,
     # DRA-59 — the owner's own requests that cannot be undone (``autonomy/irreversible.py``).
     # The kernel decides whether the card may enter the signed queue; the tier-three human
     # decision stays whatever the kernel answers. Exact kinds: no ``files.*`` or ``hub.*``
