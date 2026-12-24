@@ -264,7 +264,8 @@ def build_day_report(
     now = time.time() if now is None else float(now)
     start, end, date = day_window(now, day=day)
 
-    counts = {"accepted": 0, "rejected": 0, "failed": 0, "pending": 0, "night_shift": 0, "interrupts": 0}
+    counts = {"accepted": 0, "rejected": 0, "failed": 0, "pending": 0, "night_shift": 0, "interrupts": 0,
+              "guardian_denied": 0}     # H485: the model reviewer's refusals are not the owner's
     actions: list[dict] = []
     queue_available = queue is not None
     if queue_available:
@@ -286,7 +287,7 @@ def build_day_report(
                 if row["night"]:
                     counts["night_shift"] += 1
             elif st in _REJECTED:
-                counts["rejected"] += 1
+                counts["guardian_denied" if get("decided_by") == "smart_approval" else "rejected"] += 1
             elif st in _FAILED:
                 counts["failed"] += 1
             elif st in _PENDING:
@@ -299,7 +300,7 @@ def build_day_report(
     actions = actions[:MAX_ACTIONS]
 
     ns_block = _project_north_star(north_star)
-    decisions = counts["accepted"] + counts["rejected"] + counts["failed"]
+    decisions = counts["accepted"] + counts["rejected"] + counts["failed"] + counts["guardian_denied"]
     empty = decisions == 0 and not actions
     if not queue_available:
         reason = "autonomy queue not available — nothing can be counted"
@@ -366,6 +367,9 @@ def render_report_html(report: Mapping[str, Any]) -> str:
         for a in (report.get("actions") or [])
     )
     local = ns.get("local_pct")
+    guardian = counts.get("guardian_denied")
+    refused = (f"<div><div class='n'>{_esc(guardian)}</div><div class='k'>DENIED BY GUARDIAN</div></div>"
+               if guardian else "")
     body = (
         f"<p class='empty'>{_esc(report.get('reason'))}</p>" if report.get("empty")
         else f"<ul>{rows}</ul>"
@@ -379,6 +383,7 @@ def render_report_html(report: Mapping[str, Any]) -> str:
         "<div class='grid'>"
         f"<div><div class='n'>{_esc(counts.get('accepted', 0))}</div><div class='k'>ACCEPTED</div></div>"
         f"<div><div class='n'>{_esc(counts.get('rejected', 0))}</div><div class='k'>REJECTED</div></div>"
+        f"{refused}"
         f"<div><div class='n'>{_esc(counts.get('night_shift', 0))}</div><div class='k'>WHILE YOU SLEPT</div></div>"
         "</div>"
         f"{body}"

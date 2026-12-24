@@ -101,6 +101,7 @@ export function TodayReceiptPanel() {
         <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', padding: '6px 0' }}>
           <Num n={counts.accepted} k="ACCEPTED" />
           <Num n={counts.rejected} k="REJECTED" />
+          {counts.guardian_denied > 0 && <Num n={counts.guardian_denied} k="DENIED BY GUARDIAN" />}
           <Num n={counts.night_shift} k="WHILE YOU SLEPT" />
           <Num n={counts.interrupts} k="INTERRUPTS" />
         </div>

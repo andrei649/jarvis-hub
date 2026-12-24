@@ -60,6 +60,14 @@ function mockFetch(routes) {
 }
 
 describe('TodayReceiptPanel — the day report is live', () => {
+  it('shows what the guardian model denied apart from what was rejected', async () => {
+    mockFetch({ '/api/report/today': { ...REPORT, counts: { ...REPORT.counts, rejected: 0, guardian_denied: 4 } } });
+    render(<TodayReceiptPanel />);
+    const label = await screen.findByText('DENIED BY GUARDIAN');
+    expect(label.previousSibling.textContent).toBe('4');
+    expect(screen.getByText('REJECTED').previousSibling.textContent).toBe('0');
+  });
+
   it('GETs /api/report/today and renders counts, titles and the model', async () => {
     const fn = mockFetch({ '/api/report/today': REPORT });
     render(<TodayReceiptPanel />);
@@ -68,6 +76,7 @@ describe('TodayReceiptPanel — the day report is live', () => {
     expect(screen.getByText('ACCEPTED')).toBeTruthy();
     expect(screen.getByText('qwen3-8b')).toBeTruthy();
     expect(screen.getByText('local 91.5%')).toBeTruthy();
+    expect(screen.queryByText('DENIED BY GUARDIAN')).toBeNull();
     expect(screen.getByText('mail [REDACTED:email]')).toBeTruthy();
     expect(screen.getByText('night')).toBeTruthy();
     expect(screen.getByText('LIVE')).toBeTruthy();

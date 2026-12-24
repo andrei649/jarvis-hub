@@ -1836,6 +1836,7 @@ class AutonomyCoordinator:
             from .autonomy.command_rules import CommandRules
 
             worker.command_rules = CommandRules(self._orch, self._target_registry)
+            worker.chat_trust = self._session_trust_check()   # H485: read by the guardian
 
         async def _file_mutation_review(name, task_id):
             current = getattr(self._orch, 'autonomy', None)

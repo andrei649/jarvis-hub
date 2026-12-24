@@ -834,6 +834,7 @@ class AutonomyWorker:
         self.approval_judge = None
         self.chat_edits = None   # H066: the owner's timed file-edit permission, bound at boot
         self.command_rules = None   # H482: the owner's command rules, bound at boot
+        self.chat_trust = None   # H485: a chat's standing (``session_trust``), bound at boot
         self._mediation_kernel = kernel
         self._mediation_signer = mediation_signer or DetachedHMACSigner(None)
         self._mediation_clock_ms = mediation_clock_ms or (lambda: int(time.time() * 1000))

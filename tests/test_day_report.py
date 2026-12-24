@@ -101,9 +101,20 @@ def test_report_and_action_rows_carry_only_allow_listed_keys():
     assert rep["north_star"]["reject_rate"] == 0.25
     assert rep["model"] == {"name": "qwen3", "backend": "lmstudio"}
     assert rep["counts"] == {"accepted": 2, "rejected": 1, "failed": 0, "pending": 1,
-                             "night_shift": 0, "interrupts": 1}
+                             "night_shift": 0, "interrupts": 1, "guardian_denied": 0}
     assert rep["empty"] is False and rep["reason"] is None
     assert rep["schema"] == dr.REPORT_SCHEMA and rep["date"] == "2026-09-06"
+
+
+def test_a_guardian_models_refusal_is_not_one_of_the_owners_rejections():
+    refused = _task(2, "rejected")
+    refused.decided_by = "smart_approval"
+    rep = dr.build_day_report(None, _Queue([refused]), now=NOW_TS)
+    assert (rep["counts"]["rejected"], rep["counts"]["guardian_denied"], rep["empty"]) == (0, 1, False)
+    assert "DENIED BY GUARDIAN" in dr.render_report_html(rep)
+    owners = dr.build_day_report(None, _Queue([_task(3, "rejected")]), now=NOW_TS)
+    assert (owners["counts"]["rejected"], owners["counts"]["guardian_denied"]) == (1, 0)
+    assert "GUARDIAN" not in dr.render_report_html(owners)
 
 
 def test_north_star_extra_blocks_are_dropped_not_forwarded():

@@ -73,8 +73,8 @@ class SmartPolicy:
             return self.permits(args['command'])
         if not self.enabled or not self.valid or tool not in self.tools:
             return False
-        line = request_line(tool, args).lower()
-        return not any(fnmatch.fnmatchcase(line, rule.lower()) for rule in self.deny)
+        line = request_line(tool, args).lower()     # its path, and so the rule's, is written with "/"
+        return not any(fnmatch.fnmatchcase(line, rule.lower().replace('\\', '/')) for rule in self.deny)
 
     def permits(self, command: str) -> bool:
         return self.enabled and self.command_allowed(command)

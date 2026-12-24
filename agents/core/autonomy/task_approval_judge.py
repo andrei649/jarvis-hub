@@ -147,10 +147,12 @@ class TaskApprovalJudge(AdvisoryJudgements):
 
     def _would_run(self, task) -> bool:
         """Whether an approval that no person gave lets *task* run now. The Action Kernel is
-        on, the approval mode is ``auto``, and a file edit is one nobody has to look at. Read
-        when the verdict arrives and again just before the operation runs."""
+        on, the approval mode is ``auto``, the chat it was asked in is not known to hold text
+        from outside, and a file edit is one nobody has to look at. Read when the verdict
+        arrives and again just before the operation runs."""
         from ..kernel import kernel_enabled
-        from .smart_approvals import EDIT_TOOLS
+        from ..learning.memory_proposals import TRUST_UNCLEAN
+        from .smart_approvals import EDIT_TOOLS, smart_policy
 
         try:
             if task is None or not kernel_enabled():
@@ -159,10 +161,19 @@ class TaskApprovalJudge(AdvisoryJudgements):
             in_force = getattr(getattr(worker, 'policy', None), 'in_force', None)
             if callable(in_force) and in_force(task.agent, room=worker._room_of(task)).mode != 'auto':
                 return False
-            if task.payload.get('tool') not in EDIT_TOOLS:
+            # The origin tells only what the asking turn itself read. A page read for an
+            # earlier message is still in the chat, and the model still answers from it.
+            chat, trust = self.queue.asking_chat(task), getattr(worker, 'chat_trust', None)
+            if chat is not None and callable(trust) and trust(chat) == TRUST_UNCLEAN:
+                return False
+            tool = task.payload.get('tool')
+            if tool not in EDIT_TOOLS:
                 return True
             edits = getattr(worker, 'chat_edits', None)
-            return edits is not None and edits.is_plain(task) is True
+            target = edits.plain_target(task) if edits is not None else None
+            # The owner's rules name the file; the request may reach it through a link.
+            return target is not None and smart_policy(getattr(self._judge, '_env', None)).permits_request(
+                tool, {'path': str(target)})
         except Exception:
             logger.warning('whether task #%s may run without a person could not be read',
                            getattr(task, 'id', '?'), exc_info=True)

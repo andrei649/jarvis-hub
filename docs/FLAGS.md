@@ -2389,15 +2389,20 @@ board worker or a scheduled script while nobody is there. An approval covers one
 and is never kept as a rule. The guardian never approves these, whatever the model says
 (a terminal command among them it can still deny):
 
-- a request that came from, or after reading, text from outside: a channel (your own
-  Telegram chat included), a webhook, a scheduled job's task action, a web page;
+- a request that came from outside: a channel (your own Telegram chat included), a webhook,
+  a scheduled job's task action;
+- a request in a chat that is known to have read text from outside, such as a web page, for
+  the same message or an earlier one (start a new chat to have it decide again). What the
+  hub looks up by itself before the model answers (news, mail, a calendar, a search your
+  words ask for) does not count here: the hub does not mark it as outside text;
 - anything, while the Action Kernel is off or the approval mode is not `auto`;
 - a file that steers later runs (`AGENTS.md`, `SOUL.md`), code with a known-dangerous
   pattern, a hidden, private or hard-linked file, a file in Nerva's own folders or straight
   in your home folder, an edit a board worker asked for, one longer than 16 KB, and one
   whose text reads like an instruction to a model;
 - a request one of your `JARVIS_SMART_APPROVAL_DENY` patterns names. For a file edit write
-  the pattern as `file_write /full/path*`; it is compared without regard to case.
+  the pattern as `file_write /full/path*`; it is compared without regard to case or to the
+  kind of slash, and with the file a link leads to as well.
 
 If an approval stops holding before it is used (you switched the guardian off, changed its
 rules or model, or the file changed), the request does not run and your card comes back.

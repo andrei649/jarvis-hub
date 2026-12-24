@@ -2992,6 +2992,15 @@ class TaskQueue:
         with self._lock:
             return self._file_execution_origin_locked(task)
 
+    def asking_chat(self, task: Task) -> str | None:
+        """H485: the id of the chat *task* was asked in, as recorded when it was queued;
+        ``None`` for a request no chat turn made. Used only to be stricter."""
+        with self._lock:
+            row = self._conn.execute('''SELECT o.session_id FROM chat_approval_tasks t
+                JOIN chat_approval_origins o ON o.origin_id=t.origin_id
+                WHERE t.task_id=? AND t.task_birth=?''', (task.id, task.created_at)).fetchone()
+        return row['session_id'] if row is not None else None
+
     def execution_conversation(self, task: Task) -> tuple[str, str] | None:
         """``(session_id, session_instance)`` of the chat turn that queued a running task.
 

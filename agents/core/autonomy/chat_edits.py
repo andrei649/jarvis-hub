@@ -422,17 +422,18 @@ class ChatEdits:
             return None
         return target
 
-    def is_plain(self, task: Any) -> bool:
-        """H485 — whether *task* is an edit a guardian may let through: exactly the call, in a
-        folder a permission like this one could name, and none of what :meth:`_covers` leaves
-        to the owner. Read again as the edit is about to run."""
+    def plain_target(self, task: Any) -> Path | None:
+        """H485 — the file *task* changes, links followed, when it is an edit a guardian may
+        let through: exactly the call, in a folder a permission like this one could name, and
+        none of what :meth:`_covers` leaves to the owner; else ``None``. Read again as the
+        edit is about to run."""
         try:
             folder = self.folder(str(self._files.scope.resolve(task.payload["args"].get("path")).parent))
             terms = {"tools": CHAT_EDIT_TOOLS, "mode": "auto", "folder": str(folder)}
-            return self._covers(terms, task) is not None
+            return self._covers(terms, task)
         except Exception as exc:  # noqa: BLE001 — anything unexpected asks
             logger.info("an edit stays with the owner: %s", getattr(exc, "reason", type(exc).__name__))
-            return False
+            return None
 
     def _running_here(self, turn: Any) -> tuple[Grant, dict] | None:
         """The permission of the chat and person of *turn*, whatever else speaks against it."""
