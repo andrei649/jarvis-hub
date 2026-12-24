@@ -19,7 +19,9 @@ H500 adds an offline half at the end of the module: ``ADVISORIES`` records the e
 releases of known supply-chain incidents, append-only (the shape of Hermes'
 ``hermes_cli/security_advisories.py`` catalog, written here from its description).
 The hub logs an installed one at every start until the owner acknowledges it with
-``nerva doctor --ack <id>``; the acknowledgement is a file under the data root.
+``nerva doctor --ack <id>`` or in the security posture panel; the acknowledgement is a
+file under the data root. A recorded release pinned in a saved MCP command or declared
+by an extension is reported the same way.
 """
 
 from __future__ import annotations
@@ -154,12 +156,12 @@ def enumerate_extensions(paths: Sequence[Any]) -> tuple[list[Component], list[di
     return components, errors
 
 
-def enumerate_catalog() -> tuple[list[Component], list[dict[str, Any]]]:
+def enumerate_catalog(path: Path | None = None) -> tuple[list[Component], list[dict[str, Any]]]:
     """Read the registered extension pin catalog without loading candidate code."""
     try:
         from agents.core.extensions.manifest_catalog import ExtensionManifestCatalog
 
-        rows, errors = ExtensionManifestCatalog().snapshot()
+        rows, errors = ExtensionManifestCatalog(path).snapshot()
         components = [
             Component("extension", canonicalize_name(name), version, row["id"])
             for row in rows for name, version in row["python_requires"]
@@ -754,8 +756,10 @@ def default_client(base_url: str = DEFAULT_OSV_URL, *, authorize_egress=None) ->
 # checked for them with one local metadata lookup per recorded package. An installed
 # one is logged at every hub start until the owner acknowledges it. The acknowledgement
 # is a file under the data root, so it survives a restart, and it covers only the
-# release it saw. It never hides the package: the doctor row and the posture read keep
-# listing it while it is installed.
+# release it saw, where it saw it. It never hides the package: the doctor row and the
+# posture read keep listing it while it is there. The same goes for a recorded release
+# that a saved MCP command or an extension's declaration pins: Nerva would fetch and run
+# it, so waiting for it to be installed would be too late.
 
 logger = logging.getLogger("jarvis.security.advisories")
 
@@ -819,10 +823,29 @@ class AdvisoryHit:
     advisory: Advisory
     package: str
     version: str
+    surface: str = "installed"      # installed | mcp | extension
+    origin: str = ""                # the MCP server or the extension; "" for the hub's packages
 
     @property
-    def key(self) -> tuple[str, str, str]:
-        return (self.advisory.id, self.package, self.version)
+    def key(self) -> tuple[str, str, str, str, str]:
+        return (self.advisory.id, self.package, self.version, self.surface, self.origin)
+
+    @property
+    def where(self) -> str:
+        return {"mcp": f"MCP server {self.origin}", "extension": f"extension {self.origin}"}.get(
+            self.surface, "the hub's packages")
+
+    @property
+    def remediation(self) -> tuple[str, ...]:
+        """The incident's steps; its first one removes an installed package, so a pin has its own."""
+        if self.surface == "installed":
+            return self.advisory.remediation
+        first = (f"Stop the hub, take {self.package}=={self.version} out of the command of {self.where}, and "
+                 f"clear the tool cache it was fetched into (uv cache clean {self.package})."
+                 if self.surface == "mcp" else
+                 f"Stop the hub and remove {self.where}, or install a version of it that does not require "
+                 f"{self.package}=={self.version}.")
+        return (first, *self.advisory.remediation[1:])
 
 
 def _same_release(installed: str, recorded: str) -> bool:
@@ -858,12 +881,58 @@ def detect_compromised(
     return hits, errors
 
 
-def _ack_path(data_root: str | Path | None) -> Path:
+#: Launchers whose package names are npm's: the catalogue records PyPI releases only.
+_NPM_LAUNCHERS = frozenset({"npx", "npm", "pnpm", "pnpx", "yarn", "bun", "bunx"})
+_PIN_VERSION = r"[0-9][A-Za-z0-9._+!]*"
+
+
+def _recorded_pins(command: str, catalog: Sequence[Advisory]) -> list[tuple[Advisory, str, str]]:
+    """Recorded releases named exactly in one MCP command, whatever launches it: ``name==1.2``
+    or uvx's ``name@1.2``, with or without extras, or a wheel or source archive of that release."""
+    launchers = {re.sub(r"\.(?:cmd|exe)$", "", PurePath(word.strip("\"'").replace("\\", "/")).name.lower())
+                 for word in command.split()}
+    if launchers & _NPM_LAUNCHERS:
+        return []
+    found = []
+    for advisory in catalog:
+        for package, versions in advisory.compromised:
+            name = r"[-_.]+".join(re.escape(part) for part in canonicalize_name(package).split("-"))
+            pins = re.findall(rf"(?<![A-Za-z0-9._/@-]){name}(?:\[[^\]]*\])?\s*(?:===?|@)\s*({_PIN_VERSION})",
+                              command, re.IGNORECASE)
+            pins += re.findall(rf"(?<![A-Za-z0-9._-]){name}-({_PIN_VERSION}?)(?:-[^/\s]*\.whl|\.tar\.gz|\.zip)",
+                               command, re.IGNORECASE)
+            found += [(advisory, canonicalize_name(package), version) for version in versions
+                      if any(_same_release(pin, version) for pin in pins)]
+    return found
+
+
+def detect_pinned(data_root: Path, *, catalog: Sequence[Advisory] = ADVISORIES,
+                  ) -> tuple[list[AdvisoryHit], list[dict[str, Any]]]:
+    """The recorded releases that the profile's saved MCP commands and registered extensions
+    pin, and the lists that could not be read. Read as data: nothing is started or fetched."""
+    servers, errors = _saved_mcp_rows(data_root / "settings.db")
+    hits = [AdvisoryHit(advisory, package, version, "mcp", _clean(row.get("name") or f"server-{index}", 120))
+            for index, row in enumerate(servers)
+            if isinstance(row, dict) and isinstance(row.get("command"), str)
+            for advisory, package, version in _recorded_pins(row["command"], catalog)]
+    declared, unread = enumerate_catalog(data_root / "extensions" / "manifest_catalog.json")
+    hits += [AdvisoryHit(advisory, pin.name, version, "extension", _clean(pin.origin, 120))
+             for pin in declared for advisory in catalog
+             for package, versions in advisory.compromised if pin.name == canonicalize_name(package)
+             for version in versions if _same_release(pin.version, version)]
+    return list(dict.fromkeys(hits)), errors + unread
+
+
+def _root(data_root: str | Path | None) -> Path:
     if data_root is None:
         from agents.core.paths import data_root as _data_root
 
         data_root = _data_root()
-    return Path(data_root).joinpath(*ADVISORY_ACK_FILE)
+    return Path(data_root)
+
+
+def _ack_path(data_root: str | Path | None) -> Path:
+    return _root(data_root).joinpath(*ADVISORY_ACK_FILE)
 
 
 def _ack_rows(path: Path) -> list[dict[str, Any]] | None:
@@ -880,53 +949,71 @@ def _ack_rows(path: Path) -> list[dict[str, Any]] | None:
     rows = raw.get("acknowledged") if isinstance(raw, dict) else None
     if not isinstance(rows, list) or not all(
             isinstance(row, dict) and all(isinstance(row.get(k), str) for k in ("id", "package", "version"))
-            for row in rows):
+            and all(isinstance(row.get(k, ""), str) for k in ("surface", "origin")) for row in rows):
         return None
     return rows
 
 
-def acknowledged(data_root: str | Path | None = None) -> set[tuple[str, str, str]]:
-    """``(advisory id, package, version)`` the owner acknowledged. A file that cannot be read,
+def _ack_key(row: dict[str, Any]) -> tuple[str, str, str, str, str]:
+    """A recorded acknowledgement's :attr:`AdvisoryHit.key`. A row that names no place is one
+    of the hub's own packages (the only ones there were)."""
+    return (row["id"], row["package"], row["version"], row.get("surface") or "installed", row.get("origin") or "")
+
+
+def acknowledged(data_root: str | Path | None = None) -> set[tuple[str, str, str, str, str]]:
+    """The :attr:`AdvisoryHit.key` of each release the owner acknowledged. A file that cannot be read,
     or a data root that cannot be resolved, acknowledges nothing: every warning stays on."""
     try:
         rows = _ack_rows(_ack_path(data_root))
     except RuntimeError:
         return set()
-    return {(row["id"], row["package"], row["version"]) for row in rows or []}
+    return {_ack_key(row) for row in rows or []}
+
+
+#: One read-change-write of the acknowledgement file at a time: two at once lose neither.
+_ACK_LOCK = threading.Lock()
 
 
 def acknowledge(advisory_id: str, *, data_root: str | Path | None = None,
                 distributions: Iterable[Any] | None = None,
                 path: Sequence[str | Path] | None = None,
+                only: tuple[str, str, str, str] | None = None,
                 now: datetime | None = None) -> dict[str, Any]:
     """Record that the owner has dealt with *advisory_id*: the hub stops warning about it at start.
 
     Only a release installed right now is recorded (in this interpreter, or in the folders in
-    *path*), and only that release: another compromised release of the same incident warns
-    again. An unknown id, an incident with nothing installed and an acknowledgement file that
+    *path*, or pinned by an MCP server or an extension of this profile), and only that release
+    in that place: another compromised release of the same incident warns again. *only*,
+    ``(package, version, surface, origin)``, narrows it to one row of the posture (the panel's
+    button); without it every place the incident is in now is covered. An unknown id, an incident with nothing installed and an acknowledgement file that
     cannot be read are refused, and nothing is written. A failed write raises.
     """
     advisory = next((a for a in ADVISORIES if a.id == advisory_id), None)
     if advisory is None:
         return {"status": "unknown_advisory", "id": _clean(advisory_id, 80),
                 "known": [a.id for a in ADVISORIES]}
-    hits, _errors = detect_compromised(distributions, catalog=(advisory,), path=path)
+    hits = (detect_compromised(distributions, catalog=(advisory,), path=path)[0]
+            + detect_pinned(_root(data_root), catalog=(advisory,))[0])
+    if only is not None:
+        hits = [hit for hit in hits if hit.key[1:] == only]
     if not hits:
         return {"status": "not_installed", "id": advisory.id}
     path = _ack_path(data_root)
-    rows = _ack_rows(path)
-    if rows is None:
-        return {"status": "ack_store_unreadable", "id": advisory.id, "path": str(path)}
-    have = {(row["id"], row["package"], row["version"]) for row in rows}
-    stamp = (now or datetime.now(UTC)).isoformat(timespec="seconds")
-    new = [{"id": hit.advisory.id, "package": hit.package, "version": hit.version, "at": stamp}
-           for hit in hits if hit.key not in have]
-    if new:
-        from agents.core.persistence.json_store import atomic_write_json
+    with _ACK_LOCK:
+        rows = _ack_rows(path)
+        if rows is None:
+            return {"status": "ack_store_unreadable", "id": advisory.id, "path": str(path)}
+        have = {_ack_key(row) for row in rows}
+        stamp = (now or datetime.now(UTC)).isoformat(timespec="seconds")
+        new = [{"id": hit.advisory.id, "package": hit.package, "version": hit.version, "at": stamp}
+               | ({} if hit.surface == "installed" else {"surface": hit.surface, "origin": hit.origin})
+               for hit in hits if hit.key not in have]
+        if new:
+            from agents.core.persistence.json_store import atomic_write_json
 
-        atomic_write_json(path, {"acknowledged": [*rows, *new]})
+            atomic_write_json(path, {"acknowledged": [*rows, *new]})
     return {"status": "acknowledged", "id": advisory.id,
-            "releases": [f"{hit.package}=={hit.version}" for hit in hits]}
+            "releases": list(dict.fromkeys(f"{hit.package}=={hit.version}" for hit in hits))}
 
 
 def advisory_posture(*, data_root: str | Path | None = None,
@@ -934,17 +1021,24 @@ def advisory_posture(*, data_root: str | Path | None = None,
                      path: Sequence[str | Path] | None = None) -> dict[str, Any]:
     """What the hub's start, ``nerva doctor`` and ``GET /api/security/posture`` show.
 
-    ``status`` is ``warn`` while a recorded release is installed, acknowledged or not;
-    ``unknown`` when a distribution of a recorded package could not be read; else ``ok``.
+    ``status`` is ``warn`` while a recorded release is installed, or pinned by an MCP server
+    or an extension, acknowledged or not; ``unknown`` when a distribution of a recorded
+    package or one of those lists of pins could not be read; else ``ok``.
     *path* reads the hub's venv as files instead of this interpreter (the doctor's case).
     """
     hits, errors = detect_compromised(distributions, path=path)
+    try:
+        pinned, unread = detect_pinned(_root(data_root))
+    except RuntimeError:                    # no data root: its pins are not known, the rest still is
+        pinned, unread = [], [{"surface": "mcp", "reason": "data_root_unavailable", "coverage_unavailable": True}]
+    hits, errors = hits + pinned, errors + unread
     acks = acknowledged(data_root) if hits else set()
     rows = [{
         "id": hit.advisory.id, "title": hit.advisory.title, "package": hit.package,
-        "version": hit.version, "severity": hit.advisory.severity,
+        "version": hit.version, "surface": hit.surface, "origin": hit.origin, "where": hit.where,
+        "severity": hit.advisory.severity,
         "published": hit.advisory.published, "url": hit.advisory.url,
-        "summary": hit.advisory.summary, "remediation": list(hit.advisory.remediation),
+        "summary": hit.advisory.summary, "remediation": list(hit.remediation),
         "acknowledged": hit.key in acks, "ack": f"nerva doctor --ack {hit.advisory.id}",
     } for hit in hits]
     return {"status": "warn" if rows else "unknown" if errors else "ok",
@@ -953,15 +1047,20 @@ def advisory_posture(*, data_root: str | Path | None = None,
 
 
 def startup_warnings(posture: dict[str, Any] | None = None, **kwargs: Any) -> list[str]:
-    """One line per unacknowledged recorded release, and per distribution that could not be read."""
+    """One line per unacknowledged recorded release, and per part of the box that could not be read."""
     posture = advisory_posture(**kwargs) if posture is None else posture
-    lines = [f"{_clean(row['package'])}=={_clean(row['version'])} is installed and is a known-compromised "
+    lines = [f"{_clean(row['package'])}=={_clean(row['version'])} is "
+             + ("installed" if row["surface"] == "installed" else f"pinned by {_clean(row['where'])}")
+             + f" and is a known-compromised "
              f"release ({row['id']}, {row['severity']}): {row['title']}. Remove it and rotate this "
              f"machine's credentials (see {row['url']}); 'nerva doctor' lists the steps and "
              f"'{row['ack']}' stops this warning"
              for row in posture["hits"] if not row["acknowledged"]]
     lines += [f"could not read installed distribution {_safe_token(error.get('location'))}: "
               f"whether it is a known-compromised release is unknown"
+              if error.get("surface") == "installed" else
+              f"could not read the {'saved MCP servers' if error.get('surface') == 'mcp' else 'extensions list'} "
+              f"({_safe_token(error.get('reason'))}): whether they pin a known-compromised release is unknown"
               for error in posture["errors"]]
     return lines
 

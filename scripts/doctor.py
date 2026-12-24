@@ -599,12 +599,23 @@ def _hub_search(where: dict) -> dict:
     return {"path": where["path"]} if where["scope"] == "hub_venv" else {}
 
 
+def _pinned_by(hit: dict) -> str:
+    """Where a listed release is when it is not one of the hub's own packages."""
+    return "" if hit.get("surface", "installed") == "installed" else f" (pinned by {hit['where']})"
+
+
+def _read_in(hits: list, where: dict) -> str:
+    """The hub's packages the row's installed releases were read in (they come before the pins)."""
+    return f"in {where['where']}: " if any(not _pinned_by(hit) for hit in hits) else ""
+
+
 def check_installed_advisories(root: Path, env=None, *, posture=None) -> Check:
     """H500 — is a release on the known-compromised list installed in the hub's interpreter?
     That is ``<root>/.venv``, read as files when another interpreter runs the doctor
     (``_hub_packages``). Advisory: a warning names each release, where it was found, its steps
     and the ``--ack`` that stops the hub's start-up warning; an acknowledged release stays a
-    warning while it is installed. A check that could not tell, the hub's packages it could
+    warning while it is installed. A release that this profile's MCP servers or extensions pin
+    is named with them. A check that could not tell, the hub's packages it could
     not read included, is skipped with its reason, never shown as ok."""
     try:
         if posture is None:
@@ -619,19 +630,21 @@ def check_installed_advisories(root: Path, env=None, *, posture=None) -> Check:
         steps = [step for hit in waiting for step in hit.get("remediation", [])]
         steps += [f"then: {hit['ack']} (the hub stops warning at start)" for hit in waiting]
         return Check("no_compromised_pkg", WARN, "compromised_version_installed",
-                     f"in {where['where']}: "
-                     + "; ".join(f"{hit['package']}=={hit['version']} ({hit['id']}, {hit['severity']}): "
+                     _read_in(waiting, where)
+                     + "; ".join(f"{hit['package']}=={hit['version']}{_pinned_by(hit)} ({hit['id']}, {hit['severity']}): "
                                  f"remove it and rotate this machine's credentials, see {hit['url']}; "
                                  f"then {hit['ack']}" for hit in waiting),
                      {"hits": hits, "steps": steps, "read": where["where"]})
     if hits:
         return Check("no_compromised_pkg", WARN, "acknowledged_still_installed",
-                     f"in {where['where']}: "
-                     + "; ".join(f"{hit['package']}=={hit['version']} ({hit['id']}) is still installed"
+                     _read_in(hits, where)
+                     + "; ".join(f"{hit['package']}=={hit['version']}{_pinned_by(hit)} ({hit['id']}) is still "
+                                 + ("there" if _pinned_by(hit) else "installed")
                                  for hit in hits), {"hits": hits, "read": where["where"]})
     if report.get("status") != "ok":
         return Check("no_compromised_pkg", SKIP, "inventory_incomplete",
-                     f"{len(report.get('errors') or [])} distribution(s) of a listed package unreadable")
+                     f"{len(report.get('errors') or [])} distribution(s) of a listed package or list(s) of "
+                     "pinned packages unreadable")
     checked = f"{len(report.get('checked') or [])} advisories checked"
     if where["scope"] == "not_hub_interpreter":
         return Check("no_compromised_pkg", SKIP, "not_hub_interpreter",

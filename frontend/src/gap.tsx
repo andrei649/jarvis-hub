@@ -100,6 +100,7 @@ import { MemoryConsolidatePanel } from './panels/memory-consolidate';
 import { PermissionsPanel } from './panels/permissions';
 import { DataHandling } from './panels/data-handling';
 import { CredentialShares } from './panels/credential-shares';
+import { ReleaseAdvisories } from './panels/release-advisories';
 import { UsagePanel } from './panels/usage';
 import { PackageScan } from './panels/package-scan';
 import { ProjectSkills } from './panels/skill-projects';
@@ -1378,6 +1379,7 @@ export function PosturePanel() {
               {sb.docker_available && <Tag>docker</Tag>}
             </span>
           </Row>
+          <ReleaseAdvisories value={d.advisories} reload={reload} />
           <DataHandling value={d.data_handling} reload={reload} />
           <CredentialShares value={d.credential_shares} reload={reload} />
         </>

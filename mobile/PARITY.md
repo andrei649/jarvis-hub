@@ -974,3 +974,5 @@ tokens each offered tool's definition costs, and the whole offer.
 2026-12-24 H155 profile management: the desktop Profiles screen lists and changes the jobs, skills and sessions of any running profile on this computer. mobile: frozen, 2026-11-25.
 2026-12-24 browser run recording: the desktop Operator panel asks for a video of one approved browser run, and lists, plays and deletes the kept ones (`GET /api/browser/recordings`, `GET|DELETE /api/browser/recordings/{name}`). mobile: frozen, 2026-11-25.
 2026-12-24 agent readiness (D12): each card on the desktop Agents page says whether the agent can answer, names the machine, key, engine or model that is missing or that its last turn failed, and links to the page that fixes it (`readiness` in `GET /api/agents`). mobile: frozen, 2026-11-25
+
+2026-12-24 security posture (H500): the desktop Posture panel lists each known-compromised release found in the hub's packages, an MCP server's command or an extension, with its steps, and stops its start-up warning (`POST /api/security/advisories/ack`). mobile: frozen, 2026-11-25.
