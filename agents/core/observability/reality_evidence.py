@@ -259,6 +259,9 @@ def _local_live_main(args) -> int:
             print(f"nothing was run: {flag} is in the hub's data folder, which this command leaves "
                   "alone. Give a folder outside it.")
             return 2
+    if args.json_out and not Path(args.json_out).absolute().parent.is_dir():
+        print("nothing was run: --json-out names a folder that does not exist")
+        return 2
     name = "JARVIS_REALITY_HARNESS"
     asked = not os.environ.get(name, "").strip()
     if asked:
@@ -342,7 +345,7 @@ def main(argv=None) -> int:
     parser.add_argument("--ollama-url", default="", help="with --local-live: Ollama's address here "
                         "(default: NERVA_OLLAMA_URL, else http://localhost:11434)")
     parser.add_argument("--model", default="", help="with --local-live: the model to ask (default: the "
-                        "first one the server lists)")
+                        "hub's shipped default when the server lists it, else the first one it lists)")
     args = parser.parse_args(argv)
     if args.local_live:
         return _local_live_main(args)

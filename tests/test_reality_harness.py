@@ -476,10 +476,12 @@ async def test_a_model_address_off_this_machine_is_refused_before_anything_is_se
     monkeypatch.setattr(local_live_reality.subprocess, "run", never)
     for lm_studio, ollama in (("http://192.0.2.7:1234", None),
                               (closed_local_url(), "https://models.example.com"),
-                              ("http://127.0.0.1.example.com:1234", None)):
+                              ("http://127.0.0.1.example.com:1234", None),
+                              ("127.0.0.1:1234", None)):      # this computer, but not an address to call
         _out, item = await _run_model_case(monkeypatch, lm_studio, ollama)
         assert item["passed"] is False
         assert item["metadata"]["reason"] == "owner_live_model_address_not_loopback"
+        assert "is not an http address of this computer" in item["detail"]
 
 
 async def test_a_local_model_that_fails_to_answer_is_a_failure_and_is_not_excused(monkeypatch):

@@ -453,6 +453,14 @@ def test_the_command_refuses_to_write_into_the_daily_hub(daily_hub, capsys):
     assert daily_hub[1] == set()
 
 
+def test_the_command_names_a_record_folder_that_is_not_there_before_it_asks_anything(daily_hub, tmp_path, capsys):
+    with fake_local_model() as server:
+        code = main(["--local-live", "model", "--lm-studio-url", server.url,
+                     "--json-out", str(tmp_path / "missing" / "run.json")])
+    said = capsys.readouterr().out
+    assert code == 2 and "nothing was run: --json-out" in said and server.requests == []
+
+
 def test_the_isolated_child_cannot_open_the_daily_hub_or_leave_this_machine(tmp_path):
     from agents.core.paths import app_root
 
@@ -476,6 +484,13 @@ assert guard.opened == 0
 assert refused(lambda: open(db)) and refused(lambda: sqlite3.connect(db))
 assert refused(lambda: sqlite3.connect("file:" + db + "?mode=ro", uri=True))
 assert refused(lambda: os.listdir({str(daily)!r})) and guard.opened == 4
+linked = {str(tmp_path / "linked")!r}
+try:
+    os.symlink({str(daily)!r}, linked)
+except OSError:
+    pass                                # Windows without the right to make links
+else:                                   # a file reached through a linked folder
+    assert refused(lambda: open(os.path.join(linked, "settings.db")))
 assert refused(lambda: socket.create_connection(("192.0.2.7", 80), 0.1))
 assert refused(lambda: socket.getaddrinfo("models.example.com", 80))
 """

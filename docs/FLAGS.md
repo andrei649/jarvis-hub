@@ -1399,7 +1399,7 @@ as `0`. `--local-live model` or `--local-live chrome` runs one of them. Chrome a
 | Option | Default | What it sets |
 |---|---|---|
 | `--lm-studio-url`, `--ollama-url` | `NERVA_LM_STUDIO_URL`, `NERVA_OLLAMA_URL`, else ports 1234 and 11434 | Where the model server is. Only an address of this computer is accepted. When both servers answer, LM Studio is the one asked, as in the hub. |
-| `--model` | the first one the server lists | The model to ask, by the id the server gives it. |
+| `--model` | the hub's shipped default (`google/gemma-4-12b`) when the server lists it, else the first one it lists | The model to ask, by the id the server gives it. |
 | `--json-out`, `--store-root` | none | Keep the record of the run in a file, or in a folder. Neither may be in the hub's data folder. |
 
 It runs beside a hub in daily use: each contract works in a temporary folder that is removed, and the

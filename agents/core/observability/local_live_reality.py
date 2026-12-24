@@ -129,10 +129,11 @@ class Isolation:
             from urllib.parse import unquote
 
             text = unquote(text[5:].split("?", 1)[0])
-        # Links are followed only for a path that is not plainly outside: this runs at every open.
+        # This runs at every open, so inside an allowed folder only a path that is itself a
+        # link is followed; anywhere else a folder on the way may be one too.
         path = os.path.normcase(os.path.abspath(text))
         blocked = _depth(path, self._protected)
-        if not blocked and os.path.islink(path):
+        if not blocked and (not _depth(path, self._allowed) or os.path.islink(path)):
             path = os.path.normcase(os.path.realpath(path))
             blocked = _depth(path, self._protected)
         return bool(blocked) and blocked >= _depth(path, self._allowed)
@@ -225,8 +226,8 @@ def _model_probe(overrides: Mapping[str, str]):
         except ValueError as exc:
             return _not_exercised(
                 "model_address_not_loopback",
-                f"{exc} names another machine and this case reaches only this one; set it to the "
-                "http://127.0.0.1 address of the model server here, or unset it")
+                f"{exc} is not an http address of this computer and this case reaches only this one; "
+                "set it to the http://127.0.0.1 address of the model server here, or unset it")
         return await asyncio.to_thread(_run_child, MODEL_CASE, MODEL_SECONDS, env, overrides.get("model") or "")
 
     return probe
