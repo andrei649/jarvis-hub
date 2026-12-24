@@ -267,8 +267,8 @@ class ChatEdits:
             if not folder.is_dir():
                 raise ChatEditRefused("folder_missing")
         except FileScopeError as exc:
-            raise ChatEditRefused({"secret_path": "folder_private", "bad_path": "folder_invalid"}.get(
-                exc.reason, "folder_outside")) from None
+            why = {"secret_path": "folder_private", "bad_path": "folder_invalid"}  # nosec B105 - reason codes
+            raise ChatEditRefused(why.get(exc.reason, "folder_outside")) from None
         except (OSError, RuntimeError):
             raise ChatEditRefused("folder_missing") from None
         writable = self._files.write_scope
