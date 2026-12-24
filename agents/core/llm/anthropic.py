@@ -47,6 +47,7 @@ from .tool_dialects import (
     anthropic_usage,
     cache_marked_system,
     cache_marked_tools,
+    cache_marked_transcript,
     last_call_lost_its_thinking,
     normalize_finish_reason,
     remember_thought_signatures,
@@ -149,6 +150,8 @@ class ClaudeBackend(AdmittedClientMixin, LLMBackend):
     # tool_dialects (Hermes absorption, wave 0.1).
     supports_tools = True
     streams_tool_turns = True
+    #: H363 — requests carry cache marks, so the provider's discount can be checked.
+    asks_for_caching = True
     #: H362 — per model, the thinking of the latest tool turns, by the run of the tool loop and
     #: the id of the first call: some servers use the same ids again in every answer.
     _thought_turns: dict[str, dict[Any, Any]] | None = None
@@ -329,6 +332,8 @@ class ClaudeBackend(AdmittedClientMixin, LLMBackend):
             payload["system"] = cache_marked_system(system)
         if tools:
             payload["tools"] = cache_marked_tools(anthropic_tools(tools))
+            # H363: a round without tools is the last one, and nothing would read its mark.
+            payload["messages"] = cache_marked_transcript(converted)
             payload["tool_choice"] = {"type": "auto"}
         self._fit_to_wire(payload, model, profile=profile)
         thinking = payload.get("thinking")

@@ -553,12 +553,8 @@ def _billable_from_usage(usage) -> tuple[int, int, int] | None:
     Anthropic reports `input_tokens` as the portion that was NOT served from cache,
     with reads and writes counted separately, so the billable input is all three
     added together. Only the reads are a discount; a cache *write* costs a premium
-    over the plain input rate, so it is counted as input and never as `cached`.
-
-    That premium is currently under-reported, because the price table carries one
-    `cached` rate and no write rate, and inventing a figure the vendor page has not
-    been checked against would be worse than a known, stated under-report. It errs
-    the safe way: the bill reads slightly low, never the saving high.
+    over the plain input rate, so it is counted as input and never as `cached`. The
+    cost meter prices both from the usage's own `each` (H363).
 
     Explicitly incomplete counts return ``None`` even when a valid sibling is
     nonzero, so the caller estimates with that known lower bound. Explicitly

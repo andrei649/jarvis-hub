@@ -53,9 +53,10 @@ UNPRICED_MODEL = "unknown"
 #
 # The `cached` rate on each row is the vendor's cache-read price, mirroring
 # `cost_estimator.MODELS` so `test_price_tables_do_not_drift` still compares whole rows;
-# `None` means the vendor publishes no cache-read rate. `_price_for` reads only
-# input/output — this meter bills every token at the uncached rate — so the key is inert
-# here and exists purely to keep the two tables shaped alike.
+# `None` means the vendor publishes no cache-read rate, and those tokens are billed at the
+# plain input rate. H363: a token the provider says it read from its cache is billed at the
+# `cached` rate, and one it wrote there at `cost_estimator.cache_write_rate`, so a day's
+# dollars are what the provider's own counters come to.
 #
 # Prices verified 2026-08-17. Three rows were priced for models retired months earlier:
 # Haiku was on Haiku 3's $0.25/$1.25 (~4x under), Opus on Opus 3/4's $15/$75 (3x over),
@@ -191,6 +192,9 @@ _state["reset_stamp"] = None
 # without limit on a box that runs for years.
 _MAX_DAYS = 400
 _MAX_DAILY_ROWS = 200
+#: H363 — on a day's row only once a provider reported some: how many of its input tokens
+#: were read from the provider's prompt cache, and how many were written to it.
+_CACHE_COUNTS = ("cache_read_tokens", "cache_write_tokens")
 
 
 class CostMeterUnavailable(ValueError):
@@ -266,7 +270,7 @@ def _load_unlocked() -> None:
                 raise CostMeterUnavailable()
             sources = ("estimated_calls", "provider_usage_calls", "usage_source_unknown_calls")
             if (any(type(row.get(name, 0)) is not int or row.get(name, 0) < 0
-                    for name in sources)
+                    for name in (*sources, *_CACHE_COUNTS))
                     or sum(row.get(name, 0) for name in sources) > row["calls"]):
                 raise CostMeterUnavailable()
     for day, count in raw.get("daily_unmeasured", {}).items():
@@ -533,6 +537,18 @@ def _price_for(model: str, route: str = "", provider: str = "", prompt_tokens: i
             return None
         if known is not None or prompt_tokens > TABLE_UP_TO:
             return exact
+    return _table_price(model, route)
+
+
+def _table_price(model: str, route: str) -> dict | None:
+    """Steps 1 to 3 of :func:`_price_for`, with the price of a cache write (H363)."""
+    from agents.core.llm.cost_estimator import cache_write_rate
+
+    row = _table_row(model, route)
+    return row if row is None else {**row, "cache_write": cache_write_rate("", model, row["input"])}
+
+
+def _table_row(model: str, route: str) -> dict | None:
     key = (model or UNPRICED_MODEL).lower()
     # A routed cloud id usually arrives vendor-prefixed — "anthropic/claude-sonnet-4-5",
     # "openai/gpt-4o-2024-05-13" — and an exact row keyed on the bare id was never found,
@@ -559,23 +575,39 @@ def _price_for(model: str, route: str = "", provider: str = "", prompt_tokens: i
     return MODEL_PRICES[max(matches, key=len)]
 
 
+def _prompt_cost(price: dict, prompt: int, read: int, wrote: int) -> tuple[float, bool]:
+    """What *prompt* tokens cost of which the provider read *read* from its cache and wrote *wrote*
+    to it, and whether that is all of it. A price of one rate for every input token (an owner's
+    endpoint) has no ``cached``; a vendor that publishes no such rate gives no discount."""
+    paid_in = price["input"]
+    cached = price.get("cached")
+    to_write = price.get("cache_write")
+    amount = ((prompt - read - wrote) * paid_in + read * (paid_in if cached is None else cached)
+              + wrote * (paid_in if to_write is None else to_write))
+    return amount / 1_000_000, not (wrote and paid_in and to_write is None and "cached" in price)
+
+
 def _cost_of(price_of_size, input_tokens: int, output_tokens: int, requests) -> tuple[float, bool]:
     """The cost of these tokens, and whether it is all of it. A vendor may ask more for a long
-    request, so each of *requests*, ``(prompt, output)`` sizes, has the price of its own size. Tokens
-    that belong to no named request are priced as the longest one they can be part of."""
+    request, so each of *requests*, as ``TokenUsage.each`` has them, has the price of its own size, and
+    of its own share read from the vendor's cache. Tokens that belong to no named request are
+    priced as uncached ones of the longest request they can be part of."""
+    requests = [(*row, 0, 0)[:4] for row in requests]
     rest = [input_tokens - sum(row[0] for row in requests), output_tokens - sum(row[1] for row in requests)]
     if min(rest) < 0:
         requests, rest = (), [input_tokens, output_tokens]
-    parts = [(prompt, prompt, output) for prompt, output in requests]
+    parts = [(row[0], *row) for row in requests]
     if any(rest) or not parts:
-        parts.append((max([rest[0], *(part[0] for part in parts)]), *rest))
+        parts.append((max([rest[0], *(part[0] for part in parts)]), *rest, 0, 0))
     cost, known = 0.0, True
-    for size, prompt, output in parts:
+    for size, prompt, output, read, wrote in parts:
         price = price_of_size(size)
         if price is None:
             known = False
         else:
-            cost += prompt / 1_000_000 * price["input"] + output / 1_000_000 * price["output"]
+            paid, whole = _prompt_cost(price, prompt, read, wrote)
+            cost += paid + output / 1_000_000 * price["output"]
+            known = known and whole
     return cost, known
 
 
@@ -584,7 +616,7 @@ def _record_unlocked(agent_name: str, input_tokens: int, output_tokens: int,
                      session_id: str = "", purpose: str = "",
                      provider_usage: bool | None = None,
                      endpoint: tuple[str, dict | None] | str | None = None,
-                     requests: tuple[tuple[int, int], ...] = ()) -> dict:
+                     requests: tuple[tuple[int, ...], ...] = ()) -> dict:
     """Record token usage for an agent, pricing each call at its own model.
 
     Returns the call as it was metered, so what a page says about one turn is the amount
@@ -595,8 +627,9 @@ def _record_unlocked(agent_name: str, input_tokens: int, output_tokens: int,
     price is the declared one or unknown: a vendor's list says nothing about them. A plain
     string is the id of the built-in cloud provider that answered, whose own price is used.
 
-    ``requests`` has the ``(prompt, output)`` size of each request in these counts. Without it they
-    are priced as one request, which can only choose the higher price (H369).
+    ``requests`` is the ``TokenUsage.each`` of these counts: the prompt and output size of each request,
+    and how much of the prompt was read from the vendor's cache and written to it. Without it they
+    are priced as one uncached request, which can only choose the higher price (H369, H363).
 
     H403: a call made for a conversation also names it — ``session_id`` with the
     ``purpose`` it served ("turn" when unsaid; "background_review" for the per-turn
@@ -638,6 +671,7 @@ def _record_unlocked(agent_name: str, input_tokens: int, output_tokens: int,
         entry["output_tokens"] += output_tokens
         entry["calls"] += 1
         entry["model"] = model
+        cached = [sum((*item, 0, 0)[place] for item in requests) for place in (2, 3)]
         # What is known of a call that is only partly priced still counts toward the daily limit.
         call_cost, priced = _cost_of(
             (lambda size: _price_for(model, route, provider, size)) if named is None else (lambda _size: named[1]),
@@ -688,6 +722,9 @@ def _record_unlocked(agent_name: str, input_tokens: int, output_tokens: int,
         row[source] = row.get(source, 0) + 1
         row["input_tokens"] += input_tokens
         row["output_tokens"] += output_tokens
+        for name, count in zip(_CACHE_COUNTS, cached, strict=True):
+            if count:
+                row[name] = row.get(name, 0) + count
         row["cost_usd"] = round(row["cost_usd"] + call_cost, 6)
         if not priced:
             row["unpriced_calls"] += 1
@@ -703,7 +740,7 @@ def record(agent_name: str, input_tokens: int, output_tokens: int,
            session_id: str = "", purpose: str = "",
            provider_usage: bool | None = None,
            endpoint: tuple[str, dict | None] | str | None = None,
-           requests: tuple[tuple[int, int], ...] = ()) -> dict | None:
+           requests: tuple[tuple[int, ...], ...] = ()) -> dict | None:
     """Record one call after refreshing the shared ledger, and return it as it was metered;
     None when the ledger could not take it. Failures leave chat usable."""
     with _lock:

@@ -40,7 +40,8 @@ malformed request cannot echo a key either.
   machine or the local network only, saved as the ``llm`` settings and in effect at once.
 * ``POST /api/admin/integrations/proof`` — H208: send one fixed message through a route
   chats use now and say whether the saved key or address left with it
-  (``llm.selection_proof``; the list carries these routes as ``in_use``).
+  (``llm.selection_proof``; the list carries these routes as ``in_use``). With ``cache`` (H363)
+  one long text goes twice, and the provider's counters are set against the cost meter.
 """
 
 from __future__ import annotations
@@ -575,22 +576,26 @@ async def integration_try(body: TryBody, principal: Annotated[Any, Depends(owner
 class ProofBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     route: StrictStr = Field(pattern=r"^(local|cloud|gemini|anthropic)$")
+    #: H363: send a long text twice instead, and check the discount on what the provider kept of it.
+    cache: StrictBool = False
 
 
 @router.post("/api/admin/integrations/proof", dependencies=WRITE_GUARDS)
 async def selected_model_proof(body: ProofBody, principal: Annotated[Any, Depends(owner_web_principal)]):
-    """One real, billed call through a route chats use now (``selection_proof.prove``)."""
+    """One real, billed call through a route chats use now (``selection_proof.prove``), or two of
+    them that check the provider's discount on repeated context (``selection_proof.prove_cache``)."""
     from agents.core.llm import selection_proof
     from agents.core.orchestrator import bind_turn_principal, reset_turn_principal
 
     token = bind_turn_principal(principal)
     try:
-        result = await selection_proof.prove(_live_router(), body.route, get_orch())
+        check = selection_proof.prove_cache if body.cache else selection_proof.prove
+        result = await check(_live_router(), body.route, get_orch())
     except selection_proof.ProofRefused as exc:
         return nocache_json({"error": exc.reason, "detail": exc.detail}, status_code=409)
     finally:
         reset_turn_principal(token)
-    await _audit(f"integrations: connection check of {result['provider']} ({result['host']}): "
+    await _audit(f"integrations: {'cache' if body.cache else 'connection'} check of {result['provider']} ({result['host']}): "
                  f"{result['verdict']}", "model_connection_check")
     return nocache_json({"proof": result, "in_use": await asyncio.to_thread(selection_proof.in_use, _live_router(), get_orch())})
 

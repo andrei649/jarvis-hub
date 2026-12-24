@@ -7,7 +7,9 @@ export const DAILY_SPEND_PATH = '/api/llm/daily-spend';
 
 type SpendRow = { route: string; model: string; locality: 'cloud' | 'local' | 'unknown';
   calls: number; input_tokens: number; output_tokens: number; cost_usd: number; unpriced_calls: number;
-  provider_usage_calls: number; estimated_calls: number; usage_source_unknown_calls: number };
+  provider_usage_calls: number; estimated_calls: number; usage_source_unknown_calls: number;
+  /** Of the tokens in, what the provider read from its prompt cache and what it wrote there (H363). */
+  cache_read_tokens?: number; cache_write_tokens?: number };
 type Spend = { ok: true; today: string; day: string; days: string[]; recorded: boolean;
   cost_usd: number; legacy_usd: number; unpriced_calls: number; unmeasured_calls: number;
   rows: SpendRow[]; cap_usd: number | null; today_usd: number; today_unpriced_calls: number; cap_reached: boolean };
@@ -69,7 +71,9 @@ export function DailySpend() {
           <thead><tr><th>{t('Route / model', 'Rută / model')}</th><th>{t('Location', 'Locație')}</th><th>{t('Calls', 'Apeluri')}</th><th>{t('Tokens in / out', 'Tokenuri intrare / ieșire')}</th><th>{t('Token count source', 'Sursa numărului de tokenuri')}</th><th>{t('Cost estimate', 'Estimarea costului')}</th></tr></thead>
           <tbody>{rows.map(row => <tr key={rowKey(row)}>
             <td style={mono}>{row.route} · {row.model}</td><td>{locality(row.locality)}</td><td>{row.calls}</td>
-            <td>{row.input_tokens} / {row.output_tokens}</td>
+            <td>{row.input_tokens} / {row.output_tokens}{(row.cache_read_tokens || row.cache_write_tokens) ? <div>
+              {t('of the tokens in', 'din cele de intrare')}: {row.cache_read_tokens || 0} {t('read from the provider’s cache', 'citite din memoria cache a furnizorului')} · {row.cache_write_tokens || 0} {t('written to it', 'scrise în ea')}
+            </div> : null}</td>
             <td>{row.provider_usage_calls} {t('provider reported', 'raportate de furnizor')} · {row.estimated_calls} {t('estimated', 'estimate')} · {row.usage_source_unknown_calls} {t('unknown', 'necunoscute')}</td>
             <td>{dollars(row.cost_usd)}{row.unpriced_calls ? ` · ${row.unpriced_calls} ${t('unpriced', 'fără preț')}` : ''}</td>
           </tr>)}</tbody>

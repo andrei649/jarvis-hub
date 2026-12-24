@@ -965,7 +965,8 @@ def _charge(task, model, route, session_id, meter, provider="") -> None:
             cost_tracker.record(
                 ledger_name(task), usage.input_tokens + usage.cache_read + usage.cache_write,
                 usage.output_tokens, model=model or cost_tracker.UNPRICED_MODEL, route=route,
-                session_id=session_id, purpose=ledger_name(task), provider_usage=True, endpoint=provider or None)
+                session_id=session_id, purpose=ledger_name(task), provider_usage=True, endpoint=provider or None,
+                requests=usage.each)
         if meter.dispatched > measured:
             cost_tracker.record_unmeasured(ledger_name(task), session_id=session_id,
                                            purpose=ledger_name(task), calls=meter.dispatched - measured)

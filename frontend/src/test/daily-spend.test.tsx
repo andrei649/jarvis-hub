@@ -42,6 +42,16 @@ describe('DailySpend', () => {
     expect(global.fetch).toHaveBeenCalledTimes(1);
   });
 
+  it('shows what the provider read from its cache, and nothing about a cache where it reported none', async () => {
+    const counts = { cache_read_tokens: 60, cache_write_tokens: 25 };
+    global.fetch = vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ ...today,
+      rows: [{ ...today.rows[0], model: 'claude-test', ...counts }, today.rows[0]] }) } as Response));
+    render(<DailySpend />);
+    const [, claude, other] = await screen.findAllByRole('row');
+    expect(claude.textContent).toContain('100 / 30of the tokens in: 60 read from the provider’s cache · 25 written to it');
+    expect(other.textContent).not.toContain('cache');
+  });
+
   it('resets comparison on UTC day change and reports an unrecorded day', async () => {
     render(<DailySpend />);
     await screen.findByText('$2.50');

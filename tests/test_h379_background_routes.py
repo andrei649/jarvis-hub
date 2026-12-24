@@ -57,6 +57,7 @@ class Hub:
     def __init__(self, orch, local, monkeypatch):
         self.orch, self.local, self.wire = orch, local, []
         self.reply, self.status = "Brasov trip planning", 200
+        self.cached = {}
         monkeypatch.setattr(admin, "get_orch", lambda: orch)
         app = FastAPI()
         app.state.runtime_profile = ("studio", "named")
@@ -89,7 +90,7 @@ class Hub:
                 "candidates": [{"content": {"parts": [{"text": self.reply}]}, "finishReason": "STOP"}],
                 "usageMetadata": {"promptTokenCount": 40, "candidatesTokenCount": 5, "totalTokenCount": 45}})
         usage = {"input_tokens": 40, "output_tokens": 5,
-                 "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0}
+                 "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0, **self.cached}
         if not body.get("stream"):
             return httpx.Response(200, json={
                 "id": "m", "type": "message", "role": "assistant", "model": body["model"],
@@ -233,6 +234,16 @@ async def test_the_task_shows_its_provider_model_address_and_what_it_used(hub):
     # the money counts: in the hub's cloud spend of the day and on the conversation's own row
     assert cost_tracker.spend_today_usd() >= usage["cost_usd"]
     assert "background:session_title" in cost_tracker.session_usage("conv-1")["purposes"]
+
+
+async def test_what_the_provider_read_from_its_cache_is_charged_at_the_cached_rate(hub):
+    """H363: a background call too costs what the provider's own counters come to."""
+    hub.choose("session_title")
+    hub.cached = {"cache_creation_input_tokens": 200, "cache_read_input_tokens": 3000}
+    await hub.turn("Plan the Brasov trip")
+    usage = hub.row("session_title")["usage"]
+    assert usage["input_tokens"] == 3240
+    assert usage["cost_usd"] == pytest.approx((40 * 1 + 200 * 1.25 + 3000 * 0.1 + 5 * 5) / 1_000_000)
 
 
 async def test_an_owner_named_model_replaces_the_default(hub):

@@ -494,19 +494,20 @@ class TurnUsage:
                 self._add_cost(pair, ((inputs + cache_read + cache_write) * attempt.price["input"]
                                       + outputs * attempt.price["output"]) / 1_000_000)
                 return
-            if pair.provider == "chatgpt-plan" or pair.model is None or cache_write:
+            if pair.provider == "chatgpt-plan" or pair.model is None:
                 pair.unknown_cost = True
                 return
             from agents.core.llm.cost_estimator import price_row  # lazy: llm/ imports this module
 
             # Some vendors ask more for a long request, and the whole prompt decides its size.
             price = price_row(pair.provider or "", pair.model, inputs + cache_read + cache_write)
-            if price is None or (cache_read and price.get("cached") is None):
+            if (price is None or (cache_read and price.get("cached") is None)
+                    or (cache_write and price.get("cache_write") is None)):
                 pair.unknown_cost = True
                 return
             rate = price.get("cached") or 0
             amount = (inputs * price["input"] + outputs * price["output"]
-                      + cache_read * rate) / 1_000_000
+                      + cache_read * rate + cache_write * (price.get("cache_write") or 0)) / 1_000_000
             # The oldest date of the prices in the total: the receipt claims no newer one.
             self._price_checked = min(filter(None, (self._price_checked, price["checked"])))
             self._add_cost(pair, amount)

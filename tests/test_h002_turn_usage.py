@@ -237,21 +237,25 @@ async def test_local_alias_on_remote_compatible_endpoint_is_not_zero_price():
 
 
 @pytest.mark.asyncio
-async def test_cache_write_without_exact_premium_is_unpriced():
+@pytest.mark.parametrize("vendor,url,model,cost", [
+    ("anthropic", "https://api.anthropic.com/v1/messages", "claude-sonnet-5", (5 * 2 + 10 * 2.5 + 2 * 10) / 1e6),
+    ("openai-responses", "https://api.openai.com/v1/responses", "gpt-5", None),
+])
+async def test_a_cache_write_costs_its_premium_and_is_unpriced_where_none_is_known(vendor, url, model, cost):
     with turn_usage_scope() as collector:
-        client = llm_async_client("anthropic", transport=httpx.MockTransport(
+        client = llm_async_client(vendor, transport=httpx.MockTransport(
             lambda request: httpx.Response(200, json={})))
         try:
-            with model_usage_scope(model="claude-sonnet-5", route="cloud"):
-                await client.post("https://api.anthropic.com/v1/messages", json={})
+            with model_usage_scope(model=model, route="cloud"):
+                await client.post(url, json={"model": model})
                 report_text_usage(TokenUsage(input_tokens=5, output_tokens=2, cache_write=10,
                                              counts_complete=True))
         finally:
             await client.aclose()
         value = collector.snapshot()
     assert value["input_tokens"] == 15
-    assert value["estimated_cost_usd"] is None
-    assert value["cost_basis"] == "unknown"
+    assert value["estimated_cost_usd"] == (None if cost is None else pytest.approx(cost))
+    assert value["cost_basis"] == ("unknown" if cost is None else "price_table")
 
 
 @pytest.mark.asyncio

@@ -23,6 +23,9 @@ input rate and the reported saving is 0.0. Cached reads are never free (DRA-24):
 this the estimator charged $0 for them and counted the whole input rate as a saving, so
 the bill was under-reported and the saving over-reported on every cached token.
 
+A cache *write* costs more than plain input, not less. Anthropic is the one vendor here whose
+cache Nerva asks for and is charged to fill: ``cache_write_rate`` has its published rate (H363).
+
 Two limits are deliberate. Prices here are flat per model: some vendors ask more for a
 request above a prompt size, and this table does not have those prices. `price_row` adds
 them from the hub's model list, or says that the price of a long request is unknown;
@@ -123,6 +126,20 @@ MODELS = {
 }
 
 
+#: Anthropic asks 1.25 times the input price for a token written to its five-minute prompt cache,
+#: for every Claude model (its one-hour cache, which Nerva never asks for, is 2 times).
+#: https://platform.claude.com/docs/en/build-with-claude/prompt-caching#pricing
+CLAUDE_CACHE_WRITE = 1.25
+
+
+def cache_write_rate(provider: str, model: str, paid_in: float) -> float | None:
+    """What a prompt token costs that the vendor had to put into its cache, where *paid_in* is its
+    plain input price. Without a *provider* the model's name says whose it is. None: nobody
+    recorded what this vendor asks."""
+    ours = provider == "anthropic" if provider else "claude" in str(model or "").lower()
+    return paid_in * CLAUDE_CACHE_WRITE if ours else None
+
+
 #: Up to this prompt size a price of the table above holds. A vendor's higher price for longer
 #: requests is not in it, so without the model list the price above is unknown.
 TABLE_UP_TO = 200_000
@@ -163,7 +180,7 @@ def price_record(provider: str, model: str) -> dict | None:
 
 def price_row(provider: str, model: str, prompt_tokens: int = 0) -> dict | None:
     """The price of one request of *prompt_tokens*, cached ones included, to exactly this model at
-    *provider*: ``input``, ``output``, ``cached`` and ``checked``. None when nobody recorded it, also
+    *provider*: ``input``, ``output``, ``cached``, ``cache_write`` and ``checked``. None when nobody recorded it, also
     when only the price of shorter requests is known. The daily ledger and the receipt both ask here."""
     known = price_record(provider, model)
     if known is None or (known["known_up_to"] is not None and prompt_tokens > known["known_up_to"]):
@@ -172,6 +189,7 @@ def price_row(provider: str, model: str, prompt_tokens: int = 0) -> dict | None:
     for above, paid_in, paid_out, cached in known["long_prices"]:
         if prompt_tokens > above:
             row = {"input": paid_in, "output": paid_out, "cached": cached, "checked": known["long_checked"]}
+    row["cache_write"] = cache_write_rate(provider, model, row["input"])
     return row
 
 

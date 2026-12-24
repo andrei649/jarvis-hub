@@ -17,6 +17,10 @@ Questions the settings cannot answer:
   leaves: the host it goes to, the model named in it, and whether its authentication header
   carries the key that is saved now. The provider's answer says the rest.
 
+* :func:`prove_cache` — whether the provider really gives the discount on context it has seen
+  before (H363). The same long, meaningless text goes through the route twice, and the result
+  sets the provider's own counters against what the cost meter took for the two calls.
+
 * :func:`try_choice` — the same two questions about a provider and model the owner has not
   chosen yet (H360), asked of a copy of the router that has taken the choice.
 
@@ -102,11 +106,15 @@ class Route:
     def public(self) -> dict:
         kept = _LAST.get(self.id)
         same = kept is not None and hmac.compare_digest(kept[0], _fingerprint(self))
+        cached = _LAST.get(f"{self.id}:cache")
+        if cached is not None and not hmac.compare_digest(cached[0], _fingerprint(self)):
+            cached = None
         return {"id": self.id, "provider": self.provider, "name": self.name, "model": self.model,
                 "host": self.host, "ready": not self.problem, "problem": self.problem, "when": self.when,
                 "behind": self.behind, "other_model": self.other,
                 "key": self.shown_key(),
-                "last_proof": kept[1] if same else None}
+                "last_proof": kept[1] if same else None,
+                "caches": _asks_for_caching(self.backend), "last_cache_check": cached[1] if cached else None}
 
 
 def _authority(address: str) -> str:
@@ -615,19 +623,32 @@ def _refusal(router: Any, route: Route) -> tuple[str, str] | None:
 
 async def prove(router: Any, route_id: str, orch: Any = None) -> dict:
     """Send the check through *route_id* and say what left and what came back."""
+    return await _prove(router, route_id, orch, _send, "")
+
+
+async def prove_cache(router: Any, route_id: str, orch: Any = None) -> dict:
+    """Send one long text through *route_id* twice, and set what the provider counted against
+    what the cost meter took."""
+    return await _prove(router, route_id, orch, _send_twice, ":cache")
+
+
+async def _prove(router: Any, route_id: str, orch: Any, send: Any, kept_as: str) -> dict:
     route = next((r for r in await asyncio.to_thread(routes, router, orch) if r.id == route_id), None)
     if route is None:
         raise ProofRefused("not_in_use", "This provider does not answer chats now. Choose it first, then check it.")
     refused = await asyncio.to_thread(_refusal, router, route)
     if refused:
         raise ProofRefused(*refused)
+    if kept_as and not _asks_for_caching(route.backend):
+        raise ProofRefused("no_caching", f"Nerva does not ask {route.name} to keep a text in its cache, so there is "
+                                         "nothing to check here.")
     if not _IN_FLIGHT.acquire(blocking=False):
         raise ProofRefused("busy", "Another check is running. Wait for its answer.")
     try:
-        result = await _send(router, route)
+        result = await send(router, route)
     finally:
         _IN_FLIGHT.release()
-    _LAST[route.id] = (_fingerprint(route), result)
+    _LAST[f"{route.id}{kept_as}"] = (_fingerprint(route), result)
     return result
 
 
@@ -725,7 +746,37 @@ async def try_choice(router: Any, provider: str, model: str, orch: Any = None, *
         await router._close_backend(backend)
 
 
+@dataclass
+class _Call:
+    """One check message: what left, what came back and what the two sides counted."""
+
+    seen: list[_Seen]
+    failed: str
+    failure: Any
+    usage: dict                # the turn receipt's totals
+    counted: Any               # the provider's own counters (``TokenUsage``), None when it sent none
+    metered: dict | None       # the call as the cost meter took it
+
+
 async def _send(router: Any, route: Route) -> dict:
+    started = time.monotonic()
+    call = await _call(router, route, SYSTEM)
+    return {**_verdict(route, call.seen, call.failed, call.failure),
+            **_about(route, [call], started)}
+
+
+def _about(route: Route, calls: list[_Call], started: float) -> dict:
+    def total(name: str):
+        parts = [call.usage.get(name) for call in calls]
+        return None if None in parts else sum(parts)
+
+    return {"id": route.id, "provider": route.provider, "name": route.name, "model": route.model, "host": route.host,
+            "key": route.shown_key(), "sent": sum(len(call.seen) for call in calls),
+            "seconds": round(time.monotonic() - started, 1), "input_tokens": total("input_tokens"),
+            "output_tokens": total("output_tokens"), "cost_usd": total("estimated_cost_usd"), "at": time.time()}
+
+
+async def _call(router: Any, route: Route, system: str) -> _Call:
     from agents.core.chat_cloud_history import WebTurn, _Dispatch, cloud_dispatch, web_turn
     from agents.core.turn_usage import model_usage_scope, turn_usage_scope
 
@@ -733,10 +784,12 @@ async def _send(router: Any, route: Route) -> dict:
     from .base import is_degraded_reply
     from .model_roles import _origin
     from .provider_errors import provider_failure_scope
+    from .usage_context import text_usage_scope
     from .wire_witness import watching
 
     seen: list[_Seen] = []
-    answer, failed, started = "", "", time.monotonic()
+    counted: list = []
+    answer, failed = "", ""
 
     def check():
         return router.check_data_handling(route.backend, route.model, route.route)
@@ -753,8 +806,9 @@ async def _send(router: Any, route: Route) -> dict:
             async with asyncio.timeout(TIMEOUT_SECONDS):
                 with cloud_dispatch(disclosure), data_handling.physical_request_scope(check), \
                         model_usage_scope(model=route.model, route=route.route, agent_id=METER_NAME), \
+                        text_usage_scope(counted.append), \
                         watching(lambda request: seen.append(_look(request, route.keys))):
-                    answer = await route.backend.generate(route.model, MESSAGE, system=SYSTEM,
+                    answer = await route.backend.generate(route.model, MESSAGE, system=system,
                                                           max_tokens=MAX_TOKENS)
         except data_handling.DataHandlingRefused as exc:
             failed = str(exc)
@@ -764,21 +818,14 @@ async def _send(router: Any, route: Route) -> dict:
             logger.warning("connection check failed (provider=%s, type=%s)", route.provider, type(exc).__name__)
             failed = "The call failed."
         usage = collector.snapshot()
-    if seen:
-        await asyncio.to_thread(_charge, route, usage)
+    counters = counted[0] if len(counted) == 1 else None
+    metered = await asyncio.to_thread(_charge, route, usage, counters) if seen else None
     failure = failures[-1] if failures else None
     if not failed and (is_degraded_reply(answer) or (failure is not None and not str(answer or "").strip())):
         failed = "The call failed."
     if not failed:
         failure = None          # another key of the same provider answered after the first one
-    result = _verdict(route, seen, failed, failure)
-    result.update({
-        "id": route.id, "provider": route.provider, "name": route.name, "model": route.model, "host": route.host,
-        "key": route.shown_key(),
-        "sent": len(seen), "seconds": round(time.monotonic() - started, 1),
-        "input_tokens": usage.get("input_tokens"), "output_tokens": usage.get("output_tokens"),
-        "cost_usd": usage.get("estimated_cost_usd"), "at": time.time()})
-    return result
+    return _Call(seen, failed, failure, usage, counters, metered)
 
 
 def _verdict(route: Route, seen: list[_Seen], failed: str, failure: Any) -> dict:
@@ -820,8 +867,97 @@ def _verdict(route: Route, seen: list[_Seen], failed: str, failure: Any) -> dict
     return says(kind or "failed", f"{left}, but {said}")
 
 
-def _charge(route: Route, usage: dict) -> None:
-    """The check is a real call: it is in the cost meter like any other."""
+# ── the discount on context the provider has seen before (H363) ──────────────────
+
+#: The words of the text that is sent twice. A word is at least one token, so the text is longer
+#: than the 4,096 tokens below which the most demanding Claude models keep nothing.
+_CACHE_WORDS = ("river", "stone", "paper", "cloud", "green", "table", "morning", "window", "garden", "bridge")
+CACHE_TEXT_WORDS = 4_600
+
+
+def _asks_for_caching(backend: Any) -> bool:
+    return getattr(backend, "asks_for_caching", False) is True
+
+
+def _cache_text() -> str:
+    """A long text that says nothing. It begins with a number of its own, so an earlier check
+    has not put it in the provider's cache already."""
+    words = [_CACHE_WORDS[index % len(_CACHE_WORDS)] for index in range(CACHE_TEXT_WORDS)]
+    return (f"Check number {secrets.token_hex(8)}. {SYSTEM} The words below are filler and mean nothing.\n"
+            + "\n".join(" ".join(words[at:at + 20]) for at in range(0, len(words), 20)))
+
+
+async def _send_twice(router: Any, route: Route) -> dict:
+    started, text = time.monotonic(), _cache_text()
+    calls: list[_Call] = []
+    verdict: dict = {}
+    for _ in range(2):
+        calls.append(await _call(router, route, text))
+        verdict = _verdict(route, calls[-1].seen, calls[-1].failed, calls[-1].failure)
+        if not verdict["ok"]:
+            break
+    else:
+        verdict = {"status_code": None, **await asyncio.to_thread(_cache_verdict, route, calls)}
+    return {**verdict, **_about(route, calls, started),
+            "calls": [{"input_tokens": call.counted.input_tokens, "cache_read_tokens": call.counted.cache_read,
+                       "cache_write_tokens": call.counted.cache_write, "output_tokens": call.counted.output_tokens,
+                       "metered_usd": call.metered["cost_usd"] if call.metered and call.metered["priced"] else None}
+                      for call in calls if call.counted is not None]}
+
+
+def _usd(amount: float) -> str:
+    return f"${amount:.6f}"
+
+
+def _cache_verdict(route: Route, calls: list[_Call]) -> dict:
+    """``{ok, verdict, message}`` from the counters of the two calls and what was metered for them."""
+    from .cost_estimator import price_row
+
+    def says(verdict: str, message: str, ok: bool = False) -> dict:
+        return {"ok": ok, "verdict": verdict, "message": message}
+
+    first, second = (call.counted for call in calls)
+    if any(counted is None or counted.counts_complete is not True for counted in (first, second)):
+        return says("not_counted", f"{route.name} answered twice, but did not say how many tokens it read from "
+                                   "its cache or wrote to it, so the discount cannot be checked.")
+    kept = first.cache_read + first.cache_write
+    if not kept and not second.cache_read:
+        return says("not_cached", f"{route.name} kept nothing of the first request, so repeated context is paid "
+                                  "in full on this model.")
+    if second.cache_read < kept:
+        several = getattr(getattr(route.backend, "auth_pool", None), "size", 0) > 1
+        return says("read_again", f"{route.name} kept {kept} tokens of the first request but read only "
+                                  f"{second.cache_read} of them from its cache for the second one, and charged "
+                                  "for the rest again. " + (
+                                      "You use several keys, and keys of different accounts do not share a cache."
+                                      if several else "Check again in a minute."))
+    due = saved = 0.0
+    for call in calls:
+        used = call.counted
+        prompt = used.input_tokens + used.cache_read + used.cache_write
+        price = price_row(route.provider, route.model, prompt)
+        if price is None or price["cached"] is None or price["cache_write"] is None:
+            return says("no_price", f"{route.name} read {second.cache_read} tokens of the second request from its "
+                                    f"cache, but Nerva has no price for {route.model}, so the amount cannot be checked.")
+        amount = (used.input_tokens * price["input"] + used.cache_read * price["cached"]
+                  + used.cache_write * price["cache_write"] + used.output_tokens * price["output"]) / 1_000_000
+        due += amount
+        saved += (prompt * price["input"] + used.output_tokens * price["output"]) / 1_000_000 - amount
+        rows = call.metered
+        if rows is None or not rows["priced"] or (rows["input_tokens"], rows["output_tokens"]) != (
+                prompt, used.output_tokens) or abs(rows["cost_usd"] - amount) > 1e-6:
+            taken = "nothing" if rows is None else (f"{rows['input_tokens']} tokens in, {rows['output_tokens']} out "
+                                                    f"and {_usd(rows['cost_usd'])}")
+            return says("other_bill", f"The provider counted {prompt} tokens in and {used.output_tokens} out for one "
+                                      f"call, which is {_usd(amount)}, but Nerva's cost meter took {taken}.")
+    return says("cached", f"{route.name} read {second.cache_read} of the {prompt} prompt tokens of the second request "
+                          f"from its cache, at {_usd(price['cached'])} per million instead of {_usd(price['input'])}. "
+                          f"By its counters the two calls cost {_usd(due)}, and Nerva's cost meter has the same. "
+                          f"Without the cache they would have cost {_usd(due + saved)}.", ok=True)
+
+
+def _charge(route: Route, usage: dict, counted: Any = None) -> dict | None:
+    """The check is a real call: it is in the cost meter like any other. Answers it as metered."""
     try:
         from agents.core import cost_tracker
 
@@ -830,11 +966,13 @@ def _charge(route: Route, usage: dict) -> None:
         inputs, outputs = usage.get("input_tokens"), usage.get("output_tokens")
         if inputs is None or outputs is None:
             cost_tracker.record_unmeasured(METER_NAME, purpose=METER_NAME)
-            return
-        cost_tracker.record(METER_NAME, int(inputs), int(outputs), model=route.model, route=route.route,
-                            purpose=METER_NAME, provider_usage=True, endpoint=billed_by(route.backend))
+            return None
+        return cost_tracker.record(METER_NAME, int(inputs), int(outputs), model=route.model, route=route.route,
+                                   purpose=METER_NAME, provider_usage=True, endpoint=billed_by(route.backend),
+                                   requests=getattr(counted, "each", ()))
     except Exception:  # noqa: BLE001 — accounting never fails the check
         logger.warning("a connection check was not metered", exc_info=False)
+        return None
 
 
-__all__ = ["MESSAGE", "ProofRefused", "fallbacks", "in_use", "key_names", "key_pool", "prove", "routes", "try_choice"]
+__all__ = ["MESSAGE", "ProofRefused", "fallbacks", "in_use", "key_names", "key_pool", "prove", "prove_cache", "routes", "try_choice"]

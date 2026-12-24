@@ -221,6 +221,28 @@ def cache_marked_tools(tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return marked
 
 
+def cache_marked_transcript(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Mark the end of a running tool loop's transcript, so the next round reads it from the cache.
+
+    Every round sends the whole transcript again, with the calls and results of the last one at
+    its end. Before the first result nothing says that there will be another round, and a mark
+    that nothing reads costs more than none, so a plain answer carries no such mark. The API
+    refuses a mark on empty text and on a thinking block; neither ends a round's transcript,
+    and a last block without content is left as it is. The input is not mutated.
+    """
+    last = messages[-1] if messages else None
+    if last is None or last["role"] != "user" or not any(
+            isinstance(row["content"], list) and any(block.get("type") == "tool_result" for block in row["content"])
+            for row in messages):
+        return messages
+    content = last["content"]
+    blocks = [{"type": "text", "text": content}] if isinstance(content, str) else list(content)
+    if not blocks or not (blocks[-1].get("text") or blocks[-1].get("content")):
+        return messages
+    blocks[-1] = {**blocks[-1], "cache_control": dict(CACHE_BREAKPOINT)}
+    return [*messages[:-1], {**last, "content": blocks}]
+
+
 def _local_count(data: Mapping[str, Any], key: str) -> int:
     """Local usage is metadata, never a reason to discard a valid model turn."""
     value = data.get(key)

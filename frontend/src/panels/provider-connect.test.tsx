@@ -79,6 +79,27 @@ describe('the model in use, and its proof', () => {
     expect(within(local).getByRole('button', { name: /send a test message/ }).disabled).toBe(true);
   });
 
+  it('checks the cache discount of a route that has one, and shows what was counted for each call', async () => {
+    const claude = { id: 'anthropic', provider: 'anthropic', name: 'Anthropic', caches: true };
+    const state = { items: [], routes: [route(), route({ ...claude, last_cache_check: null })] };
+    const last_cache_check = { ok: true, verdict: 'cached', message: 'Anthropic read 5012 of the 5030 prompt tokens from its cache.', cost_usd: 0.02,
+      calls: [{ input_tokens: 18, cache_read_tokens: 0, cache_write_tokens: 5012, output_tokens: 4, metered_usd: 0.018909 },
+        { input_tokens: 18, cache_read_tokens: 5012, cache_write_tokens: 0, output_tokens: 4, metered_usd: 0.001618 }] };
+    const calls = hub(state, (url) => {
+      if (url !== `${BASE}/proof`) return undefined;
+      state.routes = [route(), route({ ...claude, last_cache_check })];
+      return { body: { proof: last_cache_check, in_use: state.routes } };
+    });
+    render(<IntegrationsPanel />);
+    const row = await screen.findByRole('listitem', { name: 'Anthropic' });
+    expect(within(screen.getByRole('listitem', { name: 'OpenRouter' })).queryByRole('button', { name: /cache discount/ })).toBeNull();
+    fireEvent.click(within(row).getByRole('button', { name: 'check the cache discount of Anthropic' }));
+    expect(await within(row).findByText('discount given')).toBeTruthy();
+    expect(calls.find((c) => c.url === `${BASE}/proof`)).toMatchObject({ method: 'POST', body: { route: 'anthropic', cache: true } });
+    const counted = within(row).getByRole('list', { name: 'what Anthropic counted' });
+    expect(counted.textContent).toMatch(/5012 written to the cache.*\$0\.018909.*5012 read\s+from it.*\$0\.001618/s);
+  });
+
   it('says when the settings choose another model, does not call the old one proven, and can switch to it', async () => {
     const behind = 'The settings choose other-local, which LM Studio offers too; the running hub uses m.';
     const local = { id: 'local', provider: 'lm-studio', name: 'LM Studio', model: 'm', key: { kind: 'none', name: '', hint: null } };

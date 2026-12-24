@@ -401,18 +401,19 @@ Each needs a real token/account and a live round-trip (send → receive → repl
   container, so there is no `stdout_file` on that path — only an honest head+tail with
   a counted notice. The complete spill there needs a chunked worker protocol.
 - [ ] **Anthropic prompt caching and a measured bill (H363)** ❌🔑🤖 — **The only
-  place this is provable.** With a real `ANTHROPIC_API_KEY` and the tool loop on,
-  send two turns in one session with the same agent. Turn 1's response `usage` should
-  show `cache_creation_input_tokens` > 0; turn 2's should show
-  `cache_read_input_tokens` roughly equal to the system prompt plus tool schemas, and
-  a much smaller `input_tokens`. Then check the run ledger's cost rows: `usage_source`
-  must read `provider`, not `estimate`, and `cached_tokens` must be non-zero on turn
-  2. On a local route the same rows must read `usage_source: estimate` — the local
-  backends report nothing, and silence must not be recorded as a measurement. Entries
-  expire in about five minutes, so leave a gap between turns to see the miss too.
-  **Nothing in the repository's tests can show this:** they drive a fake HTTP client
-  and pin the request body and the response parsing, never that the vendor honours
-  the mark.
+  place this is provable against Anthropic itself.** With a real `ANTHROPIC_API_KEY`
+  saved and a Claude model in use, open the console's Integrations page, card *In use
+  now*, row *Anthropic*, and press **check the cache discount**. It sends one long
+  meaningless text twice (both requests are billed: under ten cents together) and
+  must say *discount given*: the second request's text was read from the cache, and
+  the two calls cost by Anthropic's counters what the cost meter took. *Not confirmed*
+  names what differed. Then send two chat messages to a Claude agent within five
+  minutes: **Daily spend** must show tokens read from the provider's cache on that
+  model's row. The next day compare the row with the same UTC day in Anthropic's
+  Console (Usage and Cost, filtered to this key and model): input, cache write, cache
+  read and output tokens, and the amount. Entries expire in about five minutes, so a
+  longer pause between turns shows the miss too. The repository's tests run the same
+  check against a stand-in for Anthropic that keeps a cache and writes its own invoice.
 - [ ] **Reasoning effort on a real Anthropic key (H364)** ❌🔑🤖 — **The only place
   the wire contract is provable.** Set `llm.claude_model` to `claude-opus-5` and leave
   `llm.reasoning_effort` empty: the request must succeed. Before this change it would

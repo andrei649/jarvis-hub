@@ -588,6 +588,8 @@ async def test_claude_translates_the_loop_into_messages_api_blocks():
                     "type": "tool_result",
                     "tool_use_id": "call-echo",
                     "content": LOOP_MESSAGES[3]["content"],
+                    # A tool has run, so the next round will send all of this again.
+                    "cache_control": {"type": "ephemeral"},
                 }
             ],
         },

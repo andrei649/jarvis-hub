@@ -53,8 +53,7 @@ class TokenUsage:
     The meter has always estimated with the heuristic tokenizer because no backend
     carried the provider's own numbers back out — `GeminiBackend._extract_text`
     drops `usageMetadata`, and the Anthropic client never looked at `usage` at all.
-    An estimate is fine for a budget check and wrong for a bill, and the cost table
-    prices a `cached` rate that no Claude route could ever earn.
+    An estimate is fine for a budget check and wrong for a bill.
 
     Input and cache fields are disjoint token counts. When all prompt fields are
     available, their sum is the reported prompt occupancy. Inclusive adapters leave the cache
@@ -86,16 +85,19 @@ class TokenUsage:
     prompt_counts_complete: bool | None = None
     # Display-only subset of input. Inclusive providers may report it without a billing split.
     observed_cache_read: int | None = None
-    #: The ``(prompt, output)`` of every request in a sum. A vendor may ask more for a long
-    #: request, and a sum of short ones is not one. Empty for the counts of a single request.
-    requests: tuple[tuple[int, int], ...] = field(default=(), compare=False, repr=False)
+    #: The ``(prompt, output, read from the cache, written to it)`` of every request in a sum. A
+    #: vendor may ask more for a long request, and a sum of short ones is not one. Empty for the
+    #: counts of a single request.
+    requests: tuple[tuple[int, int, int, int], ...] = field(default=(), compare=False, repr=False)
 
     @property
-    def each(self) -> tuple[tuple[int, int], ...]:
-        """The prompt and output size of each request these counts are of."""
+    def each(self) -> tuple[tuple[int, int, int, int], ...]:
+        """The prompt and output size of each request these counts are of, and how much of the
+        prompt was read from the vendor's cache and written to it."""
         if self.requests or not self.reported:
             return self.requests
-        return ((self.input_tokens + self.cache_read + self.cache_write, self.output_tokens),)
+        return ((self.input_tokens + self.cache_read + self.cache_write, self.output_tokens,
+                 self.cache_read, self.cache_write),)
 
     @property
     def reported(self) -> bool:
