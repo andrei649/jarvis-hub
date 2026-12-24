@@ -418,7 +418,8 @@ if __name__ == "__main__":
         in the run's own folder and mounted read-only at ``/skill``; ``private`` (the same shape)
         is content no other place may keep: it goes over stdin with the environment and is
         written by the worker to a memory filesystem at ``/credentials`` that ends with the
-        container. Each name in ``env`` tells the program where its folder is."""
+        container; such a run gets no writable folder of the host, so it reports no
+        ``execution_context``. Each name in ``env`` tells the program where its folder is."""
         from .code_context import ProjectSnapshotError, normalize_mode, prepare_project
 
         context = execution_context
@@ -485,6 +486,7 @@ if __name__ == "__main__":
                 "metadata_path": "/context/result.json" if backend == "docker" else str(metadata_file),
             }
             if private is not None:
+                payload["metadata_path"] = None
                 payload["private"] = {"root": private_root, "files": {
                     name: base64.b64encode(data).decode("ascii") for name, data in private[0].items()}}
             startup = json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -499,7 +501,7 @@ if __name__ == "__main__":
                 result = await self._run_docker(
                     ["python", f"/workspace/{filename}"], {filename: bootstrap},
                     writable_paths=writable_paths, readonly_mounts=mounts,
-                    context_writable_mount=(str(metadata_dir), "/context"),
+                    context_writable_mount=(str(metadata_dir), "/context") if private is None else None,
                     startup_data=startup, check_current=check_current,
                     context_run=True, sinks=sinks,
                     **({"private_memory": True} if private is not None else {}),

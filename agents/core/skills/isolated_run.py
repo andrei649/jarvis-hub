@@ -19,9 +19,9 @@ owner approved.
   hub's environment, and the files only to a memory filesystem that ends with the run. A variable
   set only in the hub's own environment was not set for this skill, so it is not handed over; when
   the skill requires it the run refuses and says so.
-* **What comes back.** At most :data:`MAX_OUTPUT` bytes of each stream, with those values and the
-  strings of the credential files (:data:`MIN_PIECE` characters or more) replaced by ``[REDACTED]``
-  before anything is cut or returned.
+* **What comes back.** At most :data:`MAX_OUTPUT` bytes of each stream, with those values (four
+  characters or more) and the strings of the credential files and of a JSON value
+  (:data:`MIN_PIECE` characters or more) replaced by ``[REDACTED]`` before anything is cut or returned.
   That catches what a script prints by mistake (:func:`.skill_secrets.written_forms`); a script
   written to disguise a value can, which is why the owner approves the script itself.
 * **No other way to run.** Without the Docker sandbox it refuses; it never runs on the host.
@@ -275,7 +275,9 @@ class _Stream:
 
 def _forms(values: Mapping[str, str], files: Mapping[str, bytes]) -> list[bytes]:
     secrets = {value for value in values.values() if value}
-    for data in files.values():
+    # A value that is a JSON document (a service account) holds its keys as strings, like a file.
+    documents = [value.encode("utf-8") for value in values.values() if value.startswith(("{", "["))]
+    for data in (*files.values(), *documents):
         secrets |= file_secrets(data)
     found = {form.encode("utf-8", errors="ignore") for secret in secrets
              for form in skill_secrets.written_forms(secret)}
@@ -353,7 +355,9 @@ async def run(loader: Any, asked: Plan, *, sandbox: Any, actor: str = "owner",
         sinks=StreamSinks(stdout=out.write, stderr=err.write),
         execution_context={
             "mode": "strict", "env": {**values, **_ENVIRONMENT}, "check_current": still_current,
-            "tree": {"files": {item.relative_path: item.content for item in snapshot.files if item.kind == "file"},
+            # Without compiled copies: Python may prefer one to the source the owner read.
+            "tree": {"files": {item.relative_path: item.content for item in snapshot.files
+                               if item.kind == "file" and "__pycache__" not in item.relative_path.split("/")},
                      "env": ("NERVA_SKILL_DIR",)},
             "private": {"files": files, "env": ("NERVA_SKILL_CREDENTIALS", "HERMES_HOME")},
         })

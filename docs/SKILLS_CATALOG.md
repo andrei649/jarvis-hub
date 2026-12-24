@@ -329,8 +329,9 @@ skill declares, in the folder `$NERVA_SKILL_CREDENTIALS` (`$HERMES_HOME` names t
   hold 128 KiB.
 - **What it prints comes back** to you or to the agent that asked, up to 50 kB of each stream, with
   the values and the strings of the credential files replaced by `[REDACTED]`, also URL-encoded,
-  escaped, in hex or in base64. A script written to disguise a value can still print it, so read a
-  script before you approve it.
+  escaped, in hex or in base64. A value of fewer than 4 characters, or a string of fewer than 8 in a
+  file or in a value that is a JSON document, is left as it is. A script written to disguise a value
+  can still print it, so read a script before you approve it.
 - **Without Docker it does not run.** There is no way to run one on the host. The container has the
   Python of the sandbox image and its standard library, nothing else, and stops after
   `security.sandbox_timeout`. A script that has to reach a service cannot do so from there.

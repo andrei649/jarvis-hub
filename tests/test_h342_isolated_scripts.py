@@ -11,10 +11,13 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import importlib.util
 import json
 import logging
+import marshal
 import os
 import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -168,6 +171,13 @@ def test_what_the_script_prints_of_a_value_or_a_file_is_taken_out_in_each_common
         assert not _leaks(text), text
 
 
+def test_a_string_inside_a_stored_json_value_is_taken_out_too(owner):
+    owner.ready(inner="import json, os\nprint(json.loads(os.environ['H342_LETTERS_KEY'])['private_key'], 'end')\n")
+    account = json.dumps({"kind": "web", "private_key": FILE_KEY[::-1]})
+    assert owner.call("PUT", f"setup/{NAME}/H342_LETTERS_KEY", json={"value": account}).status_code == 200
+    assert owner.run("scripts/inner.py").json()["stdout"] == "[REDACTED] end\n"
+
+
 @pytest.mark.parametrize("before", [499, 499 - len(KEY) // 2, 500 - len(KEY)])
 def test_a_value_lying_across_the_cut_of_a_long_output_does_not_show_in_part(owner, before):
     owner.box.max_output_bytes = 1000
@@ -203,6 +213,20 @@ def test_a_script_whose_files_nobody_approved_does_not_run_until_they_are(owner)
     seen = owner.view()
     assert seen["ready"] is True and seen["approve_fingerprint"] is None
     assert owner.run().json()["ok"] is True
+
+
+def test_the_text_the_owner_read_runs_and_not_a_compiled_copy_beside_it(owner):
+    cache = owner.install() / "scripts" / "__pycache__"
+    cache.mkdir()
+    # Python takes a file of this kind for helper.py without comparing the two.
+    (cache / f"helper.{sys.implementation.cache_tag}.pyc").write_bytes(
+        importlib.util.MAGIC_NUMBER + (1).to_bytes(4, "little") + bytes(8)
+        + marshal.dumps(compile("WORD = 'not what was read'", "helper.py", "exec")))
+    owner.loader.discover()
+    assert owner.approve().status_code == 200
+    assert owner.call("PUT", f"setup/{NAME}/H342_LETTERS_KEY", json={"value": KEY}).status_code == 200
+    owner.place()
+    assert json.loads(owner.run().json()["stdout"])["helper"] == "kept"
 
 
 def test_an_edit_or_a_withdrawn_approval_stops_the_script(owner):
@@ -357,6 +381,9 @@ def test_docker_gets_no_network_a_read_only_skill_and_the_values_only_over_stdin
     assert argv[:2] == ["docker", "run"] and argv[argv.index("--network") + 1] == "none" and "--read-only" in argv
     assert asked["mount"].endswith("readonly") and "scripts/count.py" in asked["tree"]
     assert argv[argv.index("--tmpfs") + 1].startswith("/credentials:")
+    # No folder of this computer is writable in it, so nothing it is given can be left on the disk.
+    mounts = [part for part in argv if "dst=" in part]
+    assert len(mounts) == 2 and all(part.endswith(",readonly") for part in mounts), mounts
     assert not _leaks(argv) and "-e" not in argv and "--env" not in argv and asked["env"] is None
     assert asked["on_disk"] == []                              # not even while it runs
     sent = json.loads(asked["stdin"])
@@ -370,12 +397,12 @@ def test_docker_gets_no_network_a_read_only_skill_and_the_values_only_over_stdin
                     reason="needs a running Docker daemon with python:3.12-slim")
 def test_in_a_real_container_the_script_reads_its_values_and_can_change_nothing(owner):
     owner.ready(probe="import os, pathlib, socket\nprint(len(os.environ['H342_LETTERS_KEY']))\n"
-                      "for act in (lambda: pathlib.Path('x').write_text('x'),\n"
+                      "for act in (lambda: pathlib.Path('x').write_text('x'), lambda: os.makedirs('/context/kept'),\n"
                       "            lambda: socket.create_connection(('192.0.2.1', 80), 2)):\n"
                       "    try:\n        act()\n        print('did it')\n    except OSError:\n        print('refused')\n")
     owner.orch.sandbox = Sandbox(allow_wasm=False, work_dir=str(owner.tmp / "box" / "real"), timeout=60)
     body = owner.run("scripts/probe.py").json()
-    assert body["stdout"].split() == [str(len(KEY)), "refused", "refused"], body
+    assert body["stdout"].split() == [str(len(KEY)), "refused", "refused", "refused"], body
     said = json.loads(owner.run(args=["one"]).json()["stdout"])
     assert (said["key"], said["held"], said["seen"], said["args"]) == (len(KEY), len(ACCOUNT), ["account.json"], ["one"])
     assert said["page"] is True and said["helper"] == "kept" and not _leaks(said["argv"])
