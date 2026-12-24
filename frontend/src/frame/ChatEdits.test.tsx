@@ -117,6 +117,7 @@ describe('file edits without asking, in the frame', () => {
     ['chat_memory', /saved memory was read/, /switch saved memory and long-term recall off/],
     ['chat_project', /what a project says about itself/, /switch off the setting “Read the project's convention files”/],
     ['chat_prompt', /more than your messages/, /an attached file, a loaded skill.*switch them off, then start a new chat/],
+    ['chat_steer', /you guided an answer in that chat/, /does not keep that guidance.*Start a new chat/],
     ['chat_tool_text', /tools of an MCP server/, /Switch that server off/],
     ['chat_elsewhere', /a file outside this folder/, /name a folder that holds those files too/],
   ])('says why a chat with %s asks, on the line and in place of the form', async (reason, onTheLine, inTheForm) => {

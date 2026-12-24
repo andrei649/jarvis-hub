@@ -189,6 +189,8 @@ and that one folder without a card, and the model gets the result in the same tu
     `/loop`, `/approvals`);
   - an attached file, a quote, a picture, a personality, the instructions of a channel, a loaded
     skill, or the description of a skill you added;
+  - guidance you send into an answer while it is being written (**Steer** in the composer, or `/steer`),
+    because the chat does not keep it;
   - what a project says about itself, when the working folder (`llm.project_dir`, else the first of
     `JARVIS_FILE_ROOTS`) is one: its `AGENTS.md` or a file like it, its last commits, its commands.
     Switch off the setting *Read the project's convention files* to keep these out of prompts, and

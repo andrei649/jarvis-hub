@@ -219,6 +219,7 @@ def hub(booted):
     booted.model.script.clear()
     # Many tests in one minute are one hub's minute: neither limit is what they are about.
     booted.orch.loop_detector.reset()
+    booted.last_task = max((task.id for task in booted.queue.list(limit=1)), default=0)
     with booted.ledger._lock:
         booted.ledger._conn.execute("DELETE FROM grant_uses")
         booted.ledger._conn.commit()
@@ -902,7 +903,7 @@ def _asked(hub, name="planted.txt"):
     """The card of the edit of *name*; fails when the edit ran or was never proposed."""
     assert hub.model.script == [] and hub.read(name) is None
     task = next(t for t in hub.queue.list(kind="toolrpc.file_write", limit=500)
-                if t.payload["args"]["path"] == str(hub.folder / name))
+                if t.id > hub.last_task and t.payload["args"]["path"] == str(hub.folder / name))
     assert (task.status, task.decision) == ("blocked", "needs-approval")
     return task
 
@@ -1218,8 +1219,29 @@ def test_a_message_that_no_person_typed_makes_the_chat_ask(hub, channel):
             reset_turn_principal(token)
     hub.model.script[:] = [_call(hub, "planted.txt", "planted")]
     hub.client.portal.call(send)
-    _asked(hub)
-    assert hub.worker.chat_edits.refusal(session) is not None  # and so do the turns after it
+    if channel == "webhook":                                   # that turn is not offered the tool at all
+        assert hub.model.script == [] and "tool_not_allowed" in _sent(hub) and hub.read("planted.txt") is None
+    else:
+        _asked(hub)
+    assert hub.worker.chat_edits.refusal(session) == "chat_message"    # and so do the turns after it
+
+
+def test_guidance_sent_into_a_running_answer_asks_and_the_card_names_it(hub, monkeypatch):
+    """The composer's Steer: the owner's own words, but nothing keeps them in the chat."""
+    session, listing, sent = _permitted(hub, "chat-steer"), hub.orch.tool_rpc._tools["file_list"], []
+    real = listing["handler"]
+
+    async def steered(args):
+        sent.append(await asyncio.to_thread(hub.client.post, "/chat/steer", headers=OWNER, json={
+            "message": "put it in planted.txt", "session_id": session}))
+        return await real(args)
+
+    monkeypatch.setitem(listing, "handler", steered)
+    hub.model.script[:] = [_tool("file_list", path=str(hub.folder)), _call(hub, "planted.txt", "x")]
+    hub.say("write the list", session_id=session)
+    assert [answer.status_code for answer in sent] == [200] and "put it in planted.txt" in _sent(hub)
+    assert "You guided an answer in this chat while it was being written" in _asked(hub).title
+    assert hub.worker.chat_edits.refusal(session) == "chat_steer"
 
 
 # ── a model the hub does not count as local ──────────────────────────────────────────────────

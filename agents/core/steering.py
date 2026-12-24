@@ -129,7 +129,8 @@ def prepare_steering_rows(agent_id: str) -> SteeringBatch:
     if rows:
         from .llm.auxiliary_routes import note_other_source
 
-        note_other_source()         # H379: said beside the conversation, and not stored in it
+        # H379, H066: said beside the conversation, and not stored in it.
+        note_other_source("steer")
     return SteeringBatch(rows, delivery, items)
 
 

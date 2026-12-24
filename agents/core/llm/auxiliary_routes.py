@@ -506,7 +506,7 @@ _HUB_REFUSALS = frozenset({
     "cloud_history_disclosure_required"})
 #: What a conversation can hold beside the owner's typed text and answers made from it alone
 #: (``ConversationAgents.other_text``), by code. ``unknown``: not followed from its first message.
-OTHER_TEXT = ("unknown", "message", "reply", "lookup", "memory", "project", "prompt", "tool_text", "tool")
+OTHER_TEXT = ("unknown", "message", "reply", "lookup", "memory", "project", "prompt", "steer", "tool_text", "tool")
 
 
 class TurnSources:

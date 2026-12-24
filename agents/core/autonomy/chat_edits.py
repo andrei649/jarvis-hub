@@ -112,6 +112,8 @@ REFUSALS = {
     "chat_prompt": ("The model was given more than your messages in this chat: an attached file, a loaded skill, the "
                     "description of a skill you added, a personality or instructions of a channel. So every edit in "
                     "it asks. Leave them out or switch them off, then start a new chat."),
+    "chat_steer": ("You guided an answer in this chat while it was being written (Steer, or /steer). The chat does "
+                   "not keep that guidance, so every edit in it asks. Start a new chat."),
     "chat_tool_text": ("The tools of an MCP server were offered in this chat, and their descriptions are text from "
                        "outside. So every edit in it asks. Switch that server off, then start a new chat."),
     "chat_elsewhere": ("A file or folder outside the folder you named was read in this chat, so every edit in it "

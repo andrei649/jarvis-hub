@@ -52,7 +52,7 @@ export function parseApprovalMode(raw: unknown): ApprovalModeReading {
 
 /** What pauses a running permission (agents/core/autonomy/chat_edits.py ChatEdits._shown). */
 const CHAT_EDITS_PAUSED = ['mode_stricter', 'chat_gone', 'chat_outside_text', 'chat_unproven', 'chat_message', 'chat_reply',
-  'chat_lookup', 'chat_tool', 'chat_memory', 'chat_project', 'chat_prompt', 'chat_tool_text', 'chat_elsewhere'] as const;
+  'chat_lookup', 'chat_tool', 'chat_memory', 'chat_project', 'chat_prompt', 'chat_steer', 'chat_tool_text', 'chat_elsewhere'] as const;
 export type ChatEditsPaused = typeof CHAT_EDITS_PAUSED[number];
 interface ChatEditsScope { readonly sessionId: string; readonly chat: string; readonly folder: string; readonly minutes: number }
 export interface ChatEditsActive extends ChatEditsScope {
