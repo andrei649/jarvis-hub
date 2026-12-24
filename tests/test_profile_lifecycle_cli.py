@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import contextlib
 import io
 import json
 import os
 import subprocess
 import sys
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from types import SimpleNamespace
 
 import pytest
 
@@ -235,3 +239,108 @@ def test_linked_selected_profile_refuses_config_reads_and_writes(tmp_path, link_
                    "llm.tool_loop_max_iterations").stdout.strip() == "14"
     if not link_parent:
         assert target.is_dir()
+
+
+@contextlib.contextmanager
+def _profile_hub(install, name, body, *, admin="synthetic-owner"):
+    """A stand-in hub on loopback that runs profile *name* and answers the update route with
+    *body*. Yields the paths it was asked for."""
+    from agents.core import profile_endpoint
+    from agents.core.paths import data_root
+
+    env = {"JARVIS_HOME": str(install), "JARVIS_PROFILE": name}
+    data_root(env).mkdir(parents=True, exist_ok=True)
+    state, seen = SimpleNamespace(), []
+
+    class Hub(BaseHTTPRequestHandler):
+        def do_GET(self):
+            seen.append(self.path)
+            allowed = self.path == "/healthz" or self.headers.get("X-Admin-Token") == admin
+            known = self.path in ("/healthz", "/api/admin/ops/update/receipts")
+            answer = body if self.path != "/healthz" else {"status": "ok"}
+            raw = json.dumps(answer if allowed and known else {"error": "admin token required"}).encode()
+            self.send_response(200 if allowed and known else 403)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.send_header(profile_endpoint.HEADER, state.profile_run)
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def log_message(self, *_args):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Hub)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
+    try:
+        with profile_endpoint.publish(state, env, server.server_address[1]):
+            thread.start()
+            yield seen
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(5)
+
+
+def _update_status(install, name, *flags, admin="synthetic-owner"):
+    out, err = io.StringIO(), io.StringIO()
+    ctx = nerva.Context(environ={"JARVIS_HOME": str(install), "JARVIS_ADMIN_TOKEN": admin}, out=out, err=err)
+    return nerva.main(["-p", name, "update", "status", *flags], context=ctx), out.getvalue(), err.getvalue()
+
+
+def _update_bodies():
+    """What the hub answers in three states, with each record passed through the hub's own filter."""
+    from agents.core.hub_update_apply import _public
+
+    untrusted = {"trust": {"configured": False, "mode": None}, "in_progress": None,
+                 "last_receipt": None, "receipts": []}
+    trust = {"configured": True, "mode": "pinned", "commit": "b" * 40}
+    moving = _public({"id": "111111111111", "kind": "update", "from": "a" * 40, "to": "b" * 40,
+                      "phase": "restarting", "action_needed": "restart Nerva the way it was started"})
+    done = _public({"id": "222222222222", "kind": "update", "from": "a" * 40, "to": "b" * 40,
+                    "phase": "verified", "result": "verified"})
+    broken = _public({"id": "333333333333", "kind": "rollback", "from": "b" * 40, "to": "a" * 40,
+                      "phase": "rollback_incomplete", "result": "rollback_incomplete", "reason": "pip_failed",
+                      "action_needed": "with Nerva stopped, run `pip install -r requirements.lock`"})
+    return {
+        "untrusted": (untrusted, ["trust: none \u2014 every apply is refused (`nerva update trust`)",
+                                  "no update is recorded on this install"]),
+        "in_progress": ({"trust": trust, "in_progress": moving, "last_receipt": None, "receipts": []},
+                        ["trust: pinned \u00b7 " + "b" * 40,
+                         f"in progress: update {'a' * 12} \u2192 {'b' * 12} (restarting)",
+                         "  action needed: restart Nerva the way it was started"]),
+        "finished": ({"trust": trust, "in_progress": None, "last_receipt": done, "receipts": [done]},
+                     ["trust: pinned \u00b7 " + "b" * 40,
+                      f"  222222222222 update   {'a' * 12} \u2192 {'b' * 12} verified"]),
+        "needs_the_owner": ({"trust": trust, "in_progress": None, "last_receipt": broken, "receipts": [done, broken]},
+                            ["trust: pinned \u00b7 " + "b" * 40,
+                             f"  222222222222 update   {'a' * 12} \u2192 {'b' * 12} verified",
+                             f"  333333333333 rollback {'b' * 12} \u2192 {'a' * 12} rollback_incomplete (pip_failed)",
+                             "  action needed: with Nerva stopped, run `pip install -r requirements.lock`"]),
+    }
+
+
+@pytest.mark.parametrize("state", ["untrusted", "in_progress", "finished", "needs_the_owner"])
+def test_update_status_prints_what_the_selected_profiles_hub_answers(tmp_path, state):
+    install = tmp_path / "install"
+    body, lines = _update_bodies()[state]
+    other = {"trust": {"configured": False}, "in_progress": None, "receipts": [], "marker": "house"}
+    with _profile_hub(install, "demo", body) as asked, _profile_hub(install, "house", other) as other_asked:
+        assert _update_status(install, "demo") == (0, "\n".join(lines) + "\n", "")
+        code, out, err = _update_status(install, "demo", "--json")
+        assert (code, json.loads(out), err) == (0, body, "")
+        assert asked.count("/api/admin/ops/update/receipts") == 2
+        assert other_asked == [], "the hub of another profile is not contacted"
+        code, out, _err = _update_status(install, "house", "--json")
+        assert (code, json.loads(out)["marker"]) == (0, "house")
+
+
+def test_update_status_without_the_profiles_hub_or_the_owner_key_says_so_and_fails(tmp_path):
+    install = tmp_path / "install"
+    body, _lines = _update_bodies()["finished"]
+    with _profile_hub(install, "house", body) as house:
+        (tmp_path / "install-profiles" / "demo").mkdir()
+        code, out, err = _update_status(install, "demo")
+        assert (code, out) == (1, "") and "profile" in err
+        assert house == []
+        code, out, err = _update_status(install, "house", admin="wrong")
+        assert (code, out) == (4, "") and "JARVIS_ADMIN_TOKEN" in err

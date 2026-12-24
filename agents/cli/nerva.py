@@ -6202,10 +6202,15 @@ def cmd_update(ns: argparse.Namespace, ctx: Context) -> int:
                     f"{str(flight.get('to'))[:12]} ({flight.get('phase')})")
             if flight.get("action_needed"):
                 ctx.say(f"  action needed: {flight['action_needed']}")
-        for row in (body.get("receipts") or [])[-10:]:
+        rows = (body.get("receipts") or [])[-10:]
+        for row in rows:
             ctx.say(f"  {row.get('id')} {row.get('kind'):<8} {str(row.get('from'))[:12]} → "
                     f"{str(row.get('to'))[:12]} {row.get('result') or row.get('phase')}"
                     + (f" ({row.get('reason')})" if row.get("reason") else ""))
+        if not flight and rows and rows[-1].get("action_needed"):
+            ctx.say(f"  action needed: {rows[-1]['action_needed']}")
+        if not flight and not rows:
+            ctx.say("no update is recorded on this install")
         return EXIT_OK
     if ns.action == "plan":
         query = urlencode({"ref": ns.ref}) if ns.ref else ""
