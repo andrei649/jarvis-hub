@@ -187,6 +187,7 @@ w backup create --plain --label x
 w backup create --encrypt
 r backup list
 r backup verify @backup
+r backup restore-clone @backup --profile tried
 w backup restore @backup --confirm RESTORE
 r kernel explain email.send --title t --payload {} --tier 1 --command ls
 r kernel evidence

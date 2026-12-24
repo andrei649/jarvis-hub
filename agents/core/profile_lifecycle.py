@@ -188,18 +188,23 @@ def _retire(root: Path, record: dict) -> None:
 # ── audit ────────────────────────────────────────────────────────────────────
 
 def _record(environ: Mapping[str, str], action: str, text: str) -> None:
+    record_in(install_root(environ), action, text, of="the default profile")
+
+
+def record_in(root: Path, action: str, text: str, *, of: str = "the new profile") -> None:
+    """One row in the audit log of the profile at *root*."""
     from agents.core.security.audit import AuditKeyMissing, open_offline
     from agents.core.security.types import SecurityEvent, SecurityEventType
 
     try:
-        log = open_offline(str(install_root(environ) / "security" / "audit.db"))
+        log = open_offline(str(root / "security" / "audit.db"))
         with closing(log):
             log.log(SecurityEvent(event_type=SecurityEventType.AUDIT_LOG, timestamp=time.time(),
                                   content_preview=text, action_taken=action))
     except AuditKeyMissing as exc:
         raise ProfileFailed(f"{exc}. Nothing was changed") from exc
     except (OSError, sqlite3.Error) as exc:
-        raise ProfileFailed("the audit log of the default profile cannot be written "
+        raise ProfileFailed(f"the audit log of {of} cannot be written "
                             f"({type(exc).__name__})") from exc
 
 
@@ -463,11 +468,17 @@ def _export(environ: Mapping[str, str], name: str, root: Path, out: Path) -> dic
                 f" (JARVIS_BACKUP_KEY is not set: {backup._SERVICE_ENV})", "")}
 
 
-def import_archive(environ: Mapping[str, str], archive: Path, name: str) -> dict:
+def import_archive(environ: Mapping[str, str], archive: Path, name: str, *,
+                   adapt: Callable[[Path], None] | None = None, plain: bool = False) -> dict:
     """Unpack an encrypted archive as the new profile *name*, or leave nothing behind.
 
     Only an archive the owner's backup key opens is accepted. A profile carries hooks,
-    plugins and keys, so an archive of unknown origin must not become one.
+    plugins and keys, so an archive of unknown origin must not become one; *plain* says that
+    the caller knows where this one comes from.
+
+    *adapt* changes the unpacked profile before it gets its name (``paused_clone``) and writes
+    the audit row itself, in the new profile: what is copied must not change, and that can be
+    the default profile, whose log has the row otherwise.
     """
     _selected(environ)
     base = _base(environ)
@@ -475,15 +486,16 @@ def import_archive(environ: Mapping[str, str], archive: Path, name: str) -> dict
     archive = archive.expanduser()
     if not archive.is_file():
         raise ProfileError(f"there is no such archive: {archive}")
-    if not backup._is_encrypted(archive.name):
+    if not plain and not backup._is_encrypted(archive.name):
         raise ProfileError("only an encrypted archive or a shared profile file can become a profile. Make one with "
                            "`nerva profile export` or `nerva backup create --encrypt`")
     base.mkdir(mode=0o700, parents=True, exist_ok=True)
     with managing(base):
-        return _import(environ, archive, name, require_free(base, name))
+        return _import(environ, archive, name, require_free(base, name), adapt)
 
 
-def _import(environ: Mapping[str, str], archive: Path, name: str, root: Path) -> dict:
+def _import(environ: Mapping[str, str], archive: Path, name: str, root: Path,
+            adapt: Callable[[Path], None] | None) -> dict:
     from agents.core.secrets import SecretStoreError
 
     staging = root.with_name(f".import.{name}.{secrets.token_hex(4)}")
@@ -506,8 +518,11 @@ def _import(environ: Mapping[str, str], archive: Path, name: str, root: Path) ->
         # The id and the stop belong to the installation the archive came from.
         for foreign in (install_identity.ID_FILE, install_identity.LOCK_FILE, estop.SENTINEL_NAME):
             (staging / foreign).unlink(missing_ok=True)
+        if adapt is not None:
+            adapt(staging)
         old_paths = _files_naming(staging, source) if source else []
-        _record(environ, "profile_imported", f"profile {name}: imported, {result['file_count']} files")
+        if adapt is None:
+            _record(environ, "profile_imported", f"profile {name}: imported, {result['file_count']} files")
         retired_marker(root).unlink(missing_ok=True)
         os.rename(staging, root)
     except BaseException:

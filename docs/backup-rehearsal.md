@@ -11,6 +11,26 @@ Use a disposable profile for the first rehearsal. A full backup can contain priv
 
 An owner session, and a browser on the hub's own machine while the hub has no owner credential, download directly. With a custom authentication header, the desktop uses a file picker when available. Otherwise it hands the authorized stream to the active worker for this installation on HTTPS or loopback. Where that worker is missing or cannot take the stream (blocked browser storage, a first load), and on a plain HTTP network address, the desktop asks the hub for a download ticket and the browser fetches the file itself. The ticket opens one archive once within a minute, and ends early if you sign out or the token it was issued to is revoked. It travels in the request body, not the address. An interrupted ticket download cannot be resumed. Choose **Download** again. Over plain HTTP anyone on the network path can copy the encrypted archive and read the owner token or session that travels beside it, so use HTTPS where you can. The request limit for clients without a sign-in (`JARVIS_RATE_LIMIT`) does not refuse any of these downloads. A browser that keeps only the owner token still opens the page itself without it, so a reload can answer `rate limit exceeded` for up to a minute. A signed-in session avoids most of that, because its requests are not counted. The desktop says **requested** because it learns only of a refusal, which replaces the notice when it comes. A start notice alone cannot confirm a completed download.
 
+## Try schedules on a copy of a profile
+
+```sh
+nerva backup list
+nerva backup restore-clone "ARCHIVE_NAME" --profile trial
+nerva profile start trial --port 8140
+```
+
+To copy a named profile, put `-p NAME` after `nerva` in the first two commands. `ARCHIVE_NAME` is a name that `nerva backup list` shows, or the path of an encrypted full archive that your backup key opens. The copy becomes a new profile. A name that is in use is refused, and the profile the archive came from is not changed.
+
+Every job in the copy is paused with the reason `copied for a trial`. The same goes for `/loop` prompts, recurring instructions, scheduled workspace reports, hooks, the agents' own schedules and the board's worker. Tasks that were open are closed there, and messages that waited to be sent are gone. To try one job, resume it: `nerva -p trial jobs resume ID`. The command prints each ID. A job that answers in Telegram fails there and says why, until the copy has a bot or you change where the job delivers.
+
+Use `nerva profile start`. It does not pass on the variables of your shell, so a bot key set there does not reach the copy.
+
+The command prints what it left out, by name and never by value: the channels' keys and allowed ids, wherever they were kept, your owner chat and the named chats, the people who may write to the hub, and account sign-ins such as Google. To let the copy send, give it a test bot of its own. Do not use the bot of the original, because two hubs cannot read one bot.
+
+The rest is as it was. Model keys work and can cost money, saved approvals and MCP servers stay, and so does what your conversations say. Paths into the original's folder in the settings, `.env` and jobs now lead into the copy's, and the command names other files that still have one. Folders outside the profile are shared with the original, so a job that you resume can change files there. The copy's hub still does its own housekeeping and checks of this computer.
+
+`nerva profile delete trial` removes the copy.
+
 ## Rehearse offline
 
 Use the project's Python environment and an isolated staging profile. Check the selected data root and supply the matching decryption material securely. Place a trusted copy under that profile's `backups` directory with its original name. Avoid overwriting an existing file. Replace both placeholders below. Choose a new empty directory outside any live data root.
@@ -21,7 +41,7 @@ python -m agents.core.backup verify "ARCHIVE_NAME"
 python -m agents.core.backup restore "ARCHIVE_NAME" "NEW_EMPTY_DIRECTORY"
 ```
 
-Check the output after each command and stop on a mismatch. Leave overwrite protection on. Before starting any restored copy, isolate network access and review credentials, hooks, scheduled jobs and links to external files. With disposable inputs, open the recovered profile and check the same conversation, continuation, card and search result after startup. Keep the original until the comparison passes.
+Check the output after each command and stop on a mismatch. Leave overwrite protection on. These commands only unpack the files, so jobs in them stay live. To start a copy, use `nerva backup restore-clone` as above. Before you start one that was unpacked here, isolate network access and review credentials, hooks, scheduled jobs and links to external files. With disposable inputs, open the recovered profile and check the same conversation, continuation, card and search result after startup. Keep the original until the comparison passes.
 
 The desktop upload path accepts encrypted archives with a matching key up to 512 MiB. Encryption and decryption hold about 32 MiB of the archive at a time (an encrypted archive made by an older version is read whole). A live desktop restore requires approval and applies on a subsequent startup. It keeps current credentials and hooks by default. Offline extraction can include the archived copies.
 

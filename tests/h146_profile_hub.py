@@ -55,6 +55,8 @@ def main() -> None:
                 # waiting out the 15 to 60 seconds between them.
                 client.portal.call(web.orch.autonomy.tick)
                 client.portal.call(web.orch.jobs.reconcile_scripts)
+            if "held" in ask:
+                client.portal.call(web.orch.jobs.flush_held)     # waits up to 5 minutes by itself
             if "path" in ask:
                 reply = client.request(ask["method"], ask["path"], json=ask.get("body"),
                                        headers={"x-admin-token": "fixture-admin"})

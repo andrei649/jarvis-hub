@@ -659,6 +659,14 @@ def build_parser() -> argparse.ArgumentParser:
     backup_restore.add_argument("--confirm", metavar="RESTORE", default="",
                                 help="with no hub running: type RESTORE to restore in place now")
     backup_restore.add_argument("--json", action="store_true")
+    backup_clone = backup_verbs.add_parser(
+        "restore-clone", help="unpack a snapshot as a new profile to try things on, with every job paused (offline)",
+        description="The profile the snapshot was made from is not changed. In the new one every job is paused, "
+                    "and the channels' keys and the owner's chat are left out. The command says what it left out.")
+    backup_clone.add_argument("name", metavar="ARCHIVE", help="backup file name, or the path of an encrypted one")
+    backup_clone.add_argument("--profile", dest="clone", metavar="NAME", type=_profile_arg, required=True,
+                              help="the new profile's name")
+    backup_clone.add_argument("--json", action="store_true")
     backup_cancel = backup_verbs.add_parser(
         "cancel", help="withdraw a staged restore before it is applied (offline, same data root)")
     backup_cancel.add_argument("--json", action="store_true")
@@ -4904,6 +4912,8 @@ def cmd_backup(ns: argparse.Namespace, ctx: Context) -> int:
     # The hub's keys may live only in its .env; a shell does not have them (H253).
     for problem in bk.load_hub_keys():
         ctx.err.write(f"{problem}\n")
+    if ns.action == "restore-clone":
+        return _backup_clone(ns, ctx)
     root = data_root(normalized(ctx.environ))      # the profile the client selects, in either spelling
     out = bk.default_backup_dir(root)
     if ns.action == "create":
@@ -5024,6 +5034,36 @@ def _not_a_stopped_profile(ctx: Context, name: str, root: Path) -> str | None:
                 f"profile, as after a crash or in a copied folder: {record}\n"
                 f"If no hub runs on this profile, delete that file and run this again\n")
     return None
+
+
+def _backup_clone(ns: argparse.Namespace, ctx: Context) -> int:
+    """SW-05 — a copy to try schedules on, made beside the profile it came from."""
+    from agents.core import paused_clone
+
+    from .profile_bundles import _rows
+    from .profiles import ProfileError, _say_old_paths
+
+    try:
+        done = paused_clone.restore(ctx.environ, ns.name, ns.clone)
+    except ProfileError as exc:
+        ctx.err.write(f"{exc}\n")
+        return EXIT_USAGE
+    except (OSError, RuntimeError) as exc:
+        ctx.err.write(f"no copy was made: {exc}\n")
+        return EXIT_FAILED
+    if ns.json:
+        ctx.dump(done)
+        return EXIT_OK
+    ctx.say(f"made profile {done['name']} from {done['archive']}: {done['data_root']} ({done['files']} files)")
+    _rows(ctx, f'paused, with the reason "{done["reason"]}"', done["paused"])
+    _rows(ctx, "left out", done["left_out"])
+    _rows(ctx, "pointed into the original's folder, and now into the copy's", done["moved"])
+    _rows(ctx, "still there, because the administrator's file sets it for every profile", done["still_there"])
+    ctx.say("Model keys, saved approvals, MCP servers and links to folders outside the profile are as they were.")
+    _say_old_paths(ctx, done)
+    ctx.say(f"start it with: nerva profile start {done['name']} --port PORT")
+    ctx.say(f"then try one job: nerva -p {done['name']} jobs resume ID")
+    return EXIT_OK
 
 
 def _backup_restore(ns: argparse.Namespace, ctx: Context, bk: Any, root: Path) -> int:

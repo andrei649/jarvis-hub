@@ -343,7 +343,7 @@ def test_unpacking_an_archive_never_writes_into_an_existing_folder(install):
 
 def test_only_the_terminal_command_can_move_or_delete_a_profile():
     """No route, tool or job reaches these. One that did would have to cross the Action Kernel."""
-    callers = {"profile_lifecycle": set(), "unpack_new_root": set()}
+    callers = {"profile_lifecycle": set(), "unpack_new_root": set(), "paused_clone": set()}
     for top in ("agents", "scripts", "skills", "services"):
         for path in (REPO / top).rglob("*.py"):
             text = path.read_text(encoding="utf-8", errors="replace")
@@ -351,7 +351,10 @@ def test_only_the_terminal_command_can_move_or_delete_a_profile():
                 if word in text:
                     found.add(path.relative_to(REPO).as_posix())
     # ``profile export --share`` and its import are the same terminal command, in a file of their own
-    assert callers["profile_lifecycle"] == {"agents/cli/profiles.py", "agents/cli/profile_bundles.py"}
+    # and ``backup restore-clone`` makes its copy through one that only that command calls.
+    assert callers["profile_lifecycle"] == {"agents/cli/profiles.py", "agents/cli/profile_bundles.py",
+                                            "agents/core/paused_clone.py"}
+    assert callers["paused_clone"] == {"agents/cli/nerva.py", "agents/core/profile_lifecycle.py"}
     assert callers["unpack_new_root"] == {"agents/core/backup.py", "agents/core/profile_lifecycle.py"}
 
 
