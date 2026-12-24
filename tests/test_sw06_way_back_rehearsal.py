@@ -16,6 +16,7 @@ import subprocess  # nosec B404 - this interpreter with a fixed program
 import sys
 import time
 import urllib.error
+import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -140,6 +141,15 @@ class WayBack:
         assert status == 201, answer
         return session, board
 
+    def many_more_conversations(self) -> None:
+        """As after a few days of use: the short list, which shows the newest 20, no longer has the first one."""
+        for number in range(20):
+            turns = [{"role": "user", "content": f"later {number}", "timestamp": datetime.now(UTC).isoformat()}]
+            status, answer = self.new.request("POST", "/sessions/import", {
+                "source": "claude", "external_id": f"later-{number}", "turns": turns,
+                "request_id": str(uuid.uuid4())})
+            assert status == 201, answer
+
     def lose_a_delivery(self) -> None:
         """The new job, still paused, is run once by hand, and the chat takes the message without answering."""
         self.sink.answer = "drop"
@@ -166,8 +176,8 @@ class WayBack:
             getattr(self, f"step_{number}")(**given)
 
     def step_1(self, session: str, **_) -> None:
-        sessions, new_jobs, old_jobs = self.do(1)
-        assert session in sessions and self.jobs["new"] in new_jobs and self.jobs["old"] in old_jobs
+        sessions, archived, new_jobs, old_jobs = self.do(1)
+        assert session in sessions and session not in archived and self.jobs["new"] in new_jobs and self.jobs["old"] in old_jobs
         state = "paused" if self.ran == [1] else "on"
         assert re.search(rf"^{self.jobs['old']}  {state} ", old_jobs, re.MULTILINE), old_jobs
 
@@ -256,6 +266,7 @@ def test_the_checklist_brings_the_work_back_with_one_message_per_due_time_and_th
 
         # ── the checklist, in its order ──
         session, board = place.work(new, "what only the new one knows")
+        place.many_more_conversations()
         place.lose_a_delivery()
         place.cli("-p", "new", "jobs", "resume", place.jobs["new"])
         place.walk(RIGHT[:4], session=session, board=board, files="first")
