@@ -174,6 +174,9 @@ def card_tool_call(card: dict[str, Any], *, diff: dict[str, Any] | None = None,
             except (TypeError, ValueError):
                 shown = str(args)
             content.append(text_block("```json\n" + safe_block(shown) + "\n```"))
+    payload = card.get("payload")
+    if isinstance(payload, dict) and payload.get("privacy_note"):
+        content.append(text_block("Privacy: " + safe_line(payload["privacy_note"], 600)))
     rollback = card.get("rollback")
     if isinstance(rollback, dict) and rollback.get("description"):
         content.append(text_block("Rollback: " + safe_line(rollback["description"], 400)))

@@ -969,3 +969,7 @@ Native mobile ⬜ has none of this structure and keeps its own tabs. What it lac
 
 **2026-12-24, tool offer cost (H664)** — mobile: frozen, 2026-11-25. The Inspector panel shows about how many
 tokens each offered tool's definition costs, and the whole offer.
+2026-12-24 SW-05 a copy to try schedules on: `nerva backup restore-clone ARCHIVE --profile NAME` makes a new profile with every job paused and without channel keys or the owner chat. Command line only, no route and no screen. mobile: frozen, 2026-11-25
+2026-12-24 local H345 skill sharing: desktop HUD device sync panel and `nerva sync` offer a skill to the owner's other hubs or an organisation's mirror, and review, approve or reject what was offered here. mobile: frozen, 2026-11-25.
+2026-12-24 H155 profile management: the desktop Profiles screen lists and changes the jobs, skills and sessions of any running profile on this computer. mobile: frozen, 2026-11-25.
+2026-12-24 browser run recording: the desktop Operator panel asks for a video of one approved browser run, and lists, plays and deletes the kept ones (`GET /api/browser/recordings`, `GET|DELETE /api/browser/recordings/{name}`). mobile: frozen, 2026-11-25.

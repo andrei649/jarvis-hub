@@ -48,6 +48,11 @@ PROFILE_PREFIX = "nerva-browser-"
 MAX_SNAPSHOT_ELEMENTS = 500
 _BLOCK_LOG_SIZE = 50
 
+RECORDING_FPS = 10
+RECORDING_SIZE = {'width': 800, 'height': 450}
+RECORDING_POLL_SECONDS = 0.5
+RECORDING_STOP_SECONDS = 15.0
+
 
 class PlaywrightDriverError(RuntimeError):
     """Base class for bounded host-driver failures."""
@@ -69,6 +74,10 @@ class PlaywrightOutputTooLarge(PlaywrightDriverError):
     """A browser observation exceeded its configured output budget."""
 
 
+class PlaywrightRecordingFailed(PlaywrightDriverError):
+    """The page's video could not be started, or could not be saved."""
+
+
 class PlaywrightEgressBlocked(PlaywrightDriverError):
     """The bound transport or the request layer refused a URL; ``reason`` is named."""
 
@@ -76,6 +85,41 @@ class PlaywrightEgressBlocked(PlaywrightDriverError):
         self.reason = str(reason)
         self.detail = str(detail or "")
         super().__init__(self.reason if not self.detail else f"{self.reason}: {self.detail}")
+
+
+class _Recording:
+    """One running recorder. It is stopped once, by its size watcher or by the end of the run."""
+
+    def __init__(self, screencast, scratch: Path, stop_bytes: int) -> None:
+        self.screencast, self.scratch, self.stop_bytes = screencast, scratch, stop_bytes
+        self.watcher: asyncio.Task | None = None
+        self.stopping: asyncio.Task | None = None
+
+    async def watch(self) -> None:
+        while True:
+            await asyncio.sleep(RECORDING_POLL_SECONDS)
+            try:
+                size = self.scratch.stat().st_size
+            except OSError:
+                continue                        # not written yet
+            if size >= self.stop_bytes:
+                await self.stop()
+                return
+
+    async def stop(self) -> bool:
+        """Whether the recorder ended and its file was saved. Cancelling a caller does not
+        cancel the save that is under way."""
+        if self.stopping is None:
+            self.stopping = asyncio.create_task(self._stop())
+        return await asyncio.shield(self.stopping)
+
+    async def _stop(self) -> bool:
+        try:
+            await asyncio.wait_for(self.screencast.stop(), RECORDING_STOP_SECONDS)
+            return True
+        except Exception as exc:
+            logger.warning('browser recorder did not save its file (%s)', type(exc).__name__)
+            return False
 
 
 class PlaywrightBrowserDriver:
@@ -152,6 +196,7 @@ class PlaywrightBrowserDriver:
         self._console_truncated = 0
         self._console_epoch = 0
         self._console_page = None
+        self._recording = None
 
     def _clear_console(self) -> None:
         self._console_records.clear()
@@ -581,7 +626,39 @@ class PlaywrightBrowserDriver:
         async with self._start_lock:
             await self._close_resources()
 
+    async def start_recording(self, target: Path, *, stop_bytes: int) -> None:
+        """Film the run's one page with Playwright's own recorder; *target* is written on stop.
+
+        Playwright gives the recorder no size limit, so the scratch file it grows is watched
+        and the recorder is stopped, not the run, once that file reaches *stop_bytes*."""
+        page = await self._ensure_started()
+        self._assert_execution_current()
+        screencast = getattr(page, 'screencast', None)
+        try:
+            await screencast.start(path=target, fps=RECORDING_FPS, size=RECORDING_SIZE)
+            scratch = Path(screencast._impl_obj._artifact._initializer['absolutePath'])
+        except Exception as exc:
+            # Named by type only: the text can hold paths.
+            logger.warning('browser recorder did not start (%s)', type(exc).__name__)
+            raise PlaywrightRecordingFailed('browser recorder did not start') from None
+        self._recording = _Recording(screencast, scratch, int(stop_bytes))
+        self._recording.watcher = asyncio.create_task(self._recording.watch())
+
+    async def finish_recording(self) -> bool:
+        """Stop the recorder and save its file; True when the size limit had stopped it before."""
+        recording, self._recording = self._recording, None
+        if recording is None:
+            raise PlaywrightRecordingFailed('no recording is running')
+        early = recording.stopping is not None
+        recording.watcher.cancel()
+        if not await recording.stop():
+            raise PlaywrightRecordingFailed('browser recording could not be saved')
+        return early
+
     async def _close_resources(self) -> None:
+        if self._recording is not None:         # nobody asked for the file: closing the page ends it
+            self._recording.watcher.cancel()
+            self._recording = None
         if self._console_page is not None:
             remove = getattr(self._console_page, 'remove_listener', None)
             if callable(remove):

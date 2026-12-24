@@ -86,6 +86,45 @@ sources are not fetchable and create no new pins or fetches. Owner HTTP projecti
 is separately bounded to 16,000 bytes. These observations do not provide image vision,
 downloads, JavaScript execution, CDP or a dialog handler.
 
+## Record one run as a video
+
+A one-shot run can be filmed. It is off unless the request says so: tick **Record this run as a
+video** above the plan in Operator (owner only), or send `"record": true` beside `steps`. The box
+clears once the request is queued. A session is refused with `browser_recording_one_run_only`.
+
+The approval card is titled "Run approved browser plan and record it as a video" and carries a
+privacy note: the video shows everything the visited pages display, such as names, messages and text
+typed into them. The note is on the card in the Decision Inbox, the docket's open entry, Telegram,
+`/approve`, `nerva approvals list`, terminal chat and an editor. A run whose card lost the note is
+refused.
+
+What it needs. Playwright films with its own small ffmpeg program. Installing Chrome or
+`requirements-browser.txt` does not bring it, and another ffmpeg on the machine is not used. Nerva does
+not download it: without it the request is refused with `browser_recording_ffmpeg_missing` before any
+card is raised. To add it, run this once in the hub's Python environment. It downloads that helper
+program, not a browser:
+
+```
+python -m playwright install ffmpeg
+```
+
+What you get. The finished run names the file, `browser_recordings/run-<task>-<id>.webm` in the data
+folder, 800×450 at 10 frames a second, without sound. It shows the run's own page, not a window that
+page opened. Operator lists the kept videos; **open** plays one and **delete**, pressed twice, removes
+it. The routes are owner-only: `GET /api/browser/recordings`, and `GET` and `DELETE
+/api/browser/recordings/{name}`. The agent's file tools refuse the folder.
+
+- Size: the recorder is stopped when its file reaches 24 MB, while the run goes on, and the result says
+  so. A file over 32 MB is not kept. At most 20 videos are kept; the next request is refused with
+  `browser_recordings_full` until you delete one. Nothing is deleted for you.
+- A run that fails part way keeps the video up to there. When the approval ends during the run, for
+  example by the kill switch, no video is kept.
+- When the recorder cannot start, no step runs (`browser_recording_unavailable`). When its file cannot be
+  saved, the run's own result stands and says `browser_recording_failed`.
+- While a run goes on, Playwright writes the video in the system's temporary folder and removes it
+  when the browser closes. If the hub is killed in mid-run, a part of it can stay there.
+- A data-folder backup made while a video exists holds a copy, which deleting the video does not remove.
+
 ## Network and cleanup
 
 All DNS answers must pass public policy. The same declared authority pins and
@@ -114,7 +153,7 @@ Canonical integration additionally found an idle-journal assertion race; its set
 cleanup regression and subsequent runtime result are recorded separately.
 
 Vision/dialog tools, CDP/browser_exec, other engines, LAN sidecar,
-owner-profile consent, recording and snapshot spill remain accepted follow-ups.
+owner-profile consent and snapshot spill remain accepted follow-ups.
 The owner-host external-site/headed journey and other platforms retain separate
 acceptance. Low-level driver methods do not make those tools callable.
 

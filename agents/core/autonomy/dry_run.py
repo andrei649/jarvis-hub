@@ -20,7 +20,7 @@ except Exception:  # pragma: no cover - security module always present
 
 # payload keys that describe a concrete, observable effect
 _EFFECT_KEYS = ("target", "url", "to", "recipient", "amount", "command",
-                "path", "file", "channel", "query", "body", "cmd", "service")
+                "path", "file", "channel", "query", "body", "cmd", "service", "privacy_note")
 
 
 def _irreversible_tokens() -> tuple[str, ...]:
@@ -151,6 +151,8 @@ def preview_task(task: Union[dict, object], *, autonomy_level: str | None = None
             # H065: never "reversible" about a task whose own tier says otherwise.
             + f"; {'IRREVERSIBLE' if irreversible or tier >= 2 else 'reversible'}"
             + f"; {'approval required' if requires_approval else 'auto-approvable'}."
+            # What the hub says this request keeps about people, on every card with a summary.
+            + (f" Privacy: {payload['privacy_note']}" if payload.get("privacy_note") else "")
         )
     return {
         "kind": kind,

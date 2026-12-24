@@ -4415,6 +4415,13 @@ function MessageToSend({ task }) {
   );
 }
 
+/** What the hub says this request keeps about people, in view before the decision. */
+function PrivacyNote({ task }) {
+  const text = task.payload?.privacy_note;
+  if (typeof text !== 'string' || !text) return null;
+  return <div role="note" aria-label="Privacy" style={{ ...noteS, margin: '4px 0 8px 12px', color: 'var(--amber)', overflowWrap: 'anywhere' }}>{text}</div>;
+}
+
 export function DecisionInboxPanel() {
   const { d, e, loading, reload } = useApi(DOCKET_FEED_PATH, true, true);  // admin
   useEffect(() => {
@@ -4767,6 +4774,7 @@ export function DecisionInboxPanel() {
           {t.kind === VOICE_COMMAND_KIND && <VoiceCommandCard task={t} />}
           {t.kind === 'memory.forget' && <MemoryApprovalScope task={t} />}
           <MessageToSend task={t} />
+          <PrivacyNote task={t} />
           {t.rollback && <div style={{ margin: '3px 0 7px 12px', fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>
             <div><span style={{ ...LABEL, fontSize: 'var(--n-fs-meta)', color: 'var(--accent-light)' }}>rollback · </span>{t.rollback.description}</div>
             {t.rollback.limitations && <div style={{ color: 'var(--amber)', marginTop: 2 }}>{t.rollback.limitations}</div>}

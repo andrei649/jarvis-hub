@@ -4402,7 +4402,7 @@ def cmd_approvals(ns: argparse.Namespace, ctx: Context) -> int:
         if not pending and not cards:
             ctx.say("no pending approvals")
             return EXIT_OK
-        from .chat_prompts import card_safe, message_lines
+        from .chat_prompts import card_safe, message_lines, privacy_lines
 
         for task in pending:
             flag = "reversible" if task.get("reversible") else "IRREVERSIBLE"
@@ -4412,7 +4412,7 @@ def cmd_approvals(ns: argparse.Namespace, ctx: Context) -> int:
                 f"#{card_safe(task.get('id', '?'))[:20]}  tier {card_safe(task.get('risk_tier', '?'))[:8]}  "
                 f"{flag:12s}  {card_safe(task.get('kind', '?'))[:80]}  — {card_safe(task.get('title', ''))[:400]}"
             )
-            for line in message_lines(task):
+            for line in (*message_lines(task), *privacy_lines(task)):
                 ctx.say(f"  {line}")
             note = _approval_mode_note(task.get("approval_mode"), task.get("asked_under"))
             if note:

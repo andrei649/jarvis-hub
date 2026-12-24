@@ -400,6 +400,13 @@ def message_lines(task: dict) -> list[str]:
     return ["to:", GUTTER + card_safe(to), "message:", *untrusted_lines(text, width=5000, max_lines=5000)]
 
 
+def privacy_lines(task: dict) -> list[str]:
+    """What the hub says this request keeps about people."""
+    payload = task.get("payload")
+    text = payload.get("privacy_note") if isinstance(payload, dict) else None
+    return ["privacy:", GUTTER + _bounded(card_safe(text), 600)] if text else []
+
+
 def render_card(ctx, task: dict) -> None:
     """One approval card. Nerva's own words at column 0; hub and model text card-safe."""
     flag = "reversible" if task.get("reversible") else "IRREVERSIBLE"
@@ -411,6 +418,8 @@ def render_card(ctx, task: dict) -> None:
     _say(ctx, GUTTER + _bounded(card_safe(task.get("title", "")), 400))
     payload = task.get("payload") if isinstance(task.get("payload"), dict) else {}
     for line in message_lines(task) or _payload_summary(payload):
+        _say(ctx, line)
+    for line in privacy_lines(task):
         _say(ctx, line)
     origin = card_safe(task.get("origin", ""))[:40]
     if origin:

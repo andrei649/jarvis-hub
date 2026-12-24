@@ -11,9 +11,11 @@ from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse
 from fastapi.routing import APIRoute
 from pydantic import BaseModel, ConfigDict, Field
 
+from agents.core import browser_recording
 from agents.core.routers._deps import owner_web_principal, user_guard
 from agents.core.routers.integrations_setup import same_origin_write
 from agents.core.security.browser_session import same_origin
@@ -197,7 +199,58 @@ async def browser_task_status(task_id: int):
         reason = outcome.get('reason')
         if type(reason) is str and re.fullmatch('[a-z_]{1,64}', reason):
             result['reason'] = reason
+        recording = _project_recording(outcome.get('recording'))
+        if recording is not None:
+            result['recording'] = recording
     return nocache_json(result)
+
+
+def _project_recording(raw) -> dict | None:
+    """The run's video: its name for the routes below, or why there is none."""
+    if type(raw) is not dict:
+        return None
+    file, reason = raw.get('file'), raw.get('reason')
+    if type(file) is str and type(raw.get('bytes')) is int:
+        return {'file': file.rsplit('/', 1)[-1][:64], 'bytes': raw['bytes'],
+                'stopped_early': raw.get('stopped_early') is True}
+    if type(reason) is str and re.fullmatch('[a-z_]{1,64}', reason):
+        return {'reason': reason}
+    return None
+
+
+@router.get('/api/browser/recordings', dependencies=[Depends(owner_web_principal)])
+async def browser_recordings():
+    """The videos kept in the data folder, and whether the next run can be recorded."""
+    rows = await asyncio.to_thread(browser_recording.recordings)
+    reason = await asyncio.to_thread(browser_recording.unavailable_reason)
+    return nocache_json({'available': not reason, 'reason': reason,
+                         'detail': browser_recording.DETAILS.get(reason, ''),
+                         'privacy_note': browser_recording.PRIVACY_NOTE,
+                         'recordings': rows})
+
+
+@router.get('/api/browser/recordings/{name}', dependencies=[Depends(owner_web_principal)])
+async def browser_recording_open(name: str):
+    path = await asyncio.to_thread(browser_recording.find, name)
+    if path is None:
+        return nocache_json({'reason': 'browser_recording_not_found'}, status_code=404)
+    return FileResponse(path, media_type='video/webm', headers={
+        'Content-Disposition': f'inline; filename="{path.name}"',
+        'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'no-store'})
+
+
+@router.delete('/api/browser/recordings/{name}',
+               dependencies=[Depends(owner_web_principal), Depends(same_origin_write)])
+async def browser_recording_delete(name: str, request: Request):
+    if not same_origin(request):
+        return nocache_json({'reason': 'same_origin_required'}, status_code=403)
+    try:
+        deleted = await asyncio.to_thread(browser_recording.delete, name)
+    except OSError:
+        return nocache_json({'reason': 'browser_recording_in_use'}, status_code=409)
+    if not deleted:
+        return nocache_json({'reason': 'browser_recording_not_found'}, status_code=404)
+    return nocache_json({'deleted': True})
 
 
 @router.post('/api/browser/sessions/{session_id}/close', dependencies=[Depends(owner_web_principal)])

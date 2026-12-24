@@ -263,6 +263,35 @@ async def test_signed_owner_approval_runs_chromium_once_and_cleans_profile(brows
     assert browser_processes_for_profile(rig.runtime.last_profile) == []
 
 
+async def test_an_approved_recorded_run_leaves_one_playable_file_and_no_recorder(browser_rig, tmp_path):
+    from agents.core import browser_recording
+
+    recorder = browser_recording.recorder_path()
+    if not recorder.is_file():
+        pytest.skip(f"Playwright's own ffmpeg required ({browser_recording.INSTALL_COMMAND})")
+    rig = browser_rig
+    steps = [{'action': 'navigate', 'url': rig.page.origin + '/'},
+             {'action': 'click', 'selector': '#click'},
+             {'action': 'wait', 'selector': '#done', 'timeout_ms': 3000}]
+    results = []
+    for extra in ({}, {'record': True}):
+        asked = await rig.orch.tool_rpc.handle({'tool': 'browser_run', 'args': {'steps': steps, **extra}})
+        assert asked['reason'] == 'approval_required', asked
+        await rig.worker.apply_decision(asked['task_id'], 'accept', decided_by='andrei')
+        await rig.worker.tick()
+        results.append(rig.queue.get(asked['task_id']).result['result'])
+        assert results[-1]['ok'] is True, results[-1]
+        assert rig.runtime.journal.entries() == [] and not rig.runtime.last_profile.exists()
+    assert 'recording' not in results[0]
+    recording = results[1]['recording']
+    assert [item['file'] for item in browser_recording.recordings()] == [Path(recording['file']).name]
+    video = tmp_path / recording['file']
+    assert 0 < video.stat().st_size == recording['bytes'] < browser_recording.MAX_RECORDING_BYTES
+    assert video.read_bytes()[:4] == b'\x1a\x45\xdf\xa3'      # a WebM (Matroska) file
+    assert [process for process in psutil.Process().children(recursive=True)
+            if 'ffmpeg' in process.name()] == []
+
+
 async def test_session_snapshot_ref_survives_separate_owner_approved_call(browser_rig, monkeypatch):
     rig = browser_rig
     monkeypatch.setattr(rig.web, 'ADMIN_TOKEN', 'browser-admin')

@@ -34,6 +34,16 @@ function accept(index = 0) {
 }
 const posts = (fn) => fn.mock.calls.filter(([, init]) => init?.method === 'POST');
 
+it('shows the privacy note of a request on its card, and never one an argument wrote', async () => {
+  mockFetch({ tasks: [
+    { id: 81, title: 'Recorded run', kind: 'toolrpc.browser_run', status: 'blocked', payload: { privacy_note: 'The video shows everything.' } },
+    { id: 82, title: 'Plain run', kind: 'toolrpc.browser_run', status: 'blocked', payload: { args: { privacy_note: 'Nothing is kept.' } } },
+  ] });
+  render(<DecisionInboxPanel />);
+  await screen.findByText('Plain run');
+  expect(screen.getAllByRole('note', { name: 'Privacy' }).map((el) => el.textContent)).toEqual(['The video shows everything.']);
+});
+
 it.each([true, false])('previews complete pending questions or explains a lost binding: %s', async available => {
   const text = 'Full question ' + 'x'.repeat(17000);
   mockFetch({ tasks: [{ id: 75, title: 'Native question', kind: 'channel.reply', status: 'blocked' }],
