@@ -213,6 +213,60 @@ export function refusalReason(err: any, fallback = ''): string {
   if (fallback) return fallback;
   return err && err.status ? String(err.status) : 'error';
 }
+
+/** *secret* as it stands and as a refusal could carry it: JSON-escaped, URL-encoded, hex, and
+    base64 at each of the three places it can start inside a longer encoded text. */
+function writtenAs(secret: string): string[] {
+  const json = JSON.stringify(secret).slice(1, -1);
+  const out = [secret, json, json.replace(/[^\x20-\x7e]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'))];
+  try { out.push(encodeURIComponent(secret)); } catch { /* half a character: it has no URL form */ }
+  const bytes = Array.from(new TextEncoder().encode(secret));
+  const encoded = [bytes.map((b) => b.toString(16).padStart(2, '0')).join('')];
+  const raw = bytes.map((b) => String.fromCharCode(b)).join('');
+  for (const pad of [0, 1, 2]) encoded.push(btoa('\0'.repeat(pad) + raw).slice(pad && pad + 1).replace(/=+$/, ''));
+  // An encoding of one or two characters would match any sentence.
+  return [...out, ...encoded.filter((e) => e.length >= 4)];
+}
+
+/** True when *text* repeats a piece of *secret*: six characters in a row, or all of a shorter
+    one, in any letter case and in any form `writtenAs` lists. A copy in another form (reversed,
+    hashed) is not recognised; the hub's secret route answers with fixed texts and sends none. */
+function repeats(text: string, secret: string): boolean {
+  if (!secret) return false;
+  const said = text.toLowerCase();
+  const plain = said.replace(/-/g, '+').replace(/_/g, '/');      // base64 in its URL alphabet
+  return writtenAs(secret).some((form) => {
+    const shape = form.toLowerCase();
+    const n = Math.min(6, shape.length);
+    for (let i = 0; i + n <= said.length; i++) {
+      if (shape.includes(said.slice(i, i + n)) || shape.includes(plain.slice(i, i + n))) return true;
+    }
+    return false;
+  });
+}
+
+/** The sentence a form shows when its request did not go through: what was not done, the hub's
+    own reason and the status. With no status no answer came back, so a write may or may not have
+    happened and the sentence says that. *hide* is a value that must never be printed (a secret
+    just typed): a reason that repeats it is replaced by the status alone. */
+export function notDone(what: string, err: any, { read = false, hide = '' } = {}): string {
+  const status = Number(err?.status) || 0;
+  if (!status) return read ? `${what} · no answer from the hub` : 'no answer from the hub · reload to see whether it went through';
+  const { error, detail } = (err.body && typeof err.body === 'object' ? err.body : {}) as any;
+  // FastAPI's validation list repeats the input; only its messages are for a person.
+  const said = Array.isArray(detail) ? detail.map((d) => d?.msg).filter((m) => typeof m === 'string').join('; ')
+    : error === 'managed' && typeof detail === 'string' ? detail
+    : refusalReason(err, 'refused by the hub');
+  const reason = !said || repeats(said, hide) ? 'refused by the hub' : said;
+  return `${what} · ${reason} (${status})`;
+}
+
+/** What a form last did, in its card: a refusal is an alert, a success a status. */
+export type Said = { text: string; bad?: boolean; of?: string } | null;
+export function SaidLine({ said }: { said: Said }) {
+  if (!said) return null;
+  return <div role={said.bad ? 'alert' : 'status'} style={{ ...note, marginTop: 6, overflowWrap: 'anywhere', color: said.bad ? 'var(--red)' : 'var(--green)' }}>{said.text}</div>;
+}
 /* Inputs, selects and textareas: the same values as kit.css `.n-field` (`.n-input`,
    `.n-textarea`), as objects because over 300 call sites spread them (`{ ...inpS, width: 70 }`).
    A control is the theme's 36px control on the field fill (--n-field-bg: the raised sheet by

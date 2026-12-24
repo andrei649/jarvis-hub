@@ -67,6 +67,9 @@ async def list_data_spaces():
 
 @router.post("/api/memory/spaces", dependencies=[Depends(admin_guard)])
 async def define_data_space(body: DefineSpaceBody):
+    if "/" in body.name or body.name.strip() in (".", ".."):
+        # DELETE names the space in one path segment, so it could never be removed.
+        return nocache_json({"error": "a space name cannot contain / or be . or .."}, status_code=400)
     try:
         return nocache_json(_data_spaces_store().define_space(body.name, body.sources))
     except ValueError:
@@ -76,7 +79,9 @@ async def define_data_space(body: DefineSpaceBody):
 @router.delete("/api/memory/spaces/{name}", dependencies=[Depends(admin_guard)])
 async def delete_data_space(name: str):
     ok = _data_spaces_store().delete_space(name)
-    return nocache_json({"ok": ok}, status_code=200 if ok else 404)
+    if not ok:
+        return nocache_json({"ok": False, "error": "space not found"}, status_code=404)
+    return nocache_json({"ok": True})
 
 
 @router.post("/api/memory/spaces/assign", dependencies=[Depends(admin_guard)])

@@ -101,7 +101,7 @@ import { UsagePanel } from './panels/usage';
    figures in a column); messages, notes, errors and hints take the kit's `note` (the label
    step in the interface face). It is imported as `noteS` because fourteen panels below keep a
    local `note` of their own, which would shadow the style. */
-import { useApi, arr, mono, note as noteS, asLive, PanelChip, Card, State, Row, Tag, Btn, act, actA, refusalReason, inpS, taS, codeS, Json } from './panel-kit';
+import { useApi, arr, mono, note as noteS, asLive, PanelChip, Card, State, Row, Tag, Btn, act, actA, refusalReason, notDone, SaidLine, type Said, inpS, taS, codeS, Json } from './panel-kit';
 /* IDENT: an identifier inside a label (a room id), mono in its own case and spacing whatever
    the label voice does to the words around it. */
 import { IDENT, LABEL, MONO } from './theme/type';
@@ -495,7 +495,7 @@ export function MemoryEvalPanel() {
   );
 }
 export function DataSpacesPanel() {
-  const { d, e, loading, reload } = useApi('/api/memory/spaces');
+  const { d, e, loading, reload } = useApi('/api/memory/spaces', true, true);
   const spaces = arr(d, 'spaces');
   const assignments = d?.assignments || {};
   const assignmentRows = Object.entries(assignments).flatMap(([agent, names]: any) =>
@@ -504,23 +504,34 @@ export function DataSpacesPanel() {
   const spaceName = (s) => s?.name || s?.space || s;
   const [name, setName] = useState(''); const [src, setSrc] = useState('');
   const [agent, setAgent] = useState(''); const [assignSpace, setAssignSpace] = useState('');
-  const [msg, setMsg] = useState('');
+  const [said, setSaid] = useState<Said>(null);
+  const refused = (what) => (err) => setSaid({ bad: true, text: notDone(what, err) });
   const inp = { background: 'var(--surface)', color: 'var(--ink)', border: '1px solid var(--panel-line)', borderRadius: 4, padding: 5, ...mono, fontSize: 'var(--n-fs-meta)', flex: 1 };
-  const create = () => { if (!name.trim()) return; apiPost('/api/memory/spaces', { name: name.trim(), sources: src.split(',').map((s) => s.trim()).filter(Boolean) }, { admin: true }).then(() => { setName(''); setSrc(''); reload(); }).catch(() => {}); };
+  const create = () => {
+    const sp = name.trim();
+    if (!sp) { setSaid({ bad: true, text: 'not created · a space name is needed' }); return; }
+    apiPost('/api/memory/spaces', { name: sp, sources: src.split(',').map((s) => s.trim()).filter(Boolean) }, { admin: true })
+      // Emptied only if untouched since: what was typed while the hub answered stays.
+      .then(() => { setSaid({ text: `space ${sp} saved` }); setName((v) => v === name ? '' : v); setSrc((v) => v === src ? '' : v); reload(); })
+      .catch(refused(`space ${sp} not created`));
+  };
+  const remove = (sp) => apiDelete('/api/memory/spaces/' + encodeURIComponent(sp), { admin: true })
+    .then(() => { setSaid({ text: `space ${sp} deleted` }); reload(); })
+    .catch(refused(`space ${sp} not deleted`));
   const assign = () => {
     const a = agent.trim(); const sp = assignSpace.trim();
     if (!a || !sp) return;
     apiPost('/api/memory/spaces/assign', { agent: a, space: sp }, { admin: true })
-      .then(() => { setMsg(`${a} -> ${sp}`); reload(); })
-      .catch(() => setMsg('assign failed'));
+      .then(() => { setSaid({ text: `${a} -> ${sp}` }); reload(); })
+      .catch(refused(`${a} not assigned`));
   };
   const unassign = (a, sp) => apiPost('/api/memory/spaces/unassign', { agent: a, space: sp }, { admin: true })
-    .then(() => { setMsg(`${a} unrestricted from ${sp}`); reload(); })
-    .catch(() => setMsg('unassign failed'));
+    .then(() => { setSaid({ text: `${a} unrestricted from ${sp}` }); reload(); })
+    .catch(refused(`${a} not unassigned`));
   const optionSpaces = spaces.map(spaceName).filter(Boolean);
   return <Card title="DATA SPACES" live={asLive(d)} sub={spaces.length} onReload={reload}>
     <State e={e} loading={loading} n={spaces.length} />
-    {spaces.slice(0, 12).map((s, i) => <Row key={i}><span style={{ ...mono, color: 'var(--accent-light)' }}>{spaceName(s)}</span><span style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>{(s.sources || s.categories || []).join?.(', ')}</span><Btn onClick={() => apiDelete('/api/memory/spaces/' + spaceName(s), { admin: true }).then(reload).catch(() => {})}>✕</Btn></Row>)}
+    {spaces.slice(0, 12).map((s, i) => <Row key={i}><span style={{ ...mono, color: 'var(--accent-light)' }}>{spaceName(s)}</span><span style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>{(s.sources || s.categories || []).join?.(', ')}</span><Btn onClick={() => remove(spaceName(s))}>✕</Btn></Row>)}
     {assignmentRows.length > 0 && <div style={{ marginTop: 8 }}>
       <div style={{ ...LABEL, color: 'var(--ink-2)', fontSize: 'var(--n-fs-meta)', marginBottom: 4 }}>ASSIGNMENTS</div>
       {assignmentRows.slice(0, 16).map((r, i) => <Row key={`${r.agent}:${r.space}:${i}`}>
@@ -542,7 +553,7 @@ export function DataSpacesPanel() {
       </select>
       <button className="tool-btn" onClick={assign}>assign</button>
     </div>
-    {msg && <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--accent-light)', marginTop: 6 }}>{msg}</div>}
+    <SaidLine said={said} />
     <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginTop: 6 }}>per-agent read scope (H10.26) · default-open</div>
   </Card>;
 }
@@ -1003,19 +1014,30 @@ function InjectionScanPanel() {
   </Card>;
 }
 function SecretsPanel() {
-  const { d, e, loading, reload } = useApi('/api/secrets/broker');
+  const { d, e, loading, reload } = useApi('/api/secrets/broker', true, true);
   const names = arr(d, 'names', 'secrets');
   const [nm, setNm] = useState(''); const [vl, setVl] = useState('');
   const inp = { background: 'var(--surface)', color: 'var(--ink)', border: '1px solid var(--panel-line)', borderRadius: 4, padding: 5, ...mono, fontSize: 'var(--n-fs-meta)' };
-  const store = () => { if (!nm.trim()) return; apiPost('/api/secrets/broker', { name: nm.trim(), value: vl }, { admin: true }).then(() => { setNm(''); setVl(''); reload(); }).catch(() => {}); };
+  const [said, setSaid] = useState<Said>(null);
+  const store = () => {
+    const name = nm.trim();
+    if (!name || !vl) { setSaid({ bad: true, text: `not stored · a ${name ? 'value' : 'name'} is needed` }); return; }
+    apiPost('/api/secrets/broker', { name, value: vl }, { admin: true })
+      .then(() => { setSaid({ text: 'stored ' + name }); setNm((v) => v === nm ? '' : v); setVl((v) => v === vl ? '' : v); reload(); })
+      .catch((err) => setSaid({ bad: true, text: notDone('not stored', err, { hide: vl }) }));
+  };
+  const remove = (name) => apiDelete('/api/secrets/broker/' + encodeURIComponent(name), { admin: true })
+    .then(() => { setSaid({ text: name + ' deleted' }); reload(); })
+    .catch((err) => setSaid({ bad: true, text: notDone(name + ' not deleted', err) }));
   return <Card title="SECRET BROKER" live={asLive(d)} sub={names.length} onReload={reload}>
     <State e={e} loading={loading} n={names.length} />
-    {names.slice(0, 12).map((n, i) => <Row key={i}><span style={mono}>{n.name || n}</span><Btn onClick={() => apiDelete('/api/secrets/broker/' + (n.name || n), { admin: true }).then(reload).catch(() => {})}>✕</Btn></Row>)}
+    {names.slice(0, 12).map((n, i) => <Row key={i}><span style={mono}>{n.name || n}</span><Btn onClick={() => remove(n.name || n)}>✕</Btn></Row>)}
     <div style={{ display: 'flex', gap: 6, marginTop: 8 }}>
       <input value={nm} onChange={(ev) => setNm(ev.target.value)} placeholder="NAME" style={{ ...inp, flex: '0 0 38%' }} />
-      <input value={vl} onChange={(ev) => setVl(ev.target.value)} placeholder="value" type="password" style={{ ...inp, flex: 1 }} />
+      <input value={vl} onChange={(ev) => setVl(ev.target.value)} placeholder="value" type="password" autoComplete="new-password" style={{ ...inp, flex: 1 }} />
       <button className="tool-btn" onClick={store}>store</button>
     </div>
+    <SaidLine said={said} />
     <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginTop: 6 }}>just-in-time {'{{secret:NAME}}'} injection at approval time</div>
   </Card>;
 }
@@ -3792,29 +3814,44 @@ export function SettingsPanel() {
 }
 function PromptsPanel() {
   const [agent, setAgent] = useState('jarvis');
-  const { d, e, loading, reload } = useApi('/api/admin/prompts/' + agent + '/history', true, true);
+  const { d, e, loading, reload } = useApi('/api/admin/prompts/' + encodeURIComponent(agent) + '/history', true, true);
   const vers = arr(d, 'history', 'versions');
   const [pick, setPick] = useState([]);          // up to 2 selected versions → [A, B]
   const [diff, setDiff] = useState(null);
   const [ab, setAb] = useState(null);
   const [edit, setEdit] = useState(null);        // { version, content, message }
   const [preview, setPreview] = useState(null);
-  const [note, setNote] = useState('');
+  const [said, setSaid] = useState<Said>(null);
   const a = pick[0], b = pick[1];
-  const base = '/api/admin/prompts/' + agent;
+  const base = '/api/admin/prompts/' + encodeURIComponent(agent);
+  // What was read for another agent than the one picked now is dropped; what a write did is said
+  // with that agent's name.
+  const shown = useRef(agent); shown.current = agent;
+  const here = (fn) => (r) => { if (shown.current === agent) fn(r); };
+  const say = (text, bad = false) => setSaid(shown.current === agent ? { bad, text } : { bad, text: `${agent}: ${text}`, of: agent });
+  const unread = (what) => here((err) => setSaid({ bad: true, text: notDone(what, err, { read: true }) }));
+  const refused = (what) => (err) => say(notDone(what, err), true);
+  const drafts = useRef(new Map());              // agent -> the edit left open when another was picked
   const inp = { background: 'var(--surface)', color: 'var(--ink)', border: '1px solid var(--panel-line)', borderRadius: 4, padding: 5, ...mono, fontSize: 'var(--n-fs-meta)' };
 
-  const onAgent = (v) => { setAgent(v); setPick([]); setDiff(null); setAb(null); setEdit(null); setPreview(null); setNote(''); };
+  const onAgent = (v) => { drafts.current.set(agent, edit); setAgent(v); setPick([]); setDiff(null); setAb(null); setEdit(drafts.current.get(v) || null); setPreview(null);
+    // A line that names its agent stays until the next action: it may land between two keys.
+    setSaid((line) => line?.of ? line : null); };
   const toggle = (vn) => setPick((p) => p.includes(vn) ? p.filter((x) => x !== vn) : [...p, vn].slice(-2));
-  const loadAB = () => apiGet(base + '/ab', { admin: true }).then((r: any) => setAb(r.ab || null)).catch(() => setAb(null));
-  const doDiff = () => { if (a == null || b == null) return; setDiff('…'); apiGet(`${base}/diff?a=${a}&b=${b}`, { admin: true }).then((r: any) => setDiff(r.diff ?? '')).catch(() => setDiff(null)); };
-  const doAB = () => { if (a == null || b == null) return; apiPost(`${base}/ab`, { a, b, split: 0.5 }, { admin: true }).then(loadAB).catch(() => {}); };
-  const rollback = (vn) => apiPost(`${base}/rollback`, { version: vn }, { admin: true }).then((r: any) => { setNote('rolled back to v' + vn + (r?.live ? ' · live' : '')); reload(); }).catch((err: any) => setNote(refusalText(err)));
-  const loadEdit = (vn) => apiGet(`${base}/version/${vn}`, { admin: true }).then((v: any) => { setEdit({ version: vn, content: v.content || '', message: '' }); setPreview(null); }).catch(() => {});
-  const doPreview = () => { if (!edit) return; apiPost(`${base}/preview`, { proposed: edit.content }, { admin: true }).then(setPreview).catch(() => {}); };
-  const doCommit = () => { if (!edit) return; apiPost(`${base}/commit`, { content: edit.content, message: edit.message || ('edit of v' + edit.version) }, { admin: true }).then((r: any) => { setNote('committed v' + (r.version?.version ?? '?')); setEdit(null); setPreview(null); setPick([]); reload(); }).catch(() => {}); };
+  const loadAB = () => apiGet(base + '/ab', { admin: true }).then(here((r: any) => setAb(r.ab || null))).catch(here(() => setAb(null)));
+  const doDiff = () => { if (a == null || b == null) return; setDiff('…'); apiGet(`${base}/diff?a=${a}&b=${b}`, { admin: true }).then(here((r: any) => { setDiff(r.diff ?? ''); setSaid(null); })).catch(here((err) => { setDiff(null); unread('no diff')(err); })); };
+  const doAB = () => { if (a == null || b == null) return; apiPost(`${base}/ab`, { a, b, split: 0.5 }, { admin: true }).then(() => { say(`A/B started · v${a} vs v${b}`); here(loadAB)(null); }).catch(refused('A/B not started')); };
+  const rollback = (vn) => apiPost(`${base}/rollback`, { version: vn }, { admin: true }).then((r: any) => { say('rolled back to v' + vn + (r?.live ? ' · live' : '')); here(reload)(null); }).catch((err: any) => say(refusalText(err), true));
+  const loadEdit = (vn) => apiGet(`${base}/version/${vn}`, { admin: true }).then(here((v: any) => { setEdit({ version: vn, content: v.content || '', message: '' }); setPreview(null); setSaid(null); })).catch(unread(`v${vn} not opened`));
+  const doPreview = () => { if (!edit) return; apiPost(`${base}/preview`, { proposed: edit.content }, { admin: true }).then(here((r) => { setPreview(r); setSaid(null); })).catch(unread('no preview')); };
+  // Closed only if untouched since it was sent: what was typed while the hub answered stays.
+  const closeEdit = (saved) => {
+    if (shown.current !== agent) { if (drafts.current.get(agent) === saved) drafts.current.delete(agent); return; }
+    setEdit((cur) => cur === saved ? null : cur); setPreview(null); setPick([]); reload();
+  };
+  const doCommit = () => { if (!edit) return; apiPost(`${base}/commit`, { content: edit.content, message: edit.message || ('edit of v' + edit.version) }, { admin: true }).then((r: any) => { say('committed v' + (r.version?.version ?? '?')); closeEdit(edit); }).catch(refused('not committed')); };
   // H156: apply = a new version AND the live persona (the agent's next turn uses it).
-  const doApply = () => { if (!edit) return; apiPut('/api/admin/agents/' + encodeURIComponent(agent) + '/soul', { content: edit.content, message: edit.message || ('edit of v' + edit.version) }, { admin: true }).then((r: any) => { setNote('applied v' + (r.version?.version ?? '?') + ' · live'); setEdit(null); setPreview(null); setPick([]); reload(); }).catch((err: any) => setNote(refusalText(err))); };
+  const doApply = () => { if (!edit) return; apiPut('/api/admin/agents/' + encodeURIComponent(agent) + '/soul', { content: edit.content, message: edit.message || ('edit of v' + edit.version) }, { admin: true }).then((r: any) => { say('applied v' + (r.version?.version ?? '?') + ' · live'); closeEdit(edit); }).catch((err: any) => say(refusalText(err), true)); };
 
   useEffect(() => { loadAB(); }, [agent]); // eslint-disable-line
 
@@ -3838,8 +3875,8 @@ function PromptsPanel() {
     <div style={{ display: 'flex', gap: 6, marginTop: 8, alignItems: 'center', flexWrap: 'wrap' }}>
       <button className="tool-btn" onClick={doDiff} disabled={a == null || b == null}>diff {a ?? '·'}↔{b ?? '·'}</button>
       <button className="tool-btn" onClick={doAB} disabled={a == null || b == null}>A/B {a ?? '·'}↔{b ?? '·'}</button>
-      {note && <span style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--green)' }}>{note}</span>}
     </div>
+    <SaidLine said={said} />
     {diff != null && <DiffView text={diff === '…' ? '' : diff} />}
     {ab && <div style={{ ...noteS, fontSize: 'var(--n-fs-meta)', marginTop: 8, padding: 8, background: 'var(--surface)', border: '1px solid var(--panel-line)', borderRadius: 4 }}>
       <div style={{ color: 'var(--ink-2)' }}>A/B · v{ab.a} vs v{ab.b} · split {Math.round((ab.split ?? 0.5) * 100)}% → B</div>

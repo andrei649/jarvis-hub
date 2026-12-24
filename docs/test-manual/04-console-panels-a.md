@@ -202,10 +202,10 @@ state of the RTX box — the *entire* pass criterion is that they say so plainly
 | ID | Panel · endpoint (tier) | Do | Expect | Fail | Auto |
 |----|--------------------------|----|--------|------|------|
 | PNL-047 | DataSpaces · `GET /api/memory/spaces` (**admin**) | Read the card on a fresh install | Sub `0`; body `nothing yet`; footer `per-agent read scope (H10.26) · default-open` | MINOR | ✅`tests/test_data_spaces_h10_26.py`, ✅`frontend/src/test/gap-panels.test.tsx` |
-| PNL-048 | DataSpaces create | Type name `qa-space`, sources `preferences, health`, click `+ add`, then `↻` | Row `qa-space` with `preferences, health` beside it; inputs cleared. Empty name → button does nothing (`gap.tsx:222`) | MAJOR | ✅same |
+| PNL-048 | DataSpaces create | Type name `qa-space`, sources `preferences, health`, click `+ add`, then `↻` | Row `qa-space` with `preferences, health` beside it; status `space qa-space saved`; inputs cleared. Empty name → `not created · a space name is needed`; a refusal says why and keeps both inputs | MAJOR | ✅`frontend/src/test/console-forms.test.tsx` |
 | PNL-049 | DataSpaces assign | Type agent `gecko`, pick `qa-space` in the `space to assign` select, click `assign` | Message `gecko -> qa-space`; an `ASSIGNMENTS` block appears with row `gecko` + accent tag `qa-space` + an `unassign` button | MAJOR | ✅same |
 | PNL-050 | DataSpaces scope really bites | `curl -s "127.0.0.1:8080/api/memory/profile?agent=gecko"` vs `…/api/memory/profile` | The scoped read returns **only** the assigned categories; unscoped returns everything. A scoped read that still returns everything is a governance failure | MAJOR | ✅`tests/test_data_spaces_h10_26.py` |
-| PNL-051 | DataSpaces unassign + delete | Click `unassign`, `↻`; then click the row's `✕` | `gecko unrestricted from qa-space`; the assignment row disappears; `✕` removes the space (404 → nothing visibly changes, see §04.Y) | MINOR | ✅same |
+| PNL-051 | DataSpaces unassign + delete | Click `unassign`, `↻`; then click the row's `✕` | `gecko unrestricted from qa-space`; the assignment row disappears; `✕` removes the space (404 → `space qa-space not deleted · space not found (404)`) | MINOR | ✅same |
 | PNL-052 | LocalDocs · `GET /api/local-docs` (open) | Read the card | Sub is the last index summary or `0`; with no configured folders, `nothing yet` | MINOR | ✅`tests/test_h12_2_local_docs.py` |
 | PNL-053 | LocalDocs folder list — **known gap** | Configure `local_docs.folders` (Admin → settings), `↻` | The endpoint returns the keys under `available` (`onboarding.py:38`) but the panel reads `folders`/`keys` (`gap.tsx:264`) → the list stays empty. Record as a rendering gap, **not** as a fabrication | MAJOR | ✅backend, ❌frontend |
 | PNL-054 | LocalDocs index button | With a folder key visible (or via curl `POST /api/local-docs/index {"key":"<k>"}`) | 200 with an index summary; an unknown key → 404 `unknown folder key '<k>'` + the `available` list. Never a filesystem path echoed from the request | MAJOR | ✅`tests/test_h12_2_local_docs.py` |
@@ -314,7 +314,7 @@ expanded treatment: Kill-Switch (regression **R7**), Network Monitor (the local-
 - **Evidence:** both curl outputs, the card screenshot, and (if run) the OS-level capture.
 
 #### PNL-075 — the Secret Broker is the ground truth for "I saved your credential"  👁🤖
-- **Surface:** `SECRET BROKER` — `GET/POST /api/secrets/broker`, `DELETE /api/secrets/broker/{name}` · **Tier:** **admin** (all three) · **Auto:** ✅`tests/test_h15_4_secret_broker.py` · ❌ no frontend test
+- **Surface:** `SECRET BROKER` — `GET/POST /api/secrets/broker`, `DELETE /api/secrets/broker/{name}` · **Tier:** **admin** (all three) · **Auto:** ✅`tests/test_h15_4_secret_broker.py`, ✅`frontend/src/test/console-forms.test.tsx`
 - **Why it matters:** run 1's fourth fabrication instance — pasting a fake API key into chat drew *"It has
   been logged in your secure credentials"* while this panel showed zero entries before and after.
 - **Steps:** 1) Read the card, note the sub count (fresh install: `0`, body `nothing yet`).
