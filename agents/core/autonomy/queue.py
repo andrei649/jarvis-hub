@@ -5641,8 +5641,12 @@ class TaskQueue:
     def list(
         self, status: Optional[str] = None, origin: Optional[str] = None, limit: int = 100,
         *, kind: Optional[str] = None, include_learning_proposals: bool = False,
+        updated_since: Optional[str] = None,
     ) -> list[Task]:
         clauses, params = [], []
+        if updated_since is not None:   # ISO text in UTC, the form _now() stores
+            clauses.append("updated_at>=?")
+            params.append(updated_since)
         if status == "blocked" and include_learning_proposals:
             marks = ",".join("?" for _ in LEARNING_PROPOSAL_KINDS)
             clauses.append(f"(status='blocked' OR (status='proposed' AND kind IN ({marks})))")
@@ -5660,7 +5664,7 @@ class TaskQueue:
         params.append(limit)
         with self._lock:
             rows = self._conn.execute(
-                # `where` contains only fixed status/origin/kind clauses above.
+                # `where` contains only the fixed clauses above.
                 f"SELECT * FROM tasks {where} ORDER BY id DESC LIMIT ?",  # nosec B608
                 params,
             ).fetchall()

@@ -22,7 +22,7 @@ _JOB_OPTIONS = ("repeat", "reasoning_effort", "continuity", "enabled_toolsets")
 #: Options that make a job a machine's own: a file it runs, a folder or a page it watches.
 _BOUND_OPTIONS = ("script", "monitor_script", "monitor_url", "workdir", "no_agent")
 _ACTION_KEYS = {"remind": {"type", "message", "channel", "urgent"},
-                "ask": {"type", "prompt", "agent", "deliver", "urgent"},
+                "ask": {"type", "prompt", "agent", "deliver", "urgent", "snapshot"},
                 "brief": {"type", "kind", "urgent"}}
 _TEXT_FIELDS = ("slug", "name", "description", "icon", "color")
 _AGENT_FIELDS = ("created", "name", "tier", "archetype", "status")

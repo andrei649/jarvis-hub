@@ -70,7 +70,11 @@ EXTRA_BLUEPRINTS = [
         "Weekly review",
         "every friday at 17:00",
         [text("focus", "Review focus", "completed work and open commitments")],
-        "Prepare a weekly review of {focus}: outcomes, blockers, unfinished commitments and suggested next steps.",
+        "Prepare a weekly review of {focus}. The task snapshot below is the record of my task board and approval "
+        "queue for the last seven days. Cover in this order: what was completed, what is carried over from before "
+        "the week, what is blocked and why, and the next actions, starting with the few that matter most. Never "
+        "list completed work as carried over. Name what the snapshot says could not be read or listed. Only "
+        "recommend: change no task.",
     ),
     (
         "calendar_preview",
@@ -141,6 +145,17 @@ EXTRA_BLUEPRINTS = [
 ]
 
 
+#: Blueprints whose agent is handed a list the hub made (``week_snapshot.py``), and what the form says of it.
+_SNAPSHOTS = {
+    "weekly_review": (
+        "week",
+        "Hands the agent a read-only list of the last seven days from your task board and approval queue: "
+        "completed, carried over, blocked with the reason, and ready next. The model that answers reads the "
+        "titles and reasons.",
+    ),
+}
+
+
 def schedule_words(time: str, days: str) -> str:
     """The schedule text of a time slot and a days slot, both canonical (see ``_value``)."""
     chosen = tuple(days.split(","))
@@ -192,6 +207,9 @@ def extend_catalog(catalog):
             "fields": fields,
             "template": True,
         }
+    for bid, (snapshot, description) in _SNAPSHOTS.items():
+        catalog[bid]["description"] = description
+        catalog[bid]["action"]["snapshot"] = snapshot
     for spec in catalog.values():
         spec.setdefault(
             "fields",

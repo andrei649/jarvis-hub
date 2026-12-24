@@ -86,6 +86,30 @@ with `/blueprint`. Results go to your owner channel. If Telegram is not set up y
 
 The suggestions come from this fixed list. Nerva does not add suggestions of its own from what you do.
 
+## What the weekly review reads
+
+When a **Weekly review** runs, the hub first sorts your tasks and hands the agent the result. It reads your
+approval queue and every task board that is not archived, for the seven days before the run:
+
+| Group | What is in it |
+| --- | --- |
+| completed | finished in those seven days, also when you archived it since |
+| carried over | still open and opened before those seven days, oldest first |
+| blocked | with the recorded reason, or that it waits for your decision |
+| next actions | ready on a board, or approved and not started |
+| other open | opened in those seven days, and neither blocked nor ready |
+
+A task from before the week that is blocked or ready is in both groups. A finished task is only under completed.
+Each group lists at most 25 tasks and says how many were left out. With `llm.kanban` off only the approval queue
+is read, and the agent is told so, as it is when a board cannot be read.
+
+Making the list changes no task. The agent is asked to recommend only, and because a task can quote text from
+anywhere, that turn is treated as having read untrusted text. The model you use for the agent reads the titles
+and reasons, so choose a local one if they must stay on your computer.
+
+A weekly review scheduled before this existed keeps its old instruction. Delete it and schedule it again, or add
+`"snapshot": "week"` to its **Action JSON**, which works for any job that asks an agent.
+
 ## Review a suggestion from Chat
 
 Use an owner desktop Chat with tools enabled and a model that can call them.

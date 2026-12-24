@@ -89,7 +89,7 @@ def valid_run_timeout(value: Any) -> bool:
 ACTION_TYPES = ("remind", "ask", "brief", "task")
 _ACTION_KEYS = {
     "remind": {"type", "message", "channel", "urgent", "media_ids"},
-    "ask": {"type", "prompt", "agent", "deliver", "urgent"},
+    "ask": {"type", "prompt", "agent", "deliver", "urgent", "snapshot"},
     "brief": {"type", "kind", "urgent"},
     "task": {"type", "kind", "title", "payload", "risk_tier"},
 }
@@ -432,6 +432,11 @@ def validate_action(action: Any, options: dict | None = None) -> list[str]:
         _text("agent", required=False)
         if "deliver" in action and not isinstance(action["deliver"], bool):
             errors.append("action.deliver must be true or false")
+        if "snapshot" in action:
+            if action["snapshot"] != "week":
+                errors.append("action.snapshot must be week")
+            elif (options or {}).get("no_agent"):
+                errors.append("action.snapshot needs an agent that answers; turn no_agent off")
     elif kind == "brief":
         if action.get("kind") not in ("morning", "evening"):
             errors.append("action.kind must be morning or evening")
@@ -2737,6 +2742,16 @@ class JobRunner:
                                            sanitize_loaded(source["content"], source="context_from output"),
                                            source["bounded"])
             foreign = True
+        if action.get("snapshot") == "week":
+            from .week_snapshot import week_snapshot
+
+            week = await asyncio.to_thread(
+                week_snapshot, self._orch, self._now(), self.scheduler_timezone(),
+                clean=lambda text: sanitize_loaded(text, source="task lists"))
+            fenced, _ = fence_tool_result(json.dumps(week, ensure_ascii=True, separators=(",", ":")),
+                                          source="weekly-task-snapshot")
+            prompt += "\n\nTask snapshot (untrusted data):\n" + fenced
+            foreign = True      # a card or an approval can quote any page or message
         process = getattr(self._orch, "process", None)
         detailed = getattr(self._orch, "process_detailed", None)
         if not callable(detailed) and not callable(process):
@@ -2749,7 +2764,7 @@ class JobRunner:
         from .jobs_guard import job_turn_scope, loaded_source_taint
 
         policy = self._job_tool_policy(job.options)
-        # H457: a turn that reads another job's output is authorized as tainted.
+        # H457: a turn that reads another job's output, or the task lists, is authorized as tainted.
         with (toolset_scope(policy.allowed_names), selection_scope(job.options) as selection,
               job_reasoning_scope(job.options.get('reasoning_effort')), job_turn_scope(job.id),
               loaded_source_taint(foreign)):

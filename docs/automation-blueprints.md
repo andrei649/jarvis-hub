@@ -156,7 +156,7 @@ Link: `/v2/jobs#blueprint=competitor_watch&time=09:00&days=mon,tue,wed,thu,fri&c
 
 ## Weekly review
 
-Uses configured agent capabilities; unavailable sources are reported explicitly.
+Hands the agent a read-only list of the last seven days from your task board and approval queue: completed, carried over, blocked with the reason, and ready next. The model that answers reads the titles and reasons.
 
 | Field | What it is | Accepts | Default |
 | --- | --- | --- | --- |

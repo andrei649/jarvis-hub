@@ -159,6 +159,19 @@ def test_the_notes_of_a_job_are_named_whoever_wrote_them(tmp_path, notes):
     assert notes not in json.dumps(contents.left_out) if notes else True, "named, not copied"
 
 
+def test_the_ready_made_weekly_review_travels_with_the_task_list_it_reads(tmp_path):
+    from agents.core.autonomy.jobs import JobStore, instantiate_blueprint
+    from agents.core.profile_bundle_export import describe
+
+    (tmp_path / "autonomy").mkdir()
+    store = JobStore(str(tmp_path / "autonomy" / "jobs.db"))
+    name, when, action = instantiate_blueprint("weekly_review")
+    store.create(name=name, schedule_text=when, action=action)
+    store.close()
+    contents = describe(tmp_path)
+    assert [row["action"] for row in contents.jobs] == [action] and action["snapshot"] == "week"
+
+
 def test_a_database_that_stays_anyway_and_cannot_be_read_is_named_and_stops_nothing(
         tmp_path, monkeypatch, without_trial):
     root = tmp_path / "install-profiles" / "studio"
