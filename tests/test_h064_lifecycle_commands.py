@@ -504,6 +504,20 @@ async def test_what_nerva_sent_on_its_own_stays_when_the_last_exchange_is_taken_
         assert "What Nerva sent on its own since then stays." in reply
 
 
+async def test_an_old_conversation_loses_its_last_answer_with_the_message_and_keeps_what_came_later(cockpit):
+    """Its rows do not say who gave an answer: the first reply to a message is the answer."""
+    rows = cockpit.orch.memory.conversation.sessions
+    await seed(cockpit, "one", "two")
+    await cockpit.orch.memory.add_turn("s", "assistant", "REMINDER: call the bank", channel="telegram")
+    for row in rows["s"]:
+        row.agent_id = row.exchange = None
+    reply = await cockpit.say("/undo")
+    kept = [turn["content"] for turn in await cockpit.orch.memory.get_history(cockpit.session)]
+    assert "What Nerva sent on its own since then stays." in reply
+    assert [text for text in kept if not text.startswith("/")][:1] == ["one"] and kept.count("REMINDER: call the bank") == 1
+    assert sum("answer" in text for text in kept) == 1, kept
+
+
 async def test_a_chat_that_shared_the_desktop_conversation_can_go_back_after_a_branch(telegram, rig):
     chosen = rig.orch.get_setting
     rig.orch.get_setting = lambda key, default=None: (

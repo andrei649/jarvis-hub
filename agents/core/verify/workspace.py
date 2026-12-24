@@ -124,7 +124,8 @@ _DIFF_KEYS = """
 _DIFF_DRIVER_KEYS = frozenset({"algorithm", "binary", "cachetextconv", "funcname", "wordregex", "xfuncname"})
 #: ``remote.*`` that makes git fetch what is missing in the middle of a diff, or names a program for it.
 _FETCHES = frozenset({"partialclonefilter", "promisor", "receivepack", "uploadpack", "vcs"})
-_BOOLEANS = frozenset({"", "0", "false", "no", "off", "1", "on", "true", "yes"})
+#: How git's own config spells yes and no, an empty value included.
+_BOOLEANS = frozenset({"", "false", "true", "no", "yes", "off", "on", "0", "1"})
 
 
 def _env() -> dict[str, str]:

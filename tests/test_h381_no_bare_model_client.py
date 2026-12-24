@@ -283,7 +283,7 @@ NOT_A_MODEL_PROVIDER: dict[str, tuple[str, frozenset[str]]] = {
         "Telegram Bot API channel transport (messages to/from the owner's chat); every send "
         "goes through TelegramChannel._post (H069 outbound gate) to the channel's client, "
         "which refuses any host but HTTPS api.telegram.org",
-        frozenset({"TelegramChannel.__init__", "TelegramChannel._start_claimed", "TelegramChannel._answer_callback", "TelegramChannel._edit_message", "TelegramChannel._handle_pending_callback", "TelegramChannel._post_clip", "TelegramChannel._send_ephemeral_chunk", "TelegramChannel._send_message", "TelegramChannel._send_plain_chunk", "TelegramChannel.publish_command_menu", "TelegramChannel.request_decision_reason", "TelegramChannel.send_action", "TelegramChannel.send_card", "TelegramChannel.send_file", "TelegramChannel.send_media", "TelegramChannel.send_owner_once_card", "TelegramChannel.send_pending_card", "TelegramChannel.send_scheduled_text"})),
+        frozenset({"TelegramChannel.__init__", "TelegramChannel._start_claimed", "TelegramChannel._answer_callback", "TelegramChannel._edit_message", "TelegramChannel._handle_pending_callback", "TelegramChannel._post_clip", "TelegramChannel._send_ephemeral_chunk", "TelegramChannel._send_message", "TelegramChannel._send_plain_chunk", "TelegramChannel.publish_command_menu", "TelegramChannel.request_decision_reason", "TelegramChannel.send_action", "TelegramChannel.send_card", "TelegramChannel._post_file", "TelegramChannel.send_media.post", "TelegramChannel.send_owner_once_card", "TelegramChannel.send_pending_card", "TelegramChannel.send_scheduled_text.post"})),
     "agents/core/routers/onboarding.py": (
         "local model inventory of the hub's own router (get_local_model_inventory(router="
         "llm_router)): catalog/residency GETs of its configured LM Studio/Ollama servers; no prompt",
@@ -349,6 +349,10 @@ HOOK_REWIRING_ALLOWLIST: dict[tuple[str, str], str] = {
         "inserts the DeepInfra physical-request check BEFORE the egress recorder, after refusing "
         "a client whose last hook is not the recorder; _send and the stream refuse to send unless "
         "hooks[-2] is that check and hooks[-1] the recorder",
+    ("agents/core/image_reply.py", "ImageTurn.watch"):
+        "adds a first request hook and a last response hook to the vision backend's client that "
+        "only note that a question goes out and an answer begins; the egress recorder stays the "
+        "last request hook, and no hook is removed or replaced",
     ("agents/core/llm/video_policy.py", "native_video_request_scope"):
         "for one native video send: appends a final request hook after the egress recorder that "
         "refuses if any hook was added after it, wraps the response hooks so a failing one "

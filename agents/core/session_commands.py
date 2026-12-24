@@ -312,9 +312,23 @@ def reopens(orch, sid: str, *, generation: bool, opened: bool) -> bool:
 
 def _sent_since(turns: list[dict], cut: int) -> list[dict]:
     """What Nerva sent on its own (a reminder, a job's result) since *cut*: it answers no message, so
-    it belongs to none of the exchanges that are taken back (H062)."""
-    return [turn for turn in turns[cut:]
-            if turn.get("role") == "assistant" and not turn.get("agent_id") and not turn.get("exchange")]
+    it belongs to none of the exchanges that are taken back (H062). A conversation whose answers say
+    nothing about who gave them is an old one: there the first reply to a message is its answer."""
+    def answers(turn: dict) -> bool:
+        return bool(turn.get("agent_id") or turn.get("exchange"))
+
+    said = [turn for turn in turns if turn.get("role") == "assistant"]
+    old = not any(answers(turn) for turn in said)
+    sent, open_question = [], False
+    for turn in turns[cut:]:
+        if turn.get("role") == "user":
+            open_question = True
+        elif turn.get("role") == "assistant" and not answers(turn):
+            if old and open_question:
+                open_question = False
+            else:
+                sent.append(turn)
+    return sent
 
 
 def undone(turns: list[dict], users: list[int], change: SessionChange, notes: str = "") -> Prepared:

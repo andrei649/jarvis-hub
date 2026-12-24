@@ -811,6 +811,7 @@ def test_a_folder_of_another_user_has_a_diff_once_the_owner_trusts_it(project, t
     monkeypatch.setattr(workspace, "_env", lambda: {**usual(), "GIT_TEST_ASSUME_DIFFERENT_OWNER": "1"})
     mine = tmp_path / "gitconfig"
     mine.write_text("", encoding="utf-8")
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")       # a machine may trust every folder (GitHub's runners do)
     monkeypatch.setenv("HOME", str(project.root.parent))
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(mine))
     with (project.root / ".git" / "config").open("a", encoding="utf-8") as config:
