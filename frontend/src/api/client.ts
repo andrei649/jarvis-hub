@@ -1,4 +1,5 @@
 import { appUrl } from '../base-path';
+import { savedChatWire, wireFetch } from './chat-wire';
 import { backupSaveWorker, saveBackup } from './backup-save';
 import { pageOriginHeaders } from './page-origin';
 import { csrfToken, isNetworkedOrigin, loadOwnerSession, ownerSession, requireSignIn } from './owner-session';
@@ -573,6 +574,7 @@ export async function postReconnectStream(path: string, body: unknown, onEvent: 
   let sendUncertain = false;
   let unrecoverable = false;
   let fromStart = !!opts.attach;
+  const overWire = savedChatWire();
   let run = '';
   let windowMs = 10_000;   // what a hub that names no window keeps
   const current = () => {
@@ -597,9 +599,11 @@ export async function postReconnectStream(path: string, body: unknown, onEvent: 
     const signal = timeout ? opts.signal ? AbortSignal.any([opts.signal, timeout.signal]) : timeout.signal : opts.signal;
     const timer = timeout ? setTimeout(() => timeout.abort(), timeoutMs) : undefined;
     try {
-      const response = await fetch(appUrl(target), { method: 'POST', headers: requestHeaders,
+      const init: RequestInit = { method: 'POST', headers: requestHeaders,
         ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}), signal,
-        redirect: 'error', credentials: 'same-origin', cache: 'no-store' });
+        redirect: 'error', credentials: 'same-origin', cache: 'no-store' };
+      const response = overWire && (target === '/chat/stream' || target === '/chat/stream/resume')
+        ? await wireFetch(target, init) : await fetch(appUrl(target), init);
       if (response.status === 401 && isNetworkedOrigin() && !getToken() && typeof window !== 'undefined') requireSignIn();
       return response;
     } finally { if (timer !== undefined) clearTimeout(timer); }
@@ -653,10 +657,10 @@ export async function postReconnectStream(path: string, body: unknown, onEvent: 
       if (!/^(0|[1-9][0-9]*)$/.test(idText)) throw new Error('invalid chat stream event id');
       const id = Number(idText);
       const event = JSON.parse(fields[1].slice(5).trim());
-      if (!Number.isSafeInteger(id) || (fromStart ? event?.type !== 'replay' : id !== cursor + 1))
+      if (!Number.isSafeInteger(id) || (event?.type === 'replay' ? id < cursor : fromStart || id !== cursor + 1))
         throw new Error('chat stream event gap');
       current();
-      if (fromStart) {
+      if (event?.type === 'replay') {
         // The hub folded the start of the reply into one event: whatever was drawn is drawn again.
         onEvent({ type: 'replay', shortened: event.shortened === true });
         for (const folded of Array.isArray(event.events) ? event.events : []) onEvent(folded);

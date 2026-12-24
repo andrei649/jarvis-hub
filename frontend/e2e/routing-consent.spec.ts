@@ -396,7 +396,7 @@ test('a visible short stream retries a busy resume and completes the same reply 
 });
 
 /** The held local reply of /__test/reconnect-stream, and what its page asked the hub for. */
-async function heldReply(page: Page, context: BrowserContext) {
+async function heldReply(page: Page, context: BrowserContext, prepare = async () => {}) {
   const trial = '/__test/reconnect-stream';
   const read = async (): Promise<{prompt: string; first: string; reply: string; waiting: boolean; calls: number}> =>
     (await page.request.get(trial, {headers: adminHeaders})).json();
@@ -411,6 +411,7 @@ async function heldReply(page: Page, context: BrowserContext) {
   await expect(to(page)).toBeVisible();
   const session = (await ask(page, '/new')).end.session_id!;
   await to(page).selectOption('frigga');
+  await prepare();
   requests.length = 0;
   await field(page).fill(prompt);
   await send(page).click();
@@ -442,6 +443,37 @@ test('a page reloaded in the middle of a reply shows all of it without asking ag
   expect(held.requests).toContain('/chat/stream/attach');
   expect(await held.calls()).toBe(1);
   expect((await held.saved()).filter(([role]: string[]) => role === 'user')).toEqual([['user', held.prompt]]);
+});
+
+test('a two-way connection cut in the middle of a reply is opened again and shows all of it once', async ({page, context}) => {
+  await page.addInitScript(() => {
+    const Native = window.WebSocket;
+    const sockets: WebSocket[] = (window as any).chatSockets = [];
+    window.WebSocket = class extends Native {
+      constructor(url: string | URL, protocols?: string | string[]) {
+        super(url, protocols);
+        if (new URL(String(url)).pathname === '/chat/wire') sockets.push(this);
+      }
+    };
+  });
+  const sockets = () => page.evaluate(() => (window as any).chatSockets.map((ws: WebSocket) => [ws.readyState, ws.protocol]));
+  const held = await heldReply(page, context, async () => {
+    await page.getByRole('button', {name: 'Options', exact: true}).click();
+    const wire = page.getByRole('button', {name: 'Use a two-way connection'});
+    await expect(wire).toHaveAttribute('aria-pressed', 'false');
+    await wire.click();
+    await expect(wire).toHaveAttribute('aria-pressed', 'true');
+    await page.keyboard.press('Escape');
+  });
+  expect(await sockets()).toEqual([[1, 'nerva.chat.v1']]);
+  await page.evaluate(() => (window as any).chatSockets[0].close());
+  await expect.poll(sockets).toEqual([[3, 'nerva.chat.v1'], [1, 'nerva.chat.v1']]);
+  await held.finish();
+  await expect(held.body(page)).toHaveText(held.reply);
+  await expect(page.getByText(held.prompt, {exact: true})).toHaveCount(1);
+  await expect.poll(held.saved).toContainEqual(['assistant', held.reply]);
+  expect(held.requests.filter(path => path !== '/chat/stream/discard')).toEqual([]);   // all of it over the sockets
+  expect(await held.calls()).toBe(1);
 });
 
 test('a retried message goes on without its page, which then follows it to the new conversation', async ({page, context}) => {

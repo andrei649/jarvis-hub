@@ -31,6 +31,7 @@ sys.path.insert(0, str(repo_root))
 sys.path.insert(0, str(repo_root / "agents"))
 
 from agents import web  # noqa: E402
+from agents.core import chat_wire  # noqa: E402
 from agents.core.routers import browser_broker, hermes_runtime, mcp, security  # noqa: E402
 from agents.core.security import auth_audit  # noqa: E402
 from agents.core.security import browser_session as bs  # noqa: E402
@@ -326,14 +327,14 @@ def _pairing_link(rig):
     return lambda: store.redeem_deeplink(CANARY, "telegram", "7")
 
 
-def _socket(path, protocol):
+def _socket(path, protocol, secret=f"nerva-admin.{CANARY}"):
     def setup(_rig):
         c = TestClient(web.app, base_url="http://127.0.0.1:8080", client=PHONE)
 
         def send():
             with (pytest.raises(WebSocketDisconnect) as closed, c.websocket_connect(
                     path, headers={"Host": "127.0.0.1:8080", "Origin": "http://127.0.0.1:8080"},
-                    subprotocols=[protocol, f"nerva-admin.{CANARY}"])):
+                    subprotocols=[protocol, secret])):
                 pass
             assert closed.value.code == 1008
         return send
@@ -517,6 +518,8 @@ DOORS = {
     "WS /api/kanban/events": (_socket("/api/kanban/events", "nerva-kanban"), "admin", "invalid", "websocket"),
     "WS /api/hermes/ws": (
         _socket("/api/hermes/ws", hermes_runtime.PROTOCOL), "admin", "invalid", "websocket"),
+    "WS /chat/wire": (_socket("/chat/wire", chat_wire.PROTOCOL, chat_wire.TICKET_PROTOCOL + CANARY),
+                      "user", "invalid", "websocket"),
     "workspace sign-in": (
         _workspace("/login", {"email": "nobody@example.com", "password": CANARY}), "user", "invalid", "workspace"),
     "workspace link lookup": (_workspace("/invites/lookup", {"token": CANARY}), "user", "invalid", "workspace"),
@@ -673,7 +676,8 @@ def test_every_guest_route_that_asks_for_the_owner_in_its_handler_is_tried():
     assert {site.rsplit(":", 1)[1] for site in IN_HANDLER_GUARD_SITES} == {
         "memory_consolidate_apply", "_selected_owner_scope",     # IN_HANDLER_STEP_UP
         "dashboard_today_entries", "dashboard_today_entry",      # with references=true
-        "get_session_presence", "events", "websocket_rpc", "_send_events"}      # the owner's own
+        "get_session_presence", "events", "websocket_rpc", "_send_events",      # the owner's own
+        "_ticketed_request"}     # /chat/wire asks for a guest's sign-in, never for the owner's
 
 
 def test_a_flood_at_a_route_that_compares_twice_counts_each_guess_once(trail, monkeypatch):  # noqa: F811

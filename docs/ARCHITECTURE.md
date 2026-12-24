@@ -78,7 +78,9 @@ submits one prompt. `agents/core/chat_reconnect.py` retains ordered events in
 the serving process. `frontend/src/api/client.ts` advances the cursor after
 handling each event. Only a resume request can repeat. A later interruption
 gets a fresh retry window if the cursor advanced. A missing stream or an
-invalid cursor leaves the visible fragment marked incomplete.
+invalid cursor leaves the visible fragment marked incomplete. `agents/cli/client.py`
+does the same for the terminal and editors. `agents/core/chat_wire.py` offers the
+same turns over [one two-way connection](chat-wire.md) with a single-use ticket.
 
 ### Chat recipient and routing policy
 

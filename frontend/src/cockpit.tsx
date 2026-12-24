@@ -40,6 +40,7 @@ import { obsidianOpenUri } from '../../apps/jarvis-os/public/js/obsidian-source.
 import { LABEL } from './theme/type';
 import { isLocalOnlyAgent } from './signals/agents-policy';
 import { apiGet, apiPost } from './api/client';
+import { saveChatWire, savedChatWire } from './api/chat-wire';
 import { cloudHistoryPreview, type CloudHistoryPreview } from './cloud-history';
 import type { TabTurn } from './signals/types';
 import { fmt, plural } from './frame/strings';
@@ -787,7 +788,8 @@ function InputBar({ chatWindow, composerDraft, onReconnectNow, missingChat, onSu
   }, [sessionId, draftInstance, selectedTurn, demo, variant, turnActive]);
   const attachButton = useRef<HTMLButtonElement | null>(null);
   const optionsButton = useRef<HTMLButtonElement | null>(null);
-  const whyId = useId(), skillWarningId = useId(), officeSendingId = useId(), blenderAlertId = useId(), countId = useId(), inputId = useId(), reconnectHelpId = useId(), peerId = useId(), partialHelpId = useId(), holdHelpId = useId();
+  const [chatWire, setChatWire] = useState(savedChatWire);
+  const whyId = useId(), skillWarningId = useId(), officeSendingId = useId(), blenderAlertId = useId(), countId = useId(), inputId = useId(), reconnectHelpId = useId(), wireHelpId = useId(), peerId = useId(), partialHelpId = useId(), holdHelpId = useId();
   // A document or task-result review returns focus to its trigger inside the Attach menu, so the
   // menu opens with the review (behind its dialog) and is there when the review closes.
   useEffect(() => { if (office.expanded || boardResult.reviewing) setAttachOpen(true); }, [office.expanded, boardResult.reviewing]);
@@ -1184,6 +1186,11 @@ function InputBar({ chatWindow, composerDraft, onReconnectNow, missingChat, onSu
               <button type="button" className="n-tmenu__item" aria-pressed={reconnectChat} aria-describedby={reconnectHelpId}
                 onClick={() => onReconnectChatChange(!reconnectChat)}>{s.reconnectLabel}</button>
               <span className="n-tmenu__help" id={reconnectHelpId}>{s.reconnectHelp}</span>
+            </div>}
+            {selectedTurn && !demo && reconnectChat && onReconnectChatChange && <div className="n-tmenu__choice">
+              <button type="button" className="n-tmenu__item" aria-pressed={chatWire} aria-describedby={wireHelpId}
+                onClick={() => { saveChatWire(!chatWire); setChatWire(!chatWire); }}>{s.wireLabel}</button>
+              <span className="n-tmenu__help" id={wireHelpId}>{s.wireHelp}</span>
             </div>}
             {selectedTurn && !demo && <button type="button" className="n-tmenu__item" aria-haspopup="dialog"
               onClick={() => { closeOptions(); setCopiesOpen(true); }}>{recoveryTitle(lang)}</button>}

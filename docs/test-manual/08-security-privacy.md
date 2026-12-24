@@ -642,7 +642,8 @@ A row for a request that was let in is dropped.
 
 `session_refresh` is a success row: use that kept a session from expiring. `surface` says which
 door it was when it was not a sign-in or a token for the hub's own pages: `mcp`, `workspace` (Nerva
-Workspace, whose own audit names the account), `websocket`, `chat` (the private key with which a
+Workspace, whose own audit names the account), `websocket` (a chat connection whose ticket was
+used, expired or never issued is `invalid` there), `chat` (the private key with which a
 page reads its running answer again) or `pairing` (a messenger's pairing code or link; a messenger
 gives no address, so the client is `unknown`). The doors of tier `service` have one each:
 `webhook`, `a2a`, `room_peer`, `widget`, `oauth` (the return of a provider's sign-in, with a state

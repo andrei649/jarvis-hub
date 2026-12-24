@@ -7,12 +7,15 @@ exactly what the HUD can do and nothing more. Stdlib only so it runs in a broken
 
 from __future__ import annotations
 
+import contextlib
 import http.client
 import ipaddress
 import json
 import os
 import re
+import secrets
 import socket
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -76,6 +79,10 @@ class HubUnavailable(HubError):
         self.url = url
         #: The time limit passed. A request that changes something may still be running on the hub.
         self.timed_out = timed_out
+
+
+class StreamTooLarge(HubUnavailable):
+    """An event past what this client reads: asking for it again would end the same way."""
 
 
 #: Bind addresses that mean "every interface" — a hub bound there is dialled over
@@ -302,27 +309,118 @@ class HubClient:
             return raw.decode("utf-8", errors="replace")
 
     def stream(self, path: str, body: Any, *, timeout: float | None = None,
-               headers: Mapping[str, str] | None = None) -> Iterator[dict[str, Any]]:
+               headers: Mapping[str, str] | None = None, opener: Callable[..., Any] | None = None,
+               on_response: Callable[[Any], None] | None = None,
+               stopped: Callable[[], bool] | None = None,
+               largest: int = 0) -> Iterator[dict[str, Any]]:
         """POST *body* and yield the server-sent events of the reply, one JSON object each
         (H223, ``/chat/stream``). Only ``data:`` lines are read; a line longer than
-        :data:`STREAM_LINE_LIMIT` ends the stream (never buffered whole), and an event
+        :data:`STREAM_LINE_LIMIT` (or *largest*) ends the stream (never buffered whole), and an event
         that is not a JSON object is skipped. Errors before the first event are the same
-        :class:`HubError` / :class:`HubUnavailable` that :meth:`request` raises."""
-        data = json.dumps(body if body is not None else {}).encode("utf-8")
-        sent = {**{k: v for k, v in (headers or {}).items() if k.lower() not in _OWN_HEADERS},
-                **self._announce("POST", path, body), **self._headers(), "Accept": "text/event-stream"}
-        request = urllib.request.Request(f"{self.base_url}{path}", data=data, method="POST", headers=sent)
+        :class:`HubError` / :class:`HubUnavailable` that :meth:`request` raises.
+
+        H177: a chat turn that names itself (``X-Nerva-Turn-Id``) survives a dropped
+        connection. The hub keeps the turn for a while and this picks it up after the last
+        event it yielded, so none is lost or repeated; the prompt is never sent twice. A
+        ``{"type": "reconnecting"}`` event of the client's own marks each attempt after a
+        drop. A hub without that support answers as before. *on_response* receives each open
+        connection (to close it from another thread) and *stopped* says that was deliberate."""
+        kept = {k: v for k, v in (headers or {}).items() if k.lower() not in _OWN_HEADERS}
+        kept |= self._announce("POST", path, body)
+        turn = path == "/chat/stream" and any(k.lower() == "x-nerva-turn-id" for k in kept)
+        if turn:
+            kept["X-Nerva-Reconnect"] = secrets.token_hex(32)
+
+        reached = False   # the hub may have the prompt although its answer never came
+
+        def dial(target: str, payload: Any, extra: Mapping[str, str], limit: float) -> Any:
+            nonlocal reached
+            request = urllib.request.Request(
+                f"{self.base_url}{target}", data=json.dumps(payload).encode("utf-8"), method="POST",
+                headers={**kept, **extra, **self._headers(), "Accept": "text/event-stream"})
+            try:
+                response = self.open_request(request, timeout=limit, opener=opener)
+            except urllib.error.HTTPError as exc:
+                reached = exc.code in (502, 504)
+                reason, usage, stops, code, message, needs = _error_details(exc)
+                raise HubError(exc.code, reason, usage=usage, runtime_stops=stops, code=code, message=message,
+                               needs=needs) from None
+            except (urllib.error.URLError, OSError, TimeoutError, http.client.HTTPException, ValueError) as exc:
+                # urllib wraps what failed before the request was out; a bare error came after.
+                reached = not isinstance(exc, (urllib.error.URLError, ValueError))
+                cause = getattr(exc, "reason", exc)
+                raise HubUnavailable(self.base_url, str(cause), timed_out=isinstance(cause, TimeoutError)) from None
+            if on_response is not None:
+                on_response(response)
+            return response
+
+        limit = self._timeout if timeout is None else timeout
+        lost: HubError | None = None
         try:
-            response = self.open_request(request, timeout=self._timeout if timeout is None else timeout)
-        except urllib.error.HTTPError as exc:
-            reason, usage, stops, code, message, needs = _error_details(exc)
-            raise HubError(exc.code, reason, usage=usage, runtime_stops=stops, code=code, message=message,
-                           needs=needs) from None
-        except (urllib.error.URLError, OSError, TimeoutError, http.client.HTTPException, ValueError) as exc:
-            cause = getattr(exc, "reason", exc)
-            raise HubUnavailable(self.base_url, str(cause), timed_out=isinstance(cause, TimeoutError)) from None
-        with response:
-            yield from _sse_events(response, self.base_url)
+            response = dial(path, body if body is not None else {}, {}, limit)
+        except HubError as exc:
+            if not turn or not reached:
+                raise
+            response, lost = None, exc
+        window = _replay_window(response) if turn and response is not None else 0.0
+        if response is not None and not window:
+            with response:
+                yield from _sse_events(response, self.base_url, largest)
+            return
+        yield from self._kept_turn(response, lost, dial, window or 10.0, stopped or (lambda: False), largest)
+
+    def _kept_turn(self, response: Any, lost: HubError | None, dial: Callable[..., Any], window: float,
+                   stopped: Callable[[], bool], largest: int) -> Iterator[dict[str, Any]]:
+        """Read one kept turn to its end over as many connections as that takes. *lost* is
+        why the last one ended; it is what the caller sees when the turn cannot be reached."""
+        cursor, deadline, pause, seen = 0, 0.0, STREAM_RETRY_SECONDS, _Seen()
+        try:
+            while True:
+                if response is not None:
+                    # A kept stream speaks every two seconds, so silence means a dead socket.
+                    _limit_silence(response, STREAM_SILENCE_SECONDS)
+                    try:
+                        with response:
+                            for event, number in _numbered_events(response, self.base_url, largest):
+                                folded = event.get("type") == "replay" and number > cursor
+                                if number != cursor + 1 and not folded:
+                                    raise HubError(409, "the hub's stream skipped an event")
+                                cursor, deadline, pause = number, 0.0, STREAM_RETRY_SECONDS
+                                if folded:   # the hub kept the start of a long reply in one piece
+                                    yield from seen.missing(event)
+                                    continue
+                                seen.add(event)
+                                yield event
+                                if event.get("type") in ("end", "session_replaced"):
+                                    return
+                        lost = HubUnavailable(self.base_url, "the stream closed before its end")
+                    except StreamTooLarge:
+                        raise
+                    except HubUnavailable as exc:
+                        lost = exc
+                    response = None
+                now = time.monotonic()
+                if stopped():
+                    raise lost
+                if deadline:   # this attempt got nothing new: wait before the next one
+                    if now >= deadline:
+                        raise lost
+                    time.sleep(min(pause, deadline - now))
+                    pause = min(2 * pause, 5.0)
+                else:
+                    deadline = now + window
+                    yield {"type": "reconnecting"}
+                try:
+                    response = dial("/chat/stream/resume", {}, {"Last-Event-ID": str(cursor), "X-Nerva-Replay": "1"},
+                                    STREAM_SILENCE_SECONDS)
+                except HubError as exc:
+                    # Refused means the turn is gone; anything else is still the outage.
+                    if not isinstance(exc, HubUnavailable) and exc.status not in (502, 503, 504):
+                        raise lost from None
+        finally:
+            # Finished, given up or closed by the caller: the hub need not keep the turn.
+            with contextlib.suppress(HubError):
+                dial("/chat/stream/discard", {}, {}, 2.0).close()
 
     def get(self, path: str) -> Any:
         return self.request("GET", path)
@@ -340,28 +438,93 @@ STREAM_LINE_LIMIT = 1 << 20
 #: that never ends (no blank line) is refused, not buffered (review M1).
 STREAM_EVENT_LIMIT = 3 << 20
 STREAM_EVENT_LINES = 1024
+#: A kept chat turn's connection that says nothing for this long is dead (H177).
+STREAM_SILENCE_SECONDS = 10.0
+STREAM_RETRY_SECONDS = 0.5
+STREAM_RECONNECT_SECONDS = 300.0
 
 
-def _sse_events(response: Any, base_url: str) -> Iterator[dict[str, Any]]:
+class _Seen:
+    """What the caller already has of a kept turn, so a folded replay adds only the rest."""
+
+    def __init__(self) -> None:
+        self.text = 0
+        self.others: list[dict[str, Any]] = []
+
+    def add(self, event: dict[str, Any]) -> None:
+        if event.get("type") == "token":
+            self.text += len(event.get("text") or "")
+        elif event.get("type") != "outcome_progress":   # each one replaces the last
+            self.others.append(event)
+
+    def missing(self, replay: dict[str, Any]) -> Iterator[dict[str, Any]]:
+        had, skip = list(self.others), self.text
+        events = replay.get("events")
+        for event in events if isinstance(events, list) else []:
+            if not isinstance(event, dict):
+                continue
+            if event.get("type") == "token":
+                # A shortened start cannot be lined up; the end event carries the whole text.
+                text = "" if replay.get("shortened") else str(event.get("text") or "")[skip:]
+                if not text:
+                    continue
+                event = {**event, "text": text}
+            elif event in had:
+                had.remove(event)
+                continue
+            self.add(event)
+            yield event
+
+
+def _replay_window(response: Any) -> float:
+    """How long the hub keeps this turn after a drop; 0 when it does not keep it at all."""
+    headers = getattr(response, "headers", None)
+    get = getattr(headers, "get", None)
+    if not callable(get) or get("X-Nerva-Reconnect") != "1":
+        return 0.0
+    try:
+        # The hub may keep a reply for longer; a terminal should not hang that long on a dead hub.
+        return min(STREAM_RECONNECT_SECONDS, max(1.0, float(get("X-Nerva-Reconnect-Window") or 10)))
+    except ValueError:
+        return 10.0
+
+
+def _limit_silence(response: Any, seconds: float) -> None:
+    """The request's own timeout covers a slow first answer; from here the hub keeps talking."""
+    with contextlib.suppress(AttributeError, OSError):
+        response.fp.raw._sock.settimeout(seconds)
+
+
+def _sse_events(response: Any, base_url: str, largest: int = 0) -> Iterator[dict[str, Any]]:
+    for event, _number in _numbered_events(response, base_url, largest):
+        yield event
+
+
+def _numbered_events(response: Any, base_url: str, largest: int = 0) -> Iterator[tuple[dict[str, Any], int]]:
+    """Each event with its ``id:`` (0 when the stream has none)."""
+    line_limit, event_limit = max(largest, STREAM_LINE_LIMIT), max(largest, STREAM_EVENT_LIMIT)
     data: list[str] = []
-    size = 0
+    size = number = 0
     while True:
         try:
-            raw = response.readline(STREAM_LINE_LIMIT + 1)
+            raw = response.readline(line_limit + 1)
         except (OSError, TimeoutError, http.client.HTTPException, ValueError) as exc:
             raise HubUnavailable(base_url, str(getattr(exc, "reason", exc))) from None
         if not raw:
             return
-        if len(raw) > STREAM_LINE_LIMIT:
-            raise HubUnavailable(base_url, "a streamed event was longer than the client reads")
+        if len(raw) > line_limit:
+            raise StreamTooLarge(base_url, "a streamed event was longer than the client reads")
         line = raw.decode("utf-8", errors="replace").rstrip("\r\n")
         if line.startswith("data:"):
             piece = line[5:].lstrip(" ")
             size += len(piece) + 1
-            if size > STREAM_EVENT_LIMIT or len(data) >= STREAM_EVENT_LINES:
-                raise HubUnavailable(base_url, "a streamed event was larger than the client reads; "
+            if size > event_limit or len(data) >= STREAM_EVENT_LINES:
+                raise StreamTooLarge(base_url, "a streamed event was larger than the client reads; "
                                                "the stream was stopped")
             data.append(piece)
+            continue
+        if line.startswith("id:") and line[3:].strip().isdecimal():
+            number = int(line[3:].strip()[:16])
             continue
         if line or not data:
             continue
@@ -371,7 +534,7 @@ def _sse_events(response: Any, base_url: str) -> Iterator[dict[str, Any]]:
         except ValueError:
             continue
         if isinstance(event, dict):
-            yield event
+            yield event, number
 
 
 def _error_reason(exc: urllib.error.HTTPError) -> str:

@@ -243,12 +243,14 @@ PUBLIC_BY_DESIGN = {
 }
 
 # WebSocket upgrades whose guard runs in the handler body (an upgrade has no
-# Request for a dependency to receive, so both build one and call admin_guard
+# Request for a dependency to receive, so each builds one and calls its guard
 # before accept()). Value = the tier the in-handler check enforces; each is
 # connected to unauthenticated by tests/test_route_inhandler_guards.py.
 WS_GUARDED_IN_HANDLER = {
     "WS /api/kanban/events": "admin",
     "WS /api/hermes/ws": "admin",
+    # H177: the credential arrives inside a single-use ticket, so the probe asks for one first.
+    "WS /chat/wire": "user",
 }
 
 # H511 review: a step-up — a route the dependant graph classifies as "user" whose
@@ -285,6 +287,11 @@ IN_HANDLER_GUARD_SITES = {
     "agents/core/routers/hermes_runtime.py:websocket_rpc": (
         _INH + "test_websocket_in_handler_guard_refuses_unauthenticated[WS /api/hermes/ws]",
         _INH + "test_websocket_closes_when_credential_is_revoked_mid_stream[WS /api/hermes/ws]"),
+    # H177: the guard judges the sign-in a ticket stands for, at the moment its socket opens.
+    "agents/core/chat_wire.py:_ticketed_request": (
+        _INH + "test_websocket_in_handler_guard_refuses_unauthenticated[WS /chat/wire]",
+        "tests/test_h177_reconnect_replay.py::"
+        "test_the_sign_in_audit_says_why_a_socket_was_let_in_or_refused"),
     # The per-event re-check on the push path (not the receive loop's).
     "agents/core/routers/hermes_runtime.py:_send_events": (
         _INH + "test_hermes_event_push_stops_when_credential_is_revoked",),

@@ -9,6 +9,9 @@ question nobody received is never taken as asked. Never recreate the turn on a m
 One reader owns a turn. ``resume`` continues with the private key of the page that
 has it. ``attach`` lets another page of the same credential take it over with a key
 of its own, and the earlier key stops working: two windows never share a turn.
+
+A completed socket write only means the bytes left this machine. A reader on the chat wire
+(``chat_wire``) says which events arrived, and there nothing counts as received before that.
 """
 from __future__ import annotations
 
@@ -40,6 +43,10 @@ _HEADERS = {"Cache-Control": "no-store", "X-Accel-Buffering": "no", _HEADER: "1"
 RUN = secrets.token_hex(8)
 _RUN_HEADER = "X-Nerva-Hub-Run"
 _WINDOW_HEADER = "X-Nerva-Reconnect-Window"
+# Sent by a reader that can draw a reply again from its start once the hub has folded it.
+_REPLAY_HEADER = "x-nerva-replay"
+# Scope key of an in-process call from the wire; a request from outside cannot set it.
+WIRE_SCOPE = "nerva.chat_wire"
 _lock = threading.Lock()  # session erasure can run on a worker thread
 _live: dict[tuple, _Turn] = {}
 
@@ -176,6 +183,7 @@ class _Turn:
         self.head = _Head()
         self.size = self.last = self.sent = self.reader = 0
         self.connected = None
+        self.confirms = False   # the reader confirms events itself (the chat wire)
         self.questions: set[int] = set()
         self.retired: deque[bytes] = deque(maxlen=32)
         self.changed = asyncio.Event()
@@ -222,6 +230,11 @@ class _Turn:
     def acknowledge(self, cursor):
         self.sent = max(self.sent, cursor)
         self.ack.set()
+
+    def _written(self, reader, cursor):
+        """A send of *cursor* returned: enough for an HTTP reader, not for one that confirms."""
+        if reader == self.reader and not self.confirms:
+            self.acknowledge(cursor)
 
     async def _sent(self, number):
         while self.sent < number:
@@ -276,6 +289,8 @@ class _Turn:
     def attach(self, request, cursor):
         if self.revoked:
             return _error(404)
+        if cursor < self.dropped and request.headers.get(_REPLAY_HEADER) == "1":
+            return self._open(request, None)
         if not self.dropped <= cursor <= self.last:
             return _error(409)
         self.acknowledge(cursor)
@@ -291,6 +306,7 @@ class _Turn:
     def _open(self, request, cursor):
         self.reader += 1
         self.connected = self.reader
+        self.confirms = request.scope.get(WIRE_SCOPE) is True
         self.changed.set()  # supersede a half-open reader
         self.expire_later(_START)  # also bound a response never started by ASGI
         return _Reader(self, request, self.reader, cursor)
@@ -314,13 +330,13 @@ class _Turn:
             if cursor is None:
                 cursor = self.dropped
                 yield f"id: {cursor}\ndata: {json.dumps(self.head.replay())}\n\n".encode()
-                self.acknowledge(cursor)
+                self._written(reader, cursor)
             elif cursor < self.last:
                 if cursor < self.dropped:
                     return
                 yield self._frame(cursor + 1, cursor < self.sent)
                 cursor += 1
-                self.acknowledge(cursor)
+                self._written(reader, cursor)
             elif self.done:
                 return
             else:
@@ -395,6 +411,15 @@ async def _confirm(turn, request):
             return True
     turn.close()
     return False
+
+
+def confirm(request, cursor):
+    """The wire client says it has every event up to *cursor* of its own turn."""
+    identity = _identity(request)
+    with _lock:
+        turn = _live.get(identity[0]) if identity else None
+    if turn is not None and turn.confirms and turn.identity == identity and cursor <= turn.last:
+        turn.acknowledge(cursor)
 
 
 async def reconnect(request, *, discard=False):

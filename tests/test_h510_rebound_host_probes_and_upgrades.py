@@ -416,7 +416,10 @@ UPGRADES = {
 
 def test_every_upgrade_route_is_proved_here():
     served = {route.path for route in iter_websocket_routes(web.app)}
-    assert served == set(UPGRADES), (
+    # H177: /chat/wire opens with a single-use ticket, not with a credential or the local bypass,
+    # so the credential proofs below do not fit it. tests/test_h177_reconnect_replay.py holds it
+    # to a rebound Host, a foreign Origin and every misuse of a ticket.
+    assert served == {*UPGRADES, "/chat/wire"}, (
         "a WebSocket route was added or removed: the HTTP Host guard does not cover an "
         "upgrade, so add it to UPGRADES and it is held to every proof below")
 

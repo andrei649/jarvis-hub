@@ -603,7 +603,7 @@ class Repl:
         """Stop the turn on the wire — the one that was sent, in the session it was sent
         to, whatever /switch did since (review M2). Nothing is sent when no turn is, and a
         request always names the turn (its session, or the turn id sent with it)."""
-        from .client import HubError
+        from .client import HubError, HubUnavailable
 
         with self._lock:
             turn = dict(self.inflight) if self.inflight else None
@@ -621,7 +621,14 @@ class Repl:
         try:
             reply = self.ctx.client().post("/chat/interrupt", body)
         except HubError as exc:
-            if exc.status in (404, 405):
+            if isinstance(exc, HubUnavailable):
+                # H177: the reply may be waiting for the connection to come back; that wait ends here.
+                with self._lock:
+                    if self.inflight is not None and self.inflight.get("turn_id") == turn.get("turn_id"):
+                        self.inflight["stopped"] = True
+                self.say("no hub is reachable, so the turn was not stopped there; "
+                         "this terminal no longer waits for a lost connection")
+            elif exc.status in (404, 405):
                 self.say("this hub cannot stop a turn; it will finish on its own")
             elif exc.status in (401, 403):
                 self.say("this terminal's credential cannot stop the turn")
@@ -1153,10 +1160,16 @@ class Repl:
         feed = AnswerFeed(self.answer)
         reply: dict[str, Any] | None = None
         events = client.stream("/chat/stream", {**body, "tool_events": True}, timeout=TURN_TIMEOUT_SECONDS,
-                               headers={"X-Nerva-Turn-Id": turn_id, "X-Nerva-Pending": "poll"})
-        started = False
+                               headers={"X-Nerva-Turn-Id": turn_id, "X-Nerva-Pending": "poll"},
+                               stopped=lambda: bool((self.inflight or {}).get("stopped")))
+        started = dropped = False
         try:
             for event in events:
+                if event.get("type") == "reconnecting":   # H177: the client's own marker
+                    dropped = True
+                    feed.flush()
+                    self.say("the connection dropped; picking up the same reply (nothing is sent again)")
+                    continue
                 if not started:
                     started = True
                     self._stream_ok = True
@@ -1187,8 +1200,13 @@ class Repl:
             if isinstance(exc, HubUnavailable):
                 from .nerva import _plain
 
-                self.say("no hub is reachable; the message was not sent" if not started
-                         else f"the turn's stream stopped: {_plain(exc.reason, 200)}")
+                if started:
+                    self.say(f"the turn's stream stopped: {_plain(exc.reason, 200)}")
+                elif dropped:
+                    self.say("the connection was lost after the message was sent, and the reply could not be "
+                             "picked up; the hub may have run it, so check before you send it again")
+                else:
+                    self.say("no hub is reachable; the message was not sent")
             else:
                 from .nerva import _plain
 

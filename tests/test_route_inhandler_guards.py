@@ -625,28 +625,58 @@ def _ws_setup_kanban(monkeypatch, live=False):
     monkeypatch.setattr(dashboard_api, "_EventTail", Tail)
 
 
+def _ws_setup_wire(monkeypatch, live=False):
+    from agents import web
+    from agents.core import chat_wire
+
+    monkeypatch.setattr(web, "USER_TOKEN", "synthetic-h177-user")   # user routes ask for a sign-in
+    monkeypatch.setattr(chat_wire, "HEARTBEAT_SECONDS", 0.2)   # the sign-in is judged again at each one
+    if not live:
+        monkeypatch.setattr(chat_wire, "MAX_WIRES", 0)
+
+
 WS_PROBES = {
     "WS /api/kanban/events": ("/api/kanban/events", _ws_setup_kanban),
     "WS /api/hermes/ws": ("/api/hermes/ws", _ws_setup_hermes),
+    "WS /chat/wire": ("/chat/wire", _ws_setup_wire),
 }
 
 
+def _ws_credential(route, client):
+    """What a caller brings to *route* to be the owner: the header or, for the chat wire (H177),
+    a ticket the hub gave for that header."""
+    owner = {"x-admin-token": ADMIN}
+    if route != "WS /chat/wire":
+        return {"headers": owner}
+    answer = client.post("/chat/wire/ticket", headers=owner)
+    assert answer.status_code == 200, answer.text
+    return {"subprotocols": ["nerva.chat.v1", "nerva-ticket." + answer.json()["ticket"]]}
+
+
 @pytest.mark.parametrize("route", sorted(WS_PROBES))
-def test_websocket_in_handler_guard_refuses_unauthenticated(route, client, monkeypatch):
+def test_websocket_in_handler_guard_refuses_unauthenticated(route, client, monkeypatch, tokens):
     path, setup = WS_PROBES[route]
     tier = WS_GUARDED_IN_HANDLER[route]
     other = "user" if tier == "admin" else "admin"
     setup(monkeypatch)
+    # Only the wire's own door stops an upgrade without a ticket, so what its guard has to
+    # refuse is a ticket whose sign-in was revoked before the socket opened.
+    ticketed = route == "WS /chat/wire"
+    anonymous = _ws_credential(route, client) if ticketed else {}
+    admitted = _ws_credential(route, client)
     verdicts = _spy_guards(monkeypatch)
-    with pytest.raises(WebSocketDisconnect) as caught, client.websocket_connect(path):
+    tokens.revoked = ticketed
+    with pytest.raises(WebSocketDisconnect) as caught, client.websocket_connect(path, **anonymous):
         pass
+    tokens.revoked = False
     assert caught.value.code == 1008
     assert verdicts[tier] == [401], f"{route} closed, but not because its {tier} guard refused: {verdicts}"
     assert verdicts[other] == [], f"{route} consulted the {other} guard: {verdicts}"
     # The same upgrade with the owner credential passes that guard; the stubbed
-    # surface (disabled Kanban, unready Hermes) then closes it before accept().
+    # surface (disabled Kanban, unready Hermes, a wire with no place left) then closes it
+    # before accept().
     verdicts[tier].clear()
-    with pytest.raises(WebSocketDisconnect), client.websocket_connect(path, headers={"x-admin-token": ADMIN}):
+    with pytest.raises(WebSocketDisconnect), client.websocket_connect(path, **admitted):
         pass
     assert verdicts[tier] == ["ok"], f"{route} did not admit the owner credential: {verdicts}"
 
@@ -658,9 +688,10 @@ def test_websocket_closes_when_credential_is_revoked_mid_stream(route, client, m
     (env admin token rotated) closes with 1008 on the next guard pass."""
     path, setup = WS_PROBES[route]
     setup(monkeypatch, live=True)
+    admitted = _ws_credential(route, client)
     verdicts = _spy_guards(monkeypatch)
     tier = WS_GUARDED_IN_HANDLER[route]
-    with client.websocket_connect(path, headers={"x-admin-token": ADMIN}) as ws:
+    with client.websocket_connect(path, **admitted) as ws:
         assert verdicts[tier][0] == "ok"
         tokens.revoked = True
         # Wake the loop: an RPC frame for Hermes, any frame for the Kanban tail.
@@ -669,7 +700,10 @@ def test_websocket_closes_when_credential_is_revoked_mid_stream(route, client, m
             for _ in range(10):
                 ws.receive_text()
     assert caught.value.code == 1008
-    assert verdicts[tier][-1] == 401, f"{route} closed, but not on a refused re-check: {verdicts}"
+    if route == "WS /chat/wire":   # judged again by the caller it names (http_actor), not by the guard
+        assert verdicts == {"admin": [], "user": ["ok"]}
+    else:
+        assert verdicts[tier][-1] == 401, f"{route} closed, but not on a refused re-check: {verdicts}"
 
 
 @pytest.mark.timeout(20)

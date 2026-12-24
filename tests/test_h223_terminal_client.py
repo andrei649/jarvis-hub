@@ -139,7 +139,7 @@ class StreamHub(FakeHub):
         self.streamed = []
         self.gate = gate
 
-    def stream(self, path, body, *, timeout=None, headers=None):
+    def stream(self, path, body, *, timeout=None, headers=None, stopped=None):
         self.streamed.append((path, dict(body), dict(headers or {})))
         if isinstance(self.events, Exception):
             raise self.events

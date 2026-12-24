@@ -25,6 +25,10 @@ Desktop Chat (`frontend/src/app.tsx`, `frontend/src/chat-ownership.ts`, `/chat/s
 continues a running reply after a lost connection or a reload, and lets one browser window at a time write in a
 conversation, with a pop-out that can be brought back. Guide: [docs/chat-reconnect.md](../docs/chat-reconnect.md).
 
+**Terminal, editor and one two-way chat connection pick up a dropped reply (`H177`, mobile: frozen, 2026-11-25).**
+`nerva chat`, `nerva acp` and the optional two-way connection in desktop Chat continue the same reply after a
+dropped connection. Guide: [docs/chat-wire.md](../docs/chat-wire.md).
+
 **Visible Human Browser Takeover Lease & Origin-Bound Password-Blind Credential Vault Fill (`F58` · `HX-18`, `HX-22` / `E03`, 2026-12-07, mobile: frozen, 2026-11-25).**
 Desktop Console → Build → Browser Broker (`frontend/src/panels/browser-broker.tsx`, `/api/browser/broker/sessions/{session_id}/{takeover,handback,vault-fill}`) adds visible human takeover leases (`HTTP 409 human_takeover_active` fencing agent dispatches and remote polls until `handback` with optional operator note) and HTTPS exact-origin-matched password-blind `SecretStore`/`SecretBroker` credential filling with zero secret bytes in responses, transcripts, DOM, or logs in English and Romanian. Mobile: frozen, 2026-11-25.
 

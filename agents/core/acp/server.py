@@ -561,6 +561,11 @@ class AcpServer:
                     continue
                 await self._say(session, _hub_refusal("The hub refused this turn", exc))
                 return None
+        if end is None and not session.cancel.is_set():
+            # H177: the connection was lost for good, or the hub that ran the turn is gone.
+            await self._say(session, ("\n\n" if streamed["any"] else "")
+                            + "The hub's reply stopped before its end, so it may be incomplete. The request was "
+                              "not sent again; check what it did before you repeat it.")
         if end and not streamed["any"] and isinstance(end.get("text"), str) and end["text"]:
             await self._say(session, end["text"])
         for call_id, state in list(session.tool_calls.items()):

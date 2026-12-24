@@ -67,7 +67,31 @@ For a client of the hub API: `GET /chat/stream/live?session_id=` lists the
 caller's own kept replies with the seconds each is kept unread
 (`kept_seconds`), `POST /chat/stream/attach` continues one from its
 start with a new `X-Nerva-Reconnect` key, and `POST /chat/stream/resume`
-continues after `Last-Event-ID` with the key the page already has.
+continues after `Last-Event-ID` with the key the page already has. Add
+`X-Nerva-Replay: 1` there if the client can draw a long reply again from its
+start; otherwise falling too far behind answers 409. A client that prefers one
+two-way connection can use the [chat wire](chat-wire.md).
+
+### In the terminal and in an editor
+
+`nerva chat` and an editor connected through `nerva acp` pick up a dropped
+connection by themselves. The terminal says that the connection dropped and
+goes on with the same reply; it prints nothing twice. Both keep trying for up
+to 5 minutes, also while the hub is unreachable. After that, or if the hub
+restarted, they say that the reply stopped. **Stop** in the editor and `Ctrl+C`
+in the terminal still end the turn on the hub at once. If the terminal is
+killed instead, the hub goes on with the reply for the time described above.
+
+### Use a two-way connection
+
+In desktop Chat, **Options → Use a two-way connection** carries new replies
+over a WebSocket. It is off by default and remembered in this browser. The hub
+then waits for Chat to confirm each part of a reply, and either side notices a
+dead connection within about 10 seconds. A dropped connection is recovered as
+described above. If the socket cannot be opened, for example because a proxy
+blocks it, the question goes over the ordinary connection. A question with an
+image is always sent that way, and a window opened on another gateway always
+uses the ordinary connection.
 
 ### When a chat save cannot be confirmed
 
@@ -474,12 +498,15 @@ cuts the reply after visible text, refuses the first resume attempt and checks
 the reconstructed text before releasing the final confirmation. After reload
 it checks the same saved reply and one request to the loopback model. A second
 trial breaks the stream before the first word appears. These cover
-short interruptions for H140 and H177. A separate H060 and H395 trial holds
+short interruptions for H140 and H177. The [socket regressions](../tests/test_h177_reconnect_replay.py)
+cut a real TCP connection under the two-way connection, `nerva chat` and
+`nerva acp`, or lose the hub's bytes without closing it, and compare the reply
+event by event. A separate H060 and H395 trial holds
 two questions, cuts the reply during Stop, checks the interruption receipt
 and releases only the second question. Its model and history each see that
 question once. The same trial reloads, unlocks the remaining question and
 draft, then deletes the copy with new typing intact. Attachment recovery,
-other clients, already submitted queues, actions outside ToolRPC and native
+already submitted queues, actions outside ToolRPC and native
 mobile remain open. Further trials reload the page, open another window and
 move to the floating window with one reply running and one question waiting,
 and compare both replies with the saved text. Another reloads the page during
