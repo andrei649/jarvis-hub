@@ -45,7 +45,7 @@ from .llm.moe_routing import is_reasoning_model
 from .conversation_clock import CONTEXT_REFUSED_REPLY, CompactionClockRefused, capture_clock, prompt_clock
 from .llm.tokenizer import estimate_tokens
 from .memory import interrupted, local_hold, turn_tools
-from .memory.manager import MemoryManager
+from .memory.manager import TURN_MARK, MemoryManager
 from .checkpoint import CheckpointManager
 from .foreign_history import ForeignHistoryRefused
 from .turn_stops import record_runtime_stop
@@ -4296,6 +4296,7 @@ class Orchestrator:
         meter_token = _TURN_METER_MAPS.set({})
         unproven_token = open_unproven_reads()     # H443: read an unproven conversation
         title_token = _TURN_TITLE.set([])
+        mark_token = TURN_MARK.set(uuid.uuid4().hex[:16])
         _taint_attached_context()   # H579: attached file content taints the turn
         project_token = project_context.bind()   # H594: begun once the session is known
         project_skills_token = project_skills.bind_turn()   # H343: with it
@@ -4384,6 +4385,7 @@ class Orchestrator:
             _TURN_METER_MAPS.reset(meter_token)
             project_context.reset(project_token)
             project_skills.reset_turn(project_skills_token)
+            TURN_MARK.reset(mark_token)
             titles = _TURN_TITLE.get()
             _TURN_TITLE.reset(title_token)
             if titles:
@@ -6767,7 +6769,7 @@ class Orchestrator:
         if living is None:
             return
         session_id = self.session_id or "default"
-        mem_id = f"turn:{session_id}:{int(time.time() * 1000)}:{uuid.uuid4().hex[:8]}"
+        mem_id = f"turn:{session_id}:{int(time.time() * 1000)}:{TURN_MARK.get() or uuid.uuid4().hex[:16]}"
         input_text = user_text or ""
         output_text = assistant_text or ""
         turn_text = "\n".join(part for part in (input_text, output_text) if part)

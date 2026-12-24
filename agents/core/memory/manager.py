@@ -36,6 +36,9 @@ class RewindRefused(RuntimeError):
     """The prepared conversation tail no longer has the same durable authority."""
 
 
+#: H425 — one turn's own mark: the end of its tracking ID (``turn:<chat>:<time>:<mark>``) and the
+#: ``turn_ref`` of what search memory keeps of it, so that a removal finds both. None outside a turn.
+TURN_MARK: ContextVar[str | None] = ContextVar("nerva_turn_mark", default=None)
 #: H443 — set around a copy of a conversation known to be unclean (``/undo``): every turn
 #: the copy embeds carries the taint mark, as the source's would.
 _EMBED_UNTRUSTED: ContextVar[bool] = ContextVar("nerva_h443_embed_untrusted", default=False)
@@ -166,6 +169,8 @@ class MemoryManager:
         self._embed_generation = 0
         # The same, per session: bumped by a permanent session delete (H218).
         self._session_epochs: dict[str, int] = {}
+        # And per turn: the marks a reviewed removal took out (H425).
+        self._forgotten_turns: set[str] = set()
         self._rollback_tickets: dict[str, RollbackRewindTicket] = {}
         self._rewind_inconsistent: set[str] = set()
         from agents.core.env_config import env_flag
@@ -532,6 +537,8 @@ class MemoryManager:
             metadata = {
                 "role": role, "agent": agent_id, "session": session_id,
             }
+            if TURN_MARK.get():
+                metadata["turn_ref"] = TURN_MARK.get()
             if channel:
                 origin = origin_for_channel(channel)
                 metadata.update({"channel": channel, "origin": origin})
@@ -837,8 +844,46 @@ class MemoryManager:
         """H426 — the hub's channels start again: turns are embedded again."""
         self._embed_closed = False
 
+    async def turn_copies(self, marks: list[str]) -> list[dict]:
+        """H425 — what search memory keeps of these turns (``TURN_MARK``): in the store in use, and in
+        this profile's own file while another one is in use. Raises when the store does not answer:
+        a review names the exact records."""
+        async with self._store_lock:
+            return await asyncio.to_thread(self._turn_copies, marks)
+
+    def _turn_copies(self, marks: list[str]) -> list[dict]:
+        from .sqlite_vectors import marked
+
+        copies = [{"store": "sqlite", "id": record_id, "metadata": kept}
+                  for record_id, kept in marked(self._vector_path, marks)]
+        for mark in marks if self.vector_backend in ("memory", "qdrant") else ():
+            found = self.vectors.records_where("turn_ref", mark)
+            if found is None:
+                raise OSError("the search store does not answer")
+            copies += [{"store": self.vector_backend, "id": row["id"], "metadata": row["metadata"]} for row in found]
+        return copies
+
+    async def forget_turns(self, marks: list[str]) -> None:
+        """Take those copies out, and one that still waits to be made. Raises while a store holds any."""
+        from .sqlite_vectors import marked
+
+        self._forgotten_turns.update(marks)
+
+        def forget():
+            for copy in self._turn_copies(marks):
+                if copy["store"] != "sqlite":
+                    self.vectors.remove_verified(copy["id"])
+            marked(self._vector_path, marks, remove=True)
+            if self._turn_copies(marks):
+                raise OSError("search memory still holds a copy")
+
+        async with self._store_lock:
+            await asyncio.to_thread(forget)
+
     def _embedding_stale(self, generation: int | None, metadata: dict | None, epoch: int | None) -> bool:
-        """A purge, or a delete of the turn's session, ran since the embedding was queued."""
+        """A purge, or a delete of the turn or its session, ran since the embedding was queued."""
+        if (metadata or {}).get("turn_ref") in self._forgotten_turns:
+            return True
         if generation is not None and generation != self._embed_generation:
             return True
         return epoch is not None and self._session_epochs.get((metadata or {}).get("session"), 0) != epoch

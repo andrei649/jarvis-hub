@@ -4,7 +4,9 @@ import { ConfirmAction, RISK_TIER } from '../confirm';
 import { decisionsHref, openDecisionsCard } from '../docket/links';
 
 type Item = { id: string; label: string; depends_on: string[]; tier: string | null };
-type Review = { ok: true; id: string; review: string; tiers_available: boolean; items: Item[] };
+type Situation = { id: string; kind: string; count: number; facts: number[] };
+type Review = { ok: true; id: string; review: string; tiers_available: boolean; items: Item[];
+  situations: Situation[]; search_copies: { id: string; store: string }[]; unmarked_copies: number };
 
 function validReview(value: any, id: string): value is Review {
   return value?.ok === true && value.id === id && /^[0-9a-f]{64}$/.test(value.review)
@@ -14,7 +16,11 @@ function validReview(value: any, id: string): value is Review {
     && value.items.every((item: any) => typeof item?.id === 'string' && item.id.length > 0
       && typeof item.label === 'string' && Array.isArray(item.depends_on)
       && item.depends_on.every((dep: any) => typeof dep === 'string')
-      && (item.tier === null || typeof item.tier === 'string'));
+      && (item.tier === null || typeof item.tier === 'string'))
+    && Array.isArray(value.situations) && value.situations.every((row: any) => typeof row?.id === 'string'
+      && typeof row.kind === 'string' && Number.isInteger(row.count) && Array.isArray(row.facts))
+    && Array.isArray(value.search_copies) && value.search_copies.every((row: any) => typeof row?.id === 'string')
+    && Number.isInteger(value.unmarked_copies);
 }
 
 export function useRomanian(): boolean {
@@ -28,17 +34,25 @@ export function useRomanian(): boolean {
   return ro;
 }
 
-export function memoryApprovalScope(task: any): { tracking: string[]; living: string[] } | null {
+type Scope = { tracking: string[]; living: string[]; situations: string[]; facts: number[]; copies: string[] };
+
+export function memoryApprovalScope(task: any): Scope | null {
   if (task?.kind !== 'memory.forget') return null;
-  const { ids, tier_ids: living, preview } = task.payload || {};
-  const validIds = (value: any) => Array.isArray(value) && value.every((id: any) => typeof id === 'string' && id.length > 0)
-    && new Set(value).size === value.length;
-  if (!validIds(ids) || !ids.length || !validIds(living)
-    || !validIds(preview?.tracking_ids) || !validIds(preview?.living_tier_ids)
-    || JSON.stringify(ids) !== JSON.stringify(preview.tracking_ids)
-    || JSON.stringify(living) !== JSON.stringify(preview.living_tier_ids)
-    || !living.every((id: string) => ids.includes(id))) return null;
-  return { tracking: ids, living };
+  const { ids, tier_ids: living, situation_ids: situations, fact_ids: facts, copy_ids: copies, preview } = task.payload || {};
+  const same = (value: any, shown: any, kind: string) => Array.isArray(value)
+    && value.every((id: any) => typeof id === kind && id !== '') && new Set(value).size === value.length
+    && JSON.stringify(value) === JSON.stringify(shown);
+  if (!same(ids, preview?.tracking_ids, 'string') || !ids.length || !same(living, preview.living_tier_ids, 'string')
+    || !same(situations, preview.situation_ids, 'string') || !same(facts, preview.timeline_fact_ids, 'number')
+    || !same(copies, preview.search_copy_ids, 'string')
+    || ![...living, ...situations].every((id: string) => ids.includes(id))) return null;
+  return { tracking: ids, living, situations, facts, copies };
+}
+
+/** One kind of record that goes with the tracking IDs; nothing when there is none. */
+function AlsoRemoved({ title, rows }: { title: string; rows: (string | number)[] }) {
+  return rows.length === 0 ? null : <><strong>{title} ({rows.length})</strong>
+    <ul>{rows.map((row) => <li key={row}>{row}</li>)}</ul></>;
 }
 
 export function MemoryApprovalScope({ task }: { task: any }) {
@@ -57,6 +71,9 @@ export function MemoryApprovalScope({ task }: { task: any }) {
       <strong>{ro ? 'ID-uri din nivelurile de memorie' : 'Living tier IDs'} ({scope.living.length})</strong>
       {scope.living.length ? <ul>{scope.living.map((id) => <li key={id}>{id}</li>)}</ul>
         : <p>{ro ? 'Niciun corespondent.' : 'No matches.'}</p>}
+      <AlsoRemoved title={ro ? 'Situații observate' : 'Situations noticed'} rows={scope.situations} />
+      <AlsoRemoved title={ro ? 'Fapte din cronologie' : 'Timeline facts'} rows={scope.facts} />
+      <AlsoRemoved title={ro ? 'Copii în memoria de căutare' : 'Copies in search memory'} rows={scope.copies} />
     </>}
   </div>;
 }
@@ -143,6 +160,13 @@ export function MemoryRemovalReview({ id, onClose, onRefresh }: {
             : <span>{dep} ({ro ? 'păstrat' : 'kept'})</span>}
         </React.Fragment>)}</span>}
       </li>)}</ul>
+      <AlsoRemoved title={ro ? 'Situații observate, cu faptele lor din cronologie' : 'Situations noticed, with their timeline facts'}
+        rows={review.situations.map((row) => `${row.id} · ${row.kind} · ${ro ? 'văzută de' : 'seen'} ${row.count}× · ${ro ? 'fapte' : 'facts'}: ${row.facts.join(', ') || (ro ? 'niciunul' : 'none')}`)} />
+      <AlsoRemoved title={ro ? 'Copii în memoria de căutare' : 'Copies in search memory'}
+        rows={review.search_copies.map((row) => `${row.id} · ${row.store}`)} />
+      {review.unmarked_copies > 0 && <p role="note">{ro
+        ? `${review.unmarked_copies} copii mai vechi din aceeași conversație nu spun din ce mesaj provin, deci rămân. Șterge conversația ca să le elimini.`
+        : `${review.unmarked_copies} older search copies from the same chat do not say which message they came from, so they stay. Delete the chat to remove them.`}</p>}
       <ConfirmAction tier={RISK_TIER.IRREVERSIBLE_OR_MONEY} label="removal" armed
         phrase="REMOVE" armedLabel={ro ? 'cere ștergerea' : 'request removal'} prompt={ro ? 'Scrie REMOVE pentru a cere aprobarea ștergerii ireversibile.' : 'Type REMOVE to request approval for irreversible removal.'}
         cancelLabel={ro ? 'anulează' : 'cancel'} inputLabel={ro ? 'scrie REMOVE pentru a confirma cererea de ștergere' : 'type REMOVE to confirm removal'}

@@ -656,7 +656,8 @@ async def memory_decay_forget(req: Request):
     """Review with {id, preview: true}, then send {id, confirm: true, review}.
 
     Confirmation queues a separate owner decision (HTTP 202). Only an approved
-    request can remove the listed tracking records and matching living memory tiers.
+    request can remove the listed tracking records, the matching living memory tiers,
+    situations with their timeline facts and a turn's copies in search memory (H425).
     Saved facts, conversations, external stores and backups are separate.
     """
     from agents.core.memory import removal
@@ -678,10 +679,10 @@ async def memory_decay_forget(req: Request):
           or not isinstance(review, str) or len(review) != 64 or not review.isascii()):
         return nocache_json({"error": "Review the affected items before confirming removal."}, 400)
     try:
-        status, result = await _kg_call(removal.request, orch, body["id"], review)
+        status, result = await removal.request(orch, body["id"], review)
     except ReviewChanged:
         return nocache_json({"error": "Memory changed. Reload and review the current items."}, 409)
-    except (OSError, ValueError, TypeError, KeyError):
+    except (OSError, RuntimeError, ValueError, TypeError, KeyError):
         return nocache_json({"error": "Memory unavailable. Reload before retrying."}, 503)
     return nocache_json(result, status)
 

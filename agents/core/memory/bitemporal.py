@@ -779,6 +779,25 @@ class BiTemporalKG(JsonStore):
                     return True
         return False
 
+    def rows_of(self, subject: str, predicate: str, obj: str) -> list[dict]:
+        """Every row that makes this statement, ended and retracted ones too (H425)."""
+        with self._lock:
+            triple = self._triple(subject, predicate, obj)
+            return [dict(f) for f in self._facts if self._triple(f["subject"], f["predicate"], f["object"]) == triple]
+
+    def erase(self, fact_ids: list[int]) -> None:
+        """Take these rows out for good, history included (H425). A fact that one of them had ended
+        stays ended: that it stopped being true is still known."""
+        gone = set(fact_ids)
+        if not gone:
+            return
+        with self._all_or_nothing():
+            self._facts = [f for f in self._facts if f["id"] not in gone]
+            for f in self._facts:
+                for link in ("superseded_by", "restores", "corrects"):
+                    if f.get(link) in gone:
+                        f[link] = None
+
     def kept_from(self, source: str, name: str) -> int:
         """How many facts true now or later that name *name* a deletion by *source* leaves alone."""
         now = time.time()

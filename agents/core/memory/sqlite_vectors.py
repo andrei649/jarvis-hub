@@ -10,7 +10,7 @@ import os
 import sqlite3
 import stat
 import time
-from collections.abc import Iterator
+from collections.abc import Collection, Iterator
 from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import Any
@@ -108,6 +108,21 @@ def remove_session(path: Path, session_id: str) -> int:
             return 0
         with conn:
             return _delete_where(conn, "session", session_id)
+
+
+def marked(path: Path, marks: Collection[str], *, remove: bool = False) -> list[tuple[str, dict]]:
+    """H425 — ``(id, metadata)`` of every record saved with one of these turn marks, whichever model
+    indexed it, in the store in use or not; *remove* takes them out. Creates no database."""
+    with _connection(Path(path), create=False) as conn:
+        if conn is None:
+            return []
+        with conn:
+            conn.execute("BEGIN IMMEDIATE" if remove else "BEGIN")
+            found = [(row["rowid"], row["id"], kept) for row in conn.execute("SELECT rowid, id, metadata FROM vectors")
+                     if (kept := json.loads(row["metadata"])).get("turn_ref") in marks]
+            if remove:
+                conn.executemany("DELETE FROM vectors WHERE rowid=?", ((rowid,) for rowid, _id, _kept in found))
+    return [(record_id, kept) for _rowid, record_id, kept in found]
 
 
 class SQLiteVectorStore(VectorStore):

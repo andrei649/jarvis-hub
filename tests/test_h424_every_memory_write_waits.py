@@ -855,6 +855,7 @@ STORE = "the store itself; its callers are listed"
 OWN = "not covered by the switch: "
 WRITERS = {
     "agents/core/ambient/memory.py:_record": APPLIED,
+    "agents/core/ambient/memory.py:forget": APPLIED,                      # H425: the situations the owner reviewed
     "agents/core/ambient/memory.py:purge": OWN + "the owner withdrew the consent; it only removes",
     "agents/core/ambient/runtime.py:build_ambient_runtime": GATED,
     "agents/core/autonomy/reflection.py:_consolidate": GATED,
@@ -891,6 +892,7 @@ WRITERS = {
     "agents/core/memory/manager.py:_write": GATED,
     "agents/core/memory/manager.py:add_fact": STORE,
     "agents/core/memory/manager.py:change_vector": STORE,
+    "agents/core/memory/manager.py:forget": APPLIED,                      # H425: the copies the owner reviewed
     "agents/core/memory/manager.py:remember": STORE,
     "agents/core/memory/manager.py:restore_session_embeddings": STORE,
     "agents/core/memory/manager.py:store_embedding": STORE,
@@ -924,7 +926,7 @@ WRITERS = {
 METHODS = {"add_entity", "replace_entity", "ensure_entity", "delete_entity", "add_relation", "delete_relation",
            "add_fact", "retract_entity", "ingest_text", "record_correction", "seed_graph", "compare_and_set",
            "_store_remembered", "store_embedding", "change_vector", "change_if_current", "remember",
-           "invalidate", "upsert", "update_value_by_id", "delete_by_id", "remove", "remove_verified", "adopt", "ingest", "update_records",
+           "invalidate", "upsert", "update_value_by_id", "delete_by_id", "remove", "remove_verified", "erase", "adopt", "ingest", "update_records",
            "process_conversation", "check_and_run", "import_reviewed", "record_reviewed",
            "capture_inbox_note", "save_chat_note", "save_project",
            "learn", "state_fact", "end_entity", "merge_entities", "merge_entity", "retract", "feedback",      # H447
@@ -944,7 +946,7 @@ READS = {"get", "search", "search_by_sender", "search_by_text_subset", "get_all"
          "current", "first_seen", "history", "known_as_of", "by_tier", "records", "added_at",
          "added_path", "chars", "digest_path", "list", "lock_path", "render", "source_for", "source_map",
          "has_text_digest", "status", "answered_or_waiting", "ended_with", "full_kinds", "holds_several",
-         "kept_from", "knows", "proposals", "records_where", "resolve", "review_merge", "review_retraction", "slot_state",
+         "kept_from", "knows", "proposals", "records_where", "resolve", "review_merge", "review_retraction", "rows_of", "slot_state",
          "trouble", "would_replace"}
 #: H447, too common as names to scan for: the timeline's own waiting list (a statement put
 #: there is filed by nobody but the owner, who decides it), and drawing on the map what the

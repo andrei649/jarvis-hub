@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -219,6 +220,23 @@ def get_ambient_runtime(
         return runtime
 
 
+@contextlib.contextmanager
+def situation_memory(orch: object) -> Iterator[AmbientSituationMemory | None]:
+    """H425 — the kept situations, those of a profile where ambient sensing is off now too. None
+    when it never kept any."""
+    running = getattr(getattr(orch, "ambient_runtime", None), "memory", None)
+    path = data_path("ambient", "situations.db")
+    if running is not None or not path.is_file():
+        yield running
+        return
+    memory = AmbientSituationMemory(
+        path, decay=orch.decay, kg=getattr(orch, "bitemporal", None) or BiTemporalKG(path.with_name("situation_kg.json")))
+    try:
+        yield memory
+    finally:
+        memory.close()
+
+
 def close_ambient_runtimes() -> None:
     with _RUNTIME_LOCK:
         runtimes = list({id(runtime): runtime for runtime in _RUNTIMES.values()}.values())
@@ -232,4 +250,5 @@ __all__ = [
     "build_ambient_runtime",
     "close_ambient_runtimes",
     "get_ambient_runtime",
+    "situation_memory",
 ]

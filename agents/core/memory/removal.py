@@ -1,9 +1,17 @@
-"""Owner review and irreversible approval for linked tracking and tier records."""
+"""Owner review and irreversible approval for tracking records and all that was made from them.
+
+A tracking ID leads to its living memory record, to the kept situation of the same ID with its
+timeline facts (``ambient.memory``), and, for a turn, to the copies search memory keeps of it: they
+carry the mark at the end of the ID (``manager.TURN_MARK``). Nothing is matched by its wording. Copies
+from before the mark existed cannot be matched; the review counts them.
+"""
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
+import re
 import secrets
 import time
 
@@ -26,9 +34,57 @@ def _tiers(orch):
     return getattr(cog.module("memory"), "tiers", None) if cog is not None else None
 
 
+#: What an approval names, and the task's payload with it.
+KEYS = ("id", "review", "ids", "tier_ids", "situation_ids", "fact_ids", "copy_ids")
+
+
 def _card(payload):
     return {"tracking_ids": payload["ids"], "living_tier_ids": payload["tier_ids"],
+            "situation_ids": payload["situation_ids"], "timeline_fact_ids": payload["fact_ids"],
+            "search_copy_ids": payload["copy_ids"],
             "scope": "Permanent removal. Chats, saved facts, other stores and backups remain."}
+
+
+def _tracked(orch, item_id, approval=None):
+    from agents.core.ambient.runtime import situation_memory
+
+    with situation_memory(orch) as situations:
+        return orch.decay.reviewed_removal(item_id, _tiers(orch), approval, situations)
+
+
+_TURN = re.compile(r"turn:(.+):[0-9]+:([0-9a-f]+)")
+
+
+async def _plan(orch, item_id):
+    """``(what a removal would take out, the part of the review the tracking store checks, turn marks)``."""
+    plan = await asyncio.to_thread(_tracked, orch, item_id)
+    if plan is None:
+        return None
+    turns = [found.groups() for row in plan["items"] if (found := _TURN.fullmatch(row["id"]))]
+    marks = sorted({mark for _chat, mark in turns})
+    copies, unmarked = [], 0
+    if marks and getattr(orch, "memory", None) is not None:
+        copies = await orch.memory.turn_copies(marks)
+        # A turn from before the mark: how many copies of its chat could be its own.
+        reached = {copy["metadata"]["turn_ref"] for copy in copies}
+        for chat in sorted({chat for chat, mark in turns if mark not in reached}):
+            kept = await orch.memory.session_embeddings(chat)
+            if kept is None:
+                raise OSError("the search store does not answer")
+            unmarked += sum("turn_ref" not in row["metadata"] for row in kept)
+    tracking, plan["review"] = plan["review"], hashlib.sha256(
+        json.dumps([plan["review"], copies], sort_keys=True).encode()).hexdigest()
+    plan["search_copies"] = [{"id": copy["id"], "store": copy["store"]} for copy in copies]
+    plan["unmarked_copies"] = unmarked
+    return plan, tracking, marks
+
+
+def _payload(plan):
+    return {"id": plan["id"], "review": plan["review"], "ids": [r["id"] for r in plan["items"]],
+            "tier_ids": [r["id"] for r in plan["items"] if r["tier"] is not None],
+            "situation_ids": [r["id"] for r in plan["situations"]],
+            "fact_ids": [fact for r in plan["situations"] for fact in r["facts"]],
+            "copy_ids": [r["id"] for r in plan["search_copies"]]}
 
 
 def _denied(orch, payload):
@@ -46,16 +102,19 @@ def _denied(orch, payload):
     return kernel(action).verdict is Verdict.DENY
 
 
-def request(orch, item_id, review):
-    plan = orch.decay.reviewed_removal(item_id, _tiers(orch))
-    if plan is None:
+async def request(orch, item_id, review):
+    found = await _plan(orch, item_id)
+    if found is None:
         return 404, {"error": "not found"}
+    plan = found[0]
     if review is None:
         return 200, plan
     if not secrets.compare_digest(review, plan["review"]):
         raise ReviewChanged
-    payload = {"id": item_id, "review": review, "ids": [r["id"] for r in plan["items"]],
-               "tier_ids": [r["id"] for r in plan["items"] if r["tier"] is not None]}
+    return await asyncio.to_thread(_ask, orch, _payload(plan))
+
+
+def _ask(orch, payload):
     if _denied(orch, payload):
         return 403, {"error": "Memory removal denied."}
     card = _card(payload)
@@ -63,7 +122,9 @@ def request(orch, item_id, review):
         if (all(task.payload.get(k) == v for k, v in payload.items())
                 and task.payload.get("preview") == card):
             return 202, {"ok": True, "pending": str(task.id)}
-    title = f"Remove {len(payload['ids'])} tracking and {len(payload['tier_ids'])} living memory records"
+    others = len(payload["situation_ids"]) + len(payload["fact_ids"]) + len(payload["copy_ids"])
+    title = (f"Remove {len(payload['ids'])} tracking and {len(payload['tier_ids'])} living memory records"
+             + (f" with {others} made from them" if others else ""))
     queued = irreversible.enqueue(orch, KIND, title=title, payload=payload, preview=card)
     if "pending" not in queued:
         return 503, {"error": "Memory approval queue unavailable."}
@@ -91,27 +152,48 @@ async def apply_approved(task, orch):
     if task.decision not in ("accept", "approve") or task.risk_tier != irreversible.RISK_TIER:
         return {"status": "refused", "reason": "unchanged_human_approval_required"}
     payload = task.payload
-    if (not all(k in payload for k in ("id", "review", "ids", "tier_ids"))
-            or payload.get("preview") != _card(payload)):
+    if not all(k in payload for k in KEYS) or payload.get("preview") != _card(payload):
         return {"status": "refused", "reason": "payload_changed"}
+    approved = {k: payload[k] for k in KEYS}
     loop = asyncio.get_running_loop()
 
+    def drop_cached_recall():
+        invalidate = getattr(orch, "_recall_purged", None)
+        if callable(invalidate):
+            loop.call_soon_threadsafe(invalidate)
+
+    if await asyncio.to_thread(lambda: held_here(task) or _denied(orch, approved)):
+        return {"status": "refused", "reason": "removal_not_allowed"}
+    try:
+        found = await _plan(orch, payload["id"])
+        if found is None:
+            return {"status": "refused", "reason": "record_missing"}
+        plan, tracking, marks = found
+        if _payload(plan) != approved:
+            return {"status": "refused", "reason": "review_changed"}
+        if marks and getattr(orch, "memory", None) is not None:
+            # First: while the tracking ID is there, what is left can be reviewed and removed again.
+            await orch.memory.forget_turns(marks)
+    except ReviewChanged:
+        return {"status": "refused", "reason": "review_changed"}
+    except (OSError, RuntimeError, ValueError, TypeError, KeyError):
+        return {"status": "failed", "reason": "search_memory_not_cleared_review_again"}
+    finally:
+        drop_cached_recall()
+
     def apply():
-        if held_here(task) or _denied(orch, {k: payload[k] for k in ("id", "review", "ids", "tier_ids")}):
-            return {"status": "refused", "reason": "removal_not_allowed"}
         try:
-            result = orch.decay.reviewed_removal(payload["id"], _tiers(orch), payload)
+            result = _tracked(orch, payload["id"], {**approved, "review": tracking})
         except ReviewChanged:
             return {"status": "refused", "reason": "review_changed"}
         except (OSError, ValueError, TypeError, KeyError):
             return {"status": "failed", "reason": "reload_and_review_remaining_records"}
         finally:
             # Even a cancelled executor can finish writing in this thread.
-            invalidate = getattr(orch, "_recall_purged", None)
-            if callable(invalidate):
-                loop.call_soon_threadsafe(invalidate)
+            drop_cached_recall()
         if result is None:
             return {"status": "refused", "reason": "record_missing"}
+        result["removed_copies"] = approved["copy_ids"]
         return {"status": "ok", **result, "audited": _audit(orch, task, result)}
 
     return await asyncio.to_thread(apply)

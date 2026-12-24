@@ -161,8 +161,9 @@ class DecayMemory(JsonStore):
                 _replace_locked(self, {k: v for k, v in self._items.items() if k not in affected})
             return list(affected)
 
-    def reviewed_removal(self, item_id, tiers, approval=None):
-        """Preview or commit the same dependency closure under both store locks."""
+    def reviewed_removal(self, item_id, tiers, approval=None, situations=None):
+        """Preview or commit the same dependency closure under both store locks, with the *situations*
+        (``ambient.memory``) kept under the same IDs."""
         with self._lock, tiers._lock if tiers is not None else nullcontext():
             _check_disk(self)
             if tiers is not None:
@@ -173,11 +174,14 @@ class DecayMemory(JsonStore):
             if not affected:
                 return None
             linked = {k: tiers._items[k] for k in affected if tiers is not None and k in tiers._items}
+            seen = situations.linked(list(affected)) if situations is not None else []
+            facts = [fact for row in seen for fact in row["facts"]]
             # Bind even non-displayed fields and the current profile instance.
-            material = json.dumps([item_id, affected, tiers is not None, linked], sort_keys=True)
+            material = json.dumps([item_id, affected, tiers is not None, linked, seen], sort_keys=True)
             digest = hashlib.sha256(self._review_scope + material.encode()).hexdigest()
             if approval is None:
                 return {"ok": True, "id": item_id, "review": digest, "tiers_available": tiers is not None,
+                        "situations": seen,
                         "items": [{"id": k, "label": item.get("label", ""),
                                    "depends_on": list(item.get("depends_on", [])),
                                    "tier": linked[k]["tier"] if k in linked else None}
@@ -185,6 +189,8 @@ class DecayMemory(JsonStore):
             if (not secrets.compare_digest(approval["review"], digest)
                     or approval["ids"] != list(affected) or approval["tier_ids"] != list(linked)):
                 raise ReviewChanged
+            if seen:
+                situations.forget([row["id"] for row in seen])
             # Keep the tracking IDs available for another review if interrupted
             # between the two atomic file writes. Undo the first write on error.
             remaining = {k: v for k, v in self._items.items() if k not in affected}
@@ -198,7 +204,8 @@ class DecayMemory(JsonStore):
                     _replace_locked(tiers, original)
                 raise
             self._review_scope = secrets.token_bytes(32)
-            return {"ok": True, "removed": list(affected), "removed_tiers": list(linked)}
+            return {"ok": True, "removed": list(affected), "removed_tiers": list(linked),
+                    "removed_situations": [row["id"] for row in seen], "removed_facts": facts}
 
     def clear(self) -> None:
         with self._lock:

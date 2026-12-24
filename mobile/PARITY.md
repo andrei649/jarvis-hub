@@ -981,3 +981,5 @@ tokens each offered tool's definition costs, and the whole offer.
 2026-12-24 workbook formulas: a chat or Canvas table with calculable formulas offers "Download Excel with formulas" on the desktop next to the plain Excel download (`formulas` in `POST /api/canvas/export`), and the Workshop table and Excel editor accept powers, brackets, medians and rankings. mobile: frozen, 2026-11-25.
 
 **2026-12-24 (H337):** the desktop Skills Import panel marks the upstream procedures Nerva recommends and says why one is not offered; an excluded one cannot be installed (`GET /skills/imported`, `GET /skills/hermes/catalog`). mobile: frozen, 2026-11-25.
+
+**2026-12-24 (H425):** the desktop removal review and its approval card list the situations, timeline facts and search copies that go with a tracked memory. mobile: frozen, 2026-11-25.

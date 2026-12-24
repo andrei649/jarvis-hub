@@ -396,35 +396,14 @@ class AmbientSituationMemory:
                    FROM situations WHERE source=? AND consent_generation=?""",
                 (source, consent_generation),
             ).fetchall()
-            situation_ids = [str(row["situation_id"]) for row in rows]
-            fingerprints: list[str] = []
-            if situation_ids:
-                placeholders = ",".join("?" for _ in situation_ids)
-                fingerprints = [
-                    str(row["event_fingerprint"])
-                    for row in self._db.execute(
-                        f"""SELECT event_fingerprint FROM situation_observations
-                            WHERE situation_id IN ({placeholders})""",  # nosec B608
-                        situation_ids,
-                    ).fetchall()
-                ]
-            self._db.execute("BEGIN IMMEDIATE")
-            for fingerprint in fingerprints:
+            with self._db:
+                self._db.execute("BEGIN IMMEDIATE")
+                buried = self._bury([str(row["situation_id"]) for row in rows], timestamp)
                 self._db.execute(
-                    """INSERT OR REPLACE INTO situation_tombstones(
-                           event_fingerprint, purged_at
-                       ) VALUES(?, ?)""",
-                    (fingerprint, timestamp),
+                    "INSERT OR REPLACE INTO situation_purged_consents(source, consent_generation, purged_at) "
+                    "VALUES(?, ?, ?)",
+                    (source, consent_generation, timestamp),
                 )
-            self._db.execute(
-                "INSERT OR REPLACE INTO situation_purged_consents(source, consent_generation, purged_at) VALUES(?, ?, ?)",
-                (source, consent_generation, timestamp),
-            )
-            self._db.execute(
-                "DELETE FROM situations WHERE source=? AND consent_generation=?",
-                (source, consent_generation),
-            )
-            self._db.commit()
         consent_root = f"ambient-consent-{source}-{consent_generation}"
         self._decay.forget(consent_root)
         for row in rows:
@@ -433,9 +412,41 @@ class AmbientSituationMemory:
             )
         return {
             "situations": len(rows),
-            "observations": len(fingerprints),
-            "tombstones": len(fingerprints),
+            "observations": buried,
+            "tombstones": buried,
         }
+
+    def _bury(self, situation_ids: list[str], timestamp: float) -> int:
+        """Delete these situations with their observations, whose fingerprints stay: the same event
+        delivered again is not kept. How many observations there were. Inside a transaction."""
+        buried = 0
+        for situation_id in situation_ids:
+            buried += self._db.execute(
+                """INSERT OR REPLACE INTO situation_tombstones(event_fingerprint, purged_at)
+                   SELECT event_fingerprint, ? FROM situation_observations WHERE situation_id=?""",
+                (timestamp, situation_id)).rowcount
+            self._db.execute("DELETE FROM situations WHERE situation_id=?", (situation_id,))
+        return buried
+
+    def linked(self, ids: list[str]) -> list[dict[str, Any]]:
+        """H425 — the situations kept under these tracking IDs, each with the timeline facts it made."""
+        with self._lock:
+            rows = [self._db.execute(
+                "SELECT situation_id, kind, count, kg_subject, kg_predicate, kg_object FROM situations "
+                "WHERE situation_id=?", (item,)).fetchone() for item in ids]
+        return [{"id": row["situation_id"], "kind": row["kind"], "count": row["count"],
+                 "facts": [fact["id"] for fact in self._kg.rows_of(
+                     row["kg_subject"], row["kg_predicate"], row["kg_object"])]} for row in rows if row is not None]
+
+    def forget(self, ids: list[str]) -> None:
+        """H425 — erase what :meth:`linked` names. The timeline goes first: until the situation itself
+        is gone, a removal that was interrupted can be reviewed and made again."""
+        with self._lock:
+            found = self.linked(ids)
+            self._kg.erase([fact for row in found for fact in row["facts"]])
+            with self._db:
+                self._db.execute("BEGIN IMMEDIATE")
+                self._bury([row["id"] for row in found], self._now())
 
     def close(self) -> None:
         with self._lock:
