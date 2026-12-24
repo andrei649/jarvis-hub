@@ -46,6 +46,15 @@ MAX_CONSOLE_TEXT = 512
 SUPPORTED_BROWSERS = frozenset({"chromium", "firefox", "webkit"})
 PROFILE_PREFIX = "nerva-browser-"
 MAX_SNAPSHOT_ELEMENTS = 500
+# A form field's text is its value, which inner_text() never returns (a textarea's is the one
+# it was loaded with). Null for everything else, and for a value the page itself does not show.
+_SHOWN_VALUE = """(e) => {
+  const field = e instanceof HTMLTextAreaElement || (e instanceof HTMLInputElement &&
+    ['text', 'search', 'url', 'tel', 'email', 'number', 'date', 'time', 'datetime-local',
+     'month', 'week'].includes(e.type));
+  if (!field || !e.checkVisibility({visibilityProperty: true})) return null;
+  return (getComputedStyle(e).webkitTextSecurity || 'none') === 'none' ? e.value : null;
+}"""
 _BLOCK_LOG_SIZE = 50
 
 RECORDING_FPS = 10
@@ -805,8 +814,12 @@ class PlaywrightBrowserDriver:
     async def extract(self, *, selector: str = "body") -> dict:
         page = await self._ensure_started()
         self._assert_execution_current()
-        text = str(await page.locator(selector).first.inner_text())
+        locator = page.locator(selector).first
+        text = await locator.evaluate(_SHOWN_VALUE)
         self._assert_execution_current()
+        if not isinstance(text, str):
+            text = str(await locator.inner_text())
+            self._assert_execution_current()
         return {
             "text": text[:self.max_extract_chars],
             "truncated": len(text) > self.max_extract_chars,

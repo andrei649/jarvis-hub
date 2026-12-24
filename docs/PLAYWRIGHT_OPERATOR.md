@@ -40,6 +40,10 @@ The existing one-shot `{steps:[...]}` form starts with navigation and accepts
 steps. Operator **Run with approval** queues it for owner acceptance. Its fresh
 temporary profile closes after the result.
 
+`extract` on a text field or a text area returns what the field shows now, so a plan can
+type into a form and read it back before (or without) a `submit`. The value of a password
+field, of a field the page masks or hides, and of a checkbox is never returned.
+
 Session requests use strict `mode` values:
 
 - `start` supplies a bounded navigation-first `steps` plan and creates one fresh
