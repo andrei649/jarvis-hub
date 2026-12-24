@@ -6,10 +6,18 @@ PID_FILE := logs/runtime_supervisor.pid
 
 JARVIS_PORT ?= 4719
 
-.PHONY: test runtime-up runtime-down runtime-status jarvis-os
+.PHONY: test test-shard test-rerun runtime-up runtime-down runtime-status jarvis-os
 
 test:
 	$(PYTHON) -m pytest tests/ -q
+
+# One fixed part of the suite, its result kept under logs/test-shards:
+#   make test-shard SHARD=2/3 SEED=7      make test-rerun RESULT=<directory> [FILE=tests/test_x.py]
+test-shard:
+	$(PYTHON) scripts/test_shard.py run --shard $(or $(SHARD),1/1) $(if $(SEED),--seed $(SEED))
+
+test-rerun:
+	$(PYTHON) scripts/test_shard.py rerun "$(RESULT)" $(if $(FILE),--file "$(FILE)")
 
 # ANDREI OS / J.A.R.V.I.S. Second Brain & 3D Workshop (apps/jarvis-os) —
 # zero-dependency stdlib server on http://localhost:4719. Foreground; Ctrl+C stops it.
