@@ -98,6 +98,9 @@ UNLISTED_STATE_PATHS = (
     "business/workspace.db", "research_reports/research-cipher.json",
     "media/devices.json", "media/image_approvals/1-a.png", "worktrees/sessions.json",
     "kanban/kanban.db", "kanban/kanban/logs/t1.log", "kanban/kanban/boards/b/kanban.db",
+    # Which card folders the hub made and may delete, beside those folders on each board.
+    "kanban/kanban/workspaces/.ownership/task-a.json",
+    "kanban/kanban/boards/b/workspaces/.ownership/task-b.json",
     "future-store.json", "future/store.db",
 )
 #: The folders of the data root that hold content: each stays usable under the same root.
@@ -420,7 +423,8 @@ async def test_every_profile_of_the_installation_is_closed_the_same_way(tmp_path
         "nerva-profiles/home-2/a2a.json", "nerva-profiles/home-2/logs/jarvis.log",
         "nerva-profiles/.retired.old.json", "nerva-profiles/.trash.old.0a1b/a2a.json",
         "nerva-profiles/work-forget-archives/before.zip",
-        "nerva-forget-archives/before.zip", ".nerva-channel-claims/telegram-1.lock"))
+        "nerva-forget-archives/before.zip", ".nerva-channel-claims/telegram-1.lock",
+        ".nerva-artifacts.lock"))
     opened = _plant(home, ("nerva/workspace/a.txt", "nerva-profiles/work/workspace/a.txt",
                            "nerva-profiles/home-2/outputs/a.txt", "nerva-notes/a.txt"))
     server, queue = _server(FileTools(FileScope([home]),

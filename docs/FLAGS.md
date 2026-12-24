@@ -241,8 +241,8 @@ root and these are still refused:
   scripts, skills, sessions, logs, backups — so a store that a later version adds is refused too.
   The open folders are `_HUB_CONTENT_DIRS` in `agents/core/file_tools.py`. The same holds for the
   data root of every other profile of this installation and for what Nerva keeps beside a data root
-  (`…-forget-archives`, `.…-channel-claims`, a packaged install's `skills/`). `~/.config/jarvis`,
-  where backup and signing keys are kept, is refused as a whole.
+  (`…-forget-archives`, `.…-channel-claims`, `.…-artifacts.lock`, a packaged install's `skills/`).
+  `~/.config/jarvis`, where backup and signing keys are kept, is refused as a whole.
 
 A root you put *on or inside* one of these folders (say `<data root>/logs` or `~/.ssh`) opens
 nothing: Nerva logs one WARNING with the setting and the folder. Move the files into `workspace/`, or

@@ -328,7 +328,8 @@ _DENIED_DIR_PAIRS = frozenset({
 #: H505 — the folders of a data root that hold content, not state. Everything else in a data
 #: root is refused, so a store that is added later is refused without being listed: to open a
 #: folder here, first check that no store, key or authority file lives in it
-#: (``research_reports`` holds its cipher key, ``media`` its device list). ``*`` is one name.
+#: (``research_reports`` holds its cipher key, ``media`` its device list). ``*`` is one name
+#: that starts with no dot (the board keeps ``.ownership`` beside the cards' folders).
 _HUB_CONTENT_DIRS: tuple[tuple[str, ...], ...] = (
     ("workspace",),                                      # the tools' default root, and spills
     ("outputs",), ("reports",), ("media", "generated"),  # what the hub delivers files from
@@ -338,9 +339,9 @@ _HUB_CONTENT_DIRS: tuple[tuple[str, ...], ...] = (
                                                          # the class on its card (H506)
     # A board card's own folder and the files attached to it, on the default board and on
     # a named one (``kanban_db.workspaces_root`` / ``attachments_root``, home ``kanban``).
-    ("kanban", "kanban", "workspaces"), ("kanban", "kanban", "attachments"),
-    ("kanban", "kanban", "boards", "*", "workspaces"),
-    ("kanban", "kanban", "boards", "*", "attachments"),
+    ("kanban", "kanban", "workspaces", "*"), ("kanban", "kanban", "attachments", "*"),
+    ("kanban", "kanban", "boards", "*", "workspaces", "*"),
+    ("kanban", "kanban", "boards", "*", "attachments", "*"),
 )
 
 SECRET_NAME_TOKENS = frozenset(
@@ -442,7 +443,8 @@ def _hub_places() -> _HubPlaces | None:
                   for base in dict.fromkeys((data, install))
                   if base.is_symlink() or (hasattr(base, "is_junction") and base.is_junction())]
         beside = [base.parent / name for base in named
-                  for name in (f"{base.name}-forget-archives", f".{base.name}-channel-claims")]
+                  for name in (f"{base.name}-forget-archives", f".{base.name}-channel-claims",
+                               f".{base.name}-artifacts.lock")]
         skills = user_skills_dir()  # a packaged install's: a skill is changed by its own tools
         if skills is not None:
             beside.append(skills.resolve())
@@ -456,7 +458,8 @@ def _is_hub_content(path: Path, parts: Sequence[str]) -> bool:
     or name an existing folder on the way to one, which a listing shows and a walk enters."""
     names = tuple(_fold(part) for part in parts)
     for shape in _HUB_CONTENT_DIRS:
-        if all(want in ("*", name) for want, name in zip(shape, names, strict=False)) and (
+        if all(want == name or (want == "*" and not name.startswith("."))
+               for want, name in zip(shape, names, strict=False)) and (
                 len(names) >= len(shape) or path.is_dir()):
             return True
     return False
