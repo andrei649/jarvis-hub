@@ -369,6 +369,43 @@ async def test_an_answer_is_not_sent_again_for_ever_nor_after_a_stop_nor_when_th
     assert (await until(lambda: peer.answers.get("q3")))["result"] == {"action": "cancel"}
 
 
+async def test_a_server_that_takes_no_answer_cannot_pile_up_what_waits_to_be_sent_again(join):
+    peer, server, queue = await join(Peer())
+    await until(lambda: server._http.listening)
+    peer.next_answer = [503] * 100_000
+    peer.ask("q0")
+    (card,) = await until(lambda: cards(queue))
+    for number in range(60):
+        peer.ask(f"p{number}", "ping", {})
+        peer.ask(f"q{number + 1}")
+    await until(lambda: len(peer.next_answer) <= 100_000 - 118)         # all but the two that wait for the owner
+    await until(lambda: len(server._http._asked) <= http_transport.MAX_ASKED_AT_ONCE)
+    server.host.answer_elicitation(card["id"], {"colour": "green"})      # what the owner said is still sent again
+    await asyncio.sleep(0.05)
+    peer.next_answer.clear()
+    assert (await until(lambda: peer.answers.get("q0")))["result"]["action"] == "accept"
+
+
+async def test_a_renewal_of_the_sign_in_is_finished_when_nobody_waits_for_it_any_more(join, monkeypatch):
+    _peer, server, _queue = await join(Peer())
+    asked, may_end, stored = asyncio.Event(), asyncio.Event(), []
+
+    async def access_token(*_args, **_kw):
+        asked.set()
+        await may_end.wait()
+        stored.append("new")
+        return "new", None
+
+    monkeypatch.setattr(oauth_client, "uses_sign_in", lambda _server: True)
+    monkeypatch.setattr(oauth_client, "access_token", access_token)
+    waiting = asyncio.create_task(server._renew_bearer("Bearer old"))
+    await asked.wait()
+    waiting.cancel()
+    await asyncio.gather(waiting, return_exceptions=True)
+    may_end.set()
+    await until(lambda: stored)
+
+
 @pytest.mark.parametrize("raw", [
     "data: " + "9" * 5000, "data: " + "[" * 200_000, "data: nope", 'data: {"method": "notifications/cancelled", "params": [1]}',
     "id: 7\u00e9\ndata: {}", "id: 7 \ndata: {}", "retry: \u00b2\ndata: {}", "data: " + "x" * 5_000_000,

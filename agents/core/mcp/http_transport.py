@@ -1020,12 +1020,14 @@ class StreamableHttpTransport:
 
     async def _answer_asked(self, message: dict, waiting: int) -> None:
         """Answer a request that came outside any call. At most :data:`MAX_ASKED_AT_ONCE` are open; the wait
-        for the owner has the limits of the request itself (``host_requests``)."""
+        for the owner has the limits of the request itself (``host_requests``). Only an answer to one of those
+        is sent again: a server that takes no answer must not make the rest, which have no limit, pile up."""
         served = MAX_SERVER_REQUESTS_PER_CALL + 1 if waiting >= MAX_ASKED_AT_ONCE else 1
         out = await self._outcome(message, served)
         wait, until = LISTEN_AGAIN_SECONDS, time.monotonic() + ANSWER_KEPT_SECONDS
+        kept = served == 1 and message.get("method") != "ping"
         while not await self._delivered(message, out):
-            if not self.initialized or time.monotonic() + wait > until:
+            if not kept or not self.initialized or time.monotonic() + wait > until:
                 logger.warning("MCP HTTP %s: an answer did not reach it", self.name)
                 return
             await asyncio.sleep(wait)
