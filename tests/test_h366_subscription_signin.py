@@ -263,6 +263,11 @@ async def test_no_connection_while_renewing_costs_the_answer_and_not_the_sign_in
         assert reply["reply"].strip() != "answer" and plan.server.wire == [], reply
         assert reply["outcome"]["failure"]["provider"] == "chatgpt-plan", reply
     assert "could not be reached" in (await failure(plan, httpx.ConnectError("offline")))["title"]
+    # Refused without the word that ends it: kept, so the reply does not call it ended.
+    for status in (401, 403):
+        said = await failure(plan, httpx.Response(status, json={"error": "invalid_client"}))
+        assert (said["code"], said["status"]) == ("auth", status) and "ended" not in said["title"], said
+        assert "Ask again" in said["action"] and (await plan.app.get(PLAN)).json()["connected"] is True
     plan.server.renewal_reply = None
     assert (await say(plan))["reply"].strip() == "answer"
     assert plan.server.answered[0][0] == OWNER

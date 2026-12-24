@@ -101,7 +101,7 @@ _LOCAL_ACTIONS: Final = {
 _SIGN_IN = {
     "auth": ("Your ChatGPT sign-in has ended",
              "Sign in again under Console > Start > Integrations > ChatGPT plan, then choose the model again."),
-    # Refused by an answer of the provider, not while renewing: the next message renews first.
+    # Refused by an answer of the provider that did not end the sign-in: the next message renews first.
     "refused": ("{who} did not accept your sign-in",
                 "Ask again: Nerva renews the sign-in first. If it stays refused, sign in again under Console > Start > "
                 "Integrations > ChatGPT plan; your plan or its workspace may also not allow use in other apps."),

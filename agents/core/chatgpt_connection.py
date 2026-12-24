@@ -7,9 +7,10 @@ after ten minutes. Local disconnect forgets the account while preserving this ho
 H366 — an access token lives an hour, so whoever needs it renews it: the page's model list and
 the owner's own chat turn (:func:`renew_for_chat`). A refresh token works once and its
 replacement comes in the answer, so a renewal runs in a task of its own that a stopped turn
-does not cancel, one at a time over all processes, and what came back is stored whatever else
-changed. Only the provider's own word that the refresh token is spent ends the sign-in: a
-network that does not answer keeps it.
+does not cancel, one at a time over all processes, and what came back is stored unless the
+owner has disconnected or signed in again meanwhile. The sign-in ends when the provider says
+that the refresh token is spent, or when its answer has no usable tokens for the same account
+and permission. A network that does not answer, and a refusal that does not say so, keep it.
 
 OpenAI offers this sign-in to open-source tools and to projects that run on the user's own
 computer: https://developers.openai.com/siwc/token-sharing-open-source (read 2026-12-24). Claude has no
@@ -80,6 +81,9 @@ logger = logging.getLogger("jarvis.chatgpt_plan")
 
 class ConnectionError(Exception):
     """Only the static reason and HTTP status are suitable for the owner-facing route."""
+
+    #: The status of a provider that refused without ending the sign-in, for ``provider_http_status``.
+    response: httpx.Response | None = None
 
     def __init__(self, reason: str, status: int = 400):
         self.reason = reason
@@ -315,7 +319,9 @@ async def _json(method, endpoint, generation, *, in_turn=False, **kwargs):
                 if endpoint == TOKEN and response.status_code in (400, 401, 403) and _spent(body):
                     raise ConnectionError("reauthorization_required", 409)
                 if response.status_code in (401, 403):
-                    raise ConnectionError("provider_denied", 403)
+                    denied = ConnectionError("provider_denied", 403)
+                    denied.response = httpx.Response(response.status_code)
+                    raise denied
                 raise ConnectionError("provider_unavailable", 502)
             result = json.loads(body)
             if not isinstance(result, dict):
