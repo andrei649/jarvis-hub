@@ -514,6 +514,7 @@ DEFAULTS: list[dict[str, Any]] = [
     dict(category="learning", key="review_every_n", value=3, label="Review every N turns (cadence every_n_turns)", kind="number"),
     dict(category="learning", key="review_idle_gap_s", value=90, label="Seconds between reviews (cadence idle_gap)", kind="number"),
     dict(category="learning", key="review_max_facts", value=3, label="Facts a review may keep, per ring (0 = none; corrections are capped apart)", kind="number"),
+    dict(category="learning", key="review_tools", value=["memory", "skill_propose"], label="Tools a review may use, of the ones its turn was offered: memory, skill_propose (never adds one; empty = no reviews)", kind="tags"),
     dict(category="learning", key="curator_stale_days", value=30, label="Mark eligible curator skills stale after idle days (1-36500)", kind="number"),
     dict(category="learning", key="curator_archive_days", value=90, label="Archive eligible curator skills after idle days (1-36500; moves recoverable bytes)", kind="number"),
     dict(category="learning", key="curator_purge_days", value=0, label="Minimum archive age for explicit owner-approved curator purge (days, 0 = disabled; never automatic)", kind="number"),
@@ -1546,6 +1547,12 @@ def _validate_value(key: str, value: Any, kind: str, opts: list) -> str | None:
         low, high = _LEARNING_INT_BOUNDS[key]
         if type(value) is not int or not low <= value <= high:
             return f"{key}: expected an integer between {low} and {high}"
+    if key == "review_tools":
+        from .learning.review_policy import review_tools_problem
+
+        problem = review_tools_problem(value)
+        if problem:
+            return f"{key}: {problem}"
     if key in _TURN_CEILING_KEYS and (type(value) is not int or not 0 <= value <= 10_000):
         return f"{key}: expected an integer between 0 (no ceiling) and 10000 calls per turn"
     if kind == "toggle":

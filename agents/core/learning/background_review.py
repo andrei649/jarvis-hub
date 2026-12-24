@@ -42,6 +42,8 @@ from collections.abc import Awaitable, Callable
 from datetime import date
 from pathlib import Path
 
+from .review_policy import LEG_TOOLS
+
 logger = logging.getLogger("jarvis.learning.review")
 
 # ── the review prompt (adapted from hermes-agent, structured-output form) ─────
@@ -99,19 +101,12 @@ REFINE_FOCUS_CHARS = 200
 REFINE_TIMEOUT_S = 150.0
 
 
-def conversation_snapshot(turns, limit: int = REFINE_SNAPSHOT_CHARS,
-                          per_turn: int = REFINE_TURN_CHARS) -> str:
-    """A conversation as ``role: content`` lines for an on-demand review (H465).
-
-    The newest turns are kept first, each cut at ``per_turn`` characters, until the next
-    one would pass ``limit``; they are returned oldest first, contiguous (a turn too long
-    for what is left ends the snapshot rather than being skipped). Slash commands and the
-    hub's replies to them are not conversation, so neither is kept: ``/refine`` on a chat
-    of commands only has nothing to review. A copy: the session is only read, never
-    changed."""
+def _snapshot(turns, limit: int, per_turn: int) -> tuple[list[str], list[dict]]:
+    """The lines of :func:`conversation_snapshot`, oldest first, and the turns they are."""
     from ..commands import CommandRegistry
 
     lines: list[str] = []
+    kept: list[dict] = []
     used = 0
     for turn in reversed(list(turns or [])):
         if not isinstance(turn, dict):
@@ -127,8 +122,38 @@ def conversation_snapshot(turns, limit: int = REFINE_SNAPSHOT_CHARS,
         if used + sep + len(line) > limit:
             break
         lines.append(line)
+        kept.append(turn)
         used += sep + len(line)
-    return "\n".join(reversed(lines))
+    return lines[::-1], kept[::-1]
+
+
+def conversation_snapshot(turns, limit: int = REFINE_SNAPSHOT_CHARS,
+                          per_turn: int = REFINE_TURN_CHARS) -> str:
+    """A conversation as ``role: content`` lines for an on-demand review (H465).
+
+    The newest turns are kept first, each cut at ``per_turn`` characters, until the next
+    one would pass ``limit``; they are returned oldest first, contiguous (a turn too long
+    for what is left ends the snapshot rather than being skipped). Slash commands and the
+    hub's replies to them are not conversation, so neither is kept: ``/refine`` on a chat
+    of commands only has nothing to review. A copy: the session is only read, never
+    changed."""
+    return "\n".join(_snapshot(turns, limit, per_turn)[0])
+
+
+def snapshot_agents(turns, configured, limit: int = REFINE_SNAPSHOT_CHARS,
+                    per_turn: int = REFINE_TURN_CHARS) -> tuple[str, ...]:
+    """H675: the agents that answered the turns :func:`conversation_snapshot` keeps, which
+    bound what a review of them may do. A reply that does not say who took part (an older
+    one, or one whose agent is no longer in *configured*) may be any configured agent's,
+    so it stands for all of them."""
+    names: list[str] = []
+    for turn in _snapshot(turns, limit, per_turn)[1]:
+        if turn.get("role") == "user":
+            continue
+        took_part = turn.get("contributors")
+        known = isinstance(took_part, list) and took_part and all(name in configured for name in took_part)
+        names.extend(took_part if known else configured)
+    return tuple(dict.fromkeys(names))
 
 
 def _focus_line(focus: str) -> str:
@@ -417,7 +442,9 @@ class BackgroundReviewer:
         model call, no budget spent)."""
         if scope is None:
             return "no_scope" if self._require_scope else ""
-        return "" if getattr(scope, "admitted", False) is True else "not_owner"
+        if getattr(scope, "admitted", False) is not True:
+            return "not_owner"
+        return "" if scope.granted else "no_tools"               # H675: nothing it may use
 
     async def run(self, user_text: str, assistant_text: str, history: str = "", *,
                   focus: str = "", context_chars: int = 6000, cadence: bool = True,
@@ -551,7 +578,10 @@ class BackgroundReviewer:
             dropped = sum(len(facts) for _target, facts, _store, _label in rings) + len(
                 review["corrections"][:MAX_CORRECTIONS])
             if dropped:
-                details["skipped"].append({"count": dropped, "why": "the turn is not the owner's"})
+                why = scope.refusal("memory") if why_held == "review_tools" else "the turn is not the owner's"
+                details["skipped"].append({"count": dropped, "why": why})
+                if on_demand and living is not None:
+                    actions.append(f"{dropped} fact(s) or correction(s) found but not kept: {why}")
 
         if not max_facts and on_demand:
             found = sum(1 for fact in review["user_facts"] + review["agent_facts"] if not self._detect(fact))
@@ -575,12 +605,17 @@ class BackgroundReviewer:
             details["skipped"].append({"count": counts["blocked"], "why": "flagged as a prompt injection"})
 
         skill_updates = review["skill_updates"][:2]
-        if scope is not None and getattr(scope, "skills_offered", False) is not True:
+        granted = scope is None or LEG_TOOLS["skills"] in scope.granted
+        if scope is not None and not (granted and getattr(scope, "skills_offered", False) is True):
             # H443: the turn's posture was not offered the skill tools, so its review
-            # proposes no skill either.
+            # proposes no skill either. H675: nor one the owner did not grant the review.
             if skill_updates:
                 details["skipped"].append({"count": len(skill_updates),
-                                           "why": "the turn was not offered the skill tools"})
+                                           "why": ("the turn was not offered the skill tools" if granted
+                                                   else scope.refusal("skills"))})
+                if on_demand:          # the owner asked: said, not dropped silently
+                    actions.append(f"{len(skill_updates)} skill change(s) found but not proposed: "
+                                   + (scope.refusal("skills") or "the turn was not offered the skill tools"))
             skill_updates = []
         # H443: a skill change proposed from a conversation that is not clean says so
         # where the owner decides it (it is quarantined or waits for approval either way).

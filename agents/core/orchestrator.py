@@ -1991,9 +1991,10 @@ class Orchestrator:
         list narrows what its turn is offered, read as the turn's resolver reads it
         (``config.agents[id].tools``), so a leg's tool counts as offered only when every
         one of them was offered it: the review gets the legs it has AND its parents had,
-        and a tool absent from any of them is absent from the review. None named (a
-        ``/refine``): the posture alone."""
-        from .learning.review_policy import LEG_TOOLS, ReviewScope
+        and a tool absent from any of them is absent from the review. None named: the
+        posture alone. ``learning.review_tools`` is the owner's own grant to the review;
+        ``refused`` says which side left each tool out."""
+        from .learning.review_policy import LEG_TOOLS, ReviewScope, review_grant
 
         sid = self._review_key(session_id if session_id is not None else self.session_id)
         try:
@@ -2004,6 +2005,10 @@ class Orchestrator:
             principal = bound_principal()
             origin = current_action_origin()
             posture = classify_turn(principal, origin)
+            granted, unusable = review_grant(self.get_setting)
+            refused = dict.fromkeys(unusable, "the review has no use for it")
+            refused.update({name: f"learning.review_tools does not name {name}"
+                            for name in LEG_TOOLS.values() if name not in granted})
             where = str(channel or "").strip().lower()
             owner = (principal is not None and principal.admin is True
                      and posture.principal == PRINCIPAL_OWNER)
@@ -2014,16 +2019,21 @@ class Orchestrator:
             shared = self.on_shared_session()
             parents = list(dict.fromkeys(str(agent_id) for agent_id in agents or () if agent_id))
             table = (getattr(getattr(self, "config", None), "agents", None) or {}) if parents else {}
-            lists = [getattr(table.get(agent_id), "tools", None) for agent_id in parents] or [None]
             names = set(LEG_TOOLS.values())
-            for patterns in lists:
-                offered, _withheld = resolve_tools(rows, posture=posture, agent_patterns=patterns,
-                                                   settings=self.get_setting, shared_session=shared)
+            for agent_id in parents or [None]:
+                reasons: dict[str, str] = {}
+                offered, withheld = resolve_tools(
+                    rows, posture=posture, agent_patterns=getattr(table.get(agent_id), "tools", None),
+                    settings=self.get_setting, shared_session=shared, reasons=reasons)
                 names &= {str(row.get("name")) for row in offered}
+                for name in withheld:
+                    refused.setdefault(name, f"{agent_id} was not offered {name}"
+                                       if reasons.get(name) == "agent_list" else f"the turn was not offered {name}")
             tainted = _turn_is_untrusted() or not Orchestrator.conversation_clean(self, sid)
             return ReviewScope(
                 session_id=sid, owner=owner, local_unbound=local_unbound, tainted=tainted,
                 memory_offered=LEG_TOOLS["memory"] in names, skills_offered=LEG_TOOLS["skills"] in names,
+                granted=granted, refused=tuple(refused.items()),
                 mode=approval_mode.global_mode(self), channel=where)
         except Exception:
             logger.warning("learning review: the turn could not be placed; it is not reviewed", exc_info=True)
@@ -6310,6 +6320,9 @@ class Orchestrator:
             if not scope.admitted:
                 logger.debug("background review skipped (not the owner's turn)")
                 return
+            if not scope.granted:
+                logger.debug("background review skipped (learning.review_tools grants it no tool)")
+                return
             if scope.mode == "off":
                 logger.debug("background review skipped (the approval dial is off)")
                 return
@@ -6467,7 +6480,7 @@ class Orchestrator:
         (critic note 1). It runs whether or not the per-turn learning loop
         (``cognition.review_enabled``) is on: the owner asked. Returns the reviewer's
         result; the command reports it."""
-        from .learning.background_review import conversation_snapshot
+        from .learning.background_review import conversation_snapshot, snapshot_agents
         from .foreign_history import status
 
         reviewer = getattr(self, "reviewer", None)
@@ -6495,7 +6508,10 @@ class Orchestrator:
         import dataclasses
 
         principal = bound_principal()
-        scope = self._review_scope(principal.channel if principal is not None else "web", key)
+        # H675: bounded by every agent whose answers it reads.
+        table = getattr(getattr(self, "config", None), "agents", None) or {}
+        scope = self._review_scope(principal.channel if principal is not None else "web", key,
+                                   agents=snapshot_agents(turns, table))
         store = getattr(self, "memory_proposals", None)
         if not scope.tainted and (store is None or not store.session_clean(key, turns)):
             scope = dataclasses.replace(scope, tainted=True)

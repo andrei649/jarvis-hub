@@ -10,7 +10,12 @@ itself, so a toolset the owner disabled, or a posture the tool is withheld from,
 withheld from the review too). H675: the resolver is asked once per agent that answered
 the turn, with that agent's own ``tools:`` list, and a tool counts as offered only when
 every one of them was offered it, so a leg absent from any parent is absent from the
-review. The review can do nothing the turn could not:
+review. A ``/refine`` is asked the same of the agents whose answers it reads
+(``background_review.snapshot_agents``). The other half of the intersection is the owner's:
+``learning.review_tools`` names the tools the review may use (:func:`review_grant`). It can
+only admit what the turn had: a tool named there and absent from the turn stays refused,
+and a tool taken out of it gives that leg nothing, not even a proposal. The review can do
+nothing the turn could not:
 
 ==========================================  =========================================
 the turn                                    the review's memory writes
@@ -29,6 +34,8 @@ did, a guest wrote in it, it was not
 watched from its start), or its posture is
 not offered ``memory``; and a local turn
 with no principal bound (the terminal)
+the owner's, but ``learning.review_tools``  nothing is kept or proposed; with no tool
+does not name ``memory``                    named at all the review does not run
 approval dial ``off``                       the per-turn review does not run; a
                                             ``/refine`` holds its writes
 ==========================================  =========================================
@@ -92,6 +99,40 @@ DIGEST_HEADER = ("[Earlier conversation digest: older turns cut short to bound t
 PREVIEW_CHARS = 80
 #: The legs a review has, each one a tool the reviewed turn's posture must have been offered.
 LEG_TOOLS: dict[str, str] = {"memory": "memory", "skills": "skill_propose"}
+#: H675: the tools the owner lets the review use. It narrows what the turn was offered and
+#: never adds to it.
+REVIEW_TOOLS_SETTING = "learning.review_tools"
+MAX_REVIEW_TOOLS = 32
+
+
+def _tool_names(value: Any) -> list[str] | None:
+    """The names in a ``learning.review_tools`` value, spaces off and each once; None when
+    it is not a list of names."""
+    if not isinstance(value, list) or len(value) > MAX_REVIEW_TOOLS or not all(
+            isinstance(name, str) and name.strip() for name in value):
+        return None
+    return list(dict.fromkeys(name.strip() for name in value))
+
+
+def review_tools_problem(value: Any) -> str | None:
+    """Why a write of ``learning.review_tools`` is refused, or None."""
+    names = _tool_names(value)
+    known = ", ".join(LEG_TOOLS.values())
+    if names is None:
+        return f"expected a list of tool names; the review can use {known}"
+    other = [name for name in names if name not in LEG_TOOLS.values()]
+    if other:
+        return f"the review has no use for {', '.join(name[:64] for name in other)}; it can use {known}"
+    return None
+
+
+def review_grant(get_setting: Callable[[str, Any], Any]) -> tuple[frozenset[str], tuple[str, ...]]:
+    """``(the review's tools the owner grants, the other names in the list)``. A value that
+    is not a list of names grants nothing. A name that is not one of :data:`LEG_TOOLS`
+    (a row restored from a backup or edited by hand) grants nothing either."""
+    names = _tool_names(get_setting(REVIEW_TOOLS_SETTING, list(LEG_TOOLS.values()))) or []
+    return (frozenset(name for name in names if name in LEG_TOOLS.values()),
+            tuple(name for name in names if name not in LEG_TOOLS.values()))
 
 
 @dataclass(frozen=True)
@@ -111,6 +152,10 @@ class ReviewScope:
     #: and so was every agent that answered it (its own ``tools:`` list, H675).
     memory_offered: bool = False
     skills_offered: bool = False
+    #: H675: the tools ``learning.review_tools`` lets the review use.
+    granted: frozenset[str] = frozenset(LEG_TOOLS.values())
+    #: H675: ``(tool, why)`` for each tool this review may not use.
+    refused: tuple[tuple[str, str], ...] = ()
     #: The approval dial as the turn ran (``auto`` | ``ask`` | ``off``).
     mode: str = "ask"
     channel: str = ""
@@ -120,10 +165,19 @@ class ReviewScope:
         """Whether this turn is reviewed at all."""
         return self.owner or self.local_unbound
 
+    def refusal(self, leg: str) -> str:
+        """Why this review may not use *leg*'s tool, and what it may use; "" when it may."""
+        why = dict(self.refused).get(LEG_TOOLS[leg])
+        if why is None:
+            return ""
+        blocked = {tool for tool, _why in self.refused}
+        may = [tool for tool in LEG_TOOLS.values() if tool not in blocked]
+        return f"{why}; this review may use {', '.join(may) or 'no other tool'}"
+
     def describe(self) -> dict:
         return {"owner": self.owner, "local_unbound": self.local_unbound, "tainted": self.tainted,
                 "memory_offered": self.memory_offered, "skills_offered": self.skills_offered,
-                "mode": self.mode, "channel": self.channel}
+                "refused": dict(self.refused), "mode": self.mode, "channel": self.channel}
 
 
 def memory_disposition(scope: ReviewScope | None, *, write_approval: bool) -> tuple[str, str]:
@@ -134,6 +188,8 @@ def memory_disposition(scope: ReviewScope | None, *, write_approval: bool) -> tu
         return ("stage", "write_approval") if write_approval else ("write", "")
     if not scope.admitted:
         return "drop", "not_owner"
+    if LEG_TOOLS["memory"] not in scope.granted:
+        return "drop", "review_tools"
     if scope.tainted:
         return "stage", "untrusted_content"
     if not scope.owner:
@@ -484,6 +540,7 @@ class ReviewNoticeStore(JsonStore):
 
 __all__ = [
     "DIGEST_HEADER", "DIGEST_TAIL_TURNS", "FULL_REPLAY_CHARS", "LEG_TOOLS", "MAX_REPLAY_CHARS", "NOTIFY_DEFAULT", "NOTIFY_MODES",
+    "REVIEW_TOOLS_SETTING", "review_grant", "review_tools_problem",
     "NOTIFY_SETTING", "PLATFORM_NOTIFY_SETTING", "STAGE_REASONS", "UNKNOWN_WINDOW_CHARS", "ReviewNotice",
     "ReviewNoticeStore", "ReviewScope", "build_replay", "unclean_explanation",
     "memory_disposition", "replay_budget", "review_notice",

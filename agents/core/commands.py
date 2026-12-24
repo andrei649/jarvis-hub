@@ -901,6 +901,8 @@ _REFINE_REFUSALS = {
                         "learning.review_max_tokens, or try a narrower focus."),
     "empty_conversation": "There is no conversation here to review yet.",
     "not_owner": "Only the owner's own turns are reviewed; nothing was read or kept.",
+    "no_tools": ("The review may use no tool, so it did not run: learning.review_tools names none. "
+                 "Put memory or skill_propose in it (Console → Admin → Settings) to use /refine."),
     "no_scope": "The review could not place this turn, so it did not run; nothing was kept.",
     "foreign_history_not_promotable": ("This conversation was imported from another assistant; it is never "
                                        "reviewed into memory or skills."),

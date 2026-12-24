@@ -223,7 +223,7 @@ _ORDERED: dict[str, tuple[str, ...]] = {
 }
 
 #: Lists of what is allowed: only the entries the shipped list already has travel.
-_SUBSET = frozenset({"llm.guest_tools", "voice.mic_surfaces"})
+_SUBSET = frozenset({"llm.guest_tools", "voice.mic_surfaces", "learning.review_tools"})
 
 _CONSENT = frozenset().union(
     _names("general", "dashboard_weather"),
