@@ -10,6 +10,7 @@ import json
 import logging
 from contextlib import contextmanager
 from contextvars import ContextVar
+from dataclasses import replace
 from typing import Any, Awaitable, Callable, Iterator
 
 import httpx
@@ -20,7 +21,12 @@ from .base import LLMBackend, _emit, cloud_cap
 from .egress import llm_async_client
 from .gemini_context import CachedContentRejected, GeminiRequestBinding
 from .model_config import DEFAULT_GEMINI_FLASH_MODEL
-from .provider_errors import GEMINI_DEGRADED_REPLY, log_provider_failure
+from .provider_errors import (
+    GEMINI_DEGRADED_REPLY,
+    log_provider_failure,
+    raise_if_reported,
+    read_error_head,
+)
 
 from .provider_request import (
     GEMINI_BUDGET_FLOORS,
@@ -262,7 +268,9 @@ class GeminiBackend(AdmittedClientMixin, LLMBackend):
         if isinstance(candidates, list) and candidates and isinstance(candidates[0], dict):
             reason = candidates[0].get("finishReason")
             return reason if isinstance(reason, str) else None
-        return None
+        feedback = data.get("promptFeedback") if isinstance(data, dict) else None
+        blocked = feedback.get("blockReason") if isinstance(feedback, dict) else None
+        return "PROHIBITED_CONTENT" if blocked else None       # the message itself was refused
 
     def _next_auth_binding(self, binding: GeminiRequestBinding, tried: dict) -> GeminiRequestBinding | None:
         """The same request under the next usable key that is not *tried*, without the cache that
@@ -331,9 +339,10 @@ class GeminiBackend(AdmittedClientMixin, LLMBackend):
             data = response.json()
             # H393: the finish reason never leaves this function, so a truncated
             # repetition loop is judged here, by the same cloud finalizer.
-            text = self._finalize_cloud(self._extract_text(data), self._finish_reason(data), model)
+            finish = self._finish_reason(data)
+            text = self._finalize_cloud(self._extract_text(data), finish, model)
             report_text_usage(gemini_usage(data))
-            return text
+            return self._or_refused(text, finish, "gemini", model)
 
     @staticmethod
     def _cache_rejected(binding: GeminiRequestBinding, response: httpx.Response) -> bool:
@@ -534,6 +543,9 @@ class GeminiBackend(AdmittedClientMixin, LLMBackend):
                 self._report_success(binding)
                 if live is not None:
                     await live.settle(turn.content)
+                if not turn.tool_calls:
+                    turn = replace(turn, content=self._or_refused(
+                        turn.content, turn.finish_reason, "gemini", actual_model))
                 return turn
             except ReasoningEffortRefused:
                 raise
@@ -579,6 +591,7 @@ class GeminiBackend(AdmittedClientMixin, LLMBackend):
 
                 json=payload,
             ) as response:
+                await read_error_head(response)
                 try:
                     response.raise_for_status()
                 except httpx.HTTPStatusError as exc:
@@ -599,6 +612,8 @@ class GeminiBackend(AdmittedClientMixin, LLMBackend):
                     except json.JSONDecodeError:
                         invalid_usage = True
                         continue
+                    if not full:
+                        raise_if_reported(data)
                     pending_usage = _stream_terminal_usage(data)
                     if not isinstance(data, dict) or "error" in data:
                         invalid_usage = True
@@ -634,7 +649,7 @@ class GeminiBackend(AdmittedClientMixin, LLMBackend):
         answer = self._finalize_cloud(full, finish, model)
         if on_token:   # H393: withheld text reaches the bubble iff the answer is kept
             await _emit(on_token, rg.release(answer))
-        return answer
+        return self._or_refused(answer, finish, "gemini", model)
 
     async def generate_stream(
         self,

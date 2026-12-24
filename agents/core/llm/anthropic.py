@@ -14,7 +14,7 @@ from .auth_rotation import AuthLease
 from .base import LLMBackend, _emit, cloud_cap
 from .egress import llm_async_client
 from .model_config import DEFAULT_CLAUDE_MODEL
-from .provider_errors import note_provider_failure
+from .provider_errors import ProviderSaidNo, note_provider_failure, read_error_head
 from .provider_request import (
     BUILTIN_PROFILE_MESSAGE_ROWS,
     HOOK_PROFILE_MESSAGE_ROWS,
@@ -155,6 +155,7 @@ class ClaudeBackend(AdmittedClientMixin, LLMBackend):
     #: H362 — per model, the thinking of the latest tool turns, by the run of the tool loop and
     #: the id of the first call: some servers use the same ids again in every answer.
     _thought_turns: dict[str, dict[Any, Any]] | None = None
+    provider = "anthropic"
     # H297: a tool_result block carries image blocks, so a multimodal tool result
     # reaches the model as images (tool_dialects.anthropic_messages).
     supports_tool_result_images = True
@@ -467,6 +468,7 @@ class ClaudeBackend(AdmittedClientMixin, LLMBackend):
             self._finalize_cloud(anthropic_text(data["content"]), data.get("stop_reason"), model)
             if data.get("content") else ""
         )
+        answer = self._or_refused(answer, data.get("stop_reason"), self.provider, model)
         report_text_usage(anthropic_usage(data))
         return answer
 
@@ -505,12 +507,13 @@ class ClaudeBackend(AdmittedClientMixin, LLMBackend):
         blocks = data.get("content") or []
         if thought := anthropic_thought_turn(blocks):
             self._keep_thinking(model, thought)
+        calls = parse_openai_tool_calls(anthropic_tool_calls(blocks))
         content = self._finalize_cloud(anthropic_text(blocks), data.get("stop_reason"), model)
         if live is not None:
             await live.settle(content)
         return ToolTurn(
-            content=content,
-            tool_calls=parse_openai_tool_calls(anthropic_tool_calls(blocks)),
+            content=content if calls else self._or_refused(content, data.get("stop_reason"), self.provider, model),
+            tool_calls=calls,
             finish_reason=normalize_finish_reason(ANTHROPIC_FINISH_REASONS, data.get("stop_reason")),
             usage=anthropic_usage(data),
         )
@@ -541,6 +544,7 @@ class ClaudeBackend(AdmittedClientMixin, LLMBackend):
             rg = RepetitionStreamGuard()   # H393: never paint a loop live
             raw_usage = {}
             refused_status, refusal = None, ""
+            reported: ProviderSaidNo | None = None
             started = completed = usage_failed = final_output = errored = False
             try:
                 async with native_stream(self.profile, profile, self.client,
@@ -549,6 +553,7 @@ class ClaudeBackend(AdmittedClientMixin, LLMBackend):
                     headers=self._headers(profile, lease.api_key),
                     json=payload,
                 ) as resp:
+                    await read_error_head(resp)
                     resp.raise_for_status()
                     if self.auth_pool is not None:
                         self.auth_pool.report_success(lease.profile_id)   # accepted: it rests no longer
@@ -566,6 +571,7 @@ class ClaudeBackend(AdmittedClientMixin, LLMBackend):
                                     kind = error.get("type") if isinstance(error, dict) else None
                                     refused_status = _STREAM_ERROR_STATUS.get(kind) if isinstance(kind, str) else None
                                     refusal = refusal_of(refused_status, chunk)
+                                    reported = ProviderSaidNo(refused_status, chunk[:4000])
                                 if event_type == "message_start":
                                     started = True
                                     raw = (data.get("message") or {}).get("usage")
@@ -606,16 +612,15 @@ class ClaudeBackend(AdmittedClientMixin, LLMBackend):
                             except json.JSONDecodeError:
                                 usage_failed = True
                                 continue
-                if refused_status is not None and not full:
+                if reported is not None and not full:
                     # No text arrived: this is a failed call, not an empty answer.
                     errored = True
                     if following := self._after_refusal(lease, tried, refused_status, refusal):
                         lease = following
                         continue
-                    full = self._stream_marker(refused_status)
-                    note_provider_failure(self.provider, model, status=refused_status,
-                                          kind=("rate_limited" if refused_status == 429 else
-                                                "auth" if refused_status in (401, 403) else "server_error"))
+                    full = (self._marker(reported, stream=True) if refused_status is None
+                            else self._stream_marker(refused_status))
+                    note_provider_failure(self.provider, model, reported)
             except ProviderRateLimited as e:
                 usage_failed = True
                 errored = True
@@ -640,6 +645,8 @@ class ClaudeBackend(AdmittedClientMixin, LLMBackend):
                 note_provider_failure(self.provider, model, e)
             break
         answer = self._finalize_cloud(full, stop_reason, model)
+        if not errored:
+            answer = self._or_refused(answer, stop_reason, self.provider, model)
         # H393: withheld text reaches the bubble iff the answer was kept. Any
         # attempt that ended without an exception counts — a clean EOF without
         # message_stop still returns ``full`` as the answer — while an error

@@ -70,6 +70,7 @@ from .physical_local import physical_local_required, physical_local_scope
 from .provider_errors import (
     GEMINI_DEGRADED_REPLY,
     ProviderFailure,
+    forward_failures,
     moves_chain,
     note_provider_failure,
     provider_failure_scope,
@@ -810,11 +811,6 @@ class ModelOrder:
                 await native.aclose()
             except Exception:  # noqa: BLE001 - closing an idle client must not lose the reply
                 logger.debug("fallback adapter close failed", exc_info=True)
-
-
-def forward_failures(failures):
-    for failure in failures:
-        note_provider_failure(failure.provider, failure.model, kind=failure.kind, status=failure.status)
 
 
 def model_order(agent, backend, model, *, prompt=None, full_prompt=None, dispatch=None,

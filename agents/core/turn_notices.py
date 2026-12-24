@@ -65,6 +65,17 @@ def record_turn_notice(code: str, text: str) -> bool:
     return True
 
 
+def has_turn_notice(code: str) -> bool:
+    return any(item.get("code") == code for item in _turn_notices.get() or ())
+
+
+def drop_turn_notice(code: str) -> None:
+    """Take back a notice that this turn made untrue (H394: a limit the turn waited out)."""
+    sink = _turn_notices.get()
+    if sink is not None:
+        sink[:] = [item for item in sink if item.get("code") != code]
+
+
 def is_disk_full(exc: BaseException | None) -> bool:
     """Whether *exc*, or what caused it, is a full disk or a used-up quota. By type and code,
     never by its words: a message can quote anything."""
@@ -128,5 +139,5 @@ def spoken_text(message: object) -> str:
     return str(message or "")
 
 
-__all__ = ["FootedReply", "is_disk_full", "open_turn_notices", "record_history_save_failure", "record_turn_notice",
-           "reset_turn_notices", "spoken_text", "watch_saved_reply", "record_saved_reply"]
+__all__ = ["FootedReply", "drop_turn_notice", "has_turn_notice", "is_disk_full", "open_turn_notices",
+           "record_history_save_failure", "record_turn_notice", "reset_turn_notices", "spoken_text", "watch_saved_reply", "record_saved_reply"]

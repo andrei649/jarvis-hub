@@ -43,6 +43,7 @@ from .base import (
     LOCAL_SELECTION_UNAVAILABLE_REPLY,
     NOTHING_SENT_PREFIX,
     LLMBackend,
+    LMStudioBackend,
     OllamaBackend,
 )
 from .router import LLMRouter
@@ -589,6 +590,8 @@ class HybridRouter(LLMRouter):
         self._local_available = self._backend is not None
         if isinstance(self._backend, OllamaBackend):
             self._backend.num_ctx = max(0, int(setting("ollama_num_ctx", 0) or 0))
+        if isinstance(self._backend, LMStudioBackend):        # H415, clamped per model at send time
+            self._backend.reasoning_effort = str(setting("reasoning_effort", "") or "")
         # A provider catalog can list multiple models in arbitrary order.
         configured = setting("default_model", DEFAULT_LOCAL_MODEL)
         if self._backend is not None and configured in self._served_models:

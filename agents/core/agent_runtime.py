@@ -1251,8 +1251,9 @@ class AgentToolRuntime:
             from .chat_cloud_history import tool_model_round
             from .llm.base import is_backend_failure_reply
             from .llm.data_handling import physical_request_scope
-            from .llm.local_fallback import forward_failures, reply_limit
-            from .llm.provider_errors import provider_failure_scope
+            from .llm.local_fallback import reply_limit
+            from .llm.provider_errors import forward_failures, provider_failure_scope
+            from .llm.turn_retry import ask
             from .turn_usage import model_usage_scope
 
             # Retry generation only. Tool effects, approvals, steering and the deadline stay in this loop.
@@ -1330,20 +1331,30 @@ class AgentToolRuntime:
                     hidden = {"display_kind"} if images_supported else {"display_kind", "images"}
                     if local_order is not None:
                         local_order.asking()
-                    live = {}
+                    shown = None
                     if live_text is not None:
                         live_text.next_round(local_order.writing if local_order is not None else None)
                         if getattr(backend, "streams_tool_turns", False) is True:
-                            live = {"on_token": live_text.feed}
-                    turn = await backend.generate_tool_turn(
-                        model=model,
-                        messages=[{key: value for key, value in row.items() if key not in hidden}
-                                  for row in messages],
-                        tools=[] if guardian_stopped else tools,
-                        max_tokens=max_tokens,
-                        temperature=temperature,
-                        **live,
-                    )
+                            shown = live_text.feed
+
+                    async def model_round(emit=None, backend=backend, model=model, hidden=hidden,
+                                          tools=[] if guardian_stopped else tools, max_tokens=max_tokens):
+                        return await backend.generate_tool_turn(
+                            model=model,
+                            messages=[{key: value for key, value in row.items() if key not in hidden}
+                                      for row in messages],
+                            tools=tools,
+                            max_tokens=max_tokens,
+                            temperature=temperature,
+                            **({} if emit is None else {"on_token": emit}),
+                        )
+
+                    # H394: a round whose failure passes by itself is sent again, unless some of
+                    # its words were already shown (H362). With a fallback list (H374) the next
+                    # model is asked at once instead.
+                    round_again = (partial(ask, model_round, emit=shown, backend=backend) if local_order is None
+                                   else partial(model_round, shown))
+                    turn = await round_again()
                     # H297: a provider that refuses the request as invalid while it
                     # carries images (an image it cannot decode, one past its pixel
                     # limit: HTTP 400/413) must not end the turn with its error. Every
@@ -1359,15 +1370,7 @@ class AgentToolRuntime:
                             "agent_id": _bounded_identity(agent_id),
                             "reason": "provider_rejected",
                         })
-                        turn = await backend.generate_tool_turn(
-                            model=model,
-                            messages=[{key: value for key, value in row.items() if key not in hidden}
-                                      for row in messages],
-                            tools=[] if guardian_stopped else tools,
-                            max_tokens=max_tokens,
-                            temperature=temperature,
-                            **live,
-                        )
+                        turn = await round_again()
                 if fresh_rows:
                     for row in fresh_rows:
                         trajectory.note_message(row)

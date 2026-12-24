@@ -1323,7 +1323,7 @@ class Repl:
         """Draw a turn's reply. The conversation the hub names becomes this chat's only
         when the user has not switched since the turn was sent (review M3). *streamed*:
         the answer was already drawn as it arrived; only what follows it is drawn here."""
-        from .nerva import _pending_ids, _recall_lines
+        from .nerva import _failure_lines, _pending_ids, _recall_lines
 
         if not isinstance(reply, dict):
             self.say("the hub's reply is malformed")
@@ -1339,6 +1339,8 @@ class Repl:
             for line in _recall_lines(reply):
                 self.say(line)
             self.answer(str(reply.get("reply", "")))
+        for line in _failure_lines(reply):
+            self.say(line)
         for notice in reply.get("notices") or []:
             if isinstance(notice, dict) and isinstance(notice.get("text"), str):
                 from .chat_prompts import card_safe

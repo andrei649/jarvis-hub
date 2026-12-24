@@ -397,8 +397,8 @@ async def reasoning_command(ctx: Any) -> str:
         logger.warning("/reasoning could not save the choice", exc_info=True)
         return _NOT_SAVED
     return (f"Reasoning effort is {word} for {_SCOPE_WORDS[scope]}. A cloud model gets the closest "
-            "level it accepts that is not stronger. A local model takes only none (no thinking), on "
-            "Ollama, when the model can switch thinking off." + _still_next(ctx, scope, "reasoning"))
+            "level it accepts that is not stronger, and so does a model in LM Studio that lists its "
+            "levels. Ollama takes only none (no thinking), when the model can switch thinking off." + _still_next(ctx, scope, "reasoning"))
 
 
 # ── what is in force ─────────────────────────────────────────────────────────

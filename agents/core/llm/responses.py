@@ -7,7 +7,7 @@ import httpx
 
 from .base import LLMBackend, _emit, cloud_cap
 from .egress import llm_async_client
-from .provider_errors import note_provider_failure, read_error_head
+from .provider_errors import ProviderSaidNo, note_provider_failure, read_error_head
 from .provider_request import (
     apply_profile_request,
     compatible_parameters,
@@ -33,6 +33,7 @@ from .responses_dialect import (
     encoded,
     input_items,
     parse_response,
+    raise_reported,
 )
 from .tool_protocol import ToolTurn
 from .tool_stream import LiveText, StreamBroken
@@ -54,13 +55,22 @@ STREAM_ERROR_STATUS = {"rate_limit_exceeded": 429, "insufficient_quota": 429, "s
 
 
 def _stream_error(event):
-    """The provider's own error event as an exception."""
+    """The provider's own error event as an exception, named as far as the event names it (H394)."""
     response = event.get("response")
+    try:
+        raise_reported(response)
+        raise_reported({"error": event.get("error") or event} if event.get("type") == "error" else None)
+        said = ResponsesRefused()
+    except ProviderSaidNo as exc:
+        said = exc
+        if exc.kind:
+            return exc
     for error in (event.get("error"), response.get("error") if isinstance(response, dict) else None, event):
         code = error.get("code") if isinstance(error, dict) else None
         if isinstance(code, str) and code in STREAM_ERROR_STATUS:
-            return StreamBroken("the provider ended its answer with an error", status=STREAM_ERROR_STATUS[code])
-    return ResponsesRefused()
+            return StreamBroken("the provider ended its answer with an error", status=STREAM_ERROR_STATUS[code],
+                                text=getattr(said, "text", ""))
+    return said
 
 
 class ResponsesBackend(AdmittedClientMixin, LLMBackend):
@@ -184,8 +194,7 @@ class ResponsesBackend(AdmittedClientMixin, LLMBackend):
                 "POST", self.endpoint, headers=self._headers(profile), content=encoded(payload),
                 auth=self._pooled(payload),
             ) as response:
-                if response.is_error:
-                    await read_error_head(response)
+                await read_error_head(response)
                 response.raise_for_status()
                 if response.headers.get("content-encoding", "identity") != "identity":
                     raise ResponsesRefused()
@@ -229,7 +238,9 @@ class ResponsesBackend(AdmittedClientMixin, LLMBackend):
                 payload, profile, live.feed, max_stream=MAX_TOOL_STREAM, max_event=MAX_BYTES,
                 max_events=MAX_TOOL_EVENTS)
             self._accept_completion()
-            if turn is None or rest:
+            if turn is None:
+                raise ProviderSaidNo(kind="idle_timeout")      # it ended without its end
+            if rest:
                 raise ResponsesRefused()
         except Exception as exc:
             note_provider_failure(self.profile.id, model, exc)

@@ -21,6 +21,7 @@ from agents.core.llm.base import LMStudioBackend, OllamaBackend
 from agents.core.llm.egress import llm_async_client
 from agents.core.llm.gemini import GeminiBackend
 from agents.core.llm.providers import get_profile
+from agents.core.llm.turn_retry import TurnRetryState
 from agents.core.observability.egress_monitor import EGRESS_MONITOR
 from agents.core.tool_rpc import ToolRPCServer
 from tests.golden_harness import make_golden_orchestrator
@@ -136,6 +137,11 @@ async def hub(booted, monkeypatch, tmp_path):
     settings_db.init_db(force=True)
     monkeypatch.setattr(cost_tracker, "daily_report", lambda *a: {"today_usd": 0.0, "today_unpriced_calls": 0})
     quota.set_store(quota.QuotaStore(tmp_path / "quota.db"))
+
+    async def no_time(_state, _seconds):     # H394: a failed model without a list is asked again after a wait
+        return None
+
+    monkeypatch.setattr(TurnRetryState, "wait", no_time)
     ledger, append = [], EGRESS_MONITOR.record
 
     def record(plugin, host, *args, **kw):
@@ -651,10 +657,10 @@ async def test_a_refused_request_is_not_repeated_on_another_provider(hub, status
     assert {provider for provider, _ in hub.wires()} == {"anthropic"}
 
 
-async def test_an_empty_list_changes_nothing(hub):
+async def test_an_empty_list_asks_no_other_model(hub):
     hub.answers = {"anthropic": 529}
     payload = await hub.ask()
-    assert hub.wires() == [("anthropic", CLAUDE)] and payload["notices"] == []
+    assert hub.wires() == [("anthropic", CLAUDE)] * 3 and payload["notices"] == []
 
 
 async def test_an_overload_inside_a_stream_moves_on_but_partial_text_does_not(hub):

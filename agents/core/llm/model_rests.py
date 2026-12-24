@@ -53,7 +53,7 @@ def rests(failure: ProviderFailure) -> bool:
     """Whether this failure is worth a rest: one that lets the list move on, or a provider that
     did not answer in time. The latter is not asked twice for one message, but the next one
     need not wait for it."""
-    return bool(moves_chain(failure)) or failure.kind == "unreachable"
+    return bool(moves_chain(failure)) or failure.kind in ("unreachable", "idle_timeout")
 
 
 def note(provider: str, place: str, model: str, failure: ProviderFailure) -> None:

@@ -400,6 +400,8 @@ def _build_synthesis_prompt(original_prompt: str, drafts: list[tuple[str, str, s
 class MoACommitteeBackend(LLMBackend):
     """Executes a Mixture-of-Agents committee preset as a single LLMBackend."""
 
+    asks_many = True     # H394: a failed committee is not convened again for one failed member
+
     def __init__(
         self,
         *,

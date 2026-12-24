@@ -20,6 +20,7 @@ from agents.core.app_state import get_orch
 from agents.model_details import clean_details
 
 from .howard_model import cloud_name, embedding_only
+from .reasoning_effort import declare_lmstudio_options
 
 _CACHE_TTL_SECONDS = 8.0
 _DEFAULT_LM_STUDIO_URL = "http://localhost:1234"
@@ -147,6 +148,9 @@ async def _probe_providers(lm_url: str, ollama_url: str) -> dict[str, dict[str, 
             )
     except Exception:
         lm = runtime = native = tags = running = None
+
+    if native is not None:
+        declare_lmstudio_options(lm_url, native)      # H415: the reasoning levels each model takes
 
     # Native details never grant availability, residency or lifecycle controls.
     residents: set[str] = set()

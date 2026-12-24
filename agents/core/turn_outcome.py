@@ -61,6 +61,7 @@ class TurnOutcomeCollector:
         self._file_attribution_unknown = False
         self._recall: dict[str, dict] = {}
         self._progress_observers: list = []
+        self._failure: dict | None = None
         self._final: dict | None = None
 
     def claim(self) -> bool:
@@ -223,6 +224,28 @@ class TurnOutcomeCollector:
             'basis': 'unknown' if unknown else 'observed',
         }
 
+    def failed_call(self, record: dict) -> bool:
+        """H394: the failed model call the turn has to report, if it ends without a whole
+        answer (:meth:`failure`). A later one replaces it."""
+        with self._lock:
+            if self._closed or self._completion is not None:
+                return False
+            self._failure = _copy(record)
+            return True
+
+    def failure(self) -> dict | None:
+        """Why the settled turn gave no whole answer (``failure_surface.error_surface``). None
+        for an answered turn, whatever failed on the way to its answer."""
+        with self._lock:
+            kind = self._completion.kind if self._completion is not None else ''
+            if kind not in ('failed', 'partial', 'timeout', 'unavailable'):
+                return None
+            if self._failure is not None and kind in ('failed', 'partial'):
+                return _copy(self._failure)
+            from .failure_surface import turn_end_surface
+
+            return turn_end_surface(kind)
+
     def visible_output(self, piece: str) -> bool:
         with self._lock:
             if self._closed or type(piece) is not str:
@@ -343,6 +366,8 @@ class TurnOutcomeCollector:
                                     'basis': 'visible_estimate'}
             elif self._completion is not None:
                 result['output'] = {'tokens': None, 'basis': 'unknown'}
+            if (failure := self.failure()) is not None:
+                result['failure'] = failure
             if self._recall:
                 from .memory.recall_admission import RECALL_PROVIDERS
 
@@ -519,6 +544,18 @@ def record_tool_refused() -> bool:
 def record_visible_output(piece: str) -> bool:
     sink = _current.get()
     return bool(sink and sink.visible_output(piece))
+
+
+def record_failed_call(failure) -> bool:
+    """H394 — the model call (a ``ProviderFailure``) that left an agent without an answer. Only
+    the owner's turn names the provider, the model and the billing page."""
+    sink = _current.get()
+    if sink is None:
+        return False
+    from .failure_surface import error_surface
+    from .orchestrator import current_principal
+
+    return sink.failed_call(error_surface(failure, owner=current_principal().admin is True))
 
 
 def record_recall_status(status: dict | None, *, provider: str = "long_term_memory") -> bool:

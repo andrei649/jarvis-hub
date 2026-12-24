@@ -19,7 +19,7 @@ from typing import Any
 import httpx
 
 from .base import ThinkingStreamFilter, _emit
-from .provider_errors import read_error_head
+from .provider_errors import ProviderSaidNo, raise_if_reported, read_error_head
 from .repetition_guard import RepetitionStreamGuard, is_truncated_finish
 
 #: More than any model's output with its framing: a call's arguments come a token per frame.
@@ -27,12 +27,14 @@ MAX_STREAM_BYTES = 32 * 1024 * 1024
 MAX_FRAME_BYTES = 8 * 1024 * 1024
 
 
-class StreamBroken(Exception):
+class StreamBroken(ProviderSaidNo):
     """The answer broke off, or said something this wire does not say. *status* is the HTTP
-    status the provider's own error event stands for."""
+    status the provider's own error event stands for, *text* what it wrote (H394: only to name
+    the failure) and *kind* the name when it is known here."""
 
-    def __init__(self, reason: str, *, status: int | None = None) -> None:
-        super().__init__(reason)
+    def __init__(self, reason: str, *, status: int | None = None, text: str = "", kind: str = "") -> None:
+        super().__init__(status, text, kind)
+        self.args = (reason,)
         self.response = httpx.Response(status) if status is not None else None
 
 
@@ -78,7 +80,11 @@ def _failed(turn, frame: dict, request: httpx.Request) -> Exception:
     would have been as a status, so that another key or model may be asked."""
     status, text = turn.error_status(frame), json.dumps(frame.get("error"), ensure_ascii=False)[:4000]
     if status is None or turn.began:
-        return StreamBroken("the provider ended its answer with an error", status=status)
+        try:
+            raise_if_reported(frame)
+        except ProviderSaidNo as said:      # a status some servers write as a word (H394)
+            status = status or said.status
+        return StreamBroken("the provider ended its answer with an error", status=status, text=text)
     from .key_pools import _REFUSAL, refusal_of
 
     response = httpx.Response(status, text=text, request=request)
@@ -118,7 +124,7 @@ async def read_turn(response: httpx.Response, turn: Any, say: Callable[[str], Aw
         if turn.done:
             break
     if not turn.complete():
-        raise StreamBroken("the provider's answer ended early")
+        raise StreamBroken("the provider's answer ended early", kind="idle_timeout")
     return turn.body()
 
 
@@ -293,13 +299,14 @@ class ChatTurn:
         self.done = False
         self._content: list[str] = []
         self._calls: list[dict] = []
+        self._refusal = ""
         self._at: dict[Any, dict] = {}
         self._finish: str | None = None
         self._usage: dict | None = None
 
     @property
     def began(self) -> bool:
-        return bool(self._content or self._calls)
+        return bool(self._content or self._calls or self._refusal)
 
     def error_status(self, frame: dict) -> int | None:
         code = _object(frame.get("error")).get("code")
@@ -327,6 +334,8 @@ class ChatTurn:
             raise StreamBroken("the provider's tool calls are not a list")
         for piece in calls or ():
             self._add_call(_object(piece))
+        if isinstance(refusal := delta.get("refusal"), str):     # H394: declined, not an empty answer
+            self._refusal += refusal
         words = _string(delta.get("content"))
         if words:
             self._content.append(words)
@@ -358,7 +367,7 @@ class ChatTurn:
             if not call["function"]["arguments"] and not (cut and call is self._calls[-1]):
                 call["function"]["arguments"] = "{}"
         body: dict[str, Any] = {"choices": [{"finish_reason": self._finish, "message": {
-            "content": "".join(self._content), "tool_calls": self._calls}}]}
+            "content": "".join(self._content), "tool_calls": self._calls, "refusal": self._refusal or None}}]}
         if self._usage is not None:
             body["usage"] = self._usage
         return body

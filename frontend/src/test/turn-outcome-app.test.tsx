@@ -4,6 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from '../app';
 import { StatusStrip, TurnToolActivity, recallLine, recallLines, toolActivity, turnOutcome, turnRecall, turnRecalls } from '../turn-outcome';
+import { TurnFailureNote, turnFailure } from '../turn-failure';
 import { composerSend, openComposerMenu } from '../home/talk/test-support';
 import recallCases from './recall-line-cases.json';
 
@@ -691,4 +692,40 @@ it('keeps already visible words when a strict history write ends with a generic 
   expect(panel.textContent).toMatch(/reply may be incomplete/i);
   expect(document.querySelector('[data-turn="reply"] [data-turn-body]')?.textContent).toContain('Words already visible');
   expect(streamRequest()).toHaveLength(1);
+});
+
+// H394: the record the hub puts in the outcome of a turn that failed (agents/core/failure_surface.py).
+const noCredit = { code: 'billing', source: 'provider', title: 'The account at OpenRouter has no credit left',
+  action: 'Add credit there, or choose another model.', provider: 'openrouter', model: 'vendor/model-one', status: 402,
+  retryable: false, retry_after: null, billing_url: 'https://openrouter.ai/settings/credits' };
+const failedTurn = { completion: { kind: 'failed', explanation: 'The turn ended after a handled source failure.',
+  severity: 'info', unanswered_tool_results: 0 } };
+const note = () => document.querySelector<HTMLElement>('[data-failure]');
+
+it('says under the reply why there is no answer, with the billing page, until the next message', async () => {
+  await mount();
+  await send('first');
+  await complete({ ...failedTurn, failure: noCredit });
+  await waitFor(() => expect(note()).not.toBeNull());
+  expect(newestReply()!.contains(note())).toBe(true);
+  expect(note()!.textContent).toContain('Provider error (HTTP 402): The account at OpenRouter has no credit left. Add credit there, or choose another model.');
+  const page = within(note()!).getByRole('link', { name: 'Open the billing page' }) as HTMLAnchorElement;
+  expect([page.href, page.rel]).toEqual(['https://openrouter.ai/settings/credits', 'noopener noreferrer']);
+  await send('second');
+  expect(note()).toBeNull();
+  await complete({ completion: { ...failedTurn.completion, kind: 'answered' } });
+  expect(note()).toBeNull();
+});
+
+it('shows a failure record whole or not at all, and one of a newer hub in its own words', () => {
+  for (const bad of [null, 'billing', { ...noCredit, title: '' }, { ...noCredit, action: 3 }, { ...noCredit, source: 'elsewhere' },
+    { ...noCredit, code: '<b>' }]) expect(turnFailure(bad)).toBeNull();
+  for (const url of ['javascript:alert(1)', 'http://openrouter.ai/x', 'https://user:pass@host/x', 'https://a.b/?q=1'])
+    expect(turnFailure({ ...noCredit, billing_url: url })!.billing_url).toBeNull();
+  const { rerender } = render(<TurnFailureNote lang="ro" failure={turnFailure({ ...noCredit, code: 'something_new' })} />);
+  expect(note()!.textContent).toContain('The account at OpenRouter has no credit left.');
+  rerender(<TurnFailureNote lang="ro" failure={turnFailure(noCredit)} />);
+  expect(note()!.textContent).toContain('Eroare la furnizor (HTTP 402): Contul de la openrouter nu mai are credit.');
+  rerender(<TurnFailureNote lang="ro" failure={turnFailure({ ...noCredit, code: 'rate_limited', retry_after: 90 })} />);
+  expect(note()!.textContent).toContain('peste 90 s');
 });

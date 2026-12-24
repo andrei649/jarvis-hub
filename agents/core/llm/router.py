@@ -11,6 +11,7 @@ from typing import Optional
 import httpx
 from .base import LLMBackend, OllamaBackend
 from .moe_routing import is_reasoning_model
+from .reasoning_effort import declare_lmstudio_options
 
 logger = logging.getLogger("jarvis.llm.router")
 
@@ -175,6 +176,17 @@ class LLMRouter:
         except Exception:
             return False
 
+    @staticmethod
+    async def _read_reasoning_options(client: httpx.AsyncClient, base_url: str) -> None:
+        """H415 — which reasoning levels each LM Studio model takes. An older server has no such
+        list: then nothing is known, and no effort is sent. Never raises."""
+        try:
+            response = await client.get(f"{base_url}/api/v1/models")
+            if response.status_code == 200:
+                declare_lmstudio_options(base_url, response.json().get("models"))
+        except Exception:  # noqa: BLE001 - the model list above is what matters
+            logger.debug("LM Studio reasoning options not read", exc_info=True)
+
     async def _fetch_loaded_model(self, url: str, kind: str) -> Optional[str]:
         """Return the first model id loaded in the live backend, or None.
 
@@ -193,6 +205,7 @@ class LLMRouter:
                     self._served_models = {
                         i.get("id") for i in items if i.get("id")}  # O26-P0.5
                     self._served_models_known = True
+                    await self._read_reasoning_options(c, url.removesuffix("/v1/models"))
                     return items[0].get("id") if items else None
                 items = data.get("models") or []
                 if isinstance(backend, OllamaBackend):

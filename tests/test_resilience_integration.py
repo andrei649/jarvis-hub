@@ -1,6 +1,8 @@
 # tests/test_resilience_integration.py
 import pytest
 import asyncio
+
+import httpx
 from unittest.mock import AsyncMock, patch, Mock
 
 # SEC-B4 moved plugin egress onto the pinned request path, so patching
@@ -31,7 +33,9 @@ async def test_cloud_llm_plugin_retries_on_5xx():
             # Simulate 500 error
             response = Mock()
             response.status_code = 500
-            response.raise_for_status = Mock(side_effect=Exception("500 Server Error"))
+            response.raise_for_status = Mock(side_effect=httpx.HTTPStatusError(
+                "500 Server Error", request=httpx.Request("POST", "https://api.anthropic.com"),
+                response=httpx.Response(500)))
             return response
         # Success on second call
         response = Mock()

@@ -1767,6 +1767,23 @@ class TurnRecall(TypedDict):
     untrusted: int
 
 
+class TurnFailure(TypedDict):
+    # H394: why the turn gave no whole answer (``failure_surface.error_surface``). Every word is
+    # the hub's own; what the provider answered is never in it. A client reads the code, and
+    # shows title and action for one it does not know. The provider, model, status and billing
+    # page are the owner's to read: null for a guest.
+    code: str
+    source: Literal['provider', 'local', 'gateway']
+    title: str
+    action: str
+    provider: str | None
+    model: str | None
+    status: int | None
+    retryable: bool
+    retry_after: int | None
+    billing_url: str | None
+
+
 class TurnUsageDetail(TypedDict):
     input_tokens: int | None
     output_tokens: int | None
@@ -1795,6 +1812,7 @@ class TurnOutcome(TypedDict):
     output: NotRequired[TurnOutputFlow]
     file_mutations: NotRequired[list[TurnFileMutation]]
     file_mutation_attribution: NotRequired[Literal['unknown']]
+    failure: NotRequired[TurnFailure]
     recall: NotRequired[list[TurnRecall]]   # one per provider that prefetched, in display order
 
 
@@ -1975,7 +1993,7 @@ def _selected_turn_outcome(orchestrator, measured: dict | None, *, usage: dict |
     if measured is None:
         return None
     result = {name: measured[name] for name in (
-        'completion', 'tools', 'output', 'file_mutations', 'file_mutation_attribution', 'recall')
+        'completion', 'tools', 'output', 'file_mutations', 'file_mutation_attribution', 'recall', 'failure')
               if name in measured}
     try:
         from agents.core.settings_db import selected_status_fields

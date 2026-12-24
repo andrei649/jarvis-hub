@@ -2,6 +2,7 @@
 
 import json
 
+from .provider_errors import ProviderSaidNo, raise_if_reported
 from .tool_protocol import TokenUsage, ToolTurn, parse_openai_tool_calls
 
 MAX_BYTES = 2 * 1024 * 1024
@@ -121,7 +122,19 @@ def usage(raw):
     )
 
 
+def raise_reported(value):
+    """Name the failure that a response reports about itself (H394): a content filter, or the
+    error object of a failed one. Returns when it names none."""
+    if not isinstance(value, dict):
+        return
+    details = value.get("incomplete_details")
+    if isinstance(details, dict) and details.get("reason") == "content_filter":
+        raise ProviderSaidNo(kind="content_policy")
+    raise_if_reported({"error": value.get("error")})
+
+
 def parse_response(value):
+    raise_reported(value)
     if not isinstance(value, dict) or value.get("status") != "completed" or value.get("error"):
         raise ResponsesRefused()
     rows = value.get("output")

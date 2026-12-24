@@ -184,7 +184,7 @@ async def test_a_title_moves_to_an_accepted_cloud_with_the_message_and_nothing_e
     await desk.begin()
     assert desk.title() == "Adding small numbers"
     title = next(row for row in desk.sent if row.model == HAIKU)
-    assert "What is two plus two?" in json.dumps(title.body) and [row.host for row in desk.sent].count(CLAUDE_HOST) == 2
+    assert "What is two plus two?" in json.dumps(title.body) and [row.host for row in desk.sent].count(CLAUDE_HOST) == 4
     assert ("llm:anthropic", CLAUDE_HOST, True) in desk.ledger
     assert (await desk.view("session_title"))["last"]["route"] == "cloud"
 

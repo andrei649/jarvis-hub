@@ -17,7 +17,8 @@ from ..llm.model_config import (
     DEFAULT_GEMINI_FLASH_MODEL,
     DEFAULT_OPENAI_MODEL,
 )
-from ..llm.provider_errors import GEMINI_DEGRADED_REPLY, log_provider_failure
+from ..llm.provider_errors import GEMINI_DEGRADED_REPLY, classify_failure, log_provider_failure
+from ..llm.turn_retry import RETRIES
 from ..resilience import resilient_call
 
 logger = logging.getLogger("jarvis.plugins.cloud_llm")
@@ -27,6 +28,12 @@ APPROVED_AGENTS = ["jarvis", "athena", "stark", "vision", "veronica"]
 
 class ProviderRefused(httpx.HTTPStatusError):
     """The provider refused the message, or every key it could be sent with."""
+
+
+def _may_repeat(exc: Exception, *_args, **_kwargs) -> bool:
+    """H394: only a failure that passes by itself is sent again, as for a chat. A rate limit is
+    not: this plugin does not wait as long as the provider asks."""
+    return classify_failure(exc)[1] in RETRIES.keys() - {"rate_limited"}
 
 
 class CloudLLMPlugin:
@@ -112,6 +119,7 @@ class CloudLLMPlugin:
 
     @resilient_call(
         final=(ProviderRefused,),
+        may_repeat=_may_repeat,
         max_retries=2,
         # None: let the 120s httpx read/total timeout (above) govern — a 30s
         # asyncio.wait_for would clip a legitimate slow cloud-LLM response.
@@ -141,6 +149,7 @@ class CloudLLMPlugin:
 
     @resilient_call(
         final=(ProviderRefused,),
+        may_repeat=_may_repeat,
         max_retries=2,
         # None: let the 120s httpx read/total timeout (above) govern — a 30s
         # asyncio.wait_for would clip a legitimate slow cloud-LLM response.
@@ -173,6 +182,7 @@ class CloudLLMPlugin:
 
     @resilient_call(
         final=(ProviderRefused,),
+        may_repeat=_may_repeat,
         max_retries=2,
         # None: let the 120s httpx read/total timeout (above) govern — a 30s
         # asyncio.wait_for would clip a legitimate slow cloud-LLM response.

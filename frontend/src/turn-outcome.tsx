@@ -1,6 +1,7 @@
 import React from 'react';
 import type { PowerState } from './power-chip';
 import { shownModel, type ReplyUsage } from './model-call-provenance';
+import { turnFailure, type TurnFailure } from './turn-failure';
 
 export type TurnOutcome = {
   latency_ms?: number;
@@ -27,6 +28,7 @@ export type TurnOutcome = {
   file_mutations?: Array<{ attempt: number; operation: 'write' | 'delete'; outcome: 'refused' | 'unknown' | 'applied_unverified' }>;
   file_mutation_attribution?: 'unknown';
   recall?: TurnRecall[];
+  failure?: TurnFailure;
 };
 
 /** H430: what one memory provider's last prefetch this turn put in the prompt — counts
@@ -201,6 +203,8 @@ export function turnOutcome(value: unknown): TurnOutcome | null {
   if (value.file_mutation_attribution === 'unknown') result.file_mutation_attribution = 'unknown';
   const recall = turnRecalls(value.recall);
   if (recall) result.recall = recall;
+  const failure = turnFailure(value.failure);
+  if (failure) result.failure = failure;
   return Object.keys(result).length ? result : null;
 }
 

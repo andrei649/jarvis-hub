@@ -861,6 +861,9 @@ def _verdict(route: Route, seen: list[_Seen], failed: str, failure: Any) -> dict
                 "Replace it, then check again.",
         "rate_limited": f"{route.name} is limiting requests{code}. Wait a minute and check again.",
         "model_not_found": f"{route.name} does not have the model {route.model}{code}. Choose another model.",
+        "billing": f"the account at {route.name} has no credit left{code}. Add credit there, then check again.",
+        "overloaded": f"{route.name} is overloaded{code}. Wait a minute and check again.",
+        "idle_timeout": f"{route.name} did not finish its answer{code}. Try again later.",
         "server_error": f"{route.name} answered with a fault of its own{code}. Try again later.",
         "unreachable": "nothing answered at that address. Check that it is right and that the server runs.",
     }.get(kind) or (f"{route.name} refused the request{code}." if status else failed)

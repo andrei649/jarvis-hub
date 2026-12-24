@@ -9268,6 +9268,27 @@ def _recall_lines(reply: Any) -> list[str]:
     return describe_recalls(outcome.get("recall"))
 
 
+def _failure_lines(reply: Any) -> list[str]:
+    """H394 — why the model gave no answer and what to do about it, from the
+    ``outcome.failure`` of a turn that failed. Nothing for a turn that was answered."""
+    outcome = reply.get("outcome") if isinstance(reply, dict) else None
+    if not isinstance(outcome, dict):
+        return []
+    from agents.core.failure_surface import failure_line
+
+    line = failure_line(outcome.get("failure"))
+    return [line] if line else []
+
+
+def _no_model_answer(reply: Any) -> str | None:
+    """Why no model answered at all (H394), for a script: a failed call's fixed text is not an
+    answer. None when some of the turn was answered, and for a hub that does not say."""
+    outcome = reply.get("outcome") if isinstance(reply, dict) else None
+    completion = outcome.get("completion") if isinstance(outcome, dict) else None
+    kind = completion.get("kind") if isinstance(completion, dict) else None
+    return next(iter(_failure_lines(reply)), None) if kind in ("failed", "timeout", "unavailable") else None
+
+
 def _utc_now() -> str:
     """This run's clock. The hub has its own; these timestamps date the CLI's attempt."""
     from datetime import UTC, datetime
@@ -9811,7 +9832,7 @@ def cmd_chat(ns: argparse.Namespace, ctx: Context) -> int:
         pending, pending_unreadable = _pending_ids(
             (reply or {}).get("pending_approvals") if isinstance(reply, dict) else None)
         observed_pending = list(pending)
-        refusal = _not_an_answer(answer)
+        refusal = _not_an_answer(answer) or _no_model_answer(reply)
         if refusal is None and isinstance(reply, dict) and isinstance(reply.get("held"), dict):
             # H060: the hub's receipt for a message it did not run, not the model's answer.
             refusal = "the message was not run: " + _plain(answer, 300)
@@ -9833,6 +9854,8 @@ def cmd_chat(ns: argparse.Namespace, ctx: Context) -> int:
                 for line in _recall_lines(reply):
                     _write_answer(ctx, line, stream=ctx.err)
                 ctx.say(str(raw))
+                for line in _failure_lines(reply):      # H394: on stderr, like the notices
+                    _write_answer(ctx, line, stream=ctx.err)
                 # H064: /retry moved the conversation; a script that goes on with the old id would not know.
                 for notice in reply.get("notices") or [] if isinstance(reply, dict) else []:
                     if isinstance(notice, Mapping) and notice.get("code") == "session.retry":
@@ -9848,6 +9871,8 @@ def cmd_chat(ns: argparse.Namespace, ctx: Context) -> int:
         if incomplete:
             reason = stop_reason or refusal or ("the turn queued an action for approval and was not executed"
                                  if queued else "the hub returned an empty answer")
+            if (why := _no_model_answer(reply)) and why not in reason:
+                reason = f"{reason}: {why}"
             decided: dict[int, str] = {}
             if interactive and pending:
                 from .chat_prompts import decide_queued

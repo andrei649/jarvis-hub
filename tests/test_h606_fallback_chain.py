@@ -233,7 +233,7 @@ async def test_without_a_list_the_chosen_model_is_asked_every_time(hub, clock): 
     for _ in range(2):
         payload = await hub.ask()
         assert payload["notices"] == []
-    assert hub.wires() == [("anthropic", CLAUDE)] * 2
+    assert hub.wires() == [("anthropic", CLAUDE)] * 6      # H394: three times for each message
 
 
 async def test_a_model_the_provider_no_longer_has_is_passed_over(hub, clock):  # noqa: F811

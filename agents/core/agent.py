@@ -1151,13 +1151,17 @@ class Agent:
             sink = capture_h391_usage
         from . import trajectory  # H652: the whole turn, kept for training export (opt-in)
         from .llm.local_fallback import fallback_models, record_answer
+        from .llm.turn_retry import answer_retries, noted_failures, report_failure
         from .session_runtime import answering, note_answer
         with (fallback_models() as alternatives,
               clock_scope(manager, snapshot), session_scope(sid), observer_scope(sink) as observer,
               text_usage_scope(None),
               trajectory.capture(agent_id=getattr(self, "id", ""), model=model, system=system,
                                  prompt=prompt) as recorded):
-            with no_think_scope, answering() as call:
+            # H394: every model call of this answer shares one set of retry limits, and the call
+            # that left it without an answer is what the turn reports.
+            with no_think_scope, answering() as call, answer_retries(wall_seconds), \
+                    noted_failures() as failures:
                 response = await self._generate_response(
                     backend, model, prompt, system, max_tokens, temperature,
                     on_token=on_token, wall_seconds=wall_seconds,
@@ -1170,6 +1174,7 @@ class Agent:
                     **({"deadline": deadline} if deadline is not None else {}),
                     **({"uncached_prompt": uncached_prompt} if uncached_prompt is not None else {}),
                 )
+            report_failure(failures, response)
             if getattr(self, "id", None) in alternatives:
                 # H374: the audit log names the provider and model that really answered.
                 await asyncio.to_thread(record_answer, self.id, alternatives[self.id], response)
@@ -1362,6 +1367,7 @@ class Agent:
 
         from .llm.base import is_backend_failure_reply
         from .llm.data_handling import physical_request_scope
+        from .llm.turn_retry import ask
         from .llm.usage_context import text_usage_scope
         from .steering import prepare_steering_rows
         from .turn_outcome import record_agent_observation, record_model_completion
@@ -1393,8 +1399,14 @@ class Agent:
                         guard()
                     if steering.rows:
                         trajectory.note_prompt(final_prompt)
-                    return await generate(model=model, prompt=final_prompt, system=system, max_tokens=max_tokens,
-                                          temperature=temperature, **({"on_token": emit} if streaming else {}))
+
+                    async def call(emit_piece):
+                        return await generate(
+                            model=model, prompt=final_prompt, system=system, max_tokens=max_tokens,
+                            temperature=temperature, **({"on_token": emit_piece} if streaming else {}))
+
+                    # With a fallback list the next model is asked at once instead of waiting.
+                    return await (ask(call, emit=emit, backend=backend) if order is None else call(emit))
 
             if recoverable_ollama:
                 native, wire_model, deadline = recoverable_ollama[:3]
@@ -1787,18 +1799,24 @@ class Agent:
             report_merge,
         )
         from .llm.tokenizer import estimate_tokens
+        from .llm.turn_retry import answer_retries, ask, noted_failures, report_failure
         from .llm.usage_context import text_usage_scope
+
+        async def patient_merge(emit=None):     # H394, as in ``generate_response``
+            return await ask(merge, emit=emit, backend=backend)
 
         order = model_order(self, backend, model, prompt=prompt, merge=True, local_work=local_work)
         only = ModelCalls(model, route_name, endpoint=billed_by(backend))
         finished = False
         with fallback_models() as served:
             try:
-                with text_usage_scope(only.add if order is None else order.metered(None)):
+                with (text_usage_scope(only.add if order is None else order.metered(None)),
+                      answer_retries(), noted_failures() as failures):
                     response = await plain_text(
                         self, backend, model, lambda text=prompt: text, system, max_tokens, temperature,
-                        merge, None, None, None, order)
+                        patient_merge if order is None else merge, None, None, None, order)
                 finished = True
+                report_failure(failures, response)
                 if getattr(self, "id", None) in served:
                     await asyncio.to_thread(record_answer, self.id, served[self.id], response)
                 return response

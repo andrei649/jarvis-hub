@@ -111,6 +111,8 @@
 .n-turn__unanswered { margin-top: var(--n-s-2); padding: var(--n-s-2); border: var(--n-hair) solid var(--n-rule); font-size: var(--n-fs-meta); }
 .n-turn__unanswered p { margin: 0 0 var(--n-s-2); color: var(--n-text-2); }
 .n-turn__unanswered div { display: flex; flex-wrap: wrap; gap: var(--n-s-2); }
+.n-turn__failure { margin-top: var(--n-s-2); padding: var(--n-s-2); border: var(--n-hair) solid var(--n-rule); font-size: var(--n-fs-meta); overflow-wrap: anywhere; }
+.n-turn__failure p { margin: 0; }
 .n-turn__tool-outcomes { margin-top: var(--n-s-2); padding: var(--n-s-2); border: var(--n-hair) solid var(--n-rule); font-size: var(--n-fs-meta); overflow-wrap: anywhere; }
 .n-turn__tool-outcomes p { margin: var(--n-s-1) 0; color: var(--n-text-2); }
 .n-turn__tool-outcomes ul { margin: var(--n-s-1) 0 0; padding-inline-start: var(--n-s-4); }

@@ -332,8 +332,9 @@ async def test_incomplete_native_stream_does_not_probe_or_retry():
     try:
         result = await _agent().generate_response(
             backend, "model", "hello", "system", 64, 0.2, on_token=emitted.append)
-        assert result == ""
-        assert emitted == []
+        # H415: the server was cut off while the model was still thinking.
+        assert "stopped answering before it finished" in result and "private chain" not in result
+        assert emitted == [result]
         assert [path for path, _ in seen] == ["/api/generate"]
     finally:
         await backend.aclose()

@@ -314,6 +314,37 @@ place.
 An answer that OpenRouter itself refused with 404 usually means that no provider of the model
 meets your limits; the hub's log then names the settings to loosen.
 
+### A message that got no answer
+
+When a model call fails, the hub names the failure once and says what helps: under the reply
+in the HUD, as an `ℹ` line in the owner's Telegram chat, and on the terminal's error output
+after `nerva chat` (`nerva chat -z` also exits 1). A client finds the same in the turn's
+`outcome.failure`: `code`, `source`, `title`, `action`, `provider`, `model`, `status`,
+`retryable`, `retry_after` (seconds) and `billing_url`. What the provider wrote is never part
+of it. A guest gets the code and the words, without the provider, the model or the account page.
+
+`source` says who has to act: `provider`, `local` (your own LM Studio or Ollama) or `gateway`
+(Nerva itself).
+
+| `code` | What happened | Does Nerva ask again by itself? |
+|---|---|---|
+| `rate_limited` | too many requests | when the provider names a wait of at most 10 seconds: after that wait, twice at most. A longer wait is told to you |
+| `overloaded`, `server_error` | the provider has too much work, or failed | twice at most |
+| `unreachable` | no connection was made | once |
+| `idle_timeout` | connected, then silent, or cut off before the answer was finished | no: the first request may still be running, and would be paid for twice |
+| `context_overflow` | the conversation is longer than the model can read | no. `/compress` or `/new` |
+| `billing` | the account has no credit left; the billing page is linked when Nerva knows it | no |
+| `auth` | the key or the account was refused | no, but the next key of the same provider is tried |
+| `content_policy` | the provider declined the message for what it says | no, and it goes to no other key |
+| `model_not_found`, `not_found`, `rejected` | the request itself was refused | no |
+| `not_sent`, `internal` | one of Nerva's own rules stopped the request, or Nerva failed | no. The log says which rule, or what failed |
+| `deadline`, `no_model` | the time limit for one answer ran out, or there was no model to ask | no |
+
+The waits differ a little each time, never take more than 20 seconds together, and end sooner
+when the turn has little time left. Nothing is asked again once a part of the answer was shown.
+A cloud model with a fallback list behind it (`llm.local_fallbacks`) is not waited for: the
+next model in the list is asked at once. A model server of your own is not waited for either.
+
 ## Local pilot check
 
 `nerva doctor --local-pilot` is a read-only check of a hub already running on this
@@ -356,6 +387,8 @@ setting is right — trust `runtime_resolves` then. And a wrong `llm.*_url` show
 |---|---|---|
 | a local model cannot be chosen | "MODEL is not safe to choose: …" (`local_model_unsafe`) | the message names the reason and the way out: a longer context, a smaller model, or the size that was measured to work. See [why Nerva refuses a model](local-models.md#why-nerva-refuses-a-model) |
 | a measurement ends without a result | "Not measured: …" | the message names it: not enough free memory for this context, a server that stopped or counts no tokens, or a model that changed meanwhile. Free memory or lower the context, then measure again |
+| the model stops in the middle of thinking | "⚠️ The local … model stopped answering before it finished" (`idle_timeout`) | in this order: ask for less thinking (`/reasoning low`); raise `agents.agent_timeout_seconds`, or `agents.reasoning_timeout_seconds` for a thinking model (the hub waits for the server as long as the turn may last); if a proxy sits in front of the server, raise its idle limit |
+| the conversation is longer than the model can read | "⚠️ The local … model cannot read this much" (`context_overflow`) | `/compress`, or `/new`, or load the model with a larger context |
 | no server on the default ports | `runtimes` = `no_local_runtime` | start Ollama or LM Studio; if one runs on a custom port, check `runtime_resolves` instead |
 | the probe itself broke | `ollama=probe_error:…` / `lm_studio=probe_error:…` (the exception's name) | a local firewall or proxy intercepts loopback; re-run, then check `runtime_resolves` |
 
@@ -383,6 +416,7 @@ setting is right — trust `runtime_resolves` then. And a wrong `llm.*_url` show
 | server busy | `lm_studio=timeout` | a model is loading; wait |
 | server error | `lm_studio=http_status:500` (any `lm_studio=http_status:` code) | the LM Studio developer log names it; reload the model |
 | no model loaded | `configured_not_resident` / `residency_unknown` | load the model named by `llm.default_model`; a model unloaded mid-turn is retried once so LM Studio can load it on demand |
+| the reasoning effort does nothing | the model thinks as much as before | the hub sends `llm.reasoning_effort`, or the effort chosen with `/reasoning`, only to a model that lists its levels in LM Studio (`/api/v1/models`, `capabilities.reasoning.allowed_options`), and only a level on that list. A model with just a switch is turned on, or off with `none`. Update LM Studio if the list is missing |
 | context length too small | short memory, cut-off answers | reload the model with a larger context length; keep `llm.max_tokens` at 0 so answers use it |
 | two models fighting for VRAM | slow turns, out-of-memory | `JARVIS_ROLE_APPROVAL_JUDGE_MODEL=active` reuses the loaded model for the approval judge |
 | tool calls appear as text instead of running | with `llm.tool_loop_enabled` on, the reply holds JSON like `{"name": …, "arguments": …}` and nothing ran | the model has no native tool calling: update LM Studio and load a model it marks as tool-capable, or switch the loop off: `nerva config set llm.tool_loop_enabled false` |

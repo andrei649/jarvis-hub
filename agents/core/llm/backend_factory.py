@@ -137,7 +137,7 @@ def _anthropic(profile, key, base, model, settings, pool):
 
 def _local_chat(profile, key, base, model, settings, pool):
     from .base import LMStudioBackend
-    return LMStudioBackend(base_url=base)
+    return LMStudioBackend(base_url=base, reasoning_effort=_setting(settings, "reasoning_effort", ""))
 
 
 def _ollama(profile, key, base, model, settings, pool):

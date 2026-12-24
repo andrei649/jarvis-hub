@@ -26,6 +26,7 @@ import './blender-export.css';
 import { OfficeExportButton } from './office-export';
 import { TurnApprovals } from './turn-tools';
 import { MicLeases } from './mic-leases';
+import { TurnFailureNote } from './turn-failure';
 import { StatusStrip, type TurnOutcome } from './turn-outcome';
 import type { PowerState } from './power-chip';
 import { RememberMessageDialog } from './remember-message';
@@ -290,6 +291,7 @@ function Conversation({ messages, thinking, onStop, onProv, onArtifactSaved, exp
               )}
               <TurnApprovals ids={m.approvals as number[] | undefined} slip floating={variant === 'floating'} lang={lang} />
               {typeof m._turnNotice === 'string' && <p className="n-turn__warn" role="status">{m._turnNotice}</p>}
+              {own && <TurnFailureNote failure={own.failure} lang={lang} />}
               {own && unanswered && unanswered.turn === m._turnId && <div className="n-turn__unanswered" role="group" aria-label={s.unansweredTitle}>
                 <p>{s.unansweredTitle} {unanswered.acted ? s.unansweredHelpActed : unanswered.resend ? s.unansweredHelp : s.unansweredHelpResend}</p>
                 <div>

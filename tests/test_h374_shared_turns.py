@@ -584,7 +584,7 @@ async def test_a_free_or_refused_background_completion_writes_no_cost_row(hub, l
     assert "local answer" not in await hub.orch.process("Summarise my day", agent="steve")
     local_only(hub)
     assert await hub.orch.process("Summarise my day", agent="steve") == "local answer"
-    assert hub.wires() == [("anthropic", CLAUDE), ("lm-studio", "first")] and ledger() == (0, {})
+    assert hub.wires() == [("anthropic", CLAUDE)] * 3 + [("lm-studio", "first")] and ledger() == (0, {})
 
 
 async def test_an_agent_that_hands_over_to_itself_is_billed_for_both_of_its_answers(hub, ledger, no_rests):

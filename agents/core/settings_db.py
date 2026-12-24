@@ -294,7 +294,7 @@ DEFAULTS: list[dict[str, Any]] = [
     dict(category="llm",     key="claude_model",     value=DEFAULT_CLAUDE_MODEL,      label="Claude model",   kind="text"),
     # H364 — one ladder rung for cloud reasoning, clamped per model at send time.
     # "" (the default) asks for nothing, which is what every install did before.
-    dict(category="llm",     key="reasoning_effort", value="",                    label="Cloud reasoning effort (empty = ask for nothing; clamped to what each model accepts)", kind="select", opts=["", *REASONING_EFFORT_LADDER]),
+    dict(category="llm",     key="reasoning_effort", value="",                    label="Reasoning effort for cloud models and LM Studio (empty = ask for nothing; clamped to what each model accepts)", kind="select", opts=["", *REASONING_EFFORT_LADDER]),
     dict(category="llm", key="platform_toolsets", value={}, label="Scheduled model toolset defaults by platform", kind="json"),
     dict(category="llm", key="ollama_num_ctx", value=0, label="Ollama context tokens (0 = probe model parameters)", kind="number"),
     # H634: a local model whose window is smaller is refused when it is chosen (llm/local_fitness.py).

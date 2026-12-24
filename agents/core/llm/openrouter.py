@@ -47,7 +47,7 @@ import httpx
 from ..log_safe import log_safe
 from .base import ENDPOINT_FAILURE_PREFIX, LLMBackend, ThinkingStreamFilter, _emit, cloud_cap
 from .egress import llm_async_client
-from .provider_errors import note_provider_failure, read_error_head
+from .provider_errors import note_provider_failure, raise_if_reported, read_error_head
 from .provider_routing import (
     SETTINGS_KEYS,
     ProviderRoutingInvalid,
@@ -345,9 +345,12 @@ class OpenRouterBackend(LLMBackend):
             self._explain_routing_refusal(resp, block)
             resp.raise_for_status()
             data = resp.json()
+            raise_if_reported(data)
             choice = data["choices"][0]
             content = (choice["message"].get("content", "") or "")
-            answer = self._finalize_cloud(content, choice.get("finish_reason"), model)
+            answer = self._or_refused(
+                self._finalize_cloud(content, choice.get("finish_reason"), model), choice.get("finish_reason"),
+                self.profile.id, model, refused=choice["message"].get("refusal"))
             if self.profile.backend_kind == "openai-compatible":
                 report_text_usage(compatible_usage(data))
             return answer
@@ -395,6 +398,7 @@ class OpenRouterBackend(LLMBackend):
                     self.profile, prepared, self._send_client(), "POST",
                     "/chat/completions", headers=self._headers(), json=payload,
                 ) as response:
+                    await read_error_head(response)
                     response.raise_for_status()
                     if "text/event-stream" not in response.headers.get("content-type", ""):
                         raise ValueError("invalid compatible stream type")
@@ -421,6 +425,7 @@ class OpenRouterBackend(LLMBackend):
                                 completed = True
                                 break
                             frame = json.loads(content)
+                            raise_if_reported(frame)
                             if not isinstance(frame, dict) or frame.get("error") or frame.get("refusal"):
                                 raise ValueError("invalid compatible stream event")
                             if "usage" in frame:
@@ -512,14 +517,17 @@ class OpenRouterBackend(LLMBackend):
                                     self._shown_name, log_safe(model, 200))
                         self._whole_tool_turns.add(model)
                     await live.feed(ChatTurn.words_of(data))
+            raise_if_reported(data)
             choice = data["choices"][0]
             message = choice.get("message") or {}
+            calls = parse_openai_tool_calls(message.get("tool_calls") or [])
             content = self._finalize_cloud(message.get("content", "") or "", choice.get("finish_reason"), model)
             if live is not None:
                 await live.settle(content)
             return ToolTurn(
-                content=content,
-                tool_calls=parse_openai_tool_calls(message.get("tool_calls") or []),
+                content=content if calls else self._or_refused(
+                    content, choice.get("finish_reason"), self.profile.id, model, refused=message.get("refusal")),
+                tool_calls=calls,
                 finish_reason=choice.get("finish_reason"),
                 usage=(compatible_usage(data) if self.profile.backend_kind == "openai-compatible"
                        else TokenUsage()),

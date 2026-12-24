@@ -177,7 +177,7 @@ async def test_ambiguous_read_timeout_does_not_repeat_input(configure):
     def fail(request, body):
         raise httpx.ReadTimeout("uncertain", request=request)
     result = await call(fail)
-    assert result.seen == ["first"] and result.failures[0].kind == "unreachable"
+    assert result.seen == ["first"] and result.failures[0].kind == "idle_timeout"
 
 
 async def test_only_final_failure_surfaces_and_no_duplicate_stream_error(configure):

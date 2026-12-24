@@ -17,7 +17,7 @@ from .base import LLMBackend, ThinkingStreamFilter, _emit, cloud_cap
 from .data_handling import DataHandlingRefused
 from .direct_transport import require_direct_async_transport
 from .egress import llm_async_client
-from .provider_errors import note_provider_failure
+from .provider_errors import note_provider_failure, raise_if_reported, read_error_head
 from .provider_request import (
     apply_profile_request,
     compatible_parameters,
@@ -211,6 +211,7 @@ class DeepInfraBackend(AdmittedClientMixin, LLMBackend):
             raise ValueError("DeepInfra response too large")
         if data is None:
             data = response.json()
+        raise_if_reported(data)
         if type(data) is not dict or type(data.get("choices")) is not list or not data["choices"]:
             raise ValueError("invalid DeepInfra response")
         return data
@@ -232,7 +233,9 @@ class DeepInfraBackend(AdmittedClientMixin, LLMBackend):
                 raise ValueError("invalid DeepInfra answer")
             report_text_usage(compatible_usage(data))
             # H393: a reply cut at the output cap that is a repetition loop is dropped.
-            return self._finalize_cloud(content, choice.get("finish_reason"), model)
+            return self._or_refused(
+                self._finalize_cloud(content, choice.get("finish_reason"), model), choice.get("finish_reason"),
+                "deepinfra", model, refused=choice["message"].get("refusal"))
         except Exception as exc:
             logger.warning("DeepInfra main request failed: %s", log_safe(exc, 200))
             note_provider_failure("deepinfra", model, exc)
@@ -281,6 +284,7 @@ class DeepInfraBackend(AdmittedClientMixin, LLMBackend):
                                                               "Authorization": expected["authorization"]}),
 
                     ) as response:
+                        await read_error_head(response)
                         response.raise_for_status()
                         if "text/event-stream" not in response.headers.get("content-type", ""):
                             raise ValueError("invalid DeepInfra stream type")
@@ -307,6 +311,7 @@ class DeepInfraBackend(AdmittedClientMixin, LLMBackend):
                                     completed = True
                                     break
                                 frame = json.loads(content)
+                                raise_if_reported(frame)
                                 if not isinstance(frame, dict) or frame.get("error") or frame.get("refusal"):
                                     raise ValueError("invalid DeepInfra stream event")
                                 if "usage" in frame:
@@ -375,12 +380,14 @@ class DeepInfraBackend(AdmittedClientMixin, LLMBackend):
             content = message.get("content", "") or ""
             if not isinstance(content, str):
                 raise ValueError("invalid DeepInfra answer")
+            calls = parse_openai_tool_calls(message.get("tool_calls") or [])
             content = self._finalize_cloud(content, choice.get("finish_reason"), model)
             if live is not None:
                 await live.settle(content)
             return ToolTurn(
-                content=content,
-                tool_calls=parse_openai_tool_calls(message.get("tool_calls") or []),
+                content=content if calls else self._or_refused(
+                    content, choice.get("finish_reason"), "deepinfra", model, refused=message.get("refusal")),
+                tool_calls=calls,
                 finish_reason=choice.get("finish_reason"),
                 usage=compatible_usage(data),
             )

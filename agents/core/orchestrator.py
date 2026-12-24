@@ -64,7 +64,8 @@ from .action_origin import (
 )
 from .kernel.unattended import through_channel, through_door
 from .turn_approvals import bind_turn_approvals, reset_turn_approvals
-from .turn_outcome import (measure_turn_latency, record_turn_completion,
+from .llm.provider_errors import raised_failure
+from .turn_outcome import (measure_turn_latency, record_failed_call, record_turn_completion,
                            record_agent_observation, record_synthesis_observation,
                            settle_agent_turn, record_accepted_compression,
                            record_recall_status)
@@ -3605,6 +3606,7 @@ class Orchestrator:
             finally:
                 turn_interrupts.unregister(live)
                 recall = outcome_sink.recall() if outcome_sink is not None else []
+                failure = outcome_sink.failure() if outcome_sink is not None else None
                 if outcome_token is not None:
                     outcome_sink.close()
                     reset_turn_outcome(outcome_token)
@@ -3624,7 +3626,7 @@ class Orchestrator:
                 # H069: a turn whose model produced no text is answered, not dropped.
                 logger.warning("%s turn produced no reply text; the sender is told", channel)
                 reply = outbound_safety.EMPTY_TURN_REPLY
-            return self._with_channel_notices(reply, notices, recall=recall)
+            return self._with_channel_notices(reply, notices, recall=recall, failure=failure)
 
     async def _channel_reply(self, entry, channel: str, draft):
         """The model's part of a channel turn. A message that waited runs as it was written:
@@ -3657,18 +3659,22 @@ class Orchestrator:
             return await self.handle_input_stream(entry.text, channel, on_token=push, **chosen)
 
     @staticmethod
-    def _with_channel_notices(reply, notices: list, *, recall: list | None = None) -> Optional[str]:
+    def _with_channel_notices(reply, notices: list, *, recall: list | None = None,
+                              failure: dict | None = None) -> Optional[str]:
         """The turn's notices as system lines under a channel reply (the HUD's ``ℹ``
         lines, H674), after the turn's recall indicator (H430: one line per memory
         provider, e.g. ``🧠 Long-term memory — recalled 2 memories``, rendered by
-        ``recall_admission.describe_recalls`` from each provider's last prefetch). A
+        ``recall_admission.describe_recalls`` from each provider's last prefetch), then why
+        the model gave no answer and what to do (H394, ``failure_surface``). A
         silent turn stays silent, and a typed reply (an ephemeral system notice is a
         ``str`` subclass) is left exactly as it is. Only an owner's turn on a text-chat
         channel collects any (see ``_channel_turn``)."""
+        from .failure_surface import failure_line
         from .memory.recall_admission import describe_recalls
         from .turn_notices import FootedReply
 
-        lines = describe_recalls(recall or []) + [
+        why = failure_line(failure)
+        lines = describe_recalls(recall or []) + ([f"ℹ {why}"] if why else []) + [
             f"ℹ {n['text']}" for n in notices if isinstance(n, dict) and str(n.get("text") or "").strip()]
         if not lines or type(reply) is not str or not reply.strip():
             return reply
@@ -8349,6 +8355,7 @@ class Orchestrator:
             except Exception as e:
                 record_runtime_stop("generation_failed")
                 record_agent_observation(agent_id, "failed")
+                record_failed_call(raised_failure(e))
                 self.agents[agent_id]._record_failure(str(e))
                 log_error(logger, E_INTERNAL_UNEXPECTED, component=f"agent:{agent_id}", detail=str(e))
                 # First-run UX: "no model loaded" is the single most common failure,

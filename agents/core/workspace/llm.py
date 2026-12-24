@@ -95,6 +95,8 @@ LIVENESS_TTL_SECONDS = 30.0
 UNREACHABLE = "model_unreachable"
 #: The degraded reply a local backend gives when it cannot connect (``base.py``).
 _UNREACHABLE_REPLY_PREFIX = "⚠️ I can't reach the local "
+#: The failures (``provider_errors``) of a server that is down or that dropped the connection mid-answer.
+_NOT_REACHED = ("unreachable", "idle_timeout")
 
 TokenSink = Callable[[str], Awaitable[None] | None]
 
@@ -341,7 +343,7 @@ async def _server_answers(backend: Any) -> bool | None:
 
 
 def _is_unreachable(text: str, failure_kind: str) -> bool:
-    return failure_kind == "unreachable" or text.startswith(_UNREACHABLE_REPLY_PREFIX)
+    return failure_kind in _NOT_REACHED or text.startswith(_UNREACHABLE_REPLY_PREFIX)
 
 
 class HubEngine:
@@ -365,7 +367,7 @@ class HubEngine:
                                         direct_report=report and locality == "local",
                                         timeout_seconds=timeout_seconds)
         latency_ms = int((time.monotonic() - started) * 1000)
-        failure_kind = next((note.kind for note in failures if note.kind == "unreachable"),
+        failure_kind = next((note.kind for note in failures if note.kind in _NOT_REACHED),
                             failures[-1].kind if failures else "")
         if isinstance(text, str) and is_backend_failure_reply(text.lstrip()):
             if _is_unreachable(text.lstrip(), failure_kind):
