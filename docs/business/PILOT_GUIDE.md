@@ -422,7 +422,8 @@ citește o scanare de două pagini generată pe loc, prin același proces ca o �
 `scripts/doctor.py` caută aceleași părți, dar nu citește nicio pagină.
 
 **4. Documentele încărcate înainte.** Un PDF scanat rămas `failed` cu `no_text` își păstrează
-originalul: apăsați **Reindexează** pe el. Reindexarea consumă din limita de 60 de încărcări pe oră (§12).
+originalul: apăsați **Reindexează** pe el. Scanările citite înainte de schema 9 (§15) primesc singure
+rândul de mai jos după upgrade; dacă programatorul este oprit, tot prin **Reindexează**. Reindexarea consumă din limita de 60 de încărcări pe oră (§12).
 
 **Limite.** Cel mult 50 de pagini scanate într-un document (peste: `too_many_pages`), 20 s pentru o
 pagină și 60 s pentru tot documentul, inclusiv așteptarea la coadă (peste: `timeout`), 512 MiB de
@@ -432,7 +433,9 @@ Imaginile (JPG, PNG, TIFF) nu se încarcă; salvați-le întâi ca PDF.
 
 > **Verificați cifrele pe pagina originală.** OCR-ul poate pierde o virgulă, un minus sau un rând și
 > poate confunda litere cu cifre, fără niciun semn în document. Nu folosiți o sumă, o cantitate sau un cod
-> citit dintr-o scanare fără să deschideți originalul.
+> citit dintr-o scanare fără să deschideți originalul. Documentul și fiecare citare din el poartă rândul
+> „Citit dintr-o scanare. Verifică cifrele pe pagină.”, și în exporturile și emailurile rapoartelor.
+> El spune că textul vine dintr-o scanare, nu că o cifră anume este greșită.
 
 **Cât de bine citește scanările voastre.** Alegeți un PDF scanat și scrieți într-un fișier text
 rândurile lui de tabel, câte unul pe linie. Coloanele se pot despărți cu `|`, `;` sau Tab, iar `...` ține
@@ -992,16 +995,15 @@ devin `failed` / `interrupted`, iar un răspuns în flux al asistentului se term
 faceți upgrade-ul în afara programului. Un email de raport aflat chiar atunci în trimitere se
 încheie `failed` / `delivery_interrupted` (nu se știe dacă a ajuns; §17).
 
-Schema actuală este **3** (față de 1: rulările de raport au în plus starea livrării pe email,
-motivul exact al unei erori și — de la schema 3 — câți destinatari avea emailul lor). Pe o bază încă
-la schema 1 (sau 2), `check` spune `schema 1; this code migrates it to 3 at the first start` și se
+Schema actuală este **9** (ultimul pas ține minte ce documente au fost citite prin OCR, §4.1). Pe o
+bază mai veche, `check` spune, de exemplu, `schema 3; this code migrates it to 9 at the first start` și se
 termină tot cu `ready`; prima pornire face migrarea pe loc, scrie în jurnal câte un rând pentru
-fiecare pas (`workspace database migrated to schema 2`, apoi `… schema 3`) și păstrează toate
-datele (rulările vechi nu au stare de livrare).
+fiecare pas (`workspace database migrated to schema 4`, apoi `… schema 5` și așa mai departe) și
+păstrează toate datele (rulările vechi nu au stare de livrare).
 
 **Revenire.** Un cod mai vechi decât baza de date doar avertizează în jurnal („workspace database is
 at schema N, newer than this code”; `check` spune atunci `NOT ready`) — de exemplu codul de dinainte
-de schema 3 pe o bază deja migrată —, deci nu rulați un cod vechi pe o bază nouă: reveniți la codul
+de schema 9 pe o bază deja migrată —, deci nu rulați un cod vechi pe o bază nouă: reveniți la codul
 de la pasul 0 **și** la datele de la pasul 1, împreună.
 
 ```bash

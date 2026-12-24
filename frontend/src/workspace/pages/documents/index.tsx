@@ -140,6 +140,7 @@ export function DocumentsPage({ params }: PageProps) {
         <span className="ws-cell-stack">
           <button type="button" className="ws-linklike ws-strong ws-clamp" title={doc.title} onClick={() => openDrawer(doc)}>{doc.title}</button>
           <span className="ws-muted ws-small ws-truncate" title={doc.filename}><span className="ws-mono">{doc.filename}</span> · <span className="ws-nowrap">{fmt.bytes(doc.size_bytes)}</span></span>
+          {doc.ocr && <span className="ws-muted ws-small">{t('source.scan')}</span>}
         </span>
       ),
     },

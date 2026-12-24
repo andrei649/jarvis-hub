@@ -39,7 +39,7 @@
 > [`docs/decisions/2026-10-14-nerva-business-suite-kickoff-questions.md`](../decisions/2026-10-14-nerva-business-suite-kickoff-questions.md).
 > Appendix A lists verified facts about the codebase that every builder must respect.
 
-**Local candidate workspace v7 (2026-12-03).** The v3.4 history above describes the original
+**Local candidate workspace, schema 9 (2026-12-24).** The v3.4 history above describes the original
 pilot; the current local schema and chat-origin report additions are specified below. This is a
 local candidate, not a claim of publication or deployment.
 
@@ -278,6 +278,10 @@ ALTER TABLE report_runs ADD COLUMN error_reason TEXT;
 CREATE INDEX idx_report_runs_delivery_pending ON report_runs(delivery_state, finished_at);
 -- schema v3 (v3.4 review fix R4-07), db._SCHEMA_V3:
 ALTER TABLE report_runs ADD COLUMN delivery_attempted INTEGER;
+-- schema v8, db._SCHEMA_V8:
+ALTER TABLE messages ADD COLUMN error_reason TEXT;
+-- schema v9, db._SCHEMA_V9:
+ALTER TABLE documents ADD COLUMN ocr INTEGER CHECK (ocr IS NULL OR ocr IN (0, 1));
 CREATE TABLE approvals (id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, department_id INTEGER REFERENCES departments(id),
   requester_id INTEGER NOT NULL REFERENCES users(id), summary TEXT NOT NULL, payload_json TEXT NOT NULL,
   status TEXT NOT NULL CHECK (status IN ('pending','executing','approved','rejected','cancelled','expired','failed')),
@@ -298,18 +302,22 @@ Indexes on every foreign key and on `login_attempts(email, ts)`, `login_attempts
 (plus `login_attempts(ts)`, `chunks(document_id, ord)`, `conversations(user_id, updated_at)`,
 `audit(actor_user_id)` and `audit(action)`; v2 `report_runs(delivery_state, finished_at)`, for the
 delivery sweep).
-**Schema versions.** The current local candidate is version 7. Versions 4 and 5 add Workshop publications
+**Schema versions.** The current local candidate is version 9. Versions 4 and 5 add Workshop publications
 and revision tracking. Version 6 links a private conversation to a completed report run.
 A unique index covers the user, department and run. Deleting the run clears its foreign key.
 The conversation retains its history and a flag identifying it as report-linked. Version 7 adds
 `reports.origin_conversation_id` with an index. Deleting the origin chat sets this field to `NULL`;
 the report definition, schedule and completed runs remain. Older reports migrate with a `NULL`
-origin. A database at `user_version` N runs every script above N at the next
+origin. Version 8 adds `messages.error_reason`, which qualifies a stored answer's `error_code` as
+`report_runs.error_reason` does for a run (`NULL` for older answers). Version 9 adds `documents.ocr`:
+1 when OCR read the indexed text in whole or in part, 0 when all of it is the file's own text, `NULL`
+until a file is read and for every document read before version 9, which the scheduler settles (§7
+*Text read from a scan*). A database at `user_version` N runs every script above N at the next
 `connect()`, each in one `BEGIN IMMEDIATE` together with its `user_version` bump (each logged once at
 INFO: `workspace database migrated to schema 2`, then `… schema 3`). v2 is the first forward
 migration: `ADD COLUMN` keeps every run, and a schema-1 run reads `NULL` in both new columns; v3 adds
 `delivery_attempted` the same way (`NULL` for every older run). On an un-migrated copy the CLI
-`check` prints `schema 1; this code migrates it to 7 at the first start` (or `schema 2; …`) and
+`check` prints `schema 1; this code migrates it to 9 at the first start` (or `schema 2; …`) and
 still counts it ready. `delivery_state` is `NULL` for a run with no approved delivery (§9 *Delivery
 state*); `error_reason` qualifies `error_code` as an error body's `reason` does (§9 *Failure
 reasons*); `delivery_attempted` is how many approved recipients the delivery was addressed to,
@@ -389,8 +397,8 @@ def connect() -> sqlite3.Connection
 def connect_read_only(path: Path) -> sqlite3.Connection   # no migration, no write, no new file, no chmod
 MIGRATIONS: list[tuple[int, str]] = [(1, _SCHEMA_V1), (2, _SCHEMA_V2), (3, _SCHEMA_V3),
                                      (4, _SCHEMA_V4), (5, _SCHEMA_V5), (6, _SCHEMA_V6),
-                                     (7, _SCHEMA_V7)]   # current local candidate (§4)
-def schema_version() -> int                # MIGRATIONS[-1][0] = 7
+                                     (7, _SCHEMA_V7), (8, _SCHEMA_V8), (9, _SCHEMA_V9)]   # current (§4)
+def schema_version() -> int                # MIGRATIONS[-1][0] = 9
 def migrate(conn) -> int                   # every pending script in one BEGIN IMMEDIATE with its bump
 def secure_storage(directory: Path) -> list[Path]   # v3.3: group/other bits off under directory, no
     # symlink followed below it (directory itself a link → its folder, unless that folder holds
@@ -563,12 +571,16 @@ def fail_interrupted(conn, now: float, *, claimed_before: float | None = None) -
     # or before claimed_before (the hub's start: one hub per data root, so that extraction died
     # with its process) → status 'failed', error 'interrupted', chunks deleted, counts 0, in one
     # tx; returns how many (logged as a count only). Re-index works on them at once
+def scanned_ids(conn, document_ids: Iterable[int]) -> set[int]          # documents.ocr = 1
+def from_scan(citation: Mapping, scanned: set[int]) -> bool   # its stored mark, else the document's
+async def settle_scan_marks(tried: set[int]) -> None    # §7 Text read from a scan; one tick's share
 
 # retrieval.py (S2)
 @dataclass
 class Passage:
     chunk_id: int; document_id: int; title: str; department_id: int | None
     text: str; page: int | None; score: float
+    ocr: bool | None                        # documents.ocr (None: not known yet)
 def search(conn, *, department_ids: Sequence[int], include_company: bool, query: str, k: int = 6,
            document_ids: Sequence[int] | None = None) -> list[Passage]
     # scope enforced in SQL even when document_ids is given; never raises on odd input (→ [])
@@ -608,7 +620,7 @@ def note_liveness(backend, alive: bool) -> None   # v3.2: what a real call just 
 
 # assistant.py (S3)
 def build_sources_block(passages, *, locale: str) -> tuple[str, list[dict]]
-    # prompt block + citations [{n, document_id, title, chunk_id, page, excerpt}]
+    # prompt block + citations [{n, document_id, title, chunk_id, page, excerpt, ocr}]
 def filter_citations(text: str, citations: list[dict]) -> list[dict]   # only the [n] the text uses
 
 # reports.py (S4)
@@ -839,6 +851,18 @@ headers; `FakeEngine(reply=..., *, stream=True, fail=None, delay=0, …)` (keywo
   includes `ocr` in `Extracted.limits` only for a complete OCR result. Text-layer PDFs and
   DOCX/CSV/XLSX follow their existing paths. The original upload remains available for
   re-indexing when optional OCR is later enabled or an engine becomes available.
+  **Text read from a scan (schema 9).** A document OCR read, in whole or in part, has `ocr: true` in
+  every document response, and so has each citation from it, whichever page it quotes. The app shows
+  "Read from a scan. Check figures against the page." (RO: „Citit dintr-o scanare. Verifică cifrele pe
+  pagină.") in the document list and drawer, on the citation chip, in the list of sources and in the
+  source drawer. Text that leaves the app says it too: Markdown and HTML exports, scheduled report
+  emails, the copied answer, the body proposed for an email request, the printed run. A document
+  without text (`failed`) reads `false`. A citation is stored with its mark and keeps it when the
+  document is later read again or deleted; `null` in the live `sources` event means not known yet.
+  For PDFs indexed before schema 9 the scheduler reads each file's own text once, without OCR and
+  without touching the index: it was a scan when a page has no text of its own and the index holds
+  more than the file does. A file that cannot be read stays unmarked until it is re-indexed; it is
+  tried once per hub start. With the scheduler off, only re-indexing sets the mark.
   Any extraction problem → document `failed` with a stable `error` code
   (`invalid_file`, `encrypted_pdf`, `too_many_pages`, `no_text`, `timeout`, `too_much_text` — over
   10 000 000 extracted characters; v3.2 `interrupted`, set by the scheduler's sweep, §9, for an
@@ -992,7 +1016,7 @@ hub's generic handler defers to it there), or `507 storage_full` when what faile
 **S2 — `routers/workspace_documents.py`** (all **U**)
 | Method & path | Body → Response |
 |---|---|
-| GET `/documents` | `?department_id=&q=&status=` → `{documents:[{id, title, filename, mime, size_bytes, department_id, department_name, visibility, status, error, page_count, chunk_count, char_count, uploader:{id,name}, created_at, updated_at, publish_pending, can_delete, can_reindex, can_publish}]}` (no pagination; `q` searches titles and text within the caller's visible set) |
+| GET `/documents` | `?department_id=&q=&status=` → `{documents:[{id, title, filename, mime, size_bytes, department_id, department_name, visibility, status, error, page_count, chunk_count, char_count, ocr, uploader:{id,name}, created_at, updated_at, publish_pending, can_delete, can_reindex, can_publish}]}` (no pagination; `q` searches titles and text within the caller's visible set) |
 | POST `/documents` | raw body; query `department_id` (`company` = company-wide, admin only, else `403 forbidden`), `filename`, optional `title` → 201 document (extraction + indexing finished before answering; `status` ready or failed with `error`); errors `413 file_too_large {max_bytes}`, `415 unsupported_file_type {reason, allowed}`, `409 department_archived`, `429 rate_limited {retry_after_seconds}`, `507 storage_failed`, `400 upload_interrupted` (§6) |
 | GET `/documents/{document_id}` | → document + `preview` (first 4 000 chars) |
 | GET `/documents/{document_id}/file` | → original bytes as attachment; `404 file_missing` when the stored file is gone |
@@ -1010,7 +1034,7 @@ immediate request). A document that changed since the request fails the approval
 |---|---|
 | GET `/conversations` | `?department_id=` → own conversations `{conversations:[{id, title, department_id, created_at, updated_at, message_count}]}` (the newest 500) |
 | POST `/conversations` | `{department_id, title?, report_run_id?}` → 201 new or 200 for the same user's existing chat about that run in that department. An archived department returns 409. A supplied run must be readable, successful and contain saved text. Linked chat details include `report_linked`, `report_run_id` and `report_run_title`. The last two become null when access ends. |
-| GET `/conversations/{conversation_id}` | → `{conversation, messages:[{id, conversation_id, role, content, citations, status, error_code, model, locality, latency_ms, feedback, feedback_note, created_at}], truncated}` (the newest 1 000 messages). Every stored citation carries `can_open` for the current reader, judged at read time: document citations use `documents.visible_ids`; report-run citations require a still-readable run linked to this chat. A revoked report citation also loses its title and excerpt. The `done` event, JSON answer and feedback `{message}` carry this check; the live `sources` event does not. `can_open` is never stored. |
+| GET `/conversations/{conversation_id}` | → `{conversation, messages:[{id, conversation_id, role, content, citations, status, error_code, model, locality, latency_ms, feedback, feedback_note, created_at}], truncated}` (the newest 1 000 messages). Every stored citation carries `can_open` for the current reader, judged at read time: document citations use `documents.visible_ids`; report-run citations require a still-readable run linked to this chat. A revoked report citation also loses its title and excerpt. The `done` event, JSON answer and feedback `{message}` carry this check; the live `sources` event does not. `can_open` is never stored. Each document citation also carries `ocr` (§7 *Text read from a scan*). |
 | PATCH `/conversations/{conversation_id}` | `{title}` → bare conversation |
 | DELETE `/conversations/{conversation_id}` | → 204 |
 | POST `/conversations/{conversation_id}/messages` | `{content, report_run_id?}` (content ≤ 8 000 chars; body cap 128 KiB). A fixed report-linked chat uses its own run; an ordinary origin chat can select a successful, nonempty run of a report created from that same chat for this turn only. An unavailable or unauthorized source returns `409 source_unavailable` before saving messages. Otherwise `Accept: text/event-stream` → SSE (§8); JSON returns `201 {user_message, assistant_message, conversation}` — a failed answer answers that error's status (503/409/504/422/500) with the error body plus both stored messages; `409 conversation_busy` while a live `pending` assistant row exists; `409 department_archived`; `429 rate_limited` |
@@ -1028,7 +1052,7 @@ immediate request). A document that changed since the request fails the approval
 | DELETE `/reports/{report_id}` | → 204 |
 | POST `/reports/{report_id}/run` | → 202 `{run}` (queued; `create_run` → `spawn_run`); `409 run_in_progress {run_id}` while a run of this report is queued or running; `429 rate_limited`; `409 department_archived` |
 | GET `/reports/{report_id}/runs` | → `{runs:[…without content]}` (the newest 100; each with `delivery_state` and `error_reason`, v3.4, below) |
-| GET `/report-runs/{run_id}` | → bare run with `content_md`, `citations` (document `can_open` checked at read time), `can_share`, `share_pending`, `can_email`, plus `report:{id, name, department_id}`, `report_name`, `department_id`, `department_name`. Only the report owner, while able to access the report's current department, receives optional `origin_conversation_id`; other members and admins do not receive it merely by their role. Deletion of the chat or a report move removes it. `delivered_to` is `[]` for a viewer outside the report's department (company-shared runs remain visible); the rest of the delivery is hidden there too (`delivery_state` and a failed delivery's `error` / `error_code` / `error_reason` read `null`, *Run fields* below). |
+| GET `/report-runs/{run_id}` | → bare run with `content_md`, `citations` (document `can_open` checked at read time, `ocr` as in §7), `can_share`, `share_pending`, `can_email`, plus `report:{id, name, department_id}`, `report_name`, `department_id`, `department_name`. Only the report owner, while able to access the report's current department, receives optional `origin_conversation_id`; other members and admins do not receive it merely by their role. Deletion of the chat or a report move removes it. `delivered_to` is `[]` for a viewer outside the report's department (company-shared runs remain visible); the rest of the delivery is hidden there too (`delivery_state` and a failed delivery's `error` / `error_code` / `error_reason` read `null`, *Run fields* below). |
 | GET `/report-runs/{run_id}/export` | `?format=md|html` → attachment; HTML is a standalone, print-ready page (inline CSS, no scripts); `409 run_not_ready` for a run without a finished report |
 | GET `/shared-reports` | → `{runs:[…]}`, company-shared succeeded runs visible to everyone (the newest 200), each in the run-list shape with `report:{id, name, department_id}`, `report_name`, `department_id` and **`department_name`** (the reader is mostly outside that department, so the UI cannot name it from its own department list); `delivered_to` is `[]` outside the report's department, and the delivery's state and failure read `null` there (*Run fields* below) |
 
@@ -1192,7 +1216,7 @@ change (v3 details below); due reports are claimed with compare-and-set on `next
 min → `error interrupted`; documents left `processing` by an extraction that died — claimed over
 600 s ago, or before this hub started — → `failed` / `interrupted` (v3.2, `documents.fail_interrupted`;
 extraction runs inside the upload or re-index request under a 60 s bound, so such a claim has no
-worker left); delete `login_attempts` > 24 h, invites expired > 7 d, sessions revoked,
+worker left); up to 10 s of `documents.settle_scan_marks` (§7), after everything else; delete `login_attempts` > 24 h, invites expired > 7 d, sessions revoked,
 expired or idle-dead > 7 d, read notifications > 90 d. The tick is a no-op while `NERVA_WORKSPACE` is
 off; each step runs in its own short transactions and one failing step never stops the others.
 

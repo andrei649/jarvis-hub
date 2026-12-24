@@ -694,10 +694,11 @@ async def _extract_windows_ocr(data: bytes, kind: str, *, timeout: float, api=No
                     _SLOTS.release()
 
 
-async def extract_in_child(data: bytes, kind: str, *, timeout: float) -> Extracted:
+async def extract_in_child(data: bytes, kind: str, *, timeout: float, ocr: bool = True) -> Extracted:
+    """Extract in an owned child. With *ocr* off, scanned pages stay unread whatever the settings."""
     from agents.core.workspace.extract import ERROR_CODES, Extracted, ExtractionError, Segment
 
-    if kind == "pdf" and env_flag("NERVA_WORKSPACE_OCR", False):
+    if ocr and kind == "pdf" and env_flag("NERVA_WORKSPACE_OCR", False):
         if sys.platform != "win32":
             return await _extract_owned_ocr(data, kind, timeout=timeout)
         if _WINDOWS_OCR_NATIVE_ACCEPTED:

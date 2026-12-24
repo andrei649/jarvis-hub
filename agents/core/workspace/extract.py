@@ -187,6 +187,16 @@ class Extracted:
     def char_count(self) -> int:
         return sum(len(segment.text) for segment in self.segments)
 
+    @property
+    def from_scan(self) -> bool:
+        """Whether OCR read any page of it."""
+        return "ocr" in self.limits
+
+    @property
+    def worded_pages(self) -> int:
+        """How many pages have readable text."""
+        return len({s.page for s in self.segments if _HAS_WORD.search(s.text)})
+
 
 class _XmlNode(Protocol):
     """The slice of ``xml.etree`` elements this module reads (defusedxml returns them)."""
@@ -2271,17 +2281,19 @@ _CONTAINED_KINDS = frozenset({"pdf", "docx", "xlsx", "pptx"})
 
 
 async def extract_document(data: bytes, kind: str, *,
-                           timeout: float = EXTRACT_TIMEOUT_SECONDS) -> Extracted:
+                           timeout: float = EXTRACT_TIMEOUT_SECONDS,
+                           ocr: bool = True) -> Extracted:
     """:func:`extract_bytes` off-loop, bounded at *timeout* → ``timeout``.
 
     The bound counts from submission, so under a burst a queued file times out rather
     than waiting without limit. Opt-in PDF/OOXML children are killed and reaped before
     returning; legacy pool workers stop only at their cooperative checkpoints.
+    *ocr* False reads only the file's own text, even where OCR is turned on.
     """
     if kind in _CONTAINED_KINDS and env_flag("NERVA_WORKSPACE_KILLABLE_EXTRACTION", False):
         from agents.core.workspace.extract_process import extract_in_child
 
-        return await extract_in_child(data, kind, timeout=timeout)
+        return await extract_in_child(data, kind, timeout=timeout, ocr=ocr)
     job = asyncio.get_running_loop().run_in_executor(
         _POOL, functools.partial(extract_bytes, data, kind, timeout=timeout))
     try:

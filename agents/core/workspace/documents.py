@@ -46,9 +46,10 @@ import re
 import sqlite3
 import tempfile
 import threading
+import time
 import unicodedata
 from collections import Counter
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
@@ -122,6 +123,15 @@ _VISIBLE_DOCUMENT_SQL = (
 _VISIBLE_IDS_SQL = (
     "SELECT d.id FROM documents d WHERE d.id IN (SELECT value FROM json_each(?)) "
     "AND (? = 1 OR d.visibility = 'company' OR d.department_id IN (SELECT value FROM json_each(?)))"
+)
+_SCANNED_IDS_SQL = (
+    "SELECT id FROM documents WHERE ocr = 1 AND id IN (SELECT value FROM json_each(?))"
+)
+# The newest first: they are the ones people are asking about.
+_UNMARKED_SQL = (
+    "SELECT id, page_count, char_count, updated_at FROM documents WHERE ocr IS NULL "
+    "AND status = 'ready' AND mime = ? AND id NOT IN (SELECT value FROM json_each(?)) "
+    "ORDER BY id DESC LIMIT 1"
 )
 _LIST_SQL = (
     "SELECT d.*, u.name AS uploader_name, dep.name AS department_name FROM documents d "
@@ -307,6 +317,25 @@ def visible_ids(conn: sqlite3.Connection, user: WorkspaceUser,
     return {int(row["id"]) for row in rows}
 
 
+def scanned_ids(conn: sqlite3.Connection, document_ids: Iterable[int]) -> set[int]:
+    """The ids among *document_ids* whose document was read from a scan."""
+    ids = sorted(set(document_ids))
+    if not ids:
+        return set()
+    return {int(row["id"]) for row in conn.execute(_SCANNED_IDS_SQL, (json.dumps(ids),))}
+
+
+def from_scan(citation: Mapping, scanned: set[int]) -> bool:
+    """Whether *citation* quotes text read from a scan (*scanned*: :func:`scanned_ids`).
+
+    The mark it was stored with stands: the passage does not change when its document is read
+    again or deleted. One stored without a mark (before schema 9, or while the document's own
+    was unknown) takes the document's mark of today.
+    """
+    stored = citation.get("ocr")
+    return stored if isinstance(stored, bool) else citation.get("document_id") in scanned
+
+
 def _document_row(conn: sqlite3.Connection, document_id: int) -> sqlite3.Row:
     row = conn.execute(_DOCUMENT_COLUMNS_SQL, (document_id,)).fetchone()
     if row is None:
@@ -435,6 +464,8 @@ def document_json(row: sqlite3.Row, user: WorkspaceUser, *,
         "visibility": row["visibility"], "status": row["status"], "error": row["error"],
         "page_count": row["page_count"], "chunk_count": int(row["chunk_count"]),
         "char_count": int(row["char_count"]), "uploader": uploader,
+        # Only of text it holds: a failed read leaves none, whatever an earlier one was.
+        "ocr": bool(row["ocr"]) and int(row["chunk_count"]) > 0,
         "created_at": row["created_at"], "updated_at": row["updated_at"],
         "can_delete": manage, "can_reindex": manage and not _busy(row),
         "can_publish": (row["visibility"] == "department" and row["status"] == "ready"
@@ -886,10 +917,10 @@ def _store_success(document_id: int, claimed_at: float, extracted: extract.Extra
         with db.tx(conn):
             updated = conn.execute(
                 "UPDATE documents SET status = 'ready', error = NULL, page_count = ?, "
-                "chunk_count = ?, char_count = ?, updated_at = ? "
+                "chunk_count = ?, char_count = ?, ocr = ?, updated_at = ? "
                 "WHERE id = ? AND status = 'processing' AND updated_at = ?",
-                (extracted.page_count, len(chunks), extracted.char_count, db.now(), document_id,
-                 claimed_at),
+                (extracted.page_count, len(chunks), extracted.char_count,
+                 int(extracted.from_scan), db.now(), document_id, claimed_at),
             ).rowcount
             if not updated:  # deleted, or claimed again, while it was being extracted
                 return
@@ -921,6 +952,68 @@ async def process_document(document_id: int, data: bytes, kind: str, *,
         await asyncio.to_thread(_store_failure, document_id, claimed_at, "invalid_file", None)
         return
     await asyncio.to_thread(_store_success, document_id, claimed_at, extracted)
+
+
+# ── documents read before schema 9 ───────────────────────────────────────────────────
+
+#: How long one scheduler tick goes on starting reads of old documents.
+SCAN_MARK_SECONDS = 10.0
+
+
+def _next_unmarked(tried: set[int]) -> sqlite3.Row | None:
+    conn = db.connect()
+    try:
+        return conn.execute(_UNMARKED_SQL, (extract.MIME_TYPES["pdf"],
+                                            json.dumps(sorted(tried)))).fetchone()
+    finally:
+        conn.close()
+
+
+def _store_scan_mark(row: sqlite3.Row, scanned: bool) -> None:
+    """Record it, unless the document was read again (and so marked) in the meantime."""
+    conn = db.connect()
+    try:
+        with db.tx(conn):
+            conn.execute("UPDATE documents SET ocr = ? WHERE id = ? AND ocr IS NULL "
+                         "AND status = 'ready' AND updated_at = ?",
+                         (int(scanned), row["id"], row["updated_at"]))
+    finally:
+        conn.close()
+
+
+async def _read_again(row: sqlite3.Row) -> bool | None:
+    """Whether the stored text of *row* came from OCR; ``None`` when its file cannot tell.
+
+    It did when the file's own text leaves a page out and the index holds more than that text.
+    """
+    try:
+        data = await asyncio.to_thread(file_path(row["id"]).read_bytes)
+        own = await extract.extract_document(data, "pdf", ocr=False)
+    except extract.ExtractionError as exc:
+        return True if exc.code == "no_text" else None
+    except OSError:
+        return None
+    return own.worded_pages < (row["page_count"] or 0) and row["char_count"] > own.char_count
+
+
+async def settle_scan_marks(tried: set[int]) -> None:
+    """Find out which PDFs indexed before schema 9 were read by OCR, a few at a time.
+
+    Each file is read once, without OCR; the index is not touched. *tried* holds the ids this
+    process already looked at, so a file that cannot be read is not opened on every tick.
+    """
+    until = time.monotonic() + SCAN_MARK_SECONDS
+    while time.monotonic() < until:
+        row = await asyncio.to_thread(_next_unmarked, tried)
+        if row is None:
+            return
+        tried.add(int(row["id"]))
+        scanned = await _read_again(row)
+        if scanned is None:
+            logger.info("document %s: not known whether it was read from a scan; "
+                        "re-index it to find out", row["id"])
+        else:
+            await asyncio.to_thread(_store_scan_mark, row, scanned)
 
 
 async def _write_temp_or_fail(data: bytes) -> Path:

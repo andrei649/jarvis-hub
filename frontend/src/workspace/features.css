@@ -101,6 +101,9 @@
 .ws-source:hover { border-color: var(--ws-border-strong); background: var(--ws-surface-hover); }
 .ws-source__title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 32ch; }
 .ws-source__page { color: var(--ws-text-subtle); font-size: 12px; white-space: nowrap; }
+/* A sentence, not a label: it wraps under the title instead of being cut. */
+.ws-source:has(.ws-source__scan) { flex-wrap: wrap; }
+.ws-source__scan { flex-basis: 100%; color: var(--ws-text-subtle); font-size: 12px; }
 .ws-source-doc { display: flex; align-items: center; gap: var(--ws-s2); }
 .ws-quote { margin: 0; display: flex; flex-direction: column; gap: var(--ws-s2); }
 .ws-quote__label { font-size: 12px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--ws-text-subtle); }
@@ -320,7 +323,9 @@
 .ws-payload { margin: 0; padding: var(--ws-s3); border-radius: var(--ws-radius); background: var(--ws-surface-2); font-family: var(--ws-font-mono); font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
 
 /* ───────────────────────────── print (window.print on a run) ───────────────────────────── */
+.ws-print-only { display: none; }
 @media print {
+  .ws-print-only { display: block; }
   .ws-sidebar, .ws-topbar, .ws-skip, .ws-toasts, .ws-print-hide, .ws-layer { display: none !important; }
   body, .ws-app { background: #fff !important; color: #000 !important; }
   .ws-frame { margin-left: 0 !important; }
