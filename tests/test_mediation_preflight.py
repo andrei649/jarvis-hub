@@ -26,7 +26,7 @@ from agents.core.autonomy.mediation_head_store import (
     make_task_mediation_anchor,
     warn_if_starting_mode_refuses,
 )
-from agents.core.autonomy.queue import TaskQueue, TaskStatus
+from agents.core.autonomy.queue import TaskQueue, TaskQueueError, TaskStatus
 from agents.core.autonomy.worker import AutonomyWorker
 from agents.core.kernel import Decision, Verdict
 from agents.core.kernel import registry as kernel_registry
@@ -273,6 +273,7 @@ def test_a_signed_record_is_ready_only_with_its_own_key_and_head(install, monkey
     row = install.row(**env)
     assert install.files() == before
     assert says in row.detail
+    assert ("older tasks not judged" in row.detail) == bool(problem), "a count is not given for what was not judged"
     assert (row.status, row.data["problems"][:1]) == (("warn", [problem]) if problem else ("ok", []))
     if key.exists() and key.read_bytes()[:1] not in (b"\n", b"\xff"):
         assert key.read_text(encoding="utf-8") not in json.dumps([row.detail, row.data]), "the key is not shown"
@@ -281,6 +282,23 @@ def test_a_signed_record_is_ready_only_with_its_own_key_and_head(install, monkey
         monkeypatch.setenv("JARVIS_AUDIT_KEY", env.get("JARVIS_AUDIT_KEY", ""))
         with closing(install.queue("enforce")) as queue:
             assert queue.verified_mediation_stats()["valid"] is False
+
+
+@pytest.mark.parametrize("obstacle", ["a folder in its place", "a file in place of its folder", "a read-only lock"])
+def test_a_head_file_the_hub_could_not_replace_is_not_called_ready(install, monkeypatch, obstacle):
+    if obstacle == "a folder in its place":
+        install.head.mkdir(parents=True)
+    elif obstacle == "a file in place of its folder":
+        install.head.parent.write_text("", encoding="utf-8")
+    else:                                   # as another account that ran the hub once leaves it
+        with closing(install.queue("enforce")) as queue:
+            install.signed_card(queue, monkeypatch)
+        install.head.with_name(install.head.name + ".lock").chmod(0o444)
+    row = install.row(**ON)
+    assert row.status == "warn" and row.data["problems"][-1] == "head_no_access"
+    assert f"read and write access to {install.head.parent}" in row.data["steps"][-1]
+    with closing(install.queue("enforce")) as queue, pytest.raises(TaskQueueError):
+        install.signed_card(queue, monkeypatch)          # the queue agrees
 
 
 # ── the kinds of request that would be refused ──────────────────────────────────────────

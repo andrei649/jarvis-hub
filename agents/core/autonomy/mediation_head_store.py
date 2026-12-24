@@ -108,6 +108,18 @@ class FileMediationHeadStore:
                            exc_info=True)
             return None
 
+    def accessible(self) -> bool:
+        """Whether this account can read the head and store a new one, judged without writing.
+        ``compare_and_swap`` needs the lock file beside it and a new file in the folder."""
+        if os.path.isdir(self.path) or os.path.isdir(self._lock_path):
+            return False
+        for path, need in ((self.path, os.R_OK), (self._lock_path, os.R_OK | os.W_OK)):
+            if os.path.exists(path) and not os.access(path, need):
+                return False
+        folders = (self.path.parent, *self.path.parent.parents)
+        nearest = next((folder for folder in folders if os.path.exists(folder)), None)
+        return nearest is not None and os.path.isdir(nearest) and os.access(nearest, os.W_OK | os.X_OK)
+
     # ── compare-and-swap ──────────────────────────────────────────────────
 
     def compare_and_swap(

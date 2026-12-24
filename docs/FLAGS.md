@@ -80,8 +80,9 @@ work, while the mode is still `off`:
   `.env` files the hub reads. A value that only the hub's service has is pointed out when the
   hub runs, and then the doctor has to be run with the same values;
 - the signing key (`JARVIS_AUDIT_KEY`, or `intent_log.key` in `JARVIS_KEY_DIR`) and the head
-  file `security/task_mediation_head.json`, which has to match the queue database. On a new
-  install neither exists yet, and the hub makes both;
+  file `security/task_mediation_head.json`, which has to match the queue database and which
+  the account that runs the doctor has to be able to replace. On a new install neither exists
+  yet, and the hub makes both;
 - the waiting tasks that would be quarantined, and the cards that could not run after you
   approve them. Let them finish, or answer them, before you change the mode;
 - the kinds of request that would be refused because the hub cannot sign them: its own, those

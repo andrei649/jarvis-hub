@@ -73,6 +73,7 @@ class Preflight:
     key: str = ""                               # present | none_yet | empty | unreadable
     key_source: str = ""
     head: str = ""                              # present | none_yet | unreadable
+    judged: bool = False                        # whether the next two lists say anything
     set_aside: list[str] = field(default_factory=list)      # the kind of each such row
     waiting: list[str] = field(default_factory=list)
     refused_kinds: dict[str, str] = field(default_factory=dict)   # kind -> who asks for it
@@ -249,8 +250,9 @@ def preflight(environ: Mapping[str, str], data_root: Path) -> Preflight:
                     "put the key back from a backup; if there never was one, delete the empty file and "
                     "start the hub, which makes a new key"))
     head_file = data_root / "security" / "task_mediation_head.json"
+    head_store = FileMediationHeadStore(head_file)
     try:
-        FileMediationHeadStore(head_file).load()
+        head_store.load()
         found.head = "present"
     except FileNotFoundError:
         found.head = "none_yet"
@@ -270,6 +272,7 @@ def preflight(environ: Mapping[str, str], data_root: Path) -> Preflight:
         queue = _Rehearsal(None, mediation_mode=found.target)      # it still knows the kinds
     else:
         found.kinds_seen = queue.recent_kinds()
+    found.judged = whole
     with closing(queue):
         if whole:       # otherwise every row is refused, for the one reason named below
             found.set_aside = queue.noted_at_start()
@@ -283,7 +286,11 @@ def preflight(environ: Mapping[str, str], data_root: Path) -> Preflight:
                 found.server_tools.append(_plain(kind.removeprefix("toolrpc.")))
             else:
                 found.refused_kinds[_plain(kind)] = who
-    if not whole and found.head == "unreadable":
+    if not head_store.accessible():
+        add(Problem("head_no_access", f"this account cannot read and replace the head file {head_file}, which changes "
+                    "with every signed record, so a hub it runs refuses every task that needs one",
+                    f"give the account that runs the hub read and write access to {head_file.parent} and the files in it"))
+    elif not whole and found.head == "unreadable":
         add(Problem("head_unreadable", f"the head file {head_file} cannot be read, so every task that needs a "
                     "signed record is refused",
                     "put the whole data folder back from a backup: that file and autonomy.db belong together"))

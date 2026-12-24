@@ -1818,7 +1818,7 @@ def check_task_mediation(root: Path, env=None, *, config: Check | None = None) -
         return Check("task_mediation", FAIL, "mode_unreadable",
                      "JARVIS_TASK_MEDIATION is not one of off, hold or enforce: the hub refuses to start")
     waiting = f"{len(found.set_aside)} older tasks and {len(found.waiting)} waiting cards would be refused"
-    if any(problem.code in ("queue_not_checked", "record_broken", "head_unreadable") for problem in found.problems):
+    if not found.judged:
         waiting = "older tasks not judged"
     facts = [
         {"off": "JARVIS_TASK_MEDIATION is off, so nothing is refused today; this is what enforce would meet",
