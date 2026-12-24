@@ -47,7 +47,8 @@ jobs:
         run: |
           run=()
           if [ "$RUNNER_OS" = Linux ]; then
-            run=(sudo -E env "PATH=$PATH" "LD_LIBRARY_PATH=${LD_LIBRARY_PATH:-}")
+            run=(sudo env "PATH=$PATH" "LD_LIBRARY_PATH=${LD_LIBRARY_PATH:-}" "JARVIS_TESTING=$JARVIS_TESTING"
+                 "NERVA_POWER_NATIVE=$NERVA_POWER_NATIVE")
           fi
           "${run[@]}" python -m pytest tests/test_h182_power_native.py -v --tb=short -s \
             --junitxml=h182-native-junit.xml

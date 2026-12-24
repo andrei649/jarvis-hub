@@ -188,7 +188,7 @@ async def test_command_and_no_model_turns_do_not_consume_observations(chat):
     task = await _ask(chat, owner)
     await chat.worker.apply_decision(task.id, "reject", decided_by="owner", reason="still pending delivery")
     original_dispatch, original_select = chat.orch._dispatch_command, chat.orch.llm_router.select_backend
-    async def command(text):
+    async def command(text, *_said_to):
         return SimpleNamespace(reply="command completed")
     chat.orch._dispatch_command = command
     chat.orch._command_cognition = lambda outcome: {}

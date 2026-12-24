@@ -705,9 +705,11 @@ async def test_the_real_turn_entry_marks_the_session_even_with_the_review_switch
         assert source.index("read_untrusted = _turn_is_untrusted()") < source.index(
             "reset_action_origin(origin_token)") < source.index("_note_turn_taint(self, session_id, taint_reason)")
         assert source.index("taint_reason = _turn_taint_reason()") < source.index("reset_action_origin(origin_token)")
-    # Before the reply is stored, and at the start before the message is.
+    # Before the reply is stored, and at the start before the message is. (A reply with bank
+    # figures is not stored: the conversation keeps a fixed line of the hub's own instead.)
     seam = inspect.getsource(Orchestrator._complete_llm_turn)
-    assert seam.index("_note_turn_taint(self, self.session_id)") < seam.index("self.memory.add_turn(")
+    assert seam.index("_note_turn_taint(self, self.session_id)") < seam.index("append_receipt = await self.memory.add_turn(")
+    assert seam.count("self.memory.add_turn(") == 2 and "local_turn.kept_reply(synthesized)" in seam
     for method in (real_entry, Orchestrator._handle_input_stream_prepared):
         source = inspect.getsource(method)
         assert source.index("_settle_background_review(") < source.index('add_turn(self.session_id, "user"')

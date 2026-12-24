@@ -56,7 +56,13 @@ def hub(tmp_path_factory):
     if trusted_python() is None:
         pytest.skip(NO_TRUSTED_PYTHON)
     import agents.web as web
+    from agents.core.security.anchor import INTENT_PATH
 
+    # The hub starts an audit log of its own: in a folder that tests share, an earlier one may
+    # have signed its entries with another key, and this file asks whether the whole log verifies.
+    aside = INTENT_PATH.with_name("intent_log.before-h514.json")
+    if INTENT_PATH.exists():
+        INTENT_PATH.replace(aside)
     before = dict(os.environ)
     patch = pytest.MonkeyPatch()
     patch.setattr(web, "ADMIN_TOKEN", ADMIN["X-Admin-Token"])
@@ -74,6 +80,8 @@ def hub(tmp_path_factory):
         patch.undo()
         os.environ.clear()
         os.environ.update(before)
+        if aside.exists():
+            aside.replace(INTENT_PATH)
 
 
 @pytest.fixture(params=["off", "on"])

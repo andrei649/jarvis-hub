@@ -909,7 +909,11 @@ NOT_MEMORY = {
     "agents/core/ambient/memory.py: kg",                                   # and add_fact
     "agents/core/learning/evolution.py: store",
     "agents/core/workflows/engine.py: store",
+    "agents/cli/client.py: had",                                          # the pieces of an answer that arrived
     "agents/cli/pets.py: store",
+    "agents/cli/trial.py: daily_trial",                                    # the trial's own record of results
+    "agents/core/chat_wire.py: _open_wires",                               # sockets open now
+    "agents/core/skills/package_scan.py: store",                           # what a scan found and what followed
     "agents/core/_blender_export_child.py: bpy.data.objects",
     "agents/core/acquisition/runtime.py: bindings",
     "agents/core/acquisition/runtime.py: self.activation_hints",
