@@ -635,6 +635,7 @@ OTHER_PURPOSES = {
     "SSL_CERT_FILE": "The usual name for a file of extra certificate authorities; Nerva reads it when NERVA_CA_BUNDLE "
                      "is not set.",
     "TELEGRAM_BOT_TOKEN": "Token of your Telegram bot, from @BotFather; it connects the Telegram channel.",  # nosec B105 - what it is, not a value
+    "TELEGRAM_PROXY": "Proxy for the connection of your Telegram bot only (http or https); it can hold the proxy's password.",
     "VECTOR_DIMENSION": "How many numbers a stored vector has, when your embedding model is one Nerva does not know.",
     "XAI_API_KEY": "xAI key: Grok models answer when you choose xAI for chat, and it makes videos when you choose it for those.",  # nosec B105 - what it is, not a value
     "XTTS_SERVER_URL": "Address of the XTTS voice server; setting it also shows XTTS in the voice list.",

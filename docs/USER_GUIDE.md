@@ -345,6 +345,14 @@ client. Each kept conversation also records who spoke in it, and that decides wh
 - **Autonomy:** Jarvis can work proactively (watchers → proposals → an **approval queue**
   for anything reversible/irreversible). Proactive pushes are capped (**≤4/day** interrupt
   budget), and a runaway is halted by the kernel's budget/loop breaker.
+- **Your Telegram bot** is connected from a terminal while the hub runs: `nerva channels setup telegram`
+  asks for the token from @BotFather, checks it with Telegram, stores it encrypted and starts the bot,
+  without a restart. Give it your numeric Telegram user id and the bot hears only you, or press Enter and
+  pair your phone with the link it prints. Behind a network that blocks Telegram, name a proxy
+  (`http://host:port` or `https://host:port`) in the same place: the bot then goes through it and no other
+  way. `nerva channels status`, `test` and `activate` show the connection, check it and start it again after
+  a change. The same is in **Connect → Channels**. A bot reads messages by asking Telegram for them; Nerva
+  has no webhook mode and speaks only to `api.telegram.org`.
 - **Plugins & channels** (weather, news, Telegram, Gmail, …) are **opt-in** and run under a
   declared network/data policy; nothing reaches the cloud unless you enable it.
 

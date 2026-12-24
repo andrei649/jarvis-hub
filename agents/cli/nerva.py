@@ -952,6 +952,9 @@ def build_parser() -> argparse.ArgumentParser:
     goal_subgoal.add_argument("criterion", nargs="+")
     goal_subgoal.add_argument("--json", action="store_true")
 
+    from .channels import register as register_channels
+    register_channels(verbs)
+
     pairing = verbs.add_parser("pairing", help="who may talk to the agent over a DM channel (admin, H051)")
     pairing_verbs = pairing.add_subparsers(dest="action", required=True, metavar="action")
     pairing_list = pairing_verbs.add_parser("list", help="every sender the pairing store knows, and its status")
@@ -6918,6 +6921,12 @@ _WEBHOOK_DESTINATIONS = ("log", "telegram", "voice", "github_review")
 _WEBHOOK_PATH = "/api/webhooks"
 
 
+def cmd_channels(ns: argparse.Namespace, ctx: Context) -> int:
+    from .channels import cmd_channels as run
+
+    return run(ns, ctx)
+
+
 def cmd_pairing(ns: argparse.Namespace, ctx: Context) -> int:
     """H051 — approve or revoke who may talk to the agent over a DM channel.
 
@@ -10959,6 +10968,7 @@ _VERBS: dict[str, Callable[[argparse.Namespace, Context], int]] = {
     "update": cmd_update,
     "company": cmd_company,
     "goal": cmd_goal,
+    "channels": cmd_channels,
     "pairing": cmd_pairing,
     "hooks": cmd_hooks,
     "processes": cmd_processes,

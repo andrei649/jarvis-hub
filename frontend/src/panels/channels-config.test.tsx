@@ -76,6 +76,39 @@ describe('Channels panel', () => {
     expect(container.innerHTML).not.toContain(SECRET);
   });
 
+  it('tests the bot and connects it without a restart, and says what the hub answered (H017, H101)', async () => {
+    const waiting = { ...LISTING, channels: [{ ...LISTING.channels[0], running: false, health: null }] };
+    const live = { ...LISTING, channels: [{ ...LISTING.channels[0], restart_required: false, changed: [], health: { state: 'healthy', error: null } }] };
+    let started = false;
+    const calls = hub((url, method) => {
+      if (method !== 'POST') return { status: 200, body: started ? live : waiting };
+      if (url.endsWith('/test')) return { status: 200, body: { test: { ok: false, kind: 'proxy_error', via: 'proxy', detail: 'The proxy could not be reached.' } } };
+      started = true;
+      return { status: 200, body: { ok: true, status: 'resumed', detail: 'The bot is connected and receives messages now.' } };
+    });
+    render(<ChannelsConfigPanel />);
+    expect(await screen.findByText('not running')).toBeTruthy();
+    fireEvent.click(screen.getAllByText('configure')[0]);
+    fireEvent.click(screen.getByText('test'));
+    expect(await screen.findByText('The proxy could not be reached.')).toBeTruthy();
+    fireEvent.click(screen.getByText('connect now'));
+    expect(await screen.findByText('The bot is connected and receives messages now.')).toBeTruthy();
+    expect(await screen.findByText('connected')).toBeTruthy();
+    expect(calls.filter((c) => c.method === 'POST').map((c) => c.url.replace(/^https?:\/\/[^/]+/, '')))
+      .toEqual(['/api/admin/channels/telegram/test', '/api/admin/channels/telegram/activate']);
+  });
+
+  it('says why a channel is not connected when the hub refuses', async () => {
+    hub((_url, method) => (method === 'POST'
+      ? { status: 503, body: { error: 'not_ready', detail: 'the hub is starting or stopping' } }
+      : { status: 200, body: { ...LISTING, channels: [{ ...LISTING.channels[0], health: { state: 'retrying', error: 'proxy_error' } }] } }));
+    render(<ChannelsConfigPanel />);
+    expect(await screen.findByText(/connection fails · proxy_error/)).toBeTruthy();
+    fireEvent.click(screen.getAllByText('configure')[0]);
+    fireEvent.click(screen.getByText('connect now'));
+    expect(await screen.findByText('Not connected · the hub is starting or stopping')).toBeTruthy();
+  });
+
   it('writes a plain setting and says why a refused one was refused', async () => {
     const editable = { ...LISTING, channels: [{ ...LISTING.channels[0], fields: [
       LISTING.channels[0].fields[0],

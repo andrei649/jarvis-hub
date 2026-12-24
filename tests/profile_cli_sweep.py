@@ -265,6 +265,8 @@ h sessions restore transcript.json --confirm @sha
 h chat hi --image picture.png --remote-vision https://vision.example --confirm-expensive --acknowledge-training
 r acp --version
 - acp --permission-timeout 1 --token-file x  # serves an editor, and every edit goes to the hub
+h channels setup telegram --token-stdin --proxy-stdin --owner-id 7
+h channels setup telegram --token-stdin --no-proxy
 h send hi --channel telegram --subject s --quiet
 h send --file x --to t
 - desktop status  # looks at this computer

@@ -82,9 +82,10 @@ def _write_refused(name: str) -> bool:
     programs load, launch or trust, where traffic and packages come from, the hub's own
     configuration), in either case. The launch validator (``guard``) applies it again to a
     stored server's names before every spawn."""
-    from agents.core.code_env import persistent_write_refusal
+    from agents.core.code_env import CHANNEL_PROXY_NAMES, persistent_write_refusal
 
-    return _env_refused(name) or persistent_write_refusal(name.upper()) is not None
+    return (_env_refused(name) or name.upper() in CHANNEL_PROXY_NAMES      # H101: the hub's own, not a server's
+            or persistent_write_refusal(name.upper()) is not None)
 
 
 def _command_assignments(command: Any, args: Any = ()) -> list[str]:

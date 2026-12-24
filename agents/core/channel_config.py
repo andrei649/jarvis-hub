@@ -4,7 +4,7 @@ The channel the hub wires at start (Telegram) reads its settings from the enviro
 Before this, changing one meant editing ``.env``. The HUD's Channels panel now edits the
 same names, in two kinds:
 
-* **Secrets** (the bot token) go only through :mod:`agents.core.integration_keys`: the
+* **Secrets** (the bot token, and the address of a proxy, which can hold a password) go only through :mod:`agents.core.integration_keys`: the
   hub's encrypted secret store under the broker-internal ``integration.`` prefix, placed in the process
   environment for the next read and again at the next start (``apply_stored``). A secret
   never comes back out: the view says only whether it is set and where (``env`` / ``hub`` /
@@ -24,8 +24,10 @@ A name on ``code_env``'s denylist for persistent environment writes is never sto
 placed (H499, ``code_env.EnvWriteRefused`` → 409 ``env_write_refused``); a secret is checked
 by ``integration_keys`` the same way.
 
-Channels are wired once, at start, so a change applies at the next restart (the view
-says ``restart_required``). Only the names listed in :data:`CHANNELS` can be set.
+A running channel keeps the values it was started with, so a change waits (the view says
+``restart_required``) until the next restart, or until the owner activates the channel
+(H017: ``POST /api/admin/channels/{id}/activate``, ``nerva channels activate``), after which
+:func:`mark_applied` clears the mark. Only the names listed in :data:`CHANNELS` can be set.
 """
 
 from __future__ import annotations
@@ -90,7 +92,7 @@ class InvalidValue(ValueError):
 class Field:
     name: str
     label: str
-    kind: str = "text"          # text | bool | int_list
+    kind: str = "text"          # text | bool | int_list | proxy (a secret: an http(s) proxy address)
     secret: bool = False
     now: bool = False           # read on every use (applies without a restart)
 
@@ -114,6 +116,7 @@ CHANNELS: tuple[Channel, ...] = (
     Channel("telegram", "Telegram", (
         Field("TELEGRAM_BOT_TOKEN", "Bot token (from @BotFather)", secret=True),
         Field("TELEGRAM_ALLOWED_USER_IDS", "Owner Telegram user ids", "int_list"),
+        Field("TELEGRAM_PROXY", "Proxy for Telegram only (http://host:port)", "proxy", secret=True),
     ), "the bot starts when a token is set; pairing admits other senders"),
 )
 _BY_ID = {c.id: c for c in CHANNELS}
@@ -320,6 +323,21 @@ def set_plain(channel_id: str, values: dict[str, Any], *, environ=None) -> dict:
     return {"written": sorted(planned)}
 
 
+def _check_proxy(value: str) -> None:
+    """H101 — refuse an address the channel could not use before it is stored. A reference to
+    a stored secret is checked where it is read (``channels/transport.py``)."""
+    from agents.core.channels.transport import InvalidProxy, check_proxy
+    from agents.core.env_config import names_secret
+    from agents.core.integration_keys import InvalidKey
+
+    if names_secret(str(value or "")):
+        return
+    try:
+        check_proxy(value)
+    except InvalidProxy as exc:
+        raise InvalidKey(str(exc)) from None
+
+
 def set_secret(channel_id: str, name: str, value: str, *, environ=None) -> dict:
     """Store a channel secret through the integration-key store (encrypted, never echoed)."""
     from agents.core import integration_keys
@@ -328,6 +346,8 @@ def set_secret(channel_id: str, name: str, value: str, *, environ=None) -> dict:
     field = ch.field(name) if ch is not None else None
     if field is None or not field.secret:
         raise KeyError(name)
+    if field.kind == "proxy":
+        _check_proxy(value)
     front_door_check({name: str(value)} if isinstance(value, str) and value.strip() else {name: None}, environ)
     try:
         integration_keys.set_key(name, value, allowed=secret_names(), owner=f"channel.{channel_id}")
@@ -355,6 +375,28 @@ def clear_secret(channel_id: str, name: str, *, environ=None) -> dict:
         _CHANGED.add(name)
     state = integration_keys.status(name)
     return {"name": name, "set": bool(state.get("set")), "source": state.get("source")}
+
+
+# ── a channel started without a restart (H017) ─────────────────────────────────
+
+def in_effect(channel_id: str) -> dict[str, str]:
+    """What each of the channel's variables holds now, as digests, to compare later."""
+    from agents.core.env_config import env_str
+
+    ch = channel(channel_id)
+    return {f.name: _digest(env_str(f.name)) for f in ch.fields} if ch is not None else {}
+
+
+def mark_applied(channel_id: str, started_with: dict[str, str]) -> None:
+    """The channel was started with *started_with* (:func:`in_effect` read before the start):
+    what still holds that value waits for nothing. One written meanwhile keeps waiting."""
+    from agents.core import owner_config
+
+    now = in_effect(channel_id)
+    used = [name for name, value in started_with.items() if now.get(name) == value]
+    with _LOCK:
+        _CHANGED.difference_update(used)
+    owner_config.applied(used)
 
 
 # ── start ──────────────────────────────────────────────────────────────────────
@@ -421,6 +463,6 @@ def reset_for_tests() -> None:
         _CHANGED.clear()
 
 
-__all__ = ["CHANNELS", "EnvOwned", "InvalidValue", "apply_stored", "channel", "clear_secret", "listing",
-           "normalise", "placed_here", "plain_names", "secret_names", "set_plain", "set_secret", "stored_plain",
+__all__ = ["CHANNELS", "EnvOwned", "InvalidValue", "apply_stored", "channel", "clear_secret", "in_effect",
+           "listing", "mark_applied", "normalise", "placed_here", "plain_names", "secret_names", "set_plain", "set_secret", "stored_plain",
            "sync_stored"]

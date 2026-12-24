@@ -11,6 +11,7 @@ import asyncio
 import logging
 import re
 import time
+from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass
 from typing import Any, Literal
@@ -586,13 +587,37 @@ class ChannelManager:
                 self._next_credential.pop(cid, None)
             return {"status": result}
 
-    async def change_credential(self, cid: str, token: str) -> dict[str, str]:
+    async def activate(self, cid: str, token: str, *, build: Callable[[str], ChannelAdapter],
+                       refresh: Callable[[ChannelAdapter], None]) -> dict[str, str]:
+        """H017 — the owner starts channel *cid* now, with *token* and the settings in effect.
+
+        A channel that was not wired at start is built (*build*), registered and started. One
+        that exists is closed and opened again in place (*refresh* gives it the settings it was
+        built with), so the hooks its owners put on it stay; an owner's pause is lifted, since
+        the owner asked for it to run. In safe mode nothing is closed and nothing starts."""
+        if self._platform_stopping:
+            return {"status": "shutdown"}
+        if _safe_mode_active():
+            return {"status": "safe_mode"}
+        async with self._platform_lock(cid):
+            if self.channels.get(cid) is None:
+                if not token:
+                    return {"status": "no_credential"}
+                ch = build(token)
+                self.register(ch)
+                return {"status": await self._start_with_new_credential(cid, ch, token, False)}
+        return await self.change_credential(cid, token, refresh=refresh)
+
+    async def change_credential(self, cid: str, token: str, *,
+                                refresh: Callable[[ChannelAdapter], None] | None = None) -> dict[str, str]:
         """H254 — the channel's token was rotated or ended at its external source: close the
         old session, then open one with *token*. With no token it stays closed and says so.
         A channel the owner paused keeps its pause and starts with the new token later.
 
         Safe to repeat until it succeeds: the token is kept as the channel's next one from
-        the first call on, so neither a retry nor the owner's resume starts the old one."""
+        the first call on, so neither a retry nor the owner's resume starts the old one.
+
+        *refresh* is :meth:`activate`'s: the channel is reopened although its token is the same."""
         if self._platform_stopping:
             return {"status": "shutdown"}
         async with self._platform_lock(cid):
@@ -600,10 +625,13 @@ class ChannelManager:
             if ch is None or not callable(getattr(ch, "set_token", None)):
                 return {"status": "unknown"}
             pending = self._next_credential.get(cid)
-            if (token and pending is None and cid not in self._platform_paused
+            if refresh is not None:
+                refresh(ch)
+            if (refresh is None and token and pending is None and cid not in self._platform_paused
                     and getattr(ch, "_running", False) and getattr(ch, "token", None) == token):
                 return {"status": "resumed"}         # it runs with this token already
-            by_owner = pending[2] if pending is not None else cid in self._platform_paused
+            by_owner = refresh is None and (
+                pending[2] if pending is not None else cid in self._platform_paused)
             self._next_credential[cid] = (ch, token, by_owner)
             stopped = await self._bounded_platform_stop(cid, ch)
             if self.channels.get(cid) is not ch:

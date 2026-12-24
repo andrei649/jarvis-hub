@@ -481,7 +481,7 @@ class SecretScanner(BaseScanner):
         # echoed/ingested message would hand over the bot. The numeric id + colon
         # + exactly-35 base64url chars is a near-unique shape; the trailing
         # negative lookahead pins the auth length so a longer run can't slip past.
-        "telegram_bot_token": (r"\b\d{6,12}:[A-Za-z0-9_-]{35}(?![A-Za-z0-9_-])", ThreatLevel.CRITICAL, "Telegram bot token"),
+        "telegram_bot_token": (r"(?:\b|(?<=/bot))\d{6,12}:[A-Za-z0-9_-]{35}(?![A-Za-z0-9_-])", ThreatLevel.CRITICAL, "Telegram bot token"),
         # Google API key (`AIza` + 35 chars) — the format of this system's
         # `GEMINI_API_KEY`. The `AIza` prefix never occurs in prose, so it is
         # case-sensitive (below) and effectively zero-false-positive.

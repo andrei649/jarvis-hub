@@ -163,10 +163,14 @@ SECRET_HINTS = ("key", "token", "secret", "password", "passwd", "pass", "client_
 HUB_PREFIXES = ("JARVIS_", "NERVA_")
 
 
+#: Holds a credential although its name does not say so: a proxy address with a password (H101).
+_MASKED_NAMES = frozenset({"telegram_proxy"})
+
+
 def masked(key: str) -> bool:
     """Whether *key* names a credential: ``/api/admin/env`` never returns its value."""
     lowered = str(key).lower()
-    return any(hint in lowered for hint in SECRET_HINTS)
+    return lowered in _MASKED_NAMES or any(hint in lowered for hint in SECRET_HINTS)
 
 
 def hub_credential(key: str) -> bool:

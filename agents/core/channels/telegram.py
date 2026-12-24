@@ -17,7 +17,7 @@ from typing import Callable, NamedTuple, Optional
 
 import httpx
 
-from . import audio_container, delivery_ledger, media_delivery, redelivery, turn_answers, turn_key
+from . import audio_container, delivery_ledger, media_delivery, redelivery, transport, turn_answers, turn_key
 from .credentials import credential_is_configured
 from .connect_deadline import DEFAULT_CONNECT_TIMEOUT, channel_connect_timeout
 from .backfill import (
@@ -30,7 +30,7 @@ from .backfill import (
     looks_like_command,
 )
 from .base import ChannelAdapter
-from .reconnect import FATAL_REPROBE_S, Backoff, PollingCircuit, classify_exception, classify_status
+from .reconnect import FATAL_REPROBE_S, Backoff, PollingCircuit, classify_status
 from .descriptor import DIALECT_TELEGRAM_HTML, ChannelDescriptor
 from .ephemeral import EphemeralDeletes, EphemeralReply, ephemeral_ttl
 from .group_policy import ANSWER, OBSERVE, GateDecision, GroupPolicy, gate_message
@@ -501,6 +501,7 @@ class TelegramChannel(ChannelAdapter):
     #: H057: ``() -> (everyone's menu, (owner chat id, owner's menu) | None)``, set by the
     #: hub's wiring; None publishes nothing.
     command_menu: Optional[Callable[[], tuple]] = None
+    _via = transport.DIRECT
     # H116 defaults, so a channel built without __init__ (tests) behaves as before.
     _cursor_store = None
     _cursor_name: Optional[str] = None
@@ -550,9 +551,7 @@ class TelegramChannel(ChannelAdapter):
         self.token = token
         self.api_base = f"https://{TELEGRAM_API_HOST}/bot{token}"
         self._connect_timeout_seconds = channel_connect_timeout(connect_timeout_seconds)
-        self.client = httpx.AsyncClient(
-            timeout=httpx.Timeout(15.0, connect=self._connect_timeout_seconds),
-            event_hooks={"request": [_bot_api_only]})
+        self._open_client()
         self.allowed_users = allowed_user_ids or []
         # Hermes absorption 0.4: what to do with a message that arrives in a group.
         # Default is fail-closed — answer only when mentioned or replied to.
@@ -669,6 +668,13 @@ class TelegramChannel(ChannelAdapter):
         self._voice_pending: set = set()
         self._ephemeral_deletes = EphemeralDeletes()
 
+    def _open_client(self) -> None:
+        """The one Bot API client, on the way the owner chose for this channel now (H101)."""
+        self._via = transport.route("telegram")
+        self.client = httpx.AsyncClient(
+            timeout=httpx.Timeout(15.0, connect=self._connect_timeout_seconds),
+            event_hooks={"request": [_bot_api_only]}, **transport.client_options("telegram"))
+
     def _poll_lifecycle_lock(self) -> asyncio.Lock:
         # Some lifecycle harnesses build a minimal adapter with __new__; its stop
         # still needs the same serialization without relying on __init__ fields.
@@ -688,6 +694,13 @@ class TelegramChannel(ChannelAdapter):
         self.token = token
         self.api_base = f"https://{TELEGRAM_API_HOST}/bot{token}"
 
+    def adopt_settings(self, *, allowed_user_ids: list[int], group_policy: GroupPolicy,
+                       connect_timeout_seconds: float) -> None:
+        """H017 — who the channel hears and how long it may take to open, as set now."""
+        self.allowed_users = allowed_user_ids
+        self.group_policy = group_policy
+        self._connect_timeout_seconds = channel_connect_timeout(connect_timeout_seconds)
+
     async def start(self):
         async with self._poll_lifecycle_lock():
             await self._start_locked()
@@ -699,6 +712,11 @@ class TelegramChannel(ChannelAdapter):
         if not credential_is_configured(self.token):
             self.health.failed_fatally("invalid_credential")
             logger.warning("Telegram startup refused: credential is missing or a placeholder")
+            return
+        if transport.problem("telegram") is not None:
+            # H101: never a direct connection in place of the proxy the owner asked for.
+            self.health.failed_fatally("invalid_proxy")
+            logger.warning("Telegram startup refused: TELEGRAM_PROXY is not a usable proxy address")
             return
         if getattr(self, "_poll_claim", None) is not None:
             self.health.failed_fatally("polling_cleanup_required")
@@ -723,9 +741,7 @@ class TelegramChannel(ChannelAdapter):
 
     async def _start_claimed(self):
         if self.client.is_closed:
-            self.client = httpx.AsyncClient(
-                timeout=httpx.Timeout(15.0, connect=self._connect_timeout_seconds),
-                event_hooks={"request": [_bot_api_only]})
+            self._open_client()
         if self._ephemeral_deletes._closed:
             self._ephemeral_deletes = EphemeralDeletes()
         self._pending_callback_generation = object()
@@ -1915,7 +1931,7 @@ class TelegramChannel(ChannelAdapter):
         looks again only every ``FATAL_REPROBE_S`` (so a fixed token heals by itself);
         anything else waits the next rung of the ladder (or the server's retry_after).
         Logged by kind only: the request URL holds the bot token."""
-        failure = classify_exception(exc)
+        failure = transport.classify(exc, via=self._via)
         # Nothing can join a held batch while the API is unreachable: send it now.
         await self._flush_all_turns()
         # H116: what queues up during the outage is a backlog too.

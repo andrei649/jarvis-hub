@@ -143,9 +143,9 @@ Why this is yours: only you can create a bot under your Telegram account, and th
 
 1. In Telegram open **@BotFather**, send `/newbot` and follow the questions. Keep the token private.
 2. Check that the kernel switch is off. Neither `NERVA_ACTION_KERNEL` nor its older spelling `JARVIS_ACTION_KERNEL` may be `1` in `.env`, and the window that starts the hub must not set either of them. While it is on, a reply is sent without waiting for you and this check cannot pass.
-3. Open **Connect**, then **Channels**, and press **configure** beside Telegram. Fill in **Bot token (from @BotFather)** and press **save**. Restart the hub, because channels are connected only at start. The log must say `Telegram channel wired with bot token`.
+3. With the hub running, run `python scripts/nerva.py channels setup telegram`. Paste the token (it is not shown), press Enter for no proxy, and press Enter again when it asks for your user id. It must say that the bot is connected. (The same is in **Connect**, **Channels**: **configure**, **save**, **connect now**.) Do not open the link it prints: the next step finds your id.
 4. From your phone send the bot `hello`. It must answer that your message is awaiting approval by the owner.
-5. Run `python scripts/nerva.py pairing list`. The line that starts with `telegram` shows your numeric user id. Save it in **Connect**, **Channels**, field **Owner Telegram user ids**, and restart the hub.
+5. Run `python scripts/nerva.py pairing list`. The line that starts with `telegram` shows your numeric user id. Run step 3 again, press Enter to keep the token and the proxy, and type that number as your user id.
 6. Send `hello` again. Nerva must answer it.
 7. Open **Connect**, then **Inbox**, choose the Telegram thread, write `approved reply check` and press **Queue reply**. The page says `queued for approval`. Nothing may arrive on the phone yet.
 8. Open **Work**, then **Decisions**. Check the text and the destination on the card. Press the check mark, type `sign` and press **confirm accept**.
@@ -157,7 +157,7 @@ It worked if the approved text arrived once, only after you approved it, and the
 
 If the bot is silent, open `http://127.0.0.1:8080/status` and look at the `telegram` channel. `unauthorized` means a wrong token. `conflict` means that another program uses the same bot. [TROUBLESHOOTING.md](TROUBLESHOOTING.md) has the rest.
 
-To undo: press **remove** beside the token, empty the field **Owner Telegram user ids** and press **save**, restart the hub and send `/revoke` to @BotFather.
+To undo: press **remove** beside the token, empty the field **Owner Telegram user ids** and press **save**, press **connect now** (it disconnects the bot) and send `/revoke` to @BotFather.
 
 Record: date, revision, yes or no for steps 6, 8 and 9. Never the token.
 

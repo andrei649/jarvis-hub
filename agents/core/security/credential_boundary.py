@@ -164,13 +164,13 @@ def _origin_of(url: str) -> str:
 
 def parse_binding(text: object) -> Binding:
     """One line of the setting; a ``ValueError`` says what is wrong with it, in words."""
-    from agents.core.code_env import persistent_write_refusal
+    from agents.core.code_env import CHANNEL_PROXY_NAMES, persistent_write_refusal
 
     parts = text.split() if isinstance(text, str) and len(text) <= 2048 else []
     if len(parts) < 2:
         raise ValueError("write NAME https://host, then any of header=, methods=, base_env=")
     name, places, options = parts[0], parts[1], parts[2:]
-    if persistent_write_refusal(name) is not None:
+    if name in CHANNEL_PROXY_NAMES or persistent_write_refusal(name) is not None:
         raise ValueError("the first word must be the name of a variable that holds a service's key")
     origins = []
     for place in places.split("+"):
@@ -199,7 +199,8 @@ def parse_binding(text: object) -> Binding:
     if not methods <= BINDABLE_METHODS:
         raise ValueError(f"{name}: methods are GET, HEAD, POST, PUT and PATCH, joined with +")
     base_env = values.get("base_env", "")
-    if base_env and (persistent_write_refusal(base_env) is not None or base_env == name):
+    if base_env and (base_env in CHANNEL_PROXY_NAMES or persistent_write_refusal(base_env) is not None
+                     or base_env == name):
         raise ValueError(f"{name}: base_env must be the name of another variable")
     return Binding(name, tuple(dict.fromkeys(origins)), header, methods, base_env)
 

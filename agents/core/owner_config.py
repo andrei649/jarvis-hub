@@ -720,6 +720,12 @@ def note_restart(names) -> None:
         _PENDING.update(names)
 
 
+def applied(names) -> None:
+    """H017: *names* are in use now without a restart (a channel was activated)."""
+    with _PENDING_LOCK:
+        _PENDING.difference_update(names)
+
+
 def pending_restart() -> list[str]:
     """What this running hub does not use yet: the changes made through it, and the pins the
     administrator added, changed or deleted since it started (H266)."""
@@ -866,6 +872,8 @@ def _mapped(call, target: Target):
         raise Refused("front_door", str(exc), name=target.shown) from None
     except EnvWriteRefused as exc:
         raise Refused("not_editable", str(exc), name=target.shown) from None
+    except integration_keys.InvalidKey as exc:                  # a proxy address no channel could use (H101)
+        raise _invalid(target.shown, str(exc)) from None
     except channel_config.InvalidValue:
         raise _invalid(target.shown, "it takes numeric ids separated by commas") from None
 
@@ -1124,6 +1132,18 @@ def reload() -> dict:
             "removed": sorted(targets[name].shown for name in removed),
             "count": len(changed) + len(removed), "needs_restart": pending_restart(),
             "unread": list(unread.values())}
+
+
+def reread(names: list[str]) -> None:
+    """H017 — :func:`reload` for what one channel is about to be started with: *names* from the
+    ``.env`` files, and the stores the terminal can have written meanwhile."""
+    from . import channel_config, integration_keys
+    from . import env_provenance as ep
+
+    with _locked():
+        ep.refresh_names(names)
+        integration_keys.sync_stored()
+        channel_config.sync_stored()
 
 
 def listing(environ: Mapping[str, str]) -> list[dict]:

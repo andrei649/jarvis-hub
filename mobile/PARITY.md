@@ -2,6 +2,8 @@
 
 **Let other programs ask Nerva over MCP (`H651`, mobile: frozen, 2026-11-25).**
 Desktop MCP servers (`frontend/src/panels/mcp-inbound.tsx`, `GET /api/admin/mcp/inbound`) and `nerva mcp inbound` open and close the door, choose the agents and make a token for each program. Mobile: frozen, 2026-11-25.
+**A Telegram bot is tested and connected without a restart (`H017`, `H101`, mobile: frozen, 2026-11-25).**
+Desktop Channels (`frontend/src/panels/channels-config.tsx`, `POST /api/admin/channels/{channel_id}/test|activate`) and `nerva channels setup telegram`, with a proxy of its own. Mobile: frozen, 2026-11-25.
 **A reply that was cut off is marked, with the words that were shown (`H678`, mobile: frozen, 2026-11-25).**
 Desktop Chat and Sessions, `nerva chat -i` and editors show it under its question (`interrupted_reply` on the owner's history routes). Mobile: frozen, 2026-11-25.
 **Nerva Workspace marks text read from a scan (`show-text-came-from-ocr`, mobile: frozen, 2026-11-25).**

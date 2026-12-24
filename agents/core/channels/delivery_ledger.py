@@ -228,7 +228,7 @@ def classify_send_failure(*, status: int | None = None, description: str = "",
             except Exception:
                 text = ""
         elif httpx is not None and isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout,
-                                                    httpx.PoolTimeout)):
+                                                    httpx.PoolTimeout, httpx.ProxyError)):
             return SendOutcome(kind="not_connected")
         elif httpx is not None and isinstance(exc, httpx.RequestError):
             # Decoding and redirect errors also follow a request that may have

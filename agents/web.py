@@ -4,6 +4,7 @@ web.py — Jarvis Web UI with streaming (SSE), dashboard, and gateway integratio
 
 import asyncio
 import contextlib
+import functools
 import json
 import logging
 import os
@@ -707,6 +708,56 @@ def _telegram_allowed_user_ids() -> list[int]:
     return ids
 
 
+def _channel_open_timeout(orch) -> float:
+    from agents.core.channels.connect_deadline import (
+        CONNECT_TIMEOUT_SETTING,
+        DEFAULT_CONNECT_TIMEOUT,
+        channel_connect_timeout,
+    )
+    return channel_connect_timeout(orch.get_setting(CONNECT_TIMEOUT_SETTING, DEFAULT_CONNECT_TIMEOUT))
+
+
+def _build_telegram_channel(orch, gateway, token: str) -> TelegramChannel:
+    """The Telegram channel as this hub runs it, with the settings in effect now."""
+    # SEC-B3 (adversarial audit 2026-07-25): this was constructed with no
+    # allowed_user_ids, so `self.allowed_users == []` and BOTH `if self.allowed_users
+    # and ...` guards inside the channel were unreachable no-ops. The security-wave
+    # plan specified TELEGRAM_ALLOWED_USER_IDS parsing; it was never implemented, so
+    # the code read as guarded and was not.
+    channel = TelegramChannel(
+        token=token, handler=gateway.route,
+        connect_timeout_seconds=_channel_open_timeout(orch),
+        pending_reply_handler=gateway.route_pending,
+        pending_callback_handler=gateway.route_pending_callback,
+        pre_turn_interrupt=gateway.pre_lane_interrupt,
+        pre_turn_refused=gateway.pre_lane_refused,
+        allowed_user_ids=_telegram_allowed_user_ids(),
+        group_policy=GroupPolicy.from_env(os.environ),
+        # The one SenderPairing this process holds: the object the gateway gates
+        # on and the pairing router mints/revokes deeplinks from. A channel that
+        # opened its own store over the same file would resurrect spent links —
+        # a `/start <token>` redeemed here came back on the owner's next save.
+        pairing=gateway.pairing,
+    )
+    # G16 (H070): a MEDIA: attachment crosses the Action Kernel when it is on.
+    from agents.core.kernel.binding import make_action_kernel
+    channel.media_kernel = make_action_kernel(orch)
+    # H107: a file the kernel leaves to the owner waits as an approval of its own.
+    channel.media_request = lambda chat, item, **place: orch.channel_replies.request_file(
+        "telegram", chat, item, **place)
+    channel.is_owner_chat = lambda chat: orch._channel_principal("telegram", str(chat), chat).admin
+    channel.command_menu = lambda: _telegram_command_menus(orch)
+    return channel
+
+
+def _refresh_telegram_channel(orch, channel: TelegramChannel) -> None:
+    """H017: give a channel that is about to be reopened the settings it was built with, as
+    they are now. Its token and its proxy are read when it opens."""
+    channel.adopt_settings(allowed_user_ids=_telegram_allowed_user_ids(),
+                           group_policy=GroupPolicy.from_env(os.environ),
+                           connect_timeout_seconds=_channel_open_timeout(orch))
+
+
 def _log_known_compromised_releases() -> None:
     """H500: log each unacknowledged known-compromised release installed in this interpreter,
     at every start (each restart) until the owner acknowledges it. Offline and read-only. A
@@ -864,46 +915,17 @@ async def lifespan(application: FastAPI):
     voice_ch = VoiceChannel(handler=gateway.route, wake_words=orch.get_setting("general.wake_words", ["jarvis", "hub"]))
     await orch.register_channel(voice_ch)
 
-    from agents.core.channels.connect_deadline import (
-        CONNECT_TIMEOUT_SETTING,
-        DEFAULT_CONNECT_TIMEOUT,
-        channel_connect_timeout,
-    )
-    channel_open_timeout = channel_connect_timeout(
-        orch.get_setting(CONNECT_TIMEOUT_SETTING, DEFAULT_CONNECT_TIMEOUT))
+    # H017: the owner can also connect the bot later, without a restart
+    # (POST /api/admin/channels/telegram/activate): the same function builds it.
+    build_telegram = functools.partial(_build_telegram_channel, orch, gateway)
+    application.state.channel_wiring = {"telegram": (
+        build_telegram, functools.partial(_refresh_telegram_channel, orch), asyncio.Lock())}
 
     # H254: bound to an external source that has no value now, the channel is wired all the
     # same: it stays closed, says why, and opens when the source answers.
     tg_token = env_str("TELEGRAM_BOT_TOKEN")
     if tg_token or secret_hub.supplied_elsewhere("TELEGRAM_BOT_TOKEN"):
-        # SEC-B3 (adversarial audit 2026-07-25): this was constructed with no
-        # allowed_user_ids, so `self.allowed_users == []` and BOTH `if self.allowed_users
-        # and ...` guards inside the channel were unreachable no-ops. The security-wave
-        # plan specified TELEGRAM_ALLOWED_USER_IDS parsing; it was never implemented, so
-        # the code read as guarded and was not.
-        telegram_ch = TelegramChannel(
-            token=tg_token, handler=gateway.route,
-            connect_timeout_seconds=channel_open_timeout,
-            pending_reply_handler=gateway.route_pending,
-            pending_callback_handler=gateway.route_pending_callback,
-            pre_turn_interrupt=gateway.pre_lane_interrupt,
-            pre_turn_refused=gateway.pre_lane_refused,
-            allowed_user_ids=_telegram_allowed_user_ids(),
-            group_policy=GroupPolicy.from_env(os.environ),
-            # The one SenderPairing this process holds: the object the gateway gates
-            # on and the pairing router mints/revokes deeplinks from. A channel that
-            # opened its own store over the same file would resurrect spent links —
-            # a `/start <token>` redeemed here came back on the owner's next save.
-            pairing=gateway.pairing,
-        )
-        # G16 (H070): a MEDIA: attachment crosses the Action Kernel when it is on.
-        from agents.core.kernel.binding import make_action_kernel
-        telegram_ch.media_kernel = make_action_kernel(orch)
-        # H107: a file the kernel leaves to the owner waits as an approval of its own.
-        telegram_ch.media_request = lambda chat, item, **place: orch.channel_replies.request_file(
-            "telegram", chat, item, **place)
-        telegram_ch.is_owner_chat = lambda chat: orch._channel_principal("telegram", str(chat), chat).admin
-        telegram_ch.command_menu = lambda: _telegram_command_menus(orch)
+        telegram_ch = build_telegram(tg_token)
         await orch.register_channel(telegram_ch)
         logger.info("Telegram channel wired with bot token")
     else:
@@ -997,6 +1019,7 @@ async def lifespan(application: FastAPI):
     # context (e.g. a TestClient context manager in tests) does not leak a live
     # orchestrator into the next caller. Guarded because multiple app contexts
     # share these module globals and a prior teardown may have cleared them.
+    application.state.channel_wiring = {}      # H017: nothing is connected to a hub that is closing
     if orch is not None:
         await orch.stop_channels()
         # BUG-7 / NEW-1: release pooled httpx clients (LLM backends), MCP

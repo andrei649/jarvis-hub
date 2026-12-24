@@ -33,8 +33,8 @@ Where several places are named, the first one that exists is used.
 | An account's access token given by hand (Google, Spotify) | yes | `<data root>/security/secrets.enc` | `nerva config set SPOTIFY_REFRESH_TOKEN`, or Settings → Configuration | restart the hub |
 | A key kept outside Nerva (1Password, a vault, a password manager) | yes | there; its reference and the token that opens the source are in `<data root>/security/secrets.enc` | `nerva secrets` (docs/SECRET_SOURCES.md) | within a few seconds |
 | The tokens a sign-in returns (Google, Spotify) | yes | `<data root>/tokens` (encrypted) | Connect in Settings; the hub renews them | at once |
-| A channel's bot token | yes | `<data root>/security/secrets.enc` | Channels, or `nerva config set TELEGRAM_BOT_TOKEN` | restart the hub |
-| Who a channel answers | no | `<data root>/settings.db` (channels.config) | Channels, or `nerva config set TELEGRAM_ALLOWED_USER_IDS` | restart the hub |
+| A channel's bot token, or its proxy (TELEGRAM_PROXY) | yes | `<data root>/security/secrets.enc` | `nerva channels setup telegram`, Channels, or `nerva config set TELEGRAM_BOT_TOKEN` | `nerva channels activate telegram`, connect now in Channels, or a restart of the hub |
+| Who a channel answers | no | `<data root>/settings.db` (channels.config) | Channels, or `nerva config set TELEGRAM_ALLOWED_USER_IDS` | `nerva channels activate telegram`, connect now in Channels, or a restart of the hub |
 | Which search or video service is used | no | `<data root>/security/secrets.enc` | Integrations, or `nerva config set NERVA_WEB_BACKEND exa` | at once from the HUD; `nerva config reload` after the terminal |
 | A plain variable (port, log level, timeouts) | no | `<data home>/.env`, or `<install>/.env` without a data home | `nerva config set NERVA_PORT 9000`, or Settings → Configuration | the answer says it: at once, or at the next start |
 | The hub's security switches, limits and folders | no | `<data home>/.env` or the process environment | your editor, on purpose: `nerva config set` and the HUD refuse them | restart the hub |

@@ -96,7 +96,7 @@ NOT_POSTURE = {
     "NERVA_VAULT_BUILD_SOURCE_DIRS": "which folders a local index build watches",
     "NERVA_WORKSPACE_MAX_CONCURRENT_LLM": "how many model calls run at once; junk keeps the default",
     "NERVA_WORKSPACE_MAX_UPLOAD_MB": "a size; junk keeps the default",
-    "TELEGRAM_PROXY": "named only to be removed from the environment of a command",
+    "TELEGRAM_PROXY": "the way to Telegram only, inside an encrypted tunnel; an unusable one stops the bot (H101)",
 }
 _LIMIT_NAME = re.compile(
     r"ALLOW|BLOCK|DENY|DENIAL|ROOTS|DIRS\b|DOMAIN|HOSTS?\b|HOST_ID|ORIGIN|TRUST|INSECURE|LIMIT|_RATES?\b|BUDGET|GRANT"

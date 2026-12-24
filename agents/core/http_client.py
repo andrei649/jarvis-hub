@@ -317,6 +317,11 @@ class PluginHTTPClient:
             )
         return _clients[plugin_name]
 
+    def use_transport(self, factory: Callable[[PinnedTarget], httpx.AsyncBaseTransport]) -> None:
+        """Dial through *factory* from the next connection on (H101: the owner's proxy for one
+        plugin). The egress policy, the address check and the ledger stay in front of it."""
+        self._transport_factory = factory
+
     # ── Underlying httpx client ────────────────────────────────────
 
     def _get_client(self) -> httpx.AsyncClient:

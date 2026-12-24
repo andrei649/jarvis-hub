@@ -35,6 +35,7 @@ STORE = "the settings store"
 KEY_STORE = oc.STORED_IN[oc.KEY]
 _EVERY_30S = "a running hub picks most of them up within 30 s; the ones only a start reads say so when they are set"
 _START = "restart the hub"
+_CHANNEL = "`nerva channels activate telegram`, connect now in Channels, or a restart of the hub"
 
 #: The sources of a setting, strongest first.
 SETTING_SOURCES: tuple[dict, ...] = (
@@ -125,12 +126,13 @@ KINDS: tuple[dict, ...] = (
     {"id": "sign_in", "what": "The tokens a sign-in returns (Google, Spotify)", "secret": _HIDDEN,
      "where": "<data root>/tokens (encrypted)", "set_with": "Connect in Settings; the hub renews them",
      "reload": "at once"},
-    {"id": "channel_token", "what": "A channel's bot token", "secret": _HIDDEN,
+    {"id": "channel_token", "what": "A channel's bot token, or its proxy (TELEGRAM_PROXY)", "secret": _HIDDEN,
      "where": "<data root>/security/secrets.enc", "example": "TELEGRAM_BOT_TOKEN",
-     "set_with": "Channels, or `nerva config set TELEGRAM_BOT_TOKEN`", "reload": _START},
+     "set_with": "`nerva channels setup telegram`, Channels, or `nerva config set TELEGRAM_BOT_TOKEN`",
+     "reload": _CHANNEL},
     {"id": "channel", "what": "Who a channel answers", "secret": _SHOWN,
      "where": "<data root>/settings.db (channels.config)", "example": "TELEGRAM_ALLOWED_USER_IDS",
-     "set_with": "Channels, or `nerva config set TELEGRAM_ALLOWED_USER_IDS`", "reload": _START},
+     "set_with": "Channels, or `nerva config set TELEGRAM_ALLOWED_USER_IDS`", "reload": _CHANNEL},
     {"id": "choice", "what": "Which search or video service is used", "secret": _SHOWN,
      "where": "<data root>/security/secrets.enc", "example": oc.shown_name("JARVIS_WEB_BACKEND"),
      "set_with": "Integrations, or `nerva config set NERVA_WEB_BACKEND exa`",

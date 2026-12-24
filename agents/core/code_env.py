@@ -98,6 +98,7 @@ _MANAGED_NAMES = frozenset({
     # and the secrets of the messaging platforms removed on 2026-11-25: a host that still
     # exports one must not hand it to a sandboxed child.
     "JARVIS_SMS_AUTH_TOKEN", "NERVA_SMS_AUTH_TOKEN",
+    "TELEGRAM_PROXY",              # H101: the address can hold the proxy's password
     "TELEGRAM_BOT_TOKEN", "DISCORD_BOT_TOKEN", "SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "SMTP_PASS",
     "IMAP_PASS", "NTFY_TOKEN", "NTFY_TOPIC", "NTFY_PUBLISH_TOPIC",
 }) | ADOPTED_MODEL_PROVIDER_KEYS  # the model providers adopted from Hermes (Adopt lane, slice 2)
@@ -230,6 +231,10 @@ _ROUTE_NAMES = frozenset({
     # a file every TLS session's keys are written to
     "SSLKEYLOGFILE",
 })
+#: H101 — the one proxy a settings surface may store: Nerva's own Telegram client reads it, no
+#: program the hub starts does (it is withheld from every child, :data:`_MANAGED_NAMES`), and
+#: it carries only an encrypted tunnel to ``api.telegram.org``.
+CHANNEL_PROXY_NAMES = frozenset({"TELEGRAM_PROXY"})
 #: git reads every ``GIT_*`` name (several launch a program), npm every ``npm_config_*``, and
 #: bash imports a function from a ``BASH_FUNC_*`` name.
 _LAUNCH_PREFIXES = ("GIT_", "NPM_CONFIG_", "BASH_FUNC_")
@@ -301,10 +306,12 @@ def persistent_write_refusal(name: object) -> str | None:
 
     ``invalid_name`` (not a string, or not ``[A-Z_][A-Z0-9_]{0,127}``), ``process_control``
     (a loader, interpreter, shell, launched-program, certificate, proxy or package-source
-    variable) or ``hub_configuration`` (the hub's own variables, except
+    variable, except :data:`CHANNEL_PROXY_NAMES`) or ``hub_configuration`` (the hub's own variables, except
     :data:`WRITABLE_HUB_NAMES`). The answer depends on the name alone."""
     if not _valid_name(name):
         return "invalid_name"
+    if name in CHANNEL_PROXY_NAMES:
+        return None
     if (name in _CONTROL_NAMES or name in _LAUNCH_NAMES or name in _ROUTE_NAMES
             or name.startswith(_CONTROL_PREFIXES) or name.startswith(_LAUNCH_PREFIXES)
             or (name.startswith(_TOOL_PREFIXES) and not name.endswith(_ACCESS_KEY_SUFFIXES))

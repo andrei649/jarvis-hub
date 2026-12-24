@@ -412,6 +412,7 @@ DECLARED: dict[str, Default] = {
     "TELEGRAM_GROUP_ALLOWED_USER_IDS": _rule("list", "none: every admitted sender"),
     "TELEGRAM_GROUP_OBSERVE": Default("flag", False),
     "TELEGRAM_GROUP_REQUIRE_MENTION": Default("flag", True),
+    "TELEGRAM_PROXY": _rule("credential", "none: the hub's HTTPS_PROXY if set, else a direct connection"),
     "VECTOR_BACKEND": Default("choice", "sqlite"),
     "VECTOR_DIMENSION": _rule("int", "computed: what the configured embedding model gives, else 768"),
     "XAI_API_KEY": _rule("credential", "none: xAI is not used"),
@@ -594,7 +595,7 @@ AREAS: tuple[Area, ...] = (
          "NERVA_CHANNEL_PAIRING NERVA_CHANNEL_SEND_RATE NERVA_CHANNEL_SEND_RATES NERVA_INBOUND_BATCH_MAX_MS "
          "NERVA_INBOUND_BATCH_MS NERVA_MEDIA_DELIVERY_DIRS NERVA_MEDIA_DELIVERY_MAX_BYTES"),
     Area("Telegram", "always", "TELEGRAM_BOT_TOKEN"),
-    Area("Telegram", "the bot is connected (TELEGRAM_BOT_TOKEN)", "TELEGRAM_ALLOWED_USER_IDS AUTONOMY_OWNER_CHAT_ID"),
+    Area("Telegram", "the bot is connected (TELEGRAM_BOT_TOKEN)", "TELEGRAM_ALLOWED_USER_IDS TELEGRAM_PROXY AUTONOMY_OWNER_CHAT_ID"),
     Area("Telegram groups", "the bot is in a group",
          "TELEGRAM_ALLOWED_CHAT_IDS TELEGRAM_GROUP_ALLOWED_USER_IDS TELEGRAM_GROUP_OBSERVE TELEGRAM_GROUP_REQUIRE_MENTION"),
     Area("Chat rooms", "you use rooms", "NERVA_HOST_ID NERVA_ROOM_PEERS"),

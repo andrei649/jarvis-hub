@@ -295,8 +295,9 @@ NOT_A_MODEL_PROVIDER: dict[str, tuple[str, frozenset[str]]] = {
         "before the owner chooses it; no text",
         frozenset({"why_not"})),
     "agents/web.py": (
-        "constructs the Telegram channel (Bot API transport to the owner's chat) at hub start",
-        frozenset({"lifespan"})),
+        "constructs the Telegram channel (Bot API transport to the owner's chat) at hub start, or when "
+        "the owner activates it (H017)",
+        frozenset({"_build_telegram_channel"})),
     "agents/core/channels/delivery_ledger.py": (
         "classifies a channel send failure for the delivery receipt: reads the httpx exception "
         "classes with isinstance and the error response's JSON body; it dials nothing and carries "
@@ -306,11 +307,19 @@ NOT_A_MODEL_PROVIDER: dict[str, tuple[str, frozenset[str]]] = {
         "classifies a channel connection failure for the reconnect backoff: reads the httpx "
         "exception classes with isinstance; it dials nothing and carries no prompt",
         frozenset({"classify_exception"})),
+    "agents/core/channels/setup_check.py": (
+        "asks Telegram who a bot is (one getMe, no body) before its token is stored or its channel "
+        "started (H017); the client carries the channel's own _bot_api_only hook",
+        frozenset({"_get_me"})),
+    "agents/core/plugins/telegram_bot.py": (
+        "the owner's Telegram proxy as the transport of PluginHTTPClient (H101): the plugin's manifest "
+        "(api.telegram.org only), the address check and the ledger run before it",
+        frozenset({"_ThroughProxy.handle_async_request"})),
     "agents/core/channels/telegram.py": (
         "Telegram Bot API channel transport (messages to/from the owner's chat); every send "
         "goes through TelegramChannel._post (H069 outbound gate) to the channel's client, "
         "which refuses any host but HTTPS api.telegram.org",
-        frozenset({"TelegramChannel.__init__", "TelegramChannel._start_claimed", "TelegramChannel._answer_callback", "TelegramChannel._edit_message", "TelegramChannel._handle_pending_callback", "TelegramChannel._send_ephemeral_chunk", "TelegramChannel._send_message", "TelegramChannel._send_plain_chunk", "TelegramChannel.publish_command_menu", "TelegramChannel.request_decision_reason", "TelegramChannel.send_action", "TelegramChannel.send_card.post", "TelegramChannel._upload", "TelegramChannel.send_owner_once_card", "TelegramChannel.send_pending_card", "TelegramChannel.send_scheduled_text.post"})),
+        frozenset({"TelegramChannel._open_client", "TelegramChannel._answer_callback", "TelegramChannel._edit_message", "TelegramChannel._handle_pending_callback", "TelegramChannel._send_ephemeral_chunk", "TelegramChannel._send_message", "TelegramChannel._send_plain_chunk", "TelegramChannel.publish_command_menu", "TelegramChannel.request_decision_reason", "TelegramChannel.send_action", "TelegramChannel.send_card.post", "TelegramChannel._upload", "TelegramChannel.send_owner_once_card", "TelegramChannel.send_pending_card", "TelegramChannel.send_scheduled_text.post"})),
     "agents/core/routers/onboarding.py": (
         "local model inventory of the hub's own router (get_local_model_inventory(router="
         "llm_router)): catalog/residency GETs of its configured LM Studio/Ollama servers; no prompt",

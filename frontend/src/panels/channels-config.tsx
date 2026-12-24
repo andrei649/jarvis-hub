@@ -4,10 +4,12 @@
    is typed once, stored encrypted by the hub and never shown
    again: the panel only says whether it is set and where. Plain settings
    (allowlists, switches) are stored in the hub's settings. A value set in `.env` wins and is
-   changed there; a value the administrator pinned cannot be changed here. Channels start
-   with the hub, so most changes need a restart: the panel says when one is waiting. */
+   changed there; a value the administrator pinned cannot be changed here. A running channel
+   keeps the values it was started with: the panel says when a change waits, and "connect now"
+   (H017) starts or reopens the channel with it, without a restart. "test" asks the platform who
+   the bot is and says which way the connection went (H101: the Telegram proxy or not). */
 import React, { useState } from 'react';
-import { apiDelete, apiPut } from '../api/client';
+import { apiDelete, apiPost, apiPut } from '../api/client';
 import { Card, Tag, inpS, mono, refusalReason, useApi } from '../panel-kit';
 import { ChannelDeliveriesPanel } from './channel-deliveries';
 
@@ -15,7 +17,8 @@ export const CHANNELS_CONFIG_PATH = '/api/admin/channels/config';
 
 type FieldState = { name: string; label: string; kind: string; secret: boolean; applies: 'now' | 'restart';
   set: boolean; source: 'env' | 'hub' | 'managed' | 'external' | null; editable: boolean; value?: string | null };
-type ChannelRow = { id: string; label: string; note: string; running: boolean; fields: FieldState[];
+type Health = { state?: string; error?: string | null } | null;
+type ChannelRow = { id: string; label: string; note: string; running: boolean; health?: Health; fields: FieldState[];
   restart_required: boolean; changed: string[] };
 
 const SOURCE: Record<string, string> = { env: 'set in .env', hub: 'set here', managed: '🔒 managed by your administrator',
@@ -77,6 +80,38 @@ function FieldEditor({ channel, field, onChanged }: { channel: string; field: Fi
   );
 }
 
+const HEALTH: Record<string, string> = { healthy: 'connected', retrying: 'connection fails', fatal: 'stopped by an error',
+  stopped: 'stopped', idle: 'connecting' };
+
+function State({ row }: { row: ChannelRow }) {
+  const state = row.running ? row.health?.state : undefined;
+  if (!state) return <Tag c={row.running ? 'var(--green)' : 'var(--ink-2)'}>{row.running ? 'running' : 'not running'}</Tag>;
+  const colour = state === 'healthy' ? 'var(--green)' : state === 'retrying' || state === 'fatal' ? 'var(--amber)' : 'var(--ink-2)';
+  return <Tag c={colour}>{HEALTH[state] || state}{row.health?.error ? ` · ${row.health.error}` : ''}</Tag>;
+}
+
+function Connect({ channel, onDone }: { channel: string; onDone: (msg: string) => void }) {
+  const [busy, setBusy] = useState<'test' | 'start' | null>(null);
+  const run = (step: 'test' | 'start', ask: Promise<any>) => {
+    setBusy(step);
+    ask.then((reply) => {
+      const found = step === 'test' ? reply?.test : reply;
+      onDone(typeof found?.detail === 'string' ? found.detail : 'The hub gave no result.');
+    }).catch((e: any) => onDone(`${step === 'test' ? 'Not tested' : 'Not connected'} · ${why(e)}`))
+      .finally(() => setBusy(null));
+  };
+  return (
+    <div style={{ display: 'flex', gap: 6, alignItems: 'center', padding: '3px 0' }}>
+      <button className="tool-btn" disabled={busy !== null}
+        onClick={() => run('test', apiPost(`/api/admin/channels/${channel}/test`, {}, { admin: true }))}>
+        {busy === 'test' ? 'testing…' : 'test'}</button>
+      <button className="tool-btn" disabled={busy !== null}
+        onClick={() => run('start', apiPost(`/api/admin/channels/${channel}/activate`, {}, { admin: true, timeoutMs: 120_000 }))}>
+        {busy === 'start' ? 'connecting…' : 'connect now'}</button>
+    </div>
+  );
+}
+
 export function ChannelsConfigPanel() {
   const { d, e, reload } = useApi(CHANNELS_CONFIG_PATH, true, true);
   const [open, setOpen] = useState<string | null>(null);
@@ -90,11 +125,11 @@ export function ChannelsConfigPanel() {
       sub={d ? `${rows.filter((r) => r.running).length} running of ${rows.length}` : null}>
       {e && <div role="status" style={{ color: 'var(--amber)', fontSize: 'var(--n-fs-meta)' }}>not loaded · {String(e)}</div>}
       <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginBottom: 6 }}>
-        Secrets are stored encrypted and never shown again. A value in <span style={mono}>.env</span> wins. Channels start with Nerva, so most changes apply after a restart.
+        Secrets are stored encrypted and never shown again. A value in <span style={mono}>.env</span> wins. A saved change waits until you press connect now, or until Nerva restarts.
       </div>
       {waiting.length > 0 && (
         <div role="status" style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--amber)', marginBottom: 6 }}>
-          Restart Nerva to apply the changes to {waiting.join(', ')} (Console → Admin → Restart / Update).
+          Restart Nerva to apply the changes to {waiting.join(', ')} (Console → Admin → Restart / Update), or open it below and press connect now.
         </div>
       )}
       {note && <div role="status" style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginBottom: 4 }}>{note}</div>}
@@ -103,7 +138,7 @@ export function ChannelsConfigPanel() {
           <li key={r.id} style={{ borderBottom: '1px solid var(--panel-line)', padding: '5px 0' }}>
             <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
               <span style={{ fontSize: 'var(--n-fs-meta)' }}>{r.label}</span>
-              <Tag c={r.running ? 'var(--green)' : 'var(--ink-2)'}>{r.running ? 'running' : 'not running'}</Tag>
+              <State row={r} />
               {r.restart_required && <Tag c="var(--amber)">restart to apply</Tag>}
               <button className="tool-btn" style={{ marginLeft: 'auto' }} aria-expanded={open === r.id}
                 onClick={() => setOpen(open === r.id ? null : r.id)}>{open === r.id ? 'close' : 'configure'}</button>
@@ -112,6 +147,7 @@ export function ChannelsConfigPanel() {
               <div style={{ marginTop: 4 }}>
                 {r.note && <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginBottom: 4 }}>{r.note}</div>}
                 {r.fields.map((f) => <FieldEditor key={`${f.name}:${f.value ?? ""}:${f.set}`} channel={r.id} field={f} onChanged={changed} />)}
+                <Connect channel={r.id} onDone={changed} />
               </div>
             )}
           </li>

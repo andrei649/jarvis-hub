@@ -13,6 +13,13 @@ in ``agents/core/channel_config.py``:
 * ``PUT    /api/admin/channels/{channel_id}/secret`` — one secret (``{"name", "value"}``)
   into the encrypted integration-key store; the answer never carries it.
 * ``DELETE /api/admin/channels/{channel_id}/secret/{name}`` — remove a stored secret.
+* ``POST   /api/admin/channels/{channel_id}/test`` — ask the platform who the bot is (H017),
+  with the values in effect, or with a token and a proxy that are only being tried: neither is
+  stored. The answer names the bot, the way the connection went (H101: ``proxy``,
+  ``environment`` or ``direct``), or the kind of failure; never the token or the proxy.
+* ``POST   /api/admin/channels/{channel_id}/activate`` — run the same test with what is stored,
+  then start the channel, or reopen it, without restarting the hub (H017). A test that fails
+  changes nothing: a channel that runs keeps running.
 
 ``.env`` wins (409 ``env_managed``); an administrator's pin or managed mode refuses (409
 ``managed``, audited); a name on the shared denylist for persistent environment writes
@@ -27,7 +34,7 @@ import logging
 import time
 from typing import Any
 
-from fastapi import APIRouter, Depends, Path
+from fastapi import APIRouter, Depends, Path, Request
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, StrictStr
 
 from agents.core import channel_config as cc
@@ -57,6 +64,14 @@ class SecretBody(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     name: StrictStr = Field(min_length=1, max_length=64, pattern=NAME_PATTERN)
     value: SecretStr = Field(min_length=1, max_length=4096)
+
+
+class TestBody(BaseModel):
+    __test__ = False
+    model_config = ConfigDict(extra="forbid", strict=True)
+    token: SecretStr | None = Field(default=None, min_length=1, max_length=4096)
+    #: Absent: what is set now. Empty: no proxy.
+    proxy: SecretStr | None = Field(default=None, max_length=1024)
 
 
 def _running() -> set[str]:
@@ -111,15 +126,32 @@ async def _denied(exc: EnvWriteRefused, channel_id: str) -> Any:
     return nocache_json(exc.payload(), status_code=409)
 
 
-def _row(channel_id: str) -> dict | None:
+def _health(channel_id: str) -> dict | None:
+    """How the channel's connection is, as ``GET /status`` says it; None when it is not wired."""
+    orch = get_orch()
+    adapter = (getattr(orch, "channels", None) or {}).get(channel_id) if orch is not None else None
+    read = getattr(adapter, "health_snapshot", None)
+    if not callable(read):
+        return None
+    found = read()
+    return {key: found.get(key) for key in ("state", "error", "fatal", "failures", "retry_in_s")}
+
+
+def _listing() -> dict:
     body = cc.listing(_running())
-    return next((c for c in body["channels"] if c["id"] == channel_id), None)
+    for row in body["channels"]:
+        row["health"] = _health(row["id"])
+    return body
+
+
+def _row(channel_id: str) -> dict | None:
+    return next((c for c in _listing()["channels"] if c["id"] == channel_id), None)
 
 
 @router.get("/api/admin/channels/config", dependencies=[Depends(admin_guard)])
 async def channels_config():
     """Every channel's settings; a secret only as set / where."""
-    return nocache_json(await asyncio.to_thread(cc.listing, _running()))
+    return nocache_json(await asyncio.to_thread(_listing))
 
 
 @router.put("/api/admin/channels/{channel_id}/config", dependencies=WRITE_GUARDS)
@@ -178,3 +210,77 @@ async def channel_secret_delete(channel_id: str = Path(..., pattern=CHANNEL_PATT
         return await _managed(exc, channel_id)
     await _audit(f"channels: {channel_id} secret {name} removed", "channel_secret_cleared")
     return nocache_json({"ok": True, "secret": state, "channel": _row(channel_id)})
+
+
+# ── try it, and start it without a restart (H017, H101) ───────────────────────────
+
+async def _read_again(channel_id: str) -> None:
+    """What the terminal stored or the owner wrote in ``.env`` since the hub read them last.
+    What cannot be read now stays as the hub has it."""
+    from agents.core import owner_config
+
+    try:
+        await asyncio.to_thread(owner_config.reread, [field.name for field in cc.channel(channel_id).fields])
+    except Exception as exc:  # noqa: BLE001 — a busy or unreadable store; its text can name a value
+        logger.warning("the settings of a channel were not read again (type=%s)", type(exc).__name__)
+
+
+async def _tested(channel_id: str, token: str | None = None, proxy: str | None = None) -> dict:
+    from agents.core.channels import setup_check
+
+    found = await setup_check.check(channel_id, token=token, proxy=proxy)
+    await _audit(f"channels: {channel_id} access test: {found['kind']}, via {found['via']}", "channel_tested")
+    return found
+
+
+@router.post("/api/admin/channels/{channel_id}/test", dependencies=WRITE_GUARDS)
+async def channel_test(body: TestBody | None = None, channel_id: str = Path(..., pattern=CHANNEL_PATTERN)):
+    if cc.channel(channel_id) is None:
+        return _not_found()
+    token = body.token.get_secret_value() if body is not None and body.token is not None else None
+    proxy = body.proxy.get_secret_value() if body is not None and body.proxy is not None else None
+    await _read_again(channel_id)
+    return nocache_json({"test": await _tested(channel_id, token, proxy)})
+
+
+@router.post("/api/admin/channels/{channel_id}/activate", dependencies=WRITE_GUARDS)
+async def channel_activate(request: Request, channel_id: str = Path(..., pattern=CHANNEL_PATTERN)):
+    if cc.channel(channel_id) is None:
+        return _not_found()
+    orch = get_orch()
+    wiring = (getattr(request.app.state, "channel_wiring", None) or {}).get(channel_id)
+    manager = getattr(orch, "channel_manager", None)
+    if wiring is None or manager is None:
+        return nocache_json({"error": "not_ready", "detail": "the hub is starting or stopping; try again when it "
+                                                             "is ready"}, status_code=503)
+    build, refresh, one_at_a_time = wiring
+    async with one_at_a_time:           # each caller is told how its own start went
+        return nocache_json(await _activate(orch, manager, channel_id, build, refresh))
+
+
+async def _activate(orch: Any, manager: Any, channel_id: str, build: Any, refresh: Any) -> dict:
+    from agents.core.channels import setup_check
+    from agents.core.env_config import env_str
+
+    await _read_again(channel_id)
+    started_with = await asyncio.to_thread(cc.in_effect, channel_id)
+    token = env_str(setup_check.TOKEN_NAMES[channel_id]).strip()
+    tested = None
+    if token or manager.get(channel_id) is None:       # with no token, a channel that exists is closed
+        tested = await _tested(channel_id, token or None)
+        if not tested["ok"]:
+            return {"ok": False, "status": "test_failed", "detail": tested["detail"], "test": tested,
+                    "channel": await asyncio.to_thread(_row, channel_id)}
+    outcome = await manager.activate(channel_id, token, build=build, refresh=refresh)
+    status = outcome["status"]
+    if status in ("resumed", "no_credential"):
+        await asyncio.to_thread(cc.mark_applied, channel_id, started_with)
+    if manager.get(channel_id) is not None and status not in ("safe_mode", "shutdown"):
+        await setup_check.after_start(orch, channel_id, token)
+    if status == "resumed":
+        await setup_check.settled(manager.get(channel_id))
+    health = _health(channel_id)
+    ok, detail = setup_check.verdict(status, health)
+    await _audit(f"channels: {channel_id} activated: {status}, {(health or {}).get('state')}", "channel_activated")
+    return {"ok": ok, "status": status, "detail": detail, "test": tested,
+            "channel": await asyncio.to_thread(_row, channel_id)}
