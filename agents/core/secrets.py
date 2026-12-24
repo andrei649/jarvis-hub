@@ -50,7 +50,7 @@ logger = logging.getLogger("jarvis.secrets")
 # Serializes key/salt CREATION across threads in this process. `O_CREAT | O_EXCL`
 # already makes it atomic against other processes; this closes the same race for the
 # two worker threads `asyncio.to_thread` hands the backup routes.
-_KEY_MATERIAL_LOCK = threading.Lock()
+_KEY_MATERIAL_LOCK = threading.RLock()
 
 DEFAULT_STORE = data_path("security", "secrets.enc")
 
@@ -269,6 +269,12 @@ class SecretStore:
         return (st.st_mtime_ns, st.st_size, st.st_ino)
 
     def _load(self) -> dict[str, str]:
+        # Under the writers' lock: a reader that read the file before a write and put its copy
+        # in the cache during it had that copy written back, a deleted secret included.
+        with _KEY_MATERIAL_LOCK:
+            return self._load_locked()
+
+    def _load_locked(self) -> dict[str, str]:
         # A long-lived store (the secret broker's) sees another instance's write: the
         # cache is kept only while the file is the one it was read from.
         stamp = self._stamp()
@@ -330,7 +336,7 @@ class SecretStore:
         """
         with _KEY_MATERIAL_LOCK:
             self._loaded = False          # discard the cache; another writer may have won
-            store = self._load()
+            store = self._load_locked()
             if self._read_error is not None:
                 # What the file holds is unknown: a delete that found nothing would be
                 # reported as done, and a write would drop every other secret.
@@ -398,18 +404,16 @@ class SecretStore:
         Returns the number of secrets written. Existing names are skipped
         unless ``overwrite=True``.
         """
-        store = self._load()
-        written = 0
-        for name, value in items.items():
-            if value is None:
-                continue
-            if name in store and not overwrite:
-                continue
-            store[name] = self._encrypt(str(value))
-            written += 1
-        if written:
-            self._flush()
-        return written
+        tokens = {name: self._encrypt(str(value)) for name, value in items.items() if value is not None}
+        written: list[str] = []
+
+        def _apply(store):
+            written.extend(name for name in tokens if overwrite or name not in store)
+            store.update({name: tokens[name] for name in written})
+            return bool(written)
+
+        self._mutate(_apply)
+        return len(written)
 
 
 def _hmac_keystream(key: bytes, nonce: bytes, length: int) -> bytes:

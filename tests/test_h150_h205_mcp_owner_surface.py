@@ -13,6 +13,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from agents import web
 from agents.core.mcp import catalog, manage, oauth_client
 from agents.core.mcp.model_bridge import MCPModelBridge
 from agents.core.security import credential_scope as scope
@@ -21,6 +22,7 @@ from tests.mcp_manage_world import (
     READ,
     SEND,
     HttpMCP,
+    cli,
     hub_app,
     reopen_store,
     script,
@@ -31,6 +33,8 @@ from tests.mcp_manage_world import (
 
 KEY = "alpha-000111-key"
 NEW_KEY = "beta-222333-key"
+#: What the hub saves its server list with; the fixture puts a list in its place.
+REAL_SAVE = web._save_mcp_config
 
 
 @pytest.fixture
@@ -709,13 +713,42 @@ def test_an_ended_grant_that_could_not_be_saved_is_not_called_ended(hub, peer, m
         raise OSError(28, "No space left on device")
 
     monkeypatch.setattr(hub.web, "_save_mcp_config", full)
-    got = hub.call(*change, status=None)
+    got = hub.call(*change)
     assert got["ok"] is False and got["incomplete"] == ["settings"]
-    assert "the next start of the hub undoes it" in got["message"]
+    if change[1].endswith("/oauth"):
+        # What the next start brings back is the old grant, not the deleted sign-in.
+        assert got["signed_out"] is True and "undoes it" not in got["message"]
+        assert "signed out" in got["message"] and "approval cards from before this" in got["message"]
+    else:
+        assert "the next start of the hub undoes it" in got["message"]
+
+
+@pytest.mark.parametrize("managed", ["pinned list", "managed mode"])
+def test_a_sign_out_works_where_the_server_list_is_managed(hub, peer, monkeypatch, tmp_path, managed):
+    server = peer()
+    add_http(hub, server.url, auth="oauth")
+    sign_in(server.url)
+    hub.call("POST", "/remote/connect", {})
+    old = hub.mcp.servers["remote"].grant_id
+    folder = tmp_path / "managed"
+    folder.mkdir()
+    if managed == "pinned list":
+        (folder / "config.yaml").write_text(json.dumps({"mcp": {"servers": hub.saved[-1]}}), encoding="utf-8")
+    else:
+        (folder / ".managed").write_text("", encoding="utf-8")
+    monkeypatch.setenv("NERVA_MANAGED_DIR", str(folder))
+    monkeypatch.setattr(hub.web, "_save_mcp_config", REAL_SAVE)
+    assert hub.call("POST", "/remote/revoke", {}, status=409)["error"] == "managed"   # the pin is real
+    code, out, err = cli(hub, "logout", "remote")
+    assert (code, err) == (0, "") and "'remote' signed out. Its sign-in is deleted here" in out
+    assert "server list is managed" in out and "write its data folder" not in out
+    assert not oauth_client.has_tokens("remote") and hub.mcp.servers["remote"].grant_id != old
+    assert hub.row("remote")["health"]["connected"] is False
 
 
 class Vendor:
-    """The authorization server's revocation endpoint; it answers *status*."""
+    """The authorization server's revocation endpoint; it answers *status*, or what *status*
+    says for that token."""
 
     def __init__(self, status):
         self.status, self.told = status, []
@@ -745,8 +778,24 @@ def test_the_owner_is_told_when_the_vendor_did_not_end_the_sign_in(hub, peer, mo
 def _post_to(vendor):
     async def post(client, url, data, *, auth=None):
         vendor.told.append(data["token"])
-        return vendor.status, {}
+        return vendor.status[data["token"]] if isinstance(vendor.status, dict) else vendor.status, {}
     return post
+
+
+@pytest.mark.parametrize("refused", ["refresh", "access"])
+def test_one_token_the_vendor_would_not_end_is_not_a_confirmed_sign_out(hub, peer, monkeypatch, refused):
+    server = peer()
+    vendor = Vendor({TOKEN: 400 if refused == "access" else 200, RENEW: 400 if refused == "refresh" else 200})
+    monkeypatch.setattr(oauth_client, "_post_form", _post_to(vendor))
+    monkeypatch.setattr(oauth_client, "HTTP_FACTORY", lambda name: vendor)
+    add_http(hub, server.url, auth="oauth")
+    sign_in(server.url, revoke_at="https://auth.example.test/revoke")
+    with monkeypatch.context() as full:
+        store_refuses(full)
+        got = hub.call("POST", "/remote/revoke", {"credentials": True})
+    assert got["oauth_revoked"] is False and STILL_WORKS in got["message"]
+    got = hub.call("DELETE", "/remote/oauth")
+    assert vendor.told == [RENEW, TOKEN] * 2 and got["revoked"] is False and "did not confirm" in got["message"]
 
 
 def test_a_failed_delete_still_asks_the_vendor_to_end_the_sign_in(hub, peer, monkeypatch):

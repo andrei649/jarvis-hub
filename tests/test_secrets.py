@@ -1,4 +1,5 @@
 """Tests for the encrypted-at-rest SecretStore (H12.1)."""
+import threading
 import sys
 from importlib.metadata import version
 from pathlib import Path
@@ -179,3 +180,58 @@ def test_a_file_that_cannot_be_read_is_neither_emptied_nor_reported_as_deleted_f
             with pytest.raises(PermissionError):
                 change()
     assert store.get("held") == "one"
+
+
+@pytest.mark.parametrize("change", ["update", "delete", "set"])
+def test_a_reader_in_the_middle_of_a_write_does_not_undo_it(tmp_path, monkeypatch, change):
+    """The hub lists what is stored while a sign-out runs: the write kept the reader's copy of
+    the file, with the deleted secret still in it, and reported it as deleted."""
+    path = tmp_path / "s.enc"
+    SecretStore(path, key="k").set("old", "one")
+    store = SecretStore(path, key="k")
+    reader = threading.Thread(target=store.names)
+    has_read, writing = threading.Event(), threading.Event()
+    real_read, real_flush = Path.read_text, SecretStore._flush
+
+    def read_text(self, *args, **kw):
+        text = real_read(self, *args, **kw)
+        if threading.current_thread() is reader:
+            has_read.set()
+            writing.wait(0.5)                 # until the write is under way, or waits for this read
+        return text
+
+    def flush(self, *args):
+        writing.set()
+        reader.join(5)
+        real_flush(self, *args)
+
+    monkeypatch.setattr(Path, "read_text", read_text)
+    monkeypatch.setattr(SecretStore, "_flush", flush)
+    reader.start()
+    assert has_read.wait(5)
+    if change == "update":
+        assert store.update({}, ["old"]) == ["old"]
+    elif change == "delete":
+        assert store.delete("old") is True
+    else:
+        store.set("new", "two")
+    reader.join(5)
+    held = ["new", "old"] if change == "set" else []
+    assert SecretStore(path, key="k").names() == held and store.names() == held
+
+
+def test_a_secret_stored_while_a_batch_is_taken_over_is_kept(tmp_path, monkeypatch):
+    path = tmp_path / "s.enc"
+    store = SecretStore(path, key="k")
+    store.set("kept", "one")
+    real = SecretStore._encrypt
+
+    def encrypt(self, value):
+        if value == "batch" and self is store:
+            SecretStore(path, key="k").set("meanwhile", "two")
+        return real(self, value)
+
+    monkeypatch.setattr(SecretStore, "_encrypt", encrypt)
+    assert store.migrate_plaintext({"kept": "batch", "new": "batch", "none": None}) == 1
+    held = SecretStore(path, key="k")
+    assert held.names() == ["kept", "meanwhile", "new"] and held.get("kept") == "one"

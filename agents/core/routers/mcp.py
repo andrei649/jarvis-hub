@@ -719,12 +719,17 @@ def _busy(name: str) -> JSONResponse:
                         status_code=409)
 
 
-def _save_config() -> bool:
+def _save_config() -> bool | None:
     """Save the server list; False when it could not be written, so the next hub start would
-    bring back what is saved now, an ended grant included."""
+    bring back what is saved now, an ended grant included. None: the administrator holds the
+    list (G1), and the hub never writes it."""
+    from agents.core.managed_scope import ManagedRefused
+
     try:
         _web()._save_mcp_config()
         return True
+    except ManagedRefused:
+        return None
     except Exception:
         logger.warning("MCP: the server list could not be saved", exc_info=True)
         return False
@@ -1551,22 +1556,29 @@ async def admin_mcp_oauth_sign_out(name: str):
     from agents.core.mcp.client import new_grant_id
 
     srv.grant_id = new_grant_id()
-    saved = _save_config()
+    saved = _save_config()                       # None: a managed list, where signing out is allowed too
     if callable(getattr(srv, "record_audit_event", None)):
         with suppress(Exception):
             srv.record_audit_event("oauth", "account_revoked", f"revoked={bool(result.get('revoked'))}")
     audited = _audit(orch, "mcp.oauth.sign_out", f"the owner signed out of the MCP server {name}",
                      {"server": name, "revoked": result.get("revoked"), "signed_out": failed is None})
     done = {"signed_out": failed is None, "oauth_revoked": result.get("revoked"), "oauth_held": result.get("held")}
-    incomplete = [*_incomplete(done), *([] if saved else ["settings"])]
+    incomplete = [*_incomplete(done), *(["settings"] if saved is False else [])]
     reply = {"ok": not incomplete, "server": name, **result, "signed_out": failed is None,
              "incomplete": incomplete, "audited": audited}
-    if incomplete:
-        return JSONResponse({**reply, "error": failed.reason if failed else "not_saved", "message":
-                             f"'{name}' disconnected, but {_left(done, incomplete)}. Check that the hub can write "
-                             "its data folder, then sign out again"}, status_code=503)
-    return nocache_json({**reply, "message": f"'{name}' signed out; its tokens are deleted" if not _vendor_note(done)
-                         else f"'{name}' signed out{_vendor_note(done)}"})
+    if failed is not None:
+        return JSONResponse({**reply, "error": failed.reason, "message":
+                             f"'{name}' disconnected, but {_left(done, ['signed_out'])}. Check that the hub can "
+                             "write its data folder, then sign out again"}, status_code=503)
+    said = f"'{name}' signed out" + (_vendor_note(done) or "; its tokens are deleted")
+    # Only the new grant is lost: the sign-in is gone from the store whatever the list says.
+    back = "after the next start of the hub, approval cards from before this can run again"
+    if saved is False:
+        said += (f". The change could not be saved: {back}. Check that the hub can write its data folder, "
+                 "then sign out again")
+    elif saved is None:
+        said += f". The server list is managed on this hub, so {back}: deny those that still wait"
+    return nocache_json({**reply, "message": said})
 
 
 

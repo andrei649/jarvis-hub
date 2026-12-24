@@ -897,8 +897,8 @@ async def sign_out(server: str, *, revoke: bool = True, forget: bool = False,
 
 
 async def _revoke(server: str, meta: dict, tokens: dict[str, str | None]) -> bool | str | None:
-    """Ask the authorization server to end *tokens*: True when it confirmed one, False when it
-    did not, None when it names no address to ask (or one that is refused)."""
+    """Ask the authorization server to end *tokens*: True when it confirmed every one, False when
+    it did not, None when it names no address to ask (or one that is refused)."""
     from agents.core import estop
 
     endpoint = meta.get("revocation_endpoint")
@@ -910,21 +910,20 @@ async def _revoke(server: str, meta: dict, tokens: dict[str, str | None]) -> boo
                         hub_origin=meta.get("hub_origin")) is not None \
             or not _on_issuer(endpoint, str(meta.get("issuer") or "")):
         return None
-    revoked = False
+    held = {kind: token for kind, token in tokens.items() if token}
+    ended = 0
     client = HTTP_FACTORY(server)
     try:
-        for kind, token in tokens.items():
-            if not token:
-                continue
+        for kind, token in held.items():
             form = {"token": token, "token_type_hint": f"{kind}_token",
                     "client_id": meta.get("client_id") or ""}
             status_code, _ = await _post_form(client, endpoint, form)
-            revoked = revoked or status_code == 200
+            ended += status_code == 200
     except Exception as exc:
         logger.warning("MCP OAuth revocation failed (server=%s type=%s)", server, type(exc).__name__)
     finally:
         await client.close()
-    return revoked
+    return bool(held) and ended == len(held)
 
 
 def _redirect_pin(pins: dict) -> str | None:

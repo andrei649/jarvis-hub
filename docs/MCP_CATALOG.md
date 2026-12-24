@@ -80,11 +80,15 @@ stored secrets and signs out too. A request already sent cannot be taken back.
 When a part of that cannot be done (a full disk, say), the answer is `ok: false`, the command exits
 1 and `incomplete` names what is left: `signed_out` (the sign-in is still stored and can still be
 used), `secrets_removed`, `shares_withdrawn`, or `settings` (the change was not saved, so the next
-start of the hub undoes it). The server is disconnected all the same; repeat the command once the
-hub can write its data folder. A server whose secrets, sign-in or shares could not be removed stays in the
+start of the hub undoes it; after a sign-out, that is the new grant id only). The server is
+disconnected all the same; repeat the command once the hub can write its data folder. Where an
+administrator manages the server list, an edit, a revoke and a removal are refused; a sign-out
+works, but its new grant id lasts until the next start, so deny the approval cards that still
+wait. A server whose secrets, sign-in or shares could not be removed stays in the
 list, so its removal can be repeated. An edit whose secrets cannot be stored is not saved, and
 leaves the stored secrets and the sign-in as they were. When the sign-in was deleted here but its
-issuer did not confirm that it ended it, the message says so: end the access in your account there.
+issuer did not confirm the end of every token, the message says so: end the access in your account
+there.
 
 **Secrets** of a server you add by hand: `secrets: {NAME: value}` (a null removes one in an edit).
 A local server gets them in its environment; a remote one with `auth: api_key` takes `API_KEY` in
