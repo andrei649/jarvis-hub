@@ -12,7 +12,8 @@ active_capture = ContextVar("interrupted_reply", default=None)
 _log = logging.getLogger(__name__)
 # Dynamic tool names can contain private server or project labels.
 _LABELS = frozenset({"file_read", "file_list", "file_search", "file_write", "file_patch",
-                     "file_delete", "memory", "echo", "time", "terminal_run"})
+                     "file_delete", "memory", "echo", "time", "terminal_run", "browser_run", "speak",
+                     "image_generate", "video_generate", "video_analyze"})
 _reads = WeakValueDictionary()
 
 
@@ -145,7 +146,7 @@ def for_questions(cp, sid, instance, questions, queue):
             items[-1] = {"tool": "tool", "outcome": "unknown"}
             continue
         outcome = outcomes.get((origin, task, tool)) if isinstance(outcomes, dict) else None
-        if outcome not in ("applied", "refused", "pending"):
+        if outcome not in ("applied", "refused", "pending", "not_run", "started"):
             outcome = "read_only" if read_only == 1 else "unknown"
         item = {"tool": tool if tool in _LABELS else "tool", "outcome": outcome}
         if type(task) is int and 0 < task <= 2**53 - 1:

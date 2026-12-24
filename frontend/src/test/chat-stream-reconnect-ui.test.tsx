@@ -139,6 +139,8 @@ it('reopens an interrupted fragment beside its question as display-only plain te
           { tool: 'write_notes', outcome: 'applied' },
           { tool: 'delete_notes', outcome: 'refused' },
           { tool: 'send_message', outcome: 'pending', task_id: 8 },
+          { tool: 'rejected_message', outcome: 'not_run', task_id: 9 },
+          { tool: 'approved_message', outcome: 'started', task_id: 10 },
           { tool: 'unsafe_status', outcome: 'unrecognized' },
         ] },
       { role: 'assistant', agent_id: 'jarvis', content: 'Reply', tool_outcomes: [{ tool: 'assistant_tool', outcome: 'applied' }] },
@@ -165,6 +167,8 @@ it('reopens an interrupted fragment beside its question as display-only plain te
   expect(outcomes.textContent).toMatch(/awaiting approval/i);
   expect(outcomes.textContent).toMatch(/verified the file change/i);
   expect(outcomes.textContent).toMatch(/refused this file change/i);
+  expect(outcomes.textContent).toMatch(/rejected_message \(task 9\) — Not run\. The request was rejected or expired before it started/);
+  expect(outcomes.textContent).toMatch(/approved_message \(task 10\) — Started after approval\. Effect not verified/);
   expect(outcomes.textContent).not.toMatch(/assistant_tool|foreign_tool/);
   expect(outcomes.querySelector('li strong, li script')).toBeNull();
   expect(outcomes.querySelector('li')?.textContent).toMatch(/\*\*write_file\*\* <script>alert\(1\)<\/script>.*Outcome unknown/);

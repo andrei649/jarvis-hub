@@ -1077,8 +1077,9 @@ class ToolRPCServer:
                     intake_args = args
                 try:
                     from .approval_outcomes import tool_approval_scope
-                    # Specialized intake finalization is not yet proven for this slice.
-                    with tool_approval_scope(None):
+                    # H300: tie the queued card to this turn, so a stopped chat can say on
+                    # reopen whether it ran. An intake that opens its own scope replaces this.
+                    with tool_approval_scope(name):
                         if attempt:
                             attempt.dispatch()
                         task_id = intake(effective_actor, intake_args)

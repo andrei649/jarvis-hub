@@ -28,6 +28,7 @@ import threading
 import time
 import uuid
 from collections.abc import Callable, Mapping
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from enum import Enum
@@ -85,6 +86,7 @@ _SMART_EXECUTION_PURPOSE = "nerva.smart-terminal-execution"
 _OWNER_ONCE_PURPOSE = "nerva.owner-once-terminal-approval"
 _OWNER_ONCE_EXECUTION_PURPOSE = "nerva.owner-once-terminal-execution"
 _SHA256_HEX = re.compile(r"[0-9a-f]{64}\Z")
+_FILE_TOOL_KINDS = frozenset({"toolrpc.file_write", "toolrpc.file_patch", "toolrpc.file_delete"})
 _GUARDIAN_EPOCH_HEX = re.compile(r"[0-9a-f]{32}\Z")
 _TERMINAL_TARGET = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}\Z")
 _GUARDIAN_DENIAL_LIMIT = 1_000_000
@@ -514,9 +516,16 @@ class TaskQueue:
             ('denial_epoch', 'TEXT'),
             ('denial_sequence', 'INTEGER'),
             ('h396_signature', 'TEXT'),
+            ('execution_started', 'INTEGER'),
         ):
             if name not in chat_columns:
                 self._conn.execute(f'ALTER TABLE chat_approval_tasks ADD COLUMN {name} {sql_type}')
+        # H300: several paths claim a task for execution, and a retried or recalled one can be
+        # refused later. Every claim leaves this mark; NULL (an older row) proves nothing.
+        self._conn.execute('''CREATE TRIGGER IF NOT EXISTS chat_approval_execution_started
+            AFTER UPDATE OF status ON tasks WHEN NEW.status='running' BEGIN
+            UPDATE chat_approval_tasks SET execution_started=1 WHERE task_id=NEW.id;
+            END''')
         self._conn.execute('''CREATE TABLE IF NOT EXISTS chat_guardian_denial_tallies (
             session_id TEXT NOT NULL, session_instance TEXT NOT NULL,
             principal_key TEXT NOT NULL, consecutive_denials INTEGER NOT NULL,
@@ -2847,6 +2856,24 @@ class TaskQueue:
                                'birth': task.created_at, 'kind': task.kind,
                                'origin_id': origin_id, 'intent_sha256': intent})
 
+    @contextmanager
+    def _read_snapshot_locked(self):
+        """A claim by another process between two reads must not leave a stale "never started"."""
+        self._conn.execute('BEGIN')
+        try:
+            yield
+        finally:
+            self._conn.rollback()
+
+    @classmethod
+    def _tool_origin_message(cls, task: Task, origin_id: str, tool: str, intent: str) -> bytes:
+        """File origins keep their own purpose: only those may carry a recorded file effect."""
+        if task.kind in _FILE_TOOL_KINDS:
+            return cls._file_origin_message(task, origin_id, intent)
+        return canonical_json({'purpose': 'h300-tool-origin', 'task_id': task.id,
+                               'birth': task.created_at, 'kind': task.kind, 'tool': tool,
+                               'origin_id': origin_id, 'intent_sha256': intent})
+
     @staticmethod
     def _file_outcome_message(row: Mapping) -> bytes:
         return canonical_json({'purpose': 'h396-file-effect',
@@ -2854,7 +2881,7 @@ class TaskQueue:
                                           'target_sha256', 'operation', 'outcome', 'recorded_at')}})
 
     def _file_execution_origin_locked(self, task: Task) -> str | None:
-        if not isinstance(task, Task) or task.kind not in {'toolrpc.file_write', 'toolrpc.file_patch', 'toolrpc.file_delete'}:
+        if not isinstance(task, Task) or task.kind not in _FILE_TOOL_KINDS:
             return None
         try:
             row = self._conn.execute('SELECT * FROM tasks WHERE id=?', (task.id,)).fetchone()
@@ -2932,37 +2959,49 @@ class TaskQueue:
 
     def web_tool_outcomes(self, session_id: str, instance: str,
                           requests: set[tuple[str, int, str]]) -> dict[tuple[str, int, str], str]:
-        """Read exact web-owner file effects for bounded HTTP history references."""
+        """Read exact web-owner task records for bounded HTTP history references.
+
+        ``applied`` and ``refused`` need one signed file effect. ``not_run`` needs the
+        durable mark that the task was never claimed for execution; ``started`` says only
+        that it was, because a handler's normal return proves no effect. A missing key is
+        an unknown outcome. The name ``tool`` stands for a private tool the history must not name.
+        """
         if (type(session_id) is not str or not session_id or len(session_id) > 256
                 or type(instance) is not str or not instance or len(instance) > 128
                 or type(requests) is not set or len(requests) > MAX_PER_CONSUMER):
             return {}
         results = {}
-        with self._lock:
+        with self._lock, self._read_snapshot_locked():
             for key in requests:
                 try:
                     if (type(key) is not tuple or len(key) != 3
                             or type(key[0]) is not str or re.fullmatch(r'[0-9a-f]{32}', key[0]) is None
                             or type(key[1]) is not int or key[1] <= 0
-                            or key[2] not in {'file_write', 'file_patch', 'file_delete'}):
+                            or type(key[2]) is not str or not 0 < len(key[2]) <= 128):
                         continue
-                    origin_id, task_id, tool = key
+                    origin_id, task_id, label = key
                     association = self._conn.execute('''SELECT t.*,o.session_id,o.session_instance,o.principal_key
                         FROM chat_approval_tasks t JOIN chat_approval_origins o ON o.origin_id=t.origin_id
-                        WHERE t.task_id=? AND t.origin_id=? AND t.tool=? AND t.ready=1
+                        WHERE t.task_id=? AND t.origin_id=? AND t.ready=1
                         AND o.session_id=? AND o.session_instance=? AND o.principal_key=?''',
-                        (task_id, origin_id, tool, session_id, instance, '["web-owner"]')).fetchone()
+                        (task_id, origin_id, session_id, instance, '["web-owner"]')).fetchone()
                     raw = self._conn.execute('SELECT * FROM tasks WHERE id=?', (task_id,)).fetchone()
                     if association is None or raw is None:
                         continue
                     task = _row_to_task(raw)
-                    if (task.created_at != association['task_birth']
-                            or task.kind != f'toolrpc.{tool}'
-                            or task.payload.get('tool') != tool
-                            or task.payload.get('target', tool) != tool
+                    tool = association['tool']
+                    is_file = task.kind in _FILE_TOOL_KINDS
+                    # A paid image or video keeps the kind of its worker lane; the signature binds
+                    # that kind to the tool name the hub gave it at intake.
+                    named = task.kind.startswith('toolrpc.')
+                    if ((label != tool and (label != 'tool' or is_file))
+                            or task.created_at != association['task_birth']
+                            or (named and (task.kind != f'toolrpc.{tool}'
+                                           or task.payload.get('tool') != tool
+                                           or task.payload.get('target', tool) != tool))
                             or association['intent_sha256'] != self._chat_intent_locked(task)
                             or not self._mediation_signer.verify(
-                                self._file_origin_message(task, origin_id, association['intent_sha256']),
+                                self._tool_origin_message(task, origin_id, tool, association['intent_sha256']),
                                 association['h396_signature'])):
                         continue
                     events = self._conn.execute('''SELECT * FROM file_mutation_outcomes
@@ -2980,10 +3019,18 @@ class TaskQueue:
                                 and self._mediation_signer.verify(
                                     self._file_outcome_message(event), event['signature'])):
                             results[key] = 'applied' if event['outcome'] == 'verified' else 'refused'
-                    elif (not events and task.status == TaskStatus.BLOCKED.value
-                            and task.decided_by == 'policy' and task.decision == 'needs-approval'
-                            and task.human_decision is None and approval_is_pending(task)):
-                        results[key] = 'pending'
+                    elif not events and association['execution_started'] == 1:
+                        if not is_file:
+                            results[key] = 'started'
+                    elif not events and task.status in {TaskStatus.REJECTED.value, TaskStatus.EXPIRED.value}:
+                        if association['execution_started'] == 0:
+                            results[key] = 'not_run'
+                    elif not events:
+                        # A postponed card is still the owner's to answer.
+                        waiting = (replace(task, status=TaskStatus.BLOCKED.value)
+                                   if task.status == TaskStatus.DEFERRED.value else task)
+                        if waiting.status == TaskStatus.BLOCKED.value and approval_is_pending(waiting):
+                            results[key] = 'pending'
                 except (sqlite3.Error, TypeError, ValueError, KeyError, AttributeError):
                     continue
         return results
@@ -2997,10 +3044,13 @@ class TaskQueue:
         except (TypeError, ValueError):
             logger.warning('chat approval intent unavailable; task retained')
             return
-        signature = (self._mediation_signer.sign(
-            self._file_origin_message(task, producer.turn.turn_id, digest))
-            if task.kind in {'toolrpc.file_write', 'toolrpc.file_patch', 'toolrpc.file_delete'} else None)
-        self._conn.execute('''UPDATE chat_approval_tasks SET ready=1,intent_sha256=?,h396_signature=?
+        try:
+            signature = self._mediation_signer.sign(
+                self._tool_origin_message(task, producer.turn.turn_id, producer.tool, digest))
+        except (TypeError, ValueError):
+            signature = None  # An unsigned origin reads as unknown on reopen; the task is unaffected.
+        self._conn.execute('''UPDATE chat_approval_tasks
+            SET ready=1,intent_sha256=?,h396_signature=?,execution_started=0
             WHERE task_id=? AND origin_id=? AND task_birth=? AND ready=0''',
             (digest, signature, task.id, producer.turn.turn_id, task.created_at))
 

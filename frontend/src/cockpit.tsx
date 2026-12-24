@@ -215,7 +215,9 @@ function Conversation({ messages, thinking, onStop, onProv, onArtifactSaved, exp
                     {' — '}{item.outcome === 'read_only' ? s.toolOutcomeReadOnly
                       : item.outcome === 'applied' ? s.toolOutcomeApplied
                       : item.outcome === 'refused' ? s.toolOutcomeRefused
-                      : item.outcome === 'pending' ? s.toolOutcomePending : s.toolOutcomeUnknown}
+                      : item.outcome === 'pending' ? s.toolOutcomePending
+                      : item.outcome === 'not_run' ? s.toolOutcomeNotRun
+                      : item.outcome === 'started' ? s.toolOutcomeStarted : s.toolOutcomeUnknown}
                   </li>)}</ul>
                 </aside>}
                 {Array.isArray(m.imageNames) && m.imageNames.length > 0 && <p className="n-turn__attach">{fmt(s.imagesSent, { names: m.imageNames.join(', ') })}</p>}

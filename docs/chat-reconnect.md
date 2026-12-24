@@ -215,6 +215,8 @@ an approval or a delayed action. Opening history never retries an action.
 | Outcome unknown | Check the actual file, destination and activity before repeating anything. A worker can finish after Stop. |
 | Read-only | The registered built-in only reads. Completion is still unconfirmed. |
 | Awaiting approval | Review the matching task. Avoid submitting a second request. |
+| Not run | The request was rejected or expired, and it had never started. Ask again if you still want it. |
+| Started after approval | The task was started. Its effect is not verified. Check the task and the destination before repeating. |
 | Verified file change | Nerva verified this attempt when it ran. Inspect the current file before relying on its contents. |
 | Refused file change | This particular attempt was refused. Check other attempts separately. |
 
@@ -222,17 +224,29 @@ No row is also inconclusive. The hub needs a durable native question and
 working checkpoint storage. Recovery covers calls through ToolRPC, including
 the period before an approval decision. Other action paths can have separate
 records. A normal handler return or a cancelled wait cannot establish whether
-a change took effect. Only the reviewed built-in read handlers for files,
-echo and time receive the read-only label. Custom names appear as a generic
-tool. A tool cannot confirm its own write by putting a receipt in its output.
+a change took effect. Every tool counts as able to change something unless it
+is one of the reviewed built-in read handlers for files, echo and time. A
+tool's own read-only claim does not change that. Custom names appear as a
+generic tool. A tool cannot confirm its own write by putting a receipt in its
+output.
 
 For file writes, patches and deletes, reopening checks the signed origin and
 a single matching signed mutation record in the local approval queue.
 The web owner, conversation instance, original approval turn, task and
 operation must agree. A missing, changed, expired or ambiguous association
 can leave an unknown outcome. A crash between queuing and saving the task
-link can do the same. Ordinary requests retain their existing permissions.
-A user-tier request can leave an owner-visible warning without an owner
+link can do the same.
+
+For any other tool that needs approval, such as an external MCP tool, a
+terminal command or a paid image, reopening reads the matching task in the
+same queue. **Not run** needs a durable mark that the task was never started,
+for file changes too. A task that started and was refused later still reads as started. A task that
+is approved but has not started yet stays unknown, because it can still run.
+So does a task you edited before approving, and a request that was queued by a
+hub from before this check. A queue without a signing key confirms none of
+these outcomes.
+
+Ordinary requests retain their existing permissions. A user-tier request can leave an owner-visible warning without an owner
 approval link. No new approval is granted by enabling recovery.
 
 Updated clients send both `X-Nerva-Save-Partial: 1` and
