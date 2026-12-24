@@ -5169,6 +5169,9 @@ export interface paths {
          * List Pending Skills
          * @description CDX-8: skills awaiting owner review — quarantined, NOT yet executable: the generated and
          *     imported ones, and (H343) an installed one held because its files changed or are dangerous.
+         *     SW-04: the folders of approved skills are read here, so an edit is listed at once, before a
+         *     message or a reload has held the skill (``changed_since_approval``). A held skill whose folder
+         *     is gone holds nothing to review.
          */
         get: operations["list_pending_skills_api_skills_pending_get"];
         put?: never;
@@ -6651,6 +6654,96 @@ export interface paths {
          * @description H040 — remove an owner peer hub from cross-device sync.
          */
         delete: operations["sync_remove_peer_api_sync_peers__peer_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sync/org": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Sync Join Org
+         * @description H345 — use an organisation's skill mirror (its own key; a shared folder or a hub).
+         */
+        put: operations["sync_join_org_api_sync_org_put"];
+        post?: never;
+        /**
+         * Sync Leave Org
+         * @description H345 — stop using the organisation's mirror and forget its key. Installed skills stay.
+         */
+        delete: operations["sync_leave_org_api_sync_org_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sync/org/skills/{skill_name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Sync Share With Org
+         * @description H345 — propose one installed skill to the organisation, or stop proposing it.
+         */
+        put: operations["sync_share_with_org_api_sync_org_skills__skill_name__put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sync/offers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Sync Offers
+         * @description H345 — skills other hubs offered this one, with what was decided about each.
+         */
+        get: operations["sync_offers_api_sync_offers_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sync/offers/{offer_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Sync Offer Review
+         * @description H345 — one offered skill as the owner reads it before deciding: every file whole, what
+         *     it asks for, its licence and source as the sender states them, and what it would replace.
+         */
+        get: operations["sync_offer_review_api_sync_offers__offer_id__get"];
+        put?: never;
+        /**
+         * Sync Offer Decide
+         * @description H345 — approve (install through ``skill.install`` and switch on), reject (never offered
+         *     again), or reconsider a decided one (the next pull may offer it again).
+         */
+        post: operations["sync_offer_decide_api_sync_offers__offer_id__post"];
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -25360,6 +25453,42 @@ export interface components {
                 [key: string]: unknown;
             };
         };
+        /** SyncOfferDecisionBody */
+        SyncOfferDecisionBody: {
+            /** Decision */
+            decision: string;
+            /** Address */
+            address: string;
+            /**
+             * Replace
+             * @default
+             */
+            replace: string;
+        };
+        /** SyncOrgBody */
+        SyncOrgBody: {
+            /** Name */
+            name: string;
+            /** Author */
+            author: string;
+            /** Key */
+            key: string;
+            /**
+             * Folder
+             * @default
+             */
+            folder: string;
+            /**
+             * Url
+             * @default
+             */
+            url: string;
+            /**
+             * Token
+             * @default
+             */
+            token: string;
+        };
         /** SyncPeerBody */
         SyncPeerBody: {
             /** Peer Id */
@@ -25371,6 +25500,11 @@ export interface components {
              * @default
              */
             label: string;
+            /**
+             * Token
+             * @default
+             */
+            token: string;
         };
         /** SyncPullBody */
         SyncPullBody: {
@@ -29568,6 +29702,11 @@ export interface operations {
                     format: "xlsx";
                     /** Rows */
                     rows: string[][];
+                    /**
+                     * Formulas
+                     * @default false
+                     */
+                    formulas?: boolean;
                 } | {
                     /**
                      * Format
@@ -36763,6 +36902,180 @@ export interface operations {
             cookie?: never;
         };
         requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    sync_join_org_api_sync_org_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SyncOrgBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    sync_leave_org_api_sync_org_delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    sync_share_with_org_api_sync_org_skills__skill_name__put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                skill_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SyncSkillPolicyBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    sync_offers_api_sync_offers_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    sync_offer_review_api_sync_offers__offer_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                offer_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    sync_offer_decide_api_sync_offers__offer_id__post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                offer_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SyncOfferDecisionBody"];
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {

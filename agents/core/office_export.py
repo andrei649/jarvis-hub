@@ -1196,8 +1196,8 @@ def _refresh_results(parts: dict[str, bytes], sheets: dict[str, str], edited: Ce
     """Work out the stored results again after an edit, when every formula is one Nerva can calculate.
 
     Otherwise they stay as they were, as does one it cannot work out, unless the reason is the text
-    now in the *edited* cell: that result is taken out. Either way the app that opens the workbook
-    calculates it.
+    now in the *edited* cell: that result is taken out. The workbook asks for a full calculation
+    on opening: Excel does it, LibreOffice shows the results stored here unless it is set to calculate.
     """
     from lxml import etree as ET
 
