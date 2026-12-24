@@ -62,6 +62,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from decimal import Decimal
 from itertools import groupby, pairwise
 from pathlib import Path
 from statistics import median
@@ -956,6 +957,155 @@ def _winrt_row_text(output: str, retry: Callable[[float], str] | None = None) ->
     return _layout_rows(text, page["lines"])
 
 
+# Marks inside the indexed text. They state what is seen on the scan and never supply a figure.
+_QTY_NOT_READ = "[quantity not read]"
+_QTY_DISAGREES = "[quantity and amount do not match]"
+QUANTITY_MARKS = (_QTY_NOT_READ, _QTY_DISAGREES)
+_FOOTER_LABELS = _TOTAL_HEADERS | _TAX_HEADERS | {"subtotal", "net", "total net"}
+_PRINTED_MONEY = re.compile(r"\d+[.,]\d{2}|\d{1,3}(?:([., ])\d{3})(?:\1\d{3})*[.,]\d{2}")
+_PRINTED_COUNT = re.compile(r"\d+(?:[.,]\d{1,2})?")
+
+
+def _printed_sign(text: str) -> int:
+    """The sign a reading shows, or 0 without a digit. Damaged digits do not hide it."""
+    text = text.strip()
+    if not any(ch.isdigit() for ch in text):
+        return 0
+    return -1 if text.startswith((*_MINUS_PREFIXES, "(")) or text.endswith(_MINUS_PREFIXES) else 1
+
+
+def _printed_number(text: str, shape: re.Pattern[str]) -> Decimal | None:
+    sign, digits = _strip_sign(text.strip())
+    if not shape.fullmatch(digits):
+        return None
+    whole, mark, cents = digits.rpartition(".") if digits.rfind(".") > digits.rfind(",") else digits.rpartition(",")
+    return sign * Decimal(re.sub(r"[., ]", "", whole) + mark.replace(",", ".") + cents)
+
+
+def _money_column(rows: list[list[dict]], col: int) -> bool:
+    texts = [row[col]["text"] for row in rows if row[col]["text"]]
+    return 2 * sum(_printed_number(t, _PRINTED_MONEY) is not None for t in texts) > len(texts)
+
+
+def _quantity_column(header: list[dict], rows: list[list[dict]]) -> int | None:
+    """By its heading, else the first column of whole numbers directly before a column of prices."""
+    named = [col for col, cell in enumerate(header) if _header_key(cell["text"]) in _QTY_HEADERS]
+    if named:
+        return named[0] if len(named) == 1 else None
+    if _is_signed_ocr_number(header[-1]["text"]):
+        rows = [header, *rows]      # the headings were lost, so the table starts with its first row
+    for col in range(1, len(header) - 1):
+        if _money_column(rows, col) or _header_key(header[col]["text"]) in _DISCOUNT_HEADERS:
+            return None
+        read = [row[col]["text"] for row in rows if row[col]["text"]]
+        if len(read) >= 2 and all(map(_valid_qty, read)) and _money_column(rows, col + 1):
+            return col
+    return None
+
+
+def _row_balances(qty: str, price: str, amount: str, discount: str | None) -> bool | None:
+    """Whether the printed figures agree, for a discount in money or percent; None if one is damaged."""
+    count = _printed_number(qty, _PRINTED_COUNT)
+    each, total = (_printed_number(v, _PRINTED_MONEY) for v in (price, amount))
+    if count is None or each is None or total is None:
+        return None
+    gross = count * each
+    if gross == total:
+        return True
+    if discount is None:
+        return False
+    off = _printed_number(discount.rstrip("% "), _PRINTED_COUNT)
+    if off is None or abs(off) > abs(gross):
+        return None
+    return (gross - abs(off) == total
+            or abs(gross * (1 - abs(off) / 100) - total) <= Decimal("0.01"))
+
+
+def _quantity_marks(table: list[list[dict]]) -> dict[int, tuple[int, str]]:
+    """Row number -> (column, mark) for a quantity that was not read or contradicts its row.
+
+    Nothing is calculated for the reader. The other rows show whether amounts on this page
+    follow quantity, price and discount before one row is called out for not doing so.
+    """
+    rows = {n: row for n, row in enumerate(table) if n and len(row) == len(table[0]) and len(row) > 1
+            and not any(_header_key(cell["text"]) in _FOOTER_LABELS for cell in row[:-1])}
+    header = table[0]
+    qty = _quantity_column(header, list(rows.values()))
+    if qty is None:
+        return {}
+    marks = {}
+    for n, row in rows.items():
+        read = row[qty]["text"].strip()
+        # A lone dash or stroke is what is left of a number, not the number.
+        if len(read) <= 2 and not any(ch.isdigit() for ch in read):
+            marks[n] = (qty, _QTY_NOT_READ)
+    last = len(header) - 1
+    price = next((col for col in range(qty + 1, last) if _money_column(list(rows.values()), col)), None)
+    if price is None:
+        return marks
+    off = next((col for col in range(price + 1, last)
+                if _header_key(header[col]["text"]) in _DISCOUNT_HEADERS), None)
+    fits: dict[int, bool | None] = {}
+    signs: dict[int, bool] = {}
+    for n, row in rows.items():
+        if n in marks:
+            continue
+        fits[n] = _row_balances(row[qty]["text"], row[price]["text"], row[last]["text"],
+                                None if off is None else row[off]["text"])
+        if fits[n] is False and off is None and last - price > 1:
+            fits[n] = None      # a column without a known heading may explain the difference
+        product = _printed_sign(row[qty]["text"]) * _printed_sign(row[price]["text"])
+        if product and (printed := _printed_sign(row[last]["text"])):
+            signs[n] = product == printed
+    usual = sum(fit is True for fit in fits.values())
+    arithmetic = usual >= 2 and usual > sum(fit is False for fit in fits.values())
+    for n, fit in fits.items():
+        if fit is not True and ((signs.get(n) is False and any(signs.values()))
+                                or (fit is False and arithmetic)):
+            marks[n] = (qty, _QTY_DISAGREES)
+    return marks
+
+
+def _mark_loose_rows(bands: list[list[dict]], rendered: list[str | None]) -> bool:
+    """Mark a row outside any aligned table that has nothing where the quantities are.
+
+    The quantity heading shows where that is, else two neighboring rows do. Without unique
+    columns the engine's reading order stays, so the mark goes beside the gap's neighbor.
+    """
+    bands = [band for band in bands if len(band) >= 2 and all("right" in c for c in band)]
+    # A quantity is a whole number right before a price.
+    counts = [next((a for a, b in pairwise(band) if _valid_qty(a["text"])
+                    and _printed_number(b["text"], _PRINTED_MONEY) is not None), None) for band in bands]
+    marked = False
+    heading: dict | None = None
+    for at, band in enumerate(bands):
+        named = [c for c in band if _header_key(c["text"]) in _QTY_HEADERS]
+        if named:
+            heading = named[0] if len(named) == 1 else None
+            continue
+        figures = [c for c in band if _is_signed_ocr_number(c["text"])]
+        if len(figures) < 2 or any(rendered[c["index"]] is None for c in band):
+            continue
+        column = [heading] if heading else []
+        if not column:
+            # The leftmost pair: a whole-number discount before an amount looks the same.
+            near = sorted((c for n in range(max(0, at - 4), min(len(bands), at + 5))
+                           if n != at and (c := counts[n]) is not None), key=lambda c: c["right"])
+            column = next(([a, b] for a, b in pairwise(near) if b["right"] - a["right"] <= a["h"]), [])
+        if not column:
+            continue
+        left, right = min(c["x"] for c in column), max(c["right"] for c in column)
+        after = [c for c in band if c["x"] > right]
+        if len(after) + sum(c["right"] < left for c in band) < len(band) or sum(c in after for c in figures) < 2:
+            continue
+        before = [c for c in band if c["right"] < left]
+        index = (before[-1] if before else after[0])["index"]
+        pair = (rendered[index], _QTY_NOT_READ) if before else (_QTY_NOT_READ, rendered[index])
+        rendered[index] = " ".join(map(str, pair))
+        marked = True
+    return marked
+
+
 def _layout_rows(original: str, lines: list[dict], tables: list[list[list[dict]]] | None = None) -> str:
     if not isinstance(lines, list) or len(lines) < 9:
         return original
@@ -1089,6 +1239,8 @@ def _layout_rows(original: str, lines: list[dict], tables: list[list[list[dict]]
         # Show gaps explicitly so a missing value cannot shift its neighbors under another heading.
         sparse = any(1 < len(row) < len(rows[0]) for row in rows)
         values = [[cell["text"] for cell in row] for row in table]
+        for n, (col, mark) in _quantity_marks(table).items():
+            values[n][col] = f"{values[n][col]} {mark}".strip()
         rendered[min(positions)] = "\n".join(
             _row_line([_table_cell(value) for value in row]) if sparse and len(row) > 1 else " ".join(row)
             for row in values
@@ -1105,7 +1257,10 @@ def _layout_rows(original: str, lines: list[dict], tables: list[list[list[dict]]
                 if wide:
                     render(list(part))
 
-    if recovered or None not in rendered:
+    if recovered:
+        return original
+    marked = _mark_loose_rows(bands, rendered)
+    if None not in rendered and not marked:
         return original
     return "\n".join(text for text in rendered if text is not None)
 

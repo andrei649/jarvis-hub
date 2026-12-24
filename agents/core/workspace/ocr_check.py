@@ -74,7 +74,9 @@ def read_pdf(name: str) -> bytes:
 
 
 def _words(line: str) -> list[str]:
-    """A row as words to compare: letter case, table lines and cedillas do not count."""
+    """A row as words to compare: letter case, table lines, the reader's own marks and cedillas do not count."""
+    for mark in extract.QUANTITY_MARKS:
+        line = line.replace(mark, " ")
     line = unicodedata.normalize("NFC", re.sub(r"[|;]", " ", line.replace("\u2026", ANYTHING)))
     line = line.casefold().translate(_CEDILLAS)
     # a minus sign the engine or the typist wrote as a dash

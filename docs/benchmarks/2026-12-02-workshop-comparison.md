@@ -831,6 +831,23 @@ The missing signed quantity on the first return remained unreadable. Sixteen fur
 
 On both systems, uploading without OCR produced no searchable text. Reindexing each file with OCR made both pages searchable. Paper rolls resolved to page one and Thermal ribbon to page two. A second department could neither find nor download the documents. Authorized downloads matched the original bytes. These are four variants of one layout. Native macOS remains untested.
 
+**What the 20/32 stands for.** That score was measured on December 4. The Windows reader changed twice afterwards. [#1519](https://github.com/andrei649/jarvis-hub/pull/1519) accepted Unicode minus signs and whole-number discounts. [#1527](https://github.com/andrei649/jarvis-hub/pull/1527) added recovery of codes, words and separators. Neither recorded a new native score, so 20/32 does not describe today's code.
+
+**Unread quantities are now marked.** When the Windows engine returns nothing where the other rows have their quantity, the indexed row says so: `| Returned binder | [quantity not read] | 7,00 | 0 | -7,00 |`. A quantity that contradicts its own row, such as `1` beside `-7,00`, reads `1 [quantity and amount do not match]`. The value itself is never calculated. If the columns cannot be aligned, the engine's word order stays and the mark follows the last word before the gap. This was checked with word positions taken from the recipe above, including both extra readings without the quantity, on Linux. It has not been checked with the native engine.
+
+The mark needs evidence of a gap. A row with a single surviving figure, or a page that lost the quantity heading and all but one quantity, stays unmarked. So does a wrong digit when fewer than two other rows show that amounts follow from quantity and price. A quantity that was never printed is marked like one that was not read.
+
+To repeat the trial on Windows, in PowerShell from the hub's folder with its Python environment active:
+
+```powershell
+$env:NERVA_WORKSPACE_KILLABLE_EXTRACTION = "1"
+$env:NERVA_WORKSPACE_OCR = "1"
+$env:NERVA_WORKSPACE_OCR_LANG = "eng"
+python scripts/ocr_returns_trial.py --out "$env:TEMP\returns" --score
+```
+
+It draws the four PDFs from the recipe, reads them as an upload is read, then prints the exact rows out of 32 and the rows with a missing or wrong quantity and no mark. The recipe above does not name every description, so the new files differ from those of December 4 and the two scores are not strictly comparable.
+
 ## Tool access after reopening
 
 On December 4 a disposable local MCP process advertised a lookup and a write. Nerva listed the server's read-only declaration for lookup. A request for the write was refused before dispatch. The fixture then removed the write. Refresh reported one removal and one unchanged tool. A direct request for the removed name also failed. The local process recorded only the two deliberate lookups, one before reopening and one afterward.

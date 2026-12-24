@@ -833,6 +833,9 @@ headers; `FakeEngine(reply=..., *, stream=True, fail=None, delay=0, …)` (keywo
   locally installed `pypdfium2`, `pytesseract` and Tesseract for pages without a text layer.
   On scans with detached numeric columns and an extra final total, Workspace checks word positions
   across Tesseract layouts before joining rows. Ambiguous readings retain their original text.
+  The Windows reader marks a quantity it did not read as `[quantity not read]` in the indexed text, and
+  one that contradicts its row as `[quantity and amount do not match]`; it never calculates the value.
+  A gap it cannot place stays unmarked ([limits](../benchmarks/2026-12-02-workshop-comparison.md#discounts-and-returns-on-two-pages)).
   Verify amounts against the page. See the [invoice trials](../benchmarks/2026-12-02-workshop-comparison.md#recovering-invoice-rows-with-a-final-total).
   The child runs OpenBLAS and OpenMP with one thread each within its address-space limit
   (`OMP_THREAD_LIMIT`, because Tesseract sets its own number of OpenMP threads). Missing

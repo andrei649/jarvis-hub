@@ -432,8 +432,11 @@ memorie. O singură pagină fără text lizibil, chiar și una goală, face tot 
 Imaginile (JPG, PNG, TIFF) nu se încarcă; salvați-le întâi ca PDF.
 
 > **Verificați cifrele pe pagina originală.** OCR-ul poate pierde o virgulă, un minus sau un rând și
-> poate confunda litere cu cifre, fără niciun semn în document. Nu folosiți o sumă, o cantitate sau un cod
-> citit dintr-o scanare fără să deschideți originalul. Documentul și fiecare citare din el poartă rândul
+> poate confunda litere cu cifre, de obicei fără niciun semn în document. Pe un server Windows, o
+> cantitate necitită dintr-un tabel apare în text ca `[quantity not read]`, iar una care nu se potrivește
+> cu suma rândului ca `[quantity and amount do not match]`; un rând fără semn poate fi totuși greșit.
+> Nu folosiți o sumă, o cantitate sau un cod citit dintr-o scanare fără să deschideți originalul.
+> Documentul și fiecare citare din el poartă rândul
 > „Citit dintr-o scanare. Verifică cifrele pe pagină.”, și în exporturile și emailurile rapoartelor.
 > El spune că textul vine dintr-o scanare, nu că o cifră anume este greșită.
 
