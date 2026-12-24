@@ -94,6 +94,19 @@ def test_an_excluded_skill_is_not_installed_from_the_catalog(owner, slug):  # no
     assert not (owner.home / slug).exists()
 
 
+def test_the_upstream_pdf_skill_stays_outside_both_imports(owner, monkeypatch):  # noqa: F811
+    """Nerva's own Workspace reads and cites PDF scans (tests/test_workspace_ocr.py)."""
+    monkeypatch.setattr(owner.orch.skill_importer, "import_from_hermes",
+                        lambda *_a, **_k: pytest.fail("the network was asked"), raising=False)
+    for source, status, words in (("hermes-catalog", 422, "carries code, which the catalog does not install"),
+                                  ("hermes", 404, "not found in hermes")):
+        reply = owner.client.post("/skills/import", json={"source": source, "skill": "pdf"}, headers=ADMIN)
+        assert (reply.status_code, words in reply.json()["error"]) == (status, True), reply.text
+    assert not (owner.home / "pdf").exists()
+    assert hermes_catalog.decision("pdf")[0] == "excluded"
+    assert not (VENDOR / CATALOG["pdf"]["path"]).exists()
+
+
 def test_the_remote_import_follows_the_same_decision_before_it_asks_the_network(owner, monkeypatch):  # noqa: F811
     monkeypatch.setattr(owner.orch.skill_importer, "import_from_hermes",
                         lambda *_a, **_k: pytest.fail("the network was asked"), raising=False)

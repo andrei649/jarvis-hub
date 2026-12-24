@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import signal
 import subprocess
@@ -20,9 +21,11 @@ from tests.support.workspace_fixtures import (  # noqa: F401 (ws is a fixture)
     authed,
     db,
     login,
+    make_app,
     seed_company,
     ws,
 )
+from tests.test_workspace_assistant_helpers import ask, new_conversation
 
 _FAKE_ENGINE_PATCH = (
     "from tests.support.workspace_ocr_page import fake_engine; "
@@ -996,6 +999,114 @@ def test_scanned_pdf_upload_retrieval_original_and_reindex(ws, monkeypatch):
         assert not conn.execute("SELECT 1 FROM chunks WHERE text = 'stale'").fetchone()
     finally:
         conn.close()
+
+
+@pytest.fixture
+def scans(ws, monkeypatch):
+    """A signed-in member whose scans are read page by page from ``read_as``."""
+    from fastapi.testclient import TestClient
+
+    from agents.core.routers import workspace_auth, workspace_chat, workspace_documents
+
+    _owned_script(monkeypatch, (
+        "import sys; from agents.core.workspace import extract; " + _FAKE_ENGINE_PATCH +
+        "from agents.core.workspace.extract_process import _worker; _worker()"))
+    conn = db()
+    company = seed_company(conn)
+    client = TestClient(make_app(workspace_auth.router, workspace_documents.router,
+                                 workspace_chat.router))
+    csrf = login(client, company.member_a.email)
+
+    def read_as(*pages: str) -> None:
+        monkeypatch.setenv("NERVA_TEST_OCR_PAGES", json.dumps(pages))
+
+    def cited(question: str) -> tuple[dict, dict]:
+        """Ask in a new conversation; the answer and its citation as a later visit reads them."""
+        conversation = new_conversation(client, csrf, company.dept_a)
+        asked = ask(client, csrf, conversation, question)
+        assert asked.status_code == 201, asked.text
+        read = client.get(f"/api/workspace/conversations/{conversation}").json()["messages"][-1]
+        assert read["citations"] == asked.json()["assistant_message"]["citations"]
+        [citation] = read["citations"]
+        return read, citation
+
+    yield SimpleNamespace(conn=conn, company=company, client=client, csrf=csrf, ws=ws,
+                          read_as=read_as, cited=cited)
+    conn.close()
+
+
+def test_an_answer_from_page_two_of_a_scan_cites_that_page_and_its_original(scans):
+    from agents.core.workspace import retrieval
+
+    first = "Contract de livrare. Partile stabilesc termenul de livrare la zece zile."
+    second = "Penalitatea pentru livrare cu intarziere este de 0,15% pe zi."
+    originals = {}
+    for title, pages in (("Contract scanat", (first, second)),
+                         ("Alt contract scanat", ("Contract de livrare vechi.", "Anexa fara sume."))):
+        scans.read_as(*pages)
+        data = samples.build_blank_pdf(2) + f"\n% {title}\n".encode()
+        response = upload(scans.client, scans.csrf, scans.company.dept_a, "scan.pdf", data, title=title)
+        document = response.json()
+        assert (document["status"], document["page_count"]) == ("ready", 2), response.text
+        originals[document["id"]] = (title, data)
+    contract = next(iter(originals))
+
+    question = "Ce penalitate se plateste pentru livrare cu intarziere?"
+    found = retrieval.search(scans.conn, department_ids=[scans.company.dept_a],
+                             include_company=False, query=question)
+    assert (found[0].document_id, found[0].page, found[0].text) == (contract, 2, second)
+    assert len({(hit.document_id, hit.page) for hit in found}) > 1, "other pages compete"
+
+    answer, citation = scans.cited(question)
+    assert "0,15% pe zi" in answer["content"]
+    assert (citation["document_id"], citation["title"], citation["page"], citation["excerpt"]) == (
+        contract, "Contract scanat", 2, second)
+    assert citation["chunk_id"] == found[0].chunk_id and citation["can_open"] is True
+    download = scans.client.get(f"/api/workspace/documents/{citation['document_id']}/file")
+    assert (download.status_code, download.content) == (200, originals[contract][1])
+    assert download.content != originals[max(originals)][1]
+
+
+def test_a_reindexed_invoice_scan_gives_a_products_amount_its_page_and_its_original(scans):
+    from agents.core.workspace import retrieval
+
+    # What the OCR reader returns for a checked invoice table (see the invoice tests above).
+    table = ("| Produs | Cantitate | Pret | Valoare |\n"
+             "| Hartie copiator | 10 | 25,00 | 250,00 |\n"
+             "| Toner negru | 2 | 180,50 | 361,00 |\n"
+             "Total 611,00")
+    original = samples.build_blank_pdf(2)
+    scans.read_as("Factura 104. Furnizor: Exemplu SRL.", "pagina ilizibila")
+    uploaded = upload(scans.client, scans.csrf, scans.company.dept_a, "factura.pdf", original,
+                      title="Factura 104").json()
+    assert (uploaded["status"], uploaded["page_count"]) == ("ready", 2)
+
+    def search(product: str):
+        return retrieval.search(scans.conn, department_ids=[scans.company.dept_a],
+                                include_company=False, query=product)
+
+    assert search("toner") == []
+    scans.read_as("Factura 104. Furnizor: Exemplu SRL.", table)
+    reindexed = scans.client.post(f"/api/workspace/documents/{uploaded['id']}/reindex",
+                                  headers=authed(scans.client, scans.csrf)).json()
+    assert (reindexed["id"], reindexed["status"], reindexed["page_count"]) == (
+        uploaded["id"], "ready", 2)
+
+    for product, row in (("toner", "| Toner negru | 2 | 180,50 | 361,00 |"),
+                         ("hartie", "| Hartie copiator | 10 | 25,00 | 250,00 |")):
+        [hit] = search(product)
+        assert (hit.document_id, hit.page) == (uploaded["id"], 2)
+        assert row in hit.text.splitlines(), "the amount stays on its product's row"
+
+    _, citation = scans.cited("Care este valoarea pentru toner negru?")
+    assert "| Toner negru | 2 | 180,50 | 361,00 |" in scans.ws.engine.calls[-1]["prompt"]
+    assert (citation["document_id"], citation["title"], citation["page"]) == (
+        uploaded["id"], "Factura 104", 2)
+    assert "| Toner negru | 2 | 180,50 | 361,00 |" in citation["excerpt"]
+    assert citation["can_open"] is True
+    download = scans.client.get(f"/api/workspace/documents/{citation['document_id']}/file")
+    assert (download.status_code, download.content) == (200, original)
+    assert download.headers["content-type"].startswith("application/pdf")
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="reads /proc")
