@@ -1061,5 +1061,20 @@
   "POST /api/kg/entities/merge": "admin",
   "POST /api/kg/facts/proposals/{proposal_id}/decide": "admin",
   "POST /api/kg/facts/{fact_id}/feedback": "admin",
-  "POST /api/kg/facts/{fact_id}/retract": "admin"
+  "POST /api/kg/facts/{fact_id}/retract": "admin",
+  "GET /api/admin/llm/builtin-models": "admin",
+  "GET /api/gateways/ssh-hosts": "admin",
+  "GET /api/gateways/updates": "admin",
+  "GET /api/model/auxiliary": "admin",
+  "GET /sessions/deleted": "admin",
+  "POST /api/gateways/updates": "admin",
+  "POST /api/gateways/{gateway_id}/start": "admin",
+  "POST /api/gateways/{gateway_id}/update": "admin",
+  "POST /api/gateways/{gateway_id}/update/check": "admin",
+  "POST /api/gateways/{gateway_id}/update/follow": "admin",
+  "POST /sessions/deleted/{set_id}/restore": "admin",
+  "POST /sessions/prune": "admin",
+  "POST /sessions/prune/review": "admin",
+  "PUT /api/admin/llm/builtin-models": "admin",
+  "PUT /api/model/auxiliary": "admin"
 }
