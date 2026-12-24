@@ -94,8 +94,8 @@ _DATE = re.compile(
 _LONGEST_NAME = 4096  # a path is no longer on Linux, and the time to judge one stays small
 
 _SECRET_WORDS = (
-    r"(?:key|token|passw(?:or)?d|pwd|passphrase|passcode|passkey|secret|credential|licen[cs]e|recovery|mnemonic"
-    r"|parol[a\u0103]|psk)s?")
+    r"(?:key|token|passw(?:or)?d|pwd|passphrase|passcode|passkey|secret|credential|licen[cs]e"  # nosec B105 - detection regex, not a secret
+    r"|recovery|mnemonic|parol[a\u0103]|psk)s?")
 _NAMES_A_SECRET = re.compile(_SECRET_WORDS + r"$|codes$", re.IGNORECASE)
 # Between such a word and its value: quotes, escaped or not, brackets, Markdown marks, arrows. Not "/",
 # "." or "~", which begin a path.
