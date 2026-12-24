@@ -4878,8 +4878,8 @@
    ],
    "namespace": "hub",
    "type": "text",
-   "default": "Europe/Bucharest",
-   "default_rule": "",
+   "default": null,
+   "default_rule": "computed: the owner's time zone, the setting general.timezone",
    "default_varies": false,
    "applies": {
     "feature": "Calendar skill",
@@ -9349,25 +9349,6 @@
    "purpose": "In a Telegram group, answer only when @mentioned or replied to (1, the default).",
    "required_when": "",
    "doc": ".env.example"
-  },
-  "TZ": {
-   "aliases": [],
-   "namespace": "other",
-   "type": "text",
-   "default": null,
-   "default_rule": "computed: the time zone of the operating system",
-   "default_varies": false,
-   "applies": {
-    "feature": "Dates in the prompt",
-    "when": "always",
-    "platform": "any",
-    "takes_effect": "after a restart of the hub",
-    "set_in": "a .env file or the process environment"
-   },
-   "section": "",
-   "purpose": "Time zone (an IANA name) in which the model is told the date and time.",
-   "required_when": "",
-   "doc": "scripts/gen_env_registry.py"
   },
   "UPSTAGE_API_KEY": {
    "aliases": [],

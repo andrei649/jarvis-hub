@@ -1163,5 +1163,13 @@
   "POST /api/models/local/measure": "admin",
   "POST /api/permissions/command-rules": "admin",
   "PUT /api/admin/agents/{agent_id}/picture": "admin",
-  "PUT /api/sync/used-skills": "admin"
+  "PUT /api/sync/used-skills": "admin",
+  "DELETE /api/security/guest-credentials": "admin",
+  "GET /chat/held": "user",
+  "POST /api/admin/integrations/{entry_id}/try": "admin",
+  "POST /api/skills/marketplace/zip-preview": "admin",
+  "POST /chat/held": "user",
+  "POST /chat/held/resume": "user",
+  "POST /chat/held/{held_id}/drop": "user",
+  "PUT /api/security/guest-credentials": "admin"
 }
