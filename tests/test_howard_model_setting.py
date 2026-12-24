@@ -203,3 +203,42 @@ async def test_a_comparison_and_a_scheduled_job_say_it_too(rig, tmp_path):
     message, = sent
     assert message.startswith("answer from gemma3:12b") and HOWARD_OLLAMA_MODEL in message
     assert HOWARD_OLLAMA_MODEL not in kept             # the saved output is the answer alone
+
+
+@pytest.mark.parametrize("main_server", ["ollama", "lm-studio"])
+async def test_a_job_pinned_to_ollama_alone_names_the_model_that_really_answered(rig, tmp_path, monkeypatch, main_server):
+    answers = "gemma3:12b"
+    if main_server == "lm-studio":          # Howard's stand-in there is not what the pin leads to
+        class Elsewhere:
+            async def aclose(self):
+                pass
+
+            def __getattr__(self, name):
+                raise AssertionError(f"the job pinned to Ollama reached LM Studio ({name})")
+
+        monkeypatch.setattr(rig.router, "_backend_name", "lm-studio")
+        monkeypatch.setattr(rig.router, "_backend", Elsewhere())
+        monkeypatch.setattr(rig.router, "_served_models", {"big-local"})
+        monkeypatch.setattr(rig.router, "_local_model", "big-local")
+        monkeypatch.setattr(rig.router._ollama_backend, "context_window", lambda model=None: 8192)
+        answers = "qwen3:8b"
+    sent = []
+
+    async def deliver(text, _channel, **_kw):
+        sent.append(text)
+        return "telegram"
+
+    runner = JobRunner(JobStore(tmp_path / "jobs.db"), orch=rig.orch, scheduler=lambda: None, quiet=lambda: False)
+    runner._deliver = deliver
+    job = runner.store.create(name="boats", schedule_text="every day at 9:00", options={"provider": "ollama"},
+                              action={"type": "ask", "agent": "howard", "prompt": "Boats?"})
+    await runner._ask(job, job.action)
+    message = sent.pop()
+    assert message.startswith(f"answer from {answers}")
+    assert f"{HOWARD_OLLAMA_MODEL} is not installed" in message and f"The local model {answers} was used" in message
+    # His own, installed since the list was last read, answers this run, with nothing to add.
+    rig.ollama.installed.append(f"{HOWARD_OLLAMA_MODEL}:latest")
+    monkeypatch.setattr(rig.router._ollama_backend, "context_window", lambda model=None: 8192)
+    rig.router._ollama_listed_at -= 60
+    await runner._ask(job, job.action)
+    assert sent.pop() == f"answer from {HOWARD_OLLAMA_MODEL}:latest"

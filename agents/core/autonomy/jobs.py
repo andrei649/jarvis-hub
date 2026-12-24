@@ -2694,6 +2694,7 @@ class JobRunner:
         if not callable(detailed) and not callable(process):
             raise RuntimeError("no model path is available for ask jobs")
         from ..job_toolsets import toolset_scope
+        from ..llm.howard_model import refresh_for
         from ..llm.job_selection import SelectionError, selection_scope
         from ..llm.request_context import job_reasoning_scope
         from ..session_runtime import surface_scope
@@ -2708,6 +2709,7 @@ class JobRunner:
                 router = getattr(self._orch, "llm_router", None)
                 if not callable(getattr(router, "select_backend", None)):
                     raise SelectionError("job pins require the governed model router")
+                await refresh_for(router, [agent])     # before the pin resolves: it may not change later
                 with surface_scope("job"):   # H260: the agent's switch for jobs, not the general one
                     router.select_backend(agent, prompt)
             call_args = {"agent": agent, "channel": "job"}
@@ -2735,10 +2737,13 @@ class JobRunner:
         summary = reply[:MAX_TEXT]
         if action.get("deliver", True):
             message = reply
-            if agent == "howard" and selection is None:
-                # A job has no note line beside its reply, so the message carries it.
+            if agent == "howard" and not job.options.get("model"):
+                # A job has no note line beside its reply, so the message carries it. A pin
+                # that names only a provider leaves the model open, so the note names the
+                # one the pin led to.
                 note = getattr(getattr(self._orch, "llm_router", None), "howard_note", None)
-                if callable(note) and (text := note()):
+                resolved = selection.lifetime.resolved if selection is not None else None
+                if callable(note) and (text := note(resolved[1] if resolved else "")):
                     message = f"{reply}\n\nℹ {text}"
             delivered = await self._deliver(message, None, job=job, urgent=action.get("urgent") is True)
             summary = f"[{delivered}] {summary}"[:MAX_TEXT]

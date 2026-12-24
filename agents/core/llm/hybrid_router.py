@@ -1239,10 +1239,11 @@ class HybridRouter(LLMRouter):
             "start Ollama or LM Studio; cloud fallback is forbidden"
         )
 
-    def howard_note(self) -> str:
-        """What to tell the owner under Howard's answer: "" while his own model writes it."""
+    def howard_note(self, answered: str = "") -> str:
+        """What to tell the owner under Howard's answer: "" while his own model writes it.
+        *answered* is the model that wrote it, when a job's provider pin decided that."""
         chosen, why = self._howard_choice()
-        return howard_model.note(self._howard_model, why, chosen[1]) if chosen is not None and why else ""
+        return howard_model.note(self._howard_model, why, answered or chosen[1]) if chosen is not None and why else ""
 
     def _say_howard_note(self, model: str) -> None:
         """Put the note beside the reply, unless a job's own pin chose *model*."""
