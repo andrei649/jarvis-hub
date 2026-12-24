@@ -96,7 +96,8 @@ leaves. `_claim` moves the donor's cursor and writes `sending` to `nerva_board_u
 the cursor back only after a refusal that proves non-delivery and waits longer each time (up to an hour). A pass
 holds `nerva-host-updates.dispatch.lock`, so a `sending` it finds belongs to a dead hub: it becomes `unknown` and is
 not sent again. The donor's wake modes (`notify+wake`, `wake`) are refused. Subscriptions of cards that were done or
-blocked for 30 days are removed once a day.
+blocked for 30 days are removed once a day. The row of a card in `nerva_board_updates` goes with its subscription
+or with the card (`notifier.forget`).
 
 A dispatch pass has four phases: reclaim, wake, promote, propose. The first three are
 `KanbanDispatcher.watch()`: every board, off the event loop, whenever `llm.kanban` is on, whatever

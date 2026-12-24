@@ -491,6 +491,8 @@ def _board_subscriptions(root: Path, report: Report) -> None:
         with _database(path) as conn:
             if conn is not None and _has(conn, "kanban_notify_subs"):
                 gone += conn.execute("DELETE FROM kanban_notify_subs").rowcount
+                if _has(conn, "nerva_board_updates"):
+                    conn.execute("DELETE FROM nerva_board_updates")
     if gone:
         report.left_out.append(_count(gone, "board card's updates", "board cards' updates") + " to the owner's chat")
 

@@ -138,6 +138,7 @@ with contextlib.closing(sqlite3.connect(root / "work_runs.db")) as conn:
     conn.execute("INSERT INTO runs (id, goal_id, title, status, approved_by, budget, started_at, updated_at, "
                  "deadline_at, fingerprint) VALUES ('r1','g1','Run','working','owner','{}',1,1,9e9,'f')")
     conn.commit()
+from agents.core.kanban import notifier
 from agents.core.kanban.context import KanbanContext, kanban_scope
 from agents.core.kanban.upstream import kanban_db as kb
 with kanban_scope(KanbanContext(root / "kanban", "owner", can_mutate=True)):
@@ -145,6 +146,10 @@ with kanban_scope(KanbanContext(root / "kanban", "owner", can_mutate=True)):
     for board in ("default", "work"):
         with kb.connect_closing(board=board) as conn:
             kb.add_notify_sub(conn, task_id=kb.create_task(conn, title="Card", assignee="jarvis"), platform="telegram", chat_id="home")
+            notifier._initialize(conn)
+            with kb.write_txn(conn):
+                conn.execute("INSERT INTO nerva_board_updates (task_id, chat, state, event_id, at) "
+                             "SELECT task_id, chat_id, 'waiting', 1, 1 FROM kanban_notify_subs")
 souls = root / "souls" / "stark"
 souls.mkdir(parents=True)
 (souls / "HEARTBEAT.local.md").write_text("---\\nagent: stark\\ncadence: interval:3600\\n---\\nMine\\n", encoding="utf-8")
@@ -271,6 +276,8 @@ def test_no_channel_key_or_owner_chat_is_in_the_clone_and_the_rest_is(made):
 
 def test_nothing_queued_in_the_original_is_open_in_the_clone(made):
     root = made.root("trial")
+    for board in ("kanban/kanban.db", "kanban/kanban/boards/work/kanban.db"):
+        assert not _rows(root, board, "SELECT task_id FROM kanban_notify_subs UNION SELECT task_id FROM nerva_board_updates")
     assert _rows(root, "autonomy/jobs.db", "SELECT count(*) FROM job_held") == [(0,)]
     assert _rows(root, "autonomy/jobs.db", "SELECT status, reason FROM job_requests") == [("cancelled", REASON)]
     assert _rows(root, "autonomy.db", "SELECT DISTINCT status, decision FROM tasks") == [("rejected", REASON)]

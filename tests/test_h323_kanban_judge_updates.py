@@ -16,7 +16,7 @@ import pytest
 
 from agents.core import autonomy_coordinator
 from agents.core.autonomy.jobs import quiet_hour
-from agents.core.channels import outbound_safety, send_rate_limit
+from agents.core.channels import base, outbound_safety, send_rate_limit
 from agents.core.channels.telegram import TelegramChannel
 from agents.core.commands import Principal
 from agents.core.kanban import judge, notifier
@@ -44,6 +44,7 @@ class Desk(House):
         monkeypatch.setattr(send_rate_limit, "allow_send", lambda *_: True)
         monkeypatch.setattr(notifier, "quiet", lambda _orch: self.night)
         self.night = False
+        monkeypatch.setattr(base, "_resend_pause", lambda _seconds: asyncio.sleep(0))
         self.settings["autonomy.owner_chat_id"] = "4242"
         self.orch.action_audit = None
 
@@ -441,7 +442,8 @@ async def test_an_update_that_did_not_arrive_is_sent_again_and_one_that_may_have
     lost, maybe = await desk.add("lost line"), await desk.add("slow line")
     for tid in (lost, maybe):
         await desk.subscribe(tid)
-    desk.line = [httpx.ConnectError("refused")]
+    # The adapter tries again by itself first; this line stays down for longer than that.
+    desk.line = [httpx.ConnectError("refused")] * (len(base.RESEND_AFTER_S) + 1)
     await desk.says("complete", lost, "--summary", "one")
     assert await desk.updates() == [], "it waits before it tries again"
     last, = (await desk.client.get("/api/kanban/home-channels", params={"task_id": lost})).json()["updates"]
@@ -456,6 +458,23 @@ async def test_an_update_that_did_not_arrive_is_sent_again_and_one_that_may_have
     desk.rows("UPDATE nerva_board_updates SET next_at = 0")
     assert await desk.updates() == []
     assert "may not have arrived; it is not sent again" in await desk.says("notify-list", maybe)
+
+
+@pytest.mark.parametrize("gone", ["deleted", "settled for a month"])
+async def test_a_card_that_is_gone_leaves_nothing_of_its_updates(desk, gone):
+    kept, tid = await desk.add("stays"), await desk.add("goes")
+    for card in (kept, tid):
+        await desk.subscribe(card)
+        await desk.says("complete", card, "--summary", "x")
+    assert len(await desk.updates()) == 2
+    if gone == "deleted":
+        assert (await desk.client.delete(f"/api/kanban/tasks/{tid}", params={"board": "default"})).status_code == 200
+    else:
+        desk.rows(f"UPDATE task_events SET created_at = created_at - 40 * 86400 WHERE task_id = '{tid}'")
+        desk.restart()                                                          # the daily purge is due again
+        assert await desk.updates() == []
+    for table in ("kanban_notify_subs", "nerva_board_updates"):
+        assert [row["task_id"] for row in desk.rows(f"SELECT task_id FROM {table}")] == [kept], table
 
 
 async def test_a_hub_killed_while_it_sends_does_not_say_it_twice_and_says_that_it_does_not_know(desk):

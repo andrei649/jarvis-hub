@@ -113,12 +113,28 @@ def unsubscribe(orch, conn: sqlite3.Connection, task_id: str, platform: str = PL
     return kbn.remove_notify_sub(conn, task_id=task_id, platform=PLATFORM, chat_id=name)
 
 
+def forget(conn, task_id: str | None = None) -> None:
+    """Inside the caller's transaction: drop how the last update of a deleted card ended, or, without a
+    card, of every subscription that is no longer there."""
+    if not _made(conn):
+        return
+    if task_id is not None:
+        conn.execute(f"DELETE FROM {_TABLE} WHERE task_id = ?", (task_id,))  # nosec B608 - fixed name
+        return
+    conn.execute(f"DELETE FROM {_TABLE} WHERE NOT EXISTS (SELECT 1 FROM kanban_notify_subs s "  # nosec B608
+                 f"WHERE s.task_id = {_TABLE}.task_id AND s.chat_id = {_TABLE}.chat AND s.platform = ?)", (PLATFORM,))
+
+
+def _made(conn) -> bool:
+    return conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (_TABLE,)).fetchone() is not None
+
+
 def _subs(conn, task_id: str | None = None) -> list[dict]:
     return [sub for sub in kbn.list_notify_subs(conn, task_id) if sub["platform"] == PLATFORM]
 
 
 def _last(conn, task_id: str, chat: str) -> dict | None:
-    if conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (_TABLE,)).fetchone() is None:
+    if not _made(conn):
         return None
     row = conn.execute(f"SELECT state, reason, at FROM {_TABLE} WHERE task_id = ? AND chat = ?",  # nosec B608
                        (task_id, chat)).fetchone()
@@ -192,7 +208,7 @@ def command(orch, args) -> int:
 
 
 def _initialize(conn) -> None:
-    if conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (_TABLE,)).fetchone() is None:
+    if not _made(conn):
         with kb.write_txn(conn):
             conn.execute(f"CREATE TABLE IF NOT EXISTS {_TABLE} (task_id TEXT NOT NULL, chat TEXT NOT NULL, "
                          "state TEXT NOT NULL, event_id INTEGER NOT NULL, tries INTEGER NOT NULL DEFAULT 0, "
@@ -264,6 +280,8 @@ class BoardUpdates:
                 now = int(time.time())
                 if purge:
                     kbn.purge_stale_done_notify_subs(conn)
+                    with kb.write_txn(conn):
+                        forget(conn)
                 with kb.write_txn(conn):          # this pass holds the lock, so whoever was sending is gone
                     conn.execute(f"UPDATE {_TABLE} SET state = 'unknown', reason = 'the hub stopped while it was "  # nosec B608
                                  "sending', at = ? WHERE state = 'sending'", (now,))
