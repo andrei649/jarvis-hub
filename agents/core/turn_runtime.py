@@ -524,7 +524,10 @@ async def _trim_transcripts(orch: Any) -> int:
     warm = sorted((conversation.last_used.get(sid, 0.0), sid) for sid in conversation.sessions)
     excess = len(warm) - WARM_SESSION_LIMIT
     min_idle = {0: math.inf, 1: WARM_IDLE_SECONDS}.get(level, 0.0)
-    in_use = {orch.__dict__.get("_session_id_default"), conversation.current_session_id}
+    # The chat that spoke last is the likeliest to speak next.
+    spoke = {sid: at for sid, at in orch.__dict__.get("_turn_finished_at", {}).items() if sid in conversation.sessions}
+    in_use = {orch.__dict__.get("_session_id_default"), conversation.current_session_id,
+              max(spoke, key=spoke.__getitem__, default=None)}
     evicted = 0
     for used, sid in warm:
         if sid in in_use or (excess - evicted <= 0 and now - used < min_idle):

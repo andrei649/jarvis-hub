@@ -38,7 +38,7 @@ from __future__ import annotations
 import logging
 import secrets
 import sqlite3
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Collection, Iterator
 from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from datetime import UTC, datetime, timedelta
@@ -517,35 +517,75 @@ def public_session(session_id: Any) -> bool:
     return str(session_id or "").startswith(("ch_widget_", "ch_webhook_", "ch_mcp_"))
 
 
+class OutsideRefused(RuntimeError):
+    """The hub did not start this caller's turn. str() of it is what the hub says instead."""
+
+
 @asynccontextmanager
-async def outside_session(orch: Any, *, channel: str, who: str) -> AsyncIterator[str]:
+async def outside_session(orch: Any, *, channel: str, who: str, beside: bool = False,
+                          one_turn: bool = True) -> AsyncIterator[str]:
     """Run what is inside on the own kept conversation of a caller who is not the owner: every
     turn in it, however many and however they are started, reads and writes that one, and the
     owner's stays where it was. *who* names the caller inside the door (a webhook's id, a
-    visitor's own id)."""
-    from . import orchestrator as runtime
-    from .channels.session import SessionSource, build_session_key
+    visitor's own id).
 
-    sid = build_session_key(SessionSource(channel=channel, client_id=who))
+    What is inside is one turn, which the caller's next message waits for; it takes one of the
+    hub's places, and without one it never starts (:class:`OutsideRefused`). Not with
+    *one_turn* off (a workflow): there every step is a turn that takes its own place (H061).
+    With *beside* a caller that is a program (a webhook) does not wait for itself: while one
+    delivery is answered, the next gets a conversation next to it."""
+    from . import orchestrator as runtime
+    from .turn_runtime import refusal_reply
+
     memory = getattr(orch, "memory", None)
     lease = getattr(orch, "turn_lease", None)
+    kept = callable(lease) and getattr(memory, "conversation", None) is not None
+    taken = vars(orch).setdefault("_outside_now", set()) if kept else set()
+    sid = _own_conversation(channel, who, taken if beside else ())
+    first = sid not in taken
+    taken.add(sid)
     outside = _outside.set(channel)
     session, shared = runtime._active_session.set(sid), runtime._session_is_shared.set(False)
     try:
-        if not callable(lease) or getattr(memory, "conversation", None) is None:
+        if not kept:
             yield sid                            # a stand-in hub without session memory
-            return
-        async with lease(sid) as acquired:
-            if not acquired:
-                raise RuntimeError("this caller's previous message is still being answered")
-            if not await memory.resume_session(sid):
-                await memory.new_session(sid)
-            await _back_in_the_list(orch, sid)
+        elif one_turn:
+            async with lease(sid) as acquired:
+                if not acquired:
+                    raise OutsideRefused(refusal_reply(runtime.TURN_BUSY_REPLY))
+                await _opened(orch, sid)
+                yield sid
+        else:
+            async with lease(sid, max_wait=_OPENING_SECONDS) as acquired:     # no answer, so no place
+                if acquired:                     # else a turn is running on it, and it is open
+                    await _opened(orch, sid)
             yield sid
     finally:
         runtime._session_is_shared.reset(shared)
         runtime._active_session.reset(session)
         _outside.reset(outside)
+        if first:
+            taken.discard(sid)
+
+
+#: How many conversations one webhook has at most (:func:`_own_conversation`), and how long a
+#: workflow waits to open one that somebody is speaking in.
+_SIDE_BY_SIDE, _OPENING_SECONDS = 8, 5.0
+
+
+def _own_conversation(channel: str, who: str, taken: Collection[str]) -> str:
+    """The caller's conversation, or the first one next to it that nothing runs in."""
+    from .channels.session import SessionSource, build_session_key
+
+    mine = [build_session_key(SessionSource(channel=channel, client_id=who if not n else f"{who} beside {n}"))
+            for n in range(_SIDE_BY_SIDE if taken else 1)]
+    return next((sid for sid in mine if sid not in taken), mine[0])
+
+
+async def _opened(orch: Any, sid: str) -> None:
+    if not await orch.memory.resume_session(sid):
+        await orch.memory.new_session(sid)
+    await _back_in_the_list(orch, sid)
 
 
 async def _back_in_the_list(orch: Any, sid: str) -> None:
@@ -557,14 +597,20 @@ async def _back_in_the_list(orch: Any, sid: str) -> None:
         await asyncio.to_thread(reopen, sid)
 
 
-async def outside_turn(orch: Any, text: str, *, channel: str, who: str, **kwargs) -> str:
+async def outside_turn(orch: Any, text: str, *, channel: str, who: str, beside: bool = False, **kwargs) -> str:
     """One turn from a door that is not the owner's, on that caller's own conversation
-    (:func:`outside_session`): it never reads the owner's, and nothing it says lands there."""
-    async with outside_session(orch, channel=channel, who=who) as sid:
-        return await orch.handle_input(text, channel=channel, session_id=sid, **kwargs)
+    (:func:`outside_session`): it never reads the owner's, and nothing it says lands there.
+    A turn the hub had no place for, or ended because it stood still, answers with that."""
+    from .turn_runtime import TurnStopped
+
+    try:
+        async with outside_session(orch, channel=channel, who=who, beside=beside) as sid:
+            return await orch.handle_input(text, channel=channel, session_id=sid, **kwargs)
+    except (OutsideRefused, TurnStopped) as exc:
+        return str(exc)
 
 
-__all__ = ["GUEST_ROWS_SQL", "INTENT_WORDS", "PUBLIC_ROWS_SQL", "SETTING", "STRANGERS_SQL", "bind_guest",
+__all__ = ["GUEST_ROWS_SQL", "INTENT_WORDS", "OutsideRefused", "PUBLIC_ROWS_SQL", "SETTING", "STRANGERS_SQL", "bind_guest",
            "bind_person", "guest_hits", "guest_may_read", "guest_turn", "idle_public", "initialize", "isolation_on",
            "kept_apart", "may_see", "may_select", "move_guest", "newest_own", "outside_session", "outside_turn", "public_door", "public_session",
            "reader_hits", "record", "request_principal", "shut_out", "signature", "speakers", "still_the_guests", "strangers_only",

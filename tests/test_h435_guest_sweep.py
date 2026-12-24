@@ -91,7 +91,7 @@ SILENT = {
     "source code and the coding sessions of the repository": """/api/codeintel/search /api/oracle/conflicts
         /api/oracle/status""",
     "the state of the guards, and a receipt of blanked fields": """/api/ops/estop /api/trust/status
-        /api/report/receipt/{audit_id} /api/security-skills/frameworks /api/security-skills/tactics
+        /api/report/receipt/{audit_id} /api/permissions/chat-edits /api/security-skills/frameworks /api/security-skills/tactics
         /api/security-skills/technique/{tid} /api/security-skills/techniques /api/security/audit/anchors
         /api/security/audit/verify /api/security/capabilities/check /api/security/governance
         /api/security/kill-switch /api/security/loop-breaker /security /security/status""",

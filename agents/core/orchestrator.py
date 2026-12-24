@@ -5421,7 +5421,8 @@ class Orchestrator:
 
         Only a conversation's own opening words name it: an internal turn (a notes
         rewrite, a workflow step, an eval) never does, nor does an inbound turn from
-        anyone but the owner on the shared session (a widget visitor, a webhook). The
+        anyone but the owner on the shared session. A website visitor's or a webhook's own
+        conversation keeps its first words: what a stranger wrote starts no model call. The
         words are the owner's own (``session_titles.own_words``), never the session notes
         or attached files a chat route composed around them."""
         from . import session_titles
@@ -5445,7 +5446,7 @@ class Orchestrator:
             if not title or not manager.set_session_title(session, title, session_titles.FIRST_WORDS):
                 return
             _TURN_NAMED.set(session)
-            generate = self._session_titler()
+            generate = None if session_access.public_session(session) else self._session_titler()
         except Exception:
             logger.warning("session title skipped", exc_info=True)
             return

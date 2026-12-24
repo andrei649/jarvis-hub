@@ -84,14 +84,18 @@ def _chat_edits_refused(reason: str, message: str, status: int = 409):
 
 @router.get("/api/permissions/chat-edits", dependencies=[Depends(user_guard)])
 async def chat_edits_state(session_id: str = ""):
-    """The timed file-edit permissions running now, the ones waiting, and this chat's offer."""
+    """The timed file-edit permissions running now, the ones waiting, and this chat's offer.
+    A guest reads that one runs and until when, not in which chat and folder of the owner's
+    (H435)."""
     from agents.core.autonomy.chat_edits import REFUSALS
+    from agents.core.session_access import without_words
 
     edits = _chat_edits()
     if edits is None or len(session_id) > 256:
         return _chat_edits_refused("unavailable", REFUSALS["unavailable"], 503)
     await edits.load(session_id)
-    return nocache_json({"ok": True, **await asyncio.to_thread(edits.state, session_id)})
+    return nocache_json({"ok": True, **without_words(
+        await asyncio.to_thread(edits.state, session_id), "session_id", "chat", "folder", "folders", "title")})
 
 
 @router.post("/api/permissions/chat-edits", dependencies=[Depends(owner_web_principal)])

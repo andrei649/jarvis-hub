@@ -50,7 +50,8 @@ class Agent:
         return None
 
     async def process(self, text, context=None, **_kwargs):
-        asked = text.rsplit("User: ", 1)[-1].strip()
+        # The request ends the prompt; "User: " stands before it only after a history (D44).
+        asked = text.rsplit("User: ", 1)[-1].rsplit("\n\n", 1)[-1].strip()
         self.prompts.append((asked, text))
         self.running += 1
         self.peak = max(self.peak, self.running)

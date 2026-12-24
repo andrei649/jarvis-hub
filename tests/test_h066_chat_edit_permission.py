@@ -486,6 +486,21 @@ def test_only_the_owner_may_ask_or_approve_and_a_guest_tier_only_reads(hub):
     assert hub.state()["active"] == []
 
 
+def test_a_guest_reads_that_a_permission_runs_but_not_in_which_chat_and_folder(hub):
+    hub.client.app.dependency_overrides.clear()          # the suite takes the user guard away; here it is the point
+    for sid, name in (("chat-a", "Where the spare key is"), ("chat-b", "The blue pot")):
+        hub.orch.checkpoints.set_session_title(sid, name, "user")
+    waiting = hub.ask("chat-b").json()["task_id"]
+    hub.allow()
+    (own,), (asked,) = hub.state()["active"], hub.state()["waiting"]
+    assert own["chat"] and own["folder"] and asked["task_id"] == waiting and asked["folder"]
+    seen = hub.client.get("/api/permissions/chat-edits", params={"session_id": "chat-a"}, headers=USER)
+    (row,) = seen.json()["active"]
+    assert row["expires_at"] == own["expires_at"] and row["minutes"] == own["minutes"]
+    for secret in (own["chat"], own["folder"], own["session_id"], asked["chat"], asked["title"]):
+        assert secret not in seen.text
+
+
 def test_a_machine_or_a_changed_card_never_grants_it(hub):
     task = hub.queue.get(hub.ask().json()["task_id"])
 

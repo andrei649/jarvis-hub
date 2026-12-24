@@ -917,6 +917,14 @@ NOT_MEMORY = {
     "agents/cli/pets.py: store",
     "agents/cli/trial.py: daily_trial",                                    # the trial's own record of results
     "agents/core/chat_wire.py: _open_wires",                               # sockets open now
+    "agents/core/creative/export_render.py: MediaCatalog(root / 'media' / 'catalog.json')",
+    "agents/core/hub_update.py: _ORDER",                                   # the order updates are read in
+    "agents/core/hub_update_apply.py: hub_update",
+    "agents/core/llm/key_pools.py: meta['removed']",                       # the numbers of keys taken out
+    "agents/core/mcp/review.py: self.manager.under_review",                # servers being looked at
+    "agents/core/room_tool_log.py: log",                                   # what tools did in a room
+    "agents/core/routers/key_pools.py: key_pools",
+    "agents/core/routers/mcp.py: watched",
     "agents/core/skills/package_scan.py: store",                           # what a scan found and what followed
     "agents/core/_blender_export_child.py: bpy.data.objects",
     "agents/core/acquisition/runtime.py: bindings",

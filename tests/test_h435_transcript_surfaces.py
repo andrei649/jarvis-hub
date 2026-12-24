@@ -6,6 +6,7 @@ doors people use: the HUD, its stream, a microphone, a phone chat, the website w
 webhook, an API key, an MCP client, the terminal, a room, a job.
 """
 
+import asyncio
 import copy
 import functools
 import json
@@ -1077,6 +1078,44 @@ async def test_each_webhook_keeps_its_own_conversation_through_a_restart(hub):
     (sid,) = holding(hub, "order 2")
     assert [text for role, text in kept(sid) if role == "user"] == ["order 1", "order 2"]
     assert holding(hub, "alert 1") != [sid]
+
+
+async def test_two_deliveries_of_a_webhook_at_once_do_not_wait_for_each_other(hub):
+    hook = hub.hooks.create("jarvis", name="Orders")
+    real, both = hub.orch.handle_input, asyncio.Barrier(2)
+
+    async def together(*args, **kwargs):
+        await asyncio.wait_for(both.wait(), 5)
+        return await real(*args, **kwargs)
+
+    hub.orch.handle_input = together
+    answers = await asyncio.gather(deliver(hub, "order 1", hook), deliver(hub, "order 2", hook))
+    hub.orch.handle_input = real
+    assert [answer["ok"] for answer in answers] == [True, True]
+    (one,), (two,) = holding(hub, "order 1"), holding(hub, "order 2")
+    assert len({one, two, HOME}) == 3
+    assert "order 1" not in hub.shown[-1]["prompt"] or "order 2" not in hub.shown[-1]["prompt"]
+    assert all({speaker for _surface, speaker in who(hub, sid)} == {"guest"} for sid in (one, two))
+    await deliver(hub, "order 3", hook)                              # alone again: the hook's own
+    assert holding(hub, "order 3") in ([one], [two])
+
+
+async def test_two_messages_of_a_visitor_are_answered_one_after_the_other(hub):
+    real, running, most = hub.orch.handle_input, [], []
+
+    async def counted(text, **kwargs):
+        running.append(text)
+        most.append(len(running))
+        await asyncio.sleep(0.05)
+        try:
+            return await real(text, **kwargs)
+        finally:
+            running.remove(text)
+
+    hub.orch.handle_input = counted
+    await asyncio.gather(visit(hub, "do you ship to Norway?"), visit(hub, "and to Sweden?"))
+    assert most == [1, 1]
+    assert holding(hub, "do you ship to Norway?") == holding(hub, "and to Sweden?")
 
 
 async def test_a_webhook_that_starts_a_workflow_keeps_to_the_hooks_own_conversation(hub):

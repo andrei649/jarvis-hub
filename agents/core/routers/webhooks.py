@@ -901,6 +901,7 @@ async def _run_delivery(orch, store, hook: dict, live: dict, hook_id: str, raw: 
     # From here every way out notes the delivery's outcome on the hook, so the detail
     # pane never shows an earlier success for a call that delivered nothing.
     channel = store.destination(live)
+    from agents.core.orchestrator import TURN_BUSY_REPLY
     from agents.core.session_access import outside_session, outside_turn
 
     # TASK-3: wrap external webhook payload text with taint provenance at ingress.
@@ -923,14 +924,15 @@ async def _run_delivery(orch, store, hook: dict, live: dict, hook_id: str, raw: 
 
     if hook["target_type"] == "agent":
         try:
-            # H435: the sender is not the owner, so each hook has a conversation of its own.
-            reply = await outside_turn(orch, tainted_text, channel="webhook", who=str(hook_id),
+            # H435: the sender is not the owner, so each hook has a conversation of its own, and
+            # one next to it for a delivery that comes while another is answered.
+            reply = await outside_turn(orch, tainted_text, channel="webhook", who=str(hook_id), beside=True,
                                        agent_override=hook["target"])
         except Exception as exc:
             # The turn did not finish: say so on the hook, and let the sender's retry run it.
             _record(store, hook_id, channel, False, f"the turn failed: {type(exc).__name__}")
             raise
-        if reply == TURN_CAPACITY_REPLY:
+        if reply in (TURN_CAPACITY_REPLY, TURN_BUSY_REPLY):
             return _hub_full(store, hook_id, channel, hook["target"])
         delivery = await _deliver(orch, store, live, reply if isinstance(reply, str) else str(reply), event,
                                   in_session=True)
@@ -965,7 +967,7 @@ async def _run_delivery(orch, store, hook: dict, live: dict, hook_id: str, raw: 
     origin_token = bind_action_origin(INBOUND_ACTION_ORIGIN)
     try:
         # H435: … and runs on the hook's own conversation, never on the one the owner has open.
-        async with outside_session(orch, channel="webhook", who=str(hook_id)):
+        async with outside_session(orch, channel="webhook", who=str(hook_id), beside=True, one_turn=False):
             result = await engine.run(pipeline, initial_input=tainted_text)
     except Exception as exc:
         _record(store, hook_id, channel, False, f"the workflow run failed: {type(exc).__name__}")
