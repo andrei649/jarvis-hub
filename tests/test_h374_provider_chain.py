@@ -731,7 +731,9 @@ async def test_two_turns_at_once_keep_their_own_chain(hub):
     assert sorted(hub.wires()) == sorted([("anthropic", CLAUDE), ("gemini", GEMINI)] * 2)
 
 
-async def test_a_guest_turn_never_reaches_an_unshared_provider_through_the_list(hub):
+async def test_a_guest_turn_never_reaches_an_unshared_provider_through_the_list(hub, monkeypatch):
+    # The hub's own guard, which puts a guest on the guests' conversation (H435).
+    monkeypatch.setattr(hub.web.app, "dependency_overrides", {})
     order(gemini_row(), claude_row())
     hub.orch.llm_router._claude_available = hub.orch.llm_router._cloud_available = False
     hub.answers = {"lm-studio": 503}

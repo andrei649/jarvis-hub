@@ -1702,10 +1702,9 @@ async def test_streamed_orchestrator_uses_agent_generation_seam_and_persists_onc
 
     orchestrator, backend, completion_calls, turns = _streamed_orchestrator_for(_SeamAgent(), monkeypatch=monkeypatch)
     emitted = []
-    on_token = emitted.append
 
     answer = await orchestrator.handle_input_stream(
-        "question", channel="web", on_token=on_token, session_id="seam-session"
+        "question", channel="web", on_token=emitted.append, session_id="seam-session"
     )
 
     assert answer == "seam answer"
@@ -1717,6 +1716,8 @@ async def test_streamed_orchestrator_uses_agent_generation_seam_and_persists_onc
     call = dict(seam_calls[0])
     meter = call.pop("usage_sink")
     assert callable(meter)
+    # What the turn shows goes through the turn's own watch (`emitted` above is what came out).
+    assert callable(call.pop("on_token"))
     window = call.pop("effective_window")
     assert window.valid and window.tokens is None
     # H671: the system prompt now carries the conversation's clock, whose second
@@ -1738,7 +1739,6 @@ async def test_streamed_orchestrator_uses_agent_generation_seam_and_persists_onc
         "wall_seconds": 120.0,
         "max_tokens": 777,
         "temperature": 0.15,
-        "on_token": on_token,
     }
     from agents.core.llm.tool_protocol import TokenUsage
 
