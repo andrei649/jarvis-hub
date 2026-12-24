@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from agents.core.env_config import env_str
-from agents.core.paths import data_path
+from agents.core.paths import data_path, profile_name
 
 from .config import ROOM_HISTORY_CAP as _HISTORY_CAP  # Q4: centralized limit
 from .persistence import JsonStore
@@ -35,6 +35,7 @@ DEFAULT_PATH = data_path("rooms.json")
 _MENTION = re.compile(r"@([A-Za-z0-9_\-]+)")
 _EVENT_LOG_CAP = max(int(_HISTORY_CAP) * 4, 500)
 _GENESIS_DIGEST = "genesis"
+_HOST_ID_CHARS = 80
 
 
 class RoomAuthorityError(Exception):
@@ -48,17 +49,21 @@ class RoomAuthorityError(Exception):
 
 
 def _default_host_id() -> str:
-    for env_name in ("JARVIS_HOST_ID", "JARVIS_DEVICE_ID"):
-        val = env_str(env_name).strip()
-        if val:
-            return val[:80]
-    try:
-        host = socket.gethostname().strip()
-        if host:
-            return host[:80]
-    except OSError:
-        pass
-    return "local-hub"
+    """The name this hub owns rooms under: ``JARVIS_HOST_ID`` as it stands, else the machine,
+    with ``/<profile>`` for a named profile. Two profiles on one computer are two owners, so
+    the profile is never what the length limit cuts."""
+    named = env_str("JARVIS_HOST_ID").strip()
+    if named:
+        return named[:_HOST_ID_CHARS]
+    machine = env_str("JARVIS_DEVICE_ID").strip()
+    if not machine:
+        try:
+            machine = socket.gethostname().strip()
+        except OSError:
+            machine = ""
+    profile = profile_name()
+    suffix = f"/{profile}" if profile else ""
+    return (machine or "local-hub")[:_HOST_ID_CHARS - len(suffix)] + suffix
 
 
 def _compute_event_digest(room_id: str, entry: dict[str, Any]) -> str:

@@ -107,7 +107,7 @@ PURPOSES = {
     "HERMES_GENERATION": "Expected generation token binding active Hermes runtime leases.",
     "HOOKS": "Enable owner-approved lifecycle event hooks (tool.before, turn.after, etc.).",
     "HOOKS_MAX_TIMEOUT_S": "Upper bound in seconds for any owner-defined hook execution.",
-    "HOST_ID": "Stable host identifier bound into runtime and checkpoint provenance records.",
+    "HOST_ID": "Name this hub owns chat rooms under, in place of the machine name and the selected profile.",
     "HUD": "Select HUD shell generation ('v2' default Ledger HUD, or legacy 'v1').",
     "INBOUND_BATCH_MAX_MS": "Maximum coalescing delay in milliseconds for rapid inbound channel bursts.",
     "INBOUND_BATCH_MS": "Debounce window in milliseconds for batching consecutive inbound messages.",

@@ -85,6 +85,20 @@ With both hubs running, `nerva -p demo status` and `nerva -p house status` disco
 
 This is a trusted-local-loopback guard against accidental cross-profile routing. The probe and command use separate connections. An unrelated listener that takes over the port between them could receive the command. Use direct local connections on a trusted machine.
 
+## Chat rooms of two profiles
+
+Chat rooms live in the profile's own data root, so a profile never lists another profile's rooms. A new room is owned by `<computer>/<profile>`, for example `desk/demo`; the default profile's rooms are owned by `<computer>` alone. `JARVIS_DEVICE_ID`, when set, stands for the computer name. `JARVIS_HOST_ID` replaces the whole name, so give each profile its own value if you set it. The room keeps the name it was created under until you take it over (`nerva rooms promote`), also after the profile is renamed.
+
+To hand a room from one running profile to another, copy its log and take it over:
+
+```text
+nerva -p demo rooms log-page ROOM_ID > page.json
+nerva -p house rooms replicate ROOM_ID < page.json
+nerva -p house rooms promote ROOM_ID --confirm
+```
+
+`promote` answers with a `fencing_proof`. Save that object as `proof.json` and give it to the old owner with `nerva -p demo rooms demote ROOM_ID < proof.json`. From then on the old owner refuses new messages in that room. The new owner refuses the old owner's later log pages at once.
+
 ## Open another profile from the desktop
 
 1. Open Nerva directly on this computer. The footer shows the active profile beside the version when runtime details are available. Choose **Profiles** or **Profiluri** in the top bar. The list requires local owner access. Open it again or select **Refresh profiles** after starting or restarting a hub.
