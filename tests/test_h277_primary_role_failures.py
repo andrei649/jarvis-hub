@@ -2,8 +2,8 @@
 real chat routes; what stays on this computer stays on it, and one role that fails leaves the others
 on their own endpoint with their own model.
 
-The eight side tasks and the approval judge are in ``test_h277_role_failures.py``, the image and video
-roles in their own files. The hub, its adapters and the two cloud providers are the ones of
+The eight side tasks and the approval judge are in ``test_h277_role_failures.py``, the image and the
+video role in ``test_h277_media_role_failures.py``. The hub, its adapters and the two cloud providers are the ones of
 ``test_h374_provider_chain.py``: real adapters over a recorded transport.
 """
 from __future__ import annotations
@@ -28,13 +28,15 @@ from tests.test_h277_role_failures import (  # noqa: F401
     answer,
     drain,
 )
+from tests.test_h277_video_analysis import rig as video_rig  # noqa: F401
+from tests.test_h277_video_provider_chain import approved_run
 from tests.test_h374_provider_chain import booted, claude_reply, gemini_reply, hub, local_reply  # noqa: F401
 from tests.test_h513_interactive_local_vision import PNG
 
 #: Both agents are strictly local. Frigga is one of the agents that use the deep model.
 ROLES = {"main": ("ultron", "first"), "deep": ("frigga", "deep-one")}
 PATHS = ("/chat", "/chat/stream")
-EYES = "http://127.0.0.1:1301"
+EYES, FILM = "http://127.0.0.1:1301", "http://127.0.0.1:1302"
 
 
 def _reasoned(sent):
@@ -112,9 +114,9 @@ async def test_a_channel_and_the_web_say_the_same_of_a_blank_answer(chat):
 # ── one role down, the others up ────────────────────────────────────────────────────
 
 class _Others:
-    """The image and the judge role, each on an endpoint of its own."""
+    """The image, the video and the judge role, each on an endpoint of its own."""
 
-    def __init__(self, chat, monkeypatch, tmp_path):
+    def __init__(self, chat, video_rig, monkeypatch, tmp_path):  # noqa: F811
         self.chat, self.seen, self.down, self.tmp = chat, [], set(), tmp_path
         monkeypatch.setenv("JARVIS_ROLE_APPROVAL_JUDGE_MODEL", JUDGE_MODEL)
         monkeypatch.setenv("JARVIS_ROLE_APPROVAL_JUDGE_BASE_URL", JUDGE_BASE)
@@ -127,6 +129,10 @@ class _Others:
                                                   transport=httpx.MockTransport(self._serve("vision", "A blue door."))), **kwargs)
 
         monkeypatch.setattr(vlm, "VLMBackend", eyes)
+        monkeypatch.setenv("JARVIS_ROLE_VIDEO_BASE_URL", FILM)
+        self.film = video_rig
+        self.film.video.model_client_factory = lambda name, **kwargs: llm_async_client(
+            name, transport=httpx.MockTransport(self._serve("video", "A cat jumps.")), **kwargs)
 
     def _serve(self, role, text):
         def handle(request):
@@ -140,6 +146,9 @@ class _Others:
             prompt="what is this?", images=["data:image/png;base64," + PNG]))
         body = json.loads(reply.body)
         return body.get("response") if reply.status_code == 200 and body.get("ok") else None
+
+    async def video(self):
+        return (await approved_run(self.film))["result"].get("analysis")
 
     async def approval_judge(self):
         router = self.chat.orch.llm_router
@@ -159,18 +168,21 @@ class _Others:
         return (await self.chat.ask(agent=ROLES[role][0]))["said"]
 
 
-@pytest.mark.parametrize("down", ["main", "deep", "vision", "approval_judge"])
-async def test_one_role_that_fails_leaves_the_others_on_their_own_endpoint(chat, monkeypatch, tmp_path, down):
-    others = _Others(chat, monkeypatch, tmp_path)
+@pytest.mark.parametrize("down", ["main", "deep", "vision", "video", "approval_judge"])
+async def test_one_role_that_fails_leaves_the_others_on_their_own_endpoint(
+        chat, video_rig, monkeypatch, tmp_path, down):  # noqa: F811
+    others = _Others(chat, video_rig, monkeypatch, tmp_path)
     others.down.add(down)
     broken = ROLES.get(down, ("", None))[1]
     chat.answers["lm-studio"] = lambda sent: httpx.Response(503) if sent.model == broken else local_reply(
         f"from {sent.model}", stream=sent.stream)
     said = {"main": await others.text("main"), "deep": await others.text("deep"),
-            "vision": await others.vision(), "approval_judge": await others.approval_judge()}
-    healthy = {"main": "from first", "deep": "from deep-one", "vision": "A blue door.", "approval_judge": 12}
+            "vision": await others.vision(), "video": await others.video(), "approval_judge": await others.approval_judge()}
+    healthy = {"main": "from first", "deep": "from deep-one", "vision": "A blue door.",
+               "video": "A cat jumps.", "approval_judge": 12}
     failed = said.pop(down)
     assert said == {role: value for role, value in healthy.items() if role != down}
     assert failed is None or "hit an error and couldn't answer" in failed
     assert [(row.provider, row.model) for row in chat.sent] == [("lm-studio", "first"), ("lm-studio", "deep-one")]
-    assert others.seen == [("vision", EYES, "eyes"), ("approval_judge", JUDGE_BASE, JUDGE_MODEL)]
+    assert others.seen == [("vision", EYES, "eyes"), ("video", FILM, "local-video"),
+                           ("approval_judge", JUDGE_BASE, JUDGE_MODEL)]
