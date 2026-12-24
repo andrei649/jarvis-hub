@@ -39,9 +39,11 @@ the thing that turns "prove value to a user" from a slogan into a number.
   "proposal_funnel": {                  // P1 diagnostic — cohort over proposals CREATED in the window
     "proposed": 4, "surfaced": 2,       // surfaced = a decision card reached the inbox (pushed)
     "accepted": 2, "rejected": 1, "pending": 1,
+    "guardian_denied": 0,               // refused by the opt-in model reviewer, not by the owner
     "surface_rate": 0.5,                // surfaced / proposed  (null if none proposed)
     "accept_rate": 0.6667               // accepted / (accepted + rejected)  (null if none resolved)
   },                                     // null if no queue
+  "guardian": { "approved": 1, "denied": 0 }, // decided by the opt-in model reviewer (H485) in the window
   "raw": { "accepted": 4, "rejected": 1, "decisions": 5, "interrupts": 2, "latency_samples": 5 }
 }
 ```
@@ -51,6 +53,11 @@ the thing that turns "prove value to a user" from a slogan into a number.
 > surfaced (policy auto-handling / not pushed), or surfaced-but-rejected (proposals not useful). It is
 > a *created-in-window cohort* (so `proposed` uses `created_at`, unlike `raw.accepted` which is
 > resolved-in-window by `updated_at`).
+
+> **`guardian` keeps the model reviewer's decisions apart from yours.** With `JARVIS_SMART_APPROVALS`
+> on, a second model can approve or deny some requests before they reach you. What it approved and
+> ran is part of `total_accepted`, like what a policy let through, and is counted again here. What it
+> denied is in no `rejected`, `reject_rate`, `decisions` or `accept_rate`: you never refused it.
 
 > **`night_shift` makes "works while you sleep" a reported number.** Of the accepted actions, how many
 > *completed* during the local night window — the headline P1 claim, now backed by a count and a share

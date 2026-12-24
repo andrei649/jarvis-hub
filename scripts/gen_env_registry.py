@@ -353,12 +353,14 @@ PURPOSES = {
                                         "in an interactive Windows session (default 60).",
     "SKILL_SIGNING_KEY": "HMAC key for skill package signatures (without it a signature is a plain content hash); "
                          "keep it off the published machine.",
-    "SMART_APPROVALS": "Smart guardian for terminal_run tasks (default off): the approval judge may approve one "
-                       "exact operation; DENY or ESCALATE keeps the owner's card.",
+    "SMART_APPROVALS": "Smart guardian for terminal commands (default off): the approval judge may approve one exact "
+                       "operation; it can also deny it, and otherwise the owner's card stays.",
     "SMART_APPROVAL_DENY": "JSON list of terminal command globs that are always denied, even with smart approvals "
                            "off; a malformed list refuses execution.",
     "SMART_APPROVAL_POLICY": "Owner-written review rules (free text, at most 4 KB) added to the smart guardian's "
                              "prompt as trusted rules; never supplied by a task or a model.",
+    "SMART_APPROVAL_TOOLS": "Which kinds of request the smart guardian may decide, as a comma-separated list: "
+                            "terminal_run (the default), file_write, file_patch; any other name switches it off.",
     "SOCIAL_LIVE": "Live social rail: approved posts, replies and DMs on X are really sent (needs the x_api_token "
                    "secret); off, a Null client defers them.",
     "TERMINAL_LOCAL_HOST": "Make the local host a terminal_run target: argv-only, working directory jailed to "

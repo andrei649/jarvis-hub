@@ -34,6 +34,7 @@ export interface NorthStarMetrics {
   proposal_funnel?: { proposed: number; surfaced: number; accepted: number; rejected: number;
                       pending: number; surface_rate: number | null; accept_rate: number | null } | null;
   interrupt_budget?: { per_day: number; remaining: number } | null;
+  guardian?: { approved: number; denied: number };
   raw?: Record<string, number>;
 }
 

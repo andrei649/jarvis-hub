@@ -104,6 +104,23 @@ describe('ObserveMode — north-star meter is live', () => {
     expect(screen.getByText('accept rate')).toBeTruthy();
   });
 
+  it('says which decisions were the guardian model\'s and not the owner\'s', async () => {
+    const answer = {
+      days: 7,
+      north_star: { accepted_per_active_user: 3, total_accepted: 3, active_users: 1 },
+      counter_metrics: { interrupt_rate_per_day: 1, reject_rate: 0, local_pct: 80, p95_latency_ms: 20 },
+      raw: { decisions: 3 },
+    };
+    mockJson({ '/api/metrics/north-star': { ...answer, guardian: { approved: 2, denied: 5 } } });
+    const { unmount } = render(<ObserveMode t={t} />);
+    await waitFor(() => expect(screen.getByText(/The guardian model, not you, approved 2 of these actions and denied 5 more/)).toBeTruthy());
+    unmount();
+    mockJson({ '/api/metrics/north-star': { ...answer, guardian: { approved: 0, denied: 0 } } });
+    render(<ObserveMode t={t} />);
+    await waitFor(() => expect(screen.getByText('7-day · live')).toBeTruthy());
+    expect(screen.queryByText(/guardian model/)).toBeNull();
+  });
+
   it('renders the proactive row honestly as "—" when those blocks are absent', async () => {
     mockJson({
       '/api/metrics/north-star': {

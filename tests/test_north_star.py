@@ -234,7 +234,7 @@ def test_proposal_funnel(q):
 
 def test_proposal_funnel_empty(q):
     f = compute_north_star(q, None, None, days=7)["proposal_funnel"]
-    assert f == {"proposed": 0, "surfaced": 0, "accepted": 0, "rejected": 0,
+    assert f == {"proposed": 0, "surfaced": 0, "accepted": 0, "rejected": 0, "guardian_denied": 0,
                  "pending": 0, "surface_rate": None, "accept_rate": None}
 
 

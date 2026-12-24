@@ -2366,6 +2366,46 @@ halt threshold. The default `None` selects eight, independently of the exact
 failure threshold of five. The owner toggle is separate from these detector
 settings and grants no tool authority.
 
+## H485 which requests the guardian model may decide (2026-12-24)
+
+With `JARVIS_SMART_APPROVALS=1` and an approval judge configured, a second, small model
+reads a request before you are asked. It answers APPROVE, DENY or ESCALATE; no answer, a
+late answer or any other word is an ESCALATE, which leaves your card where it was.
+`JARVIS_SMART_APPROVAL_TOOLS` names the kinds it may decide, separated by commas:
+
+| Kind | On when | APPROVE | DENY |
+|---|---|---|---|
+| `terminal_run` | by default | runs that one command | refuses it; in your own Telegram chat you can still allow it once |
+| `file_write`, `file_patch` | you name them | makes that one edit | keeps your card, marked as denied by the guardian |
+| anything else (a deletion, the desktop, the browser, a message, a purchase) | never | not possible | not possible |
+
+Any other name in the list switches the guardian off rather than being skipped.
+
+The model is given the whole command or the whole edit, file text included. With a judge
+that is not on this machine (`JARVIS_ROLE_APPROVAL_JUDGE_ALLOW_REMOTE`), that text leaves it.
+
+It decides the same way whoever asked: your chat, a sub-agent, a script the model runs, a
+board worker or a scheduled script while nobody is there. An approval covers one request
+and is never kept as a rule. The guardian never approves these, whatever the model says
+(a terminal command among them it can still deny):
+
+- a request that came from, or after reading, text from outside: a channel (your own
+  Telegram chat included), a webhook, a scheduled job's task action, a web page;
+- anything, while the Action Kernel is off or the approval mode is not `auto`;
+- a file that steers later runs (`AGENTS.md`, `SOUL.md`), code with a known-dangerous
+  pattern, a hidden, private or hard-linked file, a file in Nerva's own folders or straight
+  in your home folder, an edit a board worker asked for, one longer than 16 KB, and one
+  whose text reads like an instruction to a model;
+- a request one of your `JARVIS_SMART_APPROVAL_DENY` patterns names. For a file edit write
+  the pattern as `file_write /full/path*`; it is compared without regard to case.
+
+If an approval stops holding before it is used (you switched the guardian off, changed its
+rules or model, or the file changed), the request does not run and your card comes back.
+
+A guardian's decision is never written down as yours. The request says `smart_approval`
+decided it, the audit log names the model, and the metrics count it in a `guardian` figure
+of its own (`docs/METRICS.md`).
+
 ## H486 denial breaker and per-turn ceilings (2026-10-24)
 
 The consecutive-denial breaker (`JARVIS_SMART_DENIAL_BREAKER_THRESHOLD`, default
@@ -3182,6 +3222,7 @@ value Nerva cannot read does:
 | **`JARVIS_ACP_MCP_TRUST`** | Full offers the changing tools of a server an editor brings, as approval cards | Read-only | keeps the default |
 | **`JARVIS_SMART_APPROVAL_DENY`** | Each pattern is a command no reviewer may let through | None | allows less |
 | **`JARVIS_SMART_APPROVAL_POLICY`** | The text is trusted by the model that may approve commands for you | None | allows less |
+| **`JARVIS_SMART_APPROVAL_TOOLS`** | Each name is a kind of request the model reviewer may approve for you | terminal_run | allows less |
 | **`JARVIS_SMART_DENIAL_BREAKER_THRESHOLD`** | 0 stops the warning after repeated refusals | 3 | keeps the default |
 | **`JARVIS_MCP_SAMPLING_DAILY_TOKENS`** | More lets MCP servers spend more of your model's time | 20000 | keeps the default |
 | **`JARVIS_WEB_PROVIDER_TIER`** | Any lets a search go to a paid provider | Any | allows less |

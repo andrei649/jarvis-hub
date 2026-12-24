@@ -72,7 +72,7 @@ from .consent_types import (
 )
 from .decision_reasons import normalize_reason, responder_fields
 from .owner_once import OwnerOnceClaim, OwnerOnceOffer, OwnerOnceOwner
-from .smart_approvals import SmartApprovalResult
+from .smart_approvals import SmartApprovalResult, board_request, edit_args
 
 logger = logging.getLogger("jarvis.autonomy.queue")
 LEARNING_PROPOSAL_KINDS = ("prompt_optimization", "agent_promotion")
@@ -115,6 +115,7 @@ def _smart_terminal_args(task: Task) -> dict | None:
         or type(payload) is not dict
         or not {"tool", "args"} <= set(payload)
         or set(payload) - {"tool", "args", "target", "tainted", "taint_source"}
+        - ({"submission_id", "kanban_child", "labels"} if board_request(payload) else set())
         or payload.get("tool") != "terminal_run"
         or ("target" in payload and payload["target"] != "terminal_run")
     ):
@@ -150,6 +151,14 @@ def _smart_terminal_args(task: Task) -> dict | None:
     ):
         return None
     return args
+
+
+def _smart_request_args(task: Task) -> dict | None:
+    """The arguments a guardian's verdict binds: a terminal command's or a plain file edit's.
+    Only a terminal denial settles the request; a denied edit keeps the owner's card."""
+    if task.kind == "toolrpc.terminal_run":
+        return _smart_terminal_args(task)
+    return edit_args(task.kind, task.payload) if task.autonomy_level == "ask" else None
 
 
 def normalize_approval_deadline(value: str | None) -> str | None:
@@ -4544,7 +4553,7 @@ class TaskQueue:
         *,
         check: Callable[[], bool],
     ) -> tuple[dict | None, str | None]:
-        """CAS one guardian verdict onto an exact pending terminal task.
+        """CAS one guardian verdict onto an exact pending terminal command or file edit.
 
         The caller's check must read only trusted live configuration, never this
         queue. Model output cannot choose the task transition, actor or receipt.
@@ -4590,7 +4599,7 @@ class TaskQueue:
                 prior = self._conn.execute(
                     "SELECT * FROM task_smart_approvals WHERE task_id=?", (task_id,),
                 ).fetchone()
-                args = _smart_terminal_args(task) if task else None
+                args = _smart_request_args(task) if task else None
                 if (
                     task is None or task.status != TaskStatus.BLOCKED.value
                     or not approval_is_pending(task)
@@ -4680,7 +4689,7 @@ class TaskQueue:
             allowed = {"approved", "running", "done"} if allow_done else {"approved", "running"}
             if (task is None or task.status not in allowed
                     or task.decided_by != "smart_approval" or task.decision != "smart-approve"
-                    or task.human_decision is not None or _smart_terminal_args(task) is None
+                    or task.human_decision is not None or _smart_request_args(task) is None
                     or not self._smart_terminal_mediation_valid_locked(row, allow_done=allow_done)):
                 return None
             stored = self._conn.execute(
@@ -4705,7 +4714,7 @@ class TaskQueue:
                 or receipt["preapproval_sha256"] != stored["snapshot_sha256"]
                 or _SHA256_HEX.fullmatch(receipt["preapproval_sha256"]) is None
                 or receipt["approved_execution_sha256"] != expected_sha
-                or receipt["command_target_sha256"] != canonical_digest(_smart_terminal_args(task))
+                or receipt["command_target_sha256"] != canonical_digest(_smart_request_args(task))
                 or type(receipt["policy_revision"]) is not str
                 or _SHA256_HEX.fullmatch(receipt["policy_revision"]) is None
                 or type(receipt["judge_revision"]) is not str

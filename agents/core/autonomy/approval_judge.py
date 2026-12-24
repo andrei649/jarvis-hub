@@ -1,8 +1,8 @@
 """approval_judge.py — H277: a separate, small model reviews queued tool calls.
 
 The default risk score remains advisory. With trusted smart approvals enabled, an
-eligible terminal task instead gets a typed decision bound to the live policy and
-judge route. The queue applies that decision against its exact queued task.
+eligible terminal task (or a file edit, when the owner names that kind) instead gets a
+typed decision bound to the live policy and judge route. The queue applies that decision against its exact queued task.
 
 When the owner sets ``JARVIS_ROLE_APPROVAL_JUDGE_MODEL`` (unset by default: no judge), a
 tool call queued on :class:`~agents.core.autonomy.action_approvals.ActionApprovalQueue`
@@ -594,6 +594,11 @@ def _deep_tainted(obj, depth: int = 0) -> bool:
     return False
 
 
+def _from_outside(snapshot: Mapping) -> bool:
+    """Whether the request came from, or carries, text that is not the owner's."""
+    return taint.is_tainted(dict(snapshot)) or _deep_tainted(snapshot.get("args"))
+
+
 def action_is_tainted(action: Mapping) -> bool:
     """Whether a queued action carries taint: the action or its metadata is marked, a
     nested argument is, or the turn that queued it has an untrusted origin. Never raises
@@ -661,15 +666,15 @@ class ApprovalJudge:
         return True
 
     async def score(self, snapshot: Mapping, status: JudgeStatus):
-        """Return a smart terminal decision or the default advisory annotation."""
+        """Return the guardian's decision or the default advisory annotation."""
         from ..llm.job_selection import SelectionError, current_selection
-        from .smart_approvals import smart_policy, terminal_args
+        from .smart_approvals import smart_policy
 
         if current_selection() is not None:
             raise SelectionError("job model pins exclude the approval judge")
 
         policy = smart_policy(self._env)
-        if policy.enabled and terminal_args(snapshot) is not None:
+        if policy.guarded(snapshot) is not None:
             from .smart_observers import score_scope
 
             with score_scope(snapshot):
@@ -705,20 +710,22 @@ class ApprovalJudge:
             return False
 
     def smart_current(self, result, snapshot: Mapping) -> bool:
-        """An opinion still matches trusted configuration and terminal eligibility."""
-        from .smart_approvals import smart_policy, terminal_args
+        """An opinion still matches trusted configuration and the request's eligibility."""
+        from .smart_approvals import smart_policy
 
         try:
             policy = smart_policy(self._env)
-            args = terminal_args(snapshot)
-            return (args is not None and (result.verdict != "approve" or policy.permits(args["command"]))
+            request = policy.guarded(snapshot)
+            return (request is not None
+                    and (result.verdict != "approve"
+                         or (policy.permits_request(*request) and not _from_outside(snapshot)))
                     and self.smart_binding_current(result.policy_revision, result.judge_revision)
                     and self.wants(snapshot, self.status()))
         except Exception:  # noqa: BLE001 — uninspectable live state cannot authorize
             return False
 
     async def smart_score(self, snapshot: Mapping, status: JudgeStatus):
-        """Judge one eligible terminal request under trusted, revocable smart policy."""
+        """Judge one eligible request under trusted, revocable smart policy."""
         from ..llm.data_handling import DataHandlingRefused
         from ..llm.job_selection import SelectionError
         from .smart_approvals import (
@@ -727,12 +734,11 @@ class ApprovalJudge:
             judge_revision,
             parse_smart_verdict,
             smart_policy,
-            terminal_args,
         )
 
         policy = smart_policy(self._env)
-        args = terminal_args(snapshot)
-        if not policy.enabled or args is None or not status.configured or not self.wants(snapshot, status):
+        request = policy.guarded(snapshot)
+        if request is None or not status.configured or not self.wants(snapshot, status):
             return None
         target = describe_data_target(self._router, env=self._env)
         if target is None:
@@ -745,12 +751,12 @@ class ApprovalJudge:
         def request_current():
             try:
                 validity = _request_validity.get()
-                return (terminal_args(snapshot) == args
+                return (policy.guarded(snapshot) == request
                         and (validity is None or validity()))
             except Exception:  # noqa: BLE001 — a stale queued request cannot gain a decision
                 return False
 
-        if not policy.permits(args["command"]):
+        if not policy.permits_request(*request):
             denied = result("deny")
             return denied if self.smart_current(denied, snapshot) and request_current() else None
 
@@ -774,7 +780,12 @@ class ApprovalJudge:
         except Exception:  # noqa: BLE001 — no provider exception text enters the decision
             escalated = result("escalate")
             return escalated if self.smart_current(escalated, snapshot) and request_current() else None
-        answer = result(parse_smart_verdict(text))
+        verdict = parse_smart_verdict(text)
+        if verdict == "approve" and _from_outside(snapshot):
+            # The kernel lets only a person approve what text from outside asked for. An
+            # approval it refuses would close the card without the owner ever seeing it.
+            verdict = "escalate"
+        answer = result(verdict)
         return answer if self.smart_current(answer, snapshot) and request_current() else None
 
     async def _generate_text(self, snapshot: Mapping, status: JudgeStatus, *, prompt: str,

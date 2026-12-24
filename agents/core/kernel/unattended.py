@@ -8,8 +8,9 @@ definition of what a request from each door becomes:
   mode, a worker tick and the level the producer asked for never approve it. A decision
   moves it: the owner's, or that of a standing policy the owner enabled beforehand. One
   such policy decides with nobody present: with Smart approvals on
-  (``JARVIS_SMART_APPROVALS``), the approval judge can approve a terminal-command card
-  from these doors, such as a scheduled script's run, while no one is there.
+  (``JARVIS_SMART_APPROVALS``), the approval judge can approve a scheduled script's run
+  while no one is there. A job's ``task`` action carries an untrusted label, so the judge
+  can deny a terminal command from that door and never approve one.
 * ``deny`` — refused where it is made, with an audit row. Nothing is queued and nothing
   runs. The governed intake reads the label wherever the request carries it, passed by
   its caller or bound on the context, so a bound untrusted origin (``inbound``) never

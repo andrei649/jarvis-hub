@@ -1002,6 +1002,10 @@ class AutonomyCoordinator:
                          and queue.execution_fingerprint(persisted) == queue.execution_fingerprint(task)
                          and _rule_terminal_approval(persisted))
                      or (persisted.kind in {'toolrpc.file_write', 'toolrpc.file_patch'}
+                         and persisted.decision == 'smart-approve'
+                         and queue.execution_fingerprint(persisted) == queue.execution_fingerprint(task)
+                         and _smart_terminal_approved(task_id))
+                     or (persisted.kind in {'toolrpc.file_write', 'toolrpc.file_patch'}
                          and persisted.decision == 'session-grant'
                          and queue.execution_fingerprint(persisted) == queue.execution_fingerprint(task)
                          and _chat_edit_allowed(persisted)))
@@ -1836,7 +1840,16 @@ class AutonomyCoordinator:
         async def _file_mutation_review(name, task_id):
             current = getattr(self._orch, 'autonomy', None)
             edits = getattr(current, 'chat_edits', None)
-            return await edits.run_now(current, name, task_id) if edits is not None else None
+            ran = await edits.run_now(current, name, task_id) if edits is not None else None
+            if ran is not None or current is None:
+                return ran
+            from .autonomy.terminal_review import review_file_edit
+
+            spec = server._tools.get(name)
+            return await review_file_edit(
+                current, tool=name, task_id=task_id,
+                registration_is_live=lambda: (server._tools.get(name) is spec
+                                              and getattr(self._orch, 'autonomy', None) is current))
 
         register_file_tools(server, file_tools, mutation_intake=_file_mutation_intake,
                             mutation_review=_file_mutation_review)

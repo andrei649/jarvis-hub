@@ -673,8 +673,8 @@ definition lives in one place in the Action Kernel,
 The risk policy, the autonomy mode and the level a job asks for cannot approve a
 card from these doors, and no worker pass runs it unapproved. The card waits for
 your decision, with one exception you control: if you switch on Smart approvals
-(`JARVIS_SMART_APPROVALS`), the approval judge can approve a terminal command
-card from these doors, such as a scheduled script's run, while nobody is there.
+(`JARVIS_SMART_APPROVALS`), the approval judge can approve a scheduled script's run
+while nobody is there. It never approves a card from the other two doors.
 A card with a deadline expires as a denial. An approval you gave for that exact
 task still lets it run. A request that claims a scheduler label naming no door
 is refused even when it arrives during a webhook or chat turn.

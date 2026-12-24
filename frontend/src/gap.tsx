@@ -4840,9 +4840,9 @@ export function DecisionInboxPanel() {
             {consentOffer(t).categories.some(category => !category.permanent)
               && <div>Session-only warnings stay limited to this session when you choose always.</div>}
           </div>}
-          {t.judge?.advisory === false && <div role="note" aria-label="Guardian terminal verdict" style={{ margin: '4px 0 8px 12px', fontSize: 'var(--n-fs-meta)', overflowWrap: 'anywhere' }}>
+          {t.judge?.advisory === false && <div role="note" aria-label={String(t.kind).startsWith('toolrpc.file_') ? 'Guardian verdict on a file edit' : 'Guardian terminal verdict'} style={{ margin: '4px 0 8px 12px', fontSize: 'var(--n-fs-meta)', overflowWrap: 'anywhere' }}>
             <div style={{ color: 'var(--amber)' }}>
-              {t.judge.decision === 'deny' ? 'Guardian denied this command' : 'Guardian escalated this command'} · awaiting your decision
+              {t.judge.decision === 'deny' ? 'Guardian denied this' : 'Guardian escalated this'} {String(t.kind).startsWith('toolrpc.file_') ? 'file edit' : 'command'} · awaiting your decision
             </div>
             <div style={{ color: 'var(--ink-2)' }}>
               {t.judge.judge?.provider || 'unknown provider'} · {t.judge.judge?.model || 'unknown model'} · {t.judge.judge?.local ? 'local' : 'remote'}

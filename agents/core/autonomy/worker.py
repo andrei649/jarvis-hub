@@ -1598,6 +1598,28 @@ class AutonomyWorker:
             self._schedule_push(blocked)
         return True
 
+    def _recalled_from_guardian(self, task: Task) -> bool:
+        """H485 — True when the guardian approved *task* and that approval no longer holds:
+        the owner switched it off, changed its rules, its model or the approval mode, or the
+        file changed since. The request goes back to the owner's inbox and does not run."""
+        if task.decided_by != "smart_approval" and task.decision != "smart-approve":
+            return False
+        if self.smart_terminal_approved(task.id):
+            return False
+        try:
+            blocked = self.queue.transition(
+                task.id, TaskStatus.BLOCKED, decided_by="policy", decision="needs-approval",
+                expected_status=TaskStatus.APPROVED,
+            )
+        except Exception as exc:  # noqa: BLE001 — whatever refused it, the request does not run
+            logger.warning("task %s is held: the guardian's approval ended (%s)", task.id, type(exc).__name__)
+            return True
+        self._audit("autonomy.smart_approve.recalled", blocked,
+                    "the guardian's approval no longer holds — returned to the owner")
+        if blocked.attention_mode == "interrupt":
+            self._schedule_push(blocked)
+        return True
+
     def _receipt_refused(self, task: Task, result) -> dict | None:
         """H484 — the failure record for an approved task whose handler ran nothing because
         the kernel queued its action instead of honouring the approval (it honours an
@@ -1995,12 +2017,12 @@ class AutonomyWorker:
         return task
 
     async def _await_smart_notification_review(self, task: Task) -> None:
-        """Hold only an opted-in terminal card for its already scheduled review.
+        """Hold only a card the guardian may decide for its already scheduled review.
 
         Completion is not authority: the caller still reads current queue state
         before dispatch. The trusted role timeout also bounds waiting for a slot.
         """
-        from .smart_approvals import smart_policy, terminal_args
+        from .smart_approvals import smart_policy
         from .task_approval_judge import TaskApprovalJudge
 
         adapter = self.approval_judge
@@ -2012,8 +2034,8 @@ class AutonomyWorker:
             judge = adapter._judge
             status = judge.status() if judge is not None else None
             if (snapshot is None or status is None or not status.configured
-                    or not smart_policy(getattr(judge, '_env', None)).enabled
-                    or terminal_args(snapshot) is None or not judge.wants(snapshot, status)):
+                    or smart_policy(getattr(judge, '_env', None)).guarded(snapshot) is None
+                    or not judge.wants(snapshot, status)):
                 return
             await adapter.wait_for_review(task.id, snapshot['snapshot_sha256'], timeout=status.timeout)
         except Exception:
@@ -2421,7 +2443,7 @@ class AutonomyWorker:
             # own runs — the task goes back to waiting for the owner. What a human approved
             # still runs.
             if (self._recalled_by_mode(task) or self._recalled_from_chat_edits(task)
-                    or self._recalled_from_command_rule(task)):
+                    or self._recalled_from_command_rule(task) or self._recalled_from_guardian(task)):
                 held += 1
                 continue
             if self.queue.consent_task_marker(task.id):
@@ -2555,9 +2577,7 @@ class AutonomyWorker:
                     failed += 1
                     continue
                 try:
-                    if (task.kind == "toolrpc.terminal_run"
-                            and task.decided_by == "smart_approval"
-                            and task.decision == "smart-approve"):
+                    if task.decided_by == "smart_approval" and task.decision == "smart-approve":
                         result = self.queue.issue_smart_terminal_result(task, result)
                     if task.kind == "hub.restart":
                         completed = self.queue.complete_restart(task, result)

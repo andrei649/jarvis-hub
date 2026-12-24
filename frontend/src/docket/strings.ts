@@ -100,8 +100,8 @@ export const DOCKET_STRINGS = defineStrings({
     opinionRemote: 'remote',
     opinionFlagged: 'Flagged arguments may have manipulated this opinion.',
     opinionTruncated: 'Judged on a shortened copy of the request.',
-    guardianDeny: 'Guardian denied this command · awaiting your decision.',
-    guardianEscalate: 'Guardian escalated this command · awaiting your decision.',
+    guardianDeny: 'Guardian denied this request · awaiting your decision.',
+    guardianEscalate: 'Guardian escalated this request · awaiting your decision.',
     consentOffered: {
       one: 'A standing permission is offered for {n} matching request. Choose in Decisions.',
       few: 'A standing permission is offered for {n} matching requests. Choose in Decisions.',
@@ -296,8 +296,8 @@ export const DOCKET_STRINGS = defineStrings({
     opinionRemote: 'la distanță',
     opinionFlagged: 'Argumente semnalate ar fi putut manipula această opinie.',
     opinionTruncated: 'Judecată pe o copie scurtată a cererii.',
-    guardianDeny: 'Gardianul a refuzat comanda · așteaptă decizia ta.',
-    guardianEscalate: 'Gardianul a escaladat comanda · așteaptă decizia ta.',
+    guardianDeny: 'Gardianul a refuzat cererea · așteaptă decizia ta.',
+    guardianEscalate: 'Gardianul a escaladat cererea · așteaptă decizia ta.',
     consentOffered: {
       one: 'Se oferă o permisiune permanentă pentru {n} cerere potrivită. Alege în Decizii.',
       few: 'Se oferă o permisiune permanentă pentru {n} cereri potrivite. Alege în Decizii.',

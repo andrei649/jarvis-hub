@@ -275,6 +275,9 @@ function NorthStarMeter(){
         <div className="stat-card"><div className="sv">{p100(pf.surface_rate)}</div><div className="sl">surfaced / proposed</div></div>
         <div className="stat-card"><div className="sv">{p100(pf.accept_rate)}</div><div className="sl">accept rate</div></div>
       </div>
+      {has(d?.guardian) && (d.guardian.approved > 0 || d.guardian.denied > 0) && <div className="pol-note">
+        The guardian model, not you, approved {n(d.guardian.approved)} of these actions and denied {n(d.guardian.denied)} more. Its denials are not in the reject rate.
+      </div>}
     </div>
   );
 }

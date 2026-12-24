@@ -317,6 +317,8 @@ def _narrow_probes(tmp_path, folder_policy):
             {**os.environ, "JARVIS_SMART_APPROVALS": "1"}).enabled is False),
         "JARVIS_SMART_APPROVAL_POLICY": ("x" * 5000, lambda: smart_policy(
             {**os.environ, "JARVIS_SMART_APPROVALS": "1"}).enabled is False),
+        "JARVIS_SMART_APPROVAL_TOOLS": ("terminal_run,file_wrote", lambda: smart_policy(
+            {**os.environ, "JARVIS_SMART_APPROVALS": "1"}).enabled is False),
         "JARVIS_WEB_PROVIDER_TIER": ("fre", lambda: web_providers.resolve(None).primary is None),
         "JARVIS_WEB_RESCUE": ("ture", lambda: web_providers.rescue_setting() is False),
         "JARVIS_MANAGED": ("ture", lambda: managed_scope._env_lock(os.environ)[0] is not None),

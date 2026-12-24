@@ -679,6 +679,16 @@ describe('H277 Decision Inbox advisory judge', () => {
     }
   });
 
+  it('names a file edit as a file edit in a guardian verdict', async () => {
+    queueFetch(() => ({ tasks: [{ ...task, kind: 'toolrpc.file_write', judge: {
+      decision: 'deny', advisory: false, judge: { provider: 'lm-studio', model: 'guardian', local: true },
+    } }] }));
+    await mount();
+    expect(screen.getByLabelText('Guardian verdict on a file edit')).toBeTruthy();
+    expect(screen.getByText(/Guardian denied this file edit · awaiting your decision/)).toBeTruthy();
+    expect(screen.getByTitle('accept').disabled).toBe(false);
+  });
+
   it('labels an opted-in pending terminal review as guardian work', async () => {
     queueFetch(() => ({ tasks: [{ ...task, kind: 'toolrpc.terminal_run', judge_pending: true, judge_mode: 'smart' }] }));
     await mount();

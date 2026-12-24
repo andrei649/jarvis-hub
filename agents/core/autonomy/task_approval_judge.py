@@ -1,4 +1,4 @@
-"""Default advisory opinions and opt-in sealed terminal decisions for Decision Inbox."""
+"""Default advisory opinions and opt-in sealed one-operation decisions for Decision Inbox."""
 from __future__ import annotations
 
 import logging
@@ -97,7 +97,7 @@ class TaskApprovalJudge(AdvisoryJudgements):
             logger.debug("task opinion not scheduled for %s", task_id, exc_info=True)
 
     def resume_pending(self) -> None:
-        """One bounded startup pass; only opted-in sealed terminal approvals can promote."""
+        """One bounded startup pass; only opted-in sealed approvals can promote."""
         try:
             if self._judge is None or not self._judge.status().configured:
                 return
@@ -124,6 +124,9 @@ class TaskApprovalJudge(AdvisoryJudgements):
             judge = self._judge
             if judge is None:
                 return None
+            if annotation.verdict == 'approve' and not self._would_run(self.queue.get(snapshot['task_id'])):
+                # An approval that something later refuses would close the card unseen.
+                annotation = replace(annotation, verdict='escalate')
             stored, group_id = self.queue.store_smart_terminal_judgement(
                 snapshot['task_id'], snapshot['snapshot_sha256'], annotation,
                 check=lambda: (self._judgement_task_current(snapshot['id'])
@@ -142,6 +145,29 @@ class TaskApprovalJudge(AdvisoryJudgements):
             snapshot["task_id"], snapshot["snapshot_sha256"], annotation,
         )
 
+    def _would_run(self, task) -> bool:
+        """Whether an approval that no person gave lets *task* run now. The Action Kernel is
+        on, the approval mode is ``auto``, and a file edit is one nobody has to look at. Read
+        when the verdict arrives and again just before the operation runs."""
+        from ..kernel import kernel_enabled
+        from .smart_approvals import EDIT_TOOLS
+
+        try:
+            if task is None or not kernel_enabled():
+                return False
+            worker = self._worker
+            in_force = getattr(getattr(worker, 'policy', None), 'in_force', None)
+            if callable(in_force) and in_force(task.agent, room=worker._room_of(task)).mode != 'auto':
+                return False
+            if task.payload.get('tool') not in EDIT_TOOLS:
+                return True
+            edits = getattr(worker, 'chat_edits', None)
+            return edits is not None and edits.is_plain(task) is True
+        except Exception:
+            logger.warning('whether task #%s may run without a person could not be read',
+                           getattr(task, 'id', '?'), exc_info=True)
+            return False
+
     def verify_smart_approval(self, task_id: int) -> bool:
         """Check a signed machine decision with the current dedicated judge policy."""
         from .approval_judge import action_is_tainted, normalise_snapshot
@@ -150,7 +176,7 @@ class TaskApprovalJudge(AdvisoryJudgements):
         try:
             task = self.queue.get(task_id)
             judge = self._judge
-            if task is None or judge is None:
+            if judge is None or not self._would_run(task):
                 return False
             description = {'kind': task.kind, 'payload': task.payload, 'risk_tier': task.risk_tier,
                            'origin': task.origin, 'autonomy_level': task.autonomy_level}
@@ -239,15 +265,17 @@ class TaskApprovalJudge(AdvisoryJudgements):
                 return out
             annotation = self.queue.approval_judgement(task.id, snapshot["snapshot_sha256"])
             if annotation is not None:
-                out["judge"] = annotation
+                # An approval on a waiting card is one that ended before it was used.
+                if annotation.get('decision') != 'approve':
+                    out["judge"] = annotation
             else:
                 with self._judge_lock:
                     pending = snapshot["id"] in self._judge_pending
                 if pending and self._pending_snapshot(snapshot["id"]) is not None:
                     out["judge_pending"] = True
-                    from .smart_approvals import smart_policy, terminal_args
+                    from .smart_approvals import smart_policy
 
-                    if smart_policy(getattr(self._judge, '_env', None)).enabled and terminal_args(snapshot):
+                    if smart_policy(getattr(self._judge, '_env', None)).guarded(snapshot) is not None:
                         out['judge_mode'] = 'smart'
         except Exception:
             logger.debug("task opinion projection unavailable", exc_info=True)
@@ -281,7 +309,7 @@ class TaskApprovalJudge(AdvisoryJudgements):
         try:
             self._audit.record(
                 actor="approval_judge", action="task_approval.judged",
-                why=(ADVISORY_WHY if annotation.get('advisory', True) else 'configured guardian terminal verdict'),
+                why=(ADVISORY_WHY if annotation.get('advisory', True) else 'configured guardian verdict'),
                 cause=f"autonomy_task:{snapshot['task_id']}", metadata={
                     "task_id": snapshot["task_id"], "snapshot_sha256": snapshot["snapshot_sha256"],
                     "tool": snapshot["tool"], "agent": snapshot["agent"],

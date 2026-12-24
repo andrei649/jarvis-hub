@@ -30,6 +30,7 @@ def isolated_settings(monkeypatch, tmp_path):
     monkeypatch.setenv("JARVIS_ROLE_APPROVAL_JUDGE_PROVIDER", "lm-studio")
     monkeypatch.setenv("JARVIS_ROLE_APPROVAL_JUDGE_BASE_URL", "http://localhost:1234")
     monkeypatch.setenv("JARVIS_SMART_APPROVALS", "1")
+    monkeypatch.setenv("JARVIS_ACTION_KERNEL", "1")   # without it the guardian approves nothing
     monkeypatch.delenv("JARVIS_SMART_APPROVAL_POLICY", raising=False)
     monkeypatch.delenv("JARVIS_SMART_APPROVAL_DENY", raising=False)
 

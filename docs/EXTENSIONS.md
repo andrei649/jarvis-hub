@@ -400,7 +400,7 @@ bus. Their absence remains a functional gap, not an active scope exclusion.
 | `session.started` | `session_id` | `Orchestrator.new_session`, after the checkpoint is flushed |
 | `session.ended` | `session_id` | the same boundary, emitted before `session.started` |
 | `tool.completed` | `tool`, `status` | the tool-event store, on `tool_result`/`tool_failed` only — arguments and results are not omitted there, they never reach it |
-| `approval.smart.requested` | `request_id`, `surface=smart`, `command`, `description` | one validated native guardian send attempt; does not prove remote receipt; static DENYs and advisory scoring do not emit it |
+| `approval.smart.requested` | `request_id`, `surface=smart`, `command`, `description` | one validated native guardian send attempt; does not prove remote receipt; static DENYs and advisory scoring do not emit it; for a file edit `command` is the tool and the path, never the content |
 | `approval.smart.decided` | same fields plus `choice=smart_approve|smart_deny`, `decided_by=aux_llm` | after the corresponding exact task verdict is committed; stale, duplicate, ESCALATE and abandoned results emit no response |
 
 Every payload also carries `event`, a unique `event_id` and `occurred_at`.

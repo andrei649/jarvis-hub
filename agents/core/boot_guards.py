@@ -318,6 +318,8 @@ POSTURE_VALUES: tuple[PostureValue, ...] = (
                  "each pattern is a command no reviewer may let through"),
     PostureValue("JARVIS_SMART_APPROVAL_POLICY", "none", NARROWS,
                  "the text is trusted by the model that may approve commands for you"),
+    PostureValue("JARVIS_SMART_APPROVAL_TOOLS", "terminal_run", NARROWS,
+                 "each name is a kind of request the model reviewer may approve for you"),
     PostureValue("JARVIS_SMART_DENIAL_BREAKER_THRESHOLD", "3", KEEPS_DEFAULT,
                  "0 stops the warning after repeated refusals"),
     PostureValue("JARVIS_MCP_SAMPLING_DAILY_TOKENS", "20000", KEEPS_DEFAULT,

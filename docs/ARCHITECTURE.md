@@ -274,7 +274,8 @@ The optional approval judge is advisory by default: `autonomy/advisory_judgement
 bounded work between action cards and `autonomy/task_approval_judge.py` for blocked
 Decision Inbox tasks. Task opinions are stored separately from signed payloads and
 receipts, and checked against the current execution digest before publication.
-Trusted `JARVIS_SMART_APPROVALS=1` instead lets eligible `terminal_run` tasks use
+Trusted `JARVIS_SMART_APPROVALS=1` instead lets eligible `terminal_run` tasks, and plain
+`file_write`/`file_patch` tasks when `JARVIS_SMART_APPROVAL_TOOLS` names them, use
 the named guardian's strict APPROVE/DENY/ESCALATE response. The queue applies a
 one-operation approval through an exact-snapshot transaction and a separate signed
 receipt; execution verifies the receipt and live judge/policy binding. Owner

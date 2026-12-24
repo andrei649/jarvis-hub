@@ -1,4 +1,4 @@
-"""Same-invocation terminal review; execution remains owned by the worker."""
+"""Same-invocation review of a terminal command or a file edit; the worker still runs it."""
 from __future__ import annotations
 
 import asyncio
@@ -13,7 +13,7 @@ from ..approval_outcomes import (
     record_invocation_outcome,
 )
 from .owner_once import OwnerOnceClaim, OwnerOnceWaitOutcome
-from .smart_approvals import smart_policy, terminal_args
+from .smart_approvals import TERMINAL_TOOL, board_request, smart_policy
 from .task_approval_judge import TaskApprovalJudge
 
 logger = logging.getLogger(__name__)
@@ -22,6 +22,11 @@ logger = logging.getLogger(__name__)
 async def review_terminal_task(worker, *, actor: str, args: dict, task_id: int,
                                registration_is_live) -> dict | None:
     """Join Smart review first, then a real originating owner's consent reply."""
+    proposed = worker.queue.get(task_id)
+    if proposed is not None and board_request(proposed.payload):
+        # A board worker is parked while its request waits, and goes on in a run of its own
+        # once the request is done. Running it here would do its work twice.
+        return None
     reviewed = await _review_smart_terminal_task(
         worker, actor=actor, args=args, task_id=task_id,
         registration_is_live=registration_is_live,
@@ -117,24 +122,36 @@ async def review_terminal_task(worker, *, actor: str, args: dict, task_id: int,
                    'failed': 'terminal_execution_failed'}.get(task.status, 'terminal_review_changed'))
 
 
+async def review_file_edit(worker, *, tool: str, task_id: int, registration_is_live) -> dict | None:
+    """The guardian's review of one plain edit (H485). ``None``: the owner's card stays, for a
+    denied edit too: the guardian can take a card away, never the owner's say in it."""
+    task = worker.queue.get(task_id)
+    if task is None or task.kind != f'toolrpc.{tool}':
+        return None
+    return await _review_smart_terminal_task(
+        worker, actor=task.agent, args=copy.deepcopy(task.payload.get('args')), task_id=task_id,
+        registration_is_live=registration_is_live, tool=tool)
+
+
 async def _review_smart_terminal_task(worker, *, actor: str, args: dict, task_id: int,
-                                     registration_is_live) -> dict | None:
+                                     registration_is_live, tool: str = TERMINAL_TOOL) -> dict | None:
     """Join an existing exact review and read durable state, never infer authority."""
     adapter = getattr(worker, 'approval_judge', None)
     if type(adapter) is not TaskApprovalJudge:
         return None
     judge = adapter._judge
-    if judge is None or not smart_policy(judge._env).enabled:
+    policy = smart_policy(judge._env) if judge is not None else None
+    if policy is None or not policy.enabled:
         return None
     queue = worker.queue
     original = queue.get(task_id)
-    if (original is None or original.agent != actor or original.kind != 'toolrpc.terminal_run'
+    if (original is None or original.agent != actor or original.kind != f'toolrpc.{tool}'
             or original.payload.get('args') != args):
         return None
     settled_denial = adapter.current_terminal_denial(task_id)
     snapshot = settled_denial[0] if settled_denial is not None else adapter._snapshot(original)
     status = judge.status()
-    if (snapshot is None or terminal_args(snapshot) is None or not status.configured
+    if (snapshot is None or policy.guarded(snapshot) is None or not status.configured
             or not judge.wants(snapshot, status)):
         return None
     digest = snapshot['snapshot_sha256']
@@ -151,7 +168,9 @@ async def _review_smart_terminal_task(worker, *, actor: str, args: dict, task_id
                 and tuple(getattr(task, field) for field in fields) == identity)
 
     def answer(reason, **extra):
-        return {'ok': False, 'reason': reason, 'tool': 'terminal_run', 'task_id': task_id, **extra}
+        if tool != TERMINAL_TOOL and reason.startswith('terminal_'):
+            reason = 'edit_' + reason.removeprefix('terminal_')
+        return {'ok': False, 'reason': reason, 'tool': tool, 'task_id': task_id, **extra}
 
     if not live(original):
         return answer('terminal_review_changed')
@@ -225,7 +244,7 @@ async def _review_smart_terminal_task(worker, *, actor: str, args: dict, task_id
                         and execution['result'].get('ok') is True
                         and queue.verify_owner_once_terminal_result(task_id)):
                     completed = True
-                    return {'ok': True, 'tool': 'terminal_run', 'task_id': task_id,
+                    return {'ok': True, 'tool': tool, 'task_id': task_id,
                             'result': execution['result'],
                             **({'guardian': reply['guardian']} if 'guardian' in reply else {})}
                 return answer('terminal_execution_unverified')
@@ -243,8 +262,6 @@ async def _review_smart_terminal_task(worker, *, actor: str, args: dict, task_id
     if task.decision != 'smart-approve' or task.decided_by != 'smart_approval':
         return answer('terminal_review_changed')
     if task.status == 'approved':
-        if not adapter.verify_smart_approval(task_id):
-            return answer('smart_approval_unavailable')
         try:
             # Exact selection uses the same claim/receipt/kernel/handler pipeline as the scheduler.
             await worker.tick(limit=1, task_id=task_id)
@@ -254,6 +271,8 @@ async def _review_smart_terminal_task(worker, *, actor: str, args: dict, task_id
             logger.warning('named terminal execution unavailable', exc_info=True)
             return answer('terminal_execution_unavailable')
         task = queue.get(task_id)
+        if task is not None and task.status == 'blocked' and live(task):
+            return None   # The approval ended before it could be used: the owner's card is back.
     # A scheduler may already own the claim. Observe its bounded durable completion;
     # never claim a RUNNING task or retry an APPROVED task in this invocation.
     deadline = time.monotonic() + args.get('timeout', 30)
@@ -269,7 +288,7 @@ async def _review_smart_terminal_task(worker, *, actor: str, args: dict, task_id
                 and execution['result'].get('ok') is True):
             if not queue.verify_smart_terminal_result(task_id):
                 return answer('terminal_execution_unverified')
-            return {'ok': True, 'tool': 'terminal_run', 'task_id': task_id,
+            return {'ok': True, 'tool': tool, 'task_id': task_id,
                     'result': execution['result']}
         reason = execution.get('reason') if isinstance(execution, dict) else None
         return answer(reason if isinstance(reason, str) and len(reason) <= 256
