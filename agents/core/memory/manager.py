@@ -99,17 +99,9 @@ def _turn_digest(turns: list[dict]) -> str:
 
 
 def _configured_vector_backend() -> str:
-    from ..env_config import env_str
-    from ..settings_db import SettingsUnreadable, read_setting
+    from .provider_check import next_start
 
-    try:
-        found, value = read_setting("memory", "vector_backend")
-    except SettingsUnreadable:
-        logger.warning("Vector memory disabled because its setting could not be read")
-        return "off"
-    if not found or value == "environment":
-        return env_str("VECTOR_BACKEND", "memory")
-    return value if value in ("memory", "sqlite", "off") else "off"
+    return next_start()[0]
 
 
 class MemoryManager:
@@ -198,11 +190,12 @@ class MemoryManager:
 
     def _init_sqlite(self) -> VectorStore:
         from ..ingestion.embedder import vector_size
+        from .provider_check import embeds_as_configured
         from .sqlite_vectors import SQLiteVectorStore
 
         embedder = self._get_embedder()
         self._embedding_namespace = embedder._cache_identity()
-        if not self._embedding_namespace or embedder.backend != os.getenv("EMBED_BACKEND", "lmstudio"):
+        if not embeds_as_configured(embedder):
             raise ValueError("SQLite recall needs a valid configured embedding destination")
         client = embedder._policy_client()
         dimension = vector_size()
@@ -956,9 +949,12 @@ class MemoryManager:
         provider = embedder.backend if not client else f"{embedder.backend} at {host(endpoint)}"
         return digest, {"store": store, "embedding": provider}
 
-    async def change_local_vector(self, record_id: str, revision: str, text: str | None) -> str | None:
-        """Return a refusal reason, or None after an atomic change to the reviewed row."""
-        if self.vector_backend != "sqlite" or not revision:
+    async def change_vector(self, record_id: str, revision: str, text: str | None) -> str | None:
+        """Correct (or delete, without a text) one record of a store that keeps memory, as it was
+        reviewed. None once it is done, else why it was refused; raises when the store failed."""
+        from .provider_check import KEPT
+
+        if self.vector_backend not in KEPT or not revision:
             return "stale"
         vector = None
         generation = self._embed_generation
@@ -1051,7 +1047,7 @@ class MemoryManager:
                 # bounded wait) and wiped while the write was still inside the store:
                 # take the record back out. The lock is still held, so no search saw it.
                 try:
-                    await asyncio.to_thread(self.vectors.remove, record_id)
+                    await asyncio.to_thread(self.vectors.remove_verified, record_id)
                 except Exception:
                     logger.error("a write that landed after a purge could not be removed (%s)",
                                  record_id, exc_info=True)

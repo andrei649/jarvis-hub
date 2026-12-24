@@ -977,3 +977,4 @@ tokens each offered tool's definition costs, and the whole offer.
 
 2026-12-24 security posture (H500): the desktop Posture panel lists each known-compromised release found in the hub's packages, an MCP server's command or an extension, with its steps, and stops its start-up warning (`POST /api/security/advisories/ack`). mobile: frozen, 2026-11-25.
 2026-12-24 H155 profile management: the desktop Profiles screen lists and changes the jobs, skills and sessions of any running profile on this computer. mobile: frozen, 2026-11-25.
+**2026-12-24 (H045, H605):** the desktop Consolidate panel corrects and deletes what Qdrant keeps, as it does for SQLite, and each row says where the memory came from and when it was saved; Memory Write names the store that waits for a restart. mobile: frozen, 2026-11-25.

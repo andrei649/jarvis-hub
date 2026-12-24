@@ -207,7 +207,7 @@ async def test_recent_review_without_model_is_bounded_and_guarded(profile, monke
     [row] = json.loads(result.body)["existing"]
     assert row["id"] == rid and row["text"] == memory_kg.REDACTION
     assert row["tainted"] and row["injection_flagged"]
-    assert await m.change_local_vector(rid, row["vector_revision"], None) is None
+    assert await m.change_vector(rid, row["vector_revision"], None) is None
     m.embed.assert_not_awaited()
 
 

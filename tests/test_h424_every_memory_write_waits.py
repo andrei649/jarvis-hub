@@ -890,12 +890,14 @@ WRITERS = {
     "agents/core/memory/manager.py:_store_remembered": STORE,
     "agents/core/memory/manager.py:_write": GATED,
     "agents/core/memory/manager.py:add_fact": STORE,
-    "agents/core/memory/manager.py:change_local_vector": STORE,
+    "agents/core/memory/manager.py:change_vector": STORE,
     "agents/core/memory/manager.py:remember": STORE,
     "agents/core/memory/manager.py:restore_session_embeddings": STORE,
     "agents/core/memory/manager.py:store_embedding": STORE,
     "agents/core/memory/profile_extractor.py:process_conversation": OWN + "nothing in the hub calls it",
+    "agents/core/memory/qdrant_store.py:change_if_current": STORE,
     "agents/core/memory/seed_graph.py:seed_graph": GATED,
+    "agents/core/memory/store.py:remove_verified": STORE,
     "agents/core/memory_tool.py:_commit": GATED,
     "agents/core/memory_tool.py:_revert": OWN + "puts back a write whose record could not be saved",
     "agents/core/orchestrator.py:_record_interactions": GATED,
@@ -921,8 +923,8 @@ WRITERS = {
 #: it calls, not by how its variable is named.
 METHODS = {"add_entity", "replace_entity", "ensure_entity", "delete_entity", "add_relation", "delete_relation",
            "add_fact", "retract_entity", "ingest_text", "record_correction", "seed_graph", "compare_and_set",
-           "_store_remembered", "store_embedding", "change_local_vector", "change_if_current", "remember",
-           "invalidate", "upsert", "update_value_by_id", "delete_by_id", "remove", "adopt", "ingest", "update_records",
+           "_store_remembered", "store_embedding", "change_vector", "change_if_current", "remember",
+           "invalidate", "upsert", "update_value_by_id", "delete_by_id", "remove", "remove_verified", "adopt", "ingest", "update_records",
            "process_conversation", "check_and_run", "import_reviewed", "record_reviewed",
            "capture_inbox_note", "save_chat_note", "save_project",
            "learn", "state_fact", "end_entity", "merge_entities", "merge_entity", "retract", "feedback",      # H447
@@ -943,7 +945,7 @@ READS = {"get", "search", "search_by_sender", "search_by_text_subset", "get_all"
          "added_path", "chars", "digest_path", "list", "lock_path", "render", "source_for", "source_map",
          "has_text_digest", "status", "answered_or_waiting", "ended_with", "full_kinds", "holds_several",
          "kept_from", "knows", "proposals", "records_where", "resolve", "review_merge", "review_retraction", "slot_state",
-         "would_replace"}
+         "trouble", "would_replace"}
 #: H447, too common as names to scan for: the timeline's own waiting list (a statement put
 #: there is filed by nobody but the owner, who decides it), and drawing on the map what the
 #: timeline already holds.

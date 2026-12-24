@@ -318,9 +318,10 @@ async def memory_consolidate_preview(q: str = "", top_k: int = Query(20, ge=1, l
     if memory is None or not hasattr(memory, "hybrid_search"):
         return nocache_json({"available": False, "reason": "memory_unavailable",
                              "existing": [], "total": 0, "query": q, "tainted": False})
+    kept = _kept_store(memory)
     async with _recall_scope():
         try:
-            if getattr(memory, "vector_backend", None) == "sqlite" and not q.strip():
+            if kept and not q.strip():
                 rows = await asyncio.to_thread(memory.vectors.recent, top_k)
                 hits = await _for_reader([{"id": r["id"], "sources": ["vector"], "payload": r} for r in rows])
             else:
@@ -338,7 +339,7 @@ async def memory_consolidate_preview(q: str = "", top_k: int = Query(20, ge=1, l
             if not adapted:
                 continue
             entry = adapted[0]
-            if getattr(memory, "vector_backend", None) == "sqlite" and entry["persistable"]:
+            if kept and entry["persistable"]:
                 entry["vector_revision"] = row.get("payload", {}).get("vector_revision")
             if row.get("injection_flagged"):
                 entry["text"] = REDACTION
@@ -346,9 +347,17 @@ async def memory_consolidate_preview(q: str = "", top_k: int = Query(20, ge=1, l
             entry["tainted"] = bool(row.get("tainted"))
             existing.append(entry)
         return nocache_json({"available": True, "existing": existing, "total": len(existing),
-                             "vector_backend": "sqlite" if getattr(memory, "vector_backend", None) == "sqlite" else None,
+                             "vector_backend": kept,
                              "query": q, "tainted": tainted,
                              "action_origin": current_action_origin()})
+
+
+def _kept_store(memory) -> str | None:
+    """The store that keeps search memory after a restart, when there is one (H605)."""
+    from agents.core.memory.provider_check import KEPT
+
+    backend = getattr(memory, "vector_backend", None)
+    return backend if backend in KEPT else None
 
 
 async def _vector_remove(memory, record_id: str) -> bool:
@@ -381,11 +390,12 @@ async def _persist_consolidation(memory, plan: list[dict], existing: list[dict],
                                  on_removed=None) -> dict:
     """Write an applied plan back to the live vector store, honestly.
 
-    SQLite changes the reviewed row atomically. For the other stores,
-    ADD → ``remember``; UPDATE → remove + ``remember`` under the same id (a plain
-    re-add would leave the stale vector behind); DELETE → remove. Rows the preview
-    marked non-persistable (graph-only) are *skipped with a reason*, as is an ADD
-    the manager could not embed — never counted as persisted.
+    ADD → ``remember``, read back. A store that keeps memory changes the record only as it
+    was reviewed (``change_vector``); in temporary memory UPDATE → remove + ``remember``
+    under the same id (a plain re-add would leave the stale vector behind) and DELETE →
+    remove. Rows the preview marked non-persistable (graph-only) are *skipped with a
+    reason*, as is an ADD the manager could not embed or the store did not keep — never
+    counted as persisted.
     """
     persisted = {ADD: 0, UPDATE: 0, DELETE: 0}
     skipped: list[dict] = []
@@ -402,17 +412,19 @@ async def _persist_consolidation(memory, plan: list[dict], existing: list[dict],
                 rid = await memory.remember(op.get("text", ""), metadata=meta)
                 if rid is None:
                     skipped.append({"index": idx, "op": kind, "reason": "no_embedding"})
+                elif _kept_store(memory) and not await memory.remembered_matches(rid, op.get("text", ""), meta):
+                    skipped.append({"index": idx, "op": kind, "reason": "store_error"})
                 else:
                     persisted[ADD] += 1
             elif kind in (UPDATE, DELETE):
                 if not by_id.get(target, {}).get("persistable", False):
                     skipped.append({"index": idx, "op": kind, "reason": "not_vector_backed"})
                     continue
-                if getattr(memory, "vector_backend", None) == "sqlite":
+                if _kept_store(memory):
                     text = op["text"] if kind == UPDATE else None
                     reason = None
                     try:
-                        reason = await memory.change_local_vector(
+                        reason = await memory.change_vector(
                             target, by_id[target].get("vector_revision"), text)
                     finally:
                         if reason is None and on_removed is not None:
@@ -474,7 +486,7 @@ async def memory_consolidate_apply(req: Request):
         return JSONResponse({"error": "plan not admissible", "reason": reasons[0],
                              "reasons": reasons}, status_code=422)
     if not dry_run:
-        if getattr(getattr(orch, "memory", None), "vector_backend", None) == "sqlite":
+        if _kept_store(getattr(orch, "memory", None)):
             from agents.core import safe_mode
 
             await admin_guard(req)
@@ -1638,12 +1650,17 @@ async def _memory_status_body(orch) -> dict:
     asked = getattr(getattr(orch, "memory", None), "vector_problem", None)
     problem = asked() if callable(asked) else None
     problem = problem if isinstance(problem, str) else None
+    # H045: what the next start uses. It differs from the store in use while a change waits for it.
+    from agents.core.memory.provider_check import next_start
+
+    saved, source = await asyncio.to_thread(next_start)
+    saved_choice = {"vector_backend_saved": saved, "vector_backend_source": source}
     living = _memory_module(orch)
     switch = switched_on(getattr(orch, "get_setting", None))
     if living is None:
         return {"available": False, "enabled": False, "switch": switch, "cognition": False,
                 "injected": False, "tool": False, "stores": {}, "builtin_files": {},
-                "vector_backend": vector_backend, "vector_destination": vector_destination,
+                "vector_backend": vector_backend, "vector_destination": vector_destination, **saved_choice,
                 "turn_indexing": await _turn_indexing(orch),
                 "vector_problem": problem}
     cog = getattr(orch, "cognition", None)
@@ -1659,6 +1676,7 @@ async def _memory_status_body(orch) -> dict:
         "stores": stores,
         "vector_backend": vector_backend,
         "vector_destination": vector_destination,
+        **saved_choice,
         "turn_indexing": await _turn_indexing(orch),
         "vector_problem": problem,
         "builtin_files": {target: stores[target]["bytes"] for target in stores},

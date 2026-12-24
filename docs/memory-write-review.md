@@ -26,7 +26,17 @@ The H605 trial used four separate hub processes and a local test responder. It i
 
 ## Local search after restart
 
-For a modest personal index, choose `sqlite` in the desktop memory settings or run `nerva config set memory.vector_backend sqlite`. Restart the hub. Each similarity search scans the active index. Load a local LM Studio or Ollama embedding model with the configured `EMBED_BACKEND`, `EMBED_MODEL` and `VECTOR_DIMENSION` (default 768). `nerva memory status` reports the active vector backend, store and embedding destination. `nerva config get memory.vector_backend` reports the saved choice. Choose `memory` for a temporary store or `off` to disable vector writes and recall, then restart. `environment` uses `VECTOR_BACKEND` (default `memory`). Select Qdrant through that environment variable. Switching stores does not migrate records.
+`nerva memory provider` shows the store in use now, the one the next start uses and where that choice comes from. Name a store to change it, then restart the hub:
+
+| Command | What search memory uses |
+| --- | --- |
+| `nerva memory provider memory` | A temporary store, cleared when the hub stops |
+| `nerva memory provider sqlite` | A file in this profile. Each similarity search scans the active index, which suits a modest personal index |
+| `nerva memory provider qdrant` | Your own Qdrant service at `QDRANT_URL`. The indexed text is sent to it |
+| `nerva memory provider off` | Nothing. No text is embedded, stored or found |
+| `nerva memory provider environment` | What `VECTOR_BACKEND` says (default `memory`) |
+
+The command checks the store before it saves the choice: that the embedding model is the one `EMBED_BACKEND` names, or that Qdrant answers and its collection holds vectors of the same size. When the check fails nothing is saved and the reason is shown. `--force` saves the choice anyway. The same choice is in the desktop memory settings (`memory.vector_backend`), without the check. Switching stores neither moves nor erases records. Both kept stores need a local LM Studio or Ollama embedding model with the configured `EMBED_BACKEND`, `EMBED_MODEL` and `VECTOR_DIMENSION` (default 768).
 
 SQLite keeps indexed text, metadata and vectors as plaintext in this profile under `vector_memory/vectors.db`. Protect the profile and its backups. The current embedding destination and dimension select which records search can see. Changing the model or destination leaves older records on disk but outside current recall. Restore the matching setup or re-index source content. If you replace model weights under the same name and endpoint, Nerva cannot detect the change. Use a distinct model name.
 
@@ -38,7 +48,7 @@ A turn from outside is left out of the index with approval off too, since nobody
 
 With automatic turn indexing on, each turn is indexed in the background after it is saved. When you stop the hub, the turns still waiting get at most 5 seconds to reach the search store. If the embedding service is slow or stuck, the rest are dropped and the hub log says how many, for example `shutdown: 2 of 3 queued turn embedding(s) did not land within 5.0s`. A turn that finishes while the hub is stopping is not indexed, and the log says `turn embedding refused`. These turns stay in the chat history. Only search recall misses them. One record that was already being written can still land.
 
-In **Memory → Consolidate**, a blank SQLite preview shows recent indexed records without asking the embedding model. Similarity search uses the configured embedding service. Use neutral search terms because the query also appears in the request URL and may appear in logs. The preview is bounded, so it is not a full inventory. Review a record before editing or deleting it. SQLite checks the displayed revision and applies the change to that indexed record. A stale result calls for a fresh preview. These edits do not rewrite the original chat, document or other memory stores. Users can view the preview. Only an administrator can apply changes, and safe mode blocks them. This workflow is available on desktop only. A session delete also removes that session's SQLite vectors even while SQLite is not the active backend. Copies in backups or other stores may remain.
+In **Memory → Consolidate**, a blank preview of a kept store (SQLite or Qdrant) shows the records written or corrected last without asking the embedding model. Each row says where the record came from and when it was saved and corrected. Similarity search uses the configured embedding service. Use neutral search terms because the query also appears in the request URL and may appear in logs. The preview is bounded, so it is not a full inventory. Review a record before editing or deleting it. The store checks the displayed revision and applies the change to that indexed record, which keeps its source. A stale result calls for a fresh preview. A change counts only after the store was read back: when Qdrant refuses one, the panel says so and the record stays as it was. Qdrant cannot compare and write in one step, so another program that writes to the same collection at that moment can still win. These edits do not rewrite the original chat, document or other memory stores. Users can view the preview. Only an administrator can apply changes, and safe mode blocks them. This workflow is available on desktop only. A session delete also removes that session's SQLite vectors even while SQLite is not the active backend. Copies in backups or other stores may remain.
 
 ## Try it with disposable facts
 

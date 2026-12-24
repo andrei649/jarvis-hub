@@ -111,6 +111,26 @@ describe('MemoryConsolidatePanel — the sixth hygiene leg, wired honestly', () 
     expect(fn.mock.calls.filter((c) => String(c[0]).includes('/api/memory/consolidate/preview')).length).toBeGreaterThan(1);
   });
 
+  it('says where a Qdrant memory came from and corrects it as the owner', async () => {
+    localStorage.setItem('hud.admin_token', 'test-admin');
+    const kept = { ...SQLITE.existing[0], origin: 'the rental contract', created_at: 1766000000, corrected_at: 1766500000 };
+    const fn = mockFetch({
+      '/api/memory/consolidate/preview': ok({ ...SQLITE, vector_backend: 'qdrant', existing: [kept, PREVIEW.existing[1]] }),
+      '/api/memory/consolidate/apply': ok({ ok: true, dry_run: false, persisted: { DELETE: 1 }, skipped: [], errors: [] }),
+    });
+    render(<MemoryConsolidatePanel />);
+    const from = await screen.findByText(/from the rental contract · saved .+ · corrected /);
+    expect(from.textContent).toContain(new Date(1766000000 * 1000).toLocaleDateString());
+    expect(screen.getByRole('button', { name: 'edit mem-1' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'delete mem-1' }));
+    fireEvent.change(screen.getByLabelText(/type DELETE to confirm/), { target: { value: 'DELETE' } });
+    fireEvent.click(screen.getByRole('button', { name: 'confirm delete mem-1' }));
+    await screen.findByText(/delete persisted/);
+    const post = postTo(fn, '/api/memory/consolidate/apply');
+    expect(post[1].headers['X-Admin-Token']).toBeTruthy();
+    expect(JSON.parse(post[1].body).existing).toEqual([kept]);
+  });
+
   it('keeps an unsent edit on a stale response and blocks switching query', async () => {
     const fn = mockFetch({
       '/api/memory/consolidate/preview': ok(SQLITE),

@@ -158,7 +158,8 @@ def test_the_command_tree_is_discoverable_and_complete():
     # H422: Hermes's `hermes memory status|reset|off` for the two core rings; reset is the
     # only verb that erases, after a typed `yes`.
     # H488 + H424: what waits for the owner is read and decided here, and the approval switch.
-    assert tree["memory"] == ["approval", "approve", "off", "on", "pending", "reject", "reset", "status"]
+    # H045: the store behind search memory, checked before it is saved.
+    assert tree["memory"] == ["approval", "approve", "off", "on", "pending", "provider", "reject", "reset", "status"]
     # H046: Hermes's `hermes journey` and its two aliases are one verb; edit and delete
     # change one learned entry and cross kg.write on the hub.
     assert tree["journey"] == tree["learning"] == tree["memory-graph"] == ["delete", "edit", "list", "show"]

@@ -994,6 +994,13 @@ def build_parser() -> argparse.ArgumentParser:
         "approval", help="whether every memory write waits for you; on or off changes it (admin, H424)")
     memory_approval.add_argument("value", nargs="?", choices=("on", "off"), help="omit to read it")
     memory_approval.add_argument("--json", action="store_true")
+    memory_provider = memory_verbs.add_parser(
+        "provider", help="which store search memory uses now and after a restart; name one to check and save it, "
+                         "off to use none (H045)")
+    memory_provider.add_argument("choice", nargs="?", choices=("environment", "memory", "sqlite", "qdrant", "off"),
+                                 help="omit to read it")
+    memory_provider.add_argument("--force", action="store_true", help="save it although the check failed")
+    memory_provider.add_argument("--json", action="store_true")
 
     agents = verbs.add_parser(
         "agents", help="the owner's roster: create, rename, retire and restore agents, and set one's "
@@ -6691,6 +6698,59 @@ def _memory_review(ns: argparse.Namespace, client: Any, ctx: Context, as_json: b
     return EXIT_OK
 
 
+_PROVIDER_SOURCES = {"setting": "chosen in the settings", "VECTOR_BACKEND": "from VECTOR_BACKEND",
+                     "default": "the default", "unreadable": "the saved choice cannot be read, so none"}
+
+
+def _memory_provider(ns: argparse.Namespace, ctx: Context) -> int:
+    """H045 — the store behind search memory: what the running hub uses, what its next start
+    will use, and a checked change of it. Works on this machine's settings, like ``nerva
+    config set``, so a store can be switched off while the hub is down too."""
+    from agents.core.env_provenance import load_hub_env
+    from agents.core.memory import provider_check
+
+    load_hub_env()                          # QDRANT_URL and EMBED_* may be only in .env
+    if ns.choice:
+        problem = provider_check.why_not(ns.choice)
+        if problem and not ns.force:
+            ctx.err.write(f"{problem}\nNothing was changed. --force saves it anyway.\n")
+            return EXIT_FAILED
+        code = cmd_config(argparse.Namespace(action="set", name=provider_check.SETTING, value=ns.choice,
+                                             force=False, json=False), ctx)
+        if code != EXIT_OK:
+            return code
+        if problem:
+            ctx.say(f"Warning: {problem}")
+        ctx.say("Nothing was erased. Search memory finds nothing until you choose a store again."
+                if ns.choice == "off" else
+                "What is stored in another place is not moved: it is found again when you go back to it.")
+        return EXIT_OK
+    saved, source = provider_check.next_start()
+    problem = provider_check.why_not(saved)
+    try:
+        status = ctx.client().get("/api/memory")
+    except HubError as exc:
+        status, why = None, exc.reason
+    status = status if isinstance(status, Mapping) else None
+    used = status.get("vector_backend") if status is not None else None
+    if ns.json:
+        ctx.dump({"running": used, "hub": status is not None, "next_start": saved, "source": source,
+                  "restart_needed": status is not None and used != saved, "problem": problem})
+        return EXIT_OK
+    if status is None:
+        ctx.say(f"in use now: unknown ({why})")
+    else:
+        where = status.get("vector_destination")
+        ctx.say(f"in use now: {used or 'none, it could not be opened'}"
+                + (f" · {where['store']}" if isinstance(where, Mapping) and isinstance(where.get("store"), str) else "")
+                + (f" · {status['vector_problem']}" if status.get("vector_problem") else ""))
+    ctx.say(f"next start: {saved} ({_PROVIDER_SOURCES[source]})"
+            + (". Restart the hub to apply it" if status is not None and used != saved else ""))
+    if problem:
+        ctx.say(f"check: {problem}")
+    return EXIT_OK
+
+
 def cmd_memory(ns: argparse.Namespace, ctx: Context) -> int:
     """H422 — the long-term memory every prompt carries (the agent notes and the user
     profile: LivingMemory's core rings), over the hub's routes.
@@ -6704,6 +6764,8 @@ def cmd_memory(ns: argparse.Namespace, ctx: Context) -> int:
     erased. Each then rereads ``GET /api/memory`` and says what the hub really does: it
     fails when memory is not in the state asked for.
     """
+    if ns.action == "provider":
+        return _memory_provider(ns, ctx)
     client = ctx.client()
     action = ns.action or "status"
     as_json = bool(getattr(ns, "json", False))
@@ -10374,6 +10436,7 @@ _LOCAL_EDITS: dict[str, Callable[[argparse.Namespace], bool]] = {
     "moa": lambda ns: ns.moa_action in ("set", "delete", "activate") and ns.offline,
     "backup": lambda ns: ns.action in ("create", "cancel"),
     "kernel": lambda ns: ns.action == "mark",
+    "memory": lambda ns: ns.action == "provider" and ns.choice is not None,
     "doctor": lambda ns: ns.ack is not None or ns.fix_acl,
     "update": lambda ns: ns.action == "rollback" and ns.offline and ns.yes,
     "uninstall": lambda ns: ns.purge_data,

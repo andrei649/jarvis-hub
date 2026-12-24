@@ -558,7 +558,7 @@ def test_step_up_refuses_a_user_tier_caller(route, client, monkeypatch):
         from agents.core.routers import memory_kg
 
         change = AsyncMock(return_value=None)
-        memory = SimpleNamespace(vector_backend="sqlite", remember=AsyncMock(), change_local_vector=change)
+        memory = SimpleNamespace(vector_backend="sqlite", remember=AsyncMock(), change_vector=change)
         orch = SimpleNamespace(memory=memory)
         monkeypatch.setattr(memory_kg, "require_component", lambda *_: (orch, ConsolidationEngine(), None))
         monkeypatch.setattr(safe_mode, "enabled", lambda: False)

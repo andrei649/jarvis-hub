@@ -367,7 +367,7 @@ def _apply_consolidation(orch, rec, op, loop):
         return {"outcome": "stale"}
     touched = {str(step.get("target_id")) for step in plan if step.get("op") in (UPDATE, DELETE)}
     for row in existing:
-        # SQLite checks the reviewed revision itself, in the same transaction as the change.
+        # A store that keeps memory checks the reviewed revision itself, when it makes the change.
         if str(row.get("id")) in touched and row.get("persistable") and not row.get("vector_revision"):
             now = orch.memory.vectors.get(str(row["id"]))
             text = (now.metadata or {}).get("text") if now is not None else None

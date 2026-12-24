@@ -467,8 +467,8 @@ DEFAULTS: list[dict[str, Any]] = [
     dict(category="memory",  key="export_owner_names", value="", label="Your names in chat exports, exactly as WhatsApp and Facebook show them (separated by commas, or by semicolons if a name has a comma)", kind="text"),
     dict(category="memory",  key="persist",          value=True,                  label="Persist to disk",    kind="toggle"),
     dict(category="memory", key="vector_backend", value="environment",
-         label="Vector recall backend (environment uses VECTOR_BACKEND; SQLite stores indexed text locally; no automatic migration when switching; restart to apply)",
-         kind="select", opts=["environment", "memory", "sqlite", "off"]),
+         label="Vector recall backend (environment uses VECTOR_BACKEND; SQLite stores indexed text locally; Qdrant sends it to the service at QDRANT_URL; no automatic migration when switching; restart to apply)",
+         kind="select", opts=["environment", "memory", "sqlite", "qdrant", "off"]),
     # O26-P0.3 (F2): long-term recall was read via get_setting but never seeded,
     # so it could not be enabled from the admin UI at all (put_category refuses
     # unknown keys). Default stays OFF — the Product Posture / onboarding

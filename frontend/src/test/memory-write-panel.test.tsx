@@ -155,6 +155,14 @@ describe('MemoryWritePanel — the write half of the memory loop', () => {
     expect(screen.getByRole('button', { name: 'remember' }).hasAttribute('disabled')).toBe(true);
   });
 
+  it('names the store that waits for a restart', async () => {
+    mockApi([{ match: '/api/memory', body: { vector_backend: 'qdrant', vector_backend_saved: 'sqlite',
+      vector_destination: { ...destination, store: 'Qdrant at 127.0.0.1:6333' } } }]);
+    render(<MemoryWritePanel />);
+    await screen.findByText('sqlite is used after a restart.');
+    expect(screen.getByRole('link', { name: 'Find, correct or remove indexed text' })).toBeTruthy();
+  });
+
   it('points to review and correction for a profile database', async () => {
     mockApi([{ match: '/api/memory', body: { vector_backend: 'sqlite', vector_destination: {
       ...destination, store: 'SQLite in this profile (kept after restart)',

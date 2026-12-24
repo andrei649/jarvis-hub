@@ -219,8 +219,7 @@ class SQLiteVectorStore(VectorStore):
                 conn.execute("DELETE FROM vectors WHERE namespace=? AND id=?",
                              (self.namespace, record_id))
             else:
-                metadata = json.loads(row["metadata"])
-                metadata["text"] = text
+                metadata = {**json.loads(row["metadata"]), "text": text, "corrected_at": time.time()}
                 conn.execute(
                     "UPDATE vectors SET vector=?, metadata=?, timestamp=? "
                     "WHERE namespace=? AND id=?",

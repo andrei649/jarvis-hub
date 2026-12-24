@@ -77,6 +77,12 @@ class VectorStore(ABC):
     def remove(self, record_id: str):
         ...
 
+    def remove_verified(self, record_id: str) -> None:
+        """Remove the record, and RAISE when it is still there (H605)."""
+        self.remove(record_id)
+        if self.get(record_id) is not None:
+            raise RuntimeError("the memory store still holds the record")
+
     @abstractmethod
     def search_by_sender(self, sender: str, k: int = 10) -> list[dict]:
         ...

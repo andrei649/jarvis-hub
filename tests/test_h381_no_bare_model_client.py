@@ -273,6 +273,10 @@ NOT_A_MODEL_PROVIDER: dict[str, tuple[str, frozenset[str]]] = {
         "constructs the Qdrant vector store (Qdrant REST API, memory vectors) for the memory "
         "manager; no model prompt",
         frozenset({"MemoryManager._init_qdrant"})),
+    "agents/core/memory/provider_check.py": (
+        "constructs the Qdrant vector store to ask how its collection is made (GET /collections/NAME) "
+        "before the owner chooses it; no text",
+        frozenset({"why_not"})),
     "agents/web.py": (
         "constructs the Telegram channel (Bot API transport to the owner's chat) at hub start",
         frozenset({"lifespan"})),
