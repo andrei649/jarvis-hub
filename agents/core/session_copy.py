@@ -50,6 +50,14 @@ def _window(rows: list[dict], max_turns: int) -> int:
     return start
 
 
+def masked(rows: list[dict]) -> list[dict]:
+    """*rows* as a copy may hold them (H495). A conversation from before credentials were masked
+    can still have one in its record of earlier messages, and a copy must not write it again."""
+    from .security.log_redaction import scrub_record
+
+    return scrub_record(rows)
+
+
 def write_rows(sid: str, instance: str, rows: list[dict], *, max_turns: int, complete: bool = True,
                foreign: dict | None = None) -> int:
     """Write *rows*, as they are, as the whole history of the new conversation *sid*; returns
@@ -166,6 +174,7 @@ async def copy_exactly(orch, source: str, target: str, rows: list[dict], *, comp
     instance = current_instance(checkpoints, target)
     if not getattr(conversation, "persist", False) or instance is None or not rows:
         return False
+    rows = await asyncio.to_thread(masked, rows)
     await carry_standing(orch, source, target, rows)
     await asyncio.to_thread(record, checkpoints, target, None, messages=len(rows))
     async with orch.memory._lock, conversation._lock:

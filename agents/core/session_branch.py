@@ -250,7 +250,7 @@ async def _copy(orch, sid, body, *, expected, external_id):
     origin = await asyncio.to_thread(_checked_origin, cp, sid, body, expected=expected, seen=seen)
     if not (body.through_turn < len(whole) and whole[body.through_turn]["role"] in ("user", "assistant")):
         raise ContinuationRefused("invalid_turn", 422)
-    rows, child = whole[:body.through_turn + 1], "session_" + uuid.uuid4().hex
+    rows, child = await asyncio.to_thread(session_copy.masked, whole[:body.through_turn + 1]), "session_" + uuid.uuid4().hex
     await asyncio.to_thread(session_copy.sweep_copies, cp)
     # Before the copy exists: a hub that stops in between leaves no copy that reads as clean.
     await session_copy.carry_standing(orch, sid, child, rows)

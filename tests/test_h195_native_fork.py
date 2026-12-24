@@ -299,3 +299,28 @@ async def test_a_message_said_twice_where_the_copy_stops_loading_is_kept_twice(h
     for turn in (19, 20):
         copy = fork(http, sid, turn)[0].json()["session_id"]
         assert await rows(orch, copy) == before[:turn + 1]
+
+
+async def test_a_copy_does_not_write_a_credential_that_an_older_file_still_holds(hub):
+    """H495 - messages are masked before they are kept; a file from before that is left as it is."""
+    orch, http, root, _project = hub
+    orch.memory.conversation.max_turns = 4
+    await start(orch, "chosen")
+    for i in range(8):
+        await orch.memory.add_turn("chosen", "user" if i % 2 == 0 else "assistant", f"orchard {i}")
+    earlier = root / "chosen.earlier.jsonl"
+    earlier.write_bytes(earlier.read_bytes().replace(b"orchard 1", b"it is " + SECRET.encode()))
+    restart(orch)
+    assert SECRET in str(await rows(orch, "chosen"))
+
+    reply, _ = fork(http, "chosen", 6)
+    assert reply.status_code == 201, reply.text
+    copy = reply.json()["session_id"]
+    prepared = await session_commands.prepare(orch, "chosen", session_commands.SessionChange("branch", None, "Side trip"))
+    await start(orch, "side")
+    await session_commands.fill(orch, "chosen", "side", prepared)
+    for sid, count in ((copy, 7), ("side", 8)):
+        assert SECRET.encode() not in b"".join(files(root, sid).values()), sid
+        copied = await rows(orch, sid)
+        assert len(copied) == count and "[REDACTED:" in copied[1]["content"] and copied[2]["content"] == "orchard 2"
+    assert SECRET.encode() in earlier.read_bytes(), "the original stays as it was"
