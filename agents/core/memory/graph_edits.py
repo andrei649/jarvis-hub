@@ -98,10 +98,11 @@ class GraphEdits(JsonStore):
                 self._entities.pop(name, None)
                 return self._saved()
             try:
-                json.dumps({name: row}, ensure_ascii=False).encode("utf-8")
+                json.dumps({name: row}, ensure_ascii=False, allow_nan=False).encode("utf-8")
             except (TypeError, ValueError):
                 # Half a character (a lone surrogate) cannot be in the file. Kept here it would
-                # stop every later change from being written down too.
+                # stop every later change from being written down too. NaN or an infinity fits the
+                # file but no reply: kept, it would break the list of entities at every start.
                 return False
             # A deleted starter made again stays in ``deleted``: its old relations must not
             # return with the seed. The entity itself is put back from here.

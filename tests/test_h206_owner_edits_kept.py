@@ -216,3 +216,12 @@ def test_one_text_no_file_encoding_holds_does_not_cost_the_edits_after_it(hub):
     assert _edit(hub, "Boromir", "person").json()["durable"] is True
     hub.start()
     assert "Boromir" in _names(hub)
+
+
+@pytest.mark.parametrize("value", ["NaN", "1e999", '{"deep": [-Infinity]}'])
+def test_a_number_no_reply_can_carry_does_not_break_the_list_of_entities_after_a_restart(hub, value):
+    raw = TestClient(web.app, raise_server_exceptions=False)
+    raw.post("/api/kg/entities", content='{"name": "Odd", "type": "thing", "properties": {"n": ' + value + "}}",
+             headers={"Content-Type": "application/json"})
+    hub.start()
+    assert raw.get("/api/kg/entities", params={"limit": 500}).status_code == 200
