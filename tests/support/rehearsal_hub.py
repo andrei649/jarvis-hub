@@ -56,12 +56,12 @@ _WATCH = '''
 import _socket, ipaddress, json, os, signal, sys
 
 LOG = {log!r}
-LOOKUPS = {{"socket.getaddrinfo", "socket.gethostbyname", "socket.gethostbyaddr"}}
+LOOKUPS = {{"socket.getaddrinfo", "socket.gethostbyname", "socket.gethostbyaddr", "socket.getnameinfo"}}
 SENDS = {{"socket.connect", "socket.sendto", "socket.sendmsg"}}
 
 
 def here(host):
-    if host is None or host in ("", "localhost"):
+    if host is None or host.lower() in ("", "localhost"):
         return True
     try:
         address = ipaddress.ip_address(host)
@@ -88,9 +88,11 @@ def write(**row):
 
 def watch(event, args):
     if event in SENDS:
-        if args[0].family not in (_socket.AF_INET, _socket.AF_INET6) or type(args[1]) is not tuple:
+        if args[0].family not in (_socket.AF_INET, _socket.AF_INET6) or not isinstance(args[1], tuple):
             return
         host, port = args[1][:2]
+    elif event == "socket.getnameinfo":   # it does not say whether a name or only the number was wanted
+        host, port = args[0][:2]
     elif event in LOOKUPS:
         host, port = args[0], args[1] if event == "socket.getaddrinfo" else None
     else:

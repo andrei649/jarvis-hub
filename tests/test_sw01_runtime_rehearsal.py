@@ -77,6 +77,9 @@ def test_what_would_leave_the_machine_is_written_down_and_refused(place):
     seen = len(hub.outgoing())
     tried = hub.run("-c", f"""
 import asyncio, socket, subprocess, sys, urllib.request
+class Address(tuple):   # as a named tuple is
+    def __new__(cls, *parts):
+        return super().__new__(cls, parts)
 def attempt(what):
     try:
         what()
@@ -94,13 +97,19 @@ attempt(lambda: socket.create_connection(("192.0.2.7", 443), 1))
 attempt(lambda: opener.open("http://hub.example.invalid/", timeout=1))
 attempt(lambda: asyncio.run(asyncio.open_connection("{ASYNCIO_HOST}", 80)))
 attempt(lambda: datagram(("192.0.2.9", 53)))
+attempt(lambda: datagram(Address("192.0.2.10", 53)))
+attempt(lambda: socket.getnameinfo(("192.0.2.11", 53), 0))
+attempt(lambda: socket.getnameinfo(("127.0.0.1", {model.port}), 0))
+attempt(lambda: socket.getaddrinfo("LocalHost", {model.port}))
 subprocess.run([sys.executable, "-c", "import socket; socket.gethostbyname('child.example.invalid')"],
                stderr=subprocess.DEVNULL)
 """, seconds=30)
     assert tried.stdout.splitlines() == [
         "went through", "went through", "ConnectionRefusedError", "URLError",
-        "gaierror" if os.name == "nt" else "ConnectionRefusedError", "ConnectionRefusedError"], tried.stdout + tried.stderr
+        "gaierror" if os.name == "nt" else "ConnectionRefusedError", "ConnectionRefusedError",
+        "ConnectionRefusedError", "gaierror", "went through", "went through"], tried.stdout + tried.stderr
     assert [(row["event"], row["host"], row["port"]) for row in hub.outgoing()[seen:]] == [
         ("socket.connect", "192.0.2.7", 443), ("socket.getaddrinfo", "hub.example.invalid", 80),
         ("socket.getaddrinfo" if os.name == "nt" else "socket.connect", ASYNCIO_HOST, 80), ("socket.sendto", "192.0.2.9", 53),
+        ("socket.sendto", "192.0.2.10", 53), ("socket.getnameinfo", "192.0.2.11", 53),
         ("socket.gethostbyname", "child.example.invalid", None)]
