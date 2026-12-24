@@ -84,6 +84,7 @@ async def local_page():
                         b'<input id="pin" type="password" aria-label="Pin" value="typed-pin">'
                         b'<input id="masked" style="-webkit-text-security:disc" value="masked-pin">'
                         b'<input id="unseen" style="display:none" value="unseen-value">'
+                        b'<div style="opacity:0"><input id="faded" value="faded-value"></div>'
                         b'<input id="agree" type="checkbox" value="agreed">'
                         b'<button id="send" type="submit">Send</button></form>')
                 status = '200 OK'
@@ -669,13 +670,14 @@ async def test_typed_text_replaces_what_a_field_shows_and_is_read_back_without_s
         {'action': 'type', 'selector': '#town', 'text': 'River town'},
         {'action': 'type', 'selector': '#note', 'text': 'First line\nSecond line'},
         *read,
-        *({'action': 'extract', 'selector': selector} for selector in ('#pin', '#masked', '#unseen', '#agree')),
+        *({'action': 'extract', 'selector': selector}
+          for selector in ('#pin', '#masked', '#unseen', '#faded', '#agree')),
     ]})
     assert result['ok'] is True, result
     shown = [step['result']['text'] for step in result['trace'] if step['action'] == 'extract']
     assert shown == ['Old name', '', 'Old note',
                      'New name', 'River town', 'First line\nSecond line',
-                     '', '', '', '']                          # what the page itself does not show stays unread
+                     '', '', '', '', '']                      # what the page itself does not show stays unread
     assert rig.page.state['form_submits'] == 0 and rig.page.state['paths'].count('/fields') == 1
 
 

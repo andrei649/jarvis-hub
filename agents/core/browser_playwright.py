@@ -52,7 +52,7 @@ _SHOWN_VALUE = """(e) => {
   const field = e instanceof HTMLTextAreaElement || (e instanceof HTMLInputElement &&
     ['text', 'search', 'url', 'tel', 'email', 'number', 'date', 'time', 'datetime-local',
      'month', 'week'].includes(e.type));
-  if (!field || !e.checkVisibility({visibilityProperty: true})) return null;
+  if (!field || !e.checkVisibility({visibilityProperty: true, opacityProperty: true})) return null;
   return (getComputedStyle(e).webkitTextSecurity || 'none') === 'none' ? e.value : null;
 }"""
 _BLOCK_LOG_SIZE = 50

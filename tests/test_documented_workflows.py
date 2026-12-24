@@ -247,6 +247,7 @@ def test_a_plan_is_asked_for_its_assumptions_and_open_questions_and_saved_with_t
         assert "Current context / assumptions." in asked and "Risks, tradeoffs, and open questions." in asked
         assert "genuinely underspecified, ask a brief clarifying question instead of guessing" in asked
         assert len(prompts) == 1                                          # nobody rewrote the plan
+        assert "[handoff:" not in asked                    # one agent writes it: it is offered nobody to pass it to
         assert route == "/chat/stream" or said.startswith(PLAN.strip())
         [saved] = hub.client.portal.call(_plans, chat)
         text = Path(saved).read_text(encoding="utf-8")

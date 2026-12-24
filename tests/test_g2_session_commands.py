@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import time
 from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
@@ -212,6 +213,36 @@ async def test_the_plan_turns_reply_is_saved_by_the_hub_in_the_plans_folder(tmp_
     plan_commands.begin_plan_turn("s-plan", str(tmp_path / "evil.md"))
     assert await plan_commands.finish_plan_turn("s-plan", "x") is None
     assert await plan_commands.finish_plan_turn("s-plan", "x") is None
+
+
+@pytest.mark.parametrize("reply, saved", [
+    ("# Plan\n[learn: a | b | c]\n[handoff:friday] \n", "# Plan"),
+    ("# Plan\n[learn: a] stays in the middle", "# Plan\n[learn: a] stays in the middle"),
+    ("# Plan\n- [learn: a] and [x]", "# Plan\n- [learn: a] and [x]"),
+    ("# Plan" + "\n" * 60_000 + "end", "# Plan" + "\n" * 60_000 + "end"),
+], ids=["notes", "note-inside", "other-bracket-last", "long-gap"])
+async def test_only_the_notes_a_plan_ends_with_are_left_out_and_quickly(reply, saved):
+    from agents.core import plan_commands
+
+    orch = _plan_orch()
+    outcome = await orch.commands.dispatch("/plan migrate the db", orch=orch, principal=OWNER)
+    plan_commands.begin_plan_turn("s-plan", outcome.continuation.path)
+    began = time.process_time()
+    path = await plan_commands.finish_plan_turn("s-plan", reply)
+    assert time.process_time() - began < 2                    # the event loop waits for this
+    assert Path(path).read_text(encoding="utf-8") == saved + "\n"
+
+
+async def test_the_one_writer_of_a_plan_is_offered_no_handoff_in_a_cloud_prompt_either():
+    from agents.core import chat_cloud_history
+
+    scope = SimpleNamespace(active=True, instructions={})
+    token = chat_cloud_history._turn.set(scope)
+    try:
+        chat_cloud_history.remember_instructions("a", {"_answers_alone": True, "_private": "x"})
+        assert scope.instructions["a"] == {"_answers_alone": True}
+    finally:
+        chat_cloud_history._turn.reset(token)
 
 
 def test_the_adopted_plan_prompt_is_byte_identical_with_the_manifest():

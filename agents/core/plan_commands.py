@@ -38,9 +38,6 @@ _OFF_WORDS = frozenset({"off", "exit", "done", "leave", "stop"})
 _STATUS_WORDS = frozenset({"status", "list"})
 _MAX_PLAN_BYTES = 256_000
 
-#: What an agent may end a reply with for the hub alone; it is no part of the plan.
-_END_NOTES = re.compile(r"(?:\s*\[(?:learn|handoff):[^\]]+\])+\s*\Z")
-
 #: The note Nerva adds after Hermes's prompt: plan mode is enforced here, and the hub
 #: saves the reply. Hermes's own text says "If the runtime provides a specific target
 #: path, use that exact path instead" — this is that runtime.
@@ -157,6 +154,17 @@ def begin_plan_turn(session_id: str, path: str) -> None:
         _plan_turn.set(_PlanTurn(str(session_id), str(path)))
 
 
+def _without_end_notes(reply: str) -> str:
+    """*reply* without the notes for the hub an agent may end it with; they are no part of the plan."""
+    text = reply.strip()
+    while text.endswith("]"):
+        start = max(text.rfind("[learn:"), text.rfind("[handoff:"))
+        if start < 0 or "]" in text[start:-1]:
+            break
+        text = text[:start].rstrip()
+    return text
+
+
 async def finish_plan_turn(session_id: str, reply: str, *, failed: bool = False) -> str | None:
     """Save the plan turn's reply where the prompt said; the saved path, or None.
 
@@ -173,7 +181,7 @@ async def finish_plan_turn(session_id: str, reply: str, *, failed: bool = False)
     store = default_store()
     if not store.is_active(marked.session_id):
         return None
-    text = _END_NOTES.sub("", str(reply or "")).strip()
+    text = _without_end_notes(str(reply or ""))
     if not text:
         return None
     root = plans_dir().resolve()

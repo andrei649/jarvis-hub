@@ -158,7 +158,7 @@ def remember_instructions(agent_id, context):
     if scope is not None and scope.active:
         # The available-skill registry and current reply instructions are not
         # the session's previously loaded skills, personal memory or its text.
-        keys = ("skills", "skills_index", "_can_propose_skill_marker", "_reply_language")
+        keys = ("skills", "skills_index", "_can_propose_skill_marker", "_answers_alone", "_reply_language")
         scope.instructions[agent_id] = {key: context[key] for key in keys if key in context}
 
 

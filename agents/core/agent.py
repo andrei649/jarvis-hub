@@ -980,8 +980,10 @@ class Agent:
                           "'[learn: task description | step1,step2,step3 | command_name]' "
                           "to propose it for review. Include any required response format "
                           "and what to omit in the steps. ")
-        frame = (f"Respond as {self.name}.\n\n"
-                 f"{skill_hint}You can also hand off to another agent with '[handoff:agent_id]'.")
+        # Nobody takes a part over in a turn with one writer (/plan), so none is offered.
+        handoff_hint = ("" if context.get("_answers_alone") is True else
+                        "You can also hand off to another agent with '[handoff:agent_id]'.")
+        frame = f"Respond as {self.name}.\n\n{skill_hint}{handoff_hint}".rstrip()
         prompt = f"{skills_block}{agent_block}{rag_block}User said: {text}\n{frame}"
         prompt = append_reply_language(prompt, context.get("_reply_language"))
         from .llm.auxiliary_routes import prompt_built

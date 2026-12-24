@@ -42,7 +42,9 @@ temporary profile closes after the result.
 
 `extract` on a text field or a text area returns what the field shows now, so a plan can
 type into a form and read it back before (or without) a `submit`. The value of a password
-field, of a field the page masks or hides, and of a checkbox is never returned.
+field, of a field masked or hidden by its style (`-webkit-text-security`, `display`,
+`visibility`, `opacity: 0`), and of a checkbox is not returned. A field the page only moves
+out of view, or whose text has the colour of its background, is still read.
 
 Session requests use strict `mode` values:
 

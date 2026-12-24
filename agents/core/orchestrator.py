@@ -4535,8 +4535,9 @@ class Orchestrator:
         t_route = 5
 
         agent_override = self._skill_turn_agent(channel, agent_override, intent)
-        if task is not None and not agent_override:
-            agent_override = self._one_writer(intent)
+        if task is not None:
+            agent_override = agent_override or self._one_writer(intent)
+            intent.context = {**(intent.context or {}), "_answers_alone": True}
         await refresh_for(self.llm_router, [agent_override] if agent_override else intent.target_agents or [])
         t_p0 = time.perf_counter()
         plugin_data = await self._gather_plugin_data(text, intent)
