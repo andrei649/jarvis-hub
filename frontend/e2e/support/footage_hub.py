@@ -1,8 +1,8 @@
-"""Start the real hub in a throwaway profile for the ``approved-action`` footage shot.
+"""Start the real hub in a throwaway profile: for ``approved-action``, a demo take or the README picture.
 
 ``scripts/hud_footage.mjs`` makes a new empty folder, names it in ``FOOTAGE_RUN_DIR``, and removes
 it after the take. Everything this hub writes goes there: its data, its keys, its home folder, and
-``nerva-footage/old-notes.txt``, the one file the shot asks to delete. Nothing of the person who
+``nerva-footage/old-notes.txt``, the one file ``approved-action`` asks to delete. Nothing of the person who
 films is read: no ``.env``, no settings, no provider keys, no vault, and none of the ``*.local.md``
 personas and schedules this checkout may hold. A folder that already holds something is refused, so the
 delete on film can only ever reach the file made here.

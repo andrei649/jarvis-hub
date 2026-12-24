@@ -11536,7 +11536,8 @@ export interface paths {
         put?: never;
         /**
          * Reflection Run
-         * @description Trigger nightly reflection manually (H5.15).
+         * @description Trigger nightly reflection manually (H5.15). It reads the conversation the owner is on,
+         *     so somebody kept apart from the owner cannot start it (H435).
          */
         post: operations["reflection_run_api_reflection_run_post"];
         delete?: never;
@@ -12510,7 +12511,8 @@ export interface paths {
         };
         /**
          * Channels Inbox List
-         * @description Safe Comms v0: list persisted telegram/web inbox threads.
+         * @description Safe Comms v0: list persisted telegram/web inbox threads. A guest gets none, and
+         *     ``owner_only`` says why (H435).
          */
         get: operations["channels_inbox_list_api_channels_inbox_get"];
         put?: never;
@@ -12530,7 +12532,7 @@ export interface paths {
         };
         /**
          * Channels Inbox Thread
-         * @description Safe Comms v0: read messages in one persisted inbox thread.
+         * @description Safe Comms v0: read messages in one persisted inbox thread (H435: the owner's).
          */
         get: operations["channels_inbox_thread_api_channels_inbox__thread_id__get"];
         put?: never;
@@ -12982,7 +12984,10 @@ export interface paths {
         put?: never;
         /**
          * Admin Mcp Add
-         * @description Add a new MCP server configuration.
+         * @description Save a new MCP server without looking at it first, when ``unchecked`` says so.
+         *
+         *     Without it nothing is saved (428): ``POST /api/admin/mcp/reviews`` starts the server, shows
+         *     its tools and what the scan found, and the owner installs the ones they choose (H548).
          */
         post: operations["admin_mcp_add_api_admin_mcp_post"];
         delete?: never;
@@ -13255,6 +13260,32 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/admin/mcp/catalog/reviews": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Admin Mcp Catalog Review
+         * @description H549 — start a confirmed catalog entry (or link) to see its tools. Saves nothing.
+         *
+         *     Refused unless ``confirm`` is the digest of the plan as it is now (428 with the plan when
+         *     missing, 409 ``plan_changed`` when it differs), under the e-stop, in safe mode, for a name
+         *     the load set holds, when the managed configuration pins ``mcp.servers``, and for a name
+         *     already taken. The keys typed here are held in memory. Answers the review: the tools, what
+         *     the scan found, and the ``listing`` to install with.
+         */
+        post: operations["admin_mcp_catalog_review_api_admin_mcp_catalog_reviews_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/admin/mcp/catalog/install": {
         parameters: {
             query?: never;
@@ -13266,15 +13297,97 @@ export interface paths {
         put?: never;
         /**
          * Admin Mcp Catalog Install
-         * @description H549 — install a catalog entry (or a deep link's server) through the add path.
+         * @description H549 — install a catalog entry (or a deep link's server) with the tools the owner chose.
          *
-         *     Refused unless ``confirm`` is the digest of the plan as it is now (428 with the plan
-         *     when missing, 409 ``plan_changed`` when it differs), under the e-stop, in safe mode, for
-         *     a name the load set holds, when the managed configuration pins ``mcp.servers``, and for
-         *     a name already taken (never overwritten). Secrets go to the encrypted store; the saved
-         *     config keeps their names. Nothing starts: the owner connects (and signs in) after.
+         *     The confirmation is checked as at ``…/catalog/reviews``. ``review``, ``listing`` and ``tools``
+         *     name what that check showed and what was chosen; without them nothing is installed (428):
+         *     a server is never saved before its tools were seen.
          */
         post: operations["admin_mcp_catalog_install_api_admin_mcp_catalog_install_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/mcp/reviews": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Admin Mcp Review New
+         * @description H548 — start a typed definition to see its tools and what the scan found. Saves nothing.
+         *
+         *     The definition passes the checks of ``POST /api/admin/mcp`` first. The answer's ``review``
+         *     is installed with ``POST /api/admin/mcp/reviews/{id}/install``.
+         */
+        post: operations["admin_mcp_review_new_api_admin_mcp_reviews_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/mcp/{name}/review": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Admin Mcp Review
+         * @description H548 — list every tool an installed server offers now, chosen or not. The review's
+         *     install saves another choice; cancelling it changes nothing.
+         */
+        post: operations["admin_mcp_review_api_admin_mcp__name__review_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/mcp/reviews/{review_id}/probe": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Admin Mcp Review Probe
+         * @description H549 — look again: after a sign-in, a key was bound, or the server came up.
+         */
+        post: operations["admin_mcp_review_probe_api_admin_mcp_reviews__review_id__probe_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/mcp/reviews/{review_id}/install": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Admin Mcp Review Install
+         * @description H549 — save the reviewed server with exactly the chosen tools, or save nothing.
+         */
+        post: operations["admin_mcp_review_install_api_admin_mcp_reviews__review_id__install_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -13473,6 +13586,27 @@ export interface paths {
          */
         post: operations["mcp_server_rpc_api_mcp_server_rpc_post"];
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/mcp/reviews/{review_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Admin Mcp Review Cancel
+         * @description H549 — drop a review: what the hub is asking the server for it is given up, the typed keys
+         *     go, and a sign-in made for it is revoked.
+         */
+        delete: operations["admin_mcp_review_cancel_api_admin_mcp_reviews__review_id__delete"];
         options?: never;
         head?: never;
         patch?: never;
@@ -15189,6 +15323,9 @@ export interface paths {
          *     the chat and ``unknown`` otherwise; it says nothing about where a chat was imported from
          *     (``source``). ``telegram=only`` or ``telegram=hide`` filters by it before pagination,
          *     together with the project and archive filters, and is echoed in the response.
+         *
+         *     H435: website visitors', webhooks' and other people's MCP conversations are listed only
+         *     with ``visitors=true``, and nothing else is then: there can be any number of them.
          */
         get: operations["get_sessions_page_sessions_page_get"];
         put?: never;
@@ -15299,6 +15436,7 @@ export interface paths {
         /**
          * Get Sessions
          * @description The newest sessions; H218: archived ones only with ``?archived=true``, never mixed in.
+         *     H435: website visitors' and webhooks' conversations only for the owner, with ``?visitors=true``.
          *     H262: each row carries its ``pinned_at``.
          */
         get: operations["get_sessions_sessions_get"];
@@ -16011,6 +16149,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/admin/ops/actions/stream": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Ops Action Stream
+         * @description The running ops action's log, live, as server-sent events (a restart, an update, a
+         *     rollback, a fetch). The connection ends when the hub stops; connect again, and the hub
+         *     that starts next goes on with the same action until it is over.
+         */
+        get: operations["ops_action_stream_api_admin_ops_actions_stream_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/admin/ops/actions/{action_id}": {
         parameters: {
             query?: never;
@@ -16042,8 +16202,10 @@ export interface paths {
         put?: never;
         /**
          * Ops Restart
-         * @description Restart the hub (``{"confirm": "restart"}``). 202 when this process will restart
-         *     itself in a moment; 409 ``manual`` when it was started some other way.
+         * @description Restart the hub (``{"confirm": "restart"}``), through the control gate. 202 when this
+         *     process will restart itself in a moment, or ``pending_approval`` when the owner's approval
+         *     mode asks first; 403 when the gate denies it; 409 ``manual`` when it was started some
+         *     other way.
          */
         post: operations["ops_restart_api_admin_ops_restart_post"];
         delete?: never;
@@ -16599,6 +16761,56 @@ export interface paths {
         get: operations["backup_download_api_admin_backup_download_get"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/backup/download-ticket": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Backup Download Ticket
+         * @description Issue a one-use ticket for one listed archive (H162). Body: {name}.
+         *
+         *     For the browser that cannot send the owner's header with a download it saves itself: the
+         *     page posts the ticket to ``POST /api/backup/download`` in a form. 200 ``{ticket,
+         *     expires_in}``; 404 for a name that is not in the listing, 409 for a plain archive (H253).
+         *     The ticket ends with the sign-in it was issued to, and is never logged.
+         */
+        post: operations["backup_download_ticket_api_admin_backup_download_ticket_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/backup/download": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Backup Download With Ticket
+         * @description Download the archive a ticket was issued for (H162). Form body: ``ticket=…``, nothing else.
+         *
+         *     The ticket is the credential, so this route has no owner guard. An unknown, used, expired or
+         *     malformed ticket, one whose sign-in has ended and an archive that is gone all answer the
+         *     same 404. A page of another site is refused before the ticket is looked at. Each ticket
+         *     judged here leaves a row in the sign-in audit (H512).
+         */
+        post: operations["backup_download_with_ticket_api_backup_download_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -20716,6 +20928,14 @@ export interface components {
             secrets?: {
                 [key: string]: string;
             } | null;
+            /** Review */
+            review?: string | null;
+            /** Listing */
+            listing?: string | null;
+            /** Tools */
+            tools?: string[] | null;
+            /** Trust */
+            trust?: string | null;
         };
         /** CatalogInstallBody */
         CatalogInstallBody: {
@@ -22478,6 +22698,11 @@ export interface components {
             client_cert?: string | string[] | null;
             /** Client Key */
             client_key?: string | null;
+            /**
+             * Unchecked
+             * @default false
+             */
+            unchecked: boolean;
         };
         /** MCPRevoke */
         MCPRevoke: {
@@ -22553,6 +22778,11 @@ export interface components {
             client_cert?: string | string[] | null;
             /** Client Key */
             client_key?: string | null;
+            /**
+             * Unchecked
+             * @default false
+             */
+            unchecked: boolean;
         };
         /**
          * MCPServerEdit
@@ -22617,6 +22847,11 @@ export interface components {
             client_cert?: string | string[] | null;
             /** Client Key */
             client_key?: string | null;
+            /**
+             * Unchecked
+             * @default false
+             */
+            unchecked: boolean;
             /** Revision */
             revision?: string | null;
             /**
@@ -23749,6 +23984,20 @@ export interface components {
              * @default 0
              */
             now_day: number;
+        };
+        /** ReviewChoice */
+        ReviewChoice: {
+            /** Listing */
+            listing?: string | null;
+            /** Tools */
+            tools?: string[] | null;
+            /** Trust */
+            trust?: string | null;
+        };
+        /** ReviewProbe */
+        ReviewProbe: {
+            /** Trust */
+            trust?: string | null;
         };
         /**
          * ReviewPruneRequest
@@ -46512,6 +46761,39 @@ export interface operations {
             };
         };
     };
+    admin_mcp_catalog_review_api_admin_mcp_catalog_reviews_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CatalogInstall"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     admin_mcp_catalog_install_api_admin_mcp_catalog_install_post: {
         parameters: {
             query?: never;
@@ -46522,6 +46804,140 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["CatalogInstall"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    admin_mcp_review_new_api_admin_mcp_reviews_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MCPServerConfig"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    admin_mcp_review_api_admin_mcp__name__review_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    admin_mcp_review_probe_api_admin_mcp_reviews__review_id__probe_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                review_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReviewProbe"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    admin_mcp_review_install_api_admin_mcp_reviews__review_id__install_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                review_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReviewChoice"];
             };
         };
         responses: {
@@ -46822,6 +47238,37 @@ export interface operations {
                 };
             };
         };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    admin_mcp_review_cancel_api_admin_mcp_reviews__review_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                review_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
         responses: {
             /** @description Successful Response */
             200: {
@@ -49241,6 +49688,7 @@ export interface operations {
                 activity?: boolean;
                 read_state?: boolean;
                 telegram?: ("only" | "hide") | null;
+                visitors?: boolean;
             };
             header?: never;
             path?: never;
@@ -49389,6 +49837,7 @@ export interface operations {
         parameters: {
             query?: {
                 archived?: boolean;
+                visitors?: boolean;
             };
             header?: never;
             path?: never;
@@ -50411,6 +50860,26 @@ export interface operations {
             };
         };
     };
+    ops_action_stream_api_admin_ops_actions_stream_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
     ops_action_api_admin_ops_actions__action_id__get: {
         parameters: {
             query?: never;
@@ -51312,6 +51781,46 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    backup_download_ticket_api_admin_backup_download_ticket_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    backup_download_with_ticket_api_backup_download_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
                 };
             };
         };
