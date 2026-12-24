@@ -211,8 +211,10 @@ from the servers the owner connects, so the queue asks the running tool server: 
 registered, and refused otherwise. There is no prefix rule. A tool can leave while its card
 waits (a restart, a server that disconnected). The signed receipt then keeps the card from
 being quarantined. The run of an MCP card looks for the tool again, so a card approved after
-a restart runs before any chat turn; a tool that is gone is answered `tool_not_allowed`, and
-one whose definition or access changed is refused.
+a restart runs before any chat turn, provided its server is offered again by then
+(`JARVIS_MCP_AUTOCONNECT`, off by default, or the owner connects it). A tool that is gone, or
+whose server is not connected yet, is answered `tool_not_allowed` and has to be asked for
+again. One whose definition or access changed is refused.
 
 Every `toolrpc.*` card and the kinds of this section wait for a person under `enforce`,
 whoever proposes them: the policy alone would approve a tool named `..._search`.

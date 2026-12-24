@@ -12926,7 +12926,8 @@ export interface paths {
          * @description H12.25 — meeting transcript → action items → approval queue (governed).
          *
          *     Nothing is created externally here; each item lands as an ask-tier task the
-         *     owner approves. Without a live queue, returns an extraction-only preview.
+         *     owner approves, or says why it was refused. Without a live queue, returns an
+         *     extraction-only preview.
          */
         post: operations["transcript_ingest_api_transcripts_ingest_post"];
         delete?: never;
@@ -50301,7 +50302,7 @@ export interface operations {
                     "application/json": unknown;
                 };
             };
-            /** @description Image proposal queued for human approval */
+            /** @description Image or video proposal queued for human approval */
             202: {
                 headers: {
                     [name: string]: unknown;
