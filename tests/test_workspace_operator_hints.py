@@ -134,7 +134,8 @@ def test_an_installer_can_turn_ocr_on_from_the_pilot_guide_alone():
     for package in ("tesseract-ocr", "tesseract-ocr-ron", *ocr_parts.PACKAGES):
         assert re.search(rf"install [^\n]*\b{package}\b", section), package
     for setting in (f"{ocr_parts.KILLABLE}=1", f"{ocr_parts.OCR}=1", f"{ocr_parts.OCR_LANG}=ron+eng"):
-        assert re.search(rf"^{re.escape(setting)}\b", section, re.M), setting
+        # the whole line: systemd takes a comment after a value as part of the value
+        assert re.search(rf"^{re.escape(setting)}$", section, re.M), setting
     assert f"{extract.MAX_OCR_PAGES} de pagini scanate" in plain
     assert f"{extract.OCR_PAGE_TIMEOUT_SECONDS:g} s pentru o pagină" in plain
     assert f"{extract.EXTRACT_TIMEOUT_SECONDS:g} s pentru tot documentul" in plain

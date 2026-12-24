@@ -141,6 +141,15 @@ def test_every_missing_part_is_named_at_once(machine, monkeypatch, capsys):
     assert "PILOT_GUIDE §2" in out
 
 
+def test_a_space_beside_a_language_is_named_because_tesseract_does_not_accept_it(machine, monkeypatch, capsys):
+    monkeypatch.setenv("NERVA_WORKSPACE_OCR_LANG", " ron +eng ")     # the outer ones do no harm
+    code, out, _err = _check(capsys)
+    [line] = _missing(out)
+    assert code == cli.EXIT_FAILED
+    assert line.startswith("missing: language ron ") and "NERVA_WORKSPACE_OCR_LANG=ron+eng" in line
+    assert doctor.check_ocr().reason == "ocr_partial:missing_language:ron"
+
+
 def test_a_tesseract_that_does_not_run_and_a_package_that_does_not_load_are_missing(machine, capsys):
     program = next(machine.programs.iterdir())
     if os.name == "nt":

@@ -123,10 +123,17 @@ def _tesseract(program: str, raw_lang: str, run: Callable) -> Parts:
         return Parts("tesseract", program, lang, (Missing(
             "tesseract", f"was found at {program} but does not run", _program_fix()),))
     # "~name" tells Tesseract not to load that language
-    wanted = [part.strip() for part in lang.split("+") if part.strip() and not part.strip().startswith("~")]
-    return Parts("tesseract", program, lang, tuple(
-        Missing(f"language {name}", "is not installed for Tesseract", _language_fix(name))
-        for name in dict.fromkeys(wanted) if name not in listed))
+    wanted = [part for part in lang.split("+") if part.strip() and not part.strip().startswith("~")]
+    together = "+".join(part.strip() for part in lang.split("+") if part.strip())
+    missing = []
+    for name in dict.fromkeys(wanted):
+        if name.strip() not in listed:
+            missing.append(Missing(f"language {name.strip()}", "is not installed for Tesseract",
+                                   _language_fix(name.strip())))
+        elif name != name.strip():
+            missing.append(Missing(f"language {name.strip()}", "has a space beside it, which Tesseract does not accept",
+                                   f"set {OCR_LANG}={together}"))
+    return Parts("tesseract", program, lang, tuple(missing))
 
 
 def _winrt(program: Path, raw_lang: str, run: Callable) -> Parts:

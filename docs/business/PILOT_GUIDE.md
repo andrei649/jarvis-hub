@@ -332,7 +332,8 @@ JARVIS_OLLAMA_URL=http://127.0.0.1:11434
 # ── Nerva Workspace ───────────────────────────────────────────────────────────────
 NERVA_WORKSPACE=1
 NERVA_WORKSPACE_COOKIE_SECURE=1
-# Opționale, cu valorile implicite:
+# Opționale, cu valorile implicite. Când activați un rând, ștergeți și comentariul de după valoare:
+# systemd l-ar lua drept parte din valoare.
 # NERVA_WORKSPACE_SETUP_CODE=            # gol = cod generat (§6)
 # NERVA_WORKSPACE_MAX_UPLOAD_MB=25       # 1..200, în MiB; ridicați și limita din Caddy
 # NERVA_WORKSPACE_SESSION_IDLE_HOURS=12  # 1..168
@@ -398,12 +399,13 @@ sudo -u jarvis /opt/jarvis-hub/.venv/bin/python -m pip install pypdfium2 pytesse
 tesseract --list-langs                    # trebuie să apară eng și ron
 ```
 
-**2. Cele trei setări**, în `/etc/jarvis-hub/jarvis.env`. Primele două sunt necesare împreună:
+**2. Cele trei setări**, în `/etc/jarvis-hub/jarvis.env`, fără niciun comentariu după valoare. Primele
+două sunt necesare împreună; fără a treia se folosește doar engleza:
 
 ```ini
-NERVA_WORKSPACE_KILLABLE_EXTRACTION=1     # citirea documentelor într-un proces separat, care poate fi oprit
+NERVA_WORKSPACE_KILLABLE_EXTRACTION=1
 NERVA_WORKSPACE_OCR=1
-NERVA_WORKSPACE_OCR_LANG=ron+eng          # fără ea se folosește doar engleza
+NERVA_WORKSPACE_OCR_LANG=ron+eng
 ```
 
 **3. Verificarea, apoi repornirea:**
