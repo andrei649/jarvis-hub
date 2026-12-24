@@ -337,6 +337,25 @@ async def test_a_second_plan_is_refused_while_one_has_the_browser(hub, browser):
     assert (await running)["trace"][0]["result"]["text"] == "mine"
 
 
+async def test_a_plan_that_waits_with_no_step_out_still_has_the_browser_to_itself(hub, browser):
+    await hub.owner("POST", f"{browser.path}/takeover", {"ttl_s": 60})
+    running = await approved(hub, [READ])
+    await hub.until(lambda: hub.broker._sessions[browser.id].plan)
+    result = await asyncio.wait_for(await approved(hub, [OPEN]), 5)
+    assert result["reason"] == "attached_browser_busy" and browser.steps == []
+    await hub.owner("POST", f"{browser.path}/handback")
+    assert (await running)["ok"] is True and browser.done == ["extract"]
+
+
+async def test_a_plan_has_its_own_time_and_the_time_the_owner_has_the_browser_is_not_part_of_it(hub, browser, monkeypatch):
+    monkeypatch.setattr(browser_attached, "MAX_ACTIVE_SECONDS", 1.0)
+    running, _command = await held_at_the_first_step(hub, browser)
+    await asyncio.sleep(1.3)
+    assert not running.done()
+    await hub.owner("POST", f"{browser.path}/handback")         # and then the browser does not go on
+    assert "two minutes" in (await ended(hub, running, "browser_timeout"))["detail"]
+
+
 async def test_only_one_answer_to_the_step_that_is_out_counts(hub, browser):
     await browser.halt()
     running = await approved(hub, [READ, READ])

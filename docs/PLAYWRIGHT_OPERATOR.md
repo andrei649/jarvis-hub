@@ -175,7 +175,8 @@ redirect left them, nothing of that page goes to the agent, and the plan ends an
 itself is not fenced in as a fresh one is: the page that a click opens is loaded, and so is what an allowed page
 loads from elsewhere. An element inside a frame of another page is refused. Addresses reach the agent without
 what follows `?` or `#`. What pages say is untrusted text, as in a fresh browser. The launched browser refuses
-downloads, yours in its window too; one you started keeps its own rule.
+downloads, yours in its window too; one you started keeps its own rule. While a step is under way, a box
+in which its page asks to confirm something is answered with Cancel; at any other time it is yours to answer.
 
 **Take it over.** `nerva browser take-over work`, or **Take over work** on Console → Build → Browser Broker.
 Nothing is done in the browser while you have it, and the plan waits. A step that is just being carried out may

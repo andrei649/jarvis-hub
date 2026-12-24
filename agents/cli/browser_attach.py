@@ -86,6 +86,7 @@ class OwnersBrowser(PlaywrightBrowserDriver):
         self.profile, self.cdp, self.launch = profile, cdp, launch or {}
         self.gone = asyncio.Event()             # the owner closed the window
         self._command: tuple[str, dict] | None = None
+        self._stepping, self._box = False, None     # a step has the page; its open alert or confirm box
         self.set_execution_guard(lambda: self._command is not None)
 
     # ── the browser ──────────────────────────────────────────────────────────
@@ -97,12 +98,14 @@ class OwnersBrowser(PlaywrightBrowserDriver):
             browser = await chromium.connect_over_cdp(await asyncio.to_thread(debugging_socket, self.cdp))
             browser.on("disconnected", lambda *_: self.gone.set())
             self._context = browser.contexts[0]
+            self._context.on("dialog", self._asks)
             self._use(await self._context.new_page())       # the owner's own tabs stay the owner's
             return
         self._context = await chromium.launch_persistent_context(
             str(self.profile), headless=self.headless, no_viewport=not self.headless,
             accept_downloads=False, chromium_sandbox=True, **self.launch)
         self._context.on("close", lambda *_: self.gone.set())
+        self._context.on("dialog", self._asks)
         pages = list(self._context.pages)
         self._use(pages[0] if pages else await self._context.new_page())
 
@@ -114,6 +117,21 @@ class OwnersBrowser(PlaywrightBrowserDriver):
     def _page_closed(self) -> None:
         if not any(not page.is_closed() for page in self._context.pages):
             self.gone.set()
+
+    async def _asks(self, box) -> None:
+        """A page opened an alert or a confirm box. It is the owner's to answer, except on the
+        page of a step that is under way, which could not go on behind it."""
+        if box.page != self._page:
+            return
+        self._box = box
+        if self._stepping:
+            await self._close_box()
+
+    async def _close_box(self) -> None:
+        box, self._box = self._box, None
+        if box is not None:
+            with contextlib.suppress(Exception):            # the owner answered it already
+                await (box.accept() if box.type == "beforeunload" else box.dismiss())
 
     async def _ensure_started(self):
         if self._page is None or self.gone.is_set():
@@ -139,6 +157,18 @@ class OwnersBrowser(PlaywrightBrowserDriver):
             raise PlaywrightDriverError("no step of the hub's asks for this")
 
     async def run(self, step: dict, ask: Ask) -> dict:
+        async def asked(address: str, ready: bool) -> bool:
+            self._stepping = await ask(address, ready)
+            if self._stepping:
+                await self._close_box()
+            return self._stepping
+
+        try:
+            return await self._run(step, asked)
+        finally:
+            self._stepping = False
+
+    async def _run(self, step: dict, ask: Ask) -> dict:
         action, args = str(step.get("action")), dict(step.get("args") or {})
         if args.pop("password_blind", False):
             return await self._fill_from_vault(args, ask)

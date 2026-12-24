@@ -93,6 +93,17 @@ async def test_a_page_of_another_site_or_a_stop_ends_the_plan_in_the_real_browse
             await hub.until(lambda: "took this step back" in program.said)
             assert await page.locator("#late").count() == 1
 
+        # A confirm box is the owner's to answer, except on the page of a step that is under way.
+        async with program.owner_at() as page:
+            page.on("dialog", lambda box: box.accept() if box.message == "owner?" else None)
+            assert await page.evaluate("confirm('owner?')") is True
+            await page.evaluate("document.body.innerHTML = '<button id=ask onclick=\"this.textContent = confirm(1)\">?</button>'")
+            result = await run(hub, [{"action": "click", "selector": "#ask"}, {"action": "extract", "selector": "#ask"}])
+            assert result["ok"] is True and result["trace"][1]["result"]["text"] == "false", (result, program.said)
+            await page.evaluate("setTimeout(() => confirm('nobody answers'))")
+            result = await run(hub, [{"action": "extract", "selector": "#ask"}])
+            assert result["ok"] is True, (result, program.said)
+
 
 async def test_a_browser_the_owner_started_is_used_in_a_tab_of_its_own_and_stays_open(tmp_path, monkeypatch):
     async with sign_in_site() as site, browser_hub(tmp_path, monkeypatch, site.origin) as hub:
