@@ -268,6 +268,9 @@ MODULES_NAMING_THE_CLASS = {
         "loader: AGENTS.md, CLAUDE.md, .cursorrules, .cursor/rules/*.mdc (_detect)",
     "agents/core/file_tools.py": "the class itself, for the write side; reads no body",
     "agents/core/orchestrator.py": "writes a stub SOUL.md for a promoted bench agent; agent.py loads it",
+    "agents/core/paused_clone.py":
+        "a copy of a profile for trying schedules (SW-05): finds the agents by their SOUL.md and rewrites "
+        "the copy's HEARTBEAT.local.md with every schedule off; heartbeat.py loads it through its scan",
     "agents/core/profile_bundle.py":
         "a profile moved as one file (H641): persona text goes in screened for keys and paths, and what "
         "an import writes is loaded by agent.py through its scan",
