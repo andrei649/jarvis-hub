@@ -8655,6 +8655,10 @@ class Orchestrator:
         from . import http_client as _http_client
 
         await bounded(_http_client.close_all(), CLOSE_STEP_BUDGET, "plugin HTTP client close")
+        # AUD-18: the vector store's client (Qdrant).
+        vectors_close = getattr(getattr(self, "memory", None), "close_vectors", None)
+        if vectors_close is not None:
+            await bounded(vectors_close(), CLOSE_STEP_BUDGET, "vector store close")
         # AUD-18: close channel transports that hold a long-lived client (e.g. the
         # Telegram httpx client). Only the async `aclose` convention is honored;
         # best-effort so one channel can't abort the rest of shutdown.

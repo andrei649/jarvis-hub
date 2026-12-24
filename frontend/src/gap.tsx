@@ -387,6 +387,7 @@ export function MemoryWritePanel() {
       <p><a href={routeHref('/v2/console/settings')}>{ro ? 'Setări pentru memoria de căutare' : 'Search memory settings'}</a>
         {ro ? ' · Caută memory.vector_backend. Alege sqlite pentru a păstra textul indexat pe disc sau off pentru a opri căutarea vectorială. Salvează și repornește Nerva. Schimbarea nu mută și nu șterge datele.'
           : ' · Find memory.vector_backend. Choose sqlite to keep indexed text on disk or off to disable vector search. Save and restart Nerva. Switching leaves existing data in place.'}</p>
+      {typeof d?.vector_problem === 'string' && <p role="alert" style={{ color: 'var(--red)', overflowWrap: 'anywhere' }}>{d.vector_problem}</p>}
       {ready && d.vector_backend === 'sqlite' && <p>
         <a href={routeHref('/v2/console/memory-consolidate')}>{ro ? 'Caută, corectează sau șterge textul indexat' : 'Find, correct or remove indexed text'}</a>
         {ro ? ' · Pentru folosirea în conversații, verifică separat memory.recall_enabled.' : ' · To use results in chat, check memory.recall_enabled separately.'}

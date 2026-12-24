@@ -928,3 +928,4 @@ Native mobile ⬜ has none of this structure and keeps its own tabs. What it lac
 **2026-12-24 (AUD-18):** the plugin list shows FAILED, with the reason, for a plugin that could not start. mobile: frozen, 2026-11-25.
 
 **2026-12-24 (AUD-15, AUD-18, TASK-4):** the console gives up a read after 30 seconds, asks again within seconds after the hub was away, and takes another user token on the page when the hub refused the last one. mobile: frozen, 2026-11-25.
+**2026-12-24 (AUD-18):** the memory page's search card says when the embedding model's vectors do not fit the store, and what to set. mobile: frozen, 2026-11-25.

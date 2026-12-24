@@ -68,7 +68,10 @@ the native install, so a runtime on the host is reachable at `127.0.0.1:11434` a
 nothing is published on a LAN interface. Data lives in the `nerva_data` volume
 (`JARVIS_HOME=/data`). Docker Desktop on macOS/Windows needs *Enable host
 networking* (4.34+). The full stack (qdrant/neo4j/n8n + the headless coordinator) is
-the separate `docker-compose.yml`.
+the separate `docker-compose.yml`. Its hub keeps search memory in that Qdrant, in the
+`qdrant_data` volume, which `nerva backup` does not copy; the setting `memory.vector_backend`
+still overrides it. The helpers' ports are open on `127.0.0.1` only. An older start of this
+file published them on every interface: run `docker compose up -d` once to close them.
 
 Without host networking on Docker Desktop for Windows, use
 `docker compose -f docker-compose.windows.yml up --build`: bridge networking, the port

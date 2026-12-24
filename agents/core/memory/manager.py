@@ -128,6 +128,7 @@ class MemoryManager:
     shutdown_drain_state: dict | None = None
 
     def __init__(self, graph_backend: str = None, vector_backend: str = None):
+        from ..ingestion.embedder import vector_size
         from ..paths import data_path
 
         if vector_backend is None:
@@ -151,9 +152,9 @@ class MemoryManager:
                 logger.error("SQLite recall unavailable (%s). Check the profile and embedding "
                              "configuration, then restart.", type(exc).__name__)
                 self.vector_backend = None
-                self.vectors = InMemoryVectorStore(dimension=768)
+                self.vectors = InMemoryVectorStore(dimension=vector_size())
         else:
-            self.vectors = InMemoryVectorStore(dimension=768)
+            self.vectors = InMemoryVectorStore(dimension=vector_size())
         self.agent_contexts: dict[str, dict] = {}
         self.graph: KnowledgeGraph = create_graph(graph_backend)
         # Two locks (H428). ``_lock`` guards the conversation and agent contexts;
@@ -184,7 +185,7 @@ class MemoryManager:
         seed_graph(self.graph)
 
     def _init_sqlite(self) -> VectorStore:
-        from ..env_config import env_int
+        from ..ingestion.embedder import vector_size
         from .sqlite_vectors import SQLiteVectorStore
 
         embedder = self._get_embedder()
@@ -192,7 +193,7 @@ class MemoryManager:
         if not self._embedding_namespace or embedder.backend != os.getenv("EMBED_BACKEND", "lmstudio"):
             raise ValueError("SQLite recall needs a valid configured embedding destination")
         client = embedder._policy_client()
-        dimension = env_int("VECTOR_DIMENSION", 768, minimum=1)
+        dimension = vector_size()
         # A restored profile can have a new cache key. Unauthenticated local models
         # remain comparable by endpoint, model and dimension across that rotation.
         identity = [embedder.backend, embedder.model, str(client.base_url) if client else "", dimension]
@@ -202,12 +203,37 @@ class MemoryManager:
         return SQLiteVectorStore(self._vector_path, namespace, dimension)
 
     def _init_qdrant(self) -> VectorStore:
-        from ..env_config import env_int
+        from ..ingestion.embedder import vector_size
         from .qdrant_store import QdrantVectorStore
 
-        url = os.getenv("QDRANT_URL", "http://localhost:6333")
-        dimension = env_int("VECTOR_DIMENSION", 768, minimum=1)
-        return QdrantVectorStore(url=url, dimension=dimension)
+        return QdrantVectorStore(url=os.getenv("QDRANT_URL", "http://localhost:6333"), dimension=vector_size())
+
+    #: Why nothing can be stored or found, in the owner's words; None while the sizes match.
+    _size_problem: str | None = None
+
+    def vector_problem(self) -> str | None:
+        return None if self.vector_backend in (None, "off") else self._size_problem or getattr(self.vectors, "problem", None)
+
+    def _fits(self, vec: list[float]) -> bool:
+        """Whether the store takes *vec*. The model's vectors have the wrong size for good, so the
+        first one says what to set, in the log and on the memory page."""
+        expected = getattr(self.vectors, "dimension", len(vec))
+        if len(vec) == expected:
+            self._size_problem = None
+            return True
+        problem = (f"The embedding model gives {len(vec)} numbers per text and search memory is set to {expected}, so "
+                   f"nothing is stored or found. Set VECTOR_DIMENSION={len(vec)} and restart Nerva.")
+        if problem != self._size_problem:
+            logger.error(problem)
+        self._size_problem = problem
+        return False
+
+    async def close_vectors(self) -> None:
+        """Let go of the store's connection when the hub stops."""
+        close = getattr(self.vectors, "close", None)
+        if callable(close):
+            async with self._store_lock:
+                await asyncio.to_thread(close)
 
     def set_checkpoint_manager(self, mgr):
         self._checkpoint_mgr = mgr
@@ -931,9 +957,7 @@ class MemoryManager:
                                 epoch: int | None = None) -> Optional[str]:
         if vec is None:
             return None
-        expected = getattr(self.vectors, "dimension", len(vec))
-        if len(vec) != expected:
-            logger.warning(f"embedding dim {len(vec)} != store dim {expected}; skipping store")
+        if not self._fits(vec):
             return None
         rid = record_id or f"mem-{uuid.uuid4().hex[:12]}"
         meta = dict(metadata or {})
@@ -946,6 +970,8 @@ class MemoryManager:
         """Fused recall (vector ⊕ graph) for a natural-language query. Embeds the
         query, then runs RRF fusion; falls back to keyword/graph if embedding fails."""
         embedding = await self.embed(query_text)
+        if embedding is not None and not self._fits(embedding):
+            embedding = None                # the words and the facts still find what they can
         return await self.hybrid_search(
             embedding=embedding,
             keyword=keyword if keyword is not None else query_text,

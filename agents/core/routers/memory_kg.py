@@ -1598,13 +1598,17 @@ async def _memory_status_body(orch) -> dict:
     except Exception:
         # Curated facts remain available even if the separate recall store is offline.
         vector_destination = None
+    asked = getattr(getattr(orch, "memory", None), "vector_problem", None)
+    problem = asked() if callable(asked) else None
+    problem = problem if isinstance(problem, str) else None
     living = _memory_module(orch)
     switch = switched_on(getattr(orch, "get_setting", None))
     if living is None:
         return {"available": False, "enabled": False, "switch": switch, "cognition": False,
                 "injected": False, "tool": False, "stores": {}, "builtin_files": {},
                 "vector_backend": vector_backend, "vector_destination": vector_destination,
-                "turn_indexing": await _turn_indexing(orch)}
+                "turn_indexing": await _turn_indexing(orch),
+                "vector_problem": problem}
     cog = getattr(orch, "cognition", None)
     cognition_on = bool(cog.sub_enabled("memory_enabled"))
     enabled = cognition_on and switch
@@ -1619,6 +1623,7 @@ async def _memory_status_body(orch) -> dict:
         "vector_backend": vector_backend,
         "vector_destination": vector_destination,
         "turn_indexing": await _turn_indexing(orch),
+        "vector_problem": problem,
         "builtin_files": {target: stores[target]["bytes"] for target in stores},
         "block_max_chars": CORE_BLOCK_MAX_CHARS,
     }

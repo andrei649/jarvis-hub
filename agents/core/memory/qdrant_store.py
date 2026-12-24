@@ -20,6 +20,7 @@ class QdrantVectorStore(VectorStore):
         self.dimension = dimension
         self._client = httpx.Client(timeout=10.0)
         self._collection_ready = False
+        self.problem: str | None = None      # why nothing is stored or found, for the memory page
         logger.info(f"QdrantVectorStore initialized (url={url}, collection={collection}, dim={dimension})")
 
     def _ensure_collection(self):
@@ -27,8 +28,10 @@ class QdrantVectorStore(VectorStore):
             return
         try:
             resp = self._client.get(f"{self.url}/collections/{self.collection}")
-            if resp.status_code == 200:
+            if resp.status_code == 200 and self._right_size(resp):
                 self._collection_ready = True
+                return
+            if self.problem:
                 return
         except Exception:
             # Collection-exists probe failed → fall through to create below, which
@@ -49,6 +52,33 @@ class QdrantVectorStore(VectorStore):
                 logger.warning(f"Failed to create Qdrant collection: {resp.status_code} {resp.text}")
         except Exception as exc:
             logger.warning(f"Qdrant unreachable — cannot create collection: {exc}")
+
+    def _right_size(self, resp) -> bool:
+        """Whether the collection that is there holds vectors of this store's size. An empty one of another
+        size (made for another model) is dropped, to be made anew; one with records stays."""
+        try:
+            result = resp.json().get("result") or {}
+            size = (((result.get("config") or {}).get("params") or {}).get("vectors") or {}).get("size")
+            points = result.get("points_count")
+        except (AttributeError, ValueError):
+            size = points = None
+        if type(size) is not int or size == self.dimension:
+            self.problem = None
+            return True
+        if points == 0:
+            self._client.delete(f"{self.url}/collections/{self.collection}")
+            self.problem = None
+            return False
+        problem = (f"The Qdrant collection {self.collection!r} holds vectors of {size} numbers and this hub makes "
+                   f"{self.dimension}, so nothing is stored or found. Go back to the earlier embedding model, or set "
+                   f"VECTOR_DIMENSION={size} if the model gives that many.")
+        if problem != self.problem:
+            logger.error(problem)
+        self.problem = problem
+        return False
+
+    def close(self) -> None:
+        self._client.close()
 
     def add(self, record_id: str, vector: list[float], metadata: dict = None):
         if len(vector) != self.dimension:
