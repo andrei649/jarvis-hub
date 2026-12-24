@@ -108,11 +108,12 @@ def leasable_names() -> frozenset[str]:
     """The provider and channel keys the hub declares (the Integrations and Channels panels'
     and :data:`READ_AT_USE`). Not the owner's apps for a sign-in (``ACCOUNT_APPS``): the code
     that signs in reads those from the environment itself, so a source would not be the only
-    place they come from."""
+    place they come from. Nor an account's token given by hand (``OWNER_KEYS``), which is read
+    once, at start."""
     from agents.core import integration_keys, integrations_catalog
 
     apps = {name for app in integrations_catalog.ACCOUNT_APPS for name in integrations_catalog.app_names(app)}
-    return integration_keys._allowed_names()[0] - apps | READ_AT_USE
+    return integration_keys._allowed_names()[0] - apps - integration_keys.OWNER_KEYS.keys() | READ_AT_USE
 
 
 def _readers() -> list[tuple[str, ...]]:

@@ -62,6 +62,10 @@ const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
 const retentionKept = (r: any): string =>
   Array.isArray(r?.retention_kept) && r.retention_kept.length ? ` · ${r.retention_kept.join(', ')} kept (needs approval)` : '';
 
+/** H268 — " · restart the hub to apply: a, b": the settings just written that only a start reads. */
+const atRestart = (r: any): string =>
+  Array.isArray(r?.restart_required) && r.restart_required.length ? ` · restart the hub to apply: ${r.restart_required.join(', ')}` : '';
+
 /** What a reset would change, from the hub's dry run: one line per setting (the first
     few), and the secrets it keeps and the settings the posture still forces. */
 function ResetPreview({ plan }: { plan: any }) {
@@ -104,7 +108,7 @@ export function ResetCategory({ cat, count, onDone }: { cat: string; count?: num
       const moved = Array.isArray(r?.reset) ? r.reset.length : 0;
       const kept = Array.isArray(r?.kept) && r.kept.length ? ` · kept ${r.kept.length} secret${r.kept.length === 1 ? '' : 's'}` : '';
       const forced = Array.isArray(r?.overridden) && r.overridden.length ? ` · ${r.overridden.join(', ')} still set by the posture` : '';
-      setNote((moved ? `reset ${moved}${r?.undo != null ? ' · can be undone' : ''}` : 'already the defaults') + kept + forced + retentionKept(r));
+      setNote((moved ? `reset ${moved}${r?.undo != null ? ' · can be undone' : ''}` : 'already the defaults') + kept + forced + retentionKept(r) + atRestart(r));
       if (onDone) onDone(cat);
       return true;
     })
@@ -125,7 +129,7 @@ export function ResetAll({ onDone }: { onDone?: () => void }) {
   const run = () => apiPost(RESEED_PATH, {}, { admin: true })
     .then((r: any) => {
       const moved = Array.isArray(r?.reset) ? r.reset.length : 0;
-      setNote((moved ? `reset ${plural(moved, 'setting')}${r?.undo != null ? ' · can be undone' : ''}` : 'already the defaults') + retentionKept(r));
+      setNote((moved ? `reset ${plural(moved, 'setting')}${r?.undo != null ? ' · can be undone' : ''}` : 'already the defaults') + retentionKept(r) + atRestart(r));
       if (onDone) onDone();
       return true;
     })
@@ -152,7 +156,7 @@ export function UndoReset({ refresh = 0, onDone }: { refresh?: number; onDone?: 
       const skipped = Array.isArray(r?.skipped) ? r.skipped : [];
       const restored = Array.isArray(r?.restored) ? r.restored : [];
       setError('');
-      setNote(`restored ${restored.length}` + (skipped.length ? ` · left ${skipped.map((x: any) => `${x.setting} (${x.reason})`).join(', ')}` : ''));
+      setNote(`restored ${restored.length}` + (skipped.length ? ` · left ${skipped.map((x: any) => `${x.setting} (${x.reason})`).join(', ')}` : '') + atRestart(r));
       load();
       if (onDone) onDone([...new Set([...restored, ...skipped.map((x: any) => x.setting)].map((n: string) => n.split('.')[0]))]);
       return true;
@@ -308,7 +312,7 @@ export function SettingsTransfer({ categories = {}, onDone }: { categories?: Set
     setBusy(true);
     apiPost(IMPORT_PATH, plan.doc, { admin: true })
       .then((r: any) => {
-        setNote(`imported ${r?.updated ?? 0} setting${r?.updated === 1 ? '' : 's'}`);
+        setNote(`imported ${r?.updated ?? 0} setting${r?.updated === 1 ? '' : 's'}${atRestart(r)}`);
         const touched = Array.from(new Set((Array.isArray(r?.changes) ? r.changes : [])
           .map((c: any) => String(c.setting || '').split('.')[0]).filter(Boolean))) as string[];
         setPlan(null); setText('');

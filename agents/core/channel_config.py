@@ -270,9 +270,11 @@ def _check_managed(name: str) -> None:
     check_env_write(name)
 
 
-def set_plain(channel_id: str, values: dict[str, Any]) -> dict:
+def set_plain(channel_id: str, values: dict[str, Any], *, environ=None) -> dict:
     """Store plain *values* (``None`` removes one) for *channel_id* and place them in the
-    environment. Validates everything first; writes nothing on any refusal."""
+    environment. Validates everything first; writes nothing on any refusal. *environ*: what
+    the front-door check judges instead of this process's environment (H268: the terminal
+    passes what the hub's next start will have)."""
     from agents.core import settings_db
 
     ch = channel(channel_id)
@@ -294,7 +296,7 @@ def set_plain(channel_id: str, values: dict[str, Any]) -> dict:
         _check_managed(name)
         if plain_env_owned(name):
             raise EnvOwned(name)
-    front_door_check(planned)
+    front_door_check(planned, environ)
     with _LOCK:
         stored = stored_plain()
         merged = dict(stored)
@@ -318,7 +320,7 @@ def set_plain(channel_id: str, values: dict[str, Any]) -> dict:
     return {"written": sorted(planned)}
 
 
-def set_secret(channel_id: str, name: str, value: str) -> dict:
+def set_secret(channel_id: str, name: str, value: str, *, environ=None) -> dict:
     """Store a channel secret through the integration-key store (encrypted, never echoed)."""
     from agents.core import integration_keys
 
@@ -326,7 +328,7 @@ def set_secret(channel_id: str, name: str, value: str) -> dict:
     field = ch.field(name) if ch is not None else None
     if field is None or not field.secret:
         raise KeyError(name)
-    front_door_check({name: str(value)} if isinstance(value, str) and value.strip() else {name: None})
+    front_door_check({name: str(value)} if isinstance(value, str) and value.strip() else {name: None}, environ)
     try:
         integration_keys.set_key(name, value, allowed=secret_names(), owner=f"channel.{channel_id}")
     except integration_keys.EnvManaged:
@@ -337,14 +339,14 @@ def set_secret(channel_id: str, name: str, value: str) -> dict:
     return {"name": name, "set": bool(state.get("set")), "source": state.get("source")}
 
 
-def clear_secret(channel_id: str, name: str) -> dict:
+def clear_secret(channel_id: str, name: str, *, environ=None) -> dict:
     from agents.core import integration_keys
 
     ch = channel(channel_id)
     field = ch.field(name) if ch is not None else None
     if field is None or not field.secret:
         raise KeyError(name)
-    front_door_check({name: None})
+    front_door_check({name: None}, environ)
     try:
         integration_keys.clear_key(name, allowed=secret_names())
     except integration_keys.EnvManaged:
@@ -386,6 +388,30 @@ def apply_stored() -> list[str]:
     return applied
 
 
+def sync_stored() -> None:
+    """H268 — bring the environment to the plain values stored now (another process may have
+    written them): a removed or changed one is taken out, then :func:`apply_stored` places
+    what is stored. The channels themselves are wired at start, so a change still waits for
+    a restart (``_CHANGED``)."""
+    before = {name: _raw(name) for name in plain_names()}
+    stored = stored_plain()
+    with _LOCK:
+        for name in list(_PLACED):
+            if _placed_here(name) and _digest(stored.get(name, "")) != _PLACED[name]:
+                os.environ.pop(name, None)
+                _PLACED.pop(name, None)
+    apply_stored()
+    for channel_row in CHANNELS:
+        for item in channel_row.fields:
+            if not item.secret and not item.now and _raw(item.name) != before[item.name]:
+                _CHANGED.add(item.name)
+
+
+def placed_here(name: str) -> bool:
+    """True when the value now in the environment under *name* is one this module put there."""
+    return _placed_here(name)
+
+
 def reset_for_tests() -> None:
     with _LOCK:
         for name in list(_PLACED):
@@ -396,4 +422,5 @@ def reset_for_tests() -> None:
 
 
 __all__ = ["CHANNELS", "EnvOwned", "InvalidValue", "apply_stored", "channel", "clear_secret", "listing",
-           "normalise", "plain_names", "secret_names", "set_plain", "set_secret", "stored_plain"]
+           "normalise", "placed_here", "plain_names", "secret_names", "set_plain", "set_secret", "stored_plain",
+           "sync_stored"]

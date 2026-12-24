@@ -30,6 +30,7 @@ _ROOT = Path(__file__).resolve().parents[3]
 # slug → (title, path under the install root). Order is the order the HUD lists them.
 DOCS: dict[str, tuple[str, str]] = {
     "user-guide": ("User guide", "docs/USER_GUIDE.md"),
+    "configuration": ("Where every setting and secret lives", "docs/CONFIGURATION.md"),
     "flags": ("Feature flags — what each switch costs", "docs/FLAGS.md"),
     "privacy": ("Privacy", "docs/PRIVACY.md"),
 }

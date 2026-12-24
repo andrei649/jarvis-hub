@@ -39,6 +39,7 @@ import { LogsPanel } from './panels/logs';
 import { backupMadeNote, backupNotMadeNote, BackupRowActions, BackupUpload, CheckpointList, StagedRestore } from './panels/backup-transfer';
 import { SessionsPanel } from './panels/sessions';
 import { OpsActionLog } from './panels/ops-action-log';
+import { OwnerConfig } from './panels/owner-config';
 import { ResetAll, ResetCategory, SettingsSearch, SettingsTransfer, UndoReset, settingMatches, shown as shownSetting } from './panels/settings-tools';
 import { useSelectionGuard, type GuardFlags } from './selection-guard';
 import { PLANS_PATH, PlansInFlight } from './panels/plans';
@@ -3659,6 +3660,7 @@ function settingsField(it, val, on, suggest?: string[]) {
 export function SettingsPanel() {
   const { d, e, loading, reload } = useApi('/api/admin/settings');
   const [billingView, setBillingView] = useState(false);
+  const [ownerView, setOwnerView] = useState(false);      // H268/H632: one value by name, the source map
   // H165 — a setting FLAGS.md documents links to its section: its cost, at the toggle.
   const costs = sectionIndex(useApi('/api/help/docs').d, 'flags');
   // H613 — the voices this hub can speak with (Piper models, the command provider).
@@ -3675,6 +3677,8 @@ export function SettingsPanel() {
   // H262 — the categories a save sent to Approvals instead (a retention write that deletes
   // deeper than approved: 202, its retention keys queued, the rest written).
   const [sent, setSent] = useState<string[]>([]);
+  // H268 — the saved settings only the next start reads, named by the hub.
+  const [atRestart, setAtRestart] = useState<string[]>([]);
   const [retentionTick, setRetentionTick] = useState(0);
   // H157 — one search across every category (key or label), a reset per category, and a
   // configuration moved between boxes as JSON (SettingsTransfer).
@@ -3705,6 +3709,7 @@ export function SettingsPanel() {
       .then((r: any) => {
         setSaved((r && r.updated) || 0); setRefused([]);
         setSent(sentFor(cat, r)); setRetentionTick((n) => n + 1);
+        setAtRestart((p) => [...new Set([...p, ...arr(r, 'restart_required')])]);
         setDirty((p) => {                            // drop what was saved; a later edit stays
           const rest = { ...(p[cat] || {}) };
           for (const k of Object.keys(values)) if (JSON.stringify(rest[k]) === JSON.stringify(values[k])) delete rest[k];
@@ -3722,6 +3727,7 @@ export function SettingsPanel() {
     const kept: Record<string, any> = {};
     const why: string[] = [];
     const queued: string[] = [];
+    const restart: string[] = [];
     // H262: the ungated one of retention / memory first, one at a time (saveOrder).
     const retentionOn = (cats.retention || []).some((it: any) => it && it.key === 'enabled' && it.value === true);
     for (const cat of saveOrder(Object.keys(dirty), retentionOn)) {
@@ -3729,20 +3735,22 @@ export function SettingsPanel() {
         const r: any = await apiPut('/api/admin/settings/' + cat, { values: dirty[cat] }, { admin: true });
         n += (r && r.updated) || 0;
         queued.push(...sentFor(cat, r));
+        restart.push(...arr(r, 'restart_required'));
       }
       catch (err) {
         kept[cat] = dirty[cat];
         guard.catchGuard(saveGuarded(cat, dirty[cat]), (e) => why.push(`${cat}: ${refusedWhy(e, 'not saved')}`))(err);
       }
     }
-    setSaved(n); setRefused(why); setSent(queued); setDirty(kept); setRetentionTick((t) => t + 1); reload();
+    setSaved(n); setRefused(why); setSent(queued); setAtRestart((p) => [...new Set([...p, ...restart])]); setDirty(kept); setRetentionTick((t) => t + 1); reload();
   };
   return <>
     <div role="tablist" aria-label="Settings sections" style={{ display: 'flex', gap: 8, marginBottom: 8 }}>
-      <button type="button" role="tab" aria-selected={!billingView} className="tool-btn" onClick={() => setBillingView(false)}>Settings</button>
-      <button type="button" role="tab" aria-selected={billingView} className="tool-btn" onClick={() => setBillingView(true)}>Billing</button>
+      <button type="button" role="tab" aria-selected={!billingView && !ownerView} className="tool-btn" onClick={() => { setBillingView(false); setOwnerView(false); }}>Settings</button>
+      <button type="button" role="tab" aria-selected={ownerView} className="tool-btn" onClick={() => { setBillingView(false); setOwnerView(true); }}>Configuration</button>
+      <button type="button" role="tab" aria-selected={billingView} className="tool-btn" onClick={() => { setBillingView(true); setOwnerView(false); }}>Billing</button>
     </div>
-    {billingView ? <UsagePanel /> : <Card title="SETTINGS DB" live={asLive(d)} sub={Object.keys(cats).length + ' cat'} onReload={reload}>
+    {billingView ? <UsagePanel /> : ownerView ? <OwnerConfig /> : <Card title="SETTINGS DB" live={asLive(d)} sub={Object.keys(cats).length + ' cat'} onReload={reload}>
     <State e={e} loading={loading} n={Object.keys(cats).length} />
     <SettingsSearch value={query} onChange={setQuery} matches={nMatches} />
     {query.trim() && nMatches === 0 && <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>no setting matches “{query.trim()}”</div>}
@@ -3796,6 +3804,8 @@ export function SettingsPanel() {
     </div>
     {nDirty > 0 && <button className="tool-btn" style={{ marginTop: 8 }} onClick={save}>💾 save {nDirty} change{nDirty === 1 ? '' : 's'}{nHidden ? ` (${nHidden} hidden by the search)` : ''}</button>}
     {saved != null && <span style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--green)', marginLeft: 8 }}>updated {saved}</span>}
+    {atRestart.length > 0 && <div data-testid="restart-required" role="status" style={{ ...noteS, fontSize: 'var(--n-fs-meta)', color: 'var(--amber)', marginTop: 4 }}>
+      restart the hub to apply: {atRestart.join(', ')}</div>}
     {refused.map((r) => <div key={r} role="alert" style={{ ...noteS, fontSize: 'var(--n-fs-meta)', color: 'var(--red)', marginTop: 4 }}>not saved · {r}</div>)}
     {sent.length > 0 && <div data-testid="sent-to-approvals" role="status" style={{ ...noteS, fontSize: 'var(--n-fs-meta)', color: 'var(--amber)', marginTop: 4 }}>
       {sent.map((line) => <div key={line}>{line}</div>)}

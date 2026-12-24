@@ -349,7 +349,7 @@ async def account_app_put(body: AppBody, service: str = Path(pattern=APP_PATTERN
                              "too; nothing was saved"}, status_code=422)
     try:
         for value in given.values():
-            integration_keys.check_value(value)           # both are good, or neither is stored
+            integration_keys.clean_key(value)             # both are good, or neither is stored
         for name, value in given.items():
             await asyncio.to_thread(integration_keys.set_key, name, value,
                                     allowed=integrations_catalog.managed_keys(), owner=f"app.{app.id}")
@@ -568,7 +568,7 @@ async def integration_key_put(body: KeyBody, entry_id: str = Path(pattern=ENTRY_
             "detail": f"{name} is also read by {names}. Saving it here gives them the same key "
                       "(each still needs its own consent to be used). Confirm it is the same key "
                       "for all of them."}, status_code=409)
-    consent = _key_consent(entry)
+    consent = integrations_catalog.key_consent(entry)
     if consent and not body.acknowledge_training:
         return nocache_json({"error": "selection_guard", "detail": consent["message"],
                              "needs": ["acknowledge_training"], "guards": [consent]}, status_code=409)
@@ -606,24 +606,6 @@ async def integration_key_put(body: KeyBody, entry_id: str = Path(pattern=ENTRY_
                  + (f" (also read by {', '.join(e.id for e in shared)})" if shared else "")
                  + " (stored encrypted; value not logged)", "integration_key_set")
     return nocache_json({"ok": True, "applied": applied, "pool": pool, "integration": _row(entry_id)})
-
-
-def _key_consent(entry) -> dict | None:
-    """A provider the router uses as soon as its key is set (Gemini, Anthropic) has no
-    "use" step, so its data-policy consent is asked when the key is saved."""
-    from agents.core import integrations_catalog
-
-    if entry.kind != integrations_catalog.KIND_MODEL or entry.selectable:
-        return None
-    if entry.data_policy not in ("unknown", "trains-on-inputs"):
-        return None
-    knowing = ("the vendor may train on your prompts" if entry.data_policy == "trains-on-inputs"
-               else "how it handles your prompts has not been verified")
-    return {"guard": "data_policy", "needs": "acknowledge_training", "setting": entry.keys[0],
-            "provider": entry.name, "model": "",
-            "message": f"{entry.display_name} answers as soon as this key is set; {knowing}"
-                       + (f" — {entry.data_policy_note}" if entry.data_policy_note else ""),
-            "detail": {"policy": entry.data_policy, "provider": entry.name}}
 
 
 @router.delete("/api/admin/integrations/{entry_id}/key", dependencies=WRITE_GUARDS)
@@ -826,23 +808,6 @@ async def integration_test(entry_id: str = Path(pattern=ENTRY_PATTERN)):
 
 # ── choose it ────────────────────────────────────────────────────────────────────
 
-def _search_guards(entry) -> list[dict]:
-    """The acknowledgements an adopted search backend needs, in the selection-guard shape."""
-    from agents.core import integrations_catalog
-
-    if entry.origin != integrations_catalog.ORIGIN_HERMES:
-        return []
-    base = {"setting": integrations_catalog.WEB_BACKEND, "provider": entry.name, "model": ""}
-    return [
-        {**base, "guard": "data_policy", "needs": "acknowledge_training",
-         "message": f"{entry.display_name} ({entry.host}) receives your search queries; how it handles "
-                    "them has not been verified", "detail": {"policy": "unknown", "provider": entry.name}},
-        {**base, "guard": "cost", "needs": "confirm_expensive",
-         "message": f"{entry.display_name} is a paid service and Nerva has no price for its searches",
-         "detail": {"price": "unknown", "provider": entry.name}},
-    ]
-
-
 async def _use_search(entry, body: UseBody):
     from agents.core import integration_keys, integrations_catalog
 
@@ -854,7 +819,7 @@ async def _use_search(entry, body: UseBody):
     if not integrations_catalog._key_state(entry)["set"]:
         return nocache_json({"error": "no_key", "detail": f"set a key for {entry.display_name} first"},
                             status_code=409)
-    guards = _search_guards(entry)
+    guards = integrations_catalog.search_guards(entry)
     given = {"acknowledge_training": body.acknowledge_training is True,
              "confirm_expensive": body.confirm_expensive is True}
     missing = sorted({g["needs"] for g in guards if not given[g["needs"]]})
@@ -952,22 +917,6 @@ async def integration_use(body: UseBody, entry_id: str = Path(pattern=ENTRY_PATT
     return await _use_model(entry, body)
 
 
-def _video_guards(entry) -> list[dict]:
-    from agents.core import integrations_catalog
-
-    base = {"setting": integrations_catalog.VIDEO_CHOICE, "provider": entry.name, "model": ""}
-    return [
-        {**base, "guard": "data_policy", "needs": "acknowledge_training",
-         "message": f"{entry.display_name} ({entry.host}) receives your video prompts and the images you "
-                    "animate; how it handles them has not been verified",
-         "detail": {"policy": "unknown", "provider": entry.name}},
-        {**base, "guard": "cost", "needs": "confirm_expensive",
-         "message": f"{entry.display_name} is billed per second of video; each video asks your approval "
-                    "with an upper-bound cost first",
-         "detail": {"price": "per_second", "provider": entry.name}},
-    ]
-
-
 async def _use_video(entry, body: UseBody):
     from agents.core import integration_keys, integrations_catalog
 
@@ -979,7 +928,7 @@ async def _use_video(entry, body: UseBody):
     if not integrations_catalog._key_state(entry)["set"]:
         return nocache_json({"error": "no_key", "detail": f"set a key for {entry.display_name} first"},
                             status_code=409)
-    guards = _video_guards(entry)
+    guards = integrations_catalog.video_guards(entry)
     given = {"acknowledge_training": body.acknowledge_training is True,
              "confirm_expensive": body.confirm_expensive is True}
     missing = sorted({g["needs"] for g in guards if not given[g["needs"]]})

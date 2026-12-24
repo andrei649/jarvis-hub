@@ -28,6 +28,9 @@ from urllib.parse import quote, urlencode
 from agents.core import profile_endpoint
 from agents.core.extensions.manifest import MAX_DECLARATIONS
 
+# settings a running hub does not pick up (review-H667 nit 6); the routes report the same list (H268)
+from agents.core.owner_config import RESTART_SETTINGS as _RESTART_SETTINGS  # noqa: F401
+
 from . import service_install, skill_projects, skill_sources
 from .client import (
     HubClient,
@@ -438,15 +441,21 @@ def build_parser() -> argparse.ArgumentParser:
                             help="H248: the value in effect and every plane that has a say (default, store, "
                                  "environment, posture, managed pin), the one in effect marked")
     config_get.add_argument("--json", action="store_true", help="with --explain: the view as JSON")
-    config_set = config_verbs.add_parser("set", help="change one setting: category.key[.path] value")
-    config_set.add_argument("name", help=path_help)
-    config_set.add_argument("value")
+    config_set = config_verbs.add_parser(
+        "set", help="change one value by name: a setting, a provider key, a channel's setting, a .env variable")
+    config_set.add_argument("name", help=path_help + "; or a variable's name (EXA_API_KEY, NERVA_PORT): a secret "
+                            "goes to the encrypted store, a plain one to the .env file (H268)")
+    config_set.add_argument("value", nargs="?",
+                            help="leave it out for a secret to be asked without echo; - reads one line from stdin")
+    config_set.add_argument("--same-key", action="store_true",
+                            help="for a key several providers read: it is the same key for all of them")
     config_set.add_argument("--force", action="store_true",
                             help="replace a whole section (an object) with a value that is not one")
     _selection_flags(config_set)
     config_unset = config_verbs.add_parser(
-        "unset", help="put a setting back to its declared value, or remove one key inside a json setting")
-    config_unset.add_argument("name", help=path_help)
+        "unset", help="put a setting back to its declared value, remove one key inside a json setting, or take "
+                      "a variable out of the store and the .env file")
+    config_unset.add_argument("name", help=path_help + "; or a variable's name")
     _selection_flags(config_unset)
     config_verbs.add_parser("check", help="validate every stored value against its declared schema")
     task_models = config_verbs.add_parser(
@@ -505,6 +514,17 @@ def build_parser() -> argparse.ArgumentParser:
     config_retired.add_argument("--purge", action="store_true", help="delete the kept-aside values")
     config_retired.add_argument("--yes", action="store_true", help="confirm --purge")
     config_retired.add_argument("--json", action="store_true")
+    config_reload = config_verbs.add_parser(
+        "reload", help="have the running hub take the keys and .env values written since it started")
+    config_reload.add_argument("--json", action="store_true")
+    # H632 — the reader's page, and what is in force in this profile.
+    config_map_verb = config_verbs.add_parser(
+        "map", help="where every setting, secret, persona and memory file lives, which source wins, when it is read")
+    config_map_verb.add_argument("--json", action="store_true")
+    config_effective = config_verbs.add_parser(
+        "effective", help="what differs from the defaults in this profile, and the source of each value (secrets never "
+                          "shown)")
+    config_effective.add_argument("--json", action="store_true")
     # G1 (H249/H267/H629) — what an administrator pinned, and whether writes are refused.
     config_managed = config_verbs.add_parser(
         "managed", help="the settings and environment values your administrator pinned (names, never a value)")
@@ -2033,17 +2053,6 @@ def _named(value: Any) -> str | None:
     return value.strip() if isinstance(value, str) and value.strip() else None
 
 
-#: Settings read once, at start: a running hub does not pick them up (review-H667 nit 6).
-_RESTART_SETTINGS = frozenset({("security", "sandbox_temp_dir"), ("memory", "vector_backend")})
-
-
-def _applies_at_restart(category: str, key: str, kind: str) -> bool:
-    """A setting a running hub does not pick up. The H285 load set, and the plugin
-    switches it counts, are read at boot only (review-H285 F7)."""
-    return ((category, key) in _RESTART_SETTINGS or category == "loadset"
-            or (category == "plugins" and kind == "toggle"))
-
-
 def _withheld_admin(client: Any) -> bool:
     """The admin token is set and this client keeps it back: plain http off this machine
     would carry it in clear text (review-H273f m2)."""
@@ -2539,6 +2548,15 @@ def cmd_config(ns: argparse.Namespace, ctx: Context) -> int:
         return EXIT_OK
     if ns.action == "get" and getattr(ns, "explain", False):
         return _config_explain(ns, ctx, settings)
+    if ns.action == "reload":
+        return _config_reload(ns, ctx)
+    if ns.action in ("map", "effective"):
+        return _config_view(ns, ctx)
+    if ns.action in ("set", "unset"):
+        from agents.core.owner_config import is_variable
+
+        if is_variable(ns.name):
+            return _config_variable(ns, ctx)
     if ns.action == "get":
         from agents.core import settings_path
 
@@ -2568,6 +2586,14 @@ def cmd_config(ns: argparse.Namespace, ctx: Context) -> int:
                           "(see `nerva config list`)\n")
             return EXIT_FAILED
         category, key, path = resolved
+        if ns.action == "set" and getattr(ns, "value", None) is None:
+            if path or not settings.secret_for_view(category, key, str(spec.get("kind", ""))):
+                ctx.err.write(f"{ns.name}: give the new value after the name\n")
+                return EXIT_USAGE
+            ns.value = _typed_secret(ns.name, ctx)
+            if not ns.value:
+                ctx.err.write(f"{ns.name}: nothing was typed; not changed\n")
+                return EXIT_USAGE
         if (category, key) in settings.ROUTE_ONLY:
             # review-H329 F1: a route-only row has one writer (the skill switches, which record a
             # switch-on; H613 the voice command providers, which ask for approval).
@@ -2634,6 +2660,12 @@ def cmd_config(ns: argparse.Namespace, ctx: Context) -> int:
         written = settings_path.get_in(value, path) if path else value
         shown = _shown({"key": key, "kind": spec.get("kind", ""), "value": written}, reveal=False)
         ctx.say(f"{ns.name} = {json.dumps(shown, ensure_ascii=False)}  ({when})")
+        from agents.core.owner_config import outranked_by
+
+        winner = outranked_by(category, key, ctx.environ)
+        if winner:
+            ctx.say(f"  {winner} is set and wins over this setting; take it out for the saved value to count "
+                    f"(nerva config get {winner} --explain)")
         _say_channel_look(ctx, category, key, path)
         return EXIT_OK
     if ns.action == "edit":
@@ -3078,6 +3110,131 @@ def _write_setting_locked(settings: Any, name: str, category: str, key: str, val
     return []
 
 
+def _typed_secret(name: str, ctx: Context) -> str:
+    """A secret typed without echo, or one line from a pipe."""
+    if ctx.secret_reader is not None:
+        return str(ctx.secret_reader(f"{name}: ")).strip()
+    if ctx.inp is sys.stdin and sys.stdin.isatty():
+        import getpass
+
+        return getpass.getpass(f"{name}: ").strip()
+    return ctx.inp.readline().rstrip("\r\n").strip()
+
+
+def _config_variable(ns: argparse.Namespace, ctx: Context) -> int:
+    """H268 — ``nerva config set|unset NAME`` for a variable: ``owner_config`` says where the
+    name belongs (the encrypted store, the channels' settings, the ``.env`` file) and checks
+    it there, exactly as the HUD's route does. A secret is never printed back."""
+    from agents.core import owner_config
+    from agents.core.managed_scope import ManagedRefused
+
+    shown = ns.name
+    try:
+        target = owner_config.resolve(ns.name)
+        shown = target.shown
+        if ns.action == "unset":
+            out = owner_config.unset_value(target, environ=ctx.environ, audit=_audit_log(), surface="cli")
+        else:
+            value = ns.value
+            if value is None and not target.secret:
+                ctx.err.write(f"{shown}: give the new value after the name\n")
+                return EXIT_USAGE
+            if value is None:
+                value = _typed_secret(shown, ctx)
+            elif value == "-":
+                value = ctx.inp.readline().rstrip("\r\n")
+            elif target.secret:
+                ctx.err.write(f"note: this shell may keep the typed value of {shown} in its history; leave the "
+                              "value out to be asked for it\n")
+            out = owner_config.set_value(
+                target, value, environ=ctx.environ, audit=_audit_log(), surface="cli",
+                acknowledge_training=ns.acknowledge_training, confirm_expensive=ns.confirm_expensive,
+                same_key=ns.same_key)
+    except owner_config.Refused as exc:
+        text = str(exc)
+        ctx.err.write((text if shown in text else f"{shown}: {text}") + "\n")
+        if exc.needs:
+            flags = " ".join("--" + need.replace("_", "-") for need in exc.needs)
+            ctx.err.write(f"{shown}: not changed — rerun with {flags} to go ahead\n")
+        return EXIT_FAILED
+    except ManagedRefused as exc:
+        ctx.err.write(f"{exc}\n")
+        return EXIT_FAILED
+    except RuntimeError as exc:         # a refused JARVIS_PROFILE
+        ctx.err.write(f"{exc}\n")
+        return EXIT_USAGE
+    where = out["stored_in"] + (f" ({out['path']})" if out.get("path") else "")
+    if ns.action == "unset":
+        ctx.say(f"{shown} taken out of {where}  ({out['applies']})" if out["changed"]
+                else f"{shown} was not set in any file or store; nothing was changed")
+        return EXIT_OK
+    written = "set" if out["secret"] else f"= {out['value']}"
+    if not out["changed"]:
+        ctx.say(f"{shown} {written} already, in {where}; nothing was changed")
+        return EXIT_OK
+    ctx.say(f"{shown} {written} in {where}  ({out['applies']})")
+    return EXIT_OK
+
+
+def _config_view(ns: argparse.Namespace, ctx: Context) -> int:
+    """H632 — ``nerva config map`` (the page in docs/CONFIGURATION.md) and ``nerva config
+    effective`` (this profile). Both read; neither prints a secret or a path of this machine."""
+    from agents.core import config_map
+
+    if ns.action == "map":
+        if ns.json:
+            ctx.dump(config_map.the_map())
+        else:
+            ctx.out.write(config_map.markdown())
+        return EXIT_OK
+    try:
+        view = config_map.effective(ctx.environ)
+    except RuntimeError as exc:          # a refused JARVIS_PROFILE
+        ctx.err.write(f"{exc}\n")
+        return EXIT_USAGE
+    if ns.json:
+        ctx.dump(view)
+        return EXIT_OK
+    ctx.say(f"profile: {view['profile']}")
+    if view["managed"]["active"]:
+        ctx.say(f"managed by your administrator: {view['managed']['writes']}")
+    ctx.say(f"\nsettings that differ from their default: {len(view['settings'])}")
+    for row in view["settings"]:
+        shown = _plain(json.dumps(row["value"], ensure_ascii=False), 120)
+        ctx.say(f"  {row['name']} = {shown}  [{row['supplied_by']}]"
+                + (f"  — {row['outranked_by']} is set and wins" if row.get("outranked_by") else ""))
+    ctx.say(f"\nvariables that are set: {len(view['variables'])}")
+    for row in view["variables"]:
+        ctx.say(f"  {row['name']}" + (f" = {_plain(row['value'], 120)}" if row.get("value") else "")
+                + f"  [{row['supplied_by']}]"
+                + (f"  also in {', '.join(row['also_set_in'])}" if row["also_set_in"] else "")
+                + (f"  — wins over {row['wins_over']}" if row.get("wins_over") else "")
+                + (f"  — {row['note']}" if row.get("note") else ""))
+    if view["unread"]:
+        ctx.say("\nin a .env file, but not names this build declares: " + ", ".join(view["unread"]))
+    ctx.say("\nfiles the agents are given:")
+    for row in view["files"]:
+        ctx.say(f"  {row['name']}: {row['in_use'] or 'none'}")
+    ctx.say("\nEvery source and when it is read: nerva config map. Folders: nerva config path, nerva config env-path")
+    return EXIT_OK
+
+
+def _config_reload(ns: argparse.Namespace, ctx: Context) -> int:
+    """H268 — ``nerva config reload``: the running hub re-reads the keys and plain variables
+    this command writes, and says what changed. It needs the hub and its admin token."""
+    out = ctx.client().post("/api/admin/config/reload", {})
+    if ns.json:
+        ctx.dump(out)
+        return EXIT_OK
+    changed, removed = out.get("changed") or [], out.get("removed") or []
+    ctx.say(f"{out.get('count', 0)} value(s) reloaded"
+            + (f"; changed: {', '.join(_plain(n, 128) for n in changed)}" if changed else "")
+            + (f"; removed: {', '.join(_plain(n, 128) for n in removed)}" if removed else ""))
+    if out.get("needs_restart"):
+        ctx.say("restart the hub to apply: " + ", ".join(_plain(n, 128) for n in out["needs_restart"]))
+    return EXIT_OK
+
+
 def _managed_note(row: Mapping[str, Any]) -> str:
     """G1 — ``; managed by your administrator (file)`` for a pinned row, else ``""``."""
     managed = row.get("managed")
@@ -3470,13 +3627,9 @@ def _busy(exc: sqlite3.Error) -> str:
 
 
 def _when_applied(category: str, key: str, spec: Mapping[str, Any]) -> str:
-    if (category, key) == ("llm", "auxiliary_models"):
-        return "next local task unless overridden. Check nerva config task-models"
-    if _applies_at_restart(category, key, str(spec.get("kind", ""))):
-        return "restart the hub to apply it"
-    if category == "autonomy" and key in ("mode", "agent_modes"):     # H484: synced per tick
-        return "a running hub picks it up at its next autonomy tick (60 s by default)"
-    return "a running hub picks it up within 30 s"
+    from agents.core import owner_config
+
+    return owner_config.APPLIES_TEXT[owner_config.setting_applies(category, key, str(spec.get("kind", "")))]
 
 
 # ── H006: config edit / path / env-path / migrate ────────────────────────────

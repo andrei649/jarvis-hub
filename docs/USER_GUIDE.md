@@ -272,6 +272,21 @@ Settings & secrets (encrypted at rest), the **security audit log** (verifiable),
 outbound calls), **capability readiness** (`/api/metrics/capabilities`), **north-star +
 guardrail** metrics (`/api/metrics/north-star`), APM, and the **kill-switch**.
 
+### Settings → Configuration
+
+One box that changes any value by its name, and the map of where everything is:
+
+- Type a name (`EXA_API_KEY`, `NERVA_PORT`, `TELEGRAM_ALLOWED_USER_IDS`, `llm.tool_loop_max_iterations`)
+  and its value. A key goes to the encrypted store, a plain variable to your `.env` file with the
+  rest of the file kept. A name the build does not declare is refused with the closest one.
+- The answer says whether the value is in effect or waits for a restart; what waits is listed.
+- **reload files and keys** has the running hub take what you changed in a terminal or an editor.
+- The hub's security switches, limits and folders are not changed here: edit `.env` and restart.
+- Below, what differs from the defaults and where each value comes from. The full page is
+  [`CONFIGURATION.md`](CONFIGURATION.md).
+
+In a terminal: `nerva config set NAME`, `unset NAME`, `reload`, `effective`, `map`.
+
 ## 8. Your data & controls
 
 Everything lives under a gitignored data root on your disk. You can **export** (`POST

@@ -169,6 +169,13 @@ r config retired
 ! config retired --restore 1
 w config retired 1 --purge --yes
 r config managed
+w config set NERVA_PORT 9000
+w config unset NERVA_PORT
+w config set DASHSCOPE_API_KEY typed-in-a-test-0123456789 --same-key
+r config map
+r config map --json
+r config effective
+r config effective --json
 h approvals accept 1 --payload {}
 h approvals reject 1 --payload {}
 h approvals defer 1 --payload {}

@@ -1176,6 +1176,9 @@ you. Both tools pipe cleanly into `head`. See `docs/AI_CONTEXT.md` for the measu
 
 ### Personalize an agent (SOUL.local.md overlay)
 
+The one-page map of every instruction, persona and memory file, who writes it and when it is
+read, is [`CONFIGURATION.md`](CONFIGURATION.md) (rendered from `agents/core/config_map.py`).
+
 The repo ships **generic template souls**. Personal specifics never go into `SOUL.md` /
 `HEARTBEAT.md` (they're public); they go into `agents/<id>/SOUL.local.md` /
 `HEARTBEAT.local.md` — **gitignored** files that fully override the template at load time

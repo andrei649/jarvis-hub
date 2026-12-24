@@ -947,7 +947,7 @@ async def admin_put_category(category: str, body: AdminPutBody):
     changed = [k for k in values if k not in skipped]
     if changed:
         await _audit_settings_change(category, changed, values)
-        applied = await _apply_model_settings({category: changed})
+        applied = await _put_in_effect({category: changed})
         if retention.retention_part({category: {k: values[k] for k in changed}}):
             await _lower_approval()
     resp = {"updated": updated, "category": category, **applied}
@@ -965,13 +965,20 @@ async def admin_put_category(category: str, body: AdminPutBody):
     return resp
 
 
-async def _apply_model_settings(changes: dict) -> dict:
-    """``{"applied": ...}`` when settings just written ({category: keys}) moved a model address,
-    provider or model of the running router (H208); {} when it already used them all."""
+async def _put_in_effect(changes: dict) -> dict:
+    """What the settings just written ({category: keys}) still need: ``restart_required``
+    names the ones only the next start reads (H268); ``applied`` is there when they moved a
+    model address, provider or model of the running router (H208). {} for neither."""
+    from agents.core import owner_config
+
     from .integrations_setup import apply_model_settings
 
+    waiting = sorted(f"{cat}.{key}" for cat, keys in changes.items() for key in keys
+                     if owner_config.setting_applies(cat, key) == owner_config.RESTART)
+    owner_config.note_restart(waiting)
+    out = {"restart_required": waiting} if waiting else {}
     if not changes.get("llm"):
-        return {}
+        return out
     reload = getattr(get_orch(), "load_runtime_settings", None)
     if callable(reload):           # the cloud mode, the size limits and the spending limit
         try:
@@ -979,7 +986,7 @@ async def _apply_model_settings(changes: dict) -> dict:
         except Exception:  # noqa: BLE001 — the settings are stored; the settings watcher reads them
             logger.warning("the runtime settings did not reload after a settings write", exc_info=False)
     applied = await apply_model_settings(changes["llm"])
-    return {"applied": applied} if applied else {}
+    return {**out, "applied": applied} if applied else out
 
 
 async def _retention_gate(changes: dict, *, confirm: bool = False) -> tuple[list, dict, dict | None]:
@@ -1126,7 +1133,7 @@ async def admin_import_settings(request: Request):
         shown = " ".join(filter(None, (_audited_values(cat, changes[cat]) for cat in sorted(changes))))
         await _audit_row(f"settings imported: {written} setting(s): {names}" + (f" · {shown}" if shown else ""),
                          "settings_import", "import")
-    applied = await _apply_model_settings(changes) if written else {}
+    applied = await _put_in_effect(changes) if written else {}
     return nocache_json({"ok": True, "updated": written, "changes": preview, "managed": managed, **kept, **applied})
 
 
@@ -1182,7 +1189,7 @@ async def admin_reset_category(category: str, request: Request):
     if moved:
         await _lower_approval()
         await _audit_row(f"settings.{category} reset to defaults: {moved}", "settings_reset", category)
-    applied = await _apply_model_settings({category: moved})
+    applied = await _put_in_effect({category: moved})
     return nocache_json({"ok": True, "category": category, "reset": moved, "undo": done[1], **applied,
                          "kept": settings_db.reset_kept(category), "retention_kept": sorted(held),
                          "overridden": settings_db.posture_overridden(category),
@@ -1222,7 +1229,7 @@ async def admin_reseed(request: Request):
         await _lower_approval()
         await _audit_row(f"settings reset to defaults in every category: {len(names)} setting(s): {names}",
                          "settings_reseed", "all")
-    applied = await _apply_model_settings(moved)
+    applied = await _put_in_effect(moved)
     return nocache_json({"ok": True, "message": "Settings reseeded from defaults", "reset": names, **applied,
                          "undo": snap, "kept": kept, "retention_kept": sorted(held), "overridden": forced,
                          "managed": settings_db.managed_setting_names()})
@@ -1258,8 +1265,10 @@ async def admin_undo_reset(request: Request):
         await _lower_approval()
     await _audit_row(f"settings reset undone ({undone['scope']}): restored {undone['restored']}"
                      + (f" · left {skipped}" if skipped else ""), "settings_reset_undo", undone["scope"])
-    applied = await _apply_model_settings(
-        {"llm": [name.removeprefix("llm.") for name in undone["restored"] if name.startswith("llm.")]})
+    restored: dict[str, list[str]] = {}
+    for name in undone["restored"]:
+        restored.setdefault(name.split(".", 1)[0], []).append(name.split(".", 1)[1])
+    applied = await _put_in_effect(restored)
     return nocache_json({"ok": True, **undone, **applied})
 
 

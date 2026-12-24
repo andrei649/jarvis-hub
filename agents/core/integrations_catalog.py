@@ -317,6 +317,53 @@ def find(eid: str) -> Entry | None:
     return next((e for e in entries() if e.id == eid), None)
 
 
+# ── what a key or a choice must be told first (the panel, the owner edit path) ────
+
+def key_consent(entry: Entry) -> dict | None:
+    """A provider the router uses as soon as its key is set (Gemini, Anthropic) has no
+    "use" step, so its data-policy consent is asked when the key is saved."""
+    if entry.kind != KIND_MODEL or entry.selectable:
+        return None
+    if entry.data_policy not in ("unknown", "trains-on-inputs"):
+        return None
+    knowing = ("the vendor may train on your prompts" if entry.data_policy == "trains-on-inputs"
+               else "how it handles your prompts has not been verified")
+    return {"guard": "data_policy", "needs": "acknowledge_training", "setting": entry.keys[0],
+            "provider": entry.name, "model": "",
+            "message": f"{entry.display_name} answers as soon as this key is set; {knowing}"
+                       + (f" — {entry.data_policy_note}" if entry.data_policy_note else ""),
+            "detail": {"policy": entry.data_policy, "provider": entry.name}}
+
+
+def search_guards(entry: Entry) -> list[dict]:
+    """The acknowledgements an adopted search backend needs, in the selection-guard shape."""
+    if entry.origin != ORIGIN_HERMES:
+        return []
+    base = {"setting": WEB_BACKEND, "provider": entry.name, "model": ""}
+    return [
+        {**base, "guard": "data_policy", "needs": "acknowledge_training",
+         "message": f"{entry.display_name} ({entry.host}) receives your search queries; how it handles "
+                    "them has not been verified", "detail": {"policy": "unknown", "provider": entry.name}},
+        {**base, "guard": "cost", "needs": "confirm_expensive",
+         "message": f"{entry.display_name} is a paid service and Nerva has no price for its searches",
+         "detail": {"price": "unknown", "provider": entry.name}},
+    ]
+
+
+def video_guards(entry: Entry) -> list[dict]:
+    base = {"setting": VIDEO_CHOICE, "provider": entry.name, "model": ""}
+    return [
+        {**base, "guard": "data_policy", "needs": "acknowledge_training",
+         "message": f"{entry.display_name} ({entry.host}) receives your video prompts and the images you "
+                    "animate; how it handles them has not been verified",
+         "detail": {"policy": "unknown", "provider": entry.name}},
+        {**base, "guard": "cost", "needs": "confirm_expensive",
+         "message": f"{entry.display_name} is billed per second of video; each video asks your approval "
+                    "with an upper-bound cost first",
+         "detail": {"price": "per_second", "provider": entry.name}},
+    ]
+
+
 def env_file_hint(environ=None) -> tuple[str, str]:
     """(the .env file the owner edits, the command that names its path), for this profile."""
     from agents.core.paths import profile_name
@@ -446,6 +493,10 @@ def pool_of(entry: Entry) -> dict | None:
     return key_pool(entry.name)
 
 
+#: The Codex image sign-in: checked before it is stored, since it runs out.
+CODEX_IMAGE = f"{KIND_IMAGE}.codex"
+
+
 def _problem(entry: Entry) -> str:
     """What Nerva itself knows to be wrong with a set key (a sign-in that ran out), or ""."""
     if entry.id != entry_id(KIND_IMAGE, "codex"):
@@ -540,5 +591,5 @@ def listing() -> dict:
             "precedence": "env"}
 
 
-__all__ = ["ACCOUNT_APPS", "KEY_ONLY_ROWS", "KEY_PAGES", "KIND_IMAGE", "KIND_MODEL", "KIND_SEARCH", "KIND_SKILLS", "KIND_VIDEO", "KIND_VOICE", "LAST_TEST", "SEARCH_ROWS",
+__all__ = ["ACCOUNT_APPS", "KEY_ONLY_ROWS", "KEY_PAGES", "KIND_IMAGE", "KIND_MODEL", "KIND_SEARCH", "KIND_SKILLS", "KIND_VIDEO", "KIND_VOICE", "LAST_TEST", "SEARCH_ROWS", "key_consent", "search_guards", "video_guards",
            "VIDEO_CHOICE", "WEB_BACKEND", "entries", "video_entries", "find", "listing", "managed_keys", "skills_summary"]

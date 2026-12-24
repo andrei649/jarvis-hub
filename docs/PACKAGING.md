@@ -18,6 +18,9 @@ data** (yours, survives upgrades/uninstalls):
 | install dir (e.g. `%LOCALAPPDATA%\Programs\Nerva`) | the executable + bundled read-only content: HUD assets, `agents.yaml`, SOUL/HEARTBEAT *templates*, bundled skills | replaced wholesale on upgrade; delete = uninstall |
 | **`~/Documents/Nerva`** (the *user data home*) | `README.md` · `.env` (secrets/config) · `memory/` (every runtime store: settings.db, checkpoints, audit, autonomy, embeddings) · `skills/` (user-installed/generated) · `souls/<id>/SOUL.local.md` + `HEARTBEAT.local.md` (personal persona overlays) | created on first run; **never** touched by install/upgrade/uninstall; backup = copy the folder (a backup made by Nerva holds `memory/` only) |
 
+Which setting, key and persona file is in which of the two, who writes it and when the hub
+reads it: [`CONFIGURATION.md`](CONFIGURATION.md) (`nerva config map`).
+
 Resolution lives in `agents/core/paths.py`:
 
 - `user_home()` — `$JARVIS_USER_HOME` → that path; frozen executable → `~/Documents/Nerva`; plain dev checkout → `None` (everything below is inert, dev behavior unchanged).

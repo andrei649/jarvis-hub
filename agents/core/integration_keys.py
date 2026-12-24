@@ -37,6 +37,11 @@ values here instead:
   password manager or vault (``nerva secrets``) is read from there alone: a stored copy
   is not placed, storing a new one is refused, and :func:`status` says ``external``.
 
+* **Account tokens (H268).** :data:`OWNER_KEYS` are access tokens of a connected account
+  (Google, Spotify) given by hand, which no panel row carries. They are kept the same way
+  and set through the one owner edit path (``owner_config``); their readers take them once,
+  at start.
+
 Values never leave this module except into the process environment: :func:`status`
 answers whether a name is set, by whom, and at most the value's last four characters.
 """
@@ -60,6 +65,16 @@ OWNER_PREFIX = PREFIX + "owner."
 MAX_VALUE = 4096
 #: A value shorter than this shows no characters at all, only "set".
 HINT_MIN_LENGTH = 20
+
+#: H268 — a connected account's tokens: what each one is. Read once, at start
+#: (``PluginManager.build``), right after :func:`apply_stored`. The owner's own app at that
+#: account is the panel's (``integrations_catalog.ACCOUNT_APPS``).
+OWNER_KEYS: dict[str, str] = {
+    "GMAIL_ACCESS_TOKEN": "Gmail access token (else the one the Google sign-in stores)",
+    "GOOGLE_CALENDAR_TOKEN": "Google Calendar access token (else the one the Google sign-in stores)",
+    "SPOTIFY_ACCESS_TOKEN": "Spotify access token (else the one the Spotify sign-in stores)",
+    "SPOTIFY_REFRESH_TOKEN": "Spotify refresh token (else the one the Spotify sign-in stores)",
+}
 
 _LOCK = threading.Lock()
 #: name -> sha256 of the value this module placed in os.environ (never the value).
@@ -223,13 +238,15 @@ def stored_copy(name: str) -> bool:
         return False
 
 
-def check_value(value: str) -> None:
-    """Raise :class:`InvalidKey` when *value* cannot be a key."""
+def clean_key(value: str) -> str:
+    """*value* as it would be stored, or :class:`InvalidKey` (its text holds no part of it)."""
+    value = str(value or "").strip()
     if not value or len(value) > MAX_VALUE or any(ch in value for ch in "\r\n\x00"):
         raise InvalidKey("a key is one line of at most 4096 characters")
     if not all(32 <= ord(ch) <= 126 for ch in value):
         # A pasted ellipsis or curly quote: no request header can carry it (H008).
         raise InvalidKey("the key contains a character that no key has; copy it again, whole and without quotes")
+    return value
 
 
 def set_key(name: str, value: str, *, allowed: frozenset[str] | None = None, owner: str = "",
@@ -241,8 +258,7 @@ def set_key(name: str, value: str, *, allowed: frozenset[str] | None = None, own
     _check(name, allowed)
     _refuse_undeclared(name)            # H270: and only a declared name, whoever calls
     _refuse_managed(name)
-    value = str(value or "").strip()
-    check_value(value)
+    value = clean_key(value)
     with _LOCK:
         if externally_bound(name):
             raise ExternalManaged(name)
@@ -358,6 +374,7 @@ def _allowed_names() -> tuple[frozenset[str], dict[str, frozenset[str]]]:
         keys = keys | secret_names()
     except Exception:  # noqa: BLE001 — no channel secret is applied then
         logger.warning("channel secret names unavailable; none applied")
+    keys = keys | frozenset(OWNER_KEYS)         # H268: a connected account's tokens
     backends = frozenset(row.name for row in integrations_catalog.SEARCH_ROWS)
     try:
         from agents.core.creative.video_providers import PROVIDERS
@@ -429,11 +446,35 @@ def apply_stored() -> list[str]:
     return applied
 
 
+def sync_stored() -> None:
+    """H268 — bring a running hub to what the store holds now: a value another process
+    changed is placed again, one it removed is taken out of the environment, and a new one
+    is applied. A name the environment or a ``.env`` file sets stays theirs. A store that
+    cannot be read changes nothing."""
+    if _store_path().exists():
+        try:
+            store = _store()
+            names = set(store.names())
+            held = {name: store.get(prefix + name) for name in list(_PLACED)
+                    for prefix in (KEY_PREFIX, CHOICE_PREFIX) if prefix + name in names}
+        except Exception as exc:  # noqa: BLE001 — an unreadable store must not unset a working key
+            logger.warning("stored integration values not re-read (type=%s)", type(exc).__name__)
+            return
+    else:
+        held = {}
+    with _LOCK:
+        for name in list(_PLACED):
+            value = held.get(name)
+            if not value or (placed_here(name) and _digest(value) != _PLACED[name]):
+                _unplace(name)                  # apply_stored places what the store still holds
+    apply_stored()
+
+
 def reset_for_tests() -> None:
     with _LOCK:
         for name in list(_PLACED):
             _unplace(name)
 
 
-__all__ = ["CHOICE_PREFIX", "EnvManaged", "KEY_PREFIX", "PREFIX", "UnknownName", "apply_stored",
-           "clear_key", "env_owned", "placed_here", "set_choice", "set_key", "status"]
+__all__ = ["CHOICE_PREFIX", "EnvManaged", "KEY_PREFIX", "OWNER_KEYS", "PREFIX", "UnknownName", "apply_stored",
+           "clean_key", "clear_key", "env_owned", "placed_here", "set_choice", "set_key", "status", "sync_stored"]
