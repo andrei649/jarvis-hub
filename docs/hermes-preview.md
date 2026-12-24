@@ -111,7 +111,7 @@ nerva sessions history --telegram only
 nerva sessions history --telegram hide --archived --json
 ```
 
-A Telegram chat is one that holds a message a person sent from Telegram. The row carries a `telegram` mark (`delivery_channel` in JSON). A chat shared between Telegram and the desktop has the mark too, and so does a chat you continue from a Telegram one or copy with `/branch`, `/undo` or `/retry`. A branch made in **Sessions** is a separate text import and has no mark. A message that Nerva alone sent to your phone does not add it.
+A Telegram chat is one that holds a message a person sent from Telegram. The row carries a `telegram` mark (`delivery_channel` in JSON). A chat shared between Telegram and the desktop has the mark too, and so does a chat you continue from a Telegram one or copy with `/branch`, `/undo` or `/retry`. A branch made in **Sessions** is a separate text import and has no mark. A message that Nerva alone sent to your phone does not add it. The mark stays when the Telegram message is undone, and a separate Telegram chat has it from the start, before its first message.
 
 The mark is separate from the import source above. A conversation imported from Hermes keeps its source and is not marked, even if it once took place on Telegram.
 

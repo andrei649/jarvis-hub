@@ -15131,6 +15131,10 @@ export interface paths {
          *     Opt in to inspect each saved history for its origin and recorded assistant
          *     tool calls. A null count means unavailable. Optional read state refers to the
          *     latest saved assistant reply. Listing never marks a reply or selects a chat.
+         *     Each row's ``delivery_channel`` is ``telegram`` when a Telegram message is recorded in
+         *     the chat and ``unknown`` otherwise; it says nothing about where a chat was imported from
+         *     (``source``). ``telegram=only`` or ``telegram=hide`` filters by it before pagination,
+         *     together with the project and archive filters, and is echoed in the response.
          */
         get: operations["get_sessions_page_sessions_page_get"];
         put?: never;
@@ -49106,6 +49110,7 @@ export interface operations {
                 project_id?: string | null;
                 activity?: boolean;
                 read_state?: boolean;
+                telegram?: ("only" | "hide") | null;
             };
             header?: never;
             path?: never;
