@@ -130,7 +130,17 @@ $env:JARVIS_DESKTOP_HOST = "1"
 $env:JARVIS_DESKTOP_ISOLATED = "1"
 ```
 
-Construct and inject it only behind the governed Action Kernel path:
+With pywinauto installed and both switches on, the hub builds this driver itself for each
+desktop run. `uiautomation` is not a substitute: the driver imports only pywinauto. When there is
+no driver, the reason says which of these it is:
+
+- `desktop_dependency_unavailable`: pywinauto is not installed in the hub's own Python environment.
+- `desktop_host_disabled`: one or both switches are off.
+- `desktop_driver_failed`: the driver could not be built. This is a fault to report, not a library
+  to install; the hub log names the kind of error.
+
+To use the driver from your own code, construct and inject it only behind the governed Action
+Kernel path:
 
 ```python
 from agents.core.desktop_host import WindowsDesktopDriver

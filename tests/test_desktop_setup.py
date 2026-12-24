@@ -120,19 +120,19 @@ def test_elevation_is_tri_state_too():
 # ── per-platform dependency truth ───────────────────────────────────────────
 
 
-@pytest.mark.parametrize("installed", [("pywinauto",), ("uiautomation",),
-                                       ("pywinauto", "uiautomation")])
-def test_windows_is_satisfied_by_either_adapter(installed):
+@pytest.mark.parametrize("installed", [("pywinauto",), ("pywinauto", "uiautomation")])
+def test_windows_is_satisfied_by_pywinauto(installed):
     report = plan(probe("windows", deps=installed, permissions={"process_elevated": False}))
     assert report.step("dependencies").state == READY
     assert report.ready is True
 
 
-def test_windows_with_neither_adapter_names_what_is_missing():
-    report = plan(probe("windows", permissions={"process_elevated": False}))
+@pytest.mark.parametrize("installed", [(), ("uiautomation",)])
+def test_windows_without_pywinauto_names_the_one_library_to_install(installed):
+    report = plan(probe("windows", deps=installed, permissions={"process_elevated": False}))
     step = report.step("dependencies")
-    assert step.state == BLOCKED
-    assert "pywinauto" in step.detail and "uiautomation" in step.detail
+    assert step.state == BLOCKED and report.ready is False
+    assert step.detail == "missing: pywinauto"
 
 
 def test_a_platform_with_no_owner_grant_says_so_instead_of_inventing_one():

@@ -13,8 +13,9 @@ they read the same probe and speak the same closed refusal vocabulary.
 The two ways to get nothing back, and the difference between them:
 
 * **Refused** — the platform is known but something blocks it (no Accessibility
-  grant, a Wayland session with no portal, a missing library). ``reason`` names
-  it from the probe's vocabulary, and ``hint`` is the probe's own sentence about
+  grant, a Wayland session with no portal, a missing library, the owner's
+  switches off, a driver that fails to start). ``reason`` names it from the
+  probe's vocabulary, and ``hint`` is the probe's own sentence about
   what the owner can do.
 * **Unsupported** — the session is not one a driver exists for at all (headless
   CI, for example). ``desktop_platform_unsupported``.
@@ -135,8 +136,14 @@ def driver_for_host(
     except Exception as exc:
         from agents.core.desktop_drivers.base import DriverUnavailable
 
-        reason = exc.reason if isinstance(exc, DriverUnavailable) else "desktop_dependency_unavailable"
-        logger.info("desktop driver unavailable on %s: %s", platform, reason)
+        if isinstance(exc, DriverUnavailable):
+            reason = exc.reason
+            logger.info("desktop driver unavailable on %s: %s", platform, reason)
+        else:
+            # A constructor imports no desktop library, so this is a fault in the driver.
+            # Only the type is logged: the text can carry a path or a window title.
+            reason = "desktop_driver_failed"
+            logger.warning("desktop driver failed to start on %s: %s", platform, type(exc).__name__)
         return DriverChoice(False, platform, reason=reason,
                             hint=REFUSAL_HINTS.get(reason, ""))
     return DriverChoice(True, platform, driver=driver)
@@ -146,9 +153,13 @@ def _adapter(platform: str):
     """Resolve the adapter constructor lazily — importing costs nothing here."""
     if platform == "windows":
         def _windows(*, locator=None):
-            from agents.core.desktop_host import WindowsDesktopDriver
+            from agents.core.desktop_drivers.base import DriverUnavailable
+            from agents.core.desktop_host import DesktopHostDisabled, WindowsDesktopDriver
 
-            return WindowsDesktopDriver.from_env(local_locator=locator)
+            try:
+                return WindowsDesktopDriver.from_env(local_vlm_locator=locator)
+            except DesktopHostDisabled:
+                raise DriverUnavailable("desktop_host_disabled") from None
 
         return _windows
     if platform == "macos":

@@ -18,8 +18,12 @@ the real probe and factory still decide the refusal for a headless host.
 
 from __future__ import annotations
 
+import sys
+from types import SimpleNamespace
+
 import pytest
 
+from agents.core import host_probe as hp
 from agents.core.desktop_drivers import (
     MAX_SCREENSHOT_BYTES,
     AccessibilityDriver,
@@ -33,6 +37,7 @@ from agents.core.desktop_drivers import (
     normalize_element,
 )
 from agents.core.desktop_drivers.capture import backend_for
+from agents.core.desktop_host import WindowsDesktopDriver
 from agents.core.host_probe import REFUSAL_REASONS, HostProbe, probe_host
 
 pytestmark = pytest.mark.asyncio
@@ -146,12 +151,120 @@ def test_an_adapter_that_cannot_construct_is_a_refusal_not_a_crash():
     assert choice.reason == "accessibility_permission_missing"
 
 
-def test_an_unexpected_adapter_error_still_refuses_by_name():
+@pytest.mark.parametrize("error", [RuntimeError("something in pyobjc"), TypeError("bad keyword")])
+def test_an_unexpected_adapter_error_is_not_reported_as_a_missing_library(error):
+    """A fault in the driver is not a library to install: the owner would install it twice."""
     def _boom():
-        raise RuntimeError("something in pyobjc")
+        raise error
 
     choice = driver_for_host(_probe(platform="macos"), factories={"macos": _boom})
+    assert choice.ok is False and choice.driver is None
+    assert choice.reason == "desktop_driver_failed"
+    assert choice.reason in REFUSAL_REASONS
+    assert "not a missing library" in choice.hint
+
+
+# ── Windows: the adapter the product builds, no factories argument ───────────
+
+SWITCHES = ("JARVIS_DESKTOP_HOST", "JARVIS_DESKTOP_ISOLATED")
+
+
+def _windows(*installed):
+    """What the real probe says about a Windows host with these libraries installed."""
+    modules = {hp.DEP_MODULES[name] for name in installed}
+    return probe_host({}, lambda name: object() if name in modules else None,
+                      {"process_elevated": lambda: False}, sys_platform="win32")
+
+
+@pytest.fixture
+def switches(monkeypatch):
+    def set_to(host, isolated):
+        for name, value in zip(SWITCHES, (host, isolated), strict=True):
+            monkeypatch.setenv(name, value)
+    return set_to
+
+
+def test_windows_with_both_switches_on_gets_a_driver_that_received_the_locator(switches):
+    switches("1", "1")
+    locator = object()
+    choice = driver_for_host(_windows("pywinauto"), locator=locator)
+    assert (choice.ok, choice.reason) == (True, "")
+    assert type(choice.driver) is WindowsDesktopDriver
+    assert choice.driver._local_vlm_locator is locator
+
+
+@pytest.mark.parametrize(("host", "isolated"), [("0", "0"), ("1", "0"), ("0", "1")])
+def test_windows_with_a_switch_off_says_the_operator_is_switched_off(switches, host, isolated):
+    switches(host, isolated)
+    choice = driver_for_host(_windows("pywinauto"))
+    assert choice.ok is False and choice.driver is None
+    assert choice.reason == "desktop_host_disabled"
+    assert all(name in choice.hint for name in SWITCHES)
+    assert describe_host(_windows("pywinauto"))["reason"] == "desktop_host_disabled"
+
+
+@pytest.mark.parametrize("installed", [(), ("uiautomation",)])
+def test_windows_without_pywinauto_is_a_missing_library(switches, installed):
+    """The driver imports only pywinauto, so uiautomation alone starts nothing."""
+    switches("1", "1")
+    choice = driver_for_host(_windows(*installed))
+    assert choice.ok is False
     assert choice.reason == "desktop_dependency_unavailable"
+    assert "pywinauto on Windows" in choice.hint
+
+
+def test_a_windows_constructor_error_is_logged_by_type_and_never_quoted(switches, monkeypatch, caplog):
+    switches("1", "1")
+
+    def broken(self, **_kw):
+        raise OSError("C:\\Users\\someone\\private")
+
+    monkeypatch.setattr(WindowsDesktopDriver, "__init__", broken)
+    with caplog.at_level("WARNING", logger="jarvis.desktop_drivers"):
+        choice = driver_for_host(_windows("pywinauto"))
+    assert choice.reason == "desktop_driver_failed"
+    assert "OSError" in caplog.text and "private" not in caplog.text + str(choice.as_dict())
+
+
+class _Desktop:
+    """The part of pywinauto the driver uses: one window that holds one button."""
+
+    def __init__(self, backend):
+        assert backend == "uia"
+
+    def windows(self):
+        def control(name, role, children=()):
+            info = SimpleNamespace(name=name, control_type=role, automation_id="")
+            return SimpleNamespace(element_info=info, is_enabled=lambda: True,
+                                   descendants=lambda: list(children))
+        return [control("Calculator", "Window", [control("Five", "Button")])]
+
+
+async def test_the_hub_reads_a_windows_screen_with_the_driver_it_builds(switches, monkeypatch):
+    """The whole path of an approved or read-only step, on a pretend Windows host: probe,
+    factory, driver, pywinauto backend. Only the library and the kernel are stand-ins."""
+    from agents.core.desktop_drivers import platform
+    from agents.core.kernel import Decision, Verdict
+    from agents.core.routers import multimodal
+
+    monkeypatch.setenv("JARVIS_UNIFIED_ACTION_API", "1")
+    monkeypatch.setenv("JARVIS_ACTION_KERNEL", "1")
+    monkeypatch.setitem(sys.modules, "pywinauto", SimpleNamespace(Desktop=_Desktop))
+    monkeypatch.setattr(platform, "probe_host", lambda: _windows("pywinauto"))
+    steps = [{"action": "read", "args": {"query": "Five"}}]
+
+    async def run():
+        return await multimodal.execute_desktop_steps(
+            object(), steps, authorizer=lambda *_a, **_k: Decision(Verdict.GRANT, reason="allowed"))
+
+    switches("1", "1")
+    answer = await run()
+    assert answer["ok"] is True, answer
+    assert answer["ran"][0]["result"]["element"]["name"] == "Five"
+    assert answer["ran"][0]["result"]["source"] == "accessibility"
+
+    switches("1", "0")
+    assert await run() == {"ok": False, "reason": "desktop_host_disabled", "ran": []}
 
 
 def test_an_unknown_refusal_word_cannot_be_constructed():
