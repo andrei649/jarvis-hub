@@ -227,6 +227,52 @@ async def test_a_local_only_preset_takes_no_cloud_member_and_asks_nobody_off_thi
 
 
 @on_the_hub
+async def test_a_model_ollama_runs_in_its_own_cloud_is_no_member_under_any_name(door, hub, monkeypatch):  # noqa: F811
+    from agents.core.llm import howard_model
+
+    router = hub.orch.llm_router
+    session = await conversation(door, "ollama-cloud")
+    away = "gpt-oss:120b-cloud"
+    for spec in (away, f"local:{away}", f"lm-studio:{away}"):
+        with pytest.raises(moa.MoAConfigError, match="local-only"):
+            council("home", proposers=("ollama:only-ollama", spec), local_only=True)
+    # A hub whose main server is Ollama: there, a name without ollama: is Ollama's too.
+    with monkeypatch.context() as patch:
+        patch.setattr(router, "_backend", router._ollama_backend)
+        patch.setattr(router, "_backend_name", "ollama")
+        council("home", proposers=("ollama:only-ollama", away), aggregator="ollama:only-ollama")
+        refused = (await door.say("/chat", "/moa home q", session))["reply"]
+        assert "in its own cloud" in refused and hub.ollama.requests == []
+
+    # A cloud model saved under another name: Ollama's list says where it runs, read again for each question.
+    council("home", proposers=("lm-studio:only-lm", "ollama:mine"), local_only=True)
+    hub.lm.requests.clear()
+    lists = [{"name": "only-ollama"}, {"name": "mine", "remote_host": "https://ollama.com", "remote_model": "gpt-oss"}]
+
+    async def read(_url):
+        return howard_model.Installed.from_rows(lists)
+
+    monkeypatch.setattr(howard_model, "read_installed", read)
+    monkeypatch.setattr(router, "_ollama_listed_at", None)
+    refused = (await door.say("/chat", "/moa home q", session))["reply"]
+    assert "Ollama runs 'mine' in its own cloud" in refused and hub.lm.requests == [] == hub.ollama.requests
+    refused = (await door.say("/chat", "/moa home q", session))["reply"]          # known now, before the turn starts
+    assert "in its own cloud" in refused and hub.lm.requests == [] == hub.ollama.requests
+
+
+@on_the_hub
+async def test_a_question_an_agent_of_this_machine_takes_stays_here_beside_a_cloud_preset(door, hub):  # noqa: F811
+    cloud = await PricedCloud().attach(hub.orch)
+    hub.set("llm", chat_cloud_models=True)
+    council("mixed", proposers=("lm-studio:only-lm", "gemini"))
+    session = await conversation(door, "kept")
+    await door.say("/chat", "/model moa:mixed", session)
+    for body in ({}, {"model": "moa:mixed"}):
+        said = await door.say("/chat", "explain this firewall threat", session, **body)
+        assert "local_only_ultron" in {note["code"] for note in said["notices"]} and cloud.wire == []
+
+
+@on_the_hub
 async def test_agents_and_hubs_that_work_only_here_never_ask_a_cloud_member(door, hub, monkeypatch):  # noqa: F811
     cloud = await PricedCloud().attach(hub.orch)
     hub.set("llm", chat_cloud_models=True)

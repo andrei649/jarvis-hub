@@ -164,6 +164,8 @@ async def run_turn(orch, key: ApiKey, text: str, *, session_id: str, agent_overr
             choice = await choose_for_message(orch, model, None, agent_override or "jarvis")
         except RuntimeChoiceError as exc:
             raise NoModel(str(exc)) from None
+        # The answer goes out under the preset's name, so no agent with a model of its own writes it.
+        agent_override = agent_override or "jarvis"
     speaker = speaker_for(key)
     principal_token = bind_turn_principal(Principal(channel=speaker.channel, sender=speaker.sender,
                                                     admin=speaker.admin))

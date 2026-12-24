@@ -16,7 +16,9 @@ Nerva differentiators over naive upstream MoA:
 - **Metadata-only telemetry**: bounded in-memory ring buffer records per-proposer latency,
   quorum health, tokens, cost and parallel speedup factor without storing prompt or answer text.
 
-An answer (H375, H599). The proposers are asked first, each once per message, and cannot act.
+An answer (H375, H599). The proposers are asked first, each once, and cannot act. One agent asks a
+preset chosen for a message or a conversation (``session_runtime.committee_agent``); a preset that is
+active for the whole hub is asked by each agent that answers.
 The aggregator writes the reply and is the only one offered tools. Each proposer has a mark,
 ``[M1]`` and so on: the aggregator cites it where the proposals contradict each other, and the
 hub adds who each cited mark is. The reply carries a ``committee`` notice for the owner: who
@@ -163,6 +165,27 @@ def ollama_cloud_spec(spec: str) -> bool:
     return spec.strip().lower().startswith("ollama:") and cloud_name(spec.split(":", 1)[1].strip())
 
 
+def _tagged_for_the_cloud(spec: str) -> bool:
+    """Whether the model of a local *spec*, whatever its prefix, has the tag of Ollama's cloud."""
+    from .howard_model import cloud_name
+
+    prefix = next((start for start in _LOCAL_PREFIXES if spec.lower().startswith(start)), "")
+    return cloud_name(spec[len(prefix):].strip())
+
+
+def _in_ollamas_cloud(router: Any, backend: Any, model: str) -> bool:
+    """Whether this hub's Ollama would hand *model* on to its own cloud, by its tag or, for a
+    model saved under another name, by what Ollama lists. The hub's main server can be Ollama
+    too, so the prefix of the spec does not say."""
+    from .howard_model import cloud_name, tagged
+
+    if not model or not (backend is getattr(router, "_ollama_backend", None)
+                         or getattr(router, "_backend_name", "") == "ollama"):
+        return False
+    listed = getattr(router, "_ollama_installed", None)
+    return cloud_name(model) or listed is not None and tagged(model) in listed.cloud
+
+
 def _refuse_unusable_member(preset: MoAPreset) -> None:
     """Said when a preset is saved. One saved before these rules still lists, and is refused when it runs."""
     for spec in dict.fromkeys((*preset.proposers, preset.aggregator)):
@@ -170,7 +193,7 @@ def _refuse_unusable_member(preset: MoAPreset) -> None:
             raise MoAConfigError(f"Ollama runs '{spec}' in its own cloud, so it cannot be a committee member")
         if spec.lower().startswith(("openai:", "openrouter:")):
             raise MoAConfigError(f"'{spec}' names no provider slot; the hub's cloud provider is compatible:<model>")
-        if preset.local_only and not _spec_is_local_only(spec):
+        if preset.local_only and (not _spec_is_local_only(spec) or _tagged_for_the_cloud(spec)):
             raise MoAConfigError(f"a local-only preset cannot have the cloud member '{spec}'")
 
 
@@ -408,6 +431,15 @@ def last_run(session: str) -> dict[str, Any] | None:
 
 def resolve_member_spec(router: Any, spec: str) -> tuple[LLMBackend, str, str]:
     """Resolve one member spec against *router* into ``(backend, model, route)``."""
+    from .hybrid_router import LocalBackendUnavailableError
+
+    backend, model, route = _member_slot(router, spec)
+    if route.startswith("local") and _in_ollamas_cloud(router, backend, model):
+        raise LocalBackendUnavailableError(f"Ollama runs '{model}' in its own cloud, so it cannot be a committee member")
+    return backend, model, route
+
+
+def _member_slot(router: Any, spec: str) -> tuple[LLMBackend, str, str]:
     from .cloud_spend import refusal
     from .hybrid_router import LocalBackendUnavailableError
 
@@ -434,10 +466,7 @@ def resolve_member_spec(router: Any, spec: str) -> tuple[LLMBackend, str, str]:
         ollama = getattr(router, "_ollama_backend", None)
         if not getattr(router, "_ollama_available", False) or ollama is None:
             raise LocalBackendUnavailableError(f"Ollama backend is unavailable for MoA member '{s}'")
-        chosen = explicit or router.ollama_default_model()
-        if ollama_cloud_spec(f"ollama:{chosen}"):
-            raise LocalBackendUnavailableError(f"Ollama runs '{chosen}' in its own cloud, so it cannot be a committee member")
-        return ollama, chosen, "local-ollama"
+        return ollama, explicit or router.ollama_default_model(), "local-ollama"
 
     if low.startswith(("lm-studio:", "local:")):
         explicit = s.split(":", 1)[1].strip()
@@ -871,6 +900,7 @@ class MoACommitteeBackend(LLMBackend):
         from .custom_endpoint_options import billed_by
         from .local_fallback import ModelCalls
 
+        await self._refuse_ollamas_cloud()
         self._authorize_all_members()
         started = time.perf_counter()
         own = self.preset.proposer_max_tokens
@@ -892,6 +922,19 @@ class MoACommitteeBackend(LLMBackend):
                 f"{len(run.proposals)} of {len(self._proposers)} advisors answered and "
                 f"{self.preset.min_quorum} are needed")
         return run
+
+    async def _refuse_ollamas_cloud(self) -> None:
+        """Read Ollama's list again: a name that was a local model may since be one of its cloud's."""
+        refresh = getattr(self._router, "refresh_howard_models", None)
+        members = [*self._proposers, self._aggregator_binding]
+        if (inspect.iscoroutinefunction(refresh)
+                and any(route == "local-ollama" or getattr(self._router, "_backend_name", "") == "ollama"
+                        for _spec, _backend, _model, route in members)):
+            await refresh()
+        for _spec, backend, model, route in members:
+            if route.startswith("local") and _in_ollamas_cloud(self._router, backend, model):
+                raise CommitteeUnanswered(self.preset.name, "was not asked",
+                                          f"Ollama runs '{model}' in its own cloud. Nothing was sent")
 
     def _unanswered(self, run: _Run, brief: str, why: str) -> CommitteeUnanswered:
         silent = "; ".join(f"{member_label(row['spec'], row['model'])}: {row['why']}" for row in run.metrics if not row["ok"])

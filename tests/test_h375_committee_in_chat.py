@@ -16,6 +16,7 @@ from agents.cli.nerva import main as nerva_main
 from agents.core.llm import moa
 from agents.core.llm.base import LLMBackend
 from agents.core.llm.hybrid_router import HybridRouter
+from tests.h058_access_fixture import allow_user_tier
 from tests.test_h076_runtime_control import (  # noqa: F401
     GUEST,
     SHARED,
@@ -143,10 +144,63 @@ async def test_moa_without_a_question_lists_the_presets_and_a_wrong_name_asks_no
 
 
 @on_the_hub
-async def test_a_guest_neither_asks_a_preset_nor_sees_one(door, hub):  # noqa: F811
+@DOORS
+@pytest.mark.parametrize("question", ["what did I write about docker security?", "is the server backup fine?",
+                                      "who is Ada Lovelace?"])
+async def test_a_question_several_agents_could_take_is_asked_once_and_its_marks_reach_the_reader(  # noqa: F811
+        door, hub, path, question):  # noqa: F811
     council()
+    session = await conversation(door, "routed")
+    split = "- Date: [M1] says May, [M2] says June; this follows [M1]."
+    for pinned in (False, True):
+        if pinned:
+            await door.say("/chat", "/model moa:council", session)
+        for server in (hub.lm, hub.ollama):
+            server.requests.clear()
+        answers(hub, split)
+        said = await door.say(path, question, session, **({} if pinned else {"model": "moa:council"}))
+        assert_the_committee_answered(hub, question)
+        assert said["reply"].startswith(split) and "[M2] ollama:only-ollama" in said["reply"]
+
+
+@on_the_hub
+async def test_a_question_for_howard_is_answered_by_the_preset_named_for_that_message_alone(door, hub):  # noqa: F811
+    council()
+    session = await conversation(door, "howard")
+    question = "what did I do on monday?"
+    answers(hub)
+    assert WRITTEN in (await door.say("/chat", question, session, model="moa:council"))["reply"]
+    assert_the_committee_answered(hub, question)
+    # For a whole conversation, and when he is called by name, he works with his own model and says so.
+    await door.say("/chat", "/model moa:council", session)
+    said = await door.say("/chat", question, session)
+    assert "own_model_howard" in {note["code"] for note in said["notices"]}
+    said = await door.say("/chat", "howard, what did I do on monday?", session, model="moa:council")
+    assert "own_model_howard" in {note["code"] for note in said["notices"]}
+
+
+@on_the_hub
+async def test_a_question_for_the_agent_that_works_only_in_the_cloud_is_answered_by_the_preset(door, hub):  # noqa: F811
+    council()
+    session = await conversation(door, "athena")
+    question = "which brand strategy is better?"
+    assert (await hub.orch.router.classify(question, hub.orch.agents)).target_agents == ["athena"]
+    for text, body in ((f"/moa council {question}", {}), (question, {"model": "moa:council"})):
+        for server in (hub.lm, hub.ollama):
+            server.requests.clear()
+        answers(hub)
+        assert WRITTEN in (await door.say("/chat", text, session, **body))["reply"]
+        assert_the_committee_answered(hub, question)
+
+
+@on_the_hub
+async def test_a_guest_neither_asks_a_preset_nor_sees_one(door, hub, monkeypatch, tmp_path):  # noqa: F811
+    council()
+    allow_user_tier(monkeypatch, tmp_path)                    # every command a guest can be allowed
     said = await hub.say("/moa council what is in the mail?", who=GUEST)
     assert "council" not in said.replace("/moa council", "") and hub.lm.requests == [] == hub.ollama.requests
+    answers(hub)
+    assert WRITTEN in await settled(hub.say("/moa council what is in the mail?"))      # the owner's does
 
 
 @on_the_hub
@@ -196,6 +250,15 @@ async def test_the_openai_api_offers_the_owners_presets_as_models_and_answers_wi
         assert body["model"] == "moa:council" and body["choices"][0]["message"]["content"] == WRITTEN
         assert_the_committee_answered(hub, "tea or coffee?")
         assert body["usage"]["total_tokens"] == 3 * 18                       # every model's tokens
+
+        for question in ("what did I do on monday?", "explain this firewall threat"):   # howard's, ultron's
+            for server in (hub.lm, hub.ollama):
+                server.requests.clear()
+            answers(hub)
+            answer = await settled(door.http.post("/v1/chat/completions", headers=owner, json={
+                "model": "moa:council", "messages": [{"role": "user", "content": question}]}))
+            assert answer.json()["choices"][0]["message"]["content"] == WRITTEN
+            assert_the_committee_answered(hub, question)
 
         for server in (hub.lm, hub.ollama):
             server.requests.clear()

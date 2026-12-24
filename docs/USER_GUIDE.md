@@ -109,7 +109,10 @@ Committees** or with `nerva moa set council --proposers lm-studio:model-a,ollama
   `/model moa:council` sets a conversation to it, the message box offers presets under
   **Options → Model for this message only**, `nerva moa run council "…"` asks it from the terminal
   outside any conversation, and an app that uses the OpenAI-compatible API with an owner key can name
-  `moa:council` as the model.
+  `moa:council` as the model. One agent asks the preset and answers alone, also when several could take
+  the question. In a conversation set to a preset, Howard still answers his own questions with his own
+  model, and a line under the reply says so. A preset that is active for the whole hub is asked by each
+  agent that answers, and the reply that joins them may leave the marks below out.
 - **Where they differ.** The model that writes is told to end with the points on which the advisors
   contradict each other, with marks such as `[M1]`, and Nerva adds which model each mark is. The line
   under the reply counts those points, and says so when the reply cites a model that gave no answer.
@@ -126,7 +129,10 @@ Committees** or with `nerva moa set council --proposers lm-studio:model-a,ollama
   cloud advisor gets your message, not the conversation; when the writer is a cloud model, the
   local advisors get only that too. **Only models on this computer** (`--local-only`) refuses any
   other member when you save, and checks each request again. Agents that work only on this computer
-  never ask a preset that has a cloud member.
+  never ask a preset that has a cloud member. A question for one of them (security, family) stays with
+  it when the conversation or the message box is set to such a preset; `/moa` and the API ask the
+  preset you name. A model that Ollama runs in its own cloud is refused as a member, also under another
+  name.
 - Only the writer can use tools. Advisors see no tool and no tool result.
 
 ### Integrations: keys, accounts and endpoints, in the HUD

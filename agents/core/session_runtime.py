@@ -788,19 +788,43 @@ def ask_with(choice: dict[str, str]) -> bool:
     return True
 
 
-def takes_the_choice(router: Any, agent_id: str) -> bool:
-    """Whether *agent_id* would answer with the model a command of this message chose: howard has
-    his own, and an agent that works only on this machine takes no choice that leaves it."""
-    from .llm.hybrid_router import LOCAL_ONLY_AGENTS, POLICY_LOCAL
+def takes_the_choice(router: Any, agent_id: str, choice: dict[str, str] | None = None) -> bool:
+    """Whether *agent_id* would answer with *choice*, or with the model a command of this message
+    chose: howard has his own, athena uses cloud models alone, so no committee, and an agent that
+    works only on this machine takes no choice that leaves it."""
+    from .llm.hybrid_router import CLOUD_ONLY_AGENTS
 
     turn = _turn.get()
-    if turn is None or not turn.asked:
+    choice = choice or (turn.asked if turn is not None else None)
+    if not choice:
         return True
-    if agent_id == "howard":
+    if agent_id == "howard" or agent_id in CLOUD_ONLY_AGENTS and choice["provider"] == COMMITTEE:
         return False
+    return not _kept_here(router, agent_id) or stays_local(**choice)
+
+
+def _kept_here(router: Any, agent_id: str) -> bool:
+    from .llm.hybrid_router import LOCAL_ONLY_AGENTS, POLICY_LOCAL
+
     policy = getattr(router, "get_agent_policy", None)
-    kept = agent_id in LOCAL_ONLY_AGENTS or callable(policy) and policy(agent_id) == POLICY_LOCAL
-    return not kept or stays_local(**turn.asked)
+    return agent_id in LOCAL_ONLY_AGENTS or callable(policy) and policy(agent_id) == POLICY_LOCAL
+
+
+def committee_agent(router: Any, agents: list[str], *, called: bool) -> str | None:
+    """The one agent of *agents* that answers with the preset chosen for this message or conversation
+    (H599): its advisors are asked once, and no other model writes over the marks in its reply. None
+    without such a choice, and when one of *agents* works only on this machine and the preset does
+    not: they then answer as beside any chosen model. *called*: the owner named the agent."""
+    frame = current()
+    if frame is None or frame.provider != COMMITTEE:
+        return None
+    choice = {"provider": frame.provider, "model": frame.model}
+    takers = [agent for agent in agents if takes_the_choice(router, agent, choice)]
+    if any(agent != "howard" and agent not in takers and _kept_here(router, agent) for agent in agents):
+        return None
+    if takers:
+        return takers[0]
+    return None if called or "howard" in agents and frame.model_source != "message" else "jarvis"
 
 
 def _settle(claim: OnceClaim, *, used: bool) -> None:

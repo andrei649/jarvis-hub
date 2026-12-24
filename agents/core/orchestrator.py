@@ -3392,6 +3392,14 @@ class Orchestrator:
         return next((agent for agent in agents if agent in self.agents
                      and session_runtime.takes_the_choice(router, agent)), "jarvis")
 
+    def _committee_agent(self, intent) -> str | None:
+        """The one agent that asks the preset chosen for this turn (``session_runtime.committee_agent``)."""
+        if session_runtime.current() is None:
+            return None
+        agents = [agent for agent in self._route_candidates(intent) if agent in self.agents]
+        return session_runtime.committee_agent(getattr(self, "llm_router", None), agents,
+                                               called=(intent.context or {}).get("source") == "wake_word")
+
     def _command_name_taken(self, word: str) -> bool:
         """Canonical commands, aliases and owner shortcuts precede skill namespaces."""
         word = word.lower()
@@ -4916,6 +4924,9 @@ class Orchestrator:
         agent_override = self._skill_turn_agent(channel, agent_override, intent)
         if task is not None:
             agent_override = agent_override or self._one_writer(intent)
+            intent.context = {**(intent.context or {}), "_answers_alone": True}
+        elif not agent_override and (writer := Orchestrator._committee_agent(self, intent)):
+            agent_override = writer
             intent.context = {**(intent.context or {}), "_answers_alone": True}
         await refresh_for(self.llm_router, [agent_override] if agent_override else intent.target_agents or [])
         t_p0 = time.perf_counter()
