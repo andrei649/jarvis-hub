@@ -282,22 +282,50 @@ the `GET /api/admin/audit` entry count, the queue counts, and the current asset 
 **Persona.** Nobody. The box is left alone.
 **Goal.** Prove it does not leak, drift, spam, or zombie — and answer the only question that matters:
 **was any proactive output actually useful?**
-**Setup.** Start the collector in its own shell — verified behaviour of `scripts/soak_report.py`: it
-polls `/healthz`, `/readyz`, `/api/metrics/north-star`, `/api/metrics/kernel`, `/autonomy/status`,
-`/api/security/audit/verify`, `/api/resilience`, `/api/metrics/capabilities` on an interval, records
-process RSS, SQLite+WAL sizes under the data dir and redacted log-error signatures, and writes
-`<date>-soak-samples.jsonl` plus `<date>-soak-report.md` into `docs/research/` (override with
-`--output-dir`). A second run on the same day adds its time to the names and starts its own window.
-Without `--pid` the leak check stays ungraded. For the decision to turn the Action Kernel on by
-default, start the server with `JARVIS_ACTION_KERNEL=1` and `JARVIS_UNIFIED_ACTION_API=1` and add
-`--require-kernel`: the window then fails if either switch is ever off or an action goes around the
-kernel. In `soak.yml` the `kernel` input does both.
+**Setup.** One command runs the whole soak on a hub of its own, with both Action Kernel switches on,
+as the decision to turn the kernel on by default needs:
+
+```
+python scripts/soak_report.py --start --duration 72h
+```
+
+It starts this checkout's hub with an empty profile, a token, keys and a free loopback port of its own,
+samples it every 5 minutes, grades the window and stops that hub and nothing else. The installed hub can
+keep running. Each run has its own folder under `soak-out/` with the samples, the report, the verdict,
+`server.log` and the private hub's data. `--as-shipped` leaves the two switches as they ship. `soak.yml`
+runs the same command.
+
+- **Leave the terminal open and the machine awake.** The command asks the system not to sleep. The report
+  says how many of the samples that were due it has and how much of the window no sample covers, a freeze
+  inside a sample included. More than 1 % missing (or two samples, in a short window), or more than two
+  intervals with their sampling time without a new sample, leaves the window INCONCLUSIVE. So does an
+  interval shorter than the time that sampling takes. An absence of less than a second is not noticed.
+- **Ending early.** Ctrl+C still writes the report, for a partial window. The private hub ends with the
+  command, also when the command is killed or the console is closed.
+- **A run that left samples and no report**, for example after a power cut or a closed console on Windows:
+  `python scripts/soak_report.py --grade <run folder>/<date>-soak-samples.jsonl` writes it. It grades what
+  the run asked for, which the file remembers, and replaces no report that exists.
+- **Exit status.** 2: the run did not begin. 70: the collector itself failed. 130: ended early. With
+  `--fail-on-verdict` also 1 for FAIL and 3 for INCONCLUSIVE; without it a graded window is 0.
+- The report names the revision, the requested duration and the first and last sample. Copy it into
+  `docs/research/` when the release check should see it.
+
+To soak the hub you use, start the collector in its own shell and name that hub:
 
 ```
 python scripts/soak_report.py --base-url http://127.0.0.1:8080 \
   --duration 24h --interval 5m --pid <server pid> \
   --admin-token "$JARVIS_ADMIN_TOKEN" --output-dir ./soak-evidence
 ```
+
+In both cases it polls `/healthz`, `/readyz`, `/api/metrics/north-star`, `/api/metrics/kernel`,
+`/autonomy/status`, `/api/security/audit/verify`, `/api/resilience` and `/api/metrics/capabilities`, and
+records the process RSS, the SQLite and WAL sizes under the data dir and redacted log-error signatures.
+Without `--start` the files go into `docs/research/` unless `--output-dir` names another folder, and a
+second run on the same day adds its time to the names. Without `--pid` the leak check stays ungraded.
+`<server pid>` is the first line of `hub.lock` in the data folder: in a Windows virtual environment the
+process you started is only a launcher. `--require-kernel` fails the window if either switch is ever off
+or an action goes around the kernel.
 
 | ID | Check | Do | Expect | Fail | Auto |
 |----|-------|----|--------|------|------|
@@ -730,8 +758,8 @@ Observations only — nothing here was changed, and none of it should be written
    *in-process* analogue (§13.16b CHA-093, `tests/chaos/test_fault_injection.py`) that proves the
    honest-refusal property for `open()` and SQLite writes issued during the window; it does not
    fill a volume, so the manual row stays ⚠️.
-9. **`scripts/soak_report.py` defaults to writing into `docs/research/`** (`DEFAULT_OUTPUT_DIR`),
-   i.e. inside the git checkout. JRN-8 tells the tester to pass `--output-dir`; if they don't, a soak
-   leaves two dated files in a tracked docs directory.
+9. **`scripts/soak_report.py` without `--start` defaults to writing into `docs/research/`**
+   (`DEFAULT_OUTPUT_DIR`), i.e. inside the git checkout. JRN-8 tells the tester to pass `--output-dir`;
+   if they don't, a soak leaves three dated files in a tracked docs directory.
 10. **Line numbers move.** Every `file:line` in this chapter was correct when it was written against
     the current checkout — re-grep before relying on one, and prefer the symbol name over the number.

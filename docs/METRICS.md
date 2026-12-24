@@ -102,4 +102,5 @@ were on every time it was seen that day, no action went around the kernel, and n
 marked wrong. A day on which the hub did not run is shown as `no data` and starts the four weeks again;
 today does not until it is over. The hub is seen every ten minutes, so `hub ran` is a sum of such steps.
 `--json` adds `ready`, which is true when 28 days in a row count and each of their denials is reviewed.
-The 72 hour soak is a separate condition (the soak workflow, input `kernel`).
+The 72 hour soak is a separate condition. One command runs it on a private hub with both switches on:
+`python scripts/soak_report.py --start`. The soak workflow does the same with its `kernel` input.
