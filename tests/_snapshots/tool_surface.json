@@ -2202,7 +2202,7 @@
         "handler_ref": null,
         "limitations": ""
       },
-      "description": "Search saved conversation text for all query words in one turn. In a strictly local owner web chat, this includes unopened imports and returns a private, unsaved reply. Pass next_cursor as cursor with the same query and filters to continue. Restart on search_changed. Other allowed callers search snapshots only.",
+      "description": "Find and read past conversations. With query, search saved text for all its words in one turn. With session_id alone, read that conversation from the start; add around_turn and around_timestamp (a hit's turn and timestamp) to read the messages around it. With no arguments, list conversations. Pass next_cursor as cursor with the same query and filters to continue. Restart on search_changed. In a strictly local owner web chat, this includes unopened imports and returns a private, unsaved reply. Other allowed callers reach saved snapshots only.",
       "input_schema": {
         "type": "object",
         "properties": {
@@ -2228,14 +2228,21 @@
               "assistant"
             ]
           },
+          "around_turn": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1000000
+          },
+          "around_timestamp": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
           "cursor": {
             "type": "string",
             "maxLength": 74
           }
         },
-        "required": [
-          "query"
-        ],
         "additionalProperties": false
       }
     },
