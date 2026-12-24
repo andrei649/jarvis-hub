@@ -51,6 +51,23 @@ describe('ContextMeterPanel', () => {
     expect(screen.getByText(/measured the last request at 8,800/)).toBeTruthy();
   });
 
+  it('names the engine in use and what it does with the older messages', async () => {
+    const matching = { name: 'matching', does: 'stay only where they share words with your message', on: true };
+    const show = async (meter) => {
+      mockRoutes({ '/sessions': { sessions: [{ session_id: 's-1' }] }, '/sessions/s-1/context': meter });
+      const view = render(<ContextMeterPanel />);
+      const text = (await screen.findByTestId('engine')).textContent;
+      const tier = screen.getByTestId('tier').textContent;
+      view.unmount();
+      return [text, tier];
+    };
+    const [text, tier] = await show({ ...METER, compaction_tier: 'summarize', engine: matching });
+    expect(text).toBe('Context engine matching older messages stay only where they share words with your message');
+    expect(tier).toMatch(/above the hard tier — older messages stay only where/);
+    const [off] = await show({ ...METER, engine: { ...matching, on: false } });
+    expect(off).toMatch(/waits: Compress long context is off/);
+  });
+
   it('labels the figures as estimates and sends nothing more while the conversation is idle', async () => {
     vi.useFakeTimers();
     const hub = { ...METER, note: "Estimates from the runtime's own token estimator." };

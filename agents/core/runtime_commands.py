@@ -119,6 +119,7 @@ async def model_command(ctx: Any) -> str:
         if store.unreadable:
             raise runtime.RuntimeChoiceError(runtime.UNREADABLE)
         choice = await choose_model(ctx.orch, target, scope)
+        was = await _reads(ctx)
         store.update(scope, _session(ctx), model=choice)
     except runtime.RuntimeChoiceError as exc:
         return str(exc)
@@ -131,8 +132,19 @@ async def model_command(ctx: Any) -> str:
     else:
         where = (f"Your messages here now leave this machine for {runtime.PROVIDER_LABELS.get(choice['provider'], choice['provider'])}. "
                  "Agents that only work locally (frigga, ultron, howard) still answer locally.")
+    from .context_engines import switch_warning
+
+    smaller = await switch_warning(ctx.orch, _session(ctx), was, await _reads(ctx)) if was else ""      # H434
     return (f"{label} now answers {_SCOPE_WORDS[scope]}. {where} /model default undoes it."
-            + _still_next(ctx, scope, "model"))
+            + smaller + _still_next(ctx, scope, "model"))
+
+
+async def _reads(ctx: Any) -> int | None:
+    """How many tokens the model of the next message here reads at once."""
+    from .context_engines import reads
+
+    with _peek(ctx):
+        return await reads(ctx.orch)
 
 
 def _still_next(ctx: Any, scope: str, field: str) -> str:

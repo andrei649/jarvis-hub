@@ -182,12 +182,29 @@ async def breakdown(orch: Any, session_id: str, *, agent: str = "jarvis") -> dic
         "thresholds": {"soft": soft, "hard": hard, "soft_ratio": policy.soft,
                        "hard_ratio": min(0.85, policy.hard)},
         "compaction_tier": tier,
+        "engine": _engine(orch),
         "grid": grid(tokens, window),
         "measured": measured if isinstance(measured, int) and measured > 0 else None,
         "estimated": True,
         "note": ("Estimates from the runtime's own token estimator; the provider's own count of "
                  "the last request is 'measured' when it reported one."),
     }
+
+
+def _engine(orch: Any) -> dict:
+    """The engine the next request uses (H434), and what it does with an older message."""
+    from . import context_engines
+
+    read = getattr(orch, "get_setting", None)
+    name = context_engines.chosen(orch) if callable(read) else context_engines.DEFAULT
+    return {"name": name, "does": context_engines.does(name),
+            "on": bool(read("memory.context_compression", False)) if callable(read) else False}
+
+
+def _older(meter: dict) -> str | None:
+    """What an engine other than the default one does with an older message."""
+    engine = meter.get("engine") or {}
+    return engine.get("does") if engine.get("name") not in (None, "summary") else None
 
 
 def grid(tokens: dict[str, int], window: int, cells: int = GRID_CELLS) -> list[str]:
@@ -249,9 +266,10 @@ def render(meter: dict, *, expand: bool = False) -> str:
     lines.append(f"{'free':<12}{meter['free']:>10,}")
     t = meter["thresholds"]
     lines.append("")
-    lines.append(f"Compaction: images go at {t['soft']:,} tokens ({t['soft_ratio']:.0%}), older text is "
-                 f"summarised at {t['hard']:,} ({t['hard_ratio']:.0%}); this conversation is at tier "
-                 f"'{meter['compaction_tier']}'.")
+    older = _older(meter)
+    then = f"from {t['hard']:,} older messages {older}" if older else f"older text is summarised at {t['hard']:,}"
+    lines.append(f"Compaction: images go at {t['soft']:,} tokens ({t['soft_ratio']:.0%}), {then} "
+                 f"({t['hard_ratio']:.0%}); this conversation is at tier '{meter['compaction_tier']}'.")
     if meter.get("measured"):
         lines.append(f"The provider measured the last request at {meter['measured']:,} tokens.")
     if not expand:
@@ -280,6 +298,9 @@ def compress_report(meter: dict) -> str:
         return (f"{head}\nAbove the soft tier ({t['soft']:,}): the next request drops images from older "
                 "turns first (the text that described them stays); no text is summarised yet. The "
                 "stored conversation was not changed.")
+    if older := _older(meter):
+        return (f"{head}\nAbove the hard tier ({t['hard']:,}): the next request drops older images, and older "
+                f"messages {older}; the first and the latest ones are kept. The stored conversation was not changed.")
     return (f"{head}\nAbove the hard tier ({t['hard']:,}): the next request drops older images and "
             "summarises the older text, keeping the first and the latest turns verbatim; if the "
             "summariser fails it falls back to a deterministic digest. The stored conversation "

@@ -6863,6 +6863,7 @@ class Orchestrator:
         """Advance an opt-in rolling prompt view after the assistant turn is durable."""
         if (self.get_setting("memory.context_compression", False) is not True
                 or self.get_setting("memory.compression_micro_compact", False) is not True
+                or self.get_setting("memory.context_engine", "summary") != "summary"        # H434: nothing would read it
                 or self.get_setting("memory.compression_checkpoint_required", False) is True
                 or not getattr(getattr(self.memory, "conversation", None), "persist", False)
                 or not isinstance(reply, str) or not reply.strip()
@@ -7519,7 +7520,11 @@ class Orchestrator:
         prompt_clock.set(snapshot)
         if raw or not self.get_setting("memory.context_compression", False):
             return await self.memory.get_context(sid, last_n=last_n)
-        micro_enabled = self.get_setting("memory.compression_micro_compact", False) is True
+        from . import context_engines
+
+        engine = context_engines.chosen(self)            # H434: read for each request
+        summarises = engine == context_engines.DEFAULT
+        micro_enabled = summarises and self.get_setting("memory.compression_micro_compact", False) is True
         micro = None
         if micro_enabled and manager is not None and callable(getattr(manager, "load_micro_view", None)):
             micro = await asyncio.to_thread(manager.load_micro_view, sid)
@@ -7554,7 +7559,7 @@ class Orchestrator:
             return ""
         from .context_compressor import ContextCompressor
         summarizer = None
-        if self.get_setting("memory.compression_summarizer", False):
+        if summarises and self.get_setting("memory.compression_summarizer", False):
             summarizer = self._compression_summarizer()
         cache = getattr(self, "_ctx_summary_cache", None)
         if cache is None:
@@ -7583,6 +7588,14 @@ class Orchestrator:
                   if summarizer is not None else None),   # H674
             untrusted_history=tainted_history,
         )
+        saved = []
+        if not summarises:
+            saved = await self.memory.get_history(sid, None)
+            compressor = context_engines.Guarded(
+                engine, compressor, question=str((current_user or {}).get("content") or ""), saved=len(saved),
+                max_tokens=compressor.max_tokens, keep_first=compressor.keep_first,
+                keep_recent=max(1, self._compaction_policy().protect_last_n),
+                checkpoint=compressor._checkpoint, untrusted_history=tainted_history)
         # The compaction path knows the model's own window, so a long run on a
         # local 32k model is bounded by the thing that actually limits it rather
         # than by a fixed token budget that is wrong for every model but one.
@@ -7624,8 +7637,12 @@ class Orchestrator:
             turns, pinned = compressor.micro_view(turns, micro, threshold)
             self._ctx_turns_at_build = len(turns)
             policy = replace(policy, protect_head=max(policy.protect_head, pinned))
-        anchor = (None if micro is not None else shared_anchor) if shared_budget is not None else (
-            None if micro is not None or pinned_window is not None else self._usage_anchor(len(turns)))
+        if not summarises:
+            turns = await compressor.select(turns, saved, threshold)
+        # A measured request says what the latest messages cost, not other ones an engine chose.
+        measurable = micro is None and summarises
+        anchor = (shared_anchor if measurable else None) if shared_budget is not None else (
+            self._usage_anchor(len(turns)) if measurable and pinned_window is None else None)
         from .turn_compaction import (active_compaction, idle_should_compact,
                                       material_progress, preflight_worth_estimating)
 
@@ -7797,10 +7814,12 @@ class Orchestrator:
                 # overwrite it).
                 from .compaction_hold import DEFERRED_NOTICE, NOTICE_CODE
                 from .turn_notices import record_turn_notice
+                said = self.get_setting("memory.compaction_notices", True) is not False      # H434
                 logger.info("compaction summary deferred for this turn (%s); the turn used %s",
                             "memory.compression_max_turn_hold_seconds",
                             "the digest" if result["summary"] else "its turns verbatim")
-                record_turn_notice(NOTICE_CODE, DEFERRED_NOTICE)
+                if said:
+                    record_turn_notice(NOTICE_CODE, DEFERRED_NOTICE)
             elif result.get("summary_failed"):
                 # D43 — this turn used a digest. It is not a summary to build on: the last
                 # good one stays, and the turns it does not cover are read again later.
@@ -7898,7 +7917,11 @@ class Orchestrator:
 
         planned = await plan_shared(history, self.llm_router, build, stage,
             lambda aid, route: self._agent_gen_params(self.agents[aid], route), self.session_id)
-        return replace(planned, anchor_rows=tuple(rows), instance=instance)
+        from . import context_engines
+
+        # H434: only the default engine sends exactly these rows, so only its request measures them.
+        measured = instance if context_engines.chosen(self) == context_engines.DEFAULT else ""
+        return replace(planned, anchor_rows=tuple(rows), instance=measured)
 
     @staticmethod
     def _split_prompt_history(history_text: str) -> tuple[str, ...]:

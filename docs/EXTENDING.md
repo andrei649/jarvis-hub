@@ -67,6 +67,25 @@ is asked first) stays where it is when the implementation changes.
 all of it: unknown, added, chosen, failing with another one taking over, blocked by a rule with
 nobody taking over, and removed, after which neither its name nor its remembered answers are used.
 
+## A context engine
+
+What becomes of the older messages of a long conversation is the choice of a context engine
+(`agents/core/context_engines.py`). To add one, subclass `ContextEngine`, give it a `name` and
+`does` (the end of a sentence that starts with "older messages"), and list it in `ENGINES`;
+name it in the choices of `memory.context_engine` in `agents/core/settings_db.py` too, and a
+test holds the two lists equal. Override one or both of:
+
+- `select(window, saved, budget)`: the messages for this request. `window` is the latest ones,
+  `saved` the whole conversation. Return messages out of `saved`, in its order, ending as
+  `window` does.
+- `stay(older, room)`: the positions in `older` that stay when the request is over its budget.
+
+An engine answers for one request and cannot write: when to act, the images, the first and the
+latest messages, the required copy and the lineage row are the same for every engine. An answer
+with a message that is not in the conversation, a failure or an answer that takes longer than
+`ENGINE_SECONDS` sends the request to the default engine and tells the owner. Engines are part
+of Nerva's code; none is loaded from a folder or a package.
+
 ## The life of a memory provider
 
 `PROVIDERS` in `agents/core/memory/providers.py` lists every place search memory can be kept: `sqlite` (a file in the

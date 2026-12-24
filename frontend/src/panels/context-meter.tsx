@@ -34,6 +34,14 @@ const TIER_TEXT: Record<string, string> = {
   summarize: 'above the hard tier — older text is summarised (first and latest turns kept)',
 };
 
+function tierText(meter: any): string {
+  const engine = meter.engine;
+  if (meter.compaction_tier === 'summarize' && engine && engine.name !== 'summary') {
+    return `above the hard tier — older messages ${engine.does} (first and latest turns kept)`;
+  }
+  return TIER_TEXT[meter.compaction_tier] || '';
+}
+
 export function MeterBar({ meter }: { meter: any }) {
   const window = Number(meter?.window) || 0;
   const cats = arr(meter, 'categories');
@@ -85,8 +93,15 @@ export function ContextMeterPanel() {
             <span style={{ ...mono, marginLeft: 'auto' }}>{Number(meter.free).toLocaleString()}</span>
           </Row>
           <div style={{ fontSize: 'var(--n-fs-label)', marginTop: 6 }} data-testid="tier">
-            Compaction tier <Tag>{meter.compaction_tier}</Tag> {TIER_TEXT[meter.compaction_tier] || ''}
+            Compaction tier <Tag>{meter.compaction_tier}</Tag> {tierText(meter)}
           </div>
+          {meter.engine ? (
+            <div style={{ fontSize: 'var(--n-fs-label)', marginTop: 4 }} data-testid="engine">
+              Context engine <Tag>{meter.engine.name}</Tag> {meter.engine.on
+                ? `older messages ${meter.engine.does}`
+                : 'waits: Compress long context is off in Settings, Memory'}
+            </div>
+          ) : null}
           {meter.measured ? (
             <div style={{ fontSize: 'var(--n-fs-label)', color: 'var(--ink-2)' }}>The provider measured the last request at {Number(meter.measured).toLocaleString()} tokens.</div>
           ) : null}

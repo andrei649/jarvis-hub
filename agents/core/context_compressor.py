@@ -673,6 +673,20 @@ class ContextCompressor:
         except Exception:
             logger.warning("context compaction lineage sink failed", exc_info=True)
 
+    async def _held_back(self, leaving: "list[dict]", turns: "list[dict]", total: int) -> dict | None:
+        """H427: the checkpoint for the messages about to leave the prompt. The answer to give
+        instead of compressing when a required one did not land, else None."""
+        if self._checkpoint is None:
+            return None
+        from .memory.precompress import CheckpointAborted
+        try:
+            await self._checkpoint(list(leaving), list(turns))
+        except CheckpointAborted as exc:
+            return {"compressed": False, "kept": list(turns), "kept_first": [],
+                    "summary": "", "evicted": 0, "tokens": total, "covered": 0,
+                    "checkpoint_aborted": str(exc)}
+        return None
+
     async def compress(self, turns: "list[dict]", prior: Optional[dict] = None) -> dict:
         total = sum(self._turn_tokens(t) for t in (turns or []))
         protected = self.keep_first + self.keep_recent
@@ -698,14 +712,9 @@ class ContextCompressor:
                 prior_summary, covered = s, c
         new_older = older[covered:]
 
-        if self._checkpoint is not None:
-            from .memory.precompress import CheckpointAborted
-            try:
-                await self._checkpoint(list(older), list(turns))
-            except CheckpointAborted as exc:
-                return {"compressed": False, "kept": list(turns), "kept_first": [],
-                        "summary": "", "evicted": 0, "tokens": total, "covered": 0,
-                        "checkpoint_aborted": str(exc)}
+        held = await self._held_back(older, turns, total)
+        if held is not None:
+            return held
 
         summary = ""
         raw_summary_tokens = 0

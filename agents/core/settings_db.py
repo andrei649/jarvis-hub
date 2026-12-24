@@ -435,6 +435,9 @@ DEFAULTS: list[dict[str, Any]] = [
     dict(category="memory",  key="message_timestamps", value=False,                label="Show the model when each message was sent", kind="toggle"),
     dict(category="memory",  key="context_compression", value=False,              label="Compress long context (hot path)", kind="toggle"),
     dict(category="memory",  key="compression_max_tokens", value=2000,            label="Context compression budget (tokens)", kind="number"),
+    # H434: read for each request, so the next message uses a new choice (agents/core/context_engines.py).
+    dict(category="memory",  key="context_engine", value="summary", label="When a long conversation is compressed, older messages: become one summary (summary), are left out (recent), or stay word for word where they share words with your message (matching)", kind="select", opts=["summary", "recent", "matching"]),
+    dict(category="memory",  key="compaction_notices", value=True, label="Say beside a reply when the conversation summary was late", kind="toggle"),
     dict(category="memory",  key="compression_max_attempts", value=3,             label="Maximum compaction attempts before provider evidence (1-10)", kind="number"),
     dict(category="memory",  key="compression_preflight_timeout_seconds", value=120, label="Maximum seconds for one context compaction pass", kind="number"),
     dict(category="memory",  key="compression_idle_after_seconds", value=0,        label="Compact on session resume after idle seconds (0 = off)", kind="number"),

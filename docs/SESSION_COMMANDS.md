@@ -216,6 +216,36 @@ without touching what is saved. `/compress --preview` tells you which of the thr
 next turn will do: nothing (below 60% of the window), drop older images (above 60%), or also
 summarise the older text (above 85%, keeping the first and the latest turns).
 
+### Choose what happens to the older messages
+
+With `memory.context_compression` on, `memory.context_engine` (Settings, Memory, or
+`nerva config set memory.context_engine matching`) says what becomes of the older messages when
+a conversation is over the budget. The next message uses a new choice; nothing restarts, and no
+choice changes the saved conversation.
+
+| Engine | The older messages |
+| --- | --- |
+| `summary` | Become one summary. This is the default, and the one the sections below describe. |
+| `matching` | Stay, word for word, where they share words with your message. Nerva looks for them in the whole saved conversation, not only in the last `memory.context_window` messages, so a question about something said long ago brings that exchange back. |
+| `recent` | Are left out; as many of the latest messages as fit stay. |
+
+`matching` and `recent` ask no model and reword nothing. One line in the request says how many
+messages are not shown. For every engine the latest `memory.compaction_protect_last` messages
+stay, old images go first, and a required copy (see below) must be on disk before a message
+leaves the request.
+
+An engine that fails, takes too long or answers with something that is not in the conversation
+does not serve the request: `summary` does, and a line beside the reply says so. `/context` and
+the Context meter name the engine in use.
+
+`/model` compares how much the new model reads at once with the model before it. When the new
+one reads so much less that older messages would leave your next request, the answer to
+`/model` says what happens to them. With `memory.context_compression` off, it says that the
+next message may be refused.
+
+`memory.compaction_notices` off silences the line that says a summary was late. The lines that
+say a request was refused or an engine did not work always appear.
+
 ### When the summary model does not answer
 
 With `memory.context_compression` and `memory.compression_summarizer` on, a model writes the

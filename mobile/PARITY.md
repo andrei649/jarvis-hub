@@ -1002,3 +1002,4 @@ tokens each offered tool's definition costs, and the whole offer.
 
 2026-12-24 (SW-03): desktop Chat attaches .txt, .md and .csv files, offers **Ask again** and Model setup under a question no model answered, and names the attachments an encrypted draft copy could not keep. mobile: frozen, 2026-11-25.
 **2026-12-24 (H207):** the desktop **Settings** page finds a field by any words of its name, opens at the one its address names (`#setting=category.key`) and names what a save stored. mobile: frozen, 2026-11-25.
+**2026-12-24 (H434):** the desktop **Context meter** names the context engine in use and what it does with the older messages (`engine` in `GET /sessions/{session_id}/context`); the choice is on the Settings page (`memory.context_engine`). mobile: frozen, 2026-11-25.
