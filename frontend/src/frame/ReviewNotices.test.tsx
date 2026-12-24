@@ -1,10 +1,14 @@
 // H403: a finished background review is said on every page, with no message sent.
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { clearActionFailures } from '../api/client';
+import { parseHudRoute } from '../hud-routing';
+import { pageForRoute } from '../nav/routes';
 import { resetPolling } from '../signals/poll';
+import { Frame } from './Frame';
 import { ReviewNotices } from './ReviewNotices';
+import { initialHubSnapshot } from './types';
 
 const ID = (n: number) => String(n).repeat(16);
 const row = (n: number, line = `Background review: User profile updated (+${n}) (conversation web-${n})`) =>
@@ -73,5 +77,25 @@ describe('ReviewNotices', () => {
     const demo = render(<ReviewNotices lang="en" demo />);
     expect(demo.container.textContent).toBe('');
     expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it.each(['/v2/console/settings', '/v2/chat'])('appears by itself in the frame of %s, already open when the review finishes', async (path) => {
+    const said = () => document.querySelector('[data-notice="review"]');
+    const asked = () => vi.mocked(fetch).mock.calls.filter(([url]) => String(url).includes('/api/learning/review-notices')).length;
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const route = parseHudRoute(path);
+      const nothing = () => {};
+      const props = { route, page: pageForRoute(route), hub: initialHubSnapshot(), lang: 'en', setLang: nothing, scheme: 'light', schemePreference: 'light',
+        setScheme: nothing, theme: { schemes: ['light', 'dark'] }, navigation: { navigate: nothing }, onFind: nothing, onGlance: nothing } as any;
+      render(<Frame {...props}><button>save</button></Frame>);
+      await waitFor(() => expect(asked()).toBe(1));
+      expect(said()).toBeNull();
+      waiting = [row(1)];
+      await act(() => vi.advanceTimersByTimeAsync(61_000));
+      await waitFor(() => expect(said()?.textContent).toContain('User profile updated (+1) (conversation web-1)'));
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
