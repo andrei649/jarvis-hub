@@ -32,7 +32,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from agents.core.environments.ssh_transport import _HOST_RE, _USER_RE
-from agents.core.paths import data_path
+from agents.core.paths import PROFILE_ENV, data_path, profile_error
 from agents.core.persistence.json_store import atomic_write_json
 from agents.core.secrets import SecretStore, SecretStoreError
 from agents.core.web_base_path import normalize_root_path
@@ -140,9 +140,28 @@ def normalize_url(value: Any, kind: str) -> str:
     return f"{parts.scheme}://{shown}{path}"
 
 
+def _hub_dir(value: Any) -> str:
+    """The folder Nerva is installed in on the far machine. It becomes one quoted word of a
+    remote command, so characters that some login shell reads inside quotes are refused."""
+    folder = _text(value, "The Nerva folder", 1024)
+    if folder and (not re.match(r"~?/[^/]", folder) or re.search(r"""['"\\`$!]""", folder)):
+        raise GatewayError("invalid_folder", "The Nerva folder must be a full path on that machine, "
+                                             "without quotes, $, ! or backslashes.")
+    return folder.rstrip("/")
+
+
+def _profile(value: Any) -> str:
+    name = _text(value, "The profile", 64)
+    if name in ("", "default"):
+        return ""
+    if profile_error({PROFILE_ENV: name}) is not None:
+        raise GatewayError("invalid_gateway", "That profile name cannot be used.")
+    return name
+
+
 def normalize_ssh(raw: Any) -> dict[str, Any]:
     if not isinstance(raw, dict) or set(raw) - {
-            "host", "user", "port", "hub_port", "identity_file", "host_key"}:
+            "host", "user", "port", "hub_port", "identity_file", "host_key", "hub_dir", "profile"}:
         raise GatewayError("invalid_gateway", "The SSH details are incomplete.")
     host = _text(raw.get("host"), "The SSH host", 255, empty=False).lower()
     user = _text(raw.get("user"), "The SSH user", 32, empty=False)
@@ -165,7 +184,8 @@ def normalize_ssh(raw: Any) -> dict[str, Any]:
                            "“ssh-ed25519 AAAA…”.")
     return {"host": host, "user": user, "port": _port(raw.get("port", 22), "The SSH port"),
             "hub_port": _port(raw.get("hub_port", DEFAULT_HUB_PORT), "The hub port"),
-            "identity_file": identity, "host_key": found.group(1) if found else ""}
+            "identity_file": identity, "host_key": found.group(1) if found else "",
+            "hub_dir": _hub_dir(raw.get("hub_dir")), "profile": _profile(raw.get("profile"))}
 
 
 def _header_name(name: Any) -> str:
@@ -191,6 +211,13 @@ def address(entry: dict[str, Any]) -> str:
     ssh = entry["ssh"]
     port = "" if ssh["port"] == 22 else f":{ssh['port']}"
     return f"ssh://{ssh['user']}@{ssh['host']}{port} → 127.0.0.1:{ssh['hub_port']}"
+
+
+def checkout(entry: dict[str, Any]) -> tuple | None:
+    """Which installation a gateway's hub runs from, when the owner has said so. Hubs of one
+    installation (its profiles) share their code, so an update of one is an update of all."""
+    ssh = entry.get("ssh")
+    return (ssh["user"], ssh["host"], ssh["port"], ssh["hub_dir"]) if ssh and ssh["hub_dir"] else None
 
 
 def _entry(raw: Any) -> dict[str, Any]:
@@ -331,6 +358,12 @@ class GatewayRegistry:
             if entry is None:
                 raise GatewayError("gateway_not_found", "That gateway is no longer saved here.", 404)
             return json.loads(json.dumps(entry))
+
+    def all(self) -> list[dict[str, Any]]:
+        """Every saved gateway, by name."""
+        with self._lock:
+            return sorted(json.loads(json.dumps(list(self._read()["entries"].values()))),
+                          key=lambda row: (label_key(row["label"]), row["id"]))
 
     def launch_target(self) -> dict[str, Any] | None:
         """The gateway a new desktop window opens on, or ``None`` for this hub."""

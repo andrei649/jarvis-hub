@@ -1,4 +1,5 @@
-"""Desktop gateways: save, test, choose and use other Nerva hubs (H175). Owner only.
+"""Desktop gateways: save, test, choose, use, start and update other Nerva hubs (H175, H176).
+Owner only.
 
 The browser never holds a gateway's access key and never talks to it: a window opened on a
 gateway keeps loading this hub's own page and sends its reads and writes to
@@ -20,8 +21,10 @@ from fastapi.routing import APIRoute
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr
 
 from agents.core import hub_gateway_link as links
+from agents.core import hub_gateway_updates as updates
+from agents.core import ssh_config_hosts
 from agents.core.app_state import get_orch
-from agents.core.hub_gateways import LOCAL_ID, GatewayError, registry
+from agents.core.hub_gateways import LOCAL_ID, GatewayError, address, registry
 from agents.core.routers._deps import admin_guard
 from agents.core.security.browser_session import same_origin
 from agents.core.web_helpers import nocache_json
@@ -66,7 +69,9 @@ async def _own_page(request: Request) -> None:
 
 @asynccontextmanager
 async def _lifespan(_app):
+    await updates.resume()    # an update that was under way when this hub stopped
     yield
+    await updates.stop_following()
     await links.close_all()   # no SSH forward outlives the hub
 
 
@@ -88,6 +93,9 @@ class SshBody(BaseModel):
     hub_port: StrictInt = 8080
     identity_file: StrictStr = Field("", max_length=1024)
     host_key: StrictStr = Field("", max_length=9000)
+    #: Where Nerva is installed there. Saving it is what allows the owner to start that hub.
+    hub_dir: StrictStr = Field("", max_length=1024)
+    profile: StrictStr = Field("", max_length=64)
 
 
 class GatewayBody(BaseModel):
@@ -109,6 +117,12 @@ class GatewayEdit(BaseModel):
     #: Absent keeps the saved key (unless the address changes); "" removes it.
     token: StrictStr | None = Field(None, max_length=4096)
     headers: list[HeaderBody] | None = Field(None, max_length=32)
+
+
+class UpdateBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    #: The exact commit the owner was shown.
+    to: StrictStr = Field(pattern=r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
 
 
 class LaunchBody(BaseModel):
@@ -135,6 +149,21 @@ async def _may_issue(request: Request, label: str) -> None:
         raise GatewayError("kernel_denied", "This hub's safety controls refuse new access now.", 403)
 
 
+async def _may_control(request: Request, action: str, where: str) -> None:
+    """Starting or updating a hub on another machine: never while this hub is stopped, and with
+    the Action Kernel's host.control decision about that machine when the kernel is on."""
+    from agents.core.routers.security import _admin_kernel_denial
+
+    if await _do(links.stopped):
+        raise links.stop_refusal()
+    denied = _admin_kernel_denial(
+        get_orch(), "host.control", "host:control",
+        {"provider": "gateway", "action": action, "target": where},
+        request.headers.get("x-capability-token", ""))
+    if denied is not None:
+        raise GatewayError("kernel_denied", "This hub's safety controls refuse that now.", 403)
+
+
 def _own_address(request: Request, body: BaseModel) -> None:
     """A gateway that points at this very hub would send its own windows round in a circle."""
     server = request.scope.get("server") or ("", 0)
@@ -153,6 +182,25 @@ async def gateways_list():
 async def gateways_launch():
     """The gateway a new desktop window opens on; ``null`` for this hub."""
     return nocache_json({"gateway": await _do(registry().launch_target)})
+
+
+@router.get("/api/gateways/ssh-hosts")
+async def gateways_ssh_hosts():
+    """Machines named in the SSH settings of this hub's user, to fill in the form. Nothing is contacted."""
+    return nocache_json({"hosts": await _do(ssh_config_hosts.suggestions)})
+
+
+@router.get("/api/gateways/updates")
+async def gateways_updates():
+    """The last update asked of each gateway from here, and how it stands."""
+    return nocache_json(await _do(updates.listing))
+
+
+@router.post("/api/gateways/updates")
+async def gateways_update_all(request: Request):
+    """Ask every saved hub, and this one, to update. Each queues its own approval card."""
+    await _may_control(request, "update", "every saved gateway")
+    return nocache_json({"results": await updates.start_all()}, status_code=202)
 
 
 @router.put("/api/gateways/launch")
@@ -186,6 +234,7 @@ async def gateways_remove(gateway_id: str):
     """Forget a gateway and its access key, and end its live connections, also while this hub is stopped."""
     await _do(registry().remove, gateway_id)
     await links.close(gateway_id)
+    await _do(updates.forget, gateway_id)
     return nocache_json(await _do(registry().listing))
 
 
@@ -198,6 +247,10 @@ async def gateways_test(gateway_id: str):
             {"name": "reach", "ok": True, "code": "ok", "message": "The hub answers."},
             {"name": "sign_in", "ok": True, "code": "ok",
              "message": "The hub accepts you as its owner."}]})
+    return nocache_json(await _test(gateway_id))
+
+
+async def _test(gateway_id: str) -> dict:
     entry = await _do(registry().get, gateway_id)
     try:
         entry, *access = await _do(registry().connection, gateway_id)
@@ -207,7 +260,47 @@ async def gateways_test(gateway_id: str):
             raise
         legs = [{"name": "reach", "ok": False, "code": exc.code, "message": exc.message}]
     row = await _do(registry().record_test, gateway_id, entry["revision"], legs)
-    return nocache_json({"ok": row["tested"], "legs": legs, "gateway": row})
+    if row["tested"]:
+        await updates.passed_test(gateway_id)
+    return {"ok": row["tested"], "legs": legs, "gateway": row}
+
+
+@router.post("/api/gateways/{gateway_id}/start")
+async def gateways_start(gateway_id: str, request: Request):
+    """Start the hub of an SSH gateway in the folder the owner saved, unless it runs already;
+    then test it."""
+    entry, *access = await _do(registry().connection, gateway_id)
+    if not (entry.get("ssh") or {}).get("hub_dir"):
+        raise GatewayError("start_off", "Save the folder of Nerva on that machine first. Without it "
+                                        "this hub runs no command there.", 409)
+    await _may_control(request, "start", address(entry))
+    async with updates.alone(entry):       # a second press waits, and then finds the hub running
+        if await _do(updates.busy, entry):
+            raise GatewayError("update_running", "That hub is restarting for an update. Wait for it.", 409)
+        await _do(updates.audit, "gateway.start.requested", entry, f"start of {entry['ssh']['hub_dir']} asked for")
+        async with links.once(entry, *access) as link:
+            state = await link.start_there()
+    return nocache_json({"state": state, **await _test(gateway_id)})
+
+
+@router.post("/api/gateways/{gateway_id}/update/check")
+async def gateways_update_check(gateway_id: str):
+    """Let that hub look for new commits and say what an update would change there."""
+    return nocache_json({"plan": await updates.check(gateway_id)})
+
+
+@router.post("/api/gateways/{gateway_id}/update")
+async def gateways_update(gateway_id: str, body: UpdateBody, request: Request):
+    """Ask that hub to update to the commit the owner saw. It queues its own approval card."""
+    entry = await _do(registry().get, gateway_id)
+    await _may_control(request, "update", address(entry))
+    return nocache_json({"update": await updates.start(gateway_id, body.to)}, status_code=202)
+
+
+@router.post("/api/gateways/{gateway_id}/update/follow")
+async def gateways_update_follow(gateway_id: str):
+    """Look at an update again, also after following it had stopped."""
+    return nocache_json({"update": await updates.look_again(gateway_id)})
 
 
 @router.post("/api/gateways/{gateway_id}/primary")

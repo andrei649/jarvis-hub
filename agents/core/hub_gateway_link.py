@@ -13,8 +13,15 @@ pinned, the Action Kernel can refuse it when it is switched on, it is written to
 monitor, TLS is verified and a redirect is never followed, so the access key reaches the one
 address the owner typed. The machine that ssh contacts passes the same checks before ssh starts.
 
-SSH gateways run ``ssh -N`` with one local forward and nothing else: no remote command, no
-agent, no prompt, and only a host key the owner already trusts. On Linux and macOS the local
+SSH gateways run ``ssh -N`` with one local forward and nothing else: no agent, no prompt, and
+only a host key the owner already trusts. The one remote command this module knows is
+``START_SCRIPT``, which starts the hub of a machine where none is running; it is sent only when
+the owner presses Start on a gateway for which they saved the folder of that hub (H176).
+
+A forward that was not used for a while must answer before a request is trusted to it: after the
+computer slept, ssh can hold a dead connection open for most of a minute.
+
+On Linux and macOS the local
 end is a socket in a private folder, because the far hub takes whoever arrives there for a
 local caller; Windows has no such socket, so there it is a loopback port.
 """
@@ -25,6 +32,7 @@ import contextlib
 import json
 import logging
 import os
+import shlex
 import shutil
 import socket
 import ssl
@@ -57,6 +65,11 @@ IDLE_SECONDS = 600.0
 STOP_CHECK_SECONDS = 0.5
 #: A turn on the far hub can be silent this long before the wire is called dead.
 REPLY_SECONDS = 900.0
+#: A forward that carried nothing for this long is asked for a sign of life first, and gets
+#: this long to give one before it is made again.
+QUIET_SECONDS, ALIVE_SECONDS = 15.0, 4.0
+#: How long the remote start command, and then the starting hub, may take.
+COMMAND_SECONDS, BOOT_SECONDS = 30.0, 120.0
 
 #: Two reads that every hub since the node mesh answers: one behind the admin guard, one
 #: behind the user guard. Together they say whether the desktop would work there.
@@ -133,12 +146,16 @@ class Link:
         self.why = GatewayError("gateway_closed", "That gateway was changed or closed.", 409)
         self._tunnel: _Tunnel | None = None
         self._client: _GatewayClient | None = None
+        self._heard = self.loop.time()
 
     async def _ready(self) -> tuple[_GatewayClient, str]:
         async with self._opening:
             if self.closed.is_set():
                 raise self.why
             ssh = self.entry.get("ssh")
+            if self._tunnel and self._tunnel.alive() and not await self._still_there():
+                logger.info("the ssh forward of a gateway stopped answering; making it again")
+                await self._drop()
             if ssh and (self._tunnel is None or not self._tunnel.alive()):
                 await self._drop()
                 await self._new_client(None).admit_ssh(ssh["host"], ssh["port"])
@@ -147,6 +164,22 @@ class Link:
                 self._client = self._new_client(
                     self._tunnel.transport if self._tunnel and self._tunnel.path else None)
             return self._client, self._tunnel.base if self._tunnel else self.entry["url"]
+
+    async def _still_there(self) -> bool:
+        """Whether the forward carries traffic. Asked only after a quiet while, and only when no
+        other request is using it: one that waits for a slow model must not be cut."""
+        if self._client is None or self._active > 1 or self.loop.time() - self._heard < QUIET_SECONDS:
+            return True
+        with contextlib.suppress(TimeoutError, httpx.HTTPError, OSError):
+            async with asyncio.timeout(ALIVE_SECONDS):
+                async with self._client.stream("GET", self._tunnel.base + "/healthz",
+                                               timeout=httpx.Timeout(ALIVE_SECONDS)):
+                    self.heard()
+                    return True
+        return False
+
+    def heard(self) -> None:
+        self._heard = self.loop.time()
 
     def _new_client(self, transport_factory: Any) -> _GatewayClient:
         return _GatewayClient(
@@ -165,8 +198,57 @@ class Link:
         except BaseException as exc:
             self._release()
             if isinstance(exc, (PluginEgressError, httpx.HTTPError, httpx.InvalidURL, OSError)):
-                raise _failure(exc, self.entry["kind"]) from None
+                raise await self._why(exc) from None
             raise
+
+    async def _why(self, exc: BaseException) -> GatewayError:
+        """What went wrong, told apart for SSH: the connection, the far hub, or the SSH server."""
+        failure = _failure(exc, self.entry["kind"])
+        tunnel = self._tunnel
+        if tunnel is None or failure.code != "gateway_unreachable" \
+                or isinstance(exc, httpx.TimeoutException):
+            return failure
+        for _ in range(10):         # ssh says why a moment after it closes the forwarded end
+            if not tunnel.alive():
+                return GatewayError("ssh_lost", "The SSH connection ended. Try again.", 502)
+            if found := tunnel.refused():
+                return found
+            await asyncio.sleep(0.02)
+        return failure
+
+    async def start_there(self) -> str:
+        """Start the hub in the folder the owner saved, unless one answers already. Returns
+        ``running`` or ``started``."""
+        try:
+            await _reach(self)
+            return "running"
+        except GatewayError as exc:
+            if exc.code != "hub_not_running":
+                raise
+        self._hold()
+        try:
+            await self._unless_closed(self._command())
+        finally:
+            self._release()
+        until = self.loop.time() + BOOT_SECONDS
+        while True:
+            try:
+                await _reach(self)
+                return "started"
+            except GatewayError as exc:
+                if exc.code != "hub_not_running" or self.closed.is_set():
+                    raise
+                if self.loop.time() > until:
+                    raise GatewayError(
+                        "start_silent", "It was started but does not answer. Look at "
+                        f"{START_LOG.format(port=self.entry['ssh']['hub_port'])} on that machine.",
+                        502) from None
+            await asyncio.sleep(0.5)
+
+    async def _command(self) -> None:
+        ssh = self.entry["ssh"]
+        await self._new_client(None).admit_ssh(ssh["host"], ssh["port"])
+        await _run_start(ssh)
 
     async def _send(self, method: str, target: str, headers: dict[str, str],
                     content: AsyncIterable[bytes] | None,
@@ -180,7 +262,7 @@ class Link:
             timeout=httpx.Timeout(reply_seconds, connect=CONNECT_SECONDS, pool=CONNECT_SECONDS))
         return context, await context.__aenter__()
 
-    async def _unless_closed(self, sending: Coroutine) -> tuple[Any, httpx.Response]:
+    async def _unless_closed(self, sending: Coroutine) -> Any:
         """The answer, or the reason the link was closed while it was still being asked for: a
         host that does not answer must not hold up the owner who removes it."""
         work = asyncio.ensure_future(sending)
@@ -257,6 +339,7 @@ class Reply:
         self._link, self._context = link, context
         self.status, self.headers = response.status_code, response.headers
         self._response = response
+        link.heard()
 
     async def body(self):
         """The bytes as they arrive; ends at once when the link is closed under it."""
@@ -269,6 +352,7 @@ class Reply:
                 await asyncio.wait({chunk, closed}, return_when=asyncio.FIRST_COMPLETED)
                 if self._link.closed.is_set() or (data := chunk.result()) is None:
                     return
+                self._link.heard()
                 yield data
         finally:
             for task in (chunk, closed):
@@ -323,6 +407,7 @@ class _Tunnel:
     def __init__(self, proc: Any, folder: Path, path: str, base: str) -> None:
         self._proc, self._folder, self.path, self.base = proc, folder, path, base
         self._errors = b""
+        self._refusal: tuple[float, GatewayError | None] = 0.0, None
         self._drain: asyncio.Task | None = None
 
     def transport(self, _target: Any) -> httpx.AsyncBaseTransport:
@@ -331,14 +416,23 @@ class _Tunnel:
     def alive(self) -> bool:
         return self._proc.returncode is None
 
+    def refused(self) -> GatewayError | None:
+        """Why the far machine would not connect the forward, from what ssh said just now."""
+        said = self._errors.decode("utf-8", "replace")
+        now = asyncio.get_running_loop().time()
+        if (at := said.rfind("open failed:")) >= 0:
+            self._errors = b""         # it explains the requests of this moment, not later ones
+            self._refusal = now, GatewayError(*(
+                ("ssh_no_forward", "That SSH server does not allow port forwarding. Set "
+                 "AllowTcpForwarding to local or yes on it.") if "prohibited" in said[at:] else
+                ("hub_not_running", "The machine answers, but no hub listens on that port there. "
+                 "Start it.")), 502)
+        when, refusal = self._refusal
+        return refusal if refusal and now - when < 1 else None
+
     @classmethod
     async def open(cls, target: dict[str, Any]) -> _Tunnel:
-        program = shutil.which("ssh")
-        if program is None:
-            raise GatewayError("ssh_missing", "The ssh program is not installed on this hub.", 502)
-        key = target["identity_file"] and Path(target["identity_file"]).expanduser()
-        if key and not key.is_file():
-            raise GatewayError("ssh_key_missing", "The key file is not there.", 502)
+        program, key = _program(target)
         folder = Path(tempfile.mkdtemp(prefix="nerva-gw-"))   # 0700
         proc = None
         try:
@@ -411,8 +505,17 @@ class _Tunnel:
         shutil.rmtree(self._folder, ignore_errors=True)
 
 
-def _ssh_argv(program: str, target: dict[str, Any], folder: Path, listen: str,
-              key: Path | str) -> list[str]:
+def _program(target: dict[str, Any]) -> tuple[str, Path | str]:
+    program = shutil.which("ssh")
+    if program is None:
+        raise GatewayError("ssh_missing", "The ssh program is not installed on this hub.", 502)
+    key = target["identity_file"] and Path(target["identity_file"]).expanduser()
+    if key and not key.is_file():
+        raise GatewayError("ssh_key_missing", "The key file is not there.", 502)
+    return program, key
+
+
+def _ssh_options(target: dict[str, Any], folder: Path, key: Path | str) -> list[str]:
     """Options come from here only (``-F`` an empty file): the user's ssh config could add a
     ProxyCommand, another user or more forwards."""
     known = Path("~/.ssh/known_hosts").expanduser()
@@ -430,18 +533,101 @@ def _ssh_argv(program: str, target: dict[str, Any], folder: Path, listen: str,
         "ConnectTimeout": str(int(CONNECT_SECONDS)), "ServerAliveInterval": "15",
         "ServerAliveCountMax": "3",
     }
-    argv = [program, "-F", os.devnull, "-N", "-T"]
+    argv = []
     for name, value in options.items():
         argv += ["-o", f"{name}={value}"]
     if key:
         argv += ["-i", str(key)]
-    return [*argv, "-p", str(target["port"]), "-l", target["user"],
+    return [*argv, "-p", str(target["port"]), "-l", target["user"]]
+
+
+def _ssh_argv(program: str, target: dict[str, Any], folder: Path, listen: str,
+              key: Path | str) -> list[str]:
+    return [program, "-F", os.devnull, "-N", "-T", *_ssh_options(target, folder, key),
             "-L", f"{listen}:127.0.0.1:{target['hub_port']}", target["host"]]
+
+
+#: Where the started hub writes, on the far machine, as the owner would type it there.
+START_LOG = "~/.local/state/nerva/hub-{port}.log"
+#: Sent on standard input to ``sh -s -- <folder> <port> <profile>``; the three words are data to it.
+#: It starts the checkout's own ``serve.py`` with the checkout's own Python, detached, or says why not.
+START_SCRIPT = """\
+dir=$1 port=$2 profile=$3
+case $dir in "~/"*) dir=$HOME/${dir#"~/"} ;; esac
+cd -- "$dir" 2>/dev/null || { echo nerva:no_folder; exit 0; }
+[ -f serve.py ] && [ -f agents/__init__.py ] || { echo nerva:not_nerva; exit 0; }
+python=$PWD/.venv/bin/python
+[ -x "$python" ] || { echo nerva:no_python; exit 0; }
+log=$HOME/.local/state/nerva/hub-$port.log
+(umask 077; mkdir -p "$HOME/.local/state/nerva" && : >>"$log") || { echo nerva:no_log; exit 0; }
+JARVIS_PORT=$port NERVA_PORT=$port; export JARVIS_PORT NERVA_PORT
+if [ -n "$profile" ]; then set -- "$python" -s scripts/nerva.py profile start "$profile" --port "$port"
+else set -- "$python" -s serve.py; fi
+if command -v setsid >/dev/null 2>&1; then set -- setsid "$@"; fi
+nohup "$@" </dev/null >>"$log" 2>&1 &
+echo nerva:started
+"""
+_START_REFUSED = {
+    "no_folder": "That folder is not on that machine.",
+    "not_nerva": "That folder does not hold a Nerva installation.",
+    "no_python": "Nerva is not installed in that folder yet: it has no .venv. Run its installer there.",
+    "no_log": "Nerva could not make its log folder in the home folder of that SSH user.",
+}
+
+
+async def _some(stream: asyncio.StreamReader, limit: int = 65536) -> bytes:
+    """All of a short output. One that is longer is not what this module asked for."""
+    try:
+        await stream.readexactly(limit)
+    except asyncio.IncompleteReadError as end:
+        return end.partial
+    raise GatewayError("start_refused", "That machine could not run the start command.", 502)
+
+
+async def _run_start(target: dict[str, Any]) -> None:
+    program, key = _program(target)
+    folder = Path(tempfile.mkdtemp(prefix="nerva-gw-"))   # 0700
+    remote = shlex.join(["sh", "-s", "--", target["hub_dir"], str(target["hub_port"]), target["profile"]])
+    proc = None
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            program, "-F", os.devnull, "-T", "-o", "ClearAllForwardings=yes",
+            *_ssh_options(target, folder, key), target["host"], remote,
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            env=prepare_python_child_env(dict(os.environ)))
+        async with asyncio.timeout(COMMAND_SECONDS):
+            with contextlib.suppress(BrokenPipeError, ConnectionResetError):   # ssh says why itself
+                proc.stdin.write(START_SCRIPT.encode())
+                await proc.stdin.drain()
+                proc.stdin.close()
+            out, said = await asyncio.gather(_some(proc.stdout), _some(proc.stderr))
+            await proc.wait()
+    except TimeoutError:
+        raise GatewayError("ssh_unreachable", "The SSH host did not answer in time.", 502) from None
+    except OSError:
+        raise GatewayError("ssh_failed", "The ssh program could not start.", 502) from None
+    finally:
+        if proc is not None and proc.returncode is None:
+            proc.kill()
+            await proc.wait()
+        shutil.rmtree(folder, ignore_errors=True)
+    if proc.returncode == 255:
+        raise _ssh_failure(said.decode("utf-8", "replace"))
+    # A login shell may print its own lines around ours.
+    word = next((line[6:] for line in reversed(out.decode("utf-8", "replace").splitlines())
+                 if line.startswith("nerva:")), "")
+    if word != "started":
+        raise GatewayError("start_refused", _START_REFUSED.get(
+            word, "That machine could not run the start command."), 502)
 
 
 def _ssh_failure(said: str) -> GatewayError:
     """OpenSSH's own words, as one of a few sentences; its raw text stays out of the answer."""
-    if "Host key verification failed" in said or "HOST IDENTIFICATION HAS CHANGED" in said:
+    if "HOST IDENTIFICATION HAS CHANGED" in said:
+        return GatewayError("ssh_host_key_changed", "That machine shows another host key than the one "
+                            "trusted here. It was set up again, or something stands in between. Check "
+                            "the key on the machine itself before you replace it.", 502)
+    if "Host key verification failed" in said:
         return GatewayError("ssh_host_key", "This computer does not trust that host key. Check the "
                             "key on the other machine and paste it into the gateway.", 502)
     if "Permission denied" in said or "Too many authentication failures" in said:
@@ -501,6 +687,22 @@ async def _end(link: Link, why: GatewayError | None = None) -> None:
 # ── the two-step test ────────────────────────────────────────────────
 
 CUT_SHORT = ("gateway_stopped", "gateway_closed")
+
+
+@contextlib.asynccontextmanager
+async def once(entry: dict[str, Any], token: str, headers: dict[str, str]):
+    """A link of its own for one errand of the owner; it leaves nothing connected."""
+    link = Link(entry, token, headers)
+    _tests.add(link)
+    try:
+        yield link
+    except GatewayError:
+        if link.closed.is_set():
+            raise link.why from None
+        raise
+    finally:
+        await _end(link)
+
 
 async def probe(entry: dict[str, Any], token: str, headers: dict[str, str]) -> list[dict[str, Any]]:
     """Reach the hub, then sign in to it; each step says what it found. Uses its own link and

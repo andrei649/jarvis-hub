@@ -13,6 +13,9 @@ Desktop Decision Inbox (`frontend/src/panels/tool-cards.tsx`, `GET /autonomy/app
 **Facts, trust and retraction in Memory (`H447`, mobile: frozen, 2026-11-25).**
 Desktop Memory (`frontend/src/panels/memory-facts.tsx`, `/api/kg/facts/*`, `/api/kg/entities/merge`) lists the facts true now with trust and source, takes the owner's verdicts, corrects or retracts a fact after a review, answers held changes and merges two names. Mobile: frozen, 2026-11-25.
 
+**Start and update another hub from the desktop settings (`H176`, mobile: frozen, 2026-11-25).**
+Desktop Settings → Gateways starts a hub over SSH, asks one or all hubs to update, and follows each to its receipt. Mobile: frozen, 2026-11-25.
+
 **Visible Human Browser Takeover Lease & Origin-Bound Password-Blind Credential Vault Fill (`F58` · `HX-18`, `HX-22` / `E03`, 2026-12-07, mobile: frozen, 2026-11-25).**
 Desktop Console → Build → Browser Broker (`frontend/src/panels/browser-broker.tsx`, `/api/browser/broker/sessions/{session_id}/{takeover,handback,vault-fill}`) adds visible human takeover leases (`HTTP 409 human_takeover_active` fencing agent dispatches and remote polls until `handback` with optional operator note) and HTTPS exact-origin-matched password-blind `SecretStore`/`SecretBroker` credential filling with zero secret bytes in responses, transcripts, DOM, or logs in English and Romanian. Mobile: frozen, 2026-11-25.
 

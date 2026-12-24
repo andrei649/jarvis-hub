@@ -1,10 +1,12 @@
-/* H175 — Settings → Gateways: add, test, choose and open other Nerva hubs.
+/* H175, H176 — Settings → Gateways: add, test, choose, open, start and update other Nerva hubs.
 
    The list and the access keys live on the hub that serves this page
    (agents/core/routers/gateways.py); these calls always go there, also from a window that is
    open on a gateway. An access key is typed once and never comes back: the list only says that
    one is saved. */
 import React, { useEffect, useState } from 'react';
+import { appUrl } from '../base-path';
+import { DECISIONS_CARD_PARAM, DECISIONS_PATH } from '../docket/links';
 import { apiDelete, apiGet, apiPost, apiPut } from '../api/client';
 import { ConfirmAction, RISK_TIER } from '../confirm';
 import { fmt, langOf, pick, plural } from '../frame/strings';
@@ -12,13 +14,16 @@ import { currentGateway, forgetGateway, LOCAL, openGateway } from '../gateway';
 import { gatewayMessage, GATEWAY_STRINGS } from '../gateway-strings';
 import { Card, inpS, note, Tag } from '../panel-kit';
 import { MONO } from '../theme/type';
+import { PlanView, UpdateAll, UpdateState, useUpdates, type Plan, type Update } from './gateway-updates';
 
 const BASE = '/api/gateways';
 const ADMIN = { admin: true };
 
 type Kind = 'local' | 'remote' | 'ssh';
 type Leg = { name: 'reach' | 'sign_in'; ok: boolean; code: string; message: string };
-type Ssh = { host: string; user: string; port: number; hub_port: number; identity_file: string; host_key: string };
+type Ssh = { host: string; user: string; port: number; hub_port: number; identity_file: string; host_key: string;
+  hub_dir?: string; profile?: string };
+type SshHost = { name: string; host: string; user: string; port: number; identity_file: string; usable: boolean };
 type Gateway = {
   id: string; kind: Kind; label: string; built_in: boolean; address: string; tested: boolean; can_be_primary: boolean;
   revision?: number; token_set?: boolean; header_names?: string[]; url?: string; ssh?: Ssh;
@@ -31,23 +36,26 @@ type Listing = {
 type Form = {
   editing: Gateway | null; kind: Kind; label: string; url: string;
   host: string; user: string; port: string; hubPort: string; keyFile: string; hostKey: string;
+  hubDir: string; profile: string;
   token: string; clearToken: boolean; headers: { name: string; value: string; kept: boolean }[];
 };
 
 const EMPTY: Form = { editing: null, kind: 'remote', label: '', url: '', host: '', user: '', port: '22', hubPort: '8080',
-  keyFile: '', hostKey: '', token: '', clearToken: false, headers: [] };
+  keyFile: '', hostKey: '', hubDir: '', profile: '', token: '', clearToken: false, headers: [] };
 
 function formOf(g: Gateway): Form {
   return { ...EMPTY, editing: g, kind: g.kind, label: g.label, url: g.url || '',
     host: g.ssh?.host || '', user: g.ssh?.user || '', port: String(g.ssh?.port ?? 22), hubPort: String(g.ssh?.hub_port ?? 8080),
     keyFile: g.ssh?.identity_file || '', hostKey: g.ssh?.host_key || '',
+    hubDir: g.ssh?.hub_dir || '', profile: g.ssh?.profile || '',
     headers: (g.header_names || []).map((name) => ({ name, value: '', kept: true })) };
 }
 
 function bodyOf(f: Form): Record<string, unknown> {
   const address = f.kind === 'ssh'
     ? { ssh: { host: f.host.trim(), user: f.user.trim(), port: Number(f.port), hub_port: Number(f.hubPort),
-        identity_file: f.keyFile.trim(), host_key: f.hostKey.trim() } }
+        identity_file: f.keyFile.trim(), host_key: f.hostKey.trim(),
+        ...(f.hubDir.trim() ? { hub_dir: f.hubDir.trim() } : {}), ...(f.profile.trim() ? { profile: f.profile.trim() } : {}) } }
     : { url: f.url.trim() };
   const token = f.token.trim() ? { token: f.token.trim() } : f.clearToken ? { token: '' } : {};
   const headers = f.headers.filter((h) => h.name.trim())
@@ -68,6 +76,9 @@ export function GatewaysPanel() {
   const [legs, setLegs] = useState<Record<string, Leg[]>>({});
   const [busy, setBusy] = useState('');
   const [said, setSaid] = useState<{ bad: boolean; text: string } | null>(null);
+  const [plans, setPlans] = useState<Record<string, Plan | undefined>>({});
+  const [sshHosts, setSshHosts] = useState<SshHost[]>([]);
+  const { updates, look } = useUpdates();
   const here = currentGateway()?.id || LOCAL;
 
   const refused = (err: unknown) => {
@@ -76,6 +87,12 @@ export function GatewaysPanel() {
   };
   const load = () => apiGet<Listing>(BASE, ADMIN).then(setList);
   useEffect(() => { load().catch(refused); }, []);   // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Asked once, when the SSH form is first shown; it reads this hub's own ~/.ssh/config.
+  const sshForm = form?.kind === 'ssh' && !form.editing;
+  useEffect(() => {
+    if (sshForm) apiGet<{ hosts?: SshHost[] }>('/api/gateways/ssh-hosts', ADMIN).then((r) => setSshHosts(r.hosts || [])).catch(() => {});
+  }, [sshForm]);
 
   const run = async (name: string, work: () => Promise<string | void>) => {
     setBusy(name); setSaid(null);
@@ -90,6 +107,32 @@ export function GatewaysPanel() {
     const result = await apiPost<{ legs: Leg[] }>(`/api/gateways/${encodeURIComponent(g.id)}/test`, {}, ADMIN);
     setLegs((now) => ({ ...now, [g.id]: result.legs }));
     await load();
+  });
+  const start = (g: Gateway) => run('start:' + g.id, async () => {
+    const result = await apiPost<{ state: string; legs: Leg[] }>(`/api/gateways/${encodeURIComponent(g.id)}/start`, {}, ADMIN);
+    setLegs((now) => ({ ...now, [g.id]: result.legs }));
+    await load();
+    return result.state === 'started' ? s.startedThere : s.alreadyRunning;
+  });
+  const check = (g: Gateway) => run('check:' + g.id, async () => {
+    setPlans((now) => ({ ...now, [g.id]: undefined }));
+    const { plan } = await apiPost<{ plan: Plan }>(`/api/gateways/${encodeURIComponent(g.id)}/update/check`, {}, ADMIN);
+    setPlans((now) => ({ ...now, [g.id]: plan }));
+  });
+  const closePlan = (g: Gateway) => setPlans((now) => ({ ...now, [g.id]: undefined }));
+  const askUpdate = (g: Gateway, plan: Plan) => run('update:' + g.id, async () => {
+    closePlan(g);   // what was shown is asked for once; another look shows it anew
+    await apiPost(`/api/gateways/${encodeURIComponent(g.id)}/update`, { to: plan.to }, ADMIN);
+    await look();
+  });
+  const lookAgain = (g: Gateway) => run('look:' + g.id, async () => {
+    await apiPost(`/api/gateways/${encodeURIComponent(g.id)}/update/follow`, {}, ADMIN);
+    await look();
+  });
+  const approvals = (g: Gateway, update: Update) => run('open', async () => {
+    await apiPost(path(g.id) + '/use', {}, ADMIN);
+    window.history.pushState(null, '', appUrl(`${DECISIONS_PATH}?${DECISIONS_CARD_PARAM}=${update.task_id}`));
+    openGateway({ id: g.id, label: g.label });
   });
   const open = (g: Gateway) => run('open', async () => {
     await apiPost(path(g.id) + '/use', {}, ADMIN);
@@ -161,9 +204,18 @@ export function GatewaysPanel() {
                   {leg.ok ? (leg.name === 'reach' ? s.m_reach : s.m_sign_in) : gatewayMessage(s, leg)}
                 </li>))}
             </ul>}
+            {updates[g.id] && <UpdateState update={updates[g.id]} s={s} busy={!!busy} name={name}
+              onApprovals={() => { void approvals(g, updates[g.id]); }} onLook={() => { void lookAgain(g); }} />}
+            {plans[g.id] && <PlanView plan={plans[g.id]!} s={s} busy={!!busy} name={name}
+              onAsk={() => { void askUpdate(g, plans[g.id]!); }} onClose={() => closePlan(g)} />}
             <div style={{ ...wrap, marginTop: 'var(--n-s-2)' }}>
               <button type="button" className="tool-btn" disabled={!!busy} onClick={() => { void test(g); }}
                 aria-label={`${s.test}: ${name}`}>{busy === 'test:' + g.id ? s.testing : s.test}</button>
+              {!!g.ssh?.hub_dir && <button type="button" className="tool-btn" disabled={!!busy} title={s.startHint}
+                aria-label={`${s.start}: ${name}`} onClick={() => { void start(g); }}>{busy === 'start:' + g.id ? s.starting : s.start}</button>}
+              {!g.built_in && <button type="button" className="tool-btn" disabled={!!busy || !g.tested}
+                title={g.tested ? undefined : s.needsTest} aria-label={`${s.checkUpdate}: ${name}`}
+                onClick={() => { void check(g); }}>{busy === 'check:' + g.id ? s.checking : s.checkUpdate}</button>}
               {here !== g.id && <button type="button" className="tool-btn" disabled={!!busy || !g.tested}
                 title={g.tested ? s.openHint : s.needsTest} aria-label={`${s.open}: ${name}`}
                 onClick={() => { void open(g); }}>{s.open}</button>}
@@ -177,6 +229,8 @@ export function GatewaysPanel() {
             </div>
           </section>);
       })}
+
+      {others > 0 && <UpdateAll s={s} run={run} busy={busy} after={look} />}
 
       {list && <fieldset style={{ border: 0, padding: 0, margin: 'var(--n-s-3) 0' }}>
         <legend>{s.launch}</legend>
@@ -205,6 +259,17 @@ export function GatewaysPanel() {
         {field(s.name, form.label, (label) => set({ label }), { required: true, maxLength: 64 })}
         {form.kind !== 'ssh' ? field(s.address, form.url, (url) => set({ url }), { required: true, inputMode: 'url',
           placeholder: form.kind === 'local' ? 'http://127.0.0.1:8081' : 'https://nerva.example.net' }) : <>
+          {sshForm && sshHosts.length > 0 && <label style={stack}>{s.sshHosts}
+            <select style={inpS} value="" onChange={(ev) => {
+              const found = sshHosts.find((h) => h.name === ev.target.value);
+              if (found) set({ host: found.host, user: found.user || form.user, port: String(found.port), keyFile: found.identity_file,
+                label: form.label || found.name });
+            }}>
+              <option value="">{s.sshHostsPick}</option>
+              {sshHosts.map((h) => <option key={h.name} value={h.name} disabled={!h.usable}>
+                {h.usable ? h.name : fmt(s.sshHostsVia, { name: h.name })}</option>)}
+            </select>
+          </label>}
           {field(s.host, form.host, (host) => set({ host }), { required: true })}
           {field(s.user, form.user, (user) => set({ user }), { required: true })}
           {field(s.port, form.port, (port) => set({ port }), { required: true, type: 'number', min: 1, max: 65535 })}
@@ -212,6 +277,9 @@ export function GatewaysPanel() {
           {field(s.keyFile, form.keyFile, (keyFile) => set({ keyFile }), { placeholder: '~/.ssh/id_ed25519' })}
           {field(s.hostKey, form.hostKey, (hostKey) => set({ hostKey }), { placeholder: 'ssh-ed25519 AAAA…' })}
           <p style={note}>{s.hostKeyNote}</p>
+          {field(s.hubDir, form.hubDir, (hubDir) => set({ hubDir }), { placeholder: '~/nerva', maxLength: 1024 })}
+          {field(s.profile, form.profile, (profile) => set({ profile }), { maxLength: 64 })}
+          <p style={note}>{s.hubDirNote}</p>
         </>}
         {field(s.access, form.token, (token) => set({ token, clearToken: false }), { type: 'password', autoComplete: 'new-password',
           placeholder: form.editing?.token_set && !moved ? s.accessKept : undefined })}
