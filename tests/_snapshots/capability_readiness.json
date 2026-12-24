@@ -119,6 +119,7 @@
   "plugin:news": "wired",
   "plugin:oracle-bridge": "wired",
   "plugin:postiz": "wired",
+  "plugin:provider-key-check": "wired",
   "plugin:revenuecat": "wired",
   "plugin:room-peers": "wired",
   "plugin:social_x": "wired",
