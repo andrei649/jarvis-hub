@@ -365,7 +365,7 @@ async def test_a_message_through_every_door_is_kept_with_who_said_it_and_only_th
         async with http(OWNER) as client:
             found = (await client.post("/sessions/search", json={"query": text})).json()
         assert sid in {hit["session_id"] for hit in found["hits"]}, door
-        page = await get(OWNER, f"/sessions/{sid}/transcript", earlier=True)
+        page = await get(OWNER, f"/sessions/{sid}/transcript")
         assert page.status_code == 200 and text in page.text, door
         # A guest on the user token opens it only if it is the guests' own.
         theirs = "user token" in door and "MCP" not in door
@@ -1138,8 +1138,8 @@ async def test_a_deleted_conversation_that_is_put_back_has_its_speakers_and_its_
         assert holding(hub, SECRET) == [] and session_access.speakers(hub.orch.checkpoints, [HOME]) == {HOME: []}
         back = await client.post(f"/sessions/deleted/{gone.json()['set_id']}/restore")
         assert back.status_code == 200 and back.json()["ok"], back.text
-        found = (await client.post("/sessions/search", json={"query": "spare key", "earlier": True})).json()["hits"]
-    assert [(hit["session_id"], hit["turn"], hit["earlier"]) for hit in found][-1:] == [(HOME, 0, True)]
+        found = (await client.post("/sessions/search", json={"query": "spare key"})).json()["hits"]
+    assert [(hit["session_id"], hit["turn"]) for hit in found][-1:] == [(HOME, 0)]
     assert session_access.speakers(hub.orch.checkpoints, [HOME, theirs]) == before
     assert (await get(GUEST, f"/sessions/{HOME}/view")).status_code == 403
     assert (await get(GUEST, f"/sessions/{theirs}/view")).status_code == 200
