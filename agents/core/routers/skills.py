@@ -2476,6 +2476,75 @@ async def skills_consolidation_analyze(body: SkillConsolidationBody):
     return JSONResponse(result, headers={"Cache-Control": "no-store"})
 
 
+_CONSOLIDATION_ID = r"^sb-[0-9a-f]{10}$"
+#: What a refused undo or retirement answers; anything else is a failure the owner can retry.
+_CONSOLIDATION_STATUS = {"unknown_consolidation": 404, "kernel_denied": 403, "undo_failed": 503,
+                         "ledger_unavailable": 503,
+                         "kernel_error": 503}
+
+
+class ConsolidationUndoBody(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    dry_run: StrictBool = False
+
+
+def _consolidation_hub():
+    orch = get_orch()
+    return getattr(orch, "skills", None), getattr(orch, "skill_batches", None), getattr(orch, "action_approvals", None)
+
+
+def _consolidation_reply(result: dict) -> JSONResponse:
+    status = 200 if result.get("ok") else _CONSOLIDATION_STATUS.get(str(result.get("reason")), 409)
+    return JSONResponse(result, status_code=status, headers={"Cache-Control": "no-store"})
+
+
+@router.get("/api/skills/consolidation", dependencies=[Depends(admin_guard)])
+async def skills_consolidations():
+    """H348 — the consolidations that were applied: each umbrella, the skills it retired, and each
+    one that stayed active with what still names it, read now."""
+    import asyncio
+
+    from agents.core.skills import umbrella
+
+    loader, batches, _queue = _consolidation_hub()
+    if loader is None or batches is None:
+        return component_unavailable("skill consolidations are not available")
+    rows = await asyncio.to_thread(umbrella.overview, batches, loader)
+    return JSONResponse({"consolidations": rows}, headers={"Cache-Control": "no-store"})
+
+
+@router.post("/api/skills/consolidation/{batch_id}/retire", dependencies=[Depends(admin_guard)])
+async def skills_consolidation_retire(batch_id: Annotated[str, PathParam(pattern=_CONSOLIDATION_ID)]):
+    """H348 — propose retiring the skills a consolidation left active, those nothing it cannot
+    move names any more. They retire when the owner approves the card this queues."""
+    import asyncio
+
+    from agents.core.skills import umbrella
+
+    loader, batches, queue = _consolidation_hub()
+    if loader is None or batches is None:
+        return component_unavailable("skill consolidations are not available")
+    return _consolidation_reply(await asyncio.to_thread(umbrella.propose_retire, batch_id, batches, loader, queue=queue))
+
+
+@router.post("/api/skills/consolidation/{batch_id}/undo", dependencies=[Depends(admin_guard)])
+async def skills_consolidation_undo(batch_id: Annotated[str, PathParam(pattern=_CONSOLIDATION_ID)],
+                                    body: ConsolidationUndoBody):
+    """H348 — undo an applied consolidation, all of it or nothing: the retired skills come back
+    from the archive byte for byte, with their usage and the references moved off them, and the
+    umbrella goes to the archive unless something still names it. ``dry_run`` says what it would
+    do. It crosses the same kernel gates as the consolidation."""
+    import asyncio
+
+    from agents.core.skills import umbrella
+
+    loader, batches, _queue = _consolidation_hub()
+    if loader is None or batches is None:
+        return component_unavailable("skill consolidations are not available")
+    return _consolidation_reply(await asyncio.to_thread(umbrella.undo, batch_id, batches, loader, dry_run=body.dry_run))
+
+
 @router.get("/api/skills/batches", dependencies=[Depends(admin_guard)])
 async def skill_batches():
     """The skill batches the model proposed and the owner has not decided (H665): each
@@ -2500,4 +2569,6 @@ async def skill_batches():
         # H330: what the batch's deletes migrate and leave, reviewed with the diffs.
         out.append({k: rec.get(k) for k in ("id", "origin", "status", "ts", "card", "skills", "operations",
                                             "preview", "references")})
+        if rec.get("held"):              # H348: the skills a consolidation leaves active, and what names each
+            out[-1]["held"] = rec["held"]
     return JSONResponse({"batches": out, "count": len(out)}, headers={"Cache-Control": "no-store"})

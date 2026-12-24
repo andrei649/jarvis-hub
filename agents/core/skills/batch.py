@@ -39,6 +39,15 @@ DENY, or a gate that fails, refuses the whole batch. A ``create`` also passes th
 path a skill or bundle the review showed rewritten must still be as it was (else
 ``skill_batch_drifted``), and a bundle member the agent may not see is counted, never named.
 
+A consolidation (H348, :data:`CONSOLIDATION_ORIGIN`) is applied ``strict``: a skill is
+retired only once none of the places read for references names it (:mod:`skills.references`;
+:mod:`skills.stored_text` lists what is not read). The batch then lands in this order: a copy of
+every folder and bundle it touches goes to the archive and the record says so; the umbrella
+and the edited skills are swapped in; the bundles and the scheduled jobs are moved to the
+umbrella; the umbrella is loaded and every reference is read again; only then do the absorbed
+folders leave. A reference found anywhere on the way puts everything back
+(:func:`blocking`). :mod:`skills.umbrella` undoes an applied one.
+
 The failing operation's answer teaches: ``failed_op`` (its index, action, skill and file),
 ``hints`` (what to change), and ``file_preview`` (the file as the batch had left it at that
 point, with line numbers, around the place that failed).
@@ -67,6 +76,9 @@ from . import mutation_ledger
 logger = logging.getLogger("jarvis.skills.batch")
 
 CARD_TOOL = "skill.batch_proposal"
+#: H348: a batch the consolidation analysis proposed. It retires a skill only when every
+#: reference to it was moved.
+CONSOLIDATION_ORIGIN = "agent:consolidation"
 ACTIONS = ("create", "patch", "write_file", "remove_file", "delete")
 MAX_OPS = 20
 MAX_SKILL_MD_CHARS = 100_000
@@ -972,14 +984,23 @@ def _shown_members(members: list[str], may_see: Callable[[str], bool] | None, na
 
 def _report(deletes: dict[str, str | None], targets: dict[str, _Target], loader: Any, holders: Any, *,
             may_see: Callable[[str], bool] | None, blocked: dict[str, str], bundle_moves: list[dict],
-            bundle_left: list[dict], exclude_batch: str | None) -> list[dict]:
+            bundle_left: list[dict], exclude_batch: str | None, job_moves: list[dict] | None = None) -> list[dict]:
     """For each deleted skill: what the batch migrates to its absorbing skill, and every
     reference it leaves where it is (``left``) — other skills' related_skills and text,
     bundles, scheduled jobs, the load set, the switches, pending proposals and batches.
     A skill the caller may not see is counted (``hidden``), never named."""
     from . import references
 
-    texts = [(name, references.text_files(folder)) for name, folder, _t in _referrers(targets, loader)]
+    others = [references.read_skill(name, folder) for name, folder in
+              [(name, folder) for name, folder, _t in _referrers(targets, loader)]
+              + references.not_loaded(loader, [t.live for t in targets.values()])]
+    stored = holders.texts()
+    if may_see is not None:
+        # An agent proposing a batch learns that a webhook or a room names the skill, not which:
+        # the owner chose those names and the agent may not otherwise see them.
+        texts, unread = stored
+        stored = ([{"holder": row["holder"], "text": row["text"]} for row in texts],
+                  [{"holder": row["holder"], "unreadable": True} for row in unread])
     named = set(deletes) | {new for new in deletes.values() if new}
     out = []
     for name, new in deletes.items():
@@ -995,30 +1016,32 @@ def _report(deletes: dict[str, str | None], targets: dict[str, _Target], loader:
                 after, _n = _shown_members(move["after"], may_see, named, loader)
                 migrated.append({"holder": "bundle", "name": move["name"], "slug": move["slug"], "before": before,
                                  "after": after, **({"hidden_members": hidden_members} if hidden_members else {})})
+        moved_jobs = [m for m in job_moves or [] if name in m["skills"]]
+        migrated += [{"holder": "job", "id": m["id"], "name": m["name"], "changes": m["changes"]} for m in moved_jobs]
         left: list[dict] = []
         hidden = 0
-        for other, files in texts:
-            md = next((text for rel, text in files if rel == _SKILL_FILE), None)
-            related = ids & set(references.related_names(md)) if md is not None else set()
-            mentions = [(rel, lines) for rel, lines in
-                        ((rel, references.mention_lines(text, ids)) for rel, text in files) if lines]
-            if not related and not mentions:
+        for other in others:
+            related, mentions = ids & set(other.related()), other.mentions(ids)
+            unread = other.not_checked()
+            if not related and not mentions and not unread:
                 continue
-            if may_see is not None and not may_see(other):
-                hidden += 1
+            if may_see is not None and not may_see(other.name):
+                hidden += bool(related or mentions)
                 continue
             if related:
-                left.append({"holder": "skill", "name": other, "field": "related_skills",
-                             "why": blocked.get(other) or ("no absorbing skill named" if not new
-                                                           else "not rewritten")})
+                left.append({"holder": "skill", "name": other.name, "field": "related_skills",
+                             "why": blocked.get(other.name) or ("no absorbing skill named" if not new
+                                                                else "not rewritten")})
             for rel, lines in mentions:
-                left.append({"holder": "skill", "name": other, "field": "text", "file": rel,
+                left.append({"holder": "skill", "name": other.name, "field": "text", "file": rel,
                              "lines": lines[:references.MAX_LINES]})
+            left += unread
         # On the governed path a skipped bundle file is reported without its file name, which
         # the owner chose and the agent may not otherwise see.
         left += [{k: v for k, v in entry.items() if not (may_see is not None and k == "file")}
                  for entry in bundle_left if entry["skill"] == name]
-        left += references.outside(name, skill, new, holders, exclude_batch=exclude_batch)
+        left += references.outside(name, skill, new, holders, exclude_batch=exclude_batch,
+                                   moved_jobs={m["id"] for m in moved_jobs}, stored=stored)
         entry = {"skill": name, "absorbed_into": new, "migrated": migrated, "left": left[:references.MAX_LEFT]}
         if len(left) > references.MAX_LEFT:
             entry["more"] = len(left) - references.MAX_LEFT
@@ -1026,6 +1049,181 @@ def _report(deletes: dict[str, str | None], targets: dict[str, _Target], loader:
             entry["hidden"] = hidden
         out.append(entry)
     return out
+
+
+def blocking(entry: dict) -> list[dict]:
+    """What keeps the skill of one ``references`` entry from being retired by a consolidation:
+    everything still naming it but the absorbing skill's own text, which says what it
+    replaced and which the owner reads whole on the card."""
+    return [row for row in entry.get("left") or []
+            if not (row.get("holder") == "skill" and row.get("name") == entry.get("absorbed_into")
+                    and row.get("field") == "text")]
+
+
+def _still_referenced(entries: list[dict]) -> BatchError | None:
+    held = {entry["skill"]: blocking(entry) for entry in entries}
+    held = {name: rows for name, rows in held.items() if rows}
+    if not held:
+        return None
+    said = "; ".join(f"{name}: " + ", ".join(sorted({_reference_words(row) for row in rows})[:5])
+                     for name, rows in sorted(held.items()))
+    return BatchError("skill_batch_still_referenced", f"something still names a skill this batch would retire "
+                      f"({said}), so nothing was changed and every skill stays active",
+                      hints=["change what names it, or ask for a new consolidation: it moves what it can and keeps "
+                             "the rest active"], extra={"held": held})
+
+
+def _reference_words(row: dict) -> str:
+    named = row.get("name") or row.get("id") or row.get("setting") or row.get("file") or ""
+    return f"{row.get('holder')} {named}".strip() + (" (could not be read)" if row.get("unreadable") else "")
+
+
+def still_named(gone: dict[str, tuple[Any, str | None]], loader: Any, holders: Any, *,
+                exclude_batch: str | None = None, seen: dict[Path, Any] | None = None) -> list[dict]:
+    """Every reference to the skills ``gone`` (name to ``(skill, absorbing skill)``) as the
+    live folders, bundles and holders are now: ``[{skill, absorbed_into, left}]``. ``seen``
+    keeps the folders read, for a caller that asks about several skills at one moment."""
+    from . import references
+
+    seen = {} if seen is None else seen
+
+    def read(name: str, folder: Path) -> Any:
+        if folder not in seen:
+            seen[folder] = references.read_skill(name, folder)
+        return seen[folder]
+
+    others = [read(name, folder) for name, folder in
+              [(name, Path(skill.path)) for name, skill in sorted((getattr(loader, "skills", {}) or {}).items())
+               if name not in gone]
+              + references.not_loaded(loader, [Path(skill.path) for skill, _new in gone.values()])]
+    stored = holders.texts()
+    try:
+        moves, bundle_left = references.bundle_plan(gone, [skill for skill, _new in gone.values()], holders)
+        bundle_left += [{"holder": "bundle", "skill": name, "name": move["name"], "slug": move["slug"]}
+                        for move in moves for name in move["skills"]]
+    except Exception:
+        logger.warning("skill references: the bundles could not be read", exc_info=True)
+        bundle_left = [{"holder": "bundle", "skill": name, "unreadable": True} for name in gone]
+    out = []
+    for name, (skill, new) in gone.items():
+        ids = references.identities(skill)
+        left = []
+        for other in others:
+            related = ids & set(other.related())
+            if related:
+                left.append({"holder": "skill", "name": other.name, "field": "related_skills"})
+            left += [{"holder": "skill", "name": other.name, "field": "text", "file": rel,
+                      "lines": lines[:references.MAX_LINES]}
+                     for rel, lines in other.mentions(ids) if not (related and rel == _SKILL_FILE)]
+            left += other.not_checked()
+        left += [entry for entry in bundle_left if entry["skill"] == name]
+        left += references.outside(name, skill, new, holders, exclude_batch=exclude_batch, stored=stored)
+        out.append({"skill": name, "absorbed_into": new, "left": left})
+    return out
+
+
+def _load_absorbers(loader: Any, created: list[_Target], names: set[str]) -> None:
+    """Load what the batch created and check that each absorbing skill is one the hub offers:
+    a skill it does not load or does not show cannot take another's place."""
+    for target in created:
+        loader._load_skill(target.live, discovery_root=target.live.parent)
+    for name in sorted(names):
+        skill = (getattr(loader, "skills", {}) or {}).get(name)
+        why = "it does not load" if skill is None else loader.catalog_gate(skill)
+        if why:
+            raise BatchError("skill_batch_absorber_unusable", f"{name!r} cannot take another skill's place on this hub "
+                             f"({why}), so nothing was changed and every skill stays active",
+                             hints=["the load set, the skill switches and the signing rules decide what is offered"])
+
+
+def _job_drift(moves: list[dict], allowed: dict[str, str], holders: Any) -> str | None:
+    """The first job the owner approved a change of that is no longer as they saw it. One that
+    was deleted since needs no change."""
+    planned = {move["id"]: move["pin"] for move in moves}
+    try:
+        there = {str(getattr(job, "id", "")): str(getattr(job, "name", "")) for job in holders.jobs()}
+    except Exception:
+        return "?"
+    return next((there[job_id] or job_id for job_id, pin in sorted(allowed.items())
+                 if job_id in there and planned.get(job_id) != pin), None)
+
+
+def _rewrite_jobs(moves: list[dict], holders: Any, written: list[dict]) -> None:
+    """Save each planned job text through the owner's edit path; ``written`` collects what was
+    changed so a failure can put every one back."""
+    from . import references
+
+    for move in moves:
+        now = next((job for job in holders.jobs() if str(job.id) == move["id"]), None)
+        if now is None:
+            continue
+        if references.job_pin(now.action) != move["pin"]:
+            raise BatchError("skill_batch_drifted", f"the job {move['name']!r} changed while the batch was applied; "
+                             "nothing was applied", hints=["try again"])
+        written.append(move)
+        holders.edit_job(move["id"], move["action"])
+
+
+def _restore_jobs(written: list[dict], holders: Any) -> list[str]:
+    """Put back each rewritten job's action; the jobs that could not be are returned."""
+    from . import references
+
+    stuck = []
+    for move in reversed(written):
+        try:
+            now = next((job for job in holders.jobs() if str(job.id) == move["id"]), None)
+            if now is not None and references.job_pin(now.action) == references.job_pin(move["action"]):
+                holders.edit_job(move["id"], move["was"])
+        except Exception:
+            logger.error("skill batch: job %s could not be put back", move["id"], exc_info=True)
+            stuck.append(move["name"] or move["id"])
+    return stuck
+
+
+def _archive_names(order: list[_Target]) -> dict[str, str]:
+    """The folder each existing skill of the batch gets in the archive: its own name, numbered
+    when another one took it (two skill roots can hold folders of one name, and ``bundles`` is
+    where the bundle files go)."""
+    taken, out = {"bundles"}, {}
+    for target in order:
+        if target.existing:
+            name, n = target.live.name, 2
+            while name.casefold() in taken:
+                name, n = f"{target.live.name}-{n}", n + 1
+            taken.add(name.casefold())
+            out[target.name] = name
+    return out
+
+
+def _keep_originals(backup: Path, order: list[_Target], bundle_moves: list[dict]) -> None:
+    """Copy every folder and bundle file the batch will change into the archive, first."""
+    backup.mkdir(parents=True)
+    kept = _archive_names(order)
+    for target in order:
+        if target.existing:
+            shutil.copytree(target.live, backup / kept[target.name], symlinks=True)
+            if _fingerprint(backup / kept[target.name]) != target.before_fp:
+                raise OSError(f"{target.name} could not be copied whole")
+    for move in bundle_moves:
+        (backup / "bundles").mkdir(exist_ok=True)
+        (backup / "bundles" / move["bundle"].path.name).write_bytes(move["bundle"].path.read_bytes())
+
+
+def _undo_facts(order: list[_Target], deletes: dict[str, str | None], bundle_moves: list[dict],
+                job_moves: list[dict], backup: Path, staged_fp: dict[str, str]) -> dict:
+    """What :mod:`skills.umbrella` needs to undo this batch, after a restart too."""
+    kept = _archive_names(order)
+    return {
+        "backup": str(backup), "stages": sorted({str(t.stage_root) for t in order if t.stage_root is not None}),
+        "skills": [{"name": t.name, "folder": str(t.live), "kept": kept.get(t.name),
+                    "staged": str(t.staged), "absorbed_into": deletes.get(t.name),
+                    "change": "deleted" if t.deleted else "changed" if t.existing else "created",
+                    "before_fp": t.before_fp, "after_fp": staged_fp.get(t.name),
+                    "approved": bool(t.standing.get("approved"))} for t in order],
+        "bundles": [{"slug": m["slug"], "name": m["name"], "file": m["bundle"].path.name,
+                     "before": list(m["before"]), "after": list(m["after"])} for m in bundle_moves],
+        "jobs": [{"id": m["id"], "name": m["name"], "was": m["was"], "action": m["action"]} for m in job_moves],
+    }
 
 
 def _bundle_drift(moves: list[dict], left: list[dict], allowed: Any) -> str | None:
@@ -1142,7 +1340,8 @@ def run_batch(operations: Any, loader: Any, *, create_root: Path | None = None, 
               actor: str = "owner", holders: Any = None, delete_gate: Callable[[dict], str] | None = None,
               write_gate: Callable[[dict], str] | None = None, allow_bundles: dict[str, str | None] | None = None,
               exclude_batch: str | None = None, respect_pins: bool | None = None,
-              archive_rows: bool = False) -> dict:
+              archive_rows: bool = False, strict: bool = False, allow_jobs: dict[str, str] | None = None,
+              journal: Callable[[dict], Any] | None = None) -> dict:
     """Check, stage and (unless ``dry_run``) atomically apply ``operations``. Never raises.
 
     ``expect`` pins each touched skill to the tree fingerprint a reviewer saw (a governed
@@ -1170,7 +1369,14 @@ def run_batch(operations: Any, loader: Any, *, create_root: Path | None = None, 
     move. A deleted skill's sidecar row is retired in the same hold: forgotten (a delete is
     a delete: pin, agent marker, origin and counters go, and a later skill of the name
     inherits nothing), or with ``archive_rows`` (the journey's forget, which archives) left
-    as a tombstone bound to the removed bytes. A created skill's row starts fresh."""
+    as a tombstone bound to the removed bytes. A created skill's row starts fresh.
+
+    H348 — ``strict`` (a consolidation, and an agent's batch with ``absorbed_into``): the scheduled
+    jobs the review showed moved to the absorbing skill are moved too, a reference that cannot be moved refuses the batch, and
+    a deleted skill's folder leaves only after every reference was read again. It needs
+    ``backup_dir``: ``journal`` is handed what an undo needs before anything live changes.
+    ``allow_jobs`` is for jobs what ``allow_bundles`` is for bundles. A dry run lists what
+    still names each skill instead of refusing."""
     if respect_pins is None:
         respect_pins = actor != "owner"
     try:
@@ -1190,6 +1396,7 @@ def run_batch(operations: Any, loader: Any, *, create_root: Path | None = None, 
     targets: dict[str, _Target] = {}
     keep = False
     record = contextlib.ExitStack()      # H346: one ledger entry per touched skill, closed at the end
+    originals: Path | None = None        # H348: the archive copy made first, dropped unless the batch lands
     deletes: dict[str, str | None] = {}
     blocked: dict[str, str] = {}
     with _BATCH_LOCK:
@@ -1245,6 +1452,8 @@ def run_batch(operations: Any, loader: Any, *, create_root: Path | None = None, 
                         **({"migrated_for": list(t.migrated_for)} if t.migrated_for else {})} for t in order]
             report: dict[str, Any] = {}
             bundle_moves: list[dict] = []
+            job_moves: list[dict] = []
+            found: Any = None
             if deletes:
                 from . import references
 
@@ -1271,16 +1480,33 @@ def run_batch(operations: Any, loader: Any, *, create_root: Path | None = None, 
                                           "was checked; nothing was applied",
                                           hints=["propose the batch again against the bundles as they are now"]
                                           ).payload()
+                if strict:
+                    try:
+                        job_moves = references.job_plan(deleted_skills, found, allowed=allow_jobs)
+                    except Exception:
+                        logger.warning("skill batch: the scheduled jobs could not be read", exc_info=True)
+                    changed_job = _job_drift(job_moves, allow_jobs, found) if allow_jobs else None
+                    if changed_job:
+                        return BatchError("skill_batch_drifted", f"the job {changed_job!r} changed after this batch "
+                                          "was checked; nothing was applied",
+                                          hints=["ask for a new consolidation against the job as it is now"]).payload()
                 report["references"] = _report(deletes, targets, loader, found, may_see=may_see, blocked=blocked,
                                                bundle_moves=bundle_moves, bundle_left=bundle_left,
-                                               exclude_batch=exclude_batch)
+                                               exclude_batch=exclude_batch, job_moves=job_moves)
             if dry_run:
                 pins = {t.name: (t.before_fp if t.existing else None) for t in order}
                 # bundle_pins is for the ledger, never the model: a digest of a member list could
                 # be matched against guesses at a member the caller may not see.
                 return {"ok": True, "applied": False, "dry_run": True, "operations": len(ops), "skills": summary,
                         "fingerprints": pins, "bundle_pins": {m["slug"]: m["pin"] for m in bundle_moves},
-                        **report}
+                        **({"job_pins": {m["id"]: m["pin"] for m in job_moves}} if strict else {}), **report}
+            if strict:
+                refused = _still_referenced(report.get("references") or [])
+                if refused is None and backup_dir is None:
+                    refused = BatchError("skill_batch_no_archive", "no archive folder was given to keep the absorbed "
+                                         "skills in, so nothing was applied")
+                if refused is not None:
+                    return {**refused.payload(), **report}
             # Nothing live has changed yet: re-check no skill moved under the staging copy.
             for target in order:
                 if target.existing and _fingerprint(target.live) != target.before_fp:
@@ -1303,6 +1529,18 @@ def run_batch(operations: Any, loader: Any, *, create_root: Path | None = None, 
                                      f"kept in the skill ledger, so nothing was applied ({exc})",
                                      hints=["nothing changed"], extra={"ledger_reason": exc.reason}).payload(),
                         **report}
+            if strict:
+                originals = Path(backup_dir) / f"{time.strftime('%Y%m%dT%H%M%S')}-{batch_id}"
+                try:
+                    _keep_originals(originals, order, bundle_moves)
+                    if journal is not None:
+                        journal(_undo_facts(order, deletes, bundle_moves, job_moves, originals, staged_fp))
+                except Exception as exc:
+                    logger.warning("skill batch %s: the originals could not be kept", batch_id, exc_info=True)
+                    return {**BatchError("skill_batch_archive_failed", "the skills as they are now could not be copied "
+                                         f"to the archive first ({type(exc).__name__}), so nothing was applied",
+                                         hints=["nothing changed; free disk space or fix the data folder's "
+                                                "permissions, then ask again"]).payload(), **report}
             # H349 (review M4): the pin check that counts, and the swap, in one hold of the
             # sidecar's lock. A pin written before this point is seen here; one asked for
             # during the swap waits and is then answered against what is installed.
@@ -1339,19 +1577,44 @@ def run_batch(operations: Any, loader: Any, *, create_root: Path | None = None, 
                                     "(its counters, pin or agent marker), the new skill takes that row over")
                 swapped: list[_Target] = []
                 rewritten: list[tuple[Path, bytes]] = []
+                edited_jobs: list[dict] = []
                 failure = ""
+                # H348: a consolidation's absorbed folders leave last, after the check below.
+                leaving = [t for t in order if strict and t.deleted]
                 try:
                     for target in order:
-                        _swap(target)
-                        swapped.append(target)
+                        if target not in leaving:
+                            _swap(target)
+                            swapped.append(target)
                     for target in order:
                         _renew(target, loader, staged_fp.get(target.name, ""))
+                    if strict and deletes:
+                        _load_absorbers(loader, [t for t in order if not t.existing],
+                                        {new for new in deletes.values() if new})
                     _rewrite_bundles(bundle_moves, rewritten)
+                    if strict and deletes:
+                        _rewrite_jobs(job_moves, found, edited_jobs)
+                        refused = _still_referenced(still_named(deleted_skills, loader, found,
+                                                                exclude_batch=exclude_batch))
+                        if refused is not None:
+                            raise refused
+                    for target in leaving:
+                        _swap(target)
+                        swapped.append(target)
                 except Exception as exc:
                     failure = f"{type(exc).__name__}: {exc}"
+                    exc_said = exc if isinstance(exc, BatchError) else None
                     logger.warning("skill batch %s: swap failed; rolling back %d skill(s)", batch_id, len(swapped),
                                    exc_info=True)
                     bundles_stuck = _restore_bundles(rewritten)
+                    jobs_stuck = _restore_jobs(edited_jobs, found)
+                    if strict:
+                        for target in order:
+                            if not target.existing:
+                                (getattr(loader, "skills", {}) or {}).pop(target.name, None)
+                                gone = getattr(getattr(loader, "_usage", None), "unregister", None)
+                                if callable(gone):
+                                    gone(target.name)
                     _unsettle(loader, settled)
                     undone, stuck = [], []
                     for target in reversed(swapped):
@@ -1362,10 +1625,14 @@ def run_batch(operations: Any, loader: Any, *, create_root: Path | None = None, 
                             logger.error("skill batch %s: %s could not be rolled back (old copy at %s)", batch_id,
                                          target.name, target.old, exc_info=True)
                             stuck.append(target.name)
-                    payload = BatchError("skill_batch_apply_failed", "the batch could not be applied, so every "
-                                         f"touched skill was put back as it was ({failure})",
-                                         hints=["nothing changed; the batch can be sent again"]).payload(
-                                             rolled_back=list(reversed(undone)))
+                    said = exc_said or BatchError(
+                        "skill_batch_apply_failed", "the batch could not be applied, so every touched skill was put "
+                        f"back as it was ({failure})", hints=["nothing changed; the batch can be sent again"])
+                    payload = {**said.payload(rolled_back=list(reversed(undone))), **(report if exc_said else {})}
+                    if jobs_stuck:
+                        payload["jobs_not_rolled_back"] = jobs_stuck
+                        payload["detail"] = (f"the batch failed and the scheduled job(s) {', '.join(jobs_stuck)} could "
+                                             f"not be put back ({failure})")
                     if rewritten:
                         payload["bundles_rolled_back"] = [str(p) for p, _d in rewritten if str(p) not in bundles_stuck]
                     if bundles_stuck:
@@ -1378,6 +1645,9 @@ def run_batch(operations: Any, loader: Any, *, create_root: Path | None = None, 
                         payload["detail"] = f"the batch failed and {', '.join(stuck)} could not be put back ({failure})"
                         return payload        # the staging (with the old copies) is kept for the owner
                     return payload
+                except BaseException:
+                    keep = True               # the hub is stopping mid-swap: the old folders must stay on disk
+                    raise
                 if held is not None:
                     for target in removed:
                         try:
@@ -1402,14 +1672,15 @@ def run_batch(operations: Any, loader: Any, *, create_root: Path | None = None, 
 
                     for target in removed:
                         skill_secrets.forget_skill(_usage_name(target))
-            backup = None
-            if backup_dir is not None and any(t.existing for t in order):
+            backup, originals = originals, None      # landed: the copies made first are the archive
+            if backup is None and backup_dir is not None and any(t.existing for t in order):
                 backup = Path(backup_dir) / f"{time.strftime('%Y%m%dT%H%M%S')}-{batch_id}"
+                kept = _archive_names(order)
                 for target in order:
                     if target.existing and target.old is not None and target.old.exists():
                         try:
                             backup.mkdir(parents=True, exist_ok=True)
-                            shutil.move(str(target.old), str(backup / target.live.name))
+                            shutil.move(str(target.old), str(backup / kept[target.name]))
                         except OSError:
                             logger.warning("skill batch: the old %s could not be archived", target.name,
                                            exc_info=True)
@@ -1430,12 +1701,17 @@ def run_batch(operations: Any, loader: Any, *, create_root: Path | None = None, 
             record.close()
             if not keep:
                 _cleanup(list(targets.values()))
+                if originals is not None:
+                    shutil.rmtree(originals, ignore_errors=True)
 
 
 # ── the governed path: a batch the model proposes, the owner decides ─────────────────
 
 STATUS_PENDING, STATUS_APPLIED, STATUS_REJECTED, STATUS_FAILED, STATUS_SUPERSEDED = (
     "pending", "applied", "rejected", "failed", "superseded")
+#: H348: a consolidation being applied (one a crash cut short stays so until it is undone), one
+#: whose undo began (and stays so until it is finished), and one that was undone.
+STATUS_APPLYING, STATUS_UNDOING, STATUS_UNDONE = "applying", "undoing", "undone"
 
 
 class SkillBatchStore(JsonStore):
@@ -1454,11 +1730,13 @@ class SkillBatchStore(JsonStore):
         self._items = items if isinstance(items, dict) else {}
 
     def propose(self, operations: list[dict], *, expect: dict, preview: list[dict], origin: str,
-                references: list[dict] | None = None, bundle_pins: dict[str, str] | None = None) -> dict:
+                references: list[dict] | None = None, bundle_pins: dict[str, str] | None = None,
+                **more: Any) -> dict:
         """Record a checked batch. ``references`` (H330) is what its deletes migrate and
         leave, as the dry run found them: the owner reviews it with the diffs. The bundles
         it migrates (``bundle_pins``: slug to the members' digest the dry run saw) are the
-        only ones the applied batch may rewrite, and only while they are unchanged."""
+        only ones the applied batch may rewrite, and only while they are unchanged. ``more``
+        are a consolidation's own facts (H348: ``job_pins``, ``umbrella``, ``held``, ``drafted``)."""
         with self._lock:
             for rec in self._items.values():
                 if (rec.get("status") == STATUS_PENDING and rec.get("operations") == operations
@@ -1471,6 +1749,7 @@ class SkillBatchStore(JsonStore):
                 rec["references"] = references
             if bundle_pins:
                 rec["bundle_pins"] = dict(bundle_pins)
+            rec.update({k: v for k, v in more.items() if v})
             self._items[bid] = rec
             self._save()
             return dict(rec)
@@ -1556,14 +1835,25 @@ class SkillBatchStore(JsonStore):
             pins = rec.get("bundle_pins")
             if isinstance(pins, dict):
                 shown.update({str(k): str(v) for k, v in pins.items()})
+            # H348: a consolidation retires a skill only once nothing names it, keeps its usage
+            # row and setup values with the archived folder, and says what it does before it does it.
+            # An agent's batch that puts one skill in another's place is held to the first part too:
+            # what the hub could not move for it is the owner's or the agent's to change first.
+            strict = rec.get("origin") == CONSOLIDATION_ORIGIN
+            more = {"strict": True, "allow_jobs": dict(rec.get("job_pins") or {}), "archive_rows": True,
+                    "journal": lambda facts: self.mark(batch_id, STATUS_APPLYING, undo=facts)} if strict else {}
+            if not strict and str(rec.get("origin") or "").startswith("agent:") and any(
+                    op.get("action") == "delete" and op.get("absorbed_into") for op in rec["operations"]):
+                more = {"strict": True, "allow_jobs": {}}
             out = run_batch(rec["operations"], loader, create_root=create_root, backup_dir=backup_dir,
                             expect=rec.get("expect") or {}, actor=str(rec.get("origin") or "agent"),
                             allow_bundles=shown, exclude_batch=batch_id, holders=holders, delete_gate=delete_gate,
-                            write_gate=write_gate)
+                            write_gate=write_gate, **more)
             if out.get("ok"):
                 self.mark(batch_id, STATUS_APPLIED, backup=out.get("backup"))
             else:
-                self.mark(batch_id, STATUS_FAILED, reason=out.get("reason"), detail=out.get("detail"))
+                self.mark(batch_id, STATUS_FAILED, reason=out.get("reason"), detail=out.get("detail"),
+                          **({"undo": None} if strict and not out.get("not_rolled_back") else {}))
             return out
 
     def sync_rejections(self, queue) -> None:
@@ -1582,6 +1872,6 @@ class SkillBatchStore(JsonStore):
 
 
 __all__ = [
-    "ACTIONS", "ALLOWED_SUBDIRS", "CARD_TOOL", "MAX_OPS", "BatchError", "SkillBatchStore", "file_preview",
-    "fingerprints", "normalize", "run_batch",
+    "ACTIONS", "ALLOWED_SUBDIRS", "CARD_TOOL", "CONSOLIDATION_ORIGIN", "MAX_OPS", "BatchError", "SkillBatchStore",
+    "blocking", "file_preview", "fingerprints", "normalize", "run_batch", "still_named",
 ]

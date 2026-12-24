@@ -489,9 +489,11 @@ class CuratorOperations:
             for other_name, other in self.loader.skills.items():
                 if other_name == name:
                     continue
-                for _relative, body in references.text_files(Path(other.path)):
-                    if references.mention_lines(body, names):
-                        raise ValueError("source_referenced")
+                read = references.read_skill(other_name, Path(other.path))
+                if read.mentions(names):
+                    raise ValueError("source_referenced")
+                if read.unread:
+                    raise ValueError("references_unavailable")
         except ValueError:
             raise
         except Exception as exc:

@@ -590,7 +590,9 @@ def test_a_governed_apply_rewrites_only_the_bundles_the_owner_saw(hub, client):
     card = hub.store.get(got["batch_id"])["card"]
     reply = client.post(f"/api/actions/{card}/decide", json={"approved": True}, headers=ADMIN).json()
     applied = reply["action"]["applied"]
-    assert applied["ok"] is True and list(bundles.get("research").skills) == ["omega"]
+    # H348: it is not rewritten unseen, and alpha is not deleted while it still lists it.
+    assert applied["reason"] == "skill_batch_still_referenced" and "late" in applied["detail"], applied
+    assert (hub.root / "alpha").exists() and list(bundles.get("research").skills) == ["alpha"]
     assert list(bundles.get("late").skills) == ["alpha"]
     assert {"holder": "bundle", "name": "late", "slug": "late", "skill": "alpha", "member": "alpha",
             "why": "not in the batch the owner approved"} in _ref(applied, "alpha")["left"]

@@ -1598,7 +1598,7 @@ def register_skill_tools(
         """H665 — an ordered batch across several skills, checked now by a dry run against
         staging copies (a failing operation teaches: failed_op, hints, file_preview) and
         recorded for the owner, who applies it whole or not at all by deciding its card."""
-        from .batch import fingerprints, run_batch
+        from .batch import blocking, fingerprints, run_batch
 
         if set(args) != {"operations"}:
             return _refuse("skill_propose_bad_args", "a batch is {operations} alone: name, content, description "
@@ -1705,10 +1705,13 @@ def register_skill_tools(
                            "Decision Inbox"}
         if references:
             reply["references"] = references
-            if any(ref.get("left") for ref in references):
+            if any(ref.get("left") or ref.get("hidden") for ref in references):
                 reply["hints"] = ["references under left still name a deleted skill: patch the skills' text in "
                                   "this batch (old_string the deleted name, new_string the absorbing one) and "
                                   "propose it again; jobs, the load set and the switches are the owner's to edit"]
+                if any(ref.get("absorbed_into") and (blocking(ref) or ref.get("hidden")) for ref in references):
+                    reply["hints"].append("a skill another one takes the place of (absorbed_into) stays active until "
+                                          "nothing names it: this batch is not applied while something does")
         return reply
 
     server.register_tool(TOOL_LIST, _list, gated=False, description=LIST_DESCRIPTION,

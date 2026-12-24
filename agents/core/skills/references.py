@@ -22,14 +22,30 @@ anyone being told:
   skipped is reported as not checked.
 * **scheduled jobs** — a Nerva job has no skill link field (``skills`` is refused at
   intake, ``jobs_health`` lists it as unsupported); a job whose prompt, message, title or
-  payload names the skill is reported with its id and field.
+  payload names the skill is reported with its id and field. A consolidation (H348) also
+  moves a job's text to the umbrella (:func:`job_plan`), but only where the text names the
+  skill *as* a skill (:func:`rewrite_job_text`); any other mention stays reported. A job an
+  agent suggested, new or changed, that waits for the owner is reported while it does.
+* **quick commands** — an alias or a fixed command that names the skill is reported.
 * **the load set** (H285 ``loadset.skills_disabled`` / ``skills_only``) and **the skill
   switches** (H329 ``skills.disabled`` / ``channel_disabled``) — reported, never
   rewritten: moving an entry to another skill would switch that skill off, or let a skill
   load that the owner's list kept out, so the owner decides. A ``skills_only`` list that
   will not load the absorbing skill is called out.
-* **pending skill proposals and batches** that name the skill — reported: they can no
-  longer apply.
+* **pending skill proposals and batches** that touch the skill (they can no longer apply) or
+  whose new text names it — reported.
+* **every other text the hub keeps for a model** (H348, :mod:`skills.stored_text`): webhook
+  prompts, a channel's instructions, rooms, workflows, unfinished work, personas, core memory,
+  project files, the owner's scripts — reported with its place, never rewritten.
+
+A name is found as the hub resolves it: in any case, ``-`` and ``_`` alike (``/docker_push`` is
+docker-push), and with its words apart where the text calls it a skill ("the docker push skill").
+A skill can also be run without its name, by a word its SKILL.md declares under ``commands:``. A
+webhook, a repeating prompt, a workflow step or a quick command that opens with such a word is
+reported with that word.
+
+What could not be read is an ``unreadable`` entry, never silence: a consolidation keeps the
+skill active on it.
 
 Everything here reads; the only writes are the two migrations, both made by
 :func:`skills.batch.run_batch` inside its staging and swap.
@@ -41,6 +57,7 @@ import contextlib
 import hashlib
 import json
 import logging
+import os
 import re
 from collections.abc import Callable, Container, Iterable
 from dataclasses import dataclass, field
@@ -53,14 +70,31 @@ logger = logging.getLogger("jarvis.skills.references")
 MAX_LEFT = 50
 #: Lines of one file a mention entry names.
 MAX_LINES = 5
-#: Supporting files read for mentions, per skill, and the largest one read.
-MAX_FILES = 50
-MAX_FILE_BYTES = 256 * 1024
-_TEXT_DIRS = ("references", "templates", "scripts", "assets")
 _SKILL_FILE = "SKILL.md"
+#: The holder of a text kept by another profile of this installation (:mod:`skills.stored_text`).
+OTHER_PROFILE = "other_profile"
 _KEY_RE = re.compile(r"^(\s*)related_skills\s*:(.*)$")
 _PLAIN_RE = re.compile(r"^[a-z][a-z0-9._-]*$")
 _YAML_WORDS = frozenset({"true", "false", "yes", "no", "on", "off", "null", "y", "n"})
+
+
+def command_words(skill: Any) -> set[str]:
+    """The words of ``commands:`` in a skill's SKILL.md. A message that opens with one runs the
+    skill (:meth:`SkillLoader.parse_command`) without naming it."""
+    return {str(meta["command"]).strip() for meta in getattr(skill, "commands_meta", None) or []
+            if isinstance(meta, dict) and isinstance(meta.get("command"), str) and meta["command"].strip()}
+
+
+#: The stored texts that are sent like a typed message, so that a command word at their start runs a skill.
+_TYPED = frozenset({"webhook", "loop", "workflow"})
+_TYPED_ELSEWHERE = re.compile(r": (webhooks\.json|sessions/session_meta\.json|workflows/.*|settings\.db)$")
+
+
+def _called(text: str, words: Iterable[str]) -> str:
+    """The word of ``words`` that a line of ``text`` opens with, "" when none does."""
+    found = re.search(rf"^[ \t]*(?P<n>{'|'.join(re.escape(w) for w in sorted(words, key=len, reverse=True))})(?=\s|$)",
+                      text, re.IGNORECASE | re.MULTILINE) if words else None
+    return found.group("n") if found else ""
 
 
 def identities(skill: Any) -> set[str]:
@@ -73,58 +107,122 @@ def identities(skill: Any) -> set[str]:
     return out
 
 
+def _spelled(name: str, between: str) -> str:
+    """A pattern for ``name`` with ``-`` and ``_`` read as one separator, as the hub reads them
+    (:func:`bundles.slugify`: the chat menus publish ``docker-push`` as ``/docker_push``)."""
+    return between.join(re.escape(part) for part in re.split(r"[\s_-]+", name))
+
+
+def _any_of(names: Iterable[str], *, spaced: bool = False) -> str:
+    """One alternation of ``names``, longest first. A space separates only in a name that has
+    one, or with ``spaced``: "docker push" alone is a command, not the skill docker-push."""
+    return "|".join(_spelled(n, r"[\s_-]+" if spaced or re.search(r"\s", n) else r"[-_]+")
+                    for n in sorted(names, key=len, reverse=True))
+
+
+_QUOTE = r"[\"'`]"
+#: Where a name may start and end. An escape as it stands in a source file ("\\nalpha") is no
+#: letter of the name, and separators around it (``_alpha_``, ``/alpha_``) belong to no other name.
+_START = r"(?:(?<![A-Za-z0-9_.\-])|(?<=\\[nrt]))[-_]*"
+#: A dot continues a name (``alpha.py``), except where the next sentence starts right after it.
+_END = r"[-_]*(?![A-Za-z0-9_\-]|\.(?!(?-i:[A-Z][a-z]))[A-Za-z0-9])"
+
+
 def _token_re(names: Iterable[str]) -> re.Pattern:
-    alternatives = "|".join(re.escape(n) for n in sorted(names, key=len, reverse=True))
     # Any case, as bundle members and switch lists are matched: prose and job prompts
     # write a skill's name the way a sentence does ("Run the Alpha skill"). A reported
     # line the owner reads and keeps costs less than a reference nobody is told about.
-    return re.compile(rf"(?<![A-Za-z0-9_.\-])(?:{alternatives})(?![A-Za-z0-9_\-]|\.[A-Za-z0-9])", re.IGNORECASE)
+    return re.compile(rf"{_START}(?P<n>{_any_of(names)}){_END}", re.IGNORECASE)
+
+
+def _said_as_a_skill(names: Iterable[str]) -> list[str]:
+    """Patterns for a name the text itself calls a skill, its words apart or not: ``docker push
+    skill``, ``skill "docker push"``, ``skill_view(docker push)``."""
+    one = _any_of(names, spaced=True)
+    return [
+        rf"skill_view\(\s*(?:name\s*=\s*)?{_QUOTE}?(?P<n>{one}){_QUOTE}?\s*\)",
+        rf"(?<![A-Za-z0-9_.\-/])(?P<n>{one}){_QUOTE}?\s+skill(?![A-Za-z0-9_])",
+        rf"(?<![A-Za-z0-9_])skills?(?:-?[a-z]{{1,4}})?:?\s+{_QUOTE}(?P<n>{one}){_QUOTE}",
+    ]
+
+
+def _mentions(text: str, names: Iterable[str]) -> set[tuple[int, int]]:
+    """Where ``text`` names one of ``names``: each as the span of the name itself."""
+    names = [n for n in names if n]
+    if not names or not text:
+        return set()
+    found = {match.span("n") for match in _token_re(names).finditer(text)}
+    apart = [n for n in names if re.search(r"[\s_-]", n.strip("_- "))]
+    if apart and "skill" in text.lower():
+        bare = rf"(?<![A-Za-z0-9_])skills?(?:-?[a-z]{{1,4}})?:?\s+(?P<n>{_any_of(apart, spaced=True)}){_END}"
+        for form in [*_said_as_a_skill(apart), bare]:
+            found |= {match.span("n") for match in re.finditer(form, text, re.IGNORECASE)}
+    return found
 
 
 def mention_lines(text: str, names: Iterable[str]) -> list[int]:
-    """1-based lines of ``text`` that name any of ``names`` as a whole word, in any case."""
-    names = [n for n in names if n]
-    if not names or not text:
-        return []
-    pattern = _token_re(names)
-    return [i for i, line in enumerate(text.split("\n"), 1) if pattern.search(line)]
+    """1-based lines of ``text`` that name any of ``names`` as a whole word, in any case and with
+    ``-`` or ``_`` between its words."""
+    lines, line, at = [], 1, 0
+    for start, _end in sorted(_mentions(text, names)):
+        line, at = line + text.count("\n", at, start), start
+        if not lines or lines[-1] != line:
+            lines.append(line)
+    return lines
 
 
-def text_files(folder: Path | None) -> list[tuple[str, str]]:
-    """``[(relative path, text)]``: a skill's SKILL.md and its supporting text files
-    (under references/, templates/, scripts/, assets/), at most :data:`MAX_FILES` of at
-    most :data:`MAX_FILE_BYTES` each. Links are not followed; bytes that are not UTF-8
-    are skipped."""
-    import os
+def views(text: str, names: Iterable[str]) -> bool:
+    """Whether ``text`` loads one of ``names`` with ``skill_view``."""
+    names = _spoken(names)
+    return bool(names) and re.search(_said_as_a_skill(names)[0], text, re.IGNORECASE) is not None
 
-    if folder is None:
-        return []
-    root = Path(folder)
-    out: list[tuple[str, str]] = []
 
-    def read(path: Path) -> str | None:
-        try:
-            if path.is_symlink() or not path.is_file() or path.stat().st_size > MAX_FILE_BYTES:
-                return None
-            return path.read_bytes().decode("utf-8")
-        except (OSError, UnicodeError):
-            return None
+@dataclass(frozen=True)
+class Named:
+    """One installed skill, read whole to see which others it names: its code and every
+    supporting file too. ``unread`` is each file that was not read, with why."""
 
-    md = read(root / _SKILL_FILE)
-    if md is not None:
-        out.append((_SKILL_FILE, md))
-    for sub in _TEXT_DIRS:
-        base = root / sub
-        if base.is_symlink() or not base.is_dir():
+    name: str
+    files: list[tuple[str, str]]
+    unread: list[tuple[str, str]]
+
+    def related(self) -> list[str]:
+        """The names its related_skills list."""
+        md = next((text for rel, text in self.files if rel == _SKILL_FILE), None)
+        return related_names(md) if md is not None else []
+
+    def mentions(self, ids: Iterable[str]) -> list[tuple[str, list[int]]]:
+        """``(file, lines)`` of each file that names one of ``ids``."""
+        ids = _spoken(ids)
+        return [(rel, lines) for rel, lines in ((rel, mention_lines(text, ids)) for rel, text in self.files) if lines]
+
+    def not_checked(self) -> list[dict]:
+        return [{"holder": "skill", "name": self.name, "field": "text", "file": f"{self.name}/{rel}",
+                 "unreadable": True, "why": why} for rel, why in self.unread]
+
+
+def read_skill(name: str, folder: Path | None) -> Named:
+    from .stored_text import folder_texts
+
+    return Named(name, *folder_texts(folder))
+
+
+def not_loaded(loader: Any, touched: Iterable[Path] = ()) -> list[tuple[str, Path]]:
+    """``(name, folder)`` of the skills installed beside the loaded ones but not loaded (the
+    owner's load set, safe mode, a sandbox-only package): each can come back and still name
+    another. ``touched`` are folders the caller accounts for itself."""
+    from .loader import skill_roots
+
+    loaded = [Path(skill.path) for skill in (getattr(loader, "skills", {}) or {}).values()]
+    known = {os.path.realpath(path) for path in [*loaded, *touched]}
+    out = []
+    for root in {os.path.realpath(path): path for path in [*skill_roots(), *(p.parent for p in loaded)]}.values():
+        if not Path(root).is_dir():
             continue
-        for here, dirs, files in os.walk(base, followlinks=False):
-            dirs.sort()
-            for name in sorted(files):
-                if len(out) > MAX_FILES:
-                    return out
-                text = read(Path(here) / name)
-                if text is not None:
-                    out.append(((Path(here) / name).relative_to(root).as_posix(), text))
+        for folder in sorted(Path(root).iterdir()):
+            if (not folder.name.startswith(".") and (folder / _SKILL_FILE).is_file()
+                    and os.path.realpath(folder) not in known):
+                out.append((folder.name, folder))
     return out
 
 
@@ -321,6 +419,14 @@ class Holders:
     bundles: Callable[[], list] | None = None
     switches: Callable[[], dict] | None = None
     load_set: Callable[[], dict] | None = None
+    quick_commands: Callable[[], dict] | None = None
+    #: H348: ``(job id, new action)`` saves a scheduled job's action by the owner's edit path
+    #: (its checks and its re-registration). None: this holder's jobs are reported only.
+    edit_job: Callable[[str, dict], Any] | None = None
+    #: H348: job changes an agent suggested that wait for the owner (:class:`jobs_proposals.JobProposals`).
+    job_proposals: Callable[[], list[dict]] = field(default=lambda: [])
+    #: H348: every other text kept for a model, ``(texts, unread)`` (:func:`stored_text.read`).
+    texts: Callable[[], tuple[list[dict], list[dict]]] = field(default=lambda: ([], []))
 
     def bundle_list(self) -> list:
         return self.bundle_snapshot()[0]
@@ -350,6 +456,15 @@ class Holders:
 
         return load_set.declared("skills")
 
+    def quick_command_map(self) -> dict:
+        """``{name: spec}`` as the owner stored it, a value the hub refuses to run included."""
+        if self.quick_commands is not None:
+            return self.quick_commands()
+        from agents.core import settings_db
+
+        value = settings_db.get_value("commands", "quick_commands", {})
+        return value if isinstance(value, dict) else {}
+
 
 def hub_holders(orch: Any = None) -> Holders:
     """The live hub's holders: its scheduled jobs, pending proposals and batches."""
@@ -361,17 +476,33 @@ def hub_holders(orch: Any = None) -> Holders:
     job_store = getattr(runner, "store", None)
     proposals = getattr(orch, "skill_proposals", None)
     batches = getattr(orch, "skill_batches", None)
+    edit = getattr(runner, "edit", None)
+    from . import stored_text
+
     return Holders(
+        texts=lambda: stored_text.read(orch),
         jobs=(lambda: list(job_store.list())) if job_store is not None else (lambda: []),
+        job_proposals=(lambda: list(job_store.proposals.list())) if job_store is not None else (lambda: []),
         proposals=(lambda: list(proposals.list("pending"))) if proposals is not None else (lambda: []),
         batches=(lambda: list(batches.list("pending"))) if batches is not None else (lambda: []),
+        edit_job=(lambda job_id, action: edit(job_id, action=action)) if callable(edit) else None,
     )
+
+
+_JOB_FIELDS = ("prompt", "message", "title")
+
+
+@dataclass(frozen=True)
+class _Texts:
+    """An action on its own, read as :func:`_job_texts` reads a job."""
+
+    action: dict
 
 
 def _job_texts(job: Any) -> list[tuple[str, str]]:
     action = getattr(job, "action", None) or {}
     out = []
-    for key in ("prompt", "message", "title"):
+    for key in _JOB_FIELDS:
         value = action.get(key)
         if isinstance(value, str) and value:
             out.append((key, value))
@@ -380,6 +511,101 @@ def _job_texts(job: Any) -> list[tuple[str, str]]:
         with contextlib.suppress(TypeError, ValueError):
             out.append(("payload", json.dumps(payload, ensure_ascii=False)))
     return out
+
+
+def _waiting_texts(record: dict) -> list[str]:
+    """The text a pending skill proposal or batch would write; what it takes away is not in it."""
+    ops = [op for op in record.get("operations") or [] if isinstance(op, dict)]
+    return [value for value in [record.get("proposed"), *(op.get(key) for op in ops for key in
+                                                         ("content", "new_string", "file_content"))]
+            if isinstance(value, str) and value]
+
+
+def _spoken(names: Iterable[str]) -> set[str]:
+    """``names`` and the slug each is typed by after a ``/``."""
+    from . import bundles
+
+    names = {n for n in names if n}
+    return names | {slug for slug in (bundles.slugify(n) for n in names) if slug}
+
+
+#: A name with one of these in it is not an ordinary word standing beside "skill".
+_DISTINCT_RE = re.compile(r"[-_.0-9]")
+
+
+def rewrite_job_text(text: str, names: Iterable[str], new: str) -> str | None:
+    """``text`` with every mention of the skill ``names`` moved to ``new``, or None when it
+    has none or one of them does not say it means a skill.
+
+    A job's text is a person's instruction, and a skill's name can be an ordinary word
+    ("water the garden"), so a mention moves only where the text itself names a skill: the
+    ``/name`` that opens it, ``skill_view(name)``, ``name skill``, and ``skill name`` when the
+    name is quoted or could not be an ordinary word. One other mention leaves the whole text
+    as it is: the caller reports it, and the skill stays."""
+    from . import bundles
+
+    names = _spoken(names)
+    if not names or not text:
+        return None
+    slug = bundles.slugify(new)
+    forms = _said_as_a_skill(names)
+    distinct = [n for n in names if _DISTINCT_RE.search(n)]
+    if distinct:
+        forms.append(rf"(?<![A-Za-z0-9_])skill(?:-?[a-z]{{1,4}})?:?\s+(?P<n>{_any_of(distinct)}){_END}")
+    spans: dict[tuple[int, int], str] = {}
+    for form in forms:
+        for match in re.finditer(form, text, re.IGNORECASE):
+            spans[match.span("n")] = new
+    if slug:
+        opening = re.match(rf"\s*/(?P<n>{_any_of(names)})[-_]*(?=\s|$)", text, re.IGNORECASE)
+        if opening:
+            spans[opening.span("n")] = slug
+    mentions = _mentions(text, names)
+    placed = sorted(spans)
+    if not mentions or not mentions <= set(spans) or any(b[0] < a[1] for a, b in zip(placed, placed[1:], strict=False)):
+        return None
+    out = text
+    for (start, end), value in sorted(spans.items(), reverse=True):
+        out = out[:start] + value + out[end:]
+    return out
+
+
+def job_pin(action: Any) -> str:
+    """What a reviewer saw of one job: its whole action, as a digest."""
+    return hashlib.sha256(json.dumps(action, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()
+
+
+def job_plan(deleted: dict[str, tuple[Any, str | None]], holders: Holders,
+             allowed: Container[str] | None = None) -> list[dict]:
+    """The scheduled jobs whose text can be moved to the absorbing skill (H348), each with the
+    texts before and after, its new action and its ``pin``. A job with a mention that cannot
+    be moved, and one ``allowed`` does not hold, is left to :func:`outside`'s report."""
+    from agents.core.autonomy.jobs import validate_action
+
+    if holders.edit_job is None:
+        return []
+    moves = []
+    for job in holders.jobs():
+        if allowed is not None and str(getattr(job, "id", "")) not in allowed:
+            continue
+        action = dict(getattr(job, "action", None) or {})
+        after, moved = dict(action), []
+        for name, (skill, new) in deleted.items():
+            ids = _spoken(identities(skill))
+            named = [key for key, text in _job_texts(_Texts(after)) if mention_lines(text, ids)]
+            if not named or not new:
+                continue
+            texts = {key: rewrite_job_text(after[key], identities(skill), new)
+                     for key in named if key in _JOB_FIELDS}
+            if len(texts) == len(named) and all(texts.values()):
+                after.update(texts)
+                moved.append(name)
+        if moved and not validate_action(after, getattr(job, "options", None)):
+            moves.append({"holder": "job", "id": str(job.id), "name": str(getattr(job, "name", "")),
+                          "skills": moved, "pin": job_pin(action), "action": after, "was": action,
+                          "changes": [{"field": key, "before": action[key], "after": after[key]}
+                                      for key in _JOB_FIELDS if after.get(key) != action.get(key)]})
+    return moves
 
 
 def bundle_pin(members: Iterable[str]) -> str:
@@ -434,11 +660,22 @@ def bundle_plan(deleted: dict[str, tuple[Any, str | None]], loaded: Iterable[Any
     return rewrites, left
 
 
+def _in_shared_tree(skill: Any) -> bool:
+    from . import loader
+
+    try:
+        return Path(skill.path).resolve().is_relative_to(Path(loader.SKILLS_DIR).resolve())
+    except OSError:
+        return True
+
+
 def outside(name: str, skill: Any, new: str | None, holders: Holders, *,
-            exclude_batch: str | None = None) -> list[dict]:
+            exclude_batch: str | None = None, moved_jobs: Container[str] = (),
+            stored: tuple[list[dict], list[dict]] | None = None) -> list[dict]:
     """Every holder outside the skills tree and the bundles that names ``skill`` (one
-    deleted skill), each as a reported entry."""
-    ids = identities(skill)
+    deleted skill), each as a reported entry. ``moved_jobs`` are the jobs :func:`job_plan`
+    moves off it; ``stored`` is :attr:`Holders.texts` when the caller read it already."""
+    ids, words = identities(skill), command_words(skill)
     keys = {i.casefold() for i in ids}
     left: list[dict] = []
     try:
@@ -447,12 +684,56 @@ def outside(name: str, skill: Any, new: str | None, holders: Holders, *,
         logger.warning("skill references: the scheduled jobs could not be read", exc_info=True)
         left.append({"holder": "job", "unreadable": True})
         jobs = []
+    spoken = _spoken(ids)
     for job in jobs:
+        if str(getattr(job, "id", "")) in moved_jobs:
+            continue
         for where, text in _job_texts(job):
-            lines = mention_lines(text, ids)
+            lines = mention_lines(text, spoken)
             if lines:
                 left.append({"holder": "job", "id": str(getattr(job, "id", "")),
                              "name": str(getattr(job, "name", "")), "field": where, "lines": lines[:MAX_LINES]})
+    try:
+        waiting = [rec for rec in holders.job_proposals() if rec.get("operation") != "pause"]
+    except Exception:
+        logger.warning("skill references: the suggested jobs could not be read", exc_info=True)
+        left.append({"holder": "job_proposal", "unreadable": True})
+        waiting = []
+    for rec in waiting:
+        for where, text in _job_texts(_Texts(rec.get("action") or {})):
+            lines = mention_lines(text, spoken)
+            if lines:
+                left.append({"holder": "job_proposal", "id": str(rec.get("id") or ""),
+                             "name": str(rec.get("name") or ""), "field": where, "lines": lines[:MAX_LINES]})
+    texts, unread = stored if stored is not None else holders.texts()
+    if not _in_shared_tree(skill):
+        # Another profile's hub loads only the shared skills folder, never this profile's own.
+        texts, unread = ([row for row in rows if row["holder"] != OTHER_PROFILE] for rows in (texts, unread))
+    for row in texts:
+        lines = mention_lines(row["text"], spoken)
+        if lines:
+            left.append({**{k: v for k, v in row.items() if k != "text"}, "lines": lines[:MAX_LINES]})
+        elif words and (row["holder"] in _TYPED or (
+                row["holder"] == OTHER_PROFILE and _TYPED_ELSEWHERE.search(str(row.get("name") or "")))):
+            word = _called(row["text"], words)
+            if word:
+                left.append({**{k: v for k, v in row.items() if k != "text"}, "command": word})
+    left += [dict(row) for row in unread]
+    try:
+        commands = holders.quick_command_map()
+    except Exception:
+        logger.warning("skill references: the quick commands could not be read", exc_info=True)
+        left.append({"holder": "quick_command", "unreadable": True})
+        commands = {}
+    for word, spec in sorted(commands.items(), key=lambda item: str(item[0])):
+        spec = spec if isinstance(spec, dict) else {}
+        for where, value in spec.items():
+            # The slash itself is no part of the name: "/alpha" names alpha.
+            if where != "type" and mention_lines(str(value or ""), spoken):
+                left.append({"holder": "quick_command", "name": str(word), "field": where, "skill": name})
+            elif where != "type" and (called := _called(str(value or ""), words)):
+                left.append({"holder": "quick_command", "name": str(word), "field": where, "skill": name,
+                             "command": called})
     try:
         lists = holders.load_lists()
     except Exception:
@@ -463,9 +744,12 @@ def outside(name: str, skill: Any, new: str | None, holders: Holders, *,
         if ids & set(lists.get(key) or []):
             left.append({"holder": "load_set", "setting": f"loadset.{setting}", "skill": name})
     only = list(lists.get("only") or [])
-    if new and only and ids & set(only) and new not in only:
+    if new and only and new not in only:
         left.append({"holder": "load_set", "setting": "loadset.skills_only", "skill": name,
                      "warning": f"{new!r} is not in skills_only, so it does not load after a restart"})
+    if new and new in set(lists.get("disabled") or []):
+        left.append({"holder": "load_set", "setting": "loadset.skills_disabled", "skill": name,
+                     "warning": f"{new!r} is in skills_disabled, so it does not load after a restart"})
     try:
         state = holders.switch_state()
     except Exception:
@@ -497,10 +781,13 @@ def outside(name: str, skill: Any, new: str | None, holders: Holders, *,
                           if isinstance(op, dict) and op.get("absorbed_into")}
             if keys & {str(n).casefold() for n in named if n}:
                 left.append({"holder": holder, "id": str(rec.get("id") or ""), "skill": name})
+            elif any(mention_lines(text, spoken) for text in _waiting_texts(rec)):
+                left.append({"holder": holder, "id": str(rec.get("id") or ""), "skill": name, "field": "text"})
     return left
 
 
 __all__ = [
-    "Holders", "MAX_LEFT", "bundle_pin", "bundle_plan", "hub_holders", "identities", "mention_lines", "outside",
-    "related_names", "rewrite_related", "text_files",
+    "Holders", "MAX_LEFT", "Named", "bundle_pin", "bundle_plan", "hub_holders", "identities", "job_pin", "job_plan",
+    "OTHER_PROFILE", "mention_lines", "not_loaded", "outside", "read_skill", "related_names", "rewrite_job_text",
+    "rewrite_related", "views",
 ]

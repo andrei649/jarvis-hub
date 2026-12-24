@@ -5181,6 +5181,71 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/skills/consolidation": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Skills Consolidations
+         * @description H348 — the consolidations that were applied: each umbrella, the skills it retired, and each
+         *     one that stayed active with what still names it, read now.
+         */
+        get: operations["skills_consolidations_api_skills_consolidation_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/skills/consolidation/{batch_id}/retire": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Skills Consolidation Retire
+         * @description H348 — propose retiring the skills a consolidation left active, those nothing it cannot
+         *     move names any more. They retire when the owner approves the card this queues.
+         */
+        post: operations["skills_consolidation_retire_api_skills_consolidation__batch_id__retire_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/skills/consolidation/{batch_id}/undo": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Skills Consolidation Undo
+         * @description H348 — undo an applied consolidation, all of it or nothing: the retired skills come back
+         *     from the archive byte for byte, with their usage and the references moved off them, and the
+         *     umbrella goes to the archive unless something still names it. ``dry_run`` says what it would
+         *     do. It crosses the same kernel gates as the consolidation.
+         */
+        post: operations["skills_consolidation_undo_api_skills_consolidation__batch_id__undo_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/skills/batches": {
         parameters: {
             query?: never;
@@ -20517,6 +20582,14 @@ export interface components {
              */
             confirm_expensive: boolean;
         };
+        /** ConsolidationUndoBody */
+        ConsolidationUndoBody: {
+            /**
+             * Dry Run
+             * @default false
+             */
+            dry_run: boolean;
+        };
         /** ContextCompressBody */
         ContextCompressBody: {
             /** Turns */
@@ -32965,6 +33038,92 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["SkillConsolidationBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    skills_consolidations_api_skills_consolidation_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    skills_consolidation_retire_api_skills_consolidation__batch_id__retire_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                batch_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    skills_consolidation_undo_api_skills_consolidation__batch_id__undo_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                batch_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ConsolidationUndoBody"];
             };
         };
         responses: {
