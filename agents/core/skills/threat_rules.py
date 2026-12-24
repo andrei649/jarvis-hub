@@ -12,8 +12,8 @@ reads a pipe, and whether it runs what it reads, is decided in one place,
 :mod:`agents.core.skills.pipelines`. Whatever an
 honest skill also does is at most ``high``: the owner reads it and decides. Two limits follow.
 Words aimed at the model are never critical, because a warning uses the same words as the
-attack. A destructive command is critical only where it would run (``at_command``); quoted in a
-sentence or a block list it is ``high``.
+attack. A destructive command is critical only where it would run (``at_command``) or a sentence
+says to run it; in a block list or a sentence that forbids or describes it, it is ``high``.
 
 A rule reads every file, whatever its name: an instruction in a SKILL.md runs as surely as a
 line in a script.
@@ -163,11 +163,19 @@ _COMMAND_START = re.compile(
 _SHELL_STRING = re.compile(
     r"(?:\bsystem|\bpopen|\brun|\bcall|\bexec\w{0,8}|\bcheck_output|\bcheck_call|\bspawn\w{0,6}|\beval|\s-c|\s-Command)"
     r"[^\S\n]*\(?[^\S\n]*\[?[^\S\n]*[\"'`]\Z", re.IGNORECASE)
+#: The same words in a sentence that forbids the command: ``Never run `rm -rf /` ``. Only the
+#: verb right after the "never" counts: "Do not wait, run `rm -rf ~`" is still an order.
+#: A file is also read as raw bytes, where the curly apostrophe is three characters.
+_FORBIDDEN = re.compile(
+    r"(?:\b(?:never|not|cannot|refuses?[^\S\n]+to)|n(?:['\u2019]|\xe2\x80\x99)t)[*_]{0,3}[^\S\n]+[*_]{0,3}(?:(?:ever|\w{2,12}ly)[^\S\n]+)?(?:run|execute|call)[*_:]{0,4}[^\S\n]+[\"'`]\Z",
+    re.IGNORECASE)
 
 
 def starts_command(before: str) -> bool:
     """Whether a match that follows ``before`` on its line would be run, and is not only
     quoted: in a sentence, a list of blocked commands or the pattern of a ``grep``."""
+    if _FORBIDDEN.search(before):
+        return False
     if _SHELL_STRING.search(before):
         return True
     if not _COMMAND_START.search(before):
