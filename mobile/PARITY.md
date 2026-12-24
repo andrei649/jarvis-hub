@@ -879,4 +879,5 @@ Native mobile ⬜ has none of this structure and keeps its own tabs. What it lac
 
 2026-12-23 job delivery targets (H146, H199, H449): the desktop job editor ticks the channels the hub reports in `GET /api/jobs/doctor` (`delivery_targets`), and `nerva jobs create|edit --deliver` takes the same names. mobile: frozen, 2026-11-25
 2026-12-23 H072 background work from chat: `/bg` with its reply in the owner's Telegram DM, `/agents`, and one notice for finished background sub-agents. mobile: frozen, 2026-11-25
-| Agent run history shows what the runs cost, and how many have no known price | `GET /api/agents/history` | ✅ | ⬜ | mobile: frozen, 2026-11-25 |
+
+2026-12-24 agent run history: `GET /api/agents/history` gives what the runs cost and how many have no known price, and the desktop shows both. mobile: frozen, 2026-11-25
