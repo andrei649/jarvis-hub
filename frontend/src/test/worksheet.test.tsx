@@ -2,6 +2,9 @@ import React from 'react';
 import { fireEvent, render, screen, within } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 import { DataChartLens, parseDataset } from '../workshop-studio/DataChartLens';
+import { isSafeFormula } from '../workshop-studio/formula';
+import { worksheet } from '../workshop-studio/worksheet';
+import vectors from '../../../tests/fixtures/workbook_formula_vectors.json';
 
 describe('Workshop worksheet calculations', () => {
   const csv = 'Region,Units,Price [EUR],Total [EUR]\n"North, retail",7,9,=B2*C2\nSouth,4,11,=B3*C3\nTotal,,,=SUM(D2:D3)';
@@ -25,5 +28,33 @@ describe('Workshop worksheet calculations', () => {
     expect(data.rows.map(r => r.Result)).toEqual(['#VALUE!', '#DIV/0!', -6, '#REF!', '#CYCLE!', '#NAME?', 30]);
     expect(data.rows[0].Code).toBe('0012');
     expect(parseDataset('[{"code":"0012","units":7,"result":"=B2*2"}]')?.rows[0]).toEqual({ code: '0012', units: 7, result: 14 });
+  });
+
+  it('accepts, refuses and calculates the formulas the hub does', () => {
+    expect(vectors.accepted.filter(([text]) => !isSafeFormula(text))).toEqual([]);
+    expect(vectors.refused.filter(text => isSafeFormula(text))).toEqual([]);
+    const rows = vectors.values.map(([text], at) => [...(vectors.table[at + 1] || ['', '', '', '']), String(text)]);
+    const results = worksheet([...vectors.table[0], 'Check'], rows, true)!.rows.map(row => row.Check);
+    vectors.values.forEach(([text, expected], at) => {
+      if (typeof expected === 'string') expect(results[at], String(text)).toBe(expected);
+      else expect(results[at], String(text)).toBeCloseTo(expected as number, 9);
+    });
+  });
+
+  it('discounts cash flows with powers and ranks companies in the table the owner sees', () => {
+    const dcf = parseDataset('Year,Flow,Factor,Value,Rate\n1,110,=1/(1+$E$2)^A2,=B2*C2,0.1\n2,121,=1/(1+$E$2)^A3,=B3*C3,\n'
+      + 'Terminal,=B3*1.02/(E2-0.02),=C3,=B4*C4,')!;
+    expect(dcf.rows.map(row => row.Value)).toEqual([expect.closeTo(100, 9), expect.closeTo(100, 9), expect.closeTo(1275, 9)]);
+    render(<DataChartLens source={'Company,Price,Earnings,Multiple,Rank\nNorth,30,2,=B2/C2,"=RANK(D2,D$2:D$4)"\n'
+      + 'South,60,3,=B3/C3,"=RANK(D3,D$2:D$4)"\nEast,48,4,=B4/C4,"=RANK(D4,D$2:D$4)"'} lang="en" />);
+    fireEvent.click(screen.getByText('Table'));
+    fireEvent.click(screen.getByRole('button', { name: 'Rank' }));
+    fireEvent.click(screen.getByRole('button', { name: /Rank/ }));
+    expect(screen.getAllByRole('row').slice(1).map(row => within(row).getAllByRole('cell').map(cell => cell.textContent))).toEqual([
+      ['South', '60', '3', '20', '1'], ['North', '30', '2', '15', '2'], ['East', '48', '4', '12', '3']]);
+  });
+
+  it('shows an error for another sheet, which one table does not have', () => {
+    expect(parseDataset('Item,Value\nA,=Income!B2')!.rows[0].Value).toBe('#REF!');
   });
 });

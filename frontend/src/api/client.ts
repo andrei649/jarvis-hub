@@ -382,7 +382,7 @@ export async function apiGetBlob(path: string, opts?: { admin?: boolean }): Prom
 }
 
 /** Same guarded write path as apiPost, for the Canvas Office export's binary response. */
-export async function apiExportOffice(body: { format: 'docx'; text: string } | { format: 'xlsx'; rows: string[][] } | { format: 'pptx'; text: string }): Promise<Blob> {
+export async function apiExportOffice(body: { format: 'docx'; text: string } | { format: 'xlsx'; rows: string[][]; formulas?: boolean } | { format: 'pptx'; text: string }): Promise<Blob> {
   const res = await request('POST', '/api/canvas/export', body);
   if (!res.ok) await failMutation('POST', '/api/canvas/export', res);
   const expected = body.format === 'docx'

@@ -851,14 +851,14 @@ def _handle_comment(args: dict, **kw) -> str:
         return _ok(task_id=tid, comment_id=cid)
 
 
-def _store_attachment(board, tid, filename, data, content_type) -> str:
+def _store_attachment(board, tid, filename, data, content_type, **extra) -> str:
     """Store via ``kanban_db.store_attachment_bytes`` (shared size cap, per-task
     dir, metadata row) so agent, dashboard, and CLI surfaces stay in lockstep."""
     with _board(board) as (kb, conn):
         att_id = kb.store_attachment_bytes(
             conn, tid, str(filename), data,
             content_type=content_type, uploaded_by="agent", board=board)
-        return _ok(task_id=tid, attachment_id=att_id, size=len(data))
+        return _ok(task_id=tid, attachment_id=att_id, size=len(data), **extra)
 
 
 @_kanban_handler("kanban_attach")
@@ -888,6 +888,8 @@ def _handle_attach(args: dict, **kw) -> str:
             allowed_xlsx = {"format", "rows", "sheets", "freeze_header", "bold_header", "allow_safe_formulas"}
             _check(set(office) <= allowed_xlsx and ("rows" in office) != ("sheets" in office),
                    "office xlsx requires format plus either rows or sheets")
+            _check(type(office.get("allow_safe_formulas", False)) is bool,
+                   "office allow_safe_formulas must be true or false")
             mime, extension = EXCEL_MIME, ".xlsx"
         else:
             raise _Reject("office format must be docx or xlsx")
@@ -899,6 +901,7 @@ def _handle_attach(args: dict, **kw) -> str:
                f"office filename must be a leaf name ending in {extension}")
         _check("content_type" not in args or args["content_type"] == mime,
                f"office content_type must be {mime}")
+        kept_as_text: list[str] = []
         if kind == "docx":
             data = create_docx(office["text"])
         elif "sheets" in office:
@@ -912,6 +915,7 @@ def _handle_attach(args: dict, **kw) -> str:
                 freeze_header=bool(office.get("freeze_header", True)),
                 bold_header=bool(office.get("bold_header", True)),
                 allow_safe_formulas=bool(office.get("allow_safe_formulas", False)),
+                kept_as_text=kept_as_text,
             )
         else:
             data = create_xlsx(
@@ -919,8 +923,11 @@ def _handle_attach(args: dict, **kw) -> str:
                 freeze_header=bool(office.get("freeze_header", False)),
                 bold_header=bool(office.get("bold_header", False)),
                 allow_safe_formulas=bool(office.get("allow_safe_formulas", False)),
+                kept_as_text=kept_as_text,
             )
-        return _store_attachment(args.get("board"), tid, filename, data, mime)
+        extra = {"formulas_kept_as_text": kept_as_text[:50],
+                 "formulas_kept_as_text_total": len(kept_as_text)} if kept_as_text else {}
+        return _store_attachment(args.get("board"), tid, filename, data, mime, **extra)
 
     content_b64 = _require_text(args, "content_base64")
     import base64

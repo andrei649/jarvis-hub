@@ -68,5 +68,5 @@ def test_explicit_safe_formula_review_returns_native_copy_and_categorized_refusa
         assert after.read("xl/worksheets/sheet1.xml") != before.read("xl/worksheets/sheet1.xml")
         assert b"<f>SUM(B2:B2)</f>" in after.read("xl/worksheets/sheet1.xml")
         assert b"keep" in after.read("xl/worksheets/sheet1.xml")
-    assert client.post(EDIT, json={**payload, "replacement": "=1+1"}).json()["reason"] == "unsupported_formula"
+    assert client.post(EDIT, json={**payload, "replacement": "=A1&B1"}).json()["reason"] == "unsupported_formula"
     assert client.post(EDIT, json={**payload, "kind": "docx"}).status_code == 422

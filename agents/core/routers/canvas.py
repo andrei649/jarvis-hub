@@ -93,6 +93,7 @@ class WordExport(BaseModel, extra="forbid"):
 class ExcelExport(BaseModel, extra="forbid"):
     format: Literal["xlsx"]
     rows: list[Annotated[list[str], Field(max_length=64)]] = Field(min_length=1, max_length=1001)
+    formulas: bool = False  # keep the cells inside the safe formula grammar as formulas
 
 
 class PptxExport(BaseModel, extra="forbid"):
@@ -140,7 +141,7 @@ async def canvas_export(request: Request):
             data = await asyncio.to_thread(create_pptx_from_markdown, body.text)
             mime, filename = PPTX_MIME, "Nerva slides.pptx"
         else:
-            data = await asyncio.to_thread(create_xlsx, body.rows)
+            data = await asyncio.to_thread(create_xlsx, body.rows, allow_safe_formulas=body.formulas)
             mime, filename = EXCEL_MIME, "Nerva table.xlsx"
     except ValueError:
         return nocache_json({"error": "This content exceeds the format limits or contains unsupported characters"}, 422)

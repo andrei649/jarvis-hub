@@ -1,9 +1,24 @@
 import React, { useRef, useState } from 'react';
 import { apiExportOffice } from './api/client';
+import { isSafeFormula } from './workshop-studio/formula';
 
-type OfficeExport = { format: 'docx'; text: string } | { format: 'xlsx'; rows: string[][] } | { format: 'pptx'; text: string };
+type OfficeExport = { format: 'docx'; text: string } | { format: 'xlsx'; rows: string[][]; formulas?: boolean } | { format: 'pptx'; text: string };
 
+/** A download button. A table with calculable formulas gets a second one that keeps them; the first writes plain text. */
 export function OfficeExportButton({ data, lang }: { data: OfficeExport; lang?: string }) {
+  if (data.format !== 'xlsx') return <DownloadButton data={data} lang={lang} />;
+  const written = data.rows.flat().filter(cell => cell.startsWith('='));
+  const kept = written.filter(cell => !isSafeFormula(cell, true)).length;
+  const ro = lang === 'ro';
+  return <>
+    <DownloadButton data={data} lang={lang} />
+    {written.length > kept && <>{' '}<DownloadButton data={{ ...data, formulas: true }} lang={lang} />
+      {kept > 0 && <small>{ro ? `Rămân text în ambele fișiere: ${kept} celule cu formule neacceptate.`
+        : `Stay text in both files: ${kept} ${kept === 1 ? 'cell with an unsupported formula' : 'cells with unsupported formulas'}.`}</small>}</>}
+  </>;
+}
+
+function DownloadButton({ data, lang }: { data: OfficeExport; lang?: string }) {
   const [failure, setFailure] = useState<'retry' | 'content' | null>(null);
   const [busy, setBusy] = useState(false);
   const pending = useRef(false);
@@ -12,7 +27,8 @@ export function OfficeExportButton({ data, lang }: { data: OfficeExport; lang?: 
     ? (ro ? 'Descarcă Word' : 'Download Word')
     : data.format === 'pptx'
       ? (ro ? 'Descarcă PowerPoint' : 'Download PowerPoint')
-      : (ro ? 'Descarcă Excel' : 'Download Excel');
+      : data.formulas ? (ro ? 'Descarcă Excel cu formule' : 'Download Excel with formulas')
+        : (ro ? 'Descarcă Excel' : 'Download Excel');
   const download = async () => {
     if (pending.current) return;
     pending.current = true;

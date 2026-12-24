@@ -1,0 +1,516 @@
+"""The spreadsheet formulas Nerva writes into a workbook, and their results.
+
+A formula is parsed by an allowlist and written back from the parsed form, so nothing that is
+not listed here can reach a formula cell: no strings, names, external links, DDE items or other
+functions. ``frontend/src/workshop-studio/formula.ts`` is the interface's copy of this grammar;
+``tests/fixtures/workbook_formula_vectors.json`` is checked on both sides, so change them together.
+"""
+from __future__ import annotations
+
+import math
+import re
+from collections.abc import Callable, Iterable, Iterator, Mapping
+from dataclasses import dataclass
+from decimal import ROUND_HALF_UP, Decimal
+
+MAX_FORMULA_CHARS = 1024
+MAX_FORMULA_DEPTH = 32
+MAX_COLUMN, MAX_ROW = 16_384, 1_048_576
+_MAX_CELL_READS = 1_000_000
+
+# Fewest and most arguments. The names in _RANGE_AT take a cell range at that position, the
+# names in _LISTS take ranges and values alike.
+_FUNCTIONS = {
+    "SUM": (1, 255), "AVERAGE": (1, 255), "MIN": (1, 255), "MAX": (1, 255), "MEDIAN": (1, 255),
+    "COUNT": (1, 255), "COUNTA": (1, 255), "ROUND": (1, 2), "ABS": (1, 1),
+    "RANK": (2, 3), "LARGE": (2, 2), "SMALL": (2, 2), "QUARTILE": (2, 2), "IRR": (1, 1),
+}
+_LISTS = {"SUM", "AVERAGE", "MIN", "MAX", "MEDIAN", "COUNT", "COUNTA"}
+_RANGE_AT = {"RANK": 1, "LARGE": 0, "SMALL": 0, "QUARTILE": 0, "IRR": 0}
+
+_SPACE = re.compile(r"[ \t\r\n]*")
+_CALL = re.compile(r"([A-Za-z]+)[ \t\r\n]*\(")
+_SHEET = re.compile(r"(?:'((?:[^'\[\]:\\/?*|\x00-\x1f]|'')+)'|([^\W\d][\w.]*))!")
+_CELL = r"(\$?)([A-Za-z]{1,3})(\$?)([1-9][0-9]{0,6})(?![\w.!(\[])"
+_REF = re.compile(_CELL)
+_RANGE_END = re.compile(r"[ \t\r\n]*:[ \t\r\n]*" + _CELL)
+_NUMBER = re.compile(r"((?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?)(?![\w.])")
+
+
+class FormulaError(ValueError):
+    """An error a spreadsheet shows in the cell, such as ``#DIV/0!``."""
+
+    @property
+    def code(self) -> str:
+        return str(self)
+
+
+class NotCalculated(Exception):
+    """The value is left for the spreadsheet app: a cycle, too much work, or text it converts."""
+
+
+class OpaqueText(str):
+    """A cell known to hold no number, whose content was not read."""
+
+
+@dataclass(frozen=True)
+class Number:
+    text: str
+
+
+@dataclass(frozen=True)
+class Reference:
+    """One cell, or a range when ``last`` is another cell. Cells are ``(column, row)`` from 1."""
+    sheet: str | None
+    text: str
+    first: tuple[int, int]
+    last: tuple[int, int]
+
+
+@dataclass(frozen=True)
+class Signed:
+    signs: str
+    value: Node
+
+
+@dataclass(frozen=True)
+class Group:
+    value: Node
+
+
+@dataclass(frozen=True)
+class Chain:
+    """Operators of one precedence, applied left to right (powers too, as in Excel)."""
+    first: Node
+    rest: tuple[tuple[str, Node], ...]
+
+
+@dataclass(frozen=True)
+class Call:
+    name: str
+    args: tuple[Node, ...]
+
+
+Node = Number | Reference | Signed | Group | Chain | Call
+Value = float | str | FormulaError | NotCalculated | None
+Cell = tuple[str, int, int]
+
+
+class _Parser:
+    def __init__(self, source: str) -> None:
+        self.source, self.at, self.depth = source, 0, 0
+        self.space()
+
+    def space(self) -> None:
+        self.at = _SPACE.match(self.source, self.at).end()
+
+    def take(self, pattern: re.Pattern[str]) -> re.Match[str] | None:
+        found = pattern.match(self.source, self.at)
+        if found:
+            self.at = found.end()
+            self.space()
+        return found
+
+    def one_of(self, chars: str) -> str:
+        char = self.source[self.at:self.at + 1]
+        if not char or char not in chars:
+            return ""
+        self.at += 1
+        self.space()
+        return char
+
+    def chain(self, operand: Callable[[], Node], operators: str) -> Node:
+        first = operand()
+        rest = []
+        while operator := self.one_of(operators):
+            rest.append((operator, operand()))
+        return Chain(first, tuple(rest)) if rest else first
+
+    def expression(self) -> Node:
+        self.depth += 1
+        if self.depth > MAX_FORMULA_DEPTH:
+            raise FormulaError("#LIMIT!")
+        node = self.chain(lambda: self.chain(lambda: self.chain(self.signed, "^"), "*/"), "+-")
+        self.depth -= 1
+        return node
+
+    def signed(self) -> Node:
+        signs = ""
+        while sign := self.one_of("+-"):
+            signs += sign
+        node = self.primary()
+        return Signed(signs, node) if signs else node
+
+    def primary(self) -> Node:
+        if self.one_of("("):
+            inner = self.expression()
+            self.close()
+            return Group(inner)
+        if call := self.take(_CALL):
+            return self.call(call.group(1).upper())
+        if node := self.reference():
+            if node.first != node.last or ":" in node.text:
+                raise FormulaError("#FORMULA!")  # a range is only a function's argument
+            return node
+        if number := self.take(_NUMBER):
+            return _number(number.group(1))
+        raise FormulaError("#NAME?" if self.source[self.at:self.at + 1].isalpha() else "#FORMULA!")
+
+    def close(self) -> None:
+        if not self.one_of(")"):
+            raise FormulaError("#FORMULA!")
+
+    def call(self, name: str) -> Node:
+        if name not in _FUNCTIONS:
+            raise FormulaError("#NAME?")
+        fewest, most = _FUNCTIONS[name]
+        args: list[Node] = []
+        while True:
+            start = self.at
+            range_at = _RANGE_AT.get(name)
+            node = self.reference() if name in _LISTS or range_at == len(args) else None
+            if node is not None and self.source[self.at:self.at + 1] not in (",", ")"):
+                self.at, node = start, None  # the start of a longer expression
+            if node is None:
+                if range_at == len(args):
+                    raise FormulaError("#FORMULA!")
+                node = self.expression()
+            args.append(node)
+            if not self.one_of(","):
+                break
+        self.close()
+        if not fewest <= len(args) <= most:
+            raise FormulaError("#FORMULA!")
+        if name == "ROUND" and len(args) == 1:
+            args.append(Number("0"))  # Excel requires the digits
+        return Call(name, tuple(args))
+
+    def reference(self) -> Reference | None:
+        start = self.at
+        sheet = _SHEET.match(self.source, self.at)
+        if sheet:
+            self.at = sheet.end()
+        first = _REF.match(self.source, self.at)
+        if first is None:
+            self.at = start
+            return None
+        self.at = first.end()
+        last = _RANGE_END.match(self.source, self.at)
+        if last:
+            self.at = last.end()
+        text = _cell_text(first) + (":" + _cell_text(last) if last else "")
+        node = Reference(
+            (sheet.group(1).replace("''", "'") if sheet.group(1) else sheet.group(2)) if sheet else None,
+            text, _position(first), _position(last or first))
+        self.space()
+        return node
+
+
+def _cell_text(match: re.Match[str]) -> str:
+    return "".join(match.groups()).upper()
+
+
+def _position(match: re.Match[str]) -> tuple[int, int]:
+    column = 0
+    for letter in match.group(2).upper():
+        column = column * 26 + ord(letter) - 64
+    row = int(match.group(4))
+    if column > MAX_COLUMN or row > MAX_ROW:
+        raise FormulaError("#NAME?")
+    return column, row
+
+
+def _number(text: str) -> Number:
+    if not math.isfinite(float(text)):
+        raise FormulaError("#NUM!")
+    mantissa, _e, exponent = text.lower().partition("e")
+    whole, _dot, fraction = mantissa.partition(".")
+    return Number((whole.lstrip("0") or "0") + ("." + fraction if fraction else "")
+                  + (f"E{int(exponent):+d}" if exponent else ""))
+
+
+def parse_formula(text: str) -> Node:
+    """The parsed ``=...`` text; FormulaError when it is outside the grammar."""
+    if not text.startswith("="):
+        raise FormulaError("#FORMULA!")
+    if len(text) > MAX_FORMULA_CHARS:
+        raise FormulaError("#LIMIT!")
+    parser = _Parser(text[1:])
+    node = parser.expression()
+    if parser.at != len(parser.source):
+        raise FormulaError("#FORMULA!")
+    return node
+
+
+def sheet_index(titles: Iterable[str]) -> dict[str, str]:
+    """Sheet names as a formula may spell them (any letter case) -> the workbook's own title."""
+    return {title.lower(): title for title in titles}
+
+
+def bind_sheets(node: Node, sheets: Mapping[str, str]) -> Node:
+    """*node* with each sheet named as the workbook names it; FormulaError for an unknown one."""
+    if isinstance(node, Reference):
+        if node.sheet is None:
+            return node
+        title = sheets.get(node.sheet.lower())
+        if title is None:
+            raise FormulaError("#REF!")
+        return Reference(title, node.text, node.first, node.last)
+    if isinstance(node, Signed):
+        return Signed(node.signs, bind_sheets(node.value, sheets))
+    if isinstance(node, Group):
+        return Group(bind_sheets(node.value, sheets))
+    if isinstance(node, Chain):
+        return Chain(bind_sheets(node.first, sheets),
+                     tuple((op, bind_sheets(item, sheets)) for op, item in node.rest))
+    if isinstance(node, Call):
+        return Call(node.name, tuple(bind_sheets(arg, sheets) for arg in node.args))
+    return node
+
+
+def formula_text(node: Node) -> str:
+    """The text written into the formula cell, without the leading ``=``."""
+    if isinstance(node, Number):
+        return node.text
+    if isinstance(node, Reference):
+        return node.text if node.sheet is None else "'" + node.sheet.replace("'", "''") + "'!" + node.text
+    if isinstance(node, Signed):
+        return node.signs + formula_text(node.value)
+    if isinstance(node, Group):
+        return f"({formula_text(node.value)})"
+    if isinstance(node, Chain):
+        return formula_text(node.first) + "".join(op + formula_text(item) for op, item in node.rest)
+    return f"{node.name}({','.join(map(formula_text, node.args))})"
+
+
+def _references(node: Node) -> Iterator[Reference]:
+    if isinstance(node, Reference):
+        yield node
+    elif isinstance(node, Signed | Group):
+        yield from _references(node.value)
+    elif isinstance(node, Chain):
+        yield from _references(node.first)
+        for _op, item in node.rest:
+            yield from _references(item)
+    elif isinstance(node, Call):
+        for arg in node.args:
+            yield from _references(arg)
+
+
+# ── Results ──────────────────────────────────────────────────────────────────────────
+
+def _finite(value: float) -> float:
+    if not math.isfinite(value):
+        raise FormulaError("#NUM!")
+    return value + 0.0  # no minus zero
+
+
+def _add(left: float, right: float) -> float:
+    total = left + right
+    # Excel shows 0 when a sum cancels out to rounding noise, so a balance check reads 0.
+    return 0.0 if abs(total) < 2 ** -48 * max(abs(left), abs(right)) else total
+
+
+def _power(base: float, exponent: float) -> float:
+    if base == 0 and exponent <= 0:
+        raise FormulaError("#NUM!" if exponent == 0 else "#DIV/0!")
+    try:
+        result = base ** exponent
+    except OverflowError:
+        raise FormulaError("#NUM!") from None
+    if isinstance(result, complex):
+        raise FormulaError("#NUM!")
+    return result
+
+
+def _round(value: float, digits: float) -> float:
+    places = max(-400, min(400, int(digits)))
+    # Half away from zero on the 15 digits a spreadsheet keeps, so 1.005 rounds to 1.01.
+    shifted = Decimal(f"{abs(value):.14e}").scaleb(places)
+    if shifted.adjusted() >= 15:
+        return value
+    return math.copysign(float(shifted.quantize(Decimal(1), ROUND_HALF_UP).scaleb(-places)), value)
+
+
+def _irr(flows: list[float]) -> float:
+    if not any(flow > 0 for flow in flows) or not any(flow < 0 for flow in flows):
+        raise FormulaError("#NUM!")
+    rate = 0.1  # Excel's own first guess
+    try:
+        for _attempt in range(100):
+            value = sum(flow / (1 + rate) ** year for year, flow in enumerate(flows))
+            slope = -sum(year * flow / (1 + rate) ** (year + 1) for year, flow in enumerate(flows))
+            following = rate - value / slope
+            if following <= -1:
+                following = (rate - 1) / 2
+            if abs(following - rate) < 1e-12:
+                return following
+            rate = following
+    except (OverflowError, ZeroDivisionError):
+        pass  # no rate found: the error below
+    raise FormulaError("#NUM!")
+
+
+def _statistic(name: str, numbers: list[float]) -> float:
+    if name == "SUM":
+        total = 0.0
+        for number in numbers:
+            total = _add(total, number)
+        return total
+    if not numbers:
+        if name in ("MIN", "MAX"):
+            return 0.0
+        raise FormulaError("#DIV/0!" if name == "AVERAGE" else "#NUM!")
+    if name == "AVERAGE":
+        return _statistic("SUM", numbers) / len(numbers)
+    if name == "MEDIAN":
+        return _quartile(numbers, 2)
+    return min(numbers) if name == "MIN" else max(numbers)
+
+
+def _quartile(numbers: list[float], quart: float) -> float:
+    if not numbers or not 0 <= int(quart) <= 4:
+        raise FormulaError("#NUM!")
+    ordered = sorted(numbers)
+    whole, part = divmod((len(ordered) - 1) * int(quart), 4)
+    low = ordered[whole]
+    return low + (ordered[whole + 1] - low) * part / 4 if part else low
+
+
+class _Workbook:
+    def __init__(self, cells: Mapping[Cell, Value], formulas: Mapping[Cell, Node]) -> None:
+        self.cells, self.formulas = cells, formulas
+        self.results: dict[Cell, Value] = {}
+        self.reads = 0
+        self.extent: dict[str, tuple[int, int]] = {}
+        for sheet, column, row in [*cells, *formulas]:
+            width, height = self.extent.get(sheet, (0, 0))
+            self.extent[sheet] = (max(width, column), max(height, row))
+
+    def keys(self, reference: Reference, home: str) -> Iterator[Cell]:
+        """The cells of *reference* that lie within the used part of its sheet."""
+        sheet = reference.sheet or home
+        width, height = self.extent.get(sheet, (0, 0))
+        (c0, r0), (c1, r1) = reference.first, reference.last
+        columns = range(min(c0, c1), min(max(c0, c1), width) + 1)
+        rows = range(min(r0, r1), min(max(r0, r1), height) + 1)
+        self.reads += len(columns) * len(rows)
+        if self.reads > _MAX_CELL_READS:
+            raise NotCalculated
+        return ((sheet, column, row) for row in rows for column in columns)
+
+    def read(self, key: Cell) -> float | str | None:
+        value = self.results.get(key, NotCalculated()) if key in self.formulas else self.cells.get(key)
+        if isinstance(value, FormulaError | NotCalculated):
+            raise type(value)(*value.args)
+        return value
+
+    def values(self, reference: Reference, home: str) -> list[float | str | None]:
+        return [self.read(key) for key in self.keys(reference, home)]
+
+    def cell(self, reference: Reference, home: str) -> float | str | None:
+        return next(iter(self.values(reference, home)), None)
+
+    def number(self, node: Node, home: str) -> float:
+        if isinstance(node, Number):
+            return float(node.text)
+        if isinstance(node, Reference):
+            value = self.cell(node, home)
+            if isinstance(value, str):
+                # Excel converts text such as "10%" or a date here; leave that to it.
+                if isinstance(value, OpaqueText) or any(char.isdigit() for char in value):
+                    raise NotCalculated
+                raise FormulaError("#VALUE!")
+            return value or 0.0
+        if isinstance(node, Signed):
+            value = self.number(node.value, home)
+            return -value if node.signs.count("-") % 2 else value
+        if isinstance(node, Group):
+            return self.number(node.value, home)
+        if isinstance(node, Call):
+            return _finite(self.call(node, home))
+        total = self.number(node.first, home)
+        for operator, item in node.rest:
+            value = self.number(item, home)
+            if operator == "/" and value == 0:
+                raise FormulaError("#DIV/0!")
+            total = _finite(_add(total, value) if operator == "+" else _add(total, -value) if operator == "-"
+                            else total * value if operator == "*" else total / value if operator == "/"
+                            else _power(total, value))
+        return total
+
+    def call(self, node: Call, home: str) -> float:
+        name, args = node.name, node.args
+        if name in _LISTS:
+            numbers: list[float] = []
+            filled = 0
+            for arg in args:
+                if isinstance(arg, Reference):
+                    found = [value for value in self.values(arg, home) if value is not None]
+                    filled += len(found)
+                    numbers += [value for value in found if not isinstance(value, str)]
+                else:
+                    filled += 1
+                    numbers.append(self.number(arg, home))
+            if name in ("COUNT", "COUNTA"):
+                return float(filled if name == "COUNTA" else len(numbers))
+            return _statistic(name, numbers)
+        at = _RANGE_AT.get(name)
+        if at is None:
+            value = self.number(args[0], home)
+            return abs(value) if name == "ABS" else _round(value, self.number(args[1], home))
+        given = [self.number(arg, home) for index, arg in enumerate(args) if index != at]
+        table = [value for value in self.values(args[at], home) if value is not None and not isinstance(value, str)]
+        if name == "IRR":
+            return _irr(table)
+        if name == "QUARTILE":
+            return _quartile(table, given[0])
+        if name == "RANK":
+            if given[0] not in table:
+                raise FormulaError("#N/A")
+            ascending = len(given) > 1 and given[1] != 0
+            return 1.0 + sum(value < given[0] if ascending else value > given[0] for value in table)
+        if given[0] != int(given[0]) or not 1 <= given[0] <= len(table):
+            raise FormulaError("#NUM!")
+        return sorted(table, reverse=name == "LARGE")[int(given[0]) - 1]
+
+    def result(self, key: Cell) -> Value:
+        node = self.formulas[key]
+        try:
+            if isinstance(node, Reference):  # a link shows what the other cell shows
+                value = self.cell(node, key[0])
+                if isinstance(value, OpaqueText):
+                    raise NotCalculated
+                return 0.0 if value is None else value
+            return self.number(node, key[0])
+        except (FormulaError, NotCalculated) as unavailable:
+            return unavailable.with_traceback(None)
+
+    def waiting(self, key: Cell) -> list[Cell]:
+        """The formula cells *key* reads that have no result yet."""
+        try:
+            return [cell for reference in _references(self.formulas[key])
+                    for cell in self.keys(reference, key[0])
+                    if cell in self.formulas and cell not in self.results]
+        except NotCalculated:
+            return []
+
+
+def calculate(cells: Mapping[Cell, Value], formulas: Mapping[Cell, Node]) -> dict[Cell, Value]:
+    """The value of every formula cell; ``NotCalculated`` where a spreadsheet app has to work it out."""
+    book = _Workbook(cells, formulas)
+    for start in formulas:
+        # An explicit stack: a rollforward may link a thousand rows, each to the one above.
+        stack, path = [start], set()
+        while stack:
+            key = stack[-1]
+            if key in book.results:
+                stack.pop()
+            elif key in path:  # everything it reads has a result, or reads it back
+                book.results[key] = book.result(key)
+                path.discard(key)
+                stack.pop()
+            else:
+                path.add(key)
+                stack += [cell for cell in book.waiting(key) if cell not in path]
+    return book.results
