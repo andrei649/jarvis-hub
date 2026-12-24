@@ -25,6 +25,15 @@ Check the output after each command and stop on a mismatch. Leave overwrite prot
 
 The desktop upload path accepts encrypted archives with a matching key up to 512 MiB. Encryption and decryption hold about 32 MiB of the archive at a time (an encrypted archive made by an older version is read whole). A live desktop restore requires approval and applies on a subsequent startup. It keeps current credentials and hooks by default. Offline extraction can include the archived copies.
 
+## Restore a profile while its hub is stopped
+
+`nerva -p NAME backup restore ARCHIVE_NAME --confirm RESTORE` restores that profile in place when its hub does not run. The archive must be in the profile's own `backups` folder, as `nerva -p NAME backup list` shows it. The default install and the other profiles do not change. The command first saves a rollback point and prints its name, and it keeps the profile's hub from starting until it is done. Files that the archive does not hold stay where they are. Stop the profile's headless runtime too: if it does not let go of the profile, the restore is put off until the next start of the hub.
+
+With the hub running, the same command asks it for an approval instead. In these cases the command changes nothing and says what to do:
+
+- Another program holds the profile's `hub.lock`, and no hub of that profile answers. Stop that program.
+- `hub.endpoint.json` is still in the profile's folder, but it leads to no running hub of that profile. A crash leaves it behind, and so does copying the folder of a running profile. If no hub runs on that profile, delete the file that the message names and run the command again.
+
 ## Repair chat search offline
 
 Use this when an older conversation opens but search misses its words. The saved conversations and the search database are separate. A verified **full** backup lets you rehearse on a copy. Quick database backups can omit the conversation files.

@@ -85,6 +85,11 @@ class StreamTooLarge(HubUnavailable):
     """An event past what this client reads: asking for it again would end the same way."""
 
 
+class ProfileHubNotFound(HubError):
+    """No hub was found that runs the selected named profile. This alone does not mean that
+    none runs: its address record may be missing, stale or another run's."""
+
+
 #: Bind addresses that mean "every interface" — a hub bound there is dialled over
 #: loopback (connecting *to* 0.0.0.0 fails on Windows; ``http://:::8080`` is no URL).
 WILDCARD_HOSTS = frozenset({"0.0.0.0", "::", "[::]"})  # nosec B104 — compared against, never bound
@@ -219,19 +224,20 @@ class HubClient:
         selected = (env.get("JARVIS_PROFILE") or "").strip()
         run = None
         if selected:
-            if selected == "default":
-                run = "default"
-            else:
+            named = selected != "default"
+            recorded = named and not (env.get("NERVA_HUB_URL") or "").strip()    # the address is in the record
+            if not recorded and (not is_loopback_url(url) or urllib.parse.urlsplit(url).username is not None):
+                raise HubError(409, "Local profile selection requires a loopback hub. For a remote "
+                               "hub, select its URL without a local profile.")
+            run = "default"
+            if named:
                 try:
                     port, run = profile_endpoint.read(env)
                 except (OSError, RuntimeError, ValueError):
-                    raise HubError(409, "No usable local profile endpoint. Start the selected profile "
-                                   "with nerva profile start NAME --port PORT.") from None
-                if not (env.get("NERVA_HUB_URL") or "").strip():
+                    raise ProfileHubNotFound(409, "No usable local profile endpoint. Start the selected profile "
+                                             "with nerva profile start NAME --port PORT.") from None
+                if recorded:
                     url = f"http://127.0.0.1:{port}"
-            if not is_loopback_url(url) or urllib.parse.urlsplit(url).username is not None:
-                raise HubError(409, "Local profile selection requires a loopback hub. For a remote "
-                               "hub, select its URL without a local profile.")
         client = cls(
             url,
             admin_token=(env.get("JARVIS_ADMIN_TOKEN") or "").strip(),
@@ -260,8 +266,8 @@ class HubClient:
                                            headers={header: "probe", "Cache-Control": "no-cache"})
             with dial(probe, timeout=min(timeout, 5.0)) as response:
                 if response.headers.get(header) != self._profile_run:
-                    raise HubError(409, "The hub does not match the selected profile. Check "
-                                   "NERVA_HUB_URL and restart the intended profile with this version.")
+                    raise ProfileHubNotFound(409, "The hub does not match the selected profile. Check "
+                                             "NERVA_HUB_URL and restart the intended profile with this version.")
             request.add_header(header, self._profile_run)
         return dial(request, timeout=timeout)
 

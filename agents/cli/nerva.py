@@ -19,6 +19,7 @@ import sys
 import time
 import uuid
 from collections.abc import Callable, Mapping
+from contextlib import ExitStack
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
@@ -28,7 +29,14 @@ from agents.core import profile_endpoint
 from agents.core.extensions.manifest import MAX_DECLARATIONS
 
 from . import service_install, skill_sources
-from .client import HubClient, HubError, HubUnavailable, hub_url, is_loopback_url
+from .client import (
+    HubClient,
+    HubError,
+    HubUnavailable,
+    ProfileHubNotFound,
+    hub_url,
+    is_loopback_url,
+)
 from .custom_endpoints import run as cmd_custom_provider
 from .mcp_catalog import run as cmd_mcp
 from .model_picker import run as cmd_model
@@ -4741,12 +4749,13 @@ def cmd_backup(ns: argparse.Namespace, ctx: Context) -> int:
     irreversible tier: with a hub running it is a ``backup.restore`` approval card the
     hub applies by restarting itself, and with none running it needs RESTORE typed."""
     from agents.core import backup as bk
+    from agents.core.env_alias import normalized
     from agents.core.paths import data_root
 
     # The hub's keys may live only in its .env; a shell does not have them (H253).
     for problem in bk.load_hub_keys():
         ctx.err.write(f"{problem}\n")
-    root = data_root(ctx.environ)
+    root = data_root(normalized(ctx.environ))      # the profile the client selects, in either spelling
     out = bk.default_backup_dir(root)
     if ns.action == "create":
         try:
@@ -4844,11 +4853,45 @@ def cmd_backup(ns: argparse.Namespace, ctx: Context) -> int:
     return _backup_restore(ns, ctx, bk, root)
 
 
+def _profile_in_use(ctx: Context, name: str) -> str:
+    return (f"not restored: the {name} profile is in use, usually by its hub, and no hub of that "
+            f"profile answered the request for an approval. Stop it, then run this again"
+            + (". Or correct NERVA_HUB_URL, which is set" if (ctx.environ.get("NERVA_HUB_URL") or "").strip()
+               else "") + "\n")
+
+
+def _not_a_stopped_profile(ctx: Context, name: str, root: Path) -> str | None:
+    """Why the named profile at *root*, for which no hub was found, still cannot be taken for a
+    stopped one; None when it can. A hub that ends well removes its address record, so without
+    the record and with the lock free no hub runs. The lock decides, not the number in it: a
+    stopped hub leaves its number, and another program may have it now."""
+    from agents.core import install_identity
+
+    if install_identity.hub_lock_taken(root):
+        return _profile_in_use(ctx, name)
+    record = root / profile_endpoint.FILE
+    if os.path.lexists(record):
+        return (f"not restored: the address record of the {name} profile leads to no running hub of that "
+                f"profile, as after a crash or in a copied folder: {record}\n"
+                f"If no hub runs on this profile, delete that file and run this again\n")
+    return None
+
+
 def _backup_restore(ns: argparse.Namespace, ctx: Context, bk: Any, root: Path) -> int:
+    from agents.core.env_alias import normalized
+    from agents.core.paths import profile_name
+
+    profile = profile_name(normalized(ctx.environ))
     try:
         reply = ctx.client().post("/api/admin/backup/restore", {"name": ns.name})
-    except HubUnavailable:
+    except (HubUnavailable, ProfileHubNotFound) as exc:
+        if profile is None and isinstance(exc, ProfileHubNotFound):
+            raise                     # -p default, and another profile's hub is at its address
         reply = None
+        refused = _not_a_stopped_profile(ctx, profile, root) if profile else None
+        if refused:
+            ctx.err.write(refused)
+            return EXIT_FAILED
     if reply is not None:
         task_id = (reply or {}).get("pending") if isinstance(reply, Mapping) else None
         if type(task_id) is not int:
@@ -4885,6 +4928,25 @@ def _backup_restore(ns: argparse.Namespace, ctx: Context, bk: Any, root: Path) -
             ctx.err.write(f"not restored: backup.restore is {tier} — no hub is running to queue it for "
                           f"approval, so rerun with --confirm {_RESTORE_WORD} to restore in place now\n")
             return EXIT_USAGE
+    if profile is None or not root.is_dir():       # without a folder there is no archive in it either
+        return _restore_in_place(ns, ctx, bk, root, "python serve.py")
+    from agents.core import install_identity
+
+    # Held until the restore is done: a hub that starts meanwhile is refused.
+    with ExitStack() as held:
+        try:
+            held.enter_context(install_identity.exclusive_root(root))
+        except install_identity.HubAlreadyRunning:
+            ctx.err.write(_profile_in_use(ctx, profile))
+            return EXIT_FAILED
+        except (OSError, RuntimeError) as exc:
+            ctx.err.write(f"not restored: the {profile} profile could not be locked ({exc})\n")
+            return EXIT_FAILED
+        return _restore_in_place(ns, ctx, bk, root, f"nerva profile start {profile} --port PORT")
+
+
+def _restore_in_place(ns: argparse.Namespace, ctx: Context, bk: Any, root: Path, start: str) -> int:
+    """Restore over *root* now, with no hub on it. *start* is how its hub is started."""
     try:
         staged = bk.stage_restore(ns.name, source_root=str(root), requested_by="nerva-cli")
     except FileNotFoundError:
@@ -4905,7 +4967,7 @@ def _backup_restore(ns: argparse.Namespace, ctx: Context, bk: Any, root: Path) -
                 + ("" if result.get("ok") else f"; the drill found a problem: {result.get('problem')}"))
     elif result.get("status") == "deferred":
         ctx.say(f"staged {staged['name']}, deferred: {result['reason']} — it is applied at the next "
-                f"hub start (python serve.py) once no other process has the data root open, unless "
+                f"hub start ({start}) once no other process has the data root open, unless "
                 f"it expires first ({staged.get('expires_at')}); `nerva backup cancel` withdraws it")
     else:
         ctx.err.write(f"restore of {ns.name} failed ({result.get('reason')}): {result.get('detail', '')}\n")

@@ -613,7 +613,7 @@ Why this is yours: the copy holds your private conversations. Agents work only o
    Get-ChildItem "$data\imports", "$data\skills"
    ```
    The new files must be listed. Skills wait for your review. The persona is only a preview file. Imported facts cannot be approved from any screen until an agent adds that.
-7. Start the profile with `python scripts/nerva.py profile start trial --port 8130`, open **Work**, then **Sessions**, and read both conversations. Then go back. Leave the hub running and use another window, because restoring a named profile whose hub is stopped fails today with `No usable local profile endpoint`:
+7. Start the profile with `python scripts/nerva.py profile start trial --port 8130`, open **Work**, then **Sessions**, and read both conversations. Then go back. With the hub running, as here, the restore is an approval that you accept in another window. With the hub stopped, `python scripts/nerva.py -p trial backup restore ARCHIVE_NAME --confirm RESTORE` restores at once and you can skip the approval and the restart below:
    ```powershell
    python scripts/nerva.py -p trial backup restore ARCHIVE_NAME
    python scripts/nerva.py -p trial approvals accept NUMBER_IT_PRINTED
