@@ -36,7 +36,8 @@ _WAIT = "Your settings may be right. Try again later, or check the server itself
 
 #: reason (or the detail under it) → (class, what happened, what to do).
 _WORDS: dict[str, tuple[str, str, str]] = {
-    "unauthorized": (AUTH, "The server refused the sign-in or the key.", "Sign in again, or type the key again."),
+    "unauthorized": (AUTH, "The server refused the sign-in or the key.", "Sign in again, or type the key again, then connect again."),
+    "access_denied": (AUTH, "The server denied access.", "Check what this account or key may do, then connect again."),
     "oauth_required": (AUTH, "This server needs a sign-in.", "Sign in, then connect."),
     "reauth_required": (AUTH, "The sign-in expired and could not be renewed.", _SIGN_IN),
     "refresh_failed": (AUTH, "The sign-in could not be renewed.", "Try again; if it stays, sign in again."),
@@ -112,7 +113,7 @@ _BUSY = frozenset({408, 425, 429})
 def _status_words(status: int) -> tuple[str, str, str]:
     if status in (401, 403, 407):
         return (AUTH, f"The server refused the sign-in or the key (HTTP {status}).",
-                "Sign in again, or check what the key may do.")
+                "Sign in again, or check what the key may do, then connect again.")
     if status in _BUSY or status >= 500:
         return OUTAGE, f"The server is there but cannot serve now (HTTP {status}).", _WAIT
     if 300 <= status < 400:
@@ -169,6 +170,15 @@ def failure_of(srv: Any) -> dict | None:
     detail = getattr(health, "detail", None)
     unset = unset_secrets(srv) if (detail or "").startswith("exited") else None
     return explain(health.last_error, detail, unset=unset)
+
+
+def last_failure(srv: Any) -> dict | None:
+    """The newest failure on record with its time (D08), also of a server that works again;
+    None: nothing failed since the hub started. In memory only, like the log it is read from."""
+    for row in reversed(list(srv.health.history)):
+        if row["reason"]:
+            return {**(explain(row["reason"], row["detail"] or None) or {}), "at": row["at"]}
+    return None
 
 
 # ── the server's own output, masked ──────────────────────────────────────────

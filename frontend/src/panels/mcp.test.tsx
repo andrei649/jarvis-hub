@@ -106,6 +106,52 @@ describe('MCP panel', () => {
     expect(await line('own')).not.toContain('import');
   });
 
+  it('shows beside each server where it is from, its scopes, account, health, price and revocation (D08)', async () => {
+    const at = 1_700_000_000;
+    const wait = { class: 'outage', reason: 'handshake_failed', detail: 'http_status:503', message: 'The server is there but cannot serve now (HTTP 503).', fix: 'Try again later.', at };
+    const denied = { class: 'auth', reason: 'access_denied', detail: 'http_status:403', message: 'The server refused the sign-in or the key (HTTP 403).', fix: 'Check what the key may do, then connect again.' };
+    const row = { transport: 'streamable-http', url: 'https://mcp.example.test/mcp', tools: [], secrets: [], auth: 'none', origin: {}, last_failure: null, failure: null };
+    const oauth = { signed_in: true, as_host: 'auth.example.test', scope: 'read write:issues', account: 'owner@example.test' };
+    const servers = [
+      { ...row, name: 'healthy', auth: 'oauth', connected: true, health: { state: 'connected', connect_ms: 12.4 }, last_failure: wait,
+        origin: { kind: 'catalog', catalog: 'linear', commit: '9c0560f8e6aa' + '1'.repeat(28) }, oauth, options: { max_chat_spend_usd: 2 },
+        tools: [{ name: 'a', cost_usd: 0.25 }, { name: 'b', cost_usd: 0.01 }, { name: 'c', cost_usd: null }] },
+      { ...row, name: 'out', auth: 'oauth', connected: false, health: { state: 'disconnected' }, origin: { kind: 'link', catalog: null, commit: null },
+        oauth: { signed_in: false, scope: 'read', account: 'gone@example.test' } },
+      { ...row, name: 'failing', auth: 'api_key', secrets: [{ name: 'API_KEY', set: true }], connected: false,
+        health: { state: 'refused', last_error: 'access_denied', next_retry_in_s: null }, failure: denied, last_failure: { ...denied, at } },
+      { ...row, name: 'quiet', auth: 'oauth', connected: true, oauth: { signed_in: true, scope: null, account: null }, origin: { kind: 'edited', catalog: null, from: 'linear' },
+        tools: [{ name: 'a', cost_usd: 0 }] },
+      { ...row, name: 'plain', transport: 'stdio', url: null, command: 'plain', connected: false, conversation_only: true },
+    ];
+    hub((url, method) => (url.endsWith('/api/admin/mcp') ? { status: 200, body: { servers } } : base(url, method)));
+    render(<McpPanel />);
+    await screen.findByText('healthy', { selector: 'b' });
+    const facts = (name) => {
+      const list = screen.getByLabelText(`about ${name}`);
+      return Object.fromEntries([...list.querySelectorAll('dt')].map((dt) => [dt.textContent, dt.nextElementSibling.textContent]));
+    };
+    const healthy = facts('healthy');
+    expect(Object.keys(healthy)).toEqual(['Origin', 'Scopes', 'Account', 'Health', 'Price', 'Revoke']);
+    expect(healthy.Origin).toBe('catalog entry linear, pinned at commit 9c0560f8e6aa');
+    expect(healthy.Scopes).toBe('read write:issues');
+    expect(healthy.Account).toBe('owner@example.test, signed in at auth.example.test');
+    expect(healthy.Health).toBe(`connected in 12 ms · last failure ${new Date(at * 1000).toLocaleString()}: The server is there but cannot serve now (HTTP 503). (http_status:503)`);
+    expect(healthy.Price).toBe('$0.01 to $0.25 per call · 1 of 3 tools has no price set · at most $2.00 in one chat');
+    expect(facts('out')).toMatchObject({ Origin: 'a link, not the reviewed catalog', Scopes: 'none: not signed in', Account: 'not signed in',
+      Health: 'not connected · no failure on record since the hub started', Price: 'unknown: no tools listed' });
+    expect(screen.queryByText(/gone@example/)).toBeNull();
+    const failing = facts('failing');
+    expect(failing).toMatchObject({ Origin: 'added by the owner', Scopes: 'not reported: they were set where the key was issued', Account: 'not reported' });
+    expect(failing.Health).toMatch(/^not connected.*sign-in problem.*HTTP 403.*then connect again.*\(http_status:403\).*not tried again until you connect it/);
+    expect(facts('quiet')).toMatchObject({ Origin: 'edited here to another target; first installed from catalog entry linear', Scopes: 'not reported', Account: 'not reported', Price: 'free' });
+    expect(facts('plain')).toMatchObject({ Origin: 'handed over by an editor for one conversation', Scopes: 'none: no sign-in', Account: 'none: no sign-in',
+      Revoke: 'ends with its conversation; disconnect or remove it to end it now' });
+    // The revoke button is where the other facts are, and it opens the confirmation.
+    fireEvent.click(within(screen.getByLabelText('about failing')).getByRole('button', { name: 'revoke access of failing' }));
+    expect(screen.getByRole('region', { name: 'revoke failing' })).toBeTruthy();
+  });
+
   it('shows the server policy and unknown price, then drops removed tools on reload', async () => {
     const server = { name: 'demo', connected: true, trust: 'read-only', conversation_only: true, tools: [
       { name: 'lookup', read_only: true, description: 'Read one row' },

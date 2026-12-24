@@ -51,12 +51,19 @@ from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urlencode, urlsplit, urlunsplit
 
+from agents.core.mcp.resources import clean_text
+
 logger = logging.getLogger("jarvis.mcp.oauth_client")
 
 FLOW_TTL = 300
 MAX_PENDING = 8
 REFRESH_MARGIN = 60
 MAX_METADATA_BYTES = 256 * 1024
+MAX_SCOPE_CHARS = 4096
+MAX_ID_TOKEN_CHARS = 64 * 1024
+#: RFC 6749 §5.2: what an authorization server answers when it will not renew this sign-in.
+_RENEWAL_REFUSED = frozenset({"invalid_request", "invalid_client", "unauthorized_client",
+                              "unsupported_grant_type", "invalid_scope"})
 TOKEN_PREFIX = "mcp.oauth."  # nosec B105 - a secret-store name prefix, not a secret
 HUB_CALLBACK_PATH = "/api/oauth/mcp/callback"
 COOKIE_PREFIX = "nerva_mcp_oauth_"
@@ -694,9 +701,38 @@ async def _redeem(flow: Flow, code: str, error: str | None, iss: str | None) -> 
     finally:
         await client.close()
     _save_tokens(flow, status, body)
-    return {"server": flow.server, "issuer": flow.issuer, "scope": body.get("scope") or flow.scope,
+    return {"server": flow.server, "issuer": flow.issuer, "scope": _scope_of(body) or flow.scope,
             "expires_at": _read_json(flow.server, "meta").get("expires_at"),
             "refreshable": bool(body.get("refresh_token")), "relay": flow.relay}
+
+
+def _scope_of(body: dict) -> str | None:
+    """The granted scopes a token answer names; None when it names none (RFC 6749 §5.1: then
+    they are the ones asked for)."""
+    scope = body.get("scope")
+    return " ".join(clean_text(scope).split())[:MAX_SCOPE_CHARS] or None if isinstance(scope, str) else None
+
+
+def _account_of(body: dict, *, issuer: str, client_id: str) -> str | None:
+    """D08 — whose account was signed in to, as the ``id_token`` beside the access token names it,
+    or None. It came straight from the token endpoint over TLS, which stands in for checking its
+    signature (OpenID Connect Core §3.1.3.7); one of another issuer or client is not read. Shown to
+    the owner, never used to decide anything."""
+    parts = str(body.get("id_token") or "")[:MAX_ID_TOKEN_CHARS].split(".")
+    if len(parts) != 3:
+        return None
+    try:
+        claims = json.loads(base64.urlsafe_b64decode(parts[1] + "=" * (-len(parts[1]) % 4)))
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(claims, dict) or str(claims.get("iss") or "").rstrip("/") != issuer.rstrip("/"):
+        return None
+    aud = claims.get("aud")
+    if client_id not in (aud if isinstance(aud, list) else [aud]):
+        return None
+    names = (clean_text(claims[k]).strip()[:120] for k in ("email", "preferred_username", "name", "sub")
+             if isinstance(claims.get(k), str))
+    return next((name for name in names if name), None)
 
 
 def _save_tokens(flow: Flow, status: int, body: dict) -> None:
@@ -719,7 +755,8 @@ def _save_tokens(flow: Flow, status: int, body: dict) -> None:
         "issuer": flow.issuer, "token_endpoint": flow.token_endpoint,
         "revocation_endpoint": flow.revocation_endpoint, "resource": flow.resource,
         "resource_origin": origin_of(flow.server_url), "client_id": flow.client_id,
-        "auth_method": flow.auth_method, "scope": body.get("scope") or flow.scope,
+        "auth_method": flow.auth_method, "scope": _scope_of(body) or flow.scope,
+        "account": _account_of(body, issuer=flow.issuer, client_id=flow.client_id),
         "expires_at": expires_at, "obtained_at": int(time.time()), "hub_origin": flow.hub_origin,
         "server_url": flow.server_url,
     }))
@@ -793,7 +830,8 @@ async def access_token(server: str, server_url: str, *, rejected: str | None = N
                 store.delete(_name(server, "access"))
                 store.delete(_name(server, "refresh"))
                 return None, "reauth_required"
-            return None, "refresh_failed"
+            # D41: an authorization server that says no is not asked again; the owner signs in.
+            return None, "reauth_required" if body.get("error") in _RENEWAL_REFUSED else "refresh_failed"
         store = _store()
         store.set(_name(server, "access"), new)
         if isinstance(body.get("refresh_token"), str) and body["refresh_token"]:
@@ -802,6 +840,7 @@ async def access_token(server: str, server_url: str, *, rejected: str | None = N
         meta["expires_at"] = (int(time.time() + float(expires))
                               if isinstance(expires, (int, float)) and expires > 0 else None)
         meta["refreshed_at"] = int(time.time())
+        meta["scope"] = _scope_of(body) or meta.get("scope")
         store.set(_name(server, "meta"), json.dumps(meta))
         _REJECTED.discard(server)
         return new, None
@@ -852,6 +891,7 @@ def status(server: str) -> dict:
         "as_host": urlsplit(meta["issuer"]).hostname if meta.get("issuer") else None,
         "resource_origin": meta.get("resource_origin"),
         "scope": meta.get("scope"),
+        "account": meta.get("account"),
         "expires_at": meta.get("expires_at"),
         "refreshable": bool(_read(server, "refresh")) if signed_in else False,
         "pending": pending(server),

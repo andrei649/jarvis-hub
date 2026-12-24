@@ -218,6 +218,10 @@ def tls_context(ca_path: str | None = None, cert_chain: list[str] | None = None)
     return ctx
 
 
+#: ``last_failure`` after a 403: the endpoint knows who asks and says no. Asking again does not help.
+DENIED = "http_status:403"
+
+
 class MCPUnauthorized(MCPTransportError):
     """The endpoint answered 401. ``sent`` is the Authorization value that request carried
     (never logged): a refresh replaces that token only if it is still the stored one."""
@@ -509,12 +513,21 @@ class StreamableHttpTransport:
         caps = dict(capabilities or {})
         failure: str | None = None
 
+        def heard(reply: dict) -> dict:
+            """D41: a denied request ends the negotiation; no other one is tried on it."""
+            if self.last_failure != DENIED:
+                return reply
+            if isinstance(reply.get("error"), dict):
+                self.refusal = whole_words(reply["error"].get("message"))
+            raise MCPTransportError("access_denied")
+
         async def handshake(version: str) -> dict:
             nonlocal failure
             self.session_id = None                      # a refused handshake opened none
             reply = await self.request("initialize", {
                 "protocolVersion": version, "capabilities": caps,
                 "clientInfo": dict(CLIENT_INFO)})
+            heard(reply)
             failure = self.last_failure
             if isinstance(reply.get("error"), dict):
                 failure = failure or "refused_handshake"
@@ -523,8 +536,8 @@ class StreamableHttpTransport:
 
         async def discover(version: str) -> dict:
             self.session_id = None                      # a stateless server has no sessions
-            return await protocol.probe(self.request("server/discover", {
-                "_meta": protocol.request_meta(version, CLIENT_INFO, caps)}))
+            return heard(await protocol.probe(self.request("server/discover", {
+                "_meta": protocol.request_meta(version, CLIENT_INFO, caps)})))
 
         try:
             agreed = await protocol.negotiate(mode, handshake=handshake, discover=discover)

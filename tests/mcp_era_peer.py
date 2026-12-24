@@ -52,6 +52,11 @@ class EraPeer:
     def revoke(self) -> None:
         (self.folder / "revoked").touch()
 
+    def deny(self, rule: str | None) -> None:
+        """Refuse requests from now on (``403``, ``403 tools/list``, ``403 * -32000``); None: stop."""
+        file = self.folder / "deny"
+        file.write_text(rule, encoding="utf-8") if rule else file.unlink(missing_ok=True)
+
     def methods(self) -> list[str]:
         return [row["method"] for row in self.rows()]
 

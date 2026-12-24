@@ -178,6 +178,8 @@ async def admin_mcp_list():
             # H029 — what keeps it down, told apart (auth, configuration, outage …), and the
             # revision an edit names so it cannot overwrite a newer one.
             "failure": _safe_call(lambda s=srv: _failure_row(s)),
+            # D08 — the newest failure with its time, also when the server works again.
+            "last_failure": _safe_call(lambda s=srv: _last_failure_row(s)),
             "revision": _safe_call(lambda s=srv: _revision(s)),
             "key_header": _safe_call(lambda s=srv: _key_header(s)),
             # H556 — where the tool list above came from (``live`` or ``saved``) and how
@@ -817,6 +819,12 @@ def _failure_row(srv) -> Optional[dict]:
     from agents.core.mcp import manage
 
     return manage.failure_of(srv)
+
+
+def _last_failure_row(srv) -> Optional[dict]:
+    from agents.core.mcp import manage
+
+    return manage.last_failure(srv)
 
 
 def _key_header(srv) -> Optional[str]:
@@ -1834,6 +1842,7 @@ def signed_in(orch, result: dict, *, via: str) -> bool:
     if srv is not None:
         srv.revoke_consent()
         srv.grant_id = new_grant_id()
+        srv.health.owner_acted()
         with suppress(Exception):
             _web()._save_mcp_config()
     return _audit(orch, "mcp.oauth.sign_in",

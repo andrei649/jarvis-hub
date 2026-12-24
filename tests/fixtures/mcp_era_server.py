@@ -2,7 +2,7 @@
 
 ``python mcp_era_server.py --folder F [--http] [--era handshake|stateless|dual] [--version V]
 [--strict CODE] [--init-error CODE] [--empty] [--port N] [--bearer VALUE] [--cert C --key K --client-ca A]
-[--closed STATUS:CODE]``
+[--closed STATUS:CODE] [--no-ping CODE]``
 
 * ``handshake``: ``initialize`` first; ``server/discover`` is an unknown method. Another version
   is answered with ``--version``, or with ``--strict`` refused with that code and the list of
@@ -17,7 +17,10 @@ HTTP), before anything else is done with it. ``write`` appends to ``effects.json
 ``marker: "lost"`` it then ends the connection without an answer, with ``"slow"`` it takes long.
 A call with ``marker: "refuse STATUS:CODE"`` is refused like that by a server that is otherwise
 well. ``--bearer`` asks for that value on every request, and answers 401 once a file ``revoked``
-exists there. Over HTTP the port is the first line of stdout.
+exists there. While a file ``deny`` holds ``STATUS [METHOD [CODE]]``, every request (or, unless the
+method is ``*``, every one of that method) is answered with that HTTP status, with a JSON-RPC error
+when there is a code. ``--no-ping`` answers ``ping`` with that error code. Over HTTP the port is the
+first line of stdout.
 """
 
 import argparse
@@ -44,6 +47,7 @@ parser.add_argument("--empty", action="store_true")
 parser.add_argument("--silent-discover", action="store_true")
 parser.add_argument("--bearer", default="")
 parser.add_argument("--closed", default="200:-32600")
+parser.add_argument("--no-ping", type=int)
 parser.add_argument("--port", type=int, default=0)
 parser.add_argument("--cert")
 parser.add_argument("--key")
@@ -178,9 +182,23 @@ def serve(method, params, stateless):
     if method == "prompts/get":
         return {"result": {"messages": [{"role": "user", "content": {"type": "text", "text": "hi"}}],
                            "_meta": {"com.example/rev": 3}}}
+    if method == "ping" and ARGS.no_ping:
+        return refuse(ARGS.no_ping, "no such request here")
     if method == "ping" and not stateless:
         return {"result": {}}
     return refuse(-32601, "method not found")
+
+
+def denied(method):
+    """``(status, JSON-RPC code or 0)`` while the ``deny`` file refuses this request, else None."""
+    try:
+        with open(os.path.join(ARGS.folder, "deny"), encoding="utf-8") as text:
+            rule = text.read().split()
+    except OSError:
+        return None
+    if not rule or (len(rule) > 1 and rule[1] not in ("*", method)):
+        return None
+    return int(rule[0]), int(rule[2]) if len(rule) > 2 else 0
 
 
 def header_problem(method, params, headers):
@@ -274,6 +292,11 @@ class Handler(BaseHTTPRequestHandler):
             append("log.jsonl", {"method": message.get("method"), "refused": True})
             return self.reply(401, None)
         headers.pop("authorization", None)
+        refusal = denied(message.get("method"))
+        if refusal:
+            append("log.jsonl", {"method": message.get("method"), "refused": True})
+            return self.reply(refusal[0], {"jsonrpc": "2.0", "id": message.get("id"),
+                                           **refuse(refusal[1], "not for you")} if refusal[1] else None)
         try:
             status, out = answer(message, headers)
         except LostReply:

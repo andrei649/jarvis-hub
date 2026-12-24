@@ -128,14 +128,15 @@ class FakeWorld:
                     return httpx.Response(400, json={"error": "invalid_grant"})
                 return httpx.Response(200, json={"access_token": "at-1", "token_type": "Bearer",
                                                  "expires_in": self.expires_in, "refresh_token": "rt-1",
-                                                 "scope": "read"})
+                                                 "scope": "read", **getattr(self, "says", {})})
             if form.get("grant_type") == "refresh_token":
                 pair = self.refresh.pop(form.get("refresh_token"), None)
                 if pair is None:
                     return httpx.Response(400, json={"error": "invalid_grant"})
                 self.access.add(pair[0])
                 return httpx.Response(200, json={"access_token": pair[0], "token_type": "Bearer",
-                                                 "expires_in": 3600, "refresh_token": pair[1]})
+                                                 "expires_in": 3600, "refresh_token": pair[1],
+                                                 **getattr(self, "says_later", {})})
         if path == "/revoke":
             self.revoked.append(form.get("token"))
             return httpx.Response(200)
@@ -483,6 +484,58 @@ def test_an_approval_given_under_one_sign_in_does_not_hold_under_the_next(hub):
     card = srv.card_class(srv.tools[0])
     _sign_in(hub)                                  # another account, without a sign-out between
     assert srv.card_class(srv.tools[0]) != card and hub.saved[-1][0]["grant_id"] == srv.grant_id
+
+
+def _id_token(**claims) -> str:
+    part = base64.urlsafe_b64encode(json.dumps({"iss": AS, "aud": "cid-1", **claims}).encode()).rstrip(b"=").decode()
+    return f"e30.{part}.c2ln"
+
+
+def _row(hub, name="remote"):
+    r = hub.client.get("/api/admin/mcp", headers=_HDR)
+    return next(row for row in r.json()["servers"] if row["name"] == name), r.text
+
+
+@pytest.mark.parametrize("claims, account", [
+    ({"sub": "u-1", "email": "owner@example.test"}, "owner@example.test"),
+    ({"sub": "u-1", "preferred_username": "own\u200ber"}, "owner"),
+    ({"sub": "u-1"}, "u-1"),
+    ({"email": "x@example.test", "aud": "someone-else"}, None),
+    ({"email": "x@example.test", "iss": "https://other.example.test"}, None),
+    ({"email": ["x"]}, None),
+    (None, None)])
+def test_the_list_shows_the_granted_scopes_and_the_account_the_sign_in_named(hub, claims, account):
+    token = "not.a-token.at-all" if claims is None else _id_token(**claims)
+    hub.world.says = {"scope": "read write", "id_token": token}
+    _add_http(hub)
+    _sign_in(hub)
+    row, text = _row(hub)
+    assert row["oauth"]["scope"] == "read write" and row["oauth"]["account"] == account
+    for held in ("at-1", "rt-1", token):
+        assert held not in text
+    # A renewal may narrow what was granted, and does not make the account unknown.
+    hub.world.says_later = {"scope": "read"}
+    oc.mark_rejected("remote")
+    assert asyncio.run(oc.access_token("remote", MCP_URL)) == ("at-2", None)
+    row, _text = _row(hub)
+    assert row["oauth"]["scope"] == "read" and row["oauth"]["account"] == account
+    hub.client.delete("/api/admin/mcp/remote/oauth", headers=_HDR)
+    row, _text = _row(hub)
+    assert row["oauth"]["scope"] is None and row["oauth"]["account"] is None
+
+
+def test_a_server_that_refused_us_is_tried_again_once_the_owner_signs_in(hub):
+    _add_http(hub)
+    _sign_in(hub)
+    hub.world.access.clear()
+    hub.world.refresh.clear()
+    mgr = hub.orch.mcp
+    assert asyncio.run(mgr.connect_server("remote")) is False
+    asked = len(hub.world.requests)
+    assert asyncio.run(mgr.tick(time.time() + 3600)) == {} and len(hub.world.requests) == asked
+    hub.world.access.add("at-1")
+    _sign_in(hub)
+    assert asyncio.run(mgr.tick()) == {"remote": "reconnected"}
 
 
 def test_state_mismatch_foreign_binding_and_replay_are_refused(hub):

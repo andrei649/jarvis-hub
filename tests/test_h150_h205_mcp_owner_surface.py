@@ -19,6 +19,7 @@ from agents.core.mcp.model_bridge import MCPModelBridge
 from agents.core.security import credential_scope as scope
 from agents.core.tool_rpc import ToolRPCServer
 from tests._credential_boundary_kit import NAME, REAL, boundary, service
+from tests.mcp_era_peer import EraPeer
 from tests.mcp_manage_world import (
     READ,
     SEND,
@@ -588,7 +589,7 @@ def test_the_history_keeps_each_failure_once_with_a_count_and_the_recovery(hub, 
     hub.call("PATCH", "/remote", {"timeout": 25})
     events = [(e["event"], (e.get("failure") or {}).get("class"), e["count"])
               for e in hub.call("GET", "/remote/log")["events"]]
-    assert events == [("failed", "outage", 3), ("failed", "auth", 1), ("connected", None, 1),
+    assert events == [("failed", "outage", 3), ("refused", "auth", 1), ("connected", None, 1),
                       ("edited", None, 1), ("connected", None, 1)]
 
 
@@ -1004,3 +1005,144 @@ def test_the_sdk_fake_connects_as_a_local_server_and_its_refresh_is_clean(hub):
     assert hub.call("POST", "/local/connect", {})["ok"] is True
     got = hub.call("POST", "/local/refresh", {})
     assert got["ok"] is True and got["added"] == got["removed"] == got["changed"] == []
+
+
+# ── a server without ping, and one that refuses us (D41): a separate server process ──────────
+
+@pytest.fixture
+def other(hub, tmp_path):
+    """An MCP server in a process of its own that writes down every request it gets."""
+    folder = tmp_path / "other"
+    folder.mkdir()
+    made = EraPeer(folder)
+    yield made
+    hub.run(made.stop)
+
+
+def _passes(hub, count: int = 6) -> list[dict]:
+    """What the supervisor does in *count* passes, an hour apart."""
+    return [hub.run(hub.mcp.tick, time.time() + 3600 * (n + 1)) for n in range(count)]
+
+
+@pytest.mark.parametrize("code", [-32601, -32602, -32000])
+def test_a_server_without_ping_keeps_its_tools_and_no_check_ever_calls_one(hub, other, code):
+    hub.call("POST", "", {"name": "local", "command": other.command(f"--no-ping={code}"), "trust": "full"})
+    assert hub.call("POST", "/local/connect", {})["ok"] is True
+    process = hub.mcp.servers["local"]._proc.pid
+    before = [t["name"] for t in hub.row("local")["tools"]]
+    assert "read" in before and _passes(hub, 3) == [{"local": "ping_ok"}] * 3
+    row = hub.row("local")
+    assert row["connected"] is True and row["failure"] is None and [t["name"] for t in row["tools"]] == before
+    assert hub.mcp.servers["local"]._proc.pid == process and other.methods().count("initialize") == 1
+    assert other.methods().count("ping") == 3 and "tools/call" not in other.methods()
+    assert Cards(hub).sync().ask(tool="mcp__local__read")["ok"] is True
+    # One whose program ended is still started again.
+    ended = hub.mcp.servers["local"]._proc
+    ended.kill()
+    hub.run(ended.wait)
+    assert _passes(hub, 2) == [{}, {"local": "reconnected"}]
+
+
+@pytest.mark.parametrize("rule,asked", [
+    ("401", ["initialize"]), ("403", ["initialize"]), ("403 * -32000", ["initialize"]),
+    ("403 tools/list", ["initialize", "notifications/initialized", "tools/list"]),
+    ("401 tools/list", ["initialize", "notifications/initialized", "tools/list"])])
+def test_a_server_that_denies_access_is_asked_once_and_not_again_until_the_owner_acts(hub, other, rule, asked):
+    add_http(hub, hub.run(other.start))
+    other.deny(rule)
+    got = hub.call("POST", "/remote/connect", {})
+    status = rule.split()[0]
+    assert got["ok"] is False and got["failure"]["class"] == "auth"
+    assert got["reason"] == ("unauthorized" if status == "401" else "access_denied")
+    asked_for = [m for m in other.methods() if m != "DELETE"]
+    assert asked_for == asked
+    # Neither the supervisor nor a call the model makes tries it again.
+    assert _passes(hub) == [{}] * 6
+    refused = hub.run(lambda: hub.mcp.call_tool("read", {}, server="remote"))
+    assert "error" in refused
+    assert [m for m in other.methods() if m != "DELETE"] == asked
+    row = hub.row("remote")
+    assert row["health"]["state"] == "refused" and row["health"]["next_retry_in_s"] is None
+    assert row["failure"]["class"] == "auth" and row["failure"]["fix"].endswith("then connect again.")
+    # The owner does.
+    other.deny(None)
+    assert hub.call("POST", "/remote/connect", {})["ok"] is True and hub.row("remote")["failure"] is None
+    assert "tools/call" not in other.methods()
+
+
+def test_a_server_that_is_only_busy_is_still_tried_again(hub, other):
+    add_http(hub, hub.run(other.start))
+    other.deny("503")
+    assert hub.call("POST", "/remote/connect", {})["failure"]["class"] == "outage"
+    other.deny(None)
+    assert _passes(hub, 1) == [{"remote": "reconnected"}]
+
+
+@pytest.mark.parametrize("answer,ends,initializes", [
+    ((200, {"access_token": "new-1122-abc"}), None, 2),                       # renewed and accepted
+    ((200, {"access_token": "new-but-refused"}), "unauthorized", 2),
+    ((400, {"error": "invalid_grant"}), "reauth_required", 1),
+    ((401, {"error": "invalid_client"}), "reauth_required", 1),
+    ((503, {}), "refresh_failed", 1)])
+def test_a_refused_sign_in_is_renewed_once_and_only_a_failed_renewal_is_tried_again(
+        hub, other, monkeypatch, answer, ends, initializes):
+    renewals = []
+
+    async def token_endpoint(client, url, data, *, auth=None):
+        renewals.append(data["grant_type"])
+        return answer
+
+    monkeypatch.setattr(oauth_client, "_post_form", token_endpoint)
+    url = hub.run(other.start, "--bearer", "new-1122-abc")
+    add_http(hub, url, auth="oauth")
+    sign_in(url, token_at="https://auth.example.test/token")
+    got = hub.call("POST", "/remote/connect", {})
+    assert got["ok"] is (ends is None) and got.get("reason") == ends and renewals == ["refresh_token"]
+    assert other.methods().count("initialize") == initializes
+    if ends is None:
+        return
+    assert got["failure"]["class"] == "auth"
+    _passes(hub, 3)
+    if ends == "refresh_failed":                      # the vendor's token service may come back
+        assert len(renewals) == 4 and hub.row("remote")["health"]["state"] != "refused"
+        assert "could not be renewed" in got["failure"]["message"]
+    else:
+        assert renewals == ["refresh_token"] and hub.row("remote")["health"]["state"] == "refused"
+    assert other.methods().count("initialize") == initializes
+
+
+def test_a_key_taken_back_during_use_ends_the_connection_and_one_refused_call_does_not(hub, other):
+    url = hub.run(other.start, "--bearer", KEY)
+    add_http(hub, url, auth="api_key", secrets={"API_KEY": KEY})
+    assert hub.call("POST", "/remote/connect", {})["ok"] is True
+    cards = Cards(hub).sync()
+    other.deny("403 tools/call")
+    assert cards.ask(tool="mcp__remote__read")["ok"] is False
+    row = hub.row("remote")
+    assert row["connected"] is True and row["tools"] and _passes(hub, 2) == [{}] * 2
+    other.deny(None)
+    assert cards.ask(tool="mcp__remote__read")["ok"] is True
+
+    other.revoke()
+    assert cards.ask(tool="mcp__remote__read")["ok"] is False
+    row = hub.row("remote")
+    assert row["connected"] is False and row["health"]["state"] == "refused" and row["failure"]["class"] == "auth"
+    before = len(other.rows())
+    assert _passes(hub, 3) == [{}] * 3 and len(other.rows()) == before
+    assert cards.ask(tool="mcp__remote__read")["ok"] is False and len(other.rows()) == before
+
+
+# ── what stands beside each server in the panel (D08) ────────────────────────────────────────
+
+def test_the_list_says_when_and_why_a_server_last_failed_even_once_it_works_again(hub, peer):
+    server = peer("http:503", need=None)
+    add_http(hub, server.url)
+    assert hub.row("remote")["last_failure"] is None and not hub.row("remote")["origin"]
+    hub.call("POST", "/remote/connect", {})
+    row = hub.row("remote")
+    assert row["last_failure"]["reason"] == row["failure"]["reason"] and row["last_failure"]["at"] > 0
+    server.mode = "ok"
+    hub.call("POST", "/remote/connect", {})
+    row = hub.row("remote")
+    assert row["failure"] is None and row["connected"] is True
+    assert row["last_failure"]["class"] == "outage" and row["last_failure"]["detail"] == "http_status:503"

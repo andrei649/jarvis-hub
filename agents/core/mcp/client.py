@@ -85,6 +85,7 @@ from agents.core.mcp.host_requests import (
 from agents.core.mcp.http_transport import (
     CLIENT_INFO,
     CLIENT_PROTOCOL_VERSION,
+    DENIED,
     HTTP_CLIENT_FLAG,
     MAX_CONTENT_REPLY_BYTES,
     SUPPORTED_TRANSPORTS,
@@ -606,9 +607,11 @@ _LATE_ANSWERS: set = set()
 
 
 def _permanent_refusal(reason: str | None) -> bool:
-    """A connect refusal no retry can fix: the configuration itself is refused."""
+    """A connect refusal no retry can fix: the configuration itself is refused, or the server
+    denied access and only the owner can change that (D41)."""
     text = str(reason or "")
     return text in {"unsafe_command", "missing_command", "oauth_required", "secret_missing",
+                    "unauthorized", "access_denied", "reauth_required",
                     "token_origin_mismatch", RAW_REFUSED, child_network.NOT_HELD} or text.startswith(
         ("unsupported_transport", "transport_disabled", "config_refused", "tls_config"))
 
@@ -658,6 +661,9 @@ KEEPALIVE_INTERVAL = 60.0
 #: How long a connect counts against the limit of connects at once. One that takes longer
 #: goes on up to its own deadline without holding a place the other servers wait for.
 CONNECT_SLOT_SECONDS = 10.0
+#: How a peer that does not know ``ping`` refuses it: unknown method, or (the Python SDK, for a
+#: request it has no type for) bad parameters.
+_PING_UNSUPPORTED = frozenset({-32601, -32602})
 #: How long a keepalive ping waits for its answer, however long the server's calls may take.
 PING_SECONDS = 10.0
 #: Seconds a server gets to stop by itself when the hub closes, before it is killed. The
@@ -954,6 +960,11 @@ class MCPServer:
         self._unanswered = 0
         #: The stop in progress of a server that no longer answers (:meth:`_start_drop`).
         self._dropping: asyncio.Task | None = None
+        #: D41 — False once the server on this connection refused ``ping`` as unknown to it.
+        self.ping_supported = True
+        #: Why the last try to renew the sign-in after a 401 gave no token; None: it gave one,
+        #: or there is no sign-in to renew.
+        self._renewal: str | None = None
         #: When the supervisor last started this one only to read its tool list again.
         self.refreshed_at: float | None = None
         #: Seconds a stop waits for the process or the remote before it is forced.
@@ -1059,7 +1070,7 @@ class MCPServer:
 
     async def _connect_guarded(self) -> bool:
         self.health.begin()
-        self.failure_detail = None
+        self.failure_detail = self._renewal = None
         self.output = PeerOutput()
         started = time.monotonic()
         try:
@@ -1084,15 +1095,28 @@ class MCPServer:
         if not ok and (self._proc is not None or self._http is not None):
             # A failed handshake must not leave its transport live.
             await self._teardown()
+        refused = not ok and self._only_the_owner_can_end_it()
         self.health.detail = None if ok else self.failure_detail
         if ok:
             self._unanswered = 0
             self.health.succeeded(connect_ms=(time.monotonic() - started) * 1000.0)
-        elif _permanent_refusal(self.last_error):
+        elif refused:
             self.health.refused(self.last_error or "refused")
         else:
             self.health.failed(self.last_error or "connect_failed")
         return ok
+
+    def _only_the_owner_can_end_it(self) -> bool:
+        """D41 — was the connect or listing that just failed refused for good? A server that
+        denied access (403, or a 401 a renewed sign-in did not answer) is named so, whichever
+        request it refused, and is not asked again until the owner acts."""
+        if self.failure_detail == DENIED:
+            self.last_error = "access_denied"
+        elif self.failure_detail == "unauthorized":
+            self.last_error = self._renewal or "unauthorized"
+            if self._renewal:
+                self.failure_detail = None             # why the renewal failed is the reason
+        return _permanent_refusal(self.last_error)
 
     def _spawn_failure(self, exc: Exception) -> str | None:
         if self.transport != TRANSPORT_STDIO or not isinstance(exc, OSError):
@@ -1261,7 +1285,14 @@ class MCPServer:
             if hasattr(self._http, "on_heard"):
                 self._http.on_heard = _heard
             if hasattr(self._http, "negotiate"):
-                agreed = await self._http.negotiate(self.protocol_mode, caps)
+                try:
+                    agreed = await self._http.negotiate(self.protocol_mode, caps)
+                except MCPUnauthorized as exc:
+                    # D41: one renewal of the sign-in, one more try. Refused again, it is the
+                    # owner's to end.
+                    if not await self._renew_bearer(exc.sent):
+                        raise
+                    agreed = await self._http.negotiate(self.protocol_mode, caps)
             else:
                 result = await (self._http.initialize(caps) if caps else self._http.initialize())
                 if not result:
@@ -1279,8 +1310,9 @@ class MCPServer:
             self.failure_detail = getattr(self._http, "last_failure", None) or None
             self._keep_refusal(getattr(self._http, "refusal", None))
             if isinstance(exc, MCPUnauthorized):
-                # G9: the server wants (another) sign-in. A held token is refreshed on the
-                # next connect; with none, the owner signs in from the MCP panel.
+                # G9: the server wants (another) sign-in. The next connect renews a held token
+                # before it is used; with none, the owner signs in from the MCP panel.
+                self.failure_detail = exc.reason
                 from agents.core.mcp.oauth_client import mark_rejected, uses_sign_in
 
                 if uses_sign_in(self):
@@ -1579,6 +1611,7 @@ class MCPServer:
         self.server_capabilities = dict(caps) if isinstance(caps, dict) else {}
 
     def _clear_agreement(self) -> None:
+        self.ping_supported = True
         self.agreement = self.protocol_version = self._request_meta = None
 
     def protocol_status(self) -> dict:
@@ -1587,6 +1620,7 @@ class MCPServer:
         return {"mode": self.protocol_mode,
                 "era": agreed.era if agreed else None,
                 "version": agreed.version if agreed else None,
+                "ping": self.ping_supported if agreed else None,
                 "server": protocol.server_info(agreed) if agreed else None}
 
     async def _initialize(self) -> bool:
@@ -1893,8 +1927,12 @@ class MCPServer:
                 return True
             if (self._proc, self._http) != link:
                 return False
+            refused = self._only_the_owner_can_end_it()
             self.health.detail = self.failure_detail
-            self.health.lost("tool_discovery_failed")
+            if not refused:
+                self.health.lost("tool_discovery_failed")
+            elif self.health.state == STATE_CONNECTED:
+                self.health.refused(self.last_error or "refused")
             await self._teardown()
             return False
 
@@ -2352,6 +2390,8 @@ class MCPServer:
                 logger.warning("MCP HTTP call refused (%s): %s", self.name, exc.reason)
                 _heard(False)
                 self._note_http_failure(http, exc.reason)
+                if isinstance(exc, MCPUnauthorized):
+                    self._note_access_ended(http, exc.sent)
                 return {"error": {"code": -32000, "message": exc.reason}}
         if not self._proc or self._proc.stdin.is_closing():
             logger.warning(f"MCP server {self.name} not connected")
@@ -2391,16 +2431,30 @@ class MCPServer:
         elif detail != "session_expired":
             self.health.note("call_failed", reason)
 
+    def _note_access_ended(self, http: Any, sent: str) -> None:
+        """D41 — a live server refused the key or the sign-in it was sent, and it cannot be
+        renewed: its connection ends here and is not made again until the owner acts. One that
+        was sent nothing refused a single request (some list their tools to anybody), and one
+        whose renewal may still work keeps its connection."""
+        if (self._http is not http or self.health.state != STATE_CONNECTED
+                or not (sent or self.secret_headers) or not _permanent_refusal(self._renewal or "unauthorized")):
+            return
+        self.last_error, self.failure_detail = self._renewal or "unauthorized", None
+        self.health.detail = None
+        http.initialized = False
+        self.health.refused(self.last_error)
+
     async def _renew_bearer(self, sent: str) -> bool:
         """G9 — refresh this server's OAuth token after a 401 (one refresh per server at a
         time, shared with every other caller) and put it on the live transport."""
         from agents.core.mcp import oauth_client
 
         http = self._http
+        self._renewal = None
         if http is None or not oauth_client.uses_sign_in(self):
             return False
         refused = sent[7:] if sent.startswith("Bearer ") else ""
-        token, _reason = await oauth_client.access_token(self.name, self.url, rejected=refused,
+        token, self._renewal = await oauth_client.access_token(self.name, self.url, rejected=refused,
                                                          pins=self.oauth)
         if not token or self._http is not http or token == refused:
             return False
@@ -2570,18 +2624,34 @@ class MCPServer:
             logger.warning("MCP %s: reply not written", self.name)
 
     async def ping(self) -> bool:
-        """Keepalive (H556): False when the server did not answer within PING_SECONDS."""
+        """Keepalive (H556): False when the server did not answer within PING_SECONDS.
+
+        D41: a server that does not know ``ping`` answers with a refusal, and that is an answer:
+        it reads, it replies, and its tools stay. Any other error is settled by reading its list
+        of tools. A tool is never called to see whether a server is well."""
         last_io = self._last_io
+
+        async def ask(method: str) -> dict:
+            try:
+                return await asyncio.wait_for(
+                    self._send({"jsonrpc": "2.0", "method": method, "params": {}, "id": 0}), PING_SECONDS)
+            except TimeoutError:
+                return {}
+
         # The stateless protocol has no ping; discovery is its read without an effect (H547).
         method = "ping" if self._request_meta is None else "server/discover"
-        try:
-            resp = await asyncio.wait_for(
-                self._send({"jsonrpc": "2.0", "method": method, "params": {}, "id": 0}), PING_SECONDS)
-        except TimeoutError:
-            resp = {}
+        resp = await ask(method)
+        error = resp.get("error")
+        alive = "result" in resp
+        # Without its process the error is this client's own: the connection was dropped.
+        if method == "ping" and isinstance(error, dict) and self._proc is not None:
+            alive = error.get("code") in _PING_UNSUPPORTED or "result" in await ask("tools/list")
+            if alive and self.ping_supported:
+                self.ping_supported = False
+                logger.info("MCP server %s does not support ping; its refusal counts as an answer", self.name)
         # A keepalive is not use: it must not hold off the idle recycling (H556).
         self._last_io = last_io
-        return bool(resp) and "result" in resp
+        return alive
 
     async def _teardown(self) -> None:
         """Stop the transport without changing whether the owner wants the server up."""

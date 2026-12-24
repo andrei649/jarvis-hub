@@ -48,7 +48,10 @@ the program gets a token for a bound key, and is not started when it would hold 
 **A failure has a class**, in the panel, the CLI and the reply (`failure.class`):
 
 - `auth`: the server refused the sign-in or the key (401, 403), a sign-in expired, or a key is
-  not set. Sign in or type the key again.
+  not set. Sign in or type the key again. Nerva then stops: a server that denied access is not
+  connected again by itself, nor by a tool call, until you connect it, edit it or sign in, or the
+  hub starts again. A sign-in is renewed once first; only a renewal that got no clear answer is
+  tried again later.
 - `configuration`: the address, the command or a Nerva setting is wrong (404, a redirect, a page
   that is not MCP, an untrusted certificate, a program that is missing or ends at once).
 - `outage`: the settings may be right, the server does not answer (nothing listens, no DNS
@@ -57,6 +60,20 @@ the program gets a token for a bound key, and is not started when it would hold 
 - `stopped`: the emergency stop, the kill switch, or you disconnected it.
 
 `nerva mcp connect` and `test` exit 1 on a failure and print the class first.
+
+**Refused during use.** A 403 to one tool call is reported for that call and the server stays
+connected. A 401 to a server that was sent a key or a sign-in, which cannot be renewed, ends the
+connection as above.
+
+**Whether a local server is well** is asked with `ping`, once a minute. One that does not support
+`ping` keeps its tools: its refusal is an answer. After any other error Nerva reads its list of
+tools instead. A tool is never called to check a server.
+
+**Beside each server** the panel shows its origin (the catalog entry and its pinned commit, a
+link, edited since, or added by you), the scopes and the account of its sign-in, its health with
+the last failure since the hub started, what its calls cost, and revoke. The account is the one the
+authorization server names in an `id_token`; most name none, and the panel then says "not
+reported", as it does for the scopes of a key. No token is shown.
 
 **The log** holds the last 50 connection events since the hub started, the refused calls, and the
 last lines a local server wrote to its error output, or a remote one's words when it refused the
@@ -257,8 +274,9 @@ For a remote server that requires it (`auth: oauth`), press **sign in** (or `ner
   access token is sent only to the server's own origin (a mismatch refuses the connect,
   `token_origin_mismatch`), refreshed a minute before it expires, and refreshed once when the
   server answers 401 mid-session (other calls refused with the same token wait for that refresh
-  and reuse it; the refused call is retried once, safe because a 401 means nothing ran). A failed
-  refresh (`invalid_grant`) asks you to sign in again. **Sign out** and **remove** revoke the
+  and reuse it; the refused call is retried once, safe because a 401 means nothing ran). A
+  refresh the authorization server refuses (`invalid_grant`, `invalid_client` and the like) asks you
+  to sign in again. **Sign out** and **remove** revoke the
   tokens at the server (RFC 7009, best effort) and delete them.
 - **Audit.** Each sign-in writes `mcp.oauth.sign_in` to the intent log (server, issuer, scope,
   expiry, how it came back); sign-out writes `mcp.oauth.sign_out`. Never a token.

@@ -181,12 +181,19 @@ class ServerHealth:
                 and now - self.last_ok_at >= self.policy.breaker_window)
 
     def refused(self, reason: str) -> None:
-        """A configuration refusal (unsafe command, transport off): retrying cannot help."""
+        """A configuration refusal (unsafe command, transport off), or access the server denied:
+        retrying cannot help, so nothing is scheduled until the owner acts."""
         self.last_error = str(reason or "refused")[:200]
         self.note("refused", self.last_error)
         self.state = STATE_REFUSED
         self.next_retry_at = None
         self.breaker_open_until = None
+
+    def owner_acted(self) -> None:
+        """D41 — the owner did what a refusal waited for (signed in): one that is wanted up may
+        be tried again now. Whether it is wanted is the server's to say, not this record's."""
+        if self.state == STATE_REFUSED:
+            self.state = STATE_BACKOFF
 
     def stopped(self) -> None:
         """The owner disconnected or removed the server: no retries are scheduled."""

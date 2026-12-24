@@ -1,6 +1,7 @@
 /* MCP servers — the owner's servers, the reviewed catalog, install and sign-in (G9).
 
-   - Servers (`GET /api/admin/mcp`): each one's transport and agreed MCP version, how it signs in, which of its
+   - Servers (`GET /api/admin/mcp`): each one's origin, scopes, account, health, price and revocation
+     (./mcp-facts), its transport and agreed MCP version, how it signs in, which of its
      secrets are set (names only), what keeps it down (a sign-in, a settings or an outage
      problem), add / test / edit / connect / refresh tools / log / revoke / remove (the
      forms are in ./mcp-manage), and for an HTTP server the
@@ -31,6 +32,7 @@ import { apiDelete, apiGet, apiPost } from '../api/client';
 /* The kit's words style is imported as noteS: McpPanel's status line is a `note` state. */
 import { Card, Tag, inpS, mono, note as noteS, refusalReason, useApi } from '../panel-kit';
 import { LABEL } from '../theme/type';
+import { ServerFacts } from './mcp-facts';
 import { FailureNote, Output, RevokeCard, ServerForm, ServerLog, endReview, said, useLook, type Failure, type Review } from './mcp-manage';
 
 export const MCP_PATH = '/api/admin/mcp';
@@ -62,6 +64,7 @@ export function connectionNote(s: any): string | null {
   }
   if (h.state === 'lazy') return 'not started · its tools are from the last run; the first use starts it';
   if (h.state === 'recycled') return 'stopped while unused · the next use starts it';
+  if (h.state === 'refused') return 'not tried again until you connect it';
   return h.last_error && typeof h.next_retry_in_s === 'number' ? `next try in ${Math.ceil(h.next_retry_in_s)} s` : null;
 }
 
@@ -517,15 +520,14 @@ export function McpPanel() {
                 <button className="tool-btn" onClick={() => void act(apiDelete(`/api/admin/mcp/${encodeURIComponent(s.name)}`, { admin: true }), 'removed')}>remove</button>
               </span>
             </div>
-            <FailureNote failure={s.failure} />
-            {connectionNote(s) && <div style={{ ...noteS, marginTop: 4 }}>{connectionNote(s)}</div>}
+            <ServerFacts server={s} note={connectionNote(s)} revoke={
+              <button className="tool-btn" aria-label={`revoke access of ${s.name}`} aria-expanded={open?.name === s.name && open?.view === 'revoke'} onClick={() => toggle(s.name, 'revoke')}>revoke…</button>} />
             <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap', marginTop: 4 }}>
               {(s.connected || s.health?.connected) && <button className="tool-btn" aria-label={`refresh tools of ${s.name}`}
                 onClick={() => void act(apiPost(`/api/admin/mcp/${encodeURIComponent(s.name)}/refresh`, {}, { admin: true, timeoutMs: 660_000 }).then(refreshed), 'tools read again')}>refresh tools</button>}
               {s.conversation_only !== true && <button className="tool-btn" aria-label={`edit ${s.name}`} aria-expanded={open?.name === s.name && open?.view === 'edit'} onClick={() => toggle(s.name, 'edit')}>edit or test</button>}
               {s.conversation_only !== true && <button className="tool-btn" aria-label={`choose the tools of ${s.name}`} onClick={() => reviewTools(s.name)}>choose tools…</button>}
               <button className="tool-btn" aria-label={`log of ${s.name}`} aria-expanded={open?.name === s.name && open?.view === 'log'} onClick={() => toggle(s.name, 'log')}>log</button>
-              {s.conversation_only !== true && <button className="tool-btn" aria-label={`revoke access of ${s.name}`} aria-expanded={open?.name === s.name && open?.view === 'revoke'} onClick={() => toggle(s.name, 'revoke')}>revoke…</button>}
             </div>
             {open?.name === s.name && open?.view === 'edit' && <ServerForm key={s.revision} server={s} onDone={finish} onCancel={() => setOpen(null)} />}
             {open?.name === s.name && open?.view === 'log' && <ServerLog name={s.name} />}
