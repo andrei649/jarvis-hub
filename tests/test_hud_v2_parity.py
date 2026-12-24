@@ -911,7 +911,7 @@ def test_provider_packages_routes_have_a_live_admin_surface():
         "/api/llm/provider-packages/proposals/{proposal_id}/promote",
         "/api/llm/provider-packages/{provider_id}/revoke",
     }
-    routes = set(_snapshot_routes())
+    routes = set(_routes())
     blob = _client_blob()
     assert provider_routes.issubset(routes)
     assert {_classify(path) for path in provider_routes} == {"admin"}

@@ -290,6 +290,20 @@ describe('ProviderPackagesPanel owner surface', () => {
     expect(calls.some(([m, u]) => m === 'DELETE' && u.endsWith(`/api/llm/provider-packages/${ARTIFACT_ID}`))).toBe(true);
   });
 
+  it('shows how to get a lost signing key back and offers no button that would make another', async () => {
+    const fix = 'the key this hub signs packages with is missing. Put the folder back from a backup';
+    global.fetch = vi.fn(async (url) => ({
+      ok: true,
+      status: 200,
+      json: async () => (String(url).endsWith('/api/llm/provider-packages')
+        ? { checks: [{ id: 'signing_key_lost', ok: false, fix }], drop_directories: {}, candidates: [], packages: [] }
+        : { status: 'unselected', revision: 2 }),
+    }));
+    render(<ProviderPackagesPanel />);
+    expect(await screen.findByText(fix)).toBeTruthy();
+    expect(screen.queryByText('Create signing key')).toBeNull();
+  });
+
   it('checks, rotates, and deletes provider credentials while clearing secrets on both 200 and 409', async () => {
     const calls = [];
     let refusePut = false;
@@ -479,5 +493,5 @@ describe('ProviderPackagesPanel owner surface', () => {
     for (const [, init] of vi.mocked(global.fetch).mock.calls) {
       expect(init?.method || 'GET').toBe('GET');
     }
-  });
+  }, 30_000);   // the gap chunk is large: a busy machine needs more than the usual 5 s to load it
 });

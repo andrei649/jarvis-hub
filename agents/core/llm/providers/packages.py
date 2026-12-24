@@ -377,6 +377,21 @@ def _secure_root(path: Path) -> tuple[Path, tuple[int, int]]:
     return path, identity
 
 
+def signing_key_lost(signing: ManagedSigningKeyStore, signed: list[Path]) -> str | None:
+    """Why this hub's signing key cannot be used, and the way back; None when it can, or when
+    there is none and nothing was ever signed (``signed`` names the folders that hold what was).
+    A new key would not open any of it, and would take the place the old one is restored to."""
+    trouble = signing.trouble()
+    if trouble is None or trouble == "missing" and not signed:
+        return None
+    if trouble != "missing":
+        return (f"the key this hub signs packages with cannot be read: {trouble}. If a backup has the folder "
+                f"{signing.root}, put it back whole and restart the hub")
+    return ("the key this hub signs packages with is missing, and a new one cannot check what the old one signed. "
+            f"Put the folder {signing.root} back whole from a backup and restart the hub. Without a backup those "
+            f"packages are lost: stop the hub and move away {' and '.join(map(str, signed))}")
+
+
 class ProviderPackageStore:
     def __init__(
         self, root: str | Path, *, signing: ManagedSigningKeyStore,
@@ -393,7 +408,10 @@ class ProviderPackageStore:
         self.owner_authorizer = owner_authorizer
         self.path = self.root / "registry.enc"
         self._journal_path = self.root / "revocations.enc"
-        self._cipher = SecretStore(self.root / "registry-cipher.json")
+        try:
+            self._cipher = SecretStore(self.root / "registry-cipher.json")
+        except SecretStoreError as exc:
+            raise ProviderPackageError(f"the package store cannot be opened: {exc}") from exc
         self._lock_path = self.root / "registry.lock"
 
     @contextmanager
@@ -417,6 +435,13 @@ class ProviderPackageStore:
         finally:
             fcntl.flock(fd, fcntl.LOCK_UN)
             os.close(fd)
+
+    def signed(self) -> list[Path]:
+        """This store's folder when it holds anything signed; an empty journal is signed too."""
+        return [self.root] if self.path.exists() or self._journal_path.exists() else []
+
+    def _key_lost(self) -> str | None:
+        return signing_key_lost(self.signing, self.signed())
 
     @staticmethod
     def _empty() -> dict:
@@ -549,16 +574,21 @@ class ProviderPackageStore:
             journal = sealed["manifest"]
             signature = ManagedSignature(**sealed["signature"])
             ids = journal["revoked_artifacts"]
+            foreign = not self.signing.verify(journal, signature)
             if (set(journal) != {"schema", "revoked_artifacts"} or journal["schema"] != 1
                     or type(ids) is not list or len(ids) > MAX_ARTIFACTS
                     or len(set(ids)) != len(ids)
                     or any(type(item) is not str or re.fullmatch(r"[0-9a-f]{32}", item) is None
-                           for item in ids)
-                    or not self.signing.verify(journal, signature)):
+                           for item in ids)):
                 raise ValueError("invalid signed revocation journal")
-            return journal
         except (SecretStoreError, ValueError, TypeError, KeyError, UnicodeError) as exc:
             raise ProviderPackageError("provider revocation journal failed verification") from exc
+        if foreign:
+            raise ProviderPackageError(self._key_lost() or (
+                "provider revocation journal failed verification: the signing key of this hub is not the one it was "
+                f"signed with. Put the folders {self.signing.root} and {self.root} back from the same backup and "
+                "restart the hub"))
+        return journal
 
     def _commit_journal(self, journal: dict) -> None:
         try:
@@ -634,7 +664,8 @@ class ProviderPackageStore:
                 replacement_target=manifest["replacement_target"],
             )
         except (KeyError, TypeError, ValueError, SigningError, OverflowError) as exc:
-            raise ProviderPackageError("signed provider package failed verification") from exc
+            raise ProviderPackageError(
+                self._key_lost() or "signed provider package failed verification") from exc
 
     def stage(
         self, directory: str | Path, *, profile: ProviderProfile,
@@ -644,10 +675,8 @@ class ProviderPackageStore:
     ) -> ProviderRecord:
         if not _locks_available():
             raise ProviderPackageError("safe provider registry locking is unavailable")
-        try:
-            self.signing.active_identity()
-        except SigningError as exc:
-            raise ProviderPackageError("explicit managed signing key required") from exc
+        if self.signing.trouble() is not None:
+            raise ProviderPackageError(self._key_lost() or "explicit managed signing key required")
         if not isinstance(profile, ProviderProfile) or not isinstance(sandbox_profile, AcquisitionSandboxProfile):
             raise ProviderPackageError("host profile and pinned sandbox profile required")
         sandbox_profile = provider_sandbox_profile(sandbox_profile)

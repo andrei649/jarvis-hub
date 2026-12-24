@@ -33,6 +33,7 @@ from .packages import (
     ProviderPackageStore,
     _profile_payload,
     _secure_root,
+    signing_key_lost,
 )
 
 _NAME = re.compile(r'[a-z0-9][a-z0-9._-]{0,63}\Z')
@@ -275,9 +276,26 @@ class ProviderInstallService:
                 'also_set': sorted(name for name, value in _profile_payload(profile).items()
                                    if name not in _SHOWN and value != plain[name])}
 
+    def key_lost(self):
+        """Why the signing key cannot be used, and the way back; None when it can or none was made yet."""
+        from agents.core.acquisition.package_store import AcquiredPackageStore, PackageStoreError
+        from agents.core.secrets import SecretStoreError
+
+        signed = self._store().signed()
+        # Acquired skills and extensions are signed with the same key.
+        acquired = self.signing.root.parent / 'packages'
+        if (acquired / 'registry.enc').exists():
+            try:
+                held = AcquiredPackageStore(acquired, signing=self.signing).list_records(include_retained=True)
+            except (PackageStoreError, SecretStoreError, OSError):
+                held = True
+            if held and acquired not in signed:
+                signed.append(acquired)
+        return signing_key_lost(self.signing, signed)
+
     def create_signing_key(self, *, actor):
-        """The first key this hub signs packages with. An existing one is never replaced:
-        that would make every signed package unreadable."""
+        """The first key this hub signs packages with. One that exists, or that signed something
+        before it was lost, is never replaced: that would make every signed package unreadable."""
         import secrets
 
         from agents.core.acquisition.managed_signing import ManagedSigningKeyStore, SigningError
@@ -289,6 +307,8 @@ class ProviderInstallService:
         with _FIRST_KEY:
             # Read again from the disk: this process may remember an older state.
             keys = ManagedSigningKeyStore(self.signing.root)
+            if lost := self.key_lost():
+                raise ProviderPackageError(lost)
             if keys.path.exists():
                 raise ProviderPackageError('this hub already has its signing key')
             self.audit.log(SecurityEvent(
@@ -911,11 +931,14 @@ def readiness(orch):
     rows = [('switch', on, 'set NERVA_PROVIDER_PLUGINS=1 and restart the hub')]
     if on:
         service = get_install_service(orch)
+        lost = service.key_lost() if service is not None else None
         rows += [
             ('action_kernel', kernel_enabled(), 'set NERVA_ACTION_KERNEL=1 and restart the hub'),
             ('sandbox_image', service is not None and service.profile is not None, _NO_IMAGE),
             ('container_program', bool(service is not None and service.runner or shutil.which('docker')),
              'install Docker on the hub\'s computer: the code of a package runs only in a container'),
+            # Another name when it is lost: the one below comes with the button and command that make a key.
+            ('signing_key_lost', False, lost) if lost else
             ('signing_key', service is not None and service.signing.path.exists(),
              'create the key this hub signs packages with'),
         ]

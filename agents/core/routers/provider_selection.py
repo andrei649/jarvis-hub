@@ -102,17 +102,17 @@ async def _call(request, method, kwargs):
         return _provider_install_refusal(exc, 'provider_selection_refused', field='error')
 
 
-@router.get('/api/admin/llm/provider-selection', dependencies=[Depends(admin_guard)])
+@router.get("/api/admin/llm/provider-selection", dependencies=[Depends(admin_guard)])
 async def selection_status(request: Request, choices: bool = False):
     return await _call(request, 'selection_choices' if choices else 'selection_status', {})
 
 
-@router.put('/api/admin/llm/provider-selection', dependencies=[Depends(admin_guard)])
+@router.put("/api/admin/llm/provider-selection", dependencies=[Depends(admin_guard)])
 async def select_provider(body: SelectBody, request: Request):
     return await _call(request, 'select_provider', {
         **body.model_dump(exclude={'provider'}), 'provider_id': body.provider})
 
 
-@router.delete('/api/admin/llm/provider-selection', dependencies=[Depends(admin_guard)])
+@router.delete("/api/admin/llm/provider-selection", dependencies=[Depends(admin_guard)])
 async def clear_selection(body: ClearBody, request: Request):
     return await _call(request, 'clear_selection', body.model_dump())

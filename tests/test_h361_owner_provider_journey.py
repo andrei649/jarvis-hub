@@ -9,6 +9,7 @@ import hashlib
 import io
 import json
 import os
+import shutil
 import sys
 import urllib.error
 from types import SimpleNamespace
@@ -61,8 +62,16 @@ class Hub:
         return answer.json()
 
 
+@pytest.fixture(scope='module')
+def parser():
+    """The real command line, built once: building it is most of what a command costs here."""
+    from agents.cli import nerva
+
+    return nerva.build_parser()
+
+
 @pytest.fixture
-def hub(tmp_path, monkeypatch):
+def hub(tmp_path, monkeypatch, parser):
     """A hub composed as in production: switches in the environment, state under its data folder."""
     from agents import web
     from agents.core import app_state, settings_db
@@ -70,6 +79,7 @@ def hub(tmp_path, monkeypatch):
     from agents.core.llm.providers import selected_runtime
     from agents.core.routers import autonomy, models_llm
 
+    monkeypatch.setattr('agents.cli.nerva.build_parser', lambda: parser)
     monkeypatch.setenv('JARVIS_HOME', str(tmp_path / 'home'))
     monkeypatch.setenv('JARVIS_PROVIDER_PLUGINS', '1')
     monkeypatch.setenv('JARVIS_ACTION_KERNEL', '1')
@@ -474,3 +484,85 @@ def test_an_existing_signing_key_survives_a_hub_that_remembers_none(hub):
     assert code == 1 and 'already has' in said
     assert ManagedSigningKeyStore(found.signing.root).active_identity() == ('earlier', 3)
     assert found.signing.active_identity() == ('earlier', 3)
+
+
+def damage(signing, how):
+    """What a disk, a careless copy or a locked keychain does to the folder of the signing key."""
+    if how == 'the key file is gone':
+        (signing / 'keys.enc').unlink()
+    elif how == 'the folder is gone':
+        shutil.rmtree(signing)
+    elif how == 'the cipher of the key file is gone':
+        for file in signing.glob('key-cipher.json.*'):
+            file.unlink()
+    elif how == 'the keychain line is damaged':
+        (signing / 'key-cipher.json.key').write_text('nerva-wrapped:v1:cut off')
+    else:
+        shutil.rmtree(signing)
+        from agents.core.acquisition.managed_signing import ManagedSigningKeyStore
+        ManagedSigningKeyStore(signing).provision(key_id='owner', version=1, key=b'n' * 32)
+
+
+@pytest.mark.parametrize('how', [
+    'the key file is gone', 'the folder is gone', 'the cipher of the key file is gone',
+    'the keychain line is damaged', 'another key took its place'])
+def test_a_lost_signing_key_is_named_with_the_way_back_and_no_new_one_takes_its_place(hub, tmp_path, how):
+    row = installed(hub)
+    signing = hub.home / 'acquisition' / 'signing'
+    shutil.copytree(signing, tmp_path / 'backup')
+    damage(signing, how)
+    left = {path.name: path.read_bytes() for path in signing.glob('*')}
+    hub.orch.provider_install_service = None                 # a restart; model detection asks this at every start
+    from agents.core.llm.providers.install_service import get_install_service
+    assert get_install_service(hub.orch) is not None
+    for args in (('list',), ('signing-key',), ('stage', 'acme-ai'), ('show', row['artifact_id']),
+                 ('discard', row['artifact_id']), ('revoke', 'acme-ai'), ('credential-status', 'acme-ai')):
+        code, said = hub.cli(*args)
+        if args == ('signing-key',) and how == 'another key took its place':
+            assert code == 1 and 'already has its signing key' in said
+            continue
+        assert code == 1 and str(signing) in said and 'restart the hub' in said, (args, said)
+    answer = hub.http.post(f"{PATH}/{row['artifact_id']}/propose", headers=HEADERS)
+    assert answer.status_code == 409
+    if how != 'another key took its place':
+        assert str(signing) in answer.json()['message']
+    assert {name: raw for name, raw in ((path.name, path.read_bytes()) for path in signing.glob('*'))
+            if name in left} == left and (signing / 'keys.enc').exists() == ('keys.enc' in left)
+
+    # The way back it names works.
+    shutil.rmtree(signing)
+    shutil.copytree(tmp_path / 'backup', signing)
+    hub.orch.provider_install_service = None
+    assert overview(hub)['packages'][0]['state'] == 'active'
+    assert hub.cli('revoke', 'acme-ai')[0] == 0
+
+
+def test_without_a_backup_the_owner_can_start_again_with_a_new_signing_key(hub, tmp_path):
+    installed(hub)
+    assert hub.cli('credential-set', 'acme-ai', typed=KEY)[0] == 0
+    assert hub.cli('select', 'acme-ai', '--acknowledge-unknown-price', '--acknowledge-data-policy')[0] == 0
+    (hub.home / 'acquisition' / 'signing' / 'keys.enc').unlink()
+    code, said = hub.cli('signing-key')          # the hub still remembers the key, and must not overwrite its place
+    packages = hub.home / 'provider-plugins' / 'packages'
+    assert code == 1 and 'move away ' + str(packages) in said
+    hub.orch.provider_install_service = None
+    assert 'cannot answer now' in hub.cli('selection')[1]
+    assert hub.cli('clear')[0] == 0              # the usual route comes back without the key
+    packages.rename(tmp_path / 'moved')
+    assert 'nerva provider package signing-key' in hub.cli('list')[1]
+    assert installed(hub)['provider_id'] == 'acme-ai'
+
+
+def test_a_lost_key_that_signed_an_acquired_skill_is_not_replaced_from_here(hub):
+    """Skills and extensions are signed with the same key; nothing of a provider need exist."""
+    from agents.core.acquisition.package_store import AcquiredPackageStore
+
+    acquired = AcquiredPackageStore(signing=service(hub).signing)
+    acquired._commit([])
+    assert 'nerva provider package signing-key' in hub.cli('list')[1]      # nothing is signed in an empty registry
+    acquired.path.write_bytes(b'not readable: it may hold signed skills')
+    said = hub.cli('list')[1]
+    assert f'move away {acquired.root}' in said and 'nerva provider package signing-key' not in said
+    code, said = hub.cli('signing-key')
+    assert code == 1 and str(acquired.root) in said
+    assert not service(hub).signing.path.exists()

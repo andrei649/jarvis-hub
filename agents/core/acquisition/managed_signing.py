@@ -11,6 +11,7 @@ import tempfile
 import threading
 from contextlib import suppress
 from dataclasses import dataclass
+from functools import cached_property
 from pathlib import Path
 
 from agents.core.paths import data_path
@@ -47,10 +48,25 @@ class ManagedSigningKeyStore:
         self.root.mkdir(parents=True, exist_ok=True)
         self.root = self.root.resolve()
         self.path = self.root / "keys.enc"
-        self._cipher = SecretStore(self.root / "key-cipher.json")
         self._max_versions = max(2, min(32, int(max_versions)))
         self._lock = threading.RLock()
         self._state: dict | None = None
+
+    @cached_property
+    def _cipher(self) -> SecretStore:
+        # Opened when it is first needed: a locked keychain refuses signing, not the start of the hub.
+        return SecretStore(self.root / "key-cipher.json")
+
+    def trouble(self) -> str | None:
+        """Why the key file on the disk cannot sign now: ``missing``, another reason, or None when it
+        can. Read again each time, because this process may remember a file that is gone since."""
+        if not self.path.exists():
+            return "missing"
+        try:
+            ManagedSigningKeyStore(self.root, max_versions=self._max_versions).active_identity()
+        except SigningError as exc:
+            return str(exc.__cause__ or exc)
+        return None
 
     def provision(self, *, key_id: str, version: int, key: bytes) -> None:
         token = self._validate_key_id(key_id)
@@ -168,7 +184,10 @@ class ManagedSigningKeyStore:
 
     def _commit(self, state: dict) -> None:
         raw = _canonical(state)
-        token = self._cipher.encrypt_bytes(raw)
+        try:
+            token = self._cipher.encrypt_bytes(raw)
+        except (OSError, SecretStoreError) as exc:
+            raise SigningError("the cipher of the managed signing keys is unavailable") from exc
         temporary: str | None = None
         try:
             with tempfile.NamedTemporaryFile(dir=self.root, prefix=".keys-", delete=False) as handle:

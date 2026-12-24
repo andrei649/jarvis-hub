@@ -104,6 +104,14 @@ key (`nerva provider package signing-key`, once). The same steps are buttons in 
 | Update | `revoke PROVIDER`, then approve, install and key the newer copy | One copy of a provider is active at a time from each source. Revoking withdraws earlier approvals for that provider too |
 | Forget | `nerva provider package discard ID` | For a copy that is not active. The hub keeps up to 64 copies |
 
+The signing key is in the folder `acquisition/signing` of the hub's data. If it is lost or cannot be read, no package can
+be checked: every step refuses and names the folder to put back from a backup, whole, because the file that opens the key
+is in it too (with `NERVA_SECRET_KEY` set, that value is needed as well). A new key is not made while something is there
+that the old one signed, an acquired skill or extension included. Without a backup those packages are lost. With the hub
+stopped, move `provider-plugins/packages` away, `acquisition/packages` too if it holds any, and `acquisition/signing` if a
+key is there that cannot be read. Then start again from `nerva provider package signing-key`. `nerva provider package
+clear` works without the key.
+
 ## A context engine
 
 What becomes of the older messages of a long conversation is the choice of a context engine
