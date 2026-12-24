@@ -693,7 +693,7 @@ def _read_set(files: dict[str, Path]) -> list[dict]:
 
 
 async def _restore_chat(orch: Any, files: dict[str, Path]) -> dict:
-    from agents.core.memory import persistence
+    from agents.core.memory import earlier_turns, persistence
     from agents.core.todo_tool import TODOS
 
     checkpoints, memory = orch.checkpoints, getattr(orch, "memory", None)
@@ -727,6 +727,9 @@ async def _restore_chat(orch: Any, files: dict[str, Path]) -> dict:
         sid = record["session_id"]
         if sid not in missing:
             continue
+        # H640: a copy from before a full chat's older messages were kept has them only in its log.
+        await asyncio.to_thread(earlier_turns.settle_saved, sid, record["session"].get("instance_id"), checkpoints,
+                                only_found=True)
         await asyncio.to_thread(persistence.reindex_session, sid)
         put = getattr(memory, "restore_session_embeddings", None)
         if record.get("recall") is None:

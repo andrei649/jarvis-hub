@@ -832,8 +832,12 @@ async def create_continuation(orch, source, request, *, child_id=None):
                 created = store.create(source, request, carried, clock, child_id=child_id)
             except ForeignHistoryRefused as exc:
                 raise ContinuationRefused(exc.reason, exc.status) from exc
-    if len(carried) < len(turns):
-        created = {**created, "earlier_turns": len(turns) - len(carried)}
+        from .session_transcript import whole_history
+
+        # H640: what stays behind, the messages the source no longer loads included.
+        whole, _first = await asyncio.to_thread(whole_history, orch, source, clock.instance_id, turns)
+    if len(carried) < len(whole):
+        created = {**created, "earlier_turns": len(whole) - len(carried)}
     await _inherit_standing(orch, source, created)
     if isinstance(created, dict) and created.get("session_id"):
         from .session_runtime import carry_choices

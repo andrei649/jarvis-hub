@@ -766,7 +766,8 @@ async def get_session_transcript(session_id: str, download: bool = False, refere
     One page of at most 100 messages: the newest, or those from message number ``from_turn``
     on. ``earlier_turns`` counts the messages before the page (absent at the start of the
     chat); ``next_turn`` is where the next page starts (absent at its end). A ``transfer`` is
-    never a page: a chat longer than a copy may be is refused."""
+    never a page: it holds the messages the chat still loads, and is refused when those are
+    more than a copy may hold."""
     from fastapi.responses import Response
 
     from agents.core.session_continuation import ContinuationRefused

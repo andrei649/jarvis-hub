@@ -126,7 +126,7 @@ describe('SessionsPanel retained conversation preview', () => {
    : call.params.get('from_turn') === '30' ? page(30, 100, {}) : page(130, 2, {}));
   localStorage.clear(); const clicked = []; vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function () { clicked.push(this.getAttribute('href')); });
   render(<SessionsPanel />); await open(); await screen.findByText('orchard 131');
-  expect(screen.getByText('130 earlier messages not shown')).toBeTruthy(); expect(screen.queryByLabelText('later messages of chat-a')).toBeNull();
+  expect(screen.getByText('130 earlier messages not shown')).toBeTruthy(); expect(screen.getByText(/portable file holds only the newest messages/)).toBeTruthy(); expect(screen.queryByLabelText('later messages of chat-a')).toBeNull();
   fireEvent.click(screen.getByLabelText('earlier messages of chat-a')); await screen.findByText('orchard 30');
   fireEvent.click(screen.getByLabelText('download retained conversation JSON chat-a')); await screen.findByText('Retained conversation JSON download requested');
   expect(clicked).toEqual(['/sessions/chat-a/transcript?download=true&from_turn=30']);

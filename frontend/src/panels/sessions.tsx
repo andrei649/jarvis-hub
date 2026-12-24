@@ -939,7 +939,7 @@ export function SessionsPanel() {
                 onClick={() => void openPreview(sid, earlierPage(preview.data!)!)}>earlier</button></>}
             {preview.data.next_turn !== undefined && <button className="tool-btn" aria-label={`later messages of ${sid}`}
               onClick={() => void openPreview(sid, preview.data!.next_turn)}>later</button>}
-            <span>Download JSON saves the messages shown here. For every message, run <code>nerva sessions transcript {sid} --all</code>.</span>
+            <span>Download JSON saves the messages shown here; a portable file holds only the newest messages. For every message, run <code>nerva sessions transcript {sid} --all</code>.</span>
           </div>}
           {preview.data.turn_count === 0 && <div style={{ fontSize: 'var(--n-fs-meta)' }}>No retained text turns.</div>}
           <div style={{ maxHeight: 320, overflow: 'auto', overflowWrap: 'anywhere' }}>

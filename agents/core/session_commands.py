@@ -470,6 +470,7 @@ def _not_loaded(orch, source: str, turns: list[dict]) -> int:
     from .memory import earlier_turns, persistence
 
     instance = getattr(orch.memory.conversation, "instances", {}).get(source)
+    earlier_turns.settle_one(getattr(orch, "checkpoints", None), source, instance)
     _turns, first, _complete = earlier_turns.joined(
         persistence.memory_dir(), {"session_id": source, "instance_id": instance, "turns": turns})
     return first

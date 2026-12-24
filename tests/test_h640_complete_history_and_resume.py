@@ -347,6 +347,19 @@ async def test_a_deleted_long_chat_comes_back_whole_from_its_backup(prune_hub):
 
 
 @pytest.mark.asyncio
+async def test_an_old_full_chat_deleted_before_the_upgrade_comes_back_with_its_older_messages(prune_hub):
+    prune_hub.orch.memory.conversation.max_turns = WINDOW
+    sid = await chat(prune_hub.orch, "long", 15)
+    forget_earlier(prune_hub.orch)
+    done = prune_hub.prune(prune_hub.review(session_ids=[sid])["chats"]).json()
+    assert found(prune_hub.http) == (set(), None)       # every chat that is there has been gathered
+    back = prune_hub.post(f"/sessions/deleted/{done['set_id']}/restore")
+    assert back.json()["ok"], back.text
+    assert found(prune_hub.http) == ({(sid, i, text) for i, text in numbered(15)}, None)
+    assert whole(prune_hub.http, sid) == numbered(15)
+
+
+@pytest.mark.asyncio
 async def test_a_backup_from_before_the_older_messages_were_kept_still_names_the_same_chat(hub):
     orch, _http = hub
     sid = await chat(orch, "short", 2)
@@ -376,6 +389,16 @@ async def test_a_crash_or_a_failed_write_neither_loses_nor_repeats_a_message(hub
     monkeypatch.setattr(earlier_turns, "_append", real)
     await say(orch, sid, "orchard 12")
     assert whole(http, sid) == numbered(13)
+
+
+@pytest.mark.asyncio
+async def test_a_message_that_cannot_be_encoded_does_not_stop_the_later_ones_from_being_kept(hub):
+    orch, http = hub
+    sid = await chat(orch, "torn", 3)
+    await say(orch, sid, "orchard \ud83d")       # half of an emoji, as a model's stream can leave it
+    await say(orch, sid, *(f"orchard {i}" for i in range(4, 20)))
+    restart(orch)
+    assert whole(http, sid) == [*numbered(3), (3, "orchard ?"), *numbered(20, 4)]
 
 
 @pytest.mark.asyncio
@@ -512,7 +535,8 @@ async def test_every_way_back_opens_every_kind_of_conversation(hub, kind):
     await prepare_session(orch, child)
     carried = [turn.content for turn in orch.memory.conversation.sessions[child]]
     assert carried and carried == texts[-len(carried):]
-    assert reply.json().get("earlier_turns", 0) == len(texts) - len(carried)
+    # What stays behind is counted over the whole chat, not over the messages it still loads.
+    assert reply.json().get("earlier_turns", 0) == len(whole(http, sid)) - len(carried)
     page = http.get(f"/sessions/{sid}/transcript", headers=OWNER)
     assert page.status_code == 200 and page.json()["turns"][-1]["content"] == "orchard next"
 
@@ -548,6 +572,17 @@ async def test_a_compacted_conversation_keeps_its_original_searchable(hub):
     assert f"The 14 oldest messages of this long conversation are not in the new session; the original ({source})" in copy.lead
     assert copy.branch_from["through_turn"] == 19
     assert {(sid, i) for sid, i, _ in found(http)[0] if sid == source} == {(source, i) for i in range(20)}
+
+
+@pytest.mark.asyncio
+async def test_a_copy_made_first_thing_after_the_upgrade_says_what_it_leaves_behind(hub):
+    orch, _http = hub
+    sid = await chat(orch, "old", 20)
+    forget_earlier(orch)
+    restart(orch)
+    await prepare_session(orch, sid)
+    copy = await session_commands.prepare(orch, sid, session_commands.SessionChange("branch"))
+    assert "The 14 oldest messages" in copy.lead and copy.branch_from["through_turn"] == 19
 
 
 def test_the_guide_no_longer_says_a_long_chat_is_refused():

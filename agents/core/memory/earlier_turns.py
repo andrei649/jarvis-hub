@@ -150,7 +150,8 @@ def _append(root: Path, session_id: str, values: list[dict]) -> None:
     if not values:
         return
     path = path_for(root, session_id)
-    data = b"".join(json.dumps(value, ensure_ascii=False).encode("utf-8") + b"\n" for value in values)
+    # "replace": half of an emoji cannot be encoded, and one such message must not keep out all later ones.
+    data = b"".join(json.dumps(value, ensure_ascii=False).encode("utf-8", "replace") + b"\n" for value in values)
     created = not path.exists()
     fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_APPEND | getattr(os, "O_BINARY", 0)
                  | getattr(os, "O_NOFOLLOW", 0), PRIVATE_MODE)
@@ -196,11 +197,12 @@ def keep(session_id: str, instance: str | None, left: list[dict], *, window: lis
 
 
 def settle(session_id: str, instance: str | None, checkpoints, *, window: list[dict] | None = None,
-           mark: bool = False) -> None:
+           mark: bool = False, only_found: bool = False) -> None:
     """Give a chat its first section, from the append log and what the chat started from.
     One that already has a section is left alone. *window* is the oldest run of messages the
     chat is known to hold (default: its snapshot). With *mark*, a chat that lost nothing gets
-    an empty section, which says so for good: an undo is about to make the append log unusable."""
+    an empty section, which says so for good: an undo is about to make the append log unusable.
+    With *only_found*, nothing is written unless older messages were found."""
     root = persistence.memory_dir()
     if _sections(root, session_id, instance)[2]:
         return
@@ -212,7 +214,7 @@ def settle(session_id: str, instance: str | None, checkpoints, *, window: list[d
         window = document["turns"]
     earlier, complete = _from_log(root, session_id, instance, window, checkpoints,
                                   own and document.get("rewound") is True)
-    if not earlier and complete and not mark:
+    if not earlier and (only_found or (complete and not mark)):
         return
     with persistence.session_snapshot_lock(session_id):
         if not _sections(root, session_id, instance)[2]:
@@ -311,14 +313,15 @@ def settle_all(checkpoints, *, seconds: float) -> bool:
                 _advance(checkpoints, position, False)
                 return False
             if (root / f"{session_id}.json").is_file():
-                _settle_saved(session_id, instance, checkpoints)
+                settle_saved(session_id, instance, checkpoints)
             position = session_id
         _advance(checkpoints, position, False)
 
 
-def _settle_saved(session_id: str, instance: str, checkpoints) -> None:
+def settle_saved(session_id: str, instance: str, checkpoints, *, only_found: bool = False) -> None:
+    """:func:`settle` for a chat as it is on disk; a failure is logged and tried again at its next message."""
     try:
-        settle(session_id, instance, checkpoints)
+        settle(session_id, instance, checkpoints, only_found=only_found)
     except (OSError, ValueError, TypeError, sqlite3.Error):
         logger.warning("the older messages of one conversation could not be gathered", exc_info=True)
 
@@ -335,4 +338,4 @@ def settle_one(checkpoints, session_id: str, instance: str) -> None:
     conn = getattr(checkpoints, "_conn", None)
     if conn is not None and not getattr(checkpoints, "_earlier_settled", False) and size_of(
             persistence.memory_dir(), session_id) == 0:
-        _settle_saved(session_id, instance, checkpoints)
+        settle_saved(session_id, instance, checkpoints)

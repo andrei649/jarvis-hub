@@ -143,7 +143,8 @@ a transcript. One answer holds at most 100 turns and 2 MiB of compact UTF-8 JSON
 before and after secret redaction: the newest ones, or with `?from_turn=N` those
 from message number `N` on. `earlier_turns` counts the messages before the page and
 `next_turn` is where the next one starts; each is absent when there is none. A
-`?transfer=true` file is never a page: a longer conversation is refused with HTTP 413. Redaction uses the existing
+`?transfer=true` file is never a page: it holds the messages the conversation still loads
+(**Max turns per session**), and is refused with HTTP 413 when those are more than 100. Redaction uses the existing
 secret scanner; it does not promise removal of arbitrary personal information.
 
 Owners can request `?references=true` to quote retained native text. Imported
