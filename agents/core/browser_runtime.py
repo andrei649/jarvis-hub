@@ -527,6 +527,7 @@ class BrowserRuntime:
         from .autonomy.consent_registration import trusted_registration_key
         from .kernel import Action, Decision, Verdict
         from .security.taint import mark_if_untrusted
+        from .subagents import delegated_title
         from .tool_rpc import ToolRPCValidationError
 
         self._ready()
@@ -543,6 +544,7 @@ class BrowserRuntime:
             request['privacy_note'] = browser_recording.PRIVACY_NOTE
             title = browser_recording.TITLE
         payload = mark_if_untrusted(request, origin)
+        title = delegated_title(title)
         action = Action(kind=KIND, agent=agent, title=title, payload=payload, origin=origin)
         decision = self.authorizer(action)
         if not isinstance(decision, Decision) or decision.verdict not in {Verdict.GRANT, Verdict.QUEUE}:

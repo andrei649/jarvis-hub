@@ -1500,7 +1500,9 @@ class AutonomyCoordinator:
                 raise ToolRPCValidationError('terminal_intake_unavailable')
             self._wire_owner_once_prompts()
             self._wire_consent_prompts()
-            title = "Tool 'terminal_run' via RPC"
+            from .subagents import delegated_title
+
+            title = delegated_title("Tool 'terminal_run' via RPC")
             payload = {'tool': 'terminal_run', 'target': 'terminal_run', 'args': dict(args),
                        **child_adapter.payload(child)}
             # Production worker intake owns the bridge and creates one exact
@@ -1762,6 +1764,9 @@ class AutonomyCoordinator:
             edits = getattr(worker, 'chat_edits', None)
             if edits is not None and (why := edits.why_asks()):
                 title += f" — {why}"         # H066: the card says why the permission was not used
+            from .subagents import delegated_title
+
+            title = delegated_title(title)
             payload = {'tool': name, 'target': name, 'args': dict(args),
                        **dict(labels or {}), **child_adapter.payload(child)}
             if action_kernel is not None and kernel_enabled():

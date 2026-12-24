@@ -197,6 +197,15 @@ def delegation_label(delegation: Optional[dict]) -> str:
     return f"asked by sub-agent {spawn} of {parent}: {goal}"
 
 
+def delegated_title(title: str) -> str:
+    """*title* as the card will show it when a sub-agent asks (H287). An intake that takes
+    its own kernel decision asks for it on this title: the queue refuses a decision that was
+    made about another one. Applying it twice changes nothing."""
+    label = delegation_label(current_delegation())
+    suffix = f" — {label}"
+    return title if not label or title.endswith(suffix) else title + suffix
+
+
 # Declared provenance of a steer message. `user` = the guarded HTTP surface
 # (an operator typing at a running worker); `agent` = another agent / the
 # parent talking to its child. Neither is an approval — approvals only ever

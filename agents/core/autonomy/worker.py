@@ -1416,14 +1416,12 @@ class AutonomyWorker:
         with the card's ask context. Nothing else changes: not the kind, not the payload
         (exact payload shapes gate smart approval), not the policy decision."""
         try:
-            from ..subagents import current_delegation, delegation_label
+            from ..subagents import current_delegation, delegated_title
 
             delegated = current_delegation()
         except Exception:  # noqa: BLE001 — provenance never blocks an intake
             return title, None
-        if not delegated:
-            return title, None
-        return f"{title} — {delegation_label(delegated)}", delegated   # the action first
+        return (delegated_title(title), delegated) if delegated else (title, None)   # the action first
 
     def _record_ask_context(self, task: Task, decision=None, *, recalled: bool = False,
                             delegated: Optional[dict] = None) -> None:

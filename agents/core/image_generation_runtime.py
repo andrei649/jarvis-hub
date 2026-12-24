@@ -187,19 +187,21 @@ class LocalImageRuntime:
         from .action_origin import current_action_origin
         from .kernel import Action, Decision, Verdict
         from .security.taint import mark_if_untrusted
+        from .subagents import delegated_title
 
         self._config(args)
         if self._queue is None:
             raise ImageGenerationError("queue_required")
         origin = current_action_origin()
         payload = mark_if_untrusted({"tool": TOOL, "args": args, "target": TOOL}, origin)
+        title = delegated_title(TITLE)
         decision = self._authorizer(Action(
-            kind=KIND, agent=agent, title=TITLE, payload=payload, origin=origin,
+            kind=KIND, agent=agent, title=title, payload=payload, origin=origin,
         ))
         if not isinstance(decision, Decision) or decision.verdict not in {Verdict.GRANT, Verdict.QUEUE}:
             raise ToolRPCValidationError("kernel_denied")
         task_id = self._enqueue(
-            agent, KIND, TITLE, payload=payload, risk_tier=2,
+            agent, KIND, title, payload=payload, risk_tier=2,
             autonomy_level="ask", origin=origin,
         )
         task = self._queue.get(task_id)

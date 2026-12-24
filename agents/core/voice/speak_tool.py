@@ -491,6 +491,7 @@ class SpeakTool:
         from agents.core.action_origin import current_action_origin
         from agents.core.kernel import Action, Decision, Verdict
         from agents.core.security.taint import mark_if_untrusted
+        from agents.core.subagents import delegated_title
 
         if not callable(self._enqueue):
             raise ToolRPCValidationError(REASON_NO_QUEUE)
@@ -500,7 +501,7 @@ class SpeakTool:
         payload = mark_if_untrusted(
             {"tool": SPEAK_TOOL, "args": dict(args), "target": SPEAK_TOOL}, origin,
         )
-        title = f"{TITLE} — say aloud on {args['target']}"
+        title = delegated_title(f"{TITLE} — say aloud on {args['target']}")
         decision = self._authorizer(Action(
             kind=SPEAK_KIND, agent=agent, title=title, payload=payload, origin=origin,
         ))
