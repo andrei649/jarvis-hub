@@ -23,10 +23,12 @@ Set JARVIS_AUTO_DEEP=0 to disable complexity-based escalation.
 """
 
 import asyncio
+import contextlib
 import logging
 import os
 import sys
 import time
+from contextvars import ContextVar
 from functools import lru_cache
 from pathlib import Path
 from typing import Optional
@@ -45,6 +47,21 @@ from .router import LLMRouter
 from .tokenizer import estimate_tokens
 
 logger = logging.getLogger("jarvis.llm.hybrid")
+
+_QUIET: ContextVar[bool] = ContextVar("quiet_route_preview", default=False)
+logger.addFilter(lambda _record: not _QUIET.get())
+
+
+@contextlib.contextmanager
+def quiet_preview():
+    """A route preview a page asks for (D12): its warnings are no routing events, and the
+    page asks again every few seconds."""
+    held = _QUIET.set(True)
+    try:
+        yield
+    finally:
+        _QUIET.reset(held)
+
 
 # A settings writer's exclusive lease lasts one SQLite transaction (an admin save, a reset,
 # a fresh process's init): a cloud route waits that out instead of refusing the turn

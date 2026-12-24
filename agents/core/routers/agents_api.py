@@ -1,7 +1,7 @@
 """Agents surface — read endpoints for agents, souls, run-history, templates (extracted from web.py, CLN-3).
 
 Covers the agent-facing reads:
-- `GET /api/agents` — enriched agent list (HUD).
+- `GET /api/agents` — enriched agent list (HUD), each row with its `readiness` (D12).
 - `GET /agents` — agent list with per-agent stats + skills.
 - `GET /api/agents/{agent_id}/soul` — live SOUL.md (personalized overlay wins).
 - `PUT /api/admin/agents/{agent_id}/soul` + `POST /api/admin/agents/{agent_id}/description/draft`
@@ -48,7 +48,7 @@ from agents.core.routers._deps import (
     presented_capability,
     user_guard,
 )
-from agents.core.session_access import without_words
+from agents.core.session_access import kept_apart, without_words
 from agents.core.web_helpers import nocache_json
 
 logger = logging.getLogger("jarvis.agents_api")
@@ -76,8 +76,11 @@ def _agent_settings():
 
 @router.get("/api/agents", dependencies=[Depends(user_guard)])
 async def api_agents():
+    from agents.core.agent_readiness import readiness
+
     roster = _enrich_agents()
-    runtime = getattr(get_orch(), "llm_router", None)
+    orch = get_orch()
+    runtime = getattr(orch, "llm_router", None)
     get_policy = getattr(runtime, "get_agent_policy", None)
     policies = {
         POLICY_LOCAL: "local", POLICY_CLOUD: "cloud_preferred",
@@ -98,6 +101,12 @@ async def api_agents():
             except Exception:
                 logger.debug("Agent routing policy unavailable")
         agents.append({**row, "chat_routing": routing})
+    # Off the event loop: the route preview reads the settings store.
+    states = await asyncio.to_thread(
+        lambda: [readiness(orch, row["id"], enabled=row.get("enabled") is not False) for row in agents])
+    if kept_apart():        # a guest learns the state, not the owner's servers, settings or admin pages
+        states = [{**state, "detail": "", "fix": None} for state in states]
+    agents = [{**row, "readiness": state} for row, state in zip(agents, states, strict=True)]
     return nocache_json({"agents": agents})
 
 

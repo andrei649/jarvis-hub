@@ -615,3 +615,23 @@ def test_a_room_never_labels_a_reply_as_a_retired_agents(http, hub, env, monkeyp
         assert got["agent"] == "jarvis" and not got["reply"].startswith("friday"), got
     history = [m for m in hub.rooms.history(room_id) if m.get("role") == "assistant"]
     assert [m.get("agent") for m in history] == ["friday", "jarvis", "jarvis"]
+
+
+# ── D12: a failed turn reaches the agent's card ──────────────────────────────
+
+def test_a_turn_the_model_server_drops_shows_on_that_agents_card_with_the_page_that_fixes_it(http, hub):
+    from agents.core.llm.base import LMStudioBackend
+
+    router = hub.llm_router
+    router._backend, router._backend_name = LMStudioBackend(base_url="http://127.0.0.1:9"), "lm-studio"
+    router._local_available, router._local_model = True, "m"
+    router._served_models, router._served_models_known = {"m"}, True
+    router._mark_probed()
+    assert _listed(http)["ultron"]["readiness"]["state"] == "ready"
+
+    asyncio.run(hub.handle_input("ultron, look over my firewall rules", channel="internal"))
+    rows = _listed(http)
+    got = rows["ultron"]["readiness"]
+    assert (got["state"], got["reason"]) == ("last_turn_failed", "server_unreachable")
+    assert got["fix"] == {"path": "/v2/console/integrations", "label": "Integrations"}
+    assert rows["frigga"]["readiness"]["state"] == "ready"                # only the agent that failed

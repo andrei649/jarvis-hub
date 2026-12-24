@@ -34,6 +34,11 @@ class LLMRouter:
         # decisions that name a SPECIFIC model (the deep slot) consult this so
         # a one-model box is never routed to a model that isn't there.
         self._served_models: set = set()
+        # Whether that list was read (an empty one then means: no model) since detect().
+        self._served_models_known = False
+        # The model put in use since detect(), checked against the live inventory by whoever
+        # did so: it can be newer than the list above.
+        self._activated_model: Optional[str] = None
         # /admin → llm.backend_type / llm.lm_studio_url / llm.ollama_url. Resolved
         # from settings before detect() (subclasses set these); defaults preserve
         # the original hardcoded behavior.
@@ -75,6 +80,8 @@ class LLMRouter:
         self._backend = None
         self._detected_model = None
         self._served_models.clear()
+        self._served_models_known = False
+        self._activated_model = None
         lm_url = (self.lm_studio_url or "http://localhost:1234").rstrip("/")
         ol_url = (self.ollama_url or "http://localhost:11434").rstrip("/")
         bt = self.backend_type or "auto"
@@ -174,6 +181,7 @@ class LLMRouter:
                     items = data.get("data") or []
                     self._served_models = {
                         i.get("id") for i in items if i.get("id")}  # O26-P0.5
+                    self._served_models_known = True
                     return items[0].get("id") if items else None
                 items = data.get("models") or []
                 if isinstance(backend, OllamaBackend):
@@ -186,6 +194,7 @@ class LLMRouter:
                     }
                 self._served_models = {
                     i.get("name") for i in items if i.get("name")}  # O26-P0.5
+                self._served_models_known = True
                 return items[0].get("name") if items else None
         except Exception:
             return None
@@ -231,6 +240,7 @@ class LLMRouter:
         Subclasses that track a separate `_local_model` should override this to
         keep their routing state in sync."""
         self._detected_model = model
+        self._activated_model = model
 
     async def refresh_active_model(self) -> Optional[str]:
         """Re-fetch the model currently loaded in the live backend and adopt it.

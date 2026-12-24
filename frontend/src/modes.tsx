@@ -8,6 +8,7 @@ import { SavedFacts } from './panels/saved-facts';
 import { SoulEditor } from './soul-edit';
 import { AgentProfileControls, NewAgentDialog, RetiredAgents } from './agent-roster';
 import { AgentConfig } from './agent-config';
+import { AgentReadinessLine, mayAnswer, readinessDot } from './agent-readiness';
 import { LABEL } from './theme/type';
 import { PageSection } from './pages/PageSection';
 import { fmt } from './frame/strings';
@@ -32,7 +33,7 @@ function AgentsMode({ agents, onOpen, t, onChanged = undefined }) {
     let count = 0;
     for (let i = 0; i < agents.length; i++) {
       const a = agents[i];
-      if (a.status !== 'idle') count++;
+      if (a.status !== 'idle' && mayAnswer(a.readiness)) count++;
       let list = map.get(a.tier);
       if (!list) {
         list = [];
@@ -80,8 +81,9 @@ function AgentsMode({ agents, onOpen, t, onChanged = undefined }) {
                     <div className="ah">
                       <span className="gx"><Glyph id={a.id} size={22}/></span>
                       <div><div className="nm">{a.name}<span className="tier">{a.tier}</span></div><div className="ar">{a.role}</div></div>
-                      <span className={'sdot '+statusClass(a.status)} style={{marginLeft:'auto'}}></span>
+                      <span className={'sdot '+readinessDot(a.readiness, statusClass(a.status))} style={{marginLeft:'auto'}}></span>
                     </div>
+                    <AgentReadinessLine readiness={a.readiness}/>
                     <div className="ameta">
                       <span className={'am '+(a.policy==='local'?'local':a.policy==='auto'?'':'cloud')}>{a.model}</span>
                       <span className={'am '+(a.policy==='local'?'local':a.policy==='cloud'||a.policy==='claude'?'cloud':'')}>{a.policy}</span>

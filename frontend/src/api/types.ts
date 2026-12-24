@@ -44,6 +44,14 @@ export interface StatusResp {
   sessions?: { active?: number | null; window_s?: number; state?: 'known' | 'unknown' };
 }
 
+/** D12: whether an agent can answer now, and the page of this desktop that fixes it. */
+export interface AgentReadiness {
+  state: string;
+  reason: string;
+  detail: string;
+  fix: { path: string; label: string } | null;
+}
+
 export interface AgentResp {
   id: string;
   name?: string;
@@ -51,6 +59,7 @@ export interface AgentResp {
   model?: string;
   enabled?: boolean;
   chat_routing?: 'orchestrated' | 'local' | 'cloud_only' | 'cloud_preferred' | 'claude_preferred' | 'auto' | null;
+  readiness?: AgentReadiness;
   has_heartbeat?: boolean;
   tier?: string;
   role?: string;

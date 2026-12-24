@@ -114,6 +114,15 @@ For named agents, the hub reads the live router policy without loading a model
 or probing a provider. An unavailable policy is returned as JSON null. The chat
 receipt records which provider and model actually answered.
 
+Each row also carries `readiness` (`agents/core/agent_readiness.py`): a state
+(`ready`, `machine_unreachable`, `credential_missing`, `engine_missing`,
+`last_turn_failed`, `blocked`, `unknown`), a fixed reason code, one sentence that
+names the server, provider or model, and the desktop page that fixes it. It is
+read from the route the router would give the web chat, its last check of the
+local servers, the key pool's rests and the agent's last recorded turn. Reading
+the roster asks no server or provider, so a cloud agent is `ready` when the hub
+holds a key that is not resting; the provider may still refuse it.
+
 Native assistant replies can also carry `reply_usage` alongside `model_calls`.
 Both describe the calls observed when the reply was saved. Chat, the final
 stream event and session recovery use that snapshot. A later background call
