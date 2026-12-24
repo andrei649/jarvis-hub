@@ -12,6 +12,7 @@ import { apiPost } from '../api/client';
 import { Tag, mono, refusalReason, useApi } from '../panel-kit';
 
 export const SECRET_SOURCES_PATH = '/api/admin/secret-sources';
+const REFRESH_PATH = '/api/admin/secret-sources/refresh';
 
 type KeyRow = { name: string; source: string; state: string; kind: 'key' | 'handle'; conflicts: string[];
   still_read?: string[]; waiting?: string[]; library?: string | null; replaced_by?: string | null;
@@ -49,7 +50,7 @@ export function SecretSources({ onChanged }: { onChanged?: () => void }) {
   const rows: KeyRow[] = Array.isArray((d as any)?.keys) ? (d as any).keys : [];
   const refresh = () => {
     setBusy(true);
-    apiPost(`${SECRET_SOURCES_PATH}/refresh`, {}, { admin: true })
+    apiPost(REFRESH_PATH, {}, { admin: true })
       .then((r: any) => {
         setMsg(r?.changed?.length ? `changed: ${r.changed.join(', ')}` : 'asked again · nothing changed');
         reload();

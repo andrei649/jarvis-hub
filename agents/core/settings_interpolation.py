@@ -64,13 +64,14 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import os
 import re
 import threading
 from collections import OrderedDict
 from collections.abc import Callable, Iterable, Mapping
 from typing import Any
 
-from agents.core.env_config import hub_environ
+from agents.core.env_config import external_value
 
 logger = logging.getLogger("jarvis.settings")
 
@@ -99,6 +100,30 @@ _warned_unset: set[tuple[str, str]] = set()
 _warned_sources: set[str] = set()
 _warned_refused: set[tuple[str, str, str]] = set()
 _seen: OrderedDict[str, list[str]] = OrderedDict()
+
+
+class _HubEnviron(Mapping):
+    """``os.environ`` as the hub's own reads see it: a key bound to an external secret source
+    holds its source's value, or is not set, whatever copy the process environment has."""
+
+    def __getitem__(self, name: str) -> str:
+        claimed, value = external_value(name)
+        if not claimed:
+            return os.environ[name]
+        if value is None:
+            raise KeyError(name)
+        return value
+
+    def __iter__(self):
+        return (name for name in os.environ if name in self)
+
+    def __len__(self) -> int:
+        return sum(1 for _name in self)
+
+
+def hub_environ() -> Mapping[str, str]:
+    """A live, read-only view for code that looks names up in a mapping it is given."""
+    return _HubEnviron()
 
 
 def _safe(text: object, limit: int = 120) -> str:
