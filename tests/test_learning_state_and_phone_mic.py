@@ -13,6 +13,7 @@ import re
 import time
 from datetime import date
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -130,6 +131,19 @@ async def test_a_message_that_stopped_the_review_is_named(hub):
         await asyncio.sleep(0.005)
     await hub.orch.cancel_background_review("web-1")          # what the next message does first
     assert _panel(hub)["last_review"]["reason"] == "superseded" and _panel(hub)["reviews_today"] == 0
+
+
+@pytest.mark.parametrize("reason", ["images", "imported"])
+async def test_a_conversation_that_is_never_reviewed_is_named(hub, monkeypatch, reason):
+    conversation = hub.orch.memory.conversation
+    if reason == "imported":
+        monkeypatch.setitem(conversation.foreign_origins, "web-1", object())
+    else:
+        monkeypatch.setitem(conversation.sessions, "web-1", [SimpleNamespace(media=["photo"])])
+    await _end_turn(hub, "a guest's word", "Noted.", principal=GUEST_WEB)
+    assert _panel(hub)["last_review"] is None
+    assert await _end_turn(hub, "tea", "Noted.") is None and not hub.model.prompts
+    assert _panel(hub)["last_review"]["reason"] == reason
 
 
 async def test_a_reply_that_was_an_error_message_is_named(hub):

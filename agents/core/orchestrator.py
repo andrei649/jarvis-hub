@@ -6392,10 +6392,8 @@ class Orchestrator:
         """H20: spawn the per-turn learning distiller (fire-and-forget, gated). *agents*:
         the agents that answered the turn, which bound what its review may do (H675)."""
         try:
-            if self.session_id in self.memory.conversation.foreign_origins:
-                return
-            if self._session_has_media(self.session_id or "default"):
-                return
+            imported = self.session_id in self.memory.conversation.foreign_origins
+            images = self._session_has_media(self.session_id or "default")
             cog = getattr(self, "cognition", None)
             if cog is None or not cog.sub_enabled("review_enabled"):
                 return
@@ -6413,6 +6411,9 @@ class Orchestrator:
                 logger.debug("background review skipped (not the owner's turn)")
                 return
             # Why an owner's turn is not reviewed is kept for the learning screens.
+            if imported or images:
+                reviewer.note_skip("imported" if imported else "images")
+                return
             if is_degraded_reply(synthesized):
                 reviewer.note_skip("reply_failed")
                 return
@@ -6698,8 +6699,10 @@ class Orchestrator:
             self.reviewer.note_skip("paused")
             return
         if (await asyncio.to_thread(status, self.checkpoints, sid)).tainted:
+            self.reviewer.note_skip("imported")
             return
         if self._session_has_media(sid):
+            self.reviewer.note_skip("images")
             return
         turns: list = []
         readable = True

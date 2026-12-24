@@ -24,6 +24,8 @@ const REASONS: Record<string, string> = {
   approvals_off: 'the approval mode is off, which pauses Nerva’s own work.',
   no_tools: 'learning.review_tools lets the review use nothing.',
   paused: 'the emergency stop is on.',
+  images: 'its conversation holds an image, and such conversations are not reviewed.',
+  imported: 'its conversation was imported or continues an imported one, and those are not reviewed.',
 };
 
 const when = (ts?: number | null) => {

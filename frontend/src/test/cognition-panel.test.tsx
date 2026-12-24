@@ -121,7 +121,8 @@ describe('CognitionPanel — the H21 subsystem is readable from the Console', ()
     ['daily_budget_cut_off', /cut off or left malformed/], ['review_cut_off', /spent its whole answer thinking/],
     ['review_unparsed', /cut off or malformed/], ['llm_timeout', /did not finish in time/],
     ['superseded', /a new message arrived/], ['reply_failed', /error message/], ['approvals_off', /approval mode is off/],
-    ['no_tools', /learning\.review_tools/], ['paused', /emergency stop/], ['something_new', /something_new/],
+    ['no_tools', /learning\.review_tools/], ['paused', /emergency stop/],
+    ['images', /holds an image/], ['imported', /was imported/], ['something_new', /something_new/],
   ])('has a sentence for %s', async (reason, words) => {
     mockApi(learning({ reviews_today: 0, daily_budget: 20, last_outcome: { ran: false, reason, trigger: 'turn', ts: 1766580000 } }));
     render(<CognitionPanel />);
