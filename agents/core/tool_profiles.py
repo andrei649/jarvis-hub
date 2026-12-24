@@ -176,6 +176,7 @@ def _check_scope_key(env: Mapping[str, str] | None = None) -> str:
 
 @dataclass
 class _CheckCacheEntry:
+    fn: Callable[[], bool]
     value: bool
     checked_at: float
     last_good_at: float | None = None
@@ -227,6 +228,10 @@ class CheckFnCache:
         key = (self._scope(), str(tool_name))
         with self._lock:
             entry = self._entries.get(key)
+            if entry is not None and entry.fn != fn:
+                # H294: another registration holds the name now; the old check's answer, and
+                # its last-known-good grace, say nothing about this tool.
+                entry = None
             if entry is not None and (now - entry.checked_at) < self.ttl_seconds:
                 if entry.value:
                     return True
@@ -240,14 +245,16 @@ class CheckFnCache:
         now_after = float(self._clock())
         with self._lock:
             prev = self._entries.get(key)
+            if prev is not None and prev.fn != fn:
+                prev = None
             if ok:
                 self._entries[key] = _CheckCacheEntry(
-                    value=True, checked_at=now_after, last_good_at=now_after
+                    fn=fn, value=True, checked_at=now_after, last_good_at=now_after
                 )
                 return True
             last_good = prev.last_good_at if prev is not None else None
             self._entries[key] = _CheckCacheEntry(
-                value=False, checked_at=now_after, last_good_at=last_good
+                fn=fn, value=False, checked_at=now_after, last_good_at=last_good
             )
             return bool(last_good is not None and (now_after - last_good) < self.grace_seconds)
 
@@ -691,7 +698,7 @@ WITHHELD_REASONS: dict[str, str] = {
     "agent_list": "the agent's tools: list in agents.yaml leaves it out",
     "channel_list": "this channel's list in llm.channel_tools leaves it out",
     "backend_unavailable": ("its backend is not available on this hub right now "
-                            "(execute_code needs a Docker or WASM sandbox)"),
+                            "(execute_code needs a Docker or WASM sandbox, a2a_* a configured peer)"),
     "profile": "the turn's tool profile leaves it out",
     "unavailable": "the offer could not be resolved, so nothing is offered",
 }
@@ -724,7 +731,8 @@ class ToolProfileResolver:
         principal: Callable[[], Any] = lambda: None,
         origin: Callable[[], str] = current_action_origin,
         shared_session: Callable[[], bool] = lambda: True,
-        check_fns: Mapping[str, Callable[[], bool]] | None = None,
+        check_fns: (Mapping[str, Callable[[], bool]]
+                    | Callable[[], Mapping[str, Callable[[], bool]]] | None) = None,
         check_cache: CheckFnCache | None = None,
         bypass_check_cache: Callable[[], bool] | None = None,
     ) -> None:
@@ -733,7 +741,8 @@ class ToolProfileResolver:
         self._principal = principal
         self._origin = origin
         self._shared_session = shared_session
-        self._check_fns = dict(check_fns) if check_fns is not None else None
+        # A callable is read per offer: the checks the registered tools declare (H294).
+        self._check_fns = check_fns if callable(check_fns) or check_fns is None else dict(check_fns)
         self._check_cache = check_cache if check_cache is not None else CheckFnCache()
         self._bypass_check_cache = bypass_check_cache
 
@@ -771,9 +780,10 @@ class ToolProfileResolver:
             except Exception:
                 bypass = False
         reasons: dict[str, str] = {}
+        checks = self._check_fns() if callable(self._check_fns) else self._check_fns
         offered, withheld = resolve_tools(
             tools, posture=posture, agent_patterns=patterns, settings=self._settings,
-            shared_session=shared, check_fns=self._check_fns,
+            shared_session=shared, check_fns=checks,
             check_cache=self._check_cache, bypass_check_cache=bypass, reasons=reasons,
         )
         return offered, ProfileDecision(

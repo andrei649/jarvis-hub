@@ -1985,9 +1985,20 @@ class AutonomyCoordinator:
                 raise ProjectSnapshotError("redactor_unavailable")
             return redact(text)
 
+        def _execute_code_usable() -> bool:
+            # H295 — hide execute_code from the turn's offer when no isolated Docker/WASM
+            # sandbox backend is reachable, instead of offering it and refusing at call time
+            # with sandbox_not_isolated. Cached (~30 s TTL + ~60 s last-known-good grace).
+            box = getattr(self._orch, "sandbox", None)
+            probe = getattr(box, "is_isolated", None)
+            if not callable(probe):
+                return False
+            return bool(probe())
+
         kernels = self._session_kernels(_get_setting)
         register_code_tools(
             server,
+            available=_execute_code_usable,
             sandbox=lambda: getattr(self._orch, "sandbox", None),
             settings=_get_setting,
             agent_patterns=_agent_tool_patterns,
@@ -2021,16 +2032,6 @@ class AutonomyCoordinator:
         # is a state the status route has to be able to report honestly.
         bind_external_orchestrator_attribute(self._orch, "session_kernels", kernels)
 
-        def _execute_code_usable() -> bool:
-            # H295 — hide execute_code from the turn's offer when no isolated Docker/WASM
-            # sandbox backend is reachable, instead of offering it and refusing at call time
-            # with sandbox_not_isolated. Cached (~30 s TTL + ~60 s last-known-good grace).
-            box = getattr(self._orch, "sandbox", None)
-            probe = getattr(box, "is_isolated", None)
-            if not callable(probe):
-                return False
-            return bool(probe())
-
         def _browser_session_bound() -> bool:
             session_id = str(getattr(self._orch, "session_id", "") or "")
             broker = getattr(self._orch, "browser_broker", None)
@@ -2044,7 +2045,7 @@ class AutonomyCoordinator:
             agent_patterns=_agent_tool_patterns,
             principal=_turn_principal,
             shared_session=_on_shared_session,
-            check_fns={"execute_code": _execute_code_usable},
+            check_fns=server.availability_checks,  # H294: what each registrar declared
             bypass_check_cache=_browser_session_bound,
         )
         # H315 — the model keeps a checklist of the turn's work and re-reads it on every

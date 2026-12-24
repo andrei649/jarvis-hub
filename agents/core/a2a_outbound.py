@@ -488,6 +488,8 @@ def register_a2a_tools(server: Any, outbound: A2AOutbound, *, enabled: bool | No
     if not on:
         return []
 
+    from agents.core.tool_profiles import no_cache_check_fn
+
     def handler(tool: str):
         async def _run(args: dict) -> dict:
             from agents.core.tool_rpc import current_tool_actor
@@ -495,20 +497,26 @@ def register_a2a_tools(server: Any, outbound: A2AOutbound, *, enabled: bool | No
             return await outbound.run(tool, args, actor=current_tool_actor() or "jarvis")
         return _run
 
+    @no_cache_check_fn          # read from memory: a peer added now is offered on the next turn
+    def has_peer() -> bool:
+        return bool(outbound._peers())
+
     for tool in TOOLS:
+        # H294: with no peer to reach, the tools that reach one are withheld from the model.
+        available = has_peer if tool in NETWORK_TOOLS else None
         if tool in SENDING_TOOLS:
             # Sends the owner's text off the box: every call is an approval card.
             server.register_tool(
                 tool, handler(tool), gated=True, description=_DESCRIPTIONS[tool],
                 input_schema=_schema(tool), untrusted_output=True, max_result_bytes=64_000,
-                capability_id=f"tool:{tool}", preflight=outbound.preflight(tool))
+                capability_id=f"tool:{tool}", preflight=outbound.preflight(tool), available=available)
         else:
             # discover reads a peer's public card; list/history read local transcripts
             # (upstream appends them only while a gated call runs).
             server.register_tool(
                 tool, handler(tool), gated=False, description=_DESCRIPTIONS[tool],
                 input_schema=_schema(tool), untrusted_output=tool in PEER_TEXT_TOOLS,
-                max_result_bytes=64_000, capability_id=f"tool:{tool}", risk="read_only")
+                max_result_bytes=64_000, capability_id=f"tool:{tool}", risk="read_only", available=available)
     return list(TOOLS)
 
 

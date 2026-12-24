@@ -983,8 +983,10 @@ def register_code_tools(
     environment_source=None,
     project_redactor=None,
     credential_boundary=None,
+    available: Callable[[], bool] | None = None,
 ) -> list[str]:
     """Register ``execute_code`` when the owner has switched it on, else nothing.
+    ``available`` is its availability check (``register_tool``).
 
     Returning ``[]`` and touching no registry is the default: the tool profile can
     only narrow what exists, so "off" has to mean "never registered", not "registered
@@ -1024,6 +1026,7 @@ def register_code_tools(
         # reach: the ungated tools it is offered (memory, todo, the board, ...) write.
         risk="sensitive",
         rollback=ROLLBACK,
+        available=available,
     )
     return [TOOL]
 

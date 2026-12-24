@@ -53,6 +53,13 @@ def is_acquired_tool(tool_rpc, name: str) -> bool:
     return isinstance(capability, str) and capability.startswith(ACQUIRED_CAPABILITY_PREFIX)
 
 
+def name_held_by_another_tool(tool_rpc, name: str) -> bool:
+    """H294: whether *name* is registered to something other than an acquired package: a
+    built-in, an extension's or an MCP server's tool. A package never takes such a name,
+    and taking a package away never takes that tool with it."""
+    return tool_rpc.allows(name) and not is_acquired_tool(tool_rpc, name)
+
+
 class PromotionError(RuntimeError):
     pass
 
@@ -529,6 +536,7 @@ class PromotionBroker:
             raise PromotionError("verification receipt or package integrity is tampered")
         if not _version_bound(record.package, version):
             raise PromotionError("install version is not bound to the package")
+        self._require_free_name(record.package.name)
         payload = {
             "kind": "skill.install",
             "name": record.package.name,
@@ -609,6 +617,7 @@ class PromotionBroker:
             or not _version_bound(record.package, proposal.version)
         ):
             raise PromotionError("approval receipt recheck detected tamper")
+        self._require_free_name(record.package.name)
         # H332 — scored again here, so a card from before the scan existed is covered, and the
         # decision is kept with the signature the install makes. The kernel saw the proposal.
         from agents.core.skills import package_scan
@@ -629,6 +638,7 @@ class PromotionBroker:
                 raise PromotionStoreUnavailable(str(exc)) from exc
             if current != proposal:
                 raise PromotionError("approved permanent proposal required")
+            self._require_free_name(record.package.name)
         except PromotionError:
             admission.close()
             raise
@@ -706,6 +716,9 @@ class PromotionBroker:
         restored = 0
         for record in self.packages.list_records():
             if record.status == "active" and self.packages.verify(record.name):
+                if name_held_by_another_tool(self.tool_rpc, record.name):
+                    logger.warning("acquired package %s is not offered: another tool has its name", record.name)
+                    continue
                 self._register(record.name)
                 restored += 1
         return restored
@@ -721,6 +734,7 @@ class PromotionBroker:
                 and record is not None
                 and self.packages.verify(entry.name)
                 and record.package_hash == entry.package_hash
+                and not name_held_by_another_tool(self.tool_rpc, entry.name)
             ):
                 self.marketplace.index_acquired_package(record.catalog_metadata())
                 self._register(entry.name)
@@ -730,7 +744,7 @@ class PromotionBroker:
                 result["committed"] += 1
                 continue
             if record is not None:
-                await self.tool_rpc.unregister_tool(entry.name, cancel_inflight=True)
+                await self._unregister(entry.name)
                 self.packages.uninstall(entry.name)
             self._rollback_state(entry, proposal)
             self.journal.advance(entry.proposal_id, "rolled_back", reason="restart reconciliation")
@@ -742,7 +756,7 @@ class PromotionBroker:
         record = self.packages.get(name)
         if record is None:
             raise PromotionError("acquired package not found")
-        await self.tool_rpc.unregister_tool(name, cancel_inflight=True)
+        await self._unregister(name)
         self._emit_package("registry.unregistered", record, status="revoking")
         self.packages.revoke(name)
         self.marketplace.remove_acquired_package(name)
@@ -760,7 +774,7 @@ class PromotionBroker:
         current = self.packages.get(name)
         if current is None:
             raise PromotionError("acquired package not found")
-        await self.tool_rpc.unregister_tool(name, cancel_inflight=True)
+        await self._unregister(name)
         self._emit_package("registry.unregistered", current, status="rolling_back")
         prior = self.packages.rollback(name)
         if prior is None:
@@ -776,6 +790,16 @@ class PromotionBroker:
         self._register(name)
         self._emit_package("rollback.completed", prior, status="restored")
         return {"status": "restored", "name": name, "version": prior.version}
+
+    def _require_free_name(self, name: str) -> None:
+        if name_held_by_another_tool(self.tool_rpc, name):
+            raise PromotionError(f"another tool is already named {name}")
+
+    async def _unregister(self, name: str) -> None:
+        """Take the package's own tool off the surface. A tool that merely has the same name
+        (a package installed before that was refused) stays."""
+        if not name_held_by_another_tool(self.tool_rpc, name):
+            await self.tool_rpc.unregister_tool(name, cancel_inflight=True)
 
     def _register(self, name: str) -> None:
         if self.tool_rpc.allows(name):

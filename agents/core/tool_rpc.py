@@ -567,6 +567,8 @@ class ToolRPCServer:
         # :meth:`handle` whenever its predicate is not true. Beside the spec, like the two
         # above, so the consent hash and the snapshotted offer rows do not move.
         self._visible: dict[str, Callable[[], bool]] = {}
+        # H294 — what each registrar declared its tool stands on; read by the tool profile.
+        self._available: dict[str, Callable[[], bool]] = {}
         self._secrets = secret_broker
         self._enqueue = enqueue
         self._audit = audit
@@ -612,6 +614,7 @@ class ToolRPCServer:
         rollback: RollbackContract | None = None,
         visible: Callable[[], bool] | None = None,
         replace: bool = False,
+        available: Callable[[], bool] | None = None,
     ) -> "ToolRPCServer":
         """Expose one tool. ``gated=True`` ⇒ external/mutating ⇒ needs approval.
 
@@ -685,10 +688,17 @@ class ToolRPCServer:
         left out of :meth:`tools` and refused by :meth:`handle` (as if not registered)
         unless the predicate answers ``True``; a predicate that raises hides it. An
         approved card still runs through :meth:`execute`, which the owner decided.
-        It is also the availability gate a registrar declares with the tool (a
-        backend that is not configured yet): a ``visible`` that is not callable
-        refuses the whole registration (H294), so a tool is never left on the
-        allowlist without the gate it asked for.
+        A ``visible`` that is not callable refuses the whole registration (H294), so a
+        tool is never left on the allowlist without the gate it asked for.
+
+        ``available`` (H294) is the registrar's check of what the tool stands on: a
+        sandbox, a peer, a memory. While it does not answer true the tool profile
+        withholds the tool from a model turn with the code ``backend_unavailable``, which the
+        Inspector shows, and refuses the model's call to it. The tool stays registered
+        and listed by :meth:`tools`: a caller outside a model turn reaches the handler,
+        whose own refusal names what is missing. Checks are read with
+        :meth:`availability_checks` and cached by the profile (H295). Like ``visible``
+        it must be callable, and belongs to this registration only.
         """
         if name in BRIDGE_TOOL_NAMES:
             # G8 (H585): the tool-search bridge names are the loop's, unwrapped before a
@@ -734,6 +744,8 @@ class ToolRPCServer:
             # H294: checked before anything is installed, so a refused registration
             # never leaves the tool on the allowlist without its availability rule.
             raise ValueError("visible must be a zero-argument callable")
+        if available is not None and not callable(available):
+            raise ValueError("available must be a zero-argument callable")
         if capability_id is not None:
             if (
                 not isinstance(capability_id, str)
@@ -801,7 +813,15 @@ class ToolRPCServer:
             self._visible.pop(name, None)
         else:
             self._visible[name] = visible
+        if available is None:
+            self._available.pop(name, None)
+        else:
+            self._available[name] = available
         return self
+
+    def availability_checks(self) -> dict[str, Callable[[], bool]]:
+        """H294 — ``{tool: check}`` for the registered tools that declared ``available``."""
+        return dict(self._available)
 
     def _is_visible(self, name: str) -> bool:
         predicate = getattr(self, "_visible", {}).get(name)
@@ -833,6 +853,7 @@ class ToolRPCServer:
         self._parallel_safe.pop(str(name or ""), None)
         self._effects.pop(key, None)
         getattr(self, "_visible", {}).pop(key, None)
+        self._available.pop(key, None)
         current = asyncio.current_task()
         tasks = [task for task in tuple(spec.get("active_tasks", ())) if task is not current]
         if cancel_inflight:

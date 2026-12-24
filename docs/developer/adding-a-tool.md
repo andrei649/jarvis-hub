@@ -130,7 +130,8 @@ Then, depending on what the tool is:
 | `max_result_bytes` | How much of the context window one result may take before it is spilled to a file the model can page back with `file_read` (`agents/core/tool_result_store.py`). |
 | `parallel_safe` | `False` makes every call a barrier the loop runs alone (a writer two concurrent calls could interleave on). Undeclared stays concurrent for an ungated tool and fails closed (barrier) for a gated one. |
 | `schema_overrides` | A zero-argument hook that narrows the advertised schema to what this install can do now (registered targets, rooms with a speaker). The handler still checks every call. |
-| `visible` | A zero-argument predicate (G11): when given, the tool is left out of the offer and refused at `handle` unless it answers `True`. The model bridge uses it to offer an editor's session-only MCP server to that conversation's turns only. An approved card still runs through `execute`. It is also how a tool says "not available right now" (a backend that is not configured yet): a check that raises counts as no, and a `visible` that is not callable refuses the whole registration (H294). |
+| `visible` | A zero-argument predicate (G11): when given, the tool is left out of the offer and refused at `handle` unless it answers `True`. The model bridge uses it to offer an editor's session-only MCP server to that conversation's turns only. An approved card still runs through `execute`. A check that raises counts as no, and a `visible` that is not callable refuses the whole registration (H294). |
+| `available` | A zero-argument check of what the tool stands on (H294): `execute_code` needs an isolated sandbox, an `a2a_*` tool that reaches a peer needs a configured peer. While it does not answer true, a model turn is not offered the tool and a call to it is refused; the Inspector shows the reason `backend_unavailable`. The answer is kept for about 30 seconds, and a tool that worked stays offered for up to 60 seconds after a failed check; mark a cheap check with `agents/core/tool_profiles.py::no_cache_check_fn` to ask it every time. It does not guard a call made outside a model turn, so the handler still refuses on its own. A tool the owner can set up from its answer (an image provider, a search backend) declares nothing and stays offered: the answer and the Inspector name the step. |
 | `replace` | Whether this registration may take over a name that is already registered (H294). Left out, a registered name is refused with `ValueError` and the standing registration is untouched. `replace=True` swaps the whole registration and is logged. See "One name, one registration" below. |
 | `classifier`, `gated_intake`, `gated_review`, `trusted_execution`, `consent_revision` | Gated-tool refinements: label a class of call on the approval card, or take over intake for a trusted tool. Read the docstring before using them; `register_tool` refuses inconsistent combinations. |
 
@@ -150,10 +151,14 @@ If you hit that error:
   packages and extensions all work this way), or pass `replace=True`.
 
 `replace=True` must be a real `True`, not a truthy value. It replaces everything about the
-old registration (its gate, its `visible` check and its declared `risk` are not carried
+old registration (its gate, its `visible` and `available` checks and its declared `risk` are not carried
 over, so declare them again), it is still refused with `RuntimeError` while a call to the
 tool is running, and it writes a warning to the log naming the tool. The built-in wiring
 never uses it.
+
+An acquired package cannot take the name of another tool either. Its proposal is refused
+before an approval card exists, and removing a package never removes a tool that only
+shares its name.
 
 **The handler.** `async def handler(args: dict) -> dict` (a sync function runs on a
 worker thread). Return a JSON-able dict; the server wraps it as
