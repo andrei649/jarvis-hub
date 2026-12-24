@@ -1224,6 +1224,7 @@ class Orchestrator:
             budget=SamplingBudget(persist_path=_data_path("mcp_sampling_budget.json")),
         ))
         self.channel_manager = ChannelManager()  # CLN-2: owns the channel registry + I/O
+        self.channel_manager.streams = lambda channel, options: self._streams_here(channel, options)   # H068
         self.checkpoints = CheckpointManager()
         self.memory.set_checkpoint_manager(self.checkpoints)
         self.learning = LearningLoop()
@@ -2877,6 +2878,7 @@ class Orchestrator:
         from contextlib import ExitStack
 
         pending_scope = ExitStack()
+        progress = None
         action_origin = kwargs.pop("origin", origin_for_channel(channel))
         kwargs.pop("_inbound_meta", None)
         kwargs.pop("_inbox_message_id", None)
@@ -2978,6 +2980,8 @@ class Orchestrator:
             draft = (None if observe_only or denied is not None
                      else self._begin_channel_draft(channel, source, kwargs))
             pending_scope.callback(getattr(draft, "abandon", lambda: None))
+            progress = (None if observe_only or denied is not None
+                        else self._begin_channel_progress(channel, source, kwargs, draft, pending_scope))
             from .channels.outbound_safety import EMPTY_TURN_REPLY, FAILED_TURN_REPLY, is_silence
             from .channels.session_lifecycle import UNAVAILABLE, lifecycle
             from .channels.session_reset import SessionResetError
@@ -3020,6 +3024,8 @@ class Orchestrator:
                 # H069: a failed turn is never invisible on the channel it came from.
                 logger.exception("channel turn failed on %s", channel)
                 response = None if observe_only else FAILED_TURN_REPLY
+            if progress is not None:
+                progress.stop()
             if observe_only:
                 return None
             if is_silence(response):
@@ -3047,7 +3053,11 @@ class Orchestrator:
                     await self.channel_manager.send(decision.target.channel, response, **{**kwargs, **exact})
             return response
         finally:
-            pending_scope.close()
+            try:
+                if progress is not None:
+                    await progress.close()
+            finally:
+                pending_scope.close()
             _reset_trigger_turn.reset(reset_trigger_token)
             reset_turn_principal(principal_token)
             reset_action_origin(origin_token)
@@ -3905,24 +3915,43 @@ class Orchestrator:
     def _begin_channel_draft(self, channel: str, source, kwargs: dict):
         """A streaming draft for this turn, or None when the channel cannot edit, the
         owner turned streaming off (everywhere or here, H260), or the router would not deliver to this source."""
+        from .channels import reply_stream
+
         try:
-            chat, topic = (None if kwargs.get(name) is None else str(kwargs[name])
-                           for name in ("chat_id", "message_thread_id"))
-            if not session_runtime.streams_replies(self, channel=channel, chat=chat, thread=topic):
+            if (not self._streams_here(channel, kwargs)
+                    or not self._delivery_router.resolve(source, text="probe").send):
                 return None
-            adapter = self.channels.get(channel)
+            return reply_stream.open_draft(self.channels, channel, kwargs)
         except Exception:
+            logger.debug("channel draft unavailable; replying whole", exc_info=True)
             return None
-        begin = getattr(adapter, "begin_stream", None)
-        descriptor = getattr(adapter, "descriptor", None)
-        if begin is None or not getattr(descriptor, "supports_edit", False):
-            return None
+
+    def _streams_here(self, channel: str, options: dict) -> bool:
+        """Whether a reply to the chat of these send options is written in place (H260)."""
+        chat, topic = (None if options.get(name) is None else str(options[name])
+                       for name in ("chat_id", "message_thread_id"))
+        return session_runtime.streams_replies(self, channel=channel, chat=chat, thread=topic) is True
+
+    def _begin_channel_progress(self, channel: str, source, kwargs: dict, draft, scope):
+        """H068: the line that tells this chat a long turn still works, or None when the channel
+        cannot edit a message or the answer would not go to this source."""
+        from .channels import turn_progress
+        from .native_human_wait import person_waits, watch_person_waits
+        from .observability.tool_events import turn_listener
+
         try:
             if not self._delivery_router.resolve(source, text="probe").send:
                 return None
-            return begin(chat_id=kwargs.get("chat_id"))
+            who, chat = current_principal(), kwargs.get("chat_id")
+            level = turn_progress.level_for(self.get_setting, channel, chat, owner=who.admin is True,
+                                            group=who.scope != "dm")
+            waits = person_waits() or scope.enter_context(watch_person_waits())
+            progress = turn_progress.begin(self.channels.get(channel), chat, level=level, draft=draft, waits=waits)
+            if progress is not None:
+                scope.enter_context(turn_listener(progress.tool_event))
+            return progress
         except Exception:
-            logger.debug("channel draft unavailable; replying whole", exc_info=True)
+            logger.debug("no progress line for this turn", exc_info=True)
             return None
 
     def forget_channel_session(self, session_id: str) -> None:

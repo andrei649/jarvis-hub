@@ -150,6 +150,11 @@ def valid_delivery_key(value: object) -> bool:
                              and all(32 <= ord(ch) <= 126 for ch in value))
 
 
+def this_boot() -> str:
+    """What tells this process from the one that ran before it."""
+    return _BOOT
+
+
 def _refused_for_good(error: str | None) -> bool:
     return error in _FOR_GOOD or str(error or "").startswith("http_")
 

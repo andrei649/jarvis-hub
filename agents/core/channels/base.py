@@ -10,6 +10,8 @@ orchestrator for routing. What a conversation needs on every channel lives here 
   surely did not arrive and waiting helps, at most twice.
 * **One typing sign** (:meth:`ChannelAdapter.typing`): shown again and again while a turn runs, on
   a channel whose descriptor says it can.
+* **One reply written in place** (:meth:`ChannelAdapter.begin_stream`) and one line that says a long
+  turn still works (:meth:`ChannelAdapter.show_progress`), on a channel that can edit a message.
 * **One conversation at a time** (:meth:`ChannelAdapter.in_session`): the turns of one conversation
   run in the order they came, different conversations side by side.
 """
@@ -259,6 +261,22 @@ class ChannelAdapter(ABC):
                 await self._show_typing(target)
             except Exception as exc:
                 logger.debug("Channel %s: no typing sign (%s)", self.channel_id, type(exc).__name__)
+
+    # ── a reply written in place (H068) ──────────────────────────────────────────
+
+    def begin_stream(self, chat_id=None, **options) -> Any:
+        """The draft of a reply that is written in place, or None. A channel whose descriptor says
+        ``supports_edit`` supplies it (:mod:`.reply_stream` says what a draft does)."""
+        return None
+
+    async def show_progress(self, target: Hashable, line: str, *, message_id: Optional[int] = None) -> Optional[int]:
+        """Show *line* in *target* as a message that rings no phone, or change the one that shows
+        it. Its id, or None when that did not happen."""
+        return None
+
+    async def clear_progress(self, target: Hashable, message_id: int, instead: str) -> bool:
+        """Remove that message, or leave *instead* in it when the platform will not."""
+        return False
 
     # ── one conversation at a time ───────────────────────────────────────────────
 

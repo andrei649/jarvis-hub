@@ -171,7 +171,7 @@ _PREFERENCES = frozenset().union(
     _names("learning", "review_max_tokens review_cadence review_every_n review_idle_gap_s review_max_facts "
                        "curator_stale_days curator_archive_days"),
     _names("jobs", "media_send_timeout_seconds run_timeout_seconds"),
-    _names("channels", "streaming_replies"),
+    _names("channels", "streaming_replies tool_progress"),
     _names("skills", "max_skills template_vars"),
     _names("system", "log_level poll_interval log_max_mb log_backups battery_defer_percent "
                      "channel_connect_timeout_seconds startup_warmup_timeout_seconds autonomy_tick"),

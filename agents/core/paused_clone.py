@@ -59,6 +59,7 @@ _FILES = {
     "channel_reliability.db": "what it sent to channels",
     "channel_inbox.json": "messages that came through channels",
     "voice_modes.json": "voice choices per chat",
+    "turn_progress.json": "progress choices per chat",
     "workflows/pending.json": "workflow runs that waited for their turn",
     "room_peers_keys.json": "its rooms' keys to other hubs",
     "tokens": "account sign-ins: sign in again in the copy",

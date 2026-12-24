@@ -319,6 +319,7 @@ def test_the_default_registry_names_the_first_wave(monkeypatch, tmp_path):
         "processes",                   # H302: programs left running, an owner command
         "blueprint", "suggestions",    # H458: ready-made automations, owner commands
         "sethome", "channels",         # H062: the home channel and channel names, owner commands
+        "verbose",                     # H068: what a long turn shows, an owner command
         "model", "reasoning",          # H076: the model and effort of a message or conversation
         "moa",                         # H375: one question to a preset of several models, an owner command
     }

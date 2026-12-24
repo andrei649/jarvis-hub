@@ -414,7 +414,8 @@ without a recorded price is counted after the turn, not before it.
   (repeat a prompt on a cadence), `/btw` (a side question), `/context`
   (what fills the model's window), `/verify` (detect and run a project's tests and build,
   with an evidence ledger), `/sethome` and `/channels name <name>` (choose the Telegram chat
-  Nerva's own messages go to, and name chats you can send to as `#name`). See
+  Nerva's own messages go to, and name chats you can send to as `#name`), `/verbose` (what a long
+  Telegram turn shows while it works). See
   [SESSION_COMMANDS.md](SESSION_COMMANDS.md).
 - **Your clock and language:** Settings → general → `timezone` is the zone you live in, any
   [IANA name](https://en.wikipedia.org/wiki/List_of_tz_database_time_zones) (shipped as

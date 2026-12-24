@@ -224,7 +224,7 @@ NO_SETTING = """
 agents approve bg blueprint branch btw bundle bundles checkpoints commands compress context debug delegations deny diff
 egress goal heartbeat help insights jobs kanban loop new open pause plan proactive processes profile project queue recap refine
 reload_mcp reload_skills remind reset restart resume retry review rollback save sessions status steer stop subgoal suggestions
-title topic undo update usage version voice whoami worktree
+title topic undo update usage verbose version voice whoami worktree
 """
 
 

@@ -326,7 +326,8 @@ OWN_WORDS = frozenset({
     "help", "commands", "whoami", "status", "approvals", "title", "new", "reset", "topic", "undo", "retry",
     "branch", "open", "save", "recap", "btw", "steer", "usage", "pause", "stop", "resume", "restart", "remind",
     "voice", "personality", "model", "moa", "queue", "reasoning", "refine", "bundles", "bundle", "reload_skills", "debug",
-    "version", "profile", "plan", "loop", "proactive", "sethome", "context", "compress", "skin"})
+    "version", "profile", "plan", "loop", "proactive", "sethome", "context", "compress", "skin",
+    "verbose"})
 
 
 class HubWords(str):
@@ -1028,6 +1029,31 @@ def _voice(ctx: CommandContext) -> str:
     if wanted == voice_mode.OFF:
         return "Voice mode here is now off — text only."
     return f"Voice mode here is now {wanted} — {voice_mode.DESCRIPTIONS[wanted]}. {engine}"
+
+
+def _verbose(ctx: CommandContext) -> str:
+    """Hermes ``/verbose``: what this chat is shown while a long turn runs (H068)."""
+    from .channels import reply_stream, turn_progress
+
+    who = ctx.principal
+    adapter = (getattr(ctx.orch, "channels", None) or {}).get(who.channel)
+    if not who.chat or not reply_stream.can_edit(adapter):
+        return ("What a long turn shows is set per chat, on a channel where a message can be edited, such as "
+                "Telegram. There is no such chat here; nothing changed.")
+    usage = "Usage: /verbose quiet | tools | log | default."
+    wanted = (ctx.args or "").strip().lower()
+    if wanted and wanted not in (*turn_progress.LEVELS, "default"):
+        return f"Unknown level {wanted[:24]!r}; nothing changed. {usage}"
+    store = turn_progress.levels()
+    if wanted:
+        store.set(who.channel, who.chat, None if wanted == "default" else wanted)
+    level = turn_progress.level_for(ctx.orch.get_setting, who.channel, who.chat, owner=True, group=who.scope != "dm")
+    own = store.get(who.channel, who.chat) is not None
+    whose = "set for this chat" if own else f"from {turn_progress.SETTING}"
+    where = (" Everyone in this group reads the names." if level == turn_progress.TOOLS and who.scope != "dm" else
+             f" The file is {turn_progress.TOOL_LOG.path().name} in the hub's data folder." if level == turn_progress.LOG
+             else "")
+    return f"Progress here: {level} ({whose}): {turn_progress.DESCRIPTIONS[level]}.{where} {usage}"
 
 
 _REFINE_REFUSALS = {
@@ -1939,6 +1965,8 @@ def build_default_registry() -> CommandRegistry:
                                    suggestions_command, tier=ADMIN, usage="[accept <name> | dismiss <name>]",
                                    literal=True))
     registry.register(SlashCommand("voice", "spoken replies in this chat: off, voice-for-voice, or always", _voice, usage="[off|voice|always]"))
+    registry.register(SlashCommand("verbose", "what a long turn shows in this chat: quiet, tools, or log", _verbose,
+                                   tier=ADMIN, usage="[quiet|tools|log|default]"))
     registry.register(SlashCommand("personality", "switch this conversation's personality preset", _personality,
                                    tier=ADMIN, usage="[<name>|none [--once]|default|global <name|none>]"))
     registry.register(SlashCommand("model", "show or choose the model that answers here", model_command,

@@ -1,8 +1,8 @@
-# Session commands: /new, /undo, /retry, /branch, /open, /save, /plan, /loop, /btw, /context, /compress, /sethome, /channels, /verify, /model, /reasoning, /personality
+# Session commands: /new, /undo, /retry, /branch, /open, /save, /plan, /loop, /btw, /context, /compress, /sethome, /channels, /verbose, /verify, /model, /reasoning, /personality
 
 These commands work in any chat that reaches Nerva: the HUD, `nerva chat`, Telegram and the
 other channels. `/plan`, `/loop`, `/proactive`, `/context`, `/compress`, `/sethome`,
-`/channels`, `/model`, `/reasoning` and `/personality` are owner commands, and so is every
+`/channels`, `/verbose`, `/model`, `/reasoning` and `/personality` are owner commands, and so is every
 command in the next section except `/sessions` and `/status`.
 Those two and `/btw` follow the channel's access list (`commands.user_allowed_commands`).
 
@@ -445,6 +445,37 @@ goes first.
   `sessions.idle_minutes` does not reset by itself: send `/new`, or use `daily`.
 - A reset by time waits for a person. A conversation that holds only messages Nerva sent, or
   nothing, is kept until someone writes in that chat.
+
+## /verbose — what a long turn shows
+
+```
+/verbose                what this Telegram chat shows now
+/verbose quiet          a long turn says that it still works
+/verbose tools          it also names the tools it uses, and says how each ended
+/verbose log            as quiet, and the tools go to a file on this hub
+/verbose default        follow the hub's setting again
+```
+
+On Telegram Nerva shows the typing sign while it works. After 20 seconds without a word it also
+posts one line, "Still working, 2 min.", without a sound. The line changes in place, and it goes
+when the answer begins, when the turn ends silent and when you stop it. When an answer pauses
+halfway, the line stands under its text instead. While the turn waits for a person it says
+"Waiting for an answer." or, when nothing was shown yet, nothing. A line that was on screen when
+the hub died is removed after the next start.
+
+With `tools` the line comes at the first tool and lists the last six. Only names and "running",
+"done" or "failed" are shown, never what a tool was given or found. They are shown while the
+owner's own message is answered. A group shows them only after the owner sent `/verbose tools`
+in that group, and then everyone in it reads them.
+
+With `log` each finished tool call adds a line to `channel_tools.jsonl` in the hub's data folder:
+the time, a number for the turn, the channel, the tool, how it ended and how long it took. It
+names no chat. The file is turned over at 1 MB and the last three are kept.
+
+A chat you did not set follows `channels.tool_progress` in Settings (`quiet` as shipped). An answer
+written in place is described at `channels.streaming_replies`: an approved reply of more than 400
+characters to a Telegram chat is written in place too, in at most four steps, and shows nothing
+but the text you approved. With that setting off, both are sent whole.
 
 ## /verify — check that a project still builds and passes its tests
 

@@ -1845,15 +1845,17 @@ built on your Windows box:
 
 - [ ] **P22 — A reply that grows in place on a real Telegram** *(covers `HA-4c`)*
       The draft is proven against a fake client and a fake clock. From the owner's account
-      ask for something that takes the model twenty seconds or more: one message must appear
-      within a second or two and grow in place with a `▍` cursor, never faster than about one
+      ask for something that takes the model twenty seconds or more: once the model writes, one
+      message must appear and grow in place with a `▍` cursor, never faster than about one
       edit a second, then settle into the finished reply with formatting and no cursor; if it
       is long, the rest must follow as separate messages in order. Then ask again with
       `channels.streaming_replies` off (`nerva config set channels.streaming_replies false`):
       the reply must arrive whole, once. If Telegram answers 429 during the stream, the frames
       are skipped and the final text still lands — if it does not, file it against
-      `TelegramDraft.finish`. A placeholder that appears for a turn that answers nothing is a
-      finding against `Orchestrator._begin_channel_draft`.
+      `TelegramDraft.finish`. Before the first word, a turn silent for twenty seconds shows one
+      quiet line, "Working on it.", then "Still working, 1 min."; send `/verbose tools` and ask for
+      a web search: the line must name the tool. A line that stays after the answer, or that rings
+      the phone, is a finding against `agents/core/channels/turn_progress.py`.
 
 - [ ] **P23 — A buzz on the phone through a real ntfy server** *(covers `HA-4g`)*
       The channel is proven against a fake client. Install the ntfy app, subscribe to a topic

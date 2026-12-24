@@ -19,7 +19,7 @@ from typing import Any, Literal
 from ..automation_contracts import ContractTemplate, contract_denial, predicate
 from ..errors import E_CHANNEL_START_FAIL
 from ..log import log_error
-from . import delivery_ledger, redelivery, turn_answers, turn_key
+from . import delivery_ledger, redelivery, reply_stream, turn_answers, turn_key
 from . import escalation as escalation_policy
 from .base import ChannelAdapter
 from .catalog import SHIPPED, sending
@@ -172,6 +172,10 @@ def _require_contract(channel: ChannelAdapter) -> None:
 
 
 class ChannelManager:
+    #: H068: whether replies to the chat of these send options are written in place (the owner's
+    #: ``streaming`` choice). The orchestrator sets it; without it an approved reply is sent whole.
+    streams: Callable[[str, dict], bool] | None = None
+
     def __init__(self):
         self.channels: dict[str, ChannelAdapter] = {}
         self._notices: set = set()
@@ -1041,9 +1045,19 @@ class ChannelManager:
         if self._reply_contract_denial(channel, response, kwargs) is not None:
             return SendResult.refused("contract")
         if channel in _SUPPORTED_REPLY_CHANNELS:
-            return await self._ledgered(channel, ch, response, kwargs, delivery_key,
-                                        lambda: ch.send(response, **kwargs), answer=False)
+            # H068: a long one is written in place, under this one contract and this one receipt.
+            in_place = reply_stream.written_in_place(ch, response, kwargs) and self._streams_to(channel, kwargs)
+            send = ((lambda: reply_stream.write(ch, response, kwargs)) if in_place
+                    else (lambda: ch.send(response, **kwargs)))
+            return await self._ledgered(channel, ch, response, kwargs, delivery_key, send, answer=False)
         return SendResult.refused("no_channel")
+
+    def _streams_to(self, channel: str, options: dict) -> bool:
+        try:
+            return self.streams is not None and self.streams(channel, options) is True
+        except Exception:
+            logger.warning("whether to write in place on %s cannot be read; sending whole", channel, exc_info=True)
+            return False
 
     async def send_channel_file(self, channel: str, item, *, chat_id, message_thread_id=None,
                                 delivery_key=None, **_reply) -> SendResult:

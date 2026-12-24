@@ -106,6 +106,11 @@ def watch_person_waits() -> Iterator[PersonWaits]:
         _WAITS.reset(token)
 
 
+def person_waits() -> PersonWaits | None:
+    """What :func:`watch_person_waits` counts around the code that asks, or None."""
+    return _WAITS.get()
+
+
 @contextmanager
 def waiting_for_person() -> Iterator[None]:
     """The turn waits for a person while this block runs."""

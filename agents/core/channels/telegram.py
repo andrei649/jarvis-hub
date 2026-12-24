@@ -247,15 +247,24 @@ class TelegramDraft:
     memory prefetch lands, ``show_footer``) sit under the text while it is written; the
     final text brings its own (a ``FootedReply``), and a voice note speaks the reply alone.
 
+    H068: when the text pauses while the turn goes on, ``refresh`` shows a status line under it
+    until more text comes; no two frames are ever under way at once, so a late one cannot
+    overwrite the final text.
+
     H081: the reply has one receipt from its first frame to its final text. A frame that surely
     never left takes it back, so the whole reply sent instead has the same key. The text is kept
-    for a restart once it is final.
+    for a restart once it is final. *receipted*: the caller holds that receipt (an approved reply).
     """
 
     def __init__(self, channel: "TelegramChannel", chat_id, *, interval: float | None = None,
-                 clock: Callable[[], float] = time.monotonic) -> None:
+                 clock: Callable[[], float] = time.monotonic, topic: int | None = None,
+                 receipted: bool = False) -> None:
         self._channel = channel
         self._chat_id = chat_id
+        self._topic = topic
+        self._receipted = receipted
+        self._status = ""
+        self._frame = asyncio.Lock()
         self._interval = STREAM_EDIT_INTERVAL if interval is None else float(interval)
         self._clock = clock
         self._text = ""
@@ -278,7 +287,7 @@ class TelegramDraft:
     def _open_receipt(self) -> bool:
         """The row of this reply. False when it must not be sent: this very message was already
         answered, or its chat is gone. A ledger that cannot be written stops nothing."""
-        if self._receipt is not None:
+        if self._receipt is not None or self._receipted:
             return True
         try:
             store = delivery_ledger.store()
@@ -329,12 +338,21 @@ class TelegramDraft:
     def text(self) -> str:
         return self._text
 
+    @property
+    def interval(self) -> float:
+        return self._interval
+
+    def _place(self):
+        """The topic a reply outside any turn goes to; a turn's own scope names its topic."""
+        return contextlib.nullcontext() if self._topic is None else self._channel._in_topic(self._chat_id, self._topic)
+
     async def push(self, token) -> None:
         """Append *token*; show progress when allowed. Cancellation propagates."""
         if self.finished:
             return
         self._text += str(token or "")
-        if self._uncertain or self._refused:
+        self._status = ""
+        if self._uncertain or self._refused or self._frame.locked():
             return
         if not self._text.strip():
             return
@@ -344,6 +362,26 @@ class TelegramDraft:
         if self._message_id is None and not safe_stream_prefix(media_delivery.strip_partial(self._text)):
             # Review M2: nothing whole to show yet (an unfinished word may be a secret).
             return
+        async with self._frame:
+            with self._place():
+                await self._show_frame()
+
+    async def refresh(self, status: str) -> bool:
+        """Show *status* under the text that is already in the chat. Whether it is there now. It
+        is a sign and nothing else: one that failed or was not confirmed leaves the draft as it was."""
+        if self.finished or self._message_id is None or self._uncertain or self._frame.locked():
+            return False
+        async with self._frame:
+            self._status = status
+            shown = self._preview()
+            edited = await self._channel._edit_message(
+                self._chat_id, self._message_id, shown, plain=to_plain(self._preview_source()))
+            self._last_edit = self._clock()
+            if edited:
+                self._last_shown = shown
+            return bool(edited)
+
+    async def _show_frame(self) -> None:
         try:
             now = self._clock()
             if self._message_id is None:
@@ -368,7 +406,9 @@ class TelegramDraft:
                 self._chat_id, self._message_id, shown, plain=to_plain(self._preview_source()),
             )
             if edited is None:
-                self._uncertain = True
+                # An approved text is known whole, so its final edit may go over this one: that
+                # repeats nothing, and leaving it out would leave half of what was approved.
+                self._uncertain = not self._receipted
                 return
             if edited:
                 self._last_shown = shown
@@ -393,7 +433,8 @@ class TelegramDraft:
         self._footer = tuple(str(line) for line in lines or () if str(line).strip())
 
     def _preview_source(self) -> str:
-        footer = ("\n\n" + "\n".join(self._footer)) if self._footer else ""
+        lines = [line for line in (self._status, *self._footer) if line]
+        footer = ("\n\n" + "\n".join(lines)) if lines else ""
         budget = self._cap - len(_STREAM_CURSOR) - 1 - len(footer)
         # G16: a `MEDIA: /path` line is never streamed; finish() attaches the file.
         # Review M2: whole words only, and the tail a held credential could hide in.
@@ -419,9 +460,10 @@ class TelegramDraft:
         # Without a receipt of its own, what is sent below writes one.
         outcome, watch = delivery_ledger.begin_outcome() if receipt is not None else (None, None)
         try:
-            with turn_answers.claimed():
-                if not self._uncertain:
-                    sent = await self._finish_delivery(final_text)
+            async with self._frame:                 # a frame still under way lands first
+                with turn_answers.claimed(), self._place():
+                    if not self._uncertain:
+                        sent = await self._finish_delivery(final_text)
             if receipt is not None:
                 outcome.ambiguous = outcome.ambiguous or self._uncertain
                 sent = result_of(sent, outcome)
@@ -439,7 +481,7 @@ class TelegramDraft:
             if watch is not None:
                 delivery_ledger.end_outcome(watch)
             # A draft bypasses the manager; once started, a part of it is in the chat either way.
-            if sent or self.started:
+            if (sent or self.started) and not self._receipted:
                 turn_answers.note(self._channel.channel_id, self._chat_id,
                                   self._text if final_text is None else final_text, confirmed=bool(sent))
 
@@ -1084,13 +1126,8 @@ class TelegramChannel(ChannelAdapter):
         if topic is not None:
             if type(topic) is not int or topic <= 0:
                 return SendResult.refused("not_sent")
-            scope = _TurnScope(self, cid, topic)
-            token = _TOPIC_REPLY.set(scope)
-            try:
+            with self._in_topic(cid, topic):
                 return await self.send(message, chat_id=cid, **kwargs)
-            finally:
-                scope.running = False
-                _TOPIC_REPLY.reset(token)
         plain = kwargs.get("plain") is True
         if isinstance(message, EphemeralReply):
             default = get_value("display", "ephemeral_system_ttl", 0) if message.ttl_seconds is None else 0
@@ -1652,6 +1689,17 @@ class TelegramChannel(ChannelAdapter):
             return {"message_thread_id": scope.message_thread_id}
         return {}
 
+    @contextlib.contextmanager
+    def _in_topic(self, cid, topic: int):
+        """What is sent to *cid* in here goes to its *topic*."""
+        scope = _TurnScope(self, cid, topic)
+        token = _TOPIC_REPLY.set(scope)
+        try:
+            yield
+        finally:
+            scope.running = False
+            _TOPIC_REPLY.reset(token)
+
     async def _send_message(self, cid, html_text: str, *, plain: str) -> int:
         """POST one message as HTML, as plain text if Telegram rejects the markup (400).
         Returns the new message id (or 0 when Telegram did not say), raises on failure."""
@@ -1703,7 +1751,30 @@ class TelegramChannel(ChannelAdapter):
         cid = chat_id or kwargs.get("chat_id")
         if not cid:
             return None
-        return TelegramDraft(self, cid)
+        return TelegramDraft(self, cid, topic=kwargs.get("message_thread_id"), receipted=kwargs.get("receipted") is True)
+
+    async def show_progress(self, target, line: str, *, message_id: int | None = None) -> int | None:
+        body = {"chat_id": target, "text": line, "link_preview_options": {"is_disabled": True}}
+        try:
+            if message_id is not None:
+                resp = await self._post(f"{self.api_base}/editMessageText", json={**body, "message_id": message_id})
+            else:
+                resp = await self._post(f"{self.api_base}/sendMessage", json={
+                    **body, "disable_notification": True, **self._topic_args(target)})
+            return _message_id_of(resp) or None
+        except Exception as exc:
+            logger.debug("Telegram progress line not shown: %s", type(exc).__name__)
+            return None
+
+    async def clear_progress(self, target, message_id: int, instead: str) -> bool:
+        try:
+            resp = await self._post(f"{self.api_base}/deleteMessage", json={"chat_id": target, "message_id": message_id})
+            if resp.status_code < 300 or "message to delete not found" in resp.text.lower():
+                return True
+        except Exception as exc:
+            logger.debug("Telegram progress line not removed: %s", type(exc).__name__)
+            return False
+        return await self.show_progress(target, instead, message_id=message_id) is not None
 
     async def send_card(self, chat_id: int, card: dict) -> SendResult:
         """Send a decision-inbox card (text + inline keyboard) built by inbox.py."""
