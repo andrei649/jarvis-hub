@@ -1281,13 +1281,13 @@ python -m agents.core.observability.companion_eval --live-gate --model <model id
 ```
 
 The command itself needs no flag. It exits with 0 when the run passed, with 1 when it failed or
-could not run (it says which), and with 2 for a floor that is not a number from 0 to 1.
+could not run (it says which), and with 2 for a `--min-score` that is not a number from 0 to 1.
 
 | Variable | Option | Default | What it sets |
 |---|---|---|---|
 | `JARVIS_EVAL_LIVE_MODEL` | `--model` | none | The model id. Without one the gate fails and says so. |
 | `JARVIS_EVAL_LIVE_URL` | `--base-url` | `http://127.0.0.1:1234/v1` (LM Studio) | An OpenAI-compatible server. Ollama is `http://127.0.0.1:11434/v1`. The dialogues are sent there, so a remote address sends them out; they are made up and contain nothing of yours. |
-| `JARVIS_EVAL_LIVE_MIN_SCORE` | `--min-score` | `0.5` | The mean score a run needs. One canned sentence for every question scores 0.46. A variable that is not a number, or is negative, counts as not set. |
+| `JARVIS_EVAL_LIVE_MIN_SCORE` | `--min-score` | `0.5` | The mean score a run needs. One canned sentence for every question scores 0.46. A variable that is not a number, or is negative, counts as not set; with one above 1 the gate does not run and says so. |
 | `JARVIS_EVAL_LIVE` | none | off | `1` makes the scheduled gate (`--ci-gate`) run the live gate too and fail when it fails. |
 
 The command reads these variables from the shell that starts it, not from `.env`.
@@ -1301,8 +1301,8 @@ with, so repeating a regression stays red until those cases pass again.
 the floor to reach. A run that could not start is not recorded.
 **The release check** (`python scripts/release_gate.py`) reads the newest recorded live run over all
 models in its `live-eval-evidence` row: PASS when that run passed, FAIL when it failed or when there
-is none, WARN when it passed more than 30 days ago, has no verdict (the advisory `--live-model` lane
-records none) or cannot be read. Run both commands with the same `JARVIS_EVAL_STORE` and data folder;
+is none, WARN when it passed more than 30 days ago, is dated in the future, has no verdict (the advisory
+`--live-model` lane records none) or cannot be read. Run both commands with the same `JARVIS_EVAL_STORE` and data folder;
 a run made with `--store-root` elsewhere is not seen. The row blocks no merge.
 **Cost:** one request to see that the server answers, then one per dialogue (48 today), at your
 model's speed.

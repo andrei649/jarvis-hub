@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import re
 import shutil
@@ -193,6 +194,8 @@ def check_live_eval_evidence(*, store_root: Path | None = None, now: float | Non
             runs = [json.loads(line) for line in runs_file.read_text(encoding="utf-8").splitlines() if line.strip()]
             for run in runs:
                 run["ts"] = float(run["ts"])
+                if not math.isfinite(run["ts"]):
+                    raise ValueError("no time")
         except (OSError, ValueError, TypeError, KeyError) as exc:
             # The line that is damaged may be the last run.
             return row(WARN, f"{runs_file} cannot be read ({type(exc).__name__}), so the last live run "
@@ -211,6 +214,8 @@ def check_live_eval_evidence(*, store_root: Path | None = None, now: float | Non
         return row(WARN, f"the last live run has no verdict — {detail}; run `{LIVE_GATE_COMMAND}`")
     if age_days > LIVE_EVAL_STALE_DAYS:
         return row(WARN, detail + " (stale — re-run)")
+    if age_days < -1:
+        return row(WARN, f"{detail} — it is dated in the future; check the clock and run `{LIVE_GATE_COMMAND}`")
     return row(PASS, detail)
 
 
@@ -288,8 +293,10 @@ def _owner_row(
     return _result(tier, name, FAIL, missing_detail)
 
 
-def _number(value: object) -> float:
-    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else 0.0
+def _number(value: object) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        return None
+    return float(value)
 
 
 def _soak_verdict(report: Path) -> dict:
@@ -308,19 +315,30 @@ def soak_evidence(reports: list[Path]) -> tuple[str, str]:
     """(status, words) of the soak that counts: the newest that was asked for 72 hours.
 
     A shorter try counts only when there is nothing else, and never passes. The end of the
-    window dates a soak, because the same samples can be graded again later.
+    window dates a soak, because the same samples can be graded again later. A report whose
+    verdict cannot be read may be the newest one, so nothing passes until it is repaired or moved.
     """
     records = [_soak_verdict(report) for report in reports]
-    full = [record for record in records if _number(record.get("requested_seconds")) >= SOAK_SECONDS]
+    unread = [record for record in records if "unread" in record]
+    full = [record for record in records if (_number(record.get("requested_seconds")) or 0.0) >= SOAK_SECONDS]
     record = max(full or records, key=lambda one: str(one.get("last_sample") or one.get("generated_at") or ""))
     if "unread" in record:
         return WARN, f"{record['file']}: there is no readable {record['unread']} beside it"
     seconds, verdict = _number(record.get("elapsed_seconds")), record.get("verdict")
-    words = f"{record['file']}: {verdict or 'no verdict'} over {seconds / 3600:.1f} h"
+    words = f"{record['file']}: {verdict or 'no verdict'}"
+    if seconds is not None:
+        words += f" over {seconds / 3600:.1f} h"
     if verdict == FAIL:
         return FAIL, words
-    if record.get("complete") is not True or seconds < SOAK_SECONDS:
+    if seconds is None:
+        return WARN, words + " — it does not say how long it ran; grade its samples again"
+    if seconds < SOAK_SECONDS:
         return WARN, words + " — shorter than 72 h"
+    if record.get("complete") is not True:
+        asked = _number(record.get("requested_seconds")) or 0.0
+        return WARN, words + f" — shorter than the {asked / 3600:g} h it was asked for"
+    if verdict == PASS and unread:
+        return WARN, f"{words}, but {unread[-1]['file']} has no readable {unread[-1]['unread']} beside it"
     return (PASS if verdict == PASS else WARN), words
 
 

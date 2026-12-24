@@ -411,8 +411,12 @@ def _soak_row(reports, backlog=BACKLOG_DONE):
     ({"requested_seconds": 7200, "elapsed_seconds": 7201}, "WARN", "2.0 h"),
     ({"elapsed_seconds": 71.9 * 3600, "complete": False}, "WARN", "71.9 h"),
     ({"elapsed_seconds": 72 * 3600 - 1}, "WARN", "shorter than 72 h"),     # not rounded up to a pass
-    ({"elapsed_seconds": "259200"}, "WARN", "shorter than 72 h"),
-    ({"complete": "yes"}, "WARN", "shorter than 72 h"),
+    ({"elapsed_seconds": "259200"}, "WARN", "does not say how long"),
+    ({"elapsed_seconds": None}, "WARN", "does not say how long"),          # graded before it was recorded
+    ({"elapsed_seconds": float("nan")}, "WARN", "does not say how long"),
+    ({"complete": "yes"}, "WARN", "it was asked for"),
+    ({"requested_seconds": 80 * 3600, "elapsed_seconds": 73 * 3600, "complete": False}, "WARN",
+     "73.0 h — shorter than the 80 h it was asked for"),
 ])
 def test_the_soak_row_does_not_pass_without_a_pass_over_72_hours(tmp_path, changed, status, said):
     row = _soak_row([_soak(tmp_path / "2026-12-20-soak-report.md", ended="2026-12-20T00:00:00+00:00", **changed)])
@@ -425,8 +429,12 @@ def test_a_soak_report_without_a_readable_verdict_is_no_pass(tmp_path, beside):
     report = _soak(tmp_path / "2026-12-20-soak-report.md", ended="x")
     verdict = tmp_path / "2026-12-20-soak-verdict.json"
     verdict.unlink() if beside is None else verdict.write_text(beside, encoding="utf-8")
-    row = _soak_row([report])
-    assert row["status"] == "WARN" and "2026-12-20-soak-verdict.json" in row["detail"]
+    older = _soak(tmp_path / "2026-12-01-soak-report.md", ended="2026-12-01T00:00:00+00:00")
+    for reports in ([report], [older, report]):       # an older pass does not stand in for it
+        row = _soak_row(reports)
+        assert row["status"] == "WARN" and "2026-12-20-soak-verdict.json" in row["detail"]
+    _soak(older, ended="2026-12-01T00:00:00+00:00", verdict="FAIL")
+    assert _soak_row([older, report])["status"] == "FAIL"
 
 
 def test_the_newest_72_hour_soak_decides_and_a_short_try_does_not(tmp_path):
@@ -580,6 +588,9 @@ def test_live_eval_evidence_owner_row_reads_recorded_lanes(tmp_path):
     assert stale["status"] == "WARN"
     assert "stale" in stale["detail"]
 
+    early = gate.check_live_eval_evidence(store_root=tmp_path, now=now - 5 * 86400)
+    assert early["status"] == "WARN" and "in the future" in early["detail"]
+
     # The last live run decides, whichever model it was for and however high it scored.
     other = tmp_path / "datasets" / f"{gate.LIVE_EVAL_PREFIX}-another-model"
     record(other, ts=now - 60, score=0.99, verdict="FAIL")
@@ -595,7 +606,8 @@ def test_live_eval_evidence_owner_row_reads_recorded_lanes(tmp_path):
     assert gate.check_live_eval_evidence(store_root=tmp_path, now=now)["status"] == "PASS"
 
 
-@pytest.mark.parametrize("line", [b"{torn", b"[]", b'{"ts": null, "verdict": "PASS"}', b"\xff\xfe"])
+@pytest.mark.parametrize("line", [b"{torn", b"[]", b'{"ts": null, "verdict": "PASS"}',
+                                  b'{"ts": NaN, "verdict": "PASS"}', b"\xff\xfe"])
 def test_a_live_run_that_cannot_be_read_is_not_a_pass(tmp_path, line):
     lane = tmp_path / "datasets" / f"{gate.LIVE_EVAL_PREFIX}-owner-model"
     lane.mkdir(parents=True)

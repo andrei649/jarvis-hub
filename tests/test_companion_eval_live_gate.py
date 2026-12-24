@@ -300,6 +300,13 @@ def test_a_floor_that_is_no_score_is_refused_before_the_model_runs(box, floor):
     assert code == 2 and "--min-score" in result["error"] and not box.runs_file.exists()
 
 
+@pytest.mark.parametrize("floor", ["nan", "80", "inf"])
+def test_a_floor_in_the_shell_that_is_no_score_is_refused_with_its_name(box, monkeypatch, floor):
+    monkeypatch.setenv(ce.LIVE_MIN_SCORE_ENV, floor)
+    code, result = box.gate()
+    assert code == 1 and ce.LIVE_MIN_SCORE_ENV in result["error"] and not box.runs_file.exists()
+
+
 def test_a_damaged_run_log_is_a_reason_and_not_a_pass(box):
     assert box.gate()[0] == 0
     with box.runs_file.open("a", encoding="utf-8") as fh:

@@ -565,12 +565,14 @@ def run_live_gate(
     model = model or env_str(LIVE_MODEL_ENV, "")
     if min_score is None:
         min_score = env_float(LIVE_MIN_SCORE_ENV, DEFAULT_LIVE_MIN_SCORE, minimum=0.0)
+    refused = ""
     if not model:
-        out = {
-            "ok": False, "gate": "live-fidelity", "infra_failure": True,
-            "error": f"no model configured — pass --model, or set {LIVE_MODEL_ENV} in the shell that "
-                     "runs this (it does not read .env)",
-        }
+        refused = (f"no model configured — pass --model, or set {LIVE_MODEL_ENV} in the shell that "
+                   "runs this (it does not read .env)")
+    elif not 0.0 <= min_score <= 1.0:
+        refused = f"the floor is {min_score} — set {LIVE_MIN_SCORE_ENV} or --min-score to a number from 0 to 1"
+    if refused:
+        out = {"ok": False, "gate": "live-fidelity", "infra_failure": True, "error": refused}
         if summary_path:
             _append_lines(summary_path, _live_summary_lines(out))
         return out
