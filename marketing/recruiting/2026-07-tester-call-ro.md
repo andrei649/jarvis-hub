@@ -89,7 +89,7 @@ publicul pentru care privatul-local contează.
 
 > Toate au apărut la prima postare. Include 2–3 din ele direct în copy sau ține-le gata
 > pentru reply-uri. Versiunea completă, cu formulări copy-paste: [`../alpha-testing/FAQ.md`](../alpha-testing/FAQ.md)
-> + kitul de răspuns per-comentariu în [`../alpha-testing/2026-07-10-fb-response-triage.md`](../alpha-testing/2026-07-10-fb-response-triage.md).
+> (răspunsurile din [`../alpha-testing/2026-07-10-fb-response-triage.md`](../alpha-testing/2026-07-10-fb-response-triage.md) sunt o arhivă din acea săptămână: nu copia din ele).
 
 - **Cheia API rămâne locală?** Da — stă în `.env` la tine, aplicația vorbește direct cu
   furnizorul, nu trece prin niciun server de-al meu. Open-source, verificabil. (întrebat de mai mulți)

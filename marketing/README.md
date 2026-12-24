@@ -16,9 +16,9 @@ inherits from [`../docs/BRAND_BOOK.md`](../docs/BRAND_BOOK.md).
 | [`brand-review/`](brand-review/) | `BRAND_REVIEW.md` | Consistency audit vs. the brand book — drift found + fixed, scored 8.5/10, with a re-review cadence | You / an agency onboarding |
 | [`campaign-plan/`](campaign-plan/) | `CAMPAIGN_PLAN.md` | The executable launch playbook — audiences, message ladder, channel plan, T-minus timeline, metrics, pre-mortem | You / a growth lead |
 | [`competitive-brief/`](competitive-brief/) | `COMPETITIVE_BRIEF.md` | The honest, sourced field map — vs OpenClaw / Bee / Khoj / big-tech; objection handling; lines not to cross | Sales / positioning / comment threads |
-| [`content/`](content/) | `CONTENT_CALENDAR.md` + `SOCIAL_SUMMARY.md` | Ready-to-schedule copy bank — teaser arc, launch posts, the 7-tweet thread, evergreen cadence — plus the pre-launch status update for the waiting audience (EN + RO) | Social scheduler / a writer |
+| [`content/`](content/) | `CONTENT_CALENDAR.md` + `SOCIAL_SUMMARY.md` | Ready-to-schedule copy bank — teaser arc, launch posts, the 7-tweet thread, evergreen cadence — plus the status update after 1.0 for the waiting audience (EN + RO) | Social scheduler / a writer |
 | [`landing/`](landing/) | `index.html` + `demo-shot-list.md` | Static, self-contained landing page dev half plus owner-facing demo capture checklist | Static host / owner recording pass |
-| [`alpha-testing/`](alpha-testing/) | `INVITE_MESSAGE.md` + `FAQ.md` + `screenshots/` | Private alpha tester recruiting pack — paste-ready invite copy, the honest tester FAQ, and four real HUD captures; the vertical hook video is owner-recorded and is not stored in the repo | Personal-network outreach |
+| [`alpha-testing/`](alpha-testing/) | `INVITE_MESSAGE.md` + `FAQ.md` + `screenshots/` | Private alpha tester recruiting pack — paste-ready invite copy, the honest tester FAQ, and four captures of the earlier interface (2026-07-08, a record: do not attach them); the vertical hook video is owner-recorded and is not stored in the repo | Personal-network outreach |
 
 ## Companion assets (in `docs/marketing/`)
 

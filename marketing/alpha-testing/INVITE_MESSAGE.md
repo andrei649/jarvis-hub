@@ -1,7 +1,8 @@
 # Alpha Testing Invite Copy
 
-Attach 1-2 images from `screenshots/` to whichever post you use (the cockpit or trust-center
-shot reads best as the lead image; demo-mode badge stays visible, which is the point).
+Attach [the picture of the Today page](../../docs/brand/readme-hero.png) to whichever post you use. It
+shows demo data and says so in the frame; leave that notice in. The older captures in this folder show
+an interface and counts that are gone.
 
 ## Post Caption
 

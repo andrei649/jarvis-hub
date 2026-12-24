@@ -166,7 +166,7 @@ _NUMBERS = {"three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, 
 _NUMBER = r"\b(\d{1,3}|" + "|".join(_NUMBERS) + r")"
 _AGENTS = re.compile(_NUMBER + r"[ -](?:de )?(?:(?:specialist|speciali[sz]ed|active|ai|local|different)[ -])*"
                      r"(?:agents?|agenți|agenti|specialists|specialiști)\b|\bagents \| (\d+)", re.I)
-_CHANNELS = re.compile(_NUMBER + r" (?:messaging )?(?:channels|canale)\b|\bchannels \| (\d+)", re.I)
+_CHANNELS = re.compile(_NUMBER + r"[ -](?:messaging )?(?:channels?|canale)\b|\bchannels \| (\d+)", re.I)
 _BENCH = re.compile(r"\bbench of (\d+)|(\d+) (?:promotable )?bench\b", re.I)
 
 
@@ -221,6 +221,11 @@ def test_an_agent_count_is_read_in_every_form_the_copy_uses(sentence, count):
     assert _counted(_AGENTS, sentence) == [count]
 
 
+@pytest.mark.parametrize("sentence", ["7 channels", "seven messaging channels", "a 7-channel assistant", "7 canale"])
+def test_a_channel_count_is_read_in_every_form_the_copy_uses(sentence):
+    assert _counted(_CHANNELS, sentence) == [7]
+
+
 def test_every_marketing_folder_is_read():
     assert {"marketing/landing/index.html", "docs/marketing/ANNOUNCEMENT.md", "marketing/content/SOCIAL_SUMMARY.md",
             "marketing/content/CONTENT_CALENDAR.md", "marketing/proof/competitor-comparison.md",
@@ -255,15 +260,39 @@ _TESTS = re.compile(r"(\d[\d.,]*\d)(\+?) (?:de )?(?:automated |automate |offline
 _ROUTES = re.compile(r"(\d[\d.,]*\d)(\+?) (?:HTTP |API )?(?:routes|rute)\b", re.I)
 
 
+_INTERFACE_TESTS = re.compile(r"(\d[\d.,]*\d)(\+?) for the interface\b", re.I)
+_MOBILE_TESTS = re.compile(r"(\d[\d.,]*\d)(\+?) mobile\b", re.I)
+
+
 # README.md is left out: scripts/status_sync.py writes the exact counts into it.
 @pytest.mark.parametrize("rel", [rel for rel in CURRENT if rel != "README.md"])
 def test_a_test_or_route_count_in_the_copy_is_a_floor_that_still_holds(rel):
     wrong = []
-    for pattern, true in ((_TESTS, STATUS["tests"]["backend"]), (_ROUTES, STATUS["routes"])):
+    tests = STATUS["tests"]
+    for pattern, true in ((_TESTS, tests["backend"]), (_INTERFACE_TESTS, tests["frontend"]),
+                          (_MOBILE_TESTS, tests["mobile"]), (_ROUTES, STATUS["routes"])):
         for piece in _pieces(rel):
             wrong += [piece[:120] for number, plus in pattern.findall(piece)
                       if not plus or not _is_true_floor(int(re.sub(r"\D", "", number)), true)]
     assert wrong == []
+
+
+def test_the_product_sheet_states_the_interface_and_mobile_counts_the_check_reads():
+    sheet = " ".join(_pieces("docs/FEATURES.md"))
+    assert _INTERFACE_TESTS.search(sheet) and _MOBILE_TESTS.search(sheet)
+
+
+def test_the_invite_attaches_a_picture_of_todays_product():
+    """The captures of 2026-07-08 show 15 agents, the World button and real names: they are a record."""
+    pack = ROOT / "marketing/alpha-testing"
+    invite = _read(pack / "INVITE_MESSAGE.md")
+    pictures = re.findall(r"\]\((\S+\.png)\)", invite)
+    assert pictures and all((pack / picture).is_file() for picture in pictures)
+    assert "screenshots/" not in invite
+    (listed,) = [piece for piece in _pieces("marketing/alpha-testing/README.md") if "`screenshots/`" in piece]
+    (row,) = [piece for piece in _pieces("marketing/README.md") if "`screenshots/`" in piece]
+    for text in (listed, row):
+        assert "2026-07-08" in text and "do not attach" in text
 
 
 # What a reader may be told only together with what has to be switched on, beyond the landing page's own list.

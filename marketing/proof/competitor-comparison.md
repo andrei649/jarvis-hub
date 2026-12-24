@@ -17,17 +17,18 @@
 ## Outside facts last checked on 2026-07-11
 
 Everything this sheet says about another product was last checked on 2026-07-11, against the two research
-notes named here. The products' own pages were read on the date of each note and have not been opened for
-this sheet since, so a price or a feature may have changed. Open them again before you publish a line, then
+notes named here. Each note read its sources on its own date (the products' pages, and news and security
+reports), and they have not been opened for this sheet since, so a price or a feature may have changed. Open
+the products' own pages before you publish a line, then
 change the date here and in the sections below. What the sheet says about Nerva is not dated: tests hold its
 counts, channels and conditions to the current code.
 
 | Product | What this sheet says about it | Read in |
 |---|---|---|
-| getjarvis.eu | A cloud service hosted in the EU, with a floating bar and one global hotkey; GDPR, AES-256-GCM and "no training" are its own claims; 30+ OAuth connectors; free for 15 requests a week, Pro $16/mo, Unlimited $32/mo | [note of 2026-06-25](../../docs/research/2026-06-25-getjarvis-competitive-gap.md) |
+| getjarvis.eu | A cloud service hosted in the EU, with a floating bar and one global hotkey; GDPR, AES-256-GCM and "no training" are its own claims; 30+ OAuth connectors; a screen reflex, a memory of preferences and cloud model routing; free for 15 requests a week, Pro $16/mo, Unlimited $32/mo | [note of 2026-06-25](../../docs/research/2026-06-25-getjarvis-competitive-gap.md) |
 | OpenClaw | Self-hosted and open, vector memory, secrets in plaintext, no approval governance; the #1 infostealer target as of February 2026 | [note of 2026-06-02](../../docs/research/2026-06-02-personal-ai-competitors.md) |
 | Amazon Bee | A $50 wearable; cloud only; drafts email, schedules and keeps a memory for you | [note of 2026-06-02](../../docs/research/2026-06-02-personal-ai-competitors.md) |
-| Khoj | Open source and self-hostable, vector memory, automations that the user schedules | [note of 2026-06-02](../../docs/research/2026-06-02-personal-ai-competitors.md) |
+| Khoj | Open source and self-hostable, vector memory, automations that the user schedules; free, with a paid cloud plan whose price page could not be read | [note of 2026-06-02](../../docs/research/2026-06-02-personal-ai-competitors.md) |
 | Apple/Google/Alexa+ | Cloud assistants with proactive actions and memory; free or up to $19.99/mo, shown as $0–20 | [note of 2026-06-02](../../docs/research/2026-06-02-personal-ai-competitors.md) |
 | Omi | A wearable that captures passively, with a cloud default | [note of 2026-06-02](../../docs/research/2026-06-02-personal-ai-competitors.md) |
 

@@ -1,7 +1,7 @@
 # Nerva — Features, Install & What's Next
 
 > The one-page product sheet: everything that ships today, how to get it running, and what comes
-> next after 1.0. The counts are floors, checked against `project-status.json` by
+> next after 1.0. The test and route counts are floors, checked against `project-status.json` by
 > `tests/test_marketing_readme_assets.py`. Deep dives: [README](../README.md) · [MOONSHOT.md](../MOONSHOT.md)
 > (vision) · [NERVA_VISION.md](../NERVA_VISION.md) (AI-OS capability program) ·
 > [BACKLOG.md](../BACKLOG.md) (the live plan — always wins on priorities).
