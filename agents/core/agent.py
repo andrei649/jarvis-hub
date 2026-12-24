@@ -895,10 +895,9 @@ class Agent:
         return apply_generation_overrides(deep_max if route_name == "local-deep" else max_tokens, temperature)
 
     def default_model(self) -> str:
-        model = self.config.get("model", "google/gemma-4-31b-a4b")
-        if self.id == "howard" and hasattr(self.llm_router, 'get_howard_model'):
-            model = self.llm_router.get_howard_model()
-        return model
+        from .prompt_builder import PromptBuilder
+
+        return PromptBuilder.agent_default_model(self, self.id, self)
 
     def build_prompt(self, text: str, context: dict) -> str:
         from agents.core.orchestrator import _turn_is_guest
@@ -1625,7 +1624,7 @@ class Agent:
         if not agent_reports.strip() or not self.llm_router:
             return self._join_answers(responses) or "Done, sir."
 
-        model = self.config.get("model", "google/gemma-4-31b-a4b")
+        model = self.default_model()
         system_prompt = self.system_prompt()
 
         from .cognition.honesty import (

@@ -11,6 +11,7 @@ from typing import Optional
 import yaml
 
 from agents.core.config_read_errors import report_unreadable
+from agents.core.llm.model_config import agent_model
 from agents.core.paths import data_root  # config.py defines its own data_path() below
 from agents.core.yaml_fast import safe_load
 
@@ -34,7 +35,7 @@ class AgentConfig:
         self.id: str = data.get("id", "")
         self.name: str = data.get("name", self.id)
         self.status: str = data.get("status", "active")
-        self.model: str = data.get("model", "google/gemma-4-31b-a4b")
+        self.model: str = agent_model(data)
 
         channel_val = data.get("channel", "")
         if isinstance(channel_val, str):

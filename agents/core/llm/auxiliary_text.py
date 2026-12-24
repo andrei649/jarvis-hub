@@ -30,7 +30,7 @@ from .auxiliary_recovery import (
 from .base import THINKING_EXHAUSTED_REPLY, LMStudioBackend, OllamaBackend, is_auto_max_tokens
 from .data_handling import auxiliary_request_scope
 from .job_selection import SelectionError, current_selection
-from .model_config import DEFAULT_LOCAL_MODEL
+from .model_config import DEFAULT_AGENT_MODEL, DEFAULT_LOCAL_MODEL
 
 
 class AuxiliaryConfigError(ValueError):
@@ -44,7 +44,7 @@ class AuxiliaryBackendFailure(RuntimeError):
 _TASKS: Mapping[str, tuple[str, str, bool]] = MappingProxyType({
     "session_title": ("JARVIS_AUX_SESSION_TITLE_MODEL", DEFAULT_LOCAL_MODEL, True),
     "query_rewrite": ("JARVIS_AUX_QUERY_REWRITE_MODEL", DEFAULT_LOCAL_MODEL, True),
-    "review": ("JARVIS_AUX_REVIEW_MODEL", "google/gemma-4-31b-a4b", True),
+    "review": ("JARVIS_AUX_REVIEW_MODEL", DEFAULT_AGENT_MODEL, True),
     "compression": ("JARVIS_AUX_COMPRESSION_MODEL", DEFAULT_LOCAL_MODEL, True),
     "acquisition_capability": ("JARVIS_AUX_ACQUISITION_CAPABILITY_MODEL", "local", False),
     "acquisition_draft": ("JARVIS_AUX_ACQUISITION_DRAFT_MODEL", "local", False),

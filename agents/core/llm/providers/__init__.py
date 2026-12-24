@@ -16,7 +16,11 @@ from fnmatch import fnmatchcase
 from types import MappingProxyType
 from urllib.parse import urlsplit
 
-from ..model_config import DEFAULT_CLAUDE_MODEL
+from ..model_config import (
+    DEFAULT_CLAUDE_MODEL,
+    DEFAULT_GEMINI_FLASH_MODEL,
+    DEFAULT_GEMINI_PRO_MODEL,
+)
 from ..reasoning_effort import (
     _model_key,
     clamp_reasoning_effort,
@@ -358,7 +362,7 @@ BUILTIN_PROFILES: tuple[ProviderProfile, ...] = (
         auth_type="api-key",
         auth_env="GEMINI_API_KEY",
         capabilities=frozenset({"chat", "long-context", "vision", "cloud"}),
-        fallback_models=("gemini-2.5-flash", "gemini-2.5-pro"),
+        fallback_models=(DEFAULT_GEMINI_FLASH_MODEL, DEFAULT_GEMINI_PRO_MODEL),
         default_aux_model="gemini-2.5-flash-lite", default_aux_vision_model="gemini-2.5-flash-lite",
         data_policy_note=("depends on the key: Google may use prompts sent with an unbilled (free-tier) "
                           "Gemini API key to improve its products; a billed key's are not"),

@@ -10,6 +10,7 @@ import logging
 from typing import Any
 
 from .action_origin import current_action_origin
+from .llm.model_config import agent_model
 from .skills import bundles as skill_bundles
 
 logger = logging.getLogger("jarvis.prompt_builder")
@@ -35,14 +36,12 @@ class PromptBuilder:
 
     @staticmethod
     def agent_default_model(orch: Any, agent_id: str, agent: Any) -> str:
-        default_model = getattr(agent, "default_model", None)
-        if callable(default_model):
-            return default_model()
-        llm_router = getattr(orch, "llm_router", None)
+        """The model of *agent* before the router binds one: the one rule for the plain chat
+        (``Agent.default_model``) and the streamed one (``Orchestrator._agent_default_model``)."""
+        llm_router = getattr(agent, "llm_router", None) or getattr(orch, "llm_router", None)
         if agent_id == "howard" and hasattr(llm_router, "get_howard_model"):
             return llm_router.get_howard_model()
-        config = getattr(agent, "config", {}) or {}
-        return config.get("model", "google/gemma-4-31b-a4b")
+        return agent_model(getattr(agent, "config", None))
 
     @classmethod
     def skills_prompt_context(cls, orch: Any, agent: Any, context: dict | None) -> dict:
@@ -175,6 +174,8 @@ class PromptBuilder:
 
     @classmethod
     def prompt_context(cls, orch: Any, agent: Any, context: dict | None) -> dict:
+        """The per-agent prompt context of a turn in either chat mode: ``skills_prompt_context``,
+        with this turn's ``/<bundle>`` load (H026) ahead of the session's carried skills."""
         merged = cls.skills_prompt_context(orch, agent, context)
         loaded = cls.bundle_prompt_block(orch, agent)
         if not loaded:

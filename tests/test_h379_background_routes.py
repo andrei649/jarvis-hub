@@ -20,6 +20,7 @@ from agents.core.llm import auxiliary_text, data_handling
 from agents.core.llm.egress import llm_async_client
 from agents.core.llm.providers import get_profile, list_profiles
 from agents.core.orchestrator import bind_turn_principal, reset_turn_principal
+from agents.core.prompt_builder import PromptBuilder
 from agents.core.routers import admin
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # golden_harness lives beside the tests
@@ -638,7 +639,7 @@ def from_outside(hub, monkeypatch):
     @contextmanager
     def loaded_skill():
         with monkeypatch.context() as patch:
-            patch.setattr(type(orch), "_bundle_prompt_block", lambda _self, _agent: PRIVATE)
+            patch.setattr(PromptBuilder, "bundle_prompt_block", lambda _orch, _agent: PRIVATE)
             yield
 
     @contextmanager

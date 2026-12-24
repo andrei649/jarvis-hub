@@ -224,7 +224,7 @@ PURPOSES = {
     "AUX_QUERY_REWRITE_MODEL": "Local model that rewrites recall queries (unset: the active local model, then "
                                "qwen3:7b).",
     "AUX_REVIEW_MODEL": "Local model for the background or on-demand conversation review (unset: the active local "
-                        "model, then google/gemma-4-31b-a4b).",
+                        "model, then the default model of the agents).",
     "AUX_SESSION_TITLE_MODEL": "Local model that generates session titles (unset: a dedicated qwen3:7b; an "
                                "unavailable model keeps the instant title).",
     "BACKUP_KEY": "Key that encrypts backups and the pre-forget archive (else NERVA_SECRET_KEY, else a key "

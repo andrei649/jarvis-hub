@@ -9,7 +9,11 @@ Only enabled for approved agents: jarvis, athena, stark, vision, veronica.
 import logging
 
 from ..http_client import PluginHTTPClient, PluginTimeouts
-from ..llm.model_config import DEFAULT_CLAUDE_MODEL
+from ..llm.model_config import (
+    DEFAULT_CLAUDE_MODEL,
+    DEFAULT_GEMINI_FLASH_MODEL,
+    DEFAULT_OPENAI_MODEL,
+)
 from ..llm.provider_errors import GEMINI_DEGRADED_REPLY, log_provider_failure
 from ..resilience import resilient_call
 
@@ -43,9 +47,9 @@ class CloudLLMPlugin:
                     prompt, system, model or DEFAULT_CLAUDE_MODEL, max_tokens
                 )
             elif self._prefer == "openai":
-                return await self._call_openai(prompt, system, model or "gpt-4o", max_tokens)
+                return await self._call_openai(prompt, system, model or DEFAULT_OPENAI_MODEL, max_tokens)
             elif self._prefer == "gemini":
-                return await self._call_gemini(prompt, system, model or "gemini-2.5-flash", max_tokens)
+                return await self._call_gemini(prompt, system, model or DEFAULT_GEMINI_FLASH_MODEL, max_tokens)
             else:
                 return "[Cloud LLM unavailable: no API key configured]"
         except Exception as exc:

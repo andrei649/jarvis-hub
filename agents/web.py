@@ -37,6 +37,7 @@ from agents.core.channels.voice import VoiceChannel
 from agents.core.channels.web import WebChannel
 from agents.core.config import JarvisConfig
 from agents.core.errors import E_INTERNAL_UNEXPECTED, E_SECURITY_BLOCKED, JarvisError
+from agents.core.llm.model_config import agent_model
 from agents.core.log import log_error, setup_logging
 from agents.core.log_safe import log_safe
 from agents.core.orchestrator import (
@@ -1471,7 +1472,7 @@ def _enrich_agents() -> list[dict]:
             "status": status,
             "enabled": overrides.get("enabled", True),
             "has_heartbeat": agent.has_heartbeat,
-            "model": overrides.get("model") or cfg.get("model", "google/gemma-4-31b-a4b"),
+            "model": overrides.get("model") or agent_model(cfg),
         })
     return result
 

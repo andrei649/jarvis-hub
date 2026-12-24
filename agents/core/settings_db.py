@@ -22,6 +22,9 @@ from agents.core.llm import provider_routing as _routing
 from agents.core.llm.hermes_provider_table import ADOPTED_MODEL_PROVIDER_IDS
 from agents.core.llm.model_config import (
     DEFAULT_CLAUDE_MODEL,
+    DEFAULT_GEMINI_FLASH_MODEL,
+    DEFAULT_GEMINI_PRO_MODEL,
+    DEFAULT_LOCAL_MODEL_SETTING,
     HOWARD_OLLAMA_MODEL,
     RETIRED_CLAUDE_DEFAULT,
 )
@@ -269,7 +272,7 @@ DEFAULTS: list[dict[str, Any]] = [
     dict(category="llm",     key="backend_type",     value="auto",                label="Backend type",       kind="select",  opts=["auto","lm-studio","ollama"]),
     dict(category="llm",     key="lm_studio_url",    value="http://localhost:1234",  label="LM Studio URL",    kind="text"),
     dict(category="llm",     key="ollama_url",       value="http://localhost:11434", label="Ollama URL",       kind="text"),
-    dict(category="llm",     key="default_model",    value="google/gemma-4-12b",  label="Default local model", kind="model-select"),
+    dict(category="llm",     key="default_model",    value=DEFAULT_LOCAL_MODEL_SETTING,  label="Default local model", kind="model-select"),
     dict(category="llm",     key="howard_model",     value=HOWARD_OLLAMA_MODEL,   label="Howard's Ollama model (this machine only; when it is not installed another local model answers and says so)", kind="text"),
     dict(category="llm", key="auxiliary_models", value={}, label="Local auxiliary task models", kind="json"),
     # H379 - {task: {provider, model}}: the cloud a background task may use. Empty = every
@@ -280,7 +283,7 @@ DEFAULTS: list[dict[str, Any]] = [
     dict(category="llm",     key="max_tokens",       value=0,                     label="Max tokens (0 = auto: use the model's loaded context)", kind="number"),
     dict(category="llm",     key="deep_max_tokens",  value=0,                     label="Deep-slot max tokens (0 = auto)", kind="number"),
     dict(category="llm",     key="cloud_fallback",   value="on-demand",           label="Cloud LLM fallback", kind="select",  opts=["never","on-demand","always"]),
-    dict(category="llm",     key="gemini_model",     value="gemini-2.5-flash",     label="Gemini model",       kind="select",  opts=["gemini-2.5-flash","gemini-2.5-pro","gemini-3.1-pro"]),
+    dict(category="llm",     key="gemini_model",     value=DEFAULT_GEMINI_FLASH_MODEL, label="Gemini model",   kind="select",  opts=[DEFAULT_GEMINI_FLASH_MODEL,DEFAULT_GEMINI_PRO_MODEL,"gemini-3.1-pro"]),
     dict(category="llm",     key="claude_model",     value=DEFAULT_CLAUDE_MODEL,      label="Claude model",   kind="text"),
     # H364 — one ladder rung for cloud reasoning, clamped per model at send time.
     # "" (the default) asks for nothing, which is what every install did before.

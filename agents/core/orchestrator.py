@@ -40,6 +40,7 @@ from .llm.hybrid_router import HybridRouter, LocalBackendUnavailableError
 from .llm.data_handling import DataHandlingRefused
 from .llm.gemini_cache import ContextCache
 from .llm.gemini_context import GeminiRequestBinding
+from .llm.model_config import DEFAULT_AGENT_MODEL
 from .llm.moe_routing import is_reasoning_model
 from .conversation_clock import CONTEXT_REFUSED_REPLY, CompactionClockRefused, capture_clock, prompt_clock
 from .llm.tokenizer import estimate_tokens
@@ -6241,19 +6242,9 @@ class Orchestrator:
         return PromptBuilder.build_agent_prompt(self, agent, text, context)
 
     def _prompt_context(self, agent, context: dict) -> dict:
-        """The per-agent prompt context (:meth:`_skills_prompt_context`), with this turn's
-        ``/<bundle>`` load (H026) ahead of the session's carried skills in ``skills_loaded``."""
+        from .prompt_builder import PromptBuilder
 
-        # Called on the class: a caller may hand in a bare stand-in for the orchestrator.
-        merged = Orchestrator._skills_prompt_context(self, agent, context)
-        loaded = Orchestrator._bundle_prompt_block(self, agent)
-        if not loaded:
-            return merged
-        merged = dict(merged)
-        carried = merged.get("skills_loaded")
-        merged["skills_loaded"] = "\n\n".join(
-            block for block in (loaded, carried if isinstance(carried, str) else "") if block)
-        return merged
+        return PromptBuilder.prompt_context(self, agent, context)
 
     def _skills_prompt_context(self, agent, context: dict) -> dict:
         """The per-agent prompt context: the intent context plus the skills the model may name."""
@@ -6268,13 +6259,9 @@ class Orchestrator:
         return PromptBuilder.bundle_prompt_block(self, agent)
 
     def _agent_default_model(self, agent_id: str, agent) -> str:
-        default_model = getattr(agent, "default_model", None)
-        if callable(default_model):
-            return default_model()
-        if agent_id == "howard" and hasattr(self.llm_router, "get_howard_model"):
-            return self.llm_router.get_howard_model()
-        config = getattr(agent, "config", {}) or {}
-        return config.get("model", "google/gemma-4-31b-a4b")
+        from .prompt_builder import PromptBuilder
+
+        return PromptBuilder.agent_default_model(self, agent_id, agent)
 
     def _agent_gen_params(self, agent, route_name: str) -> tuple[int, float]:
         gen_params = getattr(agent, "_gen_params", None)
@@ -8268,7 +8255,7 @@ class Orchestrator:
 
         agent_dict = {
             "name": name,
-            "model": "google/gemma-4-31b-a4b",
+            "model": DEFAULT_AGENT_MODEL,
             "heartbeat": False,
             "channel": "web-dashboard",
             "plugins": [],
@@ -8444,7 +8431,7 @@ class Orchestrator:
                 #
                 # 2026-09-18: the model came from the wrong place. This used to pass
                 # `configured_model or agent_route or "default"`, and `AgentConfig.model`
-                # defaults to "google/gemma-4-31b-a4b" while not one of the 18 agents in
+                # defaults to DEFAULT_AGENT_MODEL while not one of the 18 agents in
                 # agents/_system/agents.yaml declares a `model` — so the first term was
                 # ALWAYS truthy, the two fallbacks were dead code, and every cloud turn
                 # priced at the local rate of $0.00. The meter was fed and still read

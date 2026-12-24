@@ -19,9 +19,11 @@ from .auth_rotation import AuthLease, is_rotatable_status
 from .base import LLMBackend, _emit, cloud_cap
 from .egress import llm_async_client
 from .gemini_context import CachedContentRejected, GeminiRequestBinding
+from .model_config import DEFAULT_GEMINI_FLASH_MODEL
 from .provider_errors import GEMINI_DEGRADED_REPLY, log_provider_failure
 
 from .provider_request import (
+    GEMINI_BUDGET_FLOORS,
     ProfileRequestRefused,
     prepare_profile_messages,
     profile_headers,
@@ -90,7 +92,7 @@ class GeminiBackend(AdmittedClientMixin, LLMBackend):
     # in tool_dialects (Hermes absorption, wave 0.1).
     supports_tools = True
 
-    def __init__(self, api_key: str, model: str = "gemini-2.5-flash", auth_pool=None,
+    def __init__(self, api_key: str, model: str = DEFAULT_GEMINI_FLASH_MODEL, auth_pool=None,
                  reasoning_effort="", effort_declarations=None, *, profile=None):
         from .providers import DEFAULT_REGISTRY
         from .provider_request import GEMINI_LEVELS, profile_with_declarations
@@ -191,12 +193,11 @@ class GeminiBackend(AdmittedClientMixin, LLMBackend):
             raise ReasoningEffortRefused()
         if level is not None:
             config = payload["generationConfig"]
-            if model in {"gemini-2.5-pro", "gemini-2.5-flash", "gemini-2.5-flash-lite"}:
+            if model in GEMINI_BUDGET_FLOORS:
                 # Product effort targets inside Google's documented budget ranges.
                 budget = min({"low": 1024, "medium": 4096, "high": 8192}.get(level, 1024),
                              config["maxOutputTokens"] - 1)
-                floor = 128 if model == "gemini-2.5-pro" else 512
-                if budget >= floor:
+                if budget >= GEMINI_BUDGET_FLOORS[model]:
                     config["thinkingConfig"] = {"thinkingBudget": budget}
                 else:
                     raise ReasoningEffortRefused()
