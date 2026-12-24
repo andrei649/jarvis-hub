@@ -89,6 +89,9 @@ def register_parser(subparsers) -> None:
     _register_command(providers)
     listing = providers.add_parser("list", help="show where each key comes from, and what else also holds it")
     listing.add_argument("--check", action="store_true", help="ask every source now")
+    from .secrets_keychain import register
+
+    register(providers)
 
 
 def _reference_verbs(verbs, mapping) -> None:
@@ -150,6 +153,10 @@ def _register_command(providers) -> None:
 def cmd_secrets(ns: argparse.Namespace, ctx, *, store: SecretStore | None = None,
                 sources: ExternalSecretSources | None = None) -> int:
     """Offline command handler. Root wires this to the main CLI dispatch table."""
+    if ns.provider in ("keychain", "move"):
+        from .secrets_keychain import run
+
+        return run(ns, ctx)
     from agents.core.secrets import SecretStoreError
     from agents.core.security.secret_sources import onepassword
     from agents.core.security.secret_sources.base import executable, valid_env_name

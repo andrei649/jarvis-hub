@@ -9776,6 +9776,57 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/admin/stored-secrets": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Stored Secrets */
+        get: operations["stored_secrets_api_admin_stored_secrets_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/stored-secrets/key-place": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Stored Secrets Key Place */
+        put: operations["stored_secrets_key_place_api_admin_stored_secrets_key_place_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/stored-secrets/move": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Stored Secrets Move */
+        post: operations["stored_secrets_move_api_admin_stored_secrets_move_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/admin/config/names": {
         parameters: {
             query?: never;
@@ -24869,6 +24920,11 @@ export interface components {
              */
             recovery_rung: "ignore" | "remember" | "monitor" | "act_silently" | "ask" | "interrupt";
         };
+        /** MoveBody */
+        MoveBody: {
+            /** Name */
+            name: string;
+        };
         /** NameBody */
         NameBody: {
             /** Name */
@@ -25112,6 +25168,24 @@ export interface components {
         PetSelectBody: {
             /** Pet Id */
             pet_id: string;
+        };
+        /** PlaceBody */
+        PlaceBody: {
+            /**
+             * Place
+             * @enum {string}
+             */
+            place: "keychain" | "file";
+            /**
+             * Keychain
+             * @default
+             */
+            keychain: string;
+            /**
+             * Plain Text
+             * @default false
+             */
+            plain_text: boolean;
         };
         /** PlainBody */
         PlainBody: {
@@ -43728,6 +43802,92 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+        };
+    };
+    stored_secrets_api_admin_stored_secrets_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    stored_secrets_key_place_api_admin_stored_secrets_key_place_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PlaceBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    stored_secrets_move_api_admin_stored_secrets_move_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MoveBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

@@ -14,7 +14,8 @@ Key-derivation story (explicit on purpose):
 2. If the env var is absent, a random 32-byte key is generated on first use and
    persisted to a sibling ``*.key`` file with ``0600`` permissions. This keeps
    local-first deployments working with zero configuration while never leaving
-   secrets in plaintext.
+   secrets in plaintext. The owner can move that key into the computer's keychain
+   (H187, ``agents.core.security.key_places``); the file then says where it is.
 
 Backends:
 
@@ -167,6 +168,11 @@ class SecretStore:
                 with os.fdopen(fd, "wb") as fh:   # os.write may write short; this may not
                     fd = None                     # fdopen owns it now — no double close
                     fh.write(material)
+            except SecretStoreError:              # there is no key to write (H187): the next try makes the file
+                os.close(fd)
+                fd = None
+                path.unlink(missing_ok=True)
+                raise
             finally:
                 if fd is not None:
                     os.close(fd)
@@ -190,15 +196,16 @@ class SecretStore:
             self._salt_path(), lambda: _secrets.token_bytes(16))
 
     def _load_or_create_keyfile(self) -> bytes:
+        from agents.core.security import key_places
+
         kp = self._keyfile_path()
         existed = kp.exists()
-        key = self._read_or_create_atomically(
-            kp, lambda: base64.urlsafe_b64encode(_secrets.token_bytes(32)))
+        key = self._read_or_create_atomically(kp, lambda: key_places.new_key(kp))
         if not existed:
             # FP: logs the key file path (kp), not the key bytes; the rule matches the message text.
             # nosemgrep: python.lang.security.audit.logging.logger-credential-leak.python-logger-credential-disclosure
             logger.info("Generated new secret-store key at %s (0600)", kp)
-        return key.strip()
+        return key_places.opened(key.strip())
 
     # ── encryption backends ───────────────────────────────────────
     def _encrypt(self, plaintext: str) -> str:

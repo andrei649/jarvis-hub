@@ -79,7 +79,7 @@ A key or a password that turns up in ordinary text is not kept as written. Where
 again (a conversation, the search index, a trace, a large tool result, a data export) the hub keeps
 `[REDACTED:…]` in its place. Where the text must come back exactly (a command waiting for your
 approval, a job, a note, a room, a board card) that part of it is encrypted with the hub's at-rest
-key, `security/secrets.enc.key` or `NERVA_SECRET_KEY`. Without that key such a task or job does not
+key, `security/secrets.enc.key` (or the keychain that file names) or `NERVA_SECRET_KEY`. Without that key such a task or job does not
 run, and says so. The lists and cards on the screen show the mask in both cases. The model reads a
 key you type in the turn you type it in; from the next turn on the conversation holds the mask, so
 give a key that is needed later to the secret store instead. What counts as a key: the format of a

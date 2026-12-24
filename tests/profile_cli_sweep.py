@@ -84,6 +84,17 @@ w secrets command revoke SOME_NAME
 w secrets command remove SOME_NAME
 w secrets command remove-extension acme-keys
 w secrets command disable
+r secrets keychain status
+r secrets keychain recovery-key --yes
+- secrets keychain recovery-key  # shows the key on a terminal only
+! secrets keychain on --store pass
+! secrets keychain off
+! secrets keychain off --plain-text
+! secrets keychain recover --key-stdin --store pass  < not-a-key
+! secrets keychain recover --key-stdin --plain-text  < not-a-key
+r secrets move
+! secrets move OPENROUTER_API_KEY
+r secrets move --all
 h agents config jarvis --surface web --model inherit
 h provider custom create --key k --name n --base-url http://127.0.0.1:9 --model m --auth-type none --data-policy local --header "A: b"
 h model --try acme some-model

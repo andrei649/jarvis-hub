@@ -50,6 +50,7 @@ from agents.core.local_profiles import (
 )
 from agents.core.paths import install_root, profile_retired, retired_marker
 from agents.core.persistence.json_store import atomic_write_json
+from agents.core.security import key_places
 
 _SCAN_MAX_BYTES = 32 * 1024 ** 2   # a store larger than this is not searched for old paths
 
@@ -305,6 +306,7 @@ def _delete(environ: Mapping[str, str], name: str) -> dict:
     if plan["in_use"]:
         raise ProfileFailed(f"{name} is in use: {plan['in_use']} and run this again")
     _record(environ, "profile_delete_started", f"profile {name}: deletion confirmed, {size}")
+    forget_key = key_places.forgetting(root)        # H187
     if root.is_dir():
         _keep_shared_state(environ, root)
         _retire(root, {"state": "deleted"})
@@ -330,6 +332,7 @@ def _delete(environ: Mapping[str, str], name: str) -> dict:
         _record(environ, "profile_delete_incomplete", f"profile {name}: some files could not be deleted")
         raise ProfileFailed(f"{name} can no longer be used, but some of its files could not be deleted: "
                             f"{', '.join(left)}. Run `nerva profile delete {name}` again")
+    forget_key()
     _record(environ, "profile_deleted", f"profile {name}: deleted, {size}")
     return {**plan, "deleted": True}
 

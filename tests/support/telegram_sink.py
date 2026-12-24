@@ -16,6 +16,9 @@ Each chat answers one of three ways, after it has written the text down: ``accep
 number), ``refuse`` (403, the bot was blocked) or ``drop`` (the connection ends without an answer).
 With ``hold`` set it waits for :meth:`Chat.release` between the two: the hub is then in the middle
 of that send. :meth:`TelegramSink.say` is a person writing to the bot from a chat of their own.
+
+A second host can be answered beside it (``also="openrouter.ai"``): every request to it is written down in
+``others`` with its path and its ``Authorization``, and answered with an empty list.
 """
 
 from __future__ import annotations
@@ -81,7 +84,8 @@ class _Handler(BaseHTTPRequestHandler):
 
     def do_CONNECT(self) -> None:
         sink = self.server.sink
-        if self.path != f"{HOST}:443":
+        self.host = self.path.removesuffix(":443")
+        if self.host not in sink.hosts:
             sink.refused_hosts.append(self.path)
             self.send_error(403)
             return
@@ -99,6 +103,10 @@ class _Handler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         path, _, query = self.path.partition("?")
+        if self.host != HOST:
+            self.server.sink.others.append((path, self.headers.get("Authorization")))
+            self._answer(200, {"data": []})
+            return
         self._method(path.rsplit("/", 1)[-1], dict(parse_qsl(query)))
 
     def _method(self, method: str, body: dict) -> None:
@@ -150,8 +158,11 @@ class _Server(ThreadingHTTPServer):
 
 
 class TelegramSink:
-    def __init__(self, folder: Path) -> None:
+    def __init__(self, folder: Path, *, also: str = "") -> None:
         self.folder = folder
+        self.hosts = [HOST, also] if also else [HOST]
+        #: ``(path, Authorization)`` of every request to the second host.
+        self.others: list[tuple[str, str | None]] = []
         self.chats: dict[int, Chat] = {}
         #: Messages to a chat this rehearsal does not know.
         self.strays: list[dict] = []
@@ -178,7 +189,7 @@ class TelegramSink:
             x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key())
             .serial_number(x509.random_serial_number())
             .not_valid_before(now - datetime.timedelta(days=1)).not_valid_after(now + datetime.timedelta(days=1))
-            .add_extension(x509.SubjectAlternativeName([x509.DNSName(HOST)]), critical=False)
+            .add_extension(x509.SubjectAlternativeName([x509.DNSName(host) for host in self.hosts]), critical=False)
             .add_extension(x509.BasicConstraints(ca=True, path_length=0), critical=True)
             .sign(key, hashes.SHA256()))
         self._certificate.write_bytes(certificate.public_bytes(serialization.Encoding.PEM))

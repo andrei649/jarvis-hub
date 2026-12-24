@@ -189,6 +189,11 @@ own, see [Write a skill](SKILL_AUTHORING.md).
   reads it only there: when the source says it is missing, expired or revoked, the key is
   refused, even if `.env` or this panel has an older copy. "Where each key comes from", at the
   end of the panel, names the place in use for every key and the other copies.
+- **The key to your stored secrets** opens everything kept encrypted here. It is stored in plain text in a
+  file until you move it into the computer's keychain, in that part of the panel or with
+  `nerva secrets keychain on`. The same part moves keys out of `.env` into the encrypted store
+  ([`SECRET_SOURCES.md`](SECRET_SOURCES.md#the-key-to-what-nerva-stores)). Keep the recovery key first: a
+  backup made after that opens these secrets on another computer only with it.
 - **Names a settings screen never stores.** A value saved here ends up in the hub's own
   environment, which every program the hub starts inherits. So the Integrations and Channels
   panels refuse, with a message naming the variable (never your value), any name that decides

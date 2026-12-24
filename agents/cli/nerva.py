@@ -10976,6 +10976,10 @@ def _imports_here(ns: argparse.Namespace) -> bool:
 def _edits_secrets(ns: argparse.Namespace) -> bool:
     if ns.provider == "list":                # it has no action
         return ns.check                      # a request to a vault is recorded in the profile's egress ledger
+    if ns.provider == "move":
+        return bool(ns.names or ns.all)
+    if ns.provider == "keychain":
+        return ns.action in ("on", "off", "recover")
     if ns.action == "sync":
         return ns.provider in ("vault", "openbao")            # the same; the other sources are programs
     return ns.action in ("setup", "token", "disable", "set", "remove", "revoke", "install",

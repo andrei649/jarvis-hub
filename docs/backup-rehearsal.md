@@ -11,6 +11,10 @@ Use a disposable profile for the first rehearsal. A full backup can contain priv
 
 An owner session, and a browser on the hub's own machine while the hub has no owner credential, download directly. With a custom authentication header, the desktop uses a file picker when available. Otherwise it hands the authorized stream to the active worker for this installation on HTTPS or loopback. Where that worker is missing or cannot take the stream (blocked browser storage, a first load), and on a plain HTTP network address, the desktop asks the hub for a download ticket and the browser fetches the file itself. The ticket opens one archive once within a minute, and ends early if you sign out or the token it was issued to is revoked. It travels in the request body, not the address. An interrupted ticket download cannot be resumed. Choose **Download** again. Over plain HTTP anyone on the network path can copy the encrypted archive and read the owner token or session that travels beside it, so use HTTPS where you can. The request limit for clients without a sign-in (`JARVIS_RATE_LIMIT`) does not refuse any of these downloads. A browser that keeps only the owner token still opens the page itself without it, so a reload can answer `rate limit exceeded` for up to a minute. A signed-in session avoids most of that, because its requests are not counted. The desktop says **requested** because it learns only of a refusal, which replaces the notice when it comes. A start notice alone cannot confirm a completed download.
 
+### When the key to the stored secrets is in a keychain
+
+After `nerva secrets keychain on` an archive holds the encrypted secrets without the key that opens them. A restore on the same computer finds the key in the keychain. For a restore on another computer keep what `nerva secrets keychain recovery-key` shows, apart from the archive, and give it to `nerva secrets keychain recover` there. Conversations, memory and settings open without it; provider keys, sign-ins and the secrets for approved actions do not ([SECRET_SOURCES.md](SECRET_SOURCES.md#the-key-to-what-nerva-stores)).
+
 ## Try schedules on a copy of a profile
 
 ```sh

@@ -280,6 +280,21 @@ def set_key(name: str, value: str, *, allowed: frozenset[str] | None = None, own
     return status(name)
 
 
+def keep_copy(name: str, value: str, vouched: list[str]) -> None:
+    """H187 — store the *value* that ``.env`` supplies for key *name* as well, for the entries *vouched*, and read
+    it back from the file. Nothing is put in effect here: the caller takes the line out of ``.env`` next."""
+    _refuse_denied(name)
+    _refuse_undeclared(name)
+    _refuse_managed(name)
+    value = clean_key(value)
+    with _LOCK:
+        if externally_bound(name):
+            raise ExternalManaged(name)
+        _store().update({KEY_PREFIX + name: value, _owners_name(name): ",".join(vouched)}, ())
+        if _store().get(KEY_PREFIX + name) != value:
+            raise OSError("the stored key does not read back as it was given")
+
+
 def release_key(name: str, owner: str, *, allowed: frozenset[str] | None = None) -> dict:
     """Take entry *owner*'s claim off key *name*. The stored key goes only when no other
     entry vouched for it; it leaves the environment only if this module put it there (a

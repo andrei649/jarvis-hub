@@ -131,6 +131,53 @@ nerva config set plugins.tuya_secret '{{secret:tuya}}'
   `apps/jarvis-os/server.py` run by itself: give them the value. `nerva`, `nerva doctor` and `scripts/nerva_mcp_stdio.py`
   read the name from the store of the hub on this machine.
 
+## The key to what Nerva stores
+
+A key typed in the HUD, the sign-ins of your accounts and the secrets for approved actions are kept encrypted in
+Nerva's data folder. One key opens them. As installed, that key is stored in plain text in
+`security/secrets.enc.key`, a file only your user can read. A copy of the disk or of the folder has it
+together with what it opens. You can keep it in the keychain of the computer instead:
+
+```
+nerva secrets keychain status
+nerva secrets keychain on
+```
+
+The same choice is in the HUD, in Integrations under "The key to your stored secrets".
+
+| Keychain | `--store` | Needs |
+|---|---|---|
+| The login keychain of a Mac | `macos-keychain` | nothing |
+| The Credential Manager of Windows | `windows-credentials` | a hub that runs as your own signed-in user |
+| The keyring of a Linux desktop (GNOME Keyring, KWallet) | `secret-service` | `secret-tool` (package `libsecret-tools`), and that you are signed in to the desktop |
+| `pass`, for a Linux computer without a desktop, or a Mac | `pass` | `pass` with a GnuPG key that its agent can use |
+
+- Nothing is encrypted again, and a running hub goes on. Every other key file of the folder is encrypted with the one in the keychain.
+- The key is written, read back and compared before the file is changed. A stop in the middle leaves every stored secret readable.
+- **A locked keychain** means that Nerva cannot read its stored secrets. It starts, says so, and goes without them. It never makes a new
+  key in that case. Unlock the keychain and start the hub again. On Linux a service that starts before you sign in finds the keyring locked: use `pass`, or start it after the sign-in.
+- **Backups** made from then on do not hold the key, and older ones still do. On this computer a restored folder opens as before. For another
+  computer keep the recovery key, in the place where you keep passwords: `nerva secrets keychain recovery-key` shows it, in the terminal only.
+  There, `nerva secrets keychain recover` asks for it. Without it, type the secrets in again.
+- **What it does not do.** A program that runs as your user can ask the keychain as Nerva does.
+- `nerva secrets keychain off --plain-text` puts the key back into the file, where it is stored in plain text.
+- With `NERVA_SECRET_KEY` set, that variable is the key and the keychain is not used.
+
+### Move a key out of `.env`
+
+A key in `.env` is stored in plain text. `nerva secrets move` lists those that the encrypted store can take, and moves the ones you name
+(`--all` for every one). The HUD has a button for each, in the same place.
+
+```
+nerva secrets move
+nerva secrets move OPENROUTER_API_KEY
+```
+
+The key is stored and read back first; then its line leaves the file and the rest of the file stays as it is. The hub
+goes on with the same key. An older copy of the file, in a backup or a synced folder, still has it: if such a copy left your
+computer, replace the key at its provider. A variable that lists several keys (`OPENROUTER_API_KEYS`) stays: give those to the
+provider's pool with `nerva auth add`.
+
 ## Rotation, expiry, revocation
 
 - **Rotate** at the source. The hub asks again after half the lease time (`--lease-seconds`, 5 to 900,

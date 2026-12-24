@@ -1017,6 +1017,73 @@ def unset_value(target: Target, *, environ: Mapping[str, str], audit: Any = None
     return out
 
 
+# ── out of the .env file, into the encrypted store (H187) ────────────────────────
+
+def in_plain_text(environ: Mapping[str, str]) -> list[str]:
+    """The keys a ``.env`` file of this hub supplies in plain text and the encrypted store can keep instead."""
+    from . import env_provenance as ep
+    from . import managed_scope
+    from .env_config import names_secret
+
+    pins, external, values = managed_scope.env_pins(environ, strict=False), external_sources(), ep.values_after_files(environ)
+    found = []
+    for target in variables():
+        value = values.get(target.name) or ""
+        if not target.secret or target.name in pins or not value.strip() or names_secret(value):
+            continue
+        layer = _layer(target.name, environ)
+        if layer is not None and layer[0] != ep.PROCESS and external.get(target.name, "bitwarden") == "bitwarden":
+            found.append(target.shown)
+    return found
+
+
+def move_into_store(target: Target, *, environ: Mapping[str, str], audit: Any = None, live: bool = False,
+                    surface: str = "") -> dict:
+    """Take the key *target* out of this hub's ``.env`` files and keep it in the encrypted store. It is stored
+    and read back first, so a stop in between leaves the file's copy in use; the value stays the same."""
+    from . import env_provenance as ep
+    from . import integration_keys
+    from . import integrations_catalog as catalog
+    from .env_config import names_secret
+
+    _judge(target)
+    if not target.secret:
+        raise Refused("not_a_key", f"{target.shown} is not a key, so it stays where it is", name=target.shown)
+
+    def write():
+        _refuse_owned(target, environ, files=False)
+        _refuse_external(target)
+        files = [(label, file) for _layer_id, label, file in ep.hub_env_files(environ)
+                 if set(_spelled(target.name)) & set(ep.env_file_keys(file))]
+        for label, file in files:                       # all of them can be edited, or nothing is stored
+            _read_env(target.shown, label, file)
+        value = ep.values_after_files(environ).get(target.name) or ""
+        if not files or not value.strip():
+            raise Refused("not_in_env", f"no .env file of this hub sets {target.shown}. Nothing was changed", name=target.shown)
+        if names_secret(value):
+            raise Refused("names_secret", f"{target.shown} names a stored secret already. Nothing was changed", name=target.shown)
+        app = app_of(target.name)
+        vouched = ([f"channel.{target.channel}"] if target.lane == CHANNEL_KEY else [f"app.{app.id}"] if app is not None
+                   else ["account"] if target.lane == ACCOUNT
+                   else [entry.id for entry in catalog.entries() if target.name in entry.keys])
+        try:
+            integration_keys.keep_copy(target.name, value, vouched)
+        except integration_keys.InvalidKey as exc:
+            raise _invalid(target.shown, str(exc)) from None
+        for label, file in files:
+            _edit_file(target.shown, target.name, None, label, file)
+        if live:
+            ep.refresh_names([target.name])
+            integration_keys.sync_stored()
+        return {"name": target.shown, "changed": True, "stored_in": STORED_IN[target.lane],
+                "taken_out_of": [label for label, _file in files]}
+
+    out = _mapped(write, target)
+    _record(audit, f"config: {target.shown} moved out of {' and '.join(out['taken_out_of'])} into {out['stored_in']}"
+            + (f" (via {surface})" if surface else ""), "config_value_moved")
+    return out
+
+
 # ── the running hub ──────────────────────────────────────────────────────────────
 
 def reload() -> dict:

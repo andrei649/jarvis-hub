@@ -983,6 +983,7 @@ NOT_MEMORY = {
     "agents/core/hub_update.py: _ORDER",                                   # the order updates are read in
     "agents/core/owner_config.py: settings_audit",                         # the audit log's line for a setting
     "agents/core/routers/owner_config.py: settings_audit",
+    "agents/core/routers/stored_secrets.py: settings_audit",
     "agents/core/hub_update_apply.py: hub_update",
     "agents/core/llm/key_pools.py: meta['removed']",                       # the numbers of keys taken out
     "agents/core/mcp/review.py: self.manager.under_review",                # servers being looked at

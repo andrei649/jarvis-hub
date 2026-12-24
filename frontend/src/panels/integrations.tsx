@@ -39,6 +39,7 @@ import { modelFacts, type ModelAbout } from '../model-facts';
 import { ProviderModels, type ModelRow } from './provider-models';
 import { ModelInUse, ProofResult, ProveRoute, sentence, type Proof, type RouteInUse } from './model-in-use';
 import { SecretSources } from './secret-sources';
+import { StoredSecrets } from './stored-secrets';
 
 export const INTEGRATIONS_PATH = '/api/admin/integrations';
 
@@ -461,6 +462,7 @@ export function IntegrationsPanel() {
         })}
       </ul>
       {d && !shown.length && !showChatGptPlan && !showAccounts && <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>nothing matches</div>}
+      {d && <StoredSecrets onChanged={reload} />}
       {d && <SecretSources onChanged={reload} />}
     </Card>
     {!demo && <ModelFinder onPick={pick} />}

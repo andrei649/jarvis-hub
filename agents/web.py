@@ -3212,6 +3212,7 @@ from agents.core.routers.provider_credentials import router as _provider_credent
 from agents.core.routers.provider_selection import router as _provider_selection_router  # noqa: E402
 from agents.core.routers.integrations_setup import router as _integrations_setup_router  # noqa: E402
 from agents.core.routers.secret_sources import router as _secret_sources_router  # noqa: E402
+from agents.core.routers.stored_secrets import router as _stored_secrets_router  # noqa: E402
 from agents.core.routers.owner_config import router as _owner_config_router  # noqa: E402
 from agents.core.routers.custom_endpoints import router as _custom_endpoints_router  # noqa: E402
 from agents.core.routers.multimodal import router as _multimodal_router  # noqa: E402
@@ -3317,6 +3318,7 @@ app.include_router(_provider_credentials_router)
 app.include_router(_provider_selection_router)
 app.include_router(_integrations_setup_router)   # HUD Integrations panel (keys, test, consented choice)
 app.include_router(_secret_sources_router)   # H494: where each key comes from, and what else holds it
+app.include_router(_stored_secrets_router)   # H187: where the key to the stored secrets is
 app.include_router(_owner_config_router)   # H268/H632: one edit path by name, the source map
 app.include_router(_custom_endpoints_router)
 app.include_router(_moa_router)
