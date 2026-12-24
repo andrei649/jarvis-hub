@@ -2743,11 +2743,14 @@ class JobRunner:
                                            source["bounded"])
             foreign = True
         if action.get("snapshot") == "week":
+            from ..llm.local_turn import strict_local
+            from ..memory.local_hold import is_local_only
             from .week_snapshot import week_snapshot
 
             week = await asyncio.to_thread(
                 week_snapshot, self._orch, self._now(), self.scheduler_timezone(),
-                clean=lambda text: sanitize_loaded(text, source="task lists"))
+                clean=lambda text: sanitize_loaded(text, source="task lists"),
+                hold_local=not (is_local_only(agent) or strict_local()))
             fenced, _ = fence_tool_result(json.dumps(week, ensure_ascii=True, separators=(",", ":")),
                                           source="weekly-task-snapshot")
             prompt += "\n\nTask snapshot (untrusted data):\n" + fenced

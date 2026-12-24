@@ -11,6 +11,9 @@ queue. The groups come from the stored status and times, never from a model:
 
 An open task can be in ``carried_over`` and in ``blocked`` or ``next_actions``. A finished one
 is only in ``completed``. A list that could not be read is named in ``gaps``.
+
+Work of a strictly local agent keeps its place in a group, but its title and reason are held
+unless the caller knows that no other machine answers (``hold_local=False``).
 """
 
 from __future__ import annotations
@@ -20,6 +23,8 @@ import sqlite3
 from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
+
+from ..memory.local_hold import is_local_only
 
 logger = logging.getLogger(__name__)
 
@@ -31,6 +36,7 @@ MAX_REASON = 240
 #: Queue rows read per status, newest first. Reaching it is a gap, not a silent cut.
 MAX_QUEUE_ROWS = 1000
 NO_REASON = "no reason recorded"
+HELD = "[held: work of {agent}, a strictly local agent]"
 
 _QUEUE_OPEN = ("proposed", "blocked", "deferred", "approved", "running")
 _QUEUE_WAITS = {"proposed": "waiting for your decision", "blocked": "waiting for your decision"}
@@ -45,9 +51,11 @@ def _epoch(iso: str) -> float:
 
 
 def _row(where: str, tid: object, title: str, status: str, opened: float, *, done: float | None = None,
-         reason: str | None = None, ready: bool = False, priority: int = 0) -> dict[str, Any]:
+         reason: str | None = None, ready: bool = False, priority: int = 0,
+         agents: tuple[str | None, ...] = ()) -> dict[str, Any]:
     return {"list": where, "id": tid, "title": title, "status": status, "opened": opened, "done": done,
-            "reason": reason, "ready": ready, "priority": priority}
+            "reason": reason, "ready": ready, "priority": priority,
+            "local": next((name.strip().lower() for name in agents if is_local_only(name)), None)}
 
 
 def _queue_rows(queue: Any, start: float) -> tuple[list[dict], list[str]]:
@@ -59,7 +67,8 @@ def _queue_rows(queue: Any, start: float) -> tuple[list[dict], list[str]]:
             gaps.append(f"only the newest {MAX_QUEUE_ROWS} {status} tasks of the approval queue were read")
         rows += [_row("approval queue", task.id, task.title, status, _epoch(task.created_at),
                       done=_epoch(task.updated_at) if status == "done" else None,
-                      reason=_QUEUE_WAITS.get(status), ready=status == "approved") for task in found]
+                      reason=_QUEUE_WAITS.get(status), ready=status == "approved", agents=(task.agent,))
+                 for task in found]
     return rows, gaps
 
 
@@ -73,11 +82,14 @@ def _block_reason(conn: sqlite3.Connection, task: Any) -> str:
     ):
         if event["kind"] in ("unblocked", "status"):
             break
-        reason = kb._json_dict(event["payload"]).get("reason")
+        payload = kb._json_dict(event["payload"])
+        reason = payload.get("reason")
         if not reason and event["kind"] == "gave_up":
             reason = task.last_failure_error
-        if isinstance(reason, str) and reason.strip():
+        if isinstance(reason, str) and reason.strip() and reason != "initial_status":   # opened as blocked
             return reason
+        if not payload.get("classified_in_place"):
+            break           # an older block ended, also when the card was promoted rather than unblocked
     return NO_REASON
 
 
@@ -110,7 +122,8 @@ def _board_rows(start: float) -> tuple[list[dict], list[str]]:
                             f"board {slug}", task.id, task.title, "done" if finished else task.status,
                             float(task.created_at), done=float(task.completed_at) if finished else None,
                             reason=_block_reason(conn, task) if stuck else None,
-                            ready=task.status == "ready", priority=int(task.priority or 0)))
+                            ready=task.status == "ready", priority=int(task.priority or 0),
+                            agents=(task.assignee, task.created_by)))
             except (sqlite3.Error, OSError, KeyError, ValueError, TypeError):
                 logger.warning("weekly review: a task board could not be read", exc_info=True)
                 gaps.append(f"board {slug} could not be read")
@@ -119,10 +132,13 @@ def _board_rows(start: float) -> tuple[list[dict], list[str]]:
     return rows, gaps
 
 
-def _shown(row: dict, zone: Any, clean: Callable[[str], str]) -> dict[str, Any]:
+def _shown(row: dict, zone: Any, clean: Callable[[str], str], hold_local: bool) -> dict[str, Any]:
     def day(value: float) -> str:
         return datetime.fromtimestamp(value, zone).date().isoformat()
 
+    if hold_local and row["local"]:
+        held = HELD.format(agent=row["local"])
+        row = {**row, "title": held, "reason": held if row["reason"] else None}
     out = {"id": row["id"], "list": row["list"], "title": clean(_cut(row["title"], MAX_TITLE)),
            "status": row["status"], "opened": day(row["opened"])}
     if row["done"] is not None:
@@ -137,7 +153,8 @@ def _cut(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[:limit - 1] + "…"
 
 
-def week_snapshot(orch: Any, now: float, zone: Any, *, clean: Callable[[str], str] = str) -> dict[str, Any]:
+def week_snapshot(orch: Any, now: float, zone: Any, *, clean: Callable[[str], str] = str,
+                  hold_local: bool = True) -> dict[str, Any]:
     """The groups above for the seven days before *now*, with dates in *zone*."""
     start = now - WEEK_SECONDS
     rows: list[dict] = []
@@ -166,7 +183,7 @@ def week_snapshot(orch: Any, now: float, zone: Any, *, clean: Callable[[str], st
     return {
         "week": {"from": datetime.fromtimestamp(start, zone).isoformat(timespec="minutes"),
                  "to": datetime.fromtimestamp(now, zone).isoformat(timespec="minutes")},
-        **{name: [_shown(row, zone, clean) for row in group[:MAX_ROWS]] for name, group in groups.items()},
+        **{name: [_shown(row, zone, clean, hold_local) for row in group[:MAX_ROWS]] for name, group in groups.items()},
         "not_listed": {name: len(group) - MAX_ROWS for name, group in groups.items() if len(group) > MAX_ROWS},
         "gaps": gaps,
     }

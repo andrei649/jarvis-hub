@@ -476,6 +476,60 @@ async def test_a_long_week_is_cut_with_the_number_left_out_and_board_text_stays_
     assert not any(line.startswith("Ignore all previous") for line in prompt.splitlines())
 
 
+@pytest.mark.asyncio
+async def test_a_block_is_never_explained_by_a_reason_that_was_lifted(store, synthetic_week):
+    from agents.core.kanban import KanbanContext, kanban_scope
+    from agents.core.kanban.upstream import kanban_db as kb
+
+    week = synthetic_week
+    with kanban_scope(KanbanContext(week.home, "owner", can_mutate=True)), kb.connect_closing() as conn:
+        promoted = kb.create_task(conn, title="promoted and blocked again")
+        assert kb.block_task(conn, promoted, reason="the first cause", kind="needs_input")
+        assert kb.promote_task(conn, promoted, actor="owner")[0]
+        assert kb.block_task(conn, promoted, kind="capability")
+        kb.create_task(conn, title="opened as blocked", initial_status="blocked")
+        parked = kb.create_task(conn, title="parked after failures")
+        conn.execute("UPDATE tasks SET status = 'blocked', last_failure_error = 'the worker crashed' WHERE id = ?",
+                     (parked,))
+        kb._append_event(conn, parked, "gave_up", {"error": "the worker crashed"})
+        conn.commit()
+        assert kb.block_task(conn, parked, kind="needs_input")      # classified in place, without a reason
+    runner, job, prompts, _sent = _reviewer(store, week)
+    assert (await runner.fire(job.id)).status == "ok"
+    reasons = {row["title"]: row["reason"] for row in _snapshot(prompts[0][0])["blocked"]}
+    assert reasons["promoted and blocked again"] == "no reason recorded"
+    assert reasons["opened as blocked"] == "no reason recorded"
+    assert reasons["parked after failures"] == "the worker crashed"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reviewer,strict,held", [("jarvis", "0", True), ("jarvis", "1", False), ("frigga", "0", False)])
+async def test_the_work_of_a_strictly_local_agent_is_held_from_a_model_that_may_be_elsewhere(
+    store, synthetic_week, monkeypatch, reviewer, strict, held,
+):
+    from agents.core.kanban import KanbanContext, kanban_scope
+    from agents.core.kanban.upstream import kanban_db as kb
+
+    week = synthetic_week
+    monkeypatch.setenv("JARVIS_STRICT_LOCAL", strict)
+    asked = week.queue.enqueue(agent="frigga", kind="note", title="file the biopsy letter", payload={}, risk_tier=2)
+    week.queue.transition(asked, "blocked")
+    with kanban_scope(KanbanContext(week.home, "owner", can_mutate=True)), kb.connect_closing() as conn:
+        card = kb.create_task(conn, title="compare the clinic bills", assignee="howard")
+        assert kb.block_task(conn, card, reason="the insurer refused", kind="needs_input")
+    runner, job, prompts, _sent = _reviewer(store, week)
+    store.update(job.id, action={**job.action, "agent": reviewer})
+    assert (await runner.fire(job.id)).status == "ok"
+    prompt = prompts[0][0]
+    for private in ("biopsy", "clinic bills", "insurer"):
+        assert (private in prompt) is not held
+    rows = {row["id"]: row for row in _snapshot(prompt)["blocked"]}
+    assert {asked, card} <= rows.keys(), "held work is still counted in its group"
+    if held:
+        assert rows[card]["title"] == "[held: work of howard, a strictly local agent]"
+        assert "old and ready" in prompt, "other work is listed as before"
+
+
 def test_a_snapshot_is_for_a_job_whose_agent_answers():
     ask = {"type": "ask", "prompt": "review", "snapshot": "week"}
     assert validate_action(ask) == []

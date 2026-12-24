@@ -105,7 +105,9 @@ is read, and the agent is told so, as it is when a board cannot be read.
 
 Making the list changes no task. The agent is asked to recommend only, and because a task can quote text from
 anywhere, that turn is treated as having read untrusted text. The model you use for the agent reads the titles
-and reasons, so choose a local one if they must stay on your computer.
+and reasons, so choose a local one if they must stay on your computer. Work of the strictly local agents (Frigga,
+Ultron and Howard) is listed in its group without its title and reason, because that model may be in the cloud.
+They are shown when one of those three agents writes the review, or when `JARVIS_STRICT_LOCAL` is on.
 
 A weekly review scheduled before this existed keeps its old instruction. Delete it and schedule it again, or add
 `"snapshot": "week"` to its **Action JSON**, which works for any job that asks an agent.
