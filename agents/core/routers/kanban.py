@@ -136,10 +136,17 @@ def _upgrade_request(ws: WebSocket) -> tuple[Request, str | None]:
     return Request(scope), PROTOCOL if PROTOCOL in ws.scope.get("subprotocols", []) else None
 
 
-@router.post("/api/kanban/events/ticket", dependencies=[Depends(admin_guard)])
+# Apart from http_router: a ticket needs the owner, not an open board, and is not masked.
+ticket_router = APIRouter(prefix="/api/kanban", dependencies=[Depends(admin_guard)])
+
+
+@ticket_router.post("/events/ticket")
 async def events_ticket(request: Request):
     """A ticket that opens ``/api/kanban/events`` once, within 30 seconds (H159)."""
     return issue_owner_ticket(request, SOCKET, PROTOCOL)
+
+
+router.include_router(ticket_router)
 
 
 @router.websocket("/api/kanban/events")
