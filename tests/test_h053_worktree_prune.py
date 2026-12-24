@@ -503,3 +503,161 @@ def test_a_file_that_appears_while_a_childs_tree_is_being_closed_keeps_the_tree(
     monkeypatch.setattr(worktrees, "waits_for", lambda *_a: late.write_bytes(b"only copy") == 0)   # after the check
     report = worktrees.finish_child_tree(child)
     assert (report["kept"], report["reason"]) == (True, "untracked_files") and late.read_bytes() == b"only copy"
+
+
+# ── merged, in every way a branch gets merged ────────────────────────────────────
+
+def _with_remote(root: Path) -> tuple[Path, Path]:
+    """A project with a remote of its own: a bare repository beside it."""
+    repo, remote = _repo(root), root / "origin.git"
+    _git(root, "init", "-q", "--bare", "-b", "main", str(remote))
+    _git(repo, "remote", "add", "origin", str(remote))
+    _git(repo, "push", "-q", "-u", "origin", "main")
+    _git(repo, "remote", "set-head", "origin", "main")
+    return repo, remote
+
+
+def _tree(repo: Path, name: str) -> Path:
+    return Path(worktrees.create(repo, repo / ".worktrees" / name, f"nerva/{name}").path)
+
+
+async def _prune(repo: Path, args: str = "prune") -> str:
+    settings = {"llm.project_dir": str(repo)}
+    orch = SimpleNamespace(session_id="conv-h053", get_setting=lambda k, d=None: settings.get(k, d))
+    return await worktree_commands.worktree_command(SimpleNamespace(orch=orch, args=args))
+
+
+async def test_a_tree_merged_into_local_main_is_pruned_although_the_repository_has_a_remote(owned):
+    repo, _ = _with_remote(owned)
+    tree = _tree(repo, "done")
+    _commit(tree, "feature.py", b"feature = 1\n")
+    _git(repo, *IDENTITY, "merge", "-q", "--no-ff", "-m", "merge feature", "nerva/done")     # never pushed
+    (tree / "notes.txt").write_bytes(b"my untracked notes\n")
+    before = _snapshot(owned)
+    line = _tree_line(await _prune(repo), "done")
+    assert "removable (scratch_only)" in line and "merged into main" in line
+    assert "1 untracked file(s) would be archived first" in line
+    assert _snapshot(owned) == before, "the preview wrote nothing, no git object either"
+
+    assert "Reclaimed 1 tree" in await _prune(repo, "prune --apply")
+    assert not tree.exists() and "nerva/done" not in _branches(repo)
+    (archive,) = (owned / "archive").iterdir()
+    with tarfile.open(archive) as bundle:
+        assert bundle.extractfile("notes.txt").read() == b"my untracked notes\n"
+
+
+async def test_a_branch_merged_as_one_commit_is_recognised_and_its_commits_stay_on_the_branch(owned):
+    repo, remote = _with_remote(owned)
+    tree = _tree(repo, "squashed")
+    _commit(tree, "feature.py", b"feature = 1\n")
+    _commit(tree, "feature.py", b"feature = 2\n")
+    _git(tree, "rm", "-q", "app.py")
+    _git(tree, *IDENTITY, "commit", "-q", "-m", "drop app")
+    _git(tree, "push", "-q", "-u", "origin", "nerva/squashed")
+    _commit(repo, "other.py", b"other = 1\n")                        # main moved on meanwhile
+    _git(repo, *IDENTITY, "merge", "-q", "--squash", "nerva/squashed")
+    _git(repo, *IDENTITY, "commit", "-q", "-m", "feature (#12)")
+    _commit(repo, "feature.py", b"feature = 3\n")                    # and again after the merge
+    _git(repo, "push", "-q", "origin", "main")
+    _git(repo, "push", "-q", "origin", "--delete", "nerva/squashed")
+    _git(repo, "fetch", "-q", "--prune", "origin")
+    before = _snapshot(owned)
+    line = _tree_line(await _prune(repo), "squashed")
+    assert "removable (squash_merged)" in line and "merged into main as one commit" in line
+    assert _snapshot(owned) == before
+
+    line = _tree_line(await _prune(repo, "prune --apply"), "squashed")
+    assert "removed" in line and "the branch nerva/squashed is kept" in line
+    assert not tree.exists() and "nerva/squashed" in _branches(repo), "git deletes only a merged branch"
+
+
+async def test_work_added_after_the_merge_keeps_the_tree(owned, monkeypatch):
+    repo, _ = _with_remote(owned)
+    squashed, merged = _tree(repo, "squashed"), _tree(repo, "merged")
+    _commit(squashed, "feature.py", b"feature = 1\n")
+    _git(repo, *IDENTITY, "merge", "-q", "--squash", "nerva/squashed")
+    _git(repo, *IDENTITY, "commit", "-q", "-m", "feature (#12)")
+    _commit(merged, "more.py", b"more = 1\n")
+    _git(repo, *IDENTITY, "merge", "-q", "--no-ff", "-m", "merge more", "nerva/merged")
+    assert {name: row["reason"] for name, row in _rows(worktrees.prune(repo, min_age_seconds=0)).items()
+            if name != "repo"} == {"squashed": "squash_merged", "merged": "merged"}
+    _commit(squashed, "feature.py", b"feature = 2\n")
+    _commit(merged, "more.py", b"more = 2\n")
+    for reply in (await _prune(repo), await _prune(repo, "prune --apply")):
+        for name in ("squashed", "merged"):
+            line = _tree_line(reply, name)
+            assert "keep (unpushed_commits)" in line and "not merged into main" in line
+    assert squashed.is_dir() and merged.is_dir()
+
+    # and work that appears between the check and the removal keeps it too
+    late = _tree(repo, "late")
+    _commit(late, "late.py", b"late = 1\n")
+    _git(repo, *IDENTITY, "merge", "-q", "--no-ff", "-m", "merge late", "nerva/late")
+    real = worktrees.classify
+
+    def classify(*args, **kwargs):
+        row = real(*args, **kwargs)
+        if row["branch"] == "nerva/late" and row["verdict"] == "removable" and not (late / "x.py").exists():
+            _commit(late, "x.py", b"x = 1\n")
+        return row
+
+    monkeypatch.setattr(worktrees, "classify", classify)
+    out = worktrees.reclaim(repo, late, min_age_seconds=0)
+    assert out["removed"] is False and out["reason"] == "changed_since_classified" and late.is_dir()
+
+
+async def test_a_pushed_branch_that_is_not_merged_says_so(owned):
+    repo, remote = _with_remote(owned)
+    tree = _tree(repo, "pushed")
+    _commit(tree, "wip.py", b"wip = 1\n")
+    _git(tree, "push", "-q", "-u", "origin", "nerva/pushed")
+    line = _tree_line(await _prune(repo), "pushed")
+    assert "removable (clean_and_pushed)" in line and "not merged into main; its commits are on the remote" in line
+    await _prune(repo, "prune --apply")
+    assert not tree.exists() and "nerva/pushed" in _branches(remote)
+
+
+@pytest.mark.parametrize("doubt", ["too_many_files", "unreadable_name", "git_fails"])
+def test_what_cannot_be_compared_is_never_called_merged(owned, monkeypatch, doubt):
+    repo, _ = _with_remote(owned)
+    tree = _tree(repo, "doubt")
+    _commit(tree, "feature.py", b"feature = 1\n")
+    _git(repo, *IDENTITY, "merge", "-q", "--squash", "nerva/doubt")
+    _git(repo, *IDENTITY, "commit", "-q", "-m", "feature (#12)")
+    assert worktrees.merge_state(tree) == ("squash_merged", "main")
+    if doubt == "too_many_files":
+        monkeypatch.setattr(worktrees, "SQUASH_FILES", 0)
+    else:
+        real = worktrees.run_git
+
+        def run_git(cwd, *args, **kwargs):
+            result = real(cwd, *args, **kwargs)
+            if "--name-only" in args and doubt == "unreadable_name":
+                result.stdout = "feature\ufffd.py\0"
+            if "merge-base" in args and doubt == "git_fails":
+                result.returncode = 128
+            return result
+
+        monkeypatch.setattr(worktrees, "run_git", run_git)
+    assert worktrees.merge_state(tree)[0] in ("not_merged", "unknown")
+    assert _rows(worktrees.prune(repo, min_age_seconds=0, apply=True))["doubt"]["verdict"] == "keep" and tree.is_dir()
+
+
+async def test_merged_branches_without_a_tree_go_only_when_asked_and_only_when_merged(owned):
+    repo = _repo(owned)
+    for name in ("nerva/old", "nerva/open", "sub/child", "wt/card", "mine"):
+        _git(repo, "checkout", "-q", "-b", name, "main")
+        _commit(repo, name.replace("/", "-") + ".txt", b"x\n")
+        _git(repo, "checkout", "-q", "main")
+        if name != "nerva/open":
+            _git(repo, *IDENTITY, "merge", "-q", "--no-ff", "-m", f"merge {name}", name)
+    before = _snapshot(owned)
+    assert "branch" not in (await _prune(repo)).split("\n", 1)[1], "said only when asked"
+    reply = await _prune(repo, "prune --branches")
+    assert _snapshot(owned) == before
+    assert "- branch nerva/old: removable — merged into main" in reply and "- branch sub/child: removable" in reply
+    assert "- branch nerva/open: keep — not merged into main" in reply
+    assert "wt/card" not in reply and "mine" not in reply, "a card's and the owner's own branches are not listed"
+    reply = await _prune(repo, "prune --branches --apply")
+    assert "- branch nerva/old: removable — merged into main — removed" in reply
+    assert _branches(repo) == {"main", "nerva/open", "wt/card", "mine"}

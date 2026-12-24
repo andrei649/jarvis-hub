@@ -46,7 +46,7 @@ from .commands import note_outside_words
 logger = logging.getLogger("jarvis.worktree_commands")
 
 WORKTREE_USAGE = ("Usage: /worktree new [name] [--from <branch>] · /worktree off · /worktree status · "
-                  "/worktree list · /worktree prune [--apply] [--max-age <hours>]")
+                  "/worktree list · /worktree prune [--apply] [--max-age <hours>] [--branches]")
 DELEGATIONS_USAGE = "Usage: /delegations [list] · /delegations collect"
 RECLAIM_INTERVAL_SECONDS = 3600.0
 DEFAULT_RECLAIM_MAX_AGE_HOURS = 72
@@ -194,6 +194,24 @@ def _size(value: Any) -> str:
     return f"{value}TB"
 
 
+def _landed(row: dict) -> str:
+    """Whether the branch's work is in the trunk, for its line (H053)."""
+    trunk = row.get("trunk") or "the main branch"
+    said = {worktrees.MERGED: f" — merged into {trunk}",
+            worktrees.SQUASH_MERGED: f" — merged into {trunk} as one commit",
+            worktrees.NOT_MERGED: f" — not merged into {trunk}"}.get(row.get("merged"), "")
+    if row.get("merged") == worktrees.NOT_MERGED and row.get("unpushed") == 0:
+        said += "; its commits are on the remote"
+    if row.get("removed") and row.get("branch_deleted") is False:
+        said += f"; the branch {row['branch']} is kept"
+    return said
+
+
+def _branch_row(row: dict) -> str:
+    done = " — removed" if row["removed"] else ""
+    return f"- branch {row['branch']}: {row['verdict']}{_landed(row)}{done}"
+
+
 def _row(row: dict, repo: Path) -> str:
     try:
         shown = str(Path(row["path"]).relative_to(repo)) or "."
@@ -206,7 +224,8 @@ def _row(row: dict, repo: Path) -> str:
         # H053: the preview says what --apply would keep: these files go to an archive first.
         planned = f" — {row.get('untracked')} untracked file(s) would be archived first"
     return (f"- {shown} [{row.get('branch') or 'detached'}] age {_age(row.get('age_seconds'))}, "
-            f"{_size(row.get('size_bytes'))}: {row.get('verdict')} ({row.get('reason')}){_who(row)}{removed}{archive}"
+            f"{_size(row.get('size_bytes'))}: {row.get('verdict')} ({row.get('reason')}){_who(row)}{_landed(row)}"
+            f"{removed}{archive}"
             f"{planned}")
 
 
@@ -246,11 +265,13 @@ async def worktree_command(ctx: Any) -> str:
     if action == "new":
         return await _new(orch, session, repo, argv)
     if action == "prune":
-        apply, max_age = False, 0.0
+        apply, max_age, branches = False, 0.0, False
         while argv:
             word = argv.pop(0)
             if word == "--apply":
                 apply = True
+            elif word == "--branches":
+                branches = True
             elif word == "--max-age" and argv:
                 try:
                     max_age = max(0.0, float(argv.pop(0)))
@@ -261,11 +282,12 @@ async def worktree_command(ctx: Any) -> str:
         try:
             report = await asyncio.to_thread(worktrees.prune, repo, min_age_seconds=max_age * 3600,
                                              apply=apply, owners=HubOwners(orch))
+            loose = await asyncio.to_thread(worktrees.merged_branches, repo, apply=apply) if branches else []
         except worktrees.WorktreeRefused as exc:
             return str(exc)
         head = (f"Reclaimed {report['removed']} tree(s):" if apply
                 else "What /worktree prune --apply would do (nothing was removed):")
-        return "\n".join([head, *(_row(r, repo) for r in report["trees"])])
+        return "\n".join([head, *(_row(r, repo) for r in report["trees"]), *map(_branch_row, loose)])
     return WORKTREE_USAGE
 
 

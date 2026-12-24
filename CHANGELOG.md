@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- `/worktree prune` recognises a branch that was merged into your local main branch or merged as one commit, says on each line whether the work is merged, and `--branches` also lists and removes Nerva's merged branches that no worktree uses.
 - **Settings** finds a field by any words of its name or description, gives each setting an address of its own, and names the settings a save changed. An edit you take back is not sent.
 - Choose what happens to the older messages of a long conversation under **Settings → Memory**: they become one summary, they stay word for word where they share words with your message, or they are left out. The next message uses the choice, `/context` names it, and `/model` says when a model that reads less at once would drop older messages.
 - **Memory → What Nerva holds true** lists the facts Nerva learned, with their trust and source. Mark one right or wrong, correct it, or retract it after seeing what that changes. A conversation, a file or another user can no longer replace a fact you approved, corrected or marked right, or bring back one you retracted: the change waits for you. Another user who deletes an entity from the memory graph no longer ends what you said or confirmed about it. Two names for one person can be merged after a review. Search and long-term recall now include these facts. See [facts and trust](docs/memory-facts.md).

@@ -87,6 +87,12 @@ PROTECTED_BRANCHES = ("main", "master", "trunk", "develop", "dev", "release/*", 
 GENERATED_PREFIXES = ("wt/", "sub/", "nerva/")
 #: Kanban card trees: never classified removable here (the board reclaims its own).
 KANBAN_PREFIX = "wt/"
+#: How far back a squash of a branch is looked for, and in how many of its files.
+SQUASH_COMMITS = 100
+SQUASH_FILES = 500
+#: What :func:`merge_state` answers; the first two mean that the trunk holds the work.
+MERGED, SQUASH_MERGED, NOT_MERGED, UNKNOWN = "merged", "squash_merged", "not_merged", "unknown"
+LANDED = (MERGED, SQUASH_MERGED)
 #: The most untracked scratch archived from one tree; past it the tree is kept.
 ARCHIVE_MAX_BYTES = 64 * 1024 * 1024
 ARCHIVE_MAX_FILES = 5000
@@ -408,6 +414,54 @@ def tree_state(path: Path | str, *, base: str | None = None) -> dict[str, Any]:
     return {"tracked_changes": tracked, "untracked": untracked, "ignored": ignored, "unpushed": unpushed}
 
 
+def _trunks(path: Path | str) -> list[str]:
+    """The branches work is merged into: main, master or trunk here, and the remote's default one."""
+    here = next((ref for ref in ("refs/heads/main", "refs/heads/master", "refs/heads/trunk")
+                 if git_out(path, "rev-parse", "--verify", "--quiet", ref)), None)
+    there = git_out(path, "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD")
+    return [ref for ref in (here, there) if ref]
+
+
+def _squashed(path: Path | str, trunk: str) -> bool:
+    """Whether one commit of *trunk* left every file this branch changed as the branch has it: the
+    work was merged as a single commit, which git does not call merged. Only compares; an answer
+    git cut short, a name git cannot print back or a change too large to compare is no."""
+    base = git_out(path, "merge-base", "HEAD", trunk)
+    changed = git_out(path, "diff", "--name-only", "-z", "--no-renames", "--no-ext-diff", base, "HEAD") if base else None
+    files = [name for name in (changed or "").split("\0") if name]
+    if not files or len(files) > SQUASH_FILES or any("\ufffd" in name for name in files):
+        return False
+    commits = git_out(path, "--literal-pathspecs", "log", "--first-parent", "--format=%H",
+                      f"--max-count={SQUASH_COMMITS}", f"{base}..{trunk}", "--", *files)
+    return any(run_git(path, "--literal-pathspecs", "diff", "--quiet", "--no-ext-diff", "--no-textconv",
+                       "HEAD", commit, "--", *files).returncode == 0 for commit in (commits or "").split())
+
+
+def merge_state(path: Path | str, ref: str = "HEAD") -> tuple[str, str]:
+    """``(state, trunk)`` (H053): whether the work on *ref* is in the branch it would be merged into.
+    ``merged``: the trunk holds its commits. ``squash_merged``: the trunk holds what they changed,
+    as one commit. Otherwise ``not_merged``, or ``unknown`` when git could not tell. Reads only."""
+    trunks = _trunks(path)
+    try:
+        for trunk in trunks:
+            code = run_git(path, "merge-base", "--is-ancestor", ref, trunk).returncode
+            if code == 0:
+                return MERGED, _short(trunk)
+            if code != 1:
+                return UNKNOWN, _short(trunk)
+        if ref == "HEAD":
+            for trunk in trunks:
+                if _squashed(path, trunk):
+                    return SQUASH_MERGED, _short(trunk)
+    except (OSError, subprocess.SubprocessError):
+        return UNKNOWN, ""
+    return (NOT_MERGED, _short(trunks[0])) if trunks else (UNKNOWN, "")
+
+
+def _short(ref: str) -> str:
+    return ref.removeprefix("refs/heads/").removeprefix("refs/remotes/")
+
+
 def _size(path: Path) -> tuple[int, bool]:
     total, files = 0, 0
     for root, dirs, names in os.walk(path, followlinks=False):
@@ -524,7 +578,9 @@ def classify(repo: Path | str, tree: Tree, *, now: float | None = None, min_age_
     if state["ignored"]:
         # git's own removal deletes ignored files; scratch is never deleted, so keep it.
         return verdict("keep", "ignored_files")
-    if state["unpushed"] != 0:
+    if base is None:
+        row["merged"], row["trunk"] = merge_state(path)
+    if state["unpushed"] != 0 and row.get("merged") not in LANDED:
         return verdict("keep", "unpushed_commits" if state["unpushed"] > 0 else "push_state_unknown")
     if row["age_seconds"] is not None and row["age_seconds"] < min_age_seconds:
         return verdict("keep", "too_recent")
@@ -536,7 +592,7 @@ def classify(repo: Path | str, tree: Tree, *, now: float | None = None, min_age_
         if state["untracked"]:
             return verdict("keep", "untracked_files")
     if not state["untracked"]:
-        return verdict("removable", "clean_and_pushed")
+        return verdict("removable", "clean_and_pushed" if state["unpushed"] == 0 else row["merged"])
     # H053: scratch the archive would refuse keeps the tree here already, so the preview
     # never promises an archive that --apply would not make.
     try:
@@ -698,7 +754,7 @@ def _still_clean(path: Path, *, base: str | None = None) -> bool:
     except (OSError, RuntimeError, subprocess.SubprocessError):
         return False
     return (not state["tracked_changes"] and not state["untracked"] and not state["ignored"]
-            and state["unpushed"] == 0)
+            and (state["unpushed"] == 0 or (base is None and merge_state(path)[0] in LANDED)))
 
 
 def reclaim(repo: Path | str, tree_path: Path | str, *, min_age_seconds: float = 0.0,
@@ -769,6 +825,26 @@ def prune(repo: Path | str, *, min_age_seconds: float, apply: bool = False,
             results.append({**row, "removed": False})
     return {"repo": str(repo), "applied": apply, "trees": results,
             "removed": sum(1 for r in results if r.get("removed"))}
+
+
+def merged_branches(repo: Path | str, *, apply: bool = False) -> list[dict[str, Any]]:
+    """H053 — the branches Nerva made that no tree has checked out: one whose commits are in the
+    trunk is ``removable`` and, with *apply*, deleted by git's own safe delete, which refuses one
+    that is not merged. Every other one is kept; a card's branch belongs to its board."""
+    used = {tree.branch for tree in list_trees(repo)}
+    listed = git_out(repo, "for-each-ref", "--format=%(refname:short)",
+                     *(f"refs/heads/{prefix}" for prefix in GENERATED_PREFIXES if prefix != KANBAN_PREFIX))
+    rows = []
+    for branch in (listed or "").splitlines():
+        if branch in used:
+            continue
+        state, trunk = merge_state(repo, f"refs/heads/{branch}")
+        row = {"branch": branch, "merged": state, "trunk": trunk, "removed": False,
+               "verdict": "removable" if state == MERGED else "keep"}
+        if apply and state == MERGED:
+            row["removed"] = run_git(repo, "branch", "-d", branch, mutate=True).returncode == 0
+        rows.append(row)
+    return rows
 
 
 # ── live bindings: who is using a tree right now ─────────────────────────────

@@ -1810,10 +1810,14 @@ conversation was deleted (`abandoned`) and one whose folder is missing. It is sk
 Action Kernel on — without a `file.write` grant.
 
 **`/worktree prune`** (H053). Without `--apply` it is a preview and changes nothing on disk:
-each tree's line gives its verdict and the reason, and a removable tree with untracked files
-says how many would be archived first. With `--apply` it removes only trees whose commits a
-remote-tracking branch already holds (with no remote: `main`, `master` or `trunk`), so a
-branch merged into the trunk qualifies. Untracked files are copied into
+each tree's line gives its verdict and the reason, whether its branch is merged, and a removable
+tree with untracked files says how many would be archived first. With `--apply` it removes only
+trees whose work is kept elsewhere: a remote-tracking branch holds the commits, or `main`,
+`master` or `trunk` here (or the remote's default branch) does. A branch merged as one commit
+counts too (`squash_merged`): one commit of the trunk left every file the branch changed as the
+branch has it. Its commits are then not in the trunk, so the tree goes and the branch stays.
+What git cannot compare is not called merged. `--branches` also lists the branches Nerva made
+that no tree uses, and with `--apply` deletes the merged ones. Untracked files are copied into
 `<data>/worktrees/archive` before anything is removed, and an archive never replaces an
 earlier one. A tree whose untracked files cannot be archived is kept, and the preview already
 says so on its line: an untracked folder holds its own git repository (`nested_repository`),
