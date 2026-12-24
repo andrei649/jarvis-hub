@@ -136,6 +136,33 @@ const PackRow = ({ p }: { p: any }) => (
   </>
 );
 
+/* The scenes the operator listed, in order on one timeline, and their captions per language.
+   A track that is not the written language carries the same text and says it is untranslated. */
+const Storyboard = ({ s }: { s: any }) => {
+  const unknown = arr(s?.assembly, 'unknown_transitions');
+  return (
+    <>
+      <Head>STORYBOARD · {String(s?.runtime_seconds ?? '—')} s · <span style={IDENT}>plan.storyboard</span></Head>
+      {arr(s?.assembly, 'scenes').map((c: any, i: number) => (
+        <Row key={`scene-${i}`}>
+          <Tag c="var(--accent-light)">{i + 1}</Tag>
+          <span style={{ ...mono, color: 'var(--ink-2)' }}>{String(c?.id ?? '—')}</span>
+          <span style={{ marginLeft: 'auto' }}><Tag>{c?.start}–{c?.end} s</Tag></span>
+        </Row>
+      ))}
+      {unknown.length > 0 && <Amber>unknown transition, planned as a cut · {unknown.join(', ')}</Amber>}
+      {arr(s?.localization, 'tracks').map((t: any) => (
+        <Note key={`track-${t?.lang}`}>
+          captions · {String(t?.lang)}{t?.needs_translation ? ' · needs translation' : ''}
+          {arr(t, 'cues').length
+            ? arr(t, 'cues').map((c: any, i: number) => <div key={i}>{c?.start}–{c?.end} s · {String(c?.text ?? '')}</div>)
+            : <div>no scene has a caption</div>}
+        </Note>
+      ))}
+    </>
+  );
+};
+
 type WatchRow = { symbol: string; low: string; high: string; quote: string; note: string };
 type PosRow = { symbol: string; qty: string; price: string; kind: string };
 
@@ -147,6 +174,8 @@ export function CreativePanel() {
   const [extra, setExtra] = useState('');
   const [inputsText, setInputsText] = useState('');
   const [plan, setPlan] = useState<any>(null);
+  const [scenesText, setScenesText] = useState('');
+  const [captionLangs, setCaptionLangs] = useState('en');
   const [planSent, setPlanSent] = useState<any>(null);
   const [planErr, setPlanErr] = useState('');
 
@@ -217,9 +246,22 @@ export function CreativePanel() {
       setPlanErr('not sent · platforms cap is max_length=20 (BriefBody, creative.py:25)');
       return;
     }
+    const scenes: { id: string; seconds: number; caption: string }[] = [];
+    const lines = scenesText.split('\n').map((s) => s.trim()).filter(Boolean);
+    for (let i = 0; i < lines.length; i += 1) {
+      const m = lines[i].match(/^([^|]*)\|\s*(\d+(?:\.\d+)?)\s*(?:\|(.*))?$/);
+      if (!m) {
+        setPlan(null);
+        setPlanErr(`not sent · scene ${i + 1}: expected "name | seconds | caption", e.g. "hook | 3 | Meet Nerva"`);
+        return;
+      }
+      scenes.push({ id: m[1].trim(), seconds: Number(m[2]), caption: (m[3] || '').trim() });
+    }
+    const [baseLang, ...otherLangs] = captionLangs.split(',').map((s) => s.trim()).filter(Boolean);
     setPlanSent({ platforms: [...picked], format: format.trim() });
     act('/api/creative/plan',
-      { goal: goal.trim(), format: format.trim(), platforms: picked, inputs },
+      { goal: goal.trim(), format: format.trim(), platforms: picked, inputs,
+        ...(scenes.length ? { scenes, base_lang: baseLang || 'en', target_langs: otherLangs } : {}) },
       (r: any) => { setPlan(r); setPlanErr(''); },
       (err: any) => { setPlan(null); setPlanErr(why(err)); });
   };
@@ -424,8 +466,21 @@ export function CreativePanel() {
           value={inputsText}
           onChange={(e) => setInputsText(e.target.value)}
         />
+        <textarea
+          style={{ ...taS, minHeight: 52, fontSize: 'var(--n-fs-meta)' }}
+          placeholder="storyboard scenes — one per line, in order: name | seconds | caption (optional)"
+          value={scenesText}
+          onChange={(e) => setScenesText(e.target.value)}
+        />
         <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap', padding: '5px 0' }}>
           <button className="tool-btn" onClick={runPlan}>plan</button>
+          <input
+            style={{ ...inpS, flex: '0 1 130px' }}
+            aria-label="caption languages, the one you wrote first"
+            placeholder="caption languages"
+            value={captionLangs}
+            onChange={(e) => setCaptionLangs(e.target.value)}
+          />
           <span style={{ ...note, fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>
             {picked.length ? `${picked.length} platform(s) picked` : 'no platform picked — the backend substitutes youtube + readme'}
           </span>
@@ -483,6 +538,7 @@ export function CreativePanel() {
                 ))}
               </Note>
             )}
+            {plan.storyboard && <Storyboard s={plan.storyboard} />}
             {planExports.length > 0 && <Head>PLANNED EXPORT SPECS · <span style={IDENT}>plan.exports</span></Head>}
             {planExports.map((p: any, i: number) => <PackRow key={`px-${p?.target ?? i}`} p={p} />)}
             {showRaw && <Json v={plan} max={200} />}

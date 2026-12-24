@@ -49,6 +49,77 @@ def test_plan_has_ordered_stages_chained_by_provenance():
     assert plan["slug"] == "launch-teaser"
 
 
+#: A mock product launch, told the way the brag pages document a launch video: a hook, the product,
+#: what it does and a closing call, 15 to 25 seconds in all, in a landscape and a vertical format.
+_KEY_MESSAGE = "Meet Nerva: your house, your model"
+_LAUNCH = {
+    "goal": "Launch Nerva 2.0 to people who run their own server",
+    "platforms": ["youtube", "instagram"],
+    "inputs": ["README.md"],
+    "scenes": [
+        {"id": "hook", "seconds": 4, "caption": "Your assistant lives in someone else's cloud"},
+        {"id": "reveal", "seconds": 6, "caption": _KEY_MESSAGE, "transition": "dissolve"},
+        {"id": "demo", "seconds": 8, "transition": "teleport"},
+        {"id": "close", "seconds": 4, "caption": "Start tonight"},
+    ],
+    "base_lang": "en",
+    "target_langs": ["ro"],
+}
+
+
+@pytest.fixture
+def creative_api():
+    from fastapi import FastAPI
+
+    from agents.core.routers import creative
+    from agents.core.routers._deps import user_guard
+
+    app = FastAPI()
+    app.include_router(creative.router)
+    app.dependency_overrides[user_guard] = lambda: None
+    return TestClient(app)
+
+
+def test_a_launch_brief_becomes_a_storyboard_that_carries_the_key_message(creative_api):
+    r = creative_api.post("/api/creative/plan", json=_LAUNCH)
+    assert r.status_code == 200
+    plan = r.json()
+    assert plan["goal"] == _LAUNCH["goal"]
+    board = plan["storyboard"]
+
+    scenes = board["assembly"]["scenes"]
+    assert [s["id"] for s in scenes] == ["hook", "reveal", "demo", "close"]
+    assert [s["start"] for s in scenes] == sorted(s["start"] for s in scenes)
+    assert 15 <= board["runtime_seconds"] == scenes[-1]["end"] <= 25
+    assert board["assembly"]["unknown_transitions"] == ["teleport"]        # named, and planned as a cut
+    assert [(p["target"], p["aspect"]) for p in plan["exports"]] == [("youtube", "16:9"), ("instagram", "9:16")]
+
+    reveal = scenes[1]
+    tracks = {t["lang"]: t for t in board["localization"]["tracks"]}
+    assert list(tracks) == ["en", "ro"]
+    for lang, track in tracks.items():
+        said = [c for c in track["cues"] if c["text"] == _KEY_MESSAGE]
+        assert len(said) == 1, lang
+        assert reveal["start"] <= said[0]["start"] < said[0]["end"] <= reveal["end"], lang
+        assert len(track["cues"]) == 3                                     # the scene without a caption has none
+    assert (tracks["en"]["needs_translation"], tracks["ro"]["needs_translation"]) == (False, True)
+    # Still a plan: no stage, scene, track or pack claims a file.
+    assert '"generated":true' not in r.text.replace(" ", "").lower()
+
+
+def test_a_brief_without_scenes_gets_no_invented_storyboard(creative_api):
+    brief = {k: v for k, v in _LAUNCH.items() if k != "scenes"}
+    assert "storyboard" not in creative_api.post("/api/creative/plan", json=brief).json()
+
+
+@pytest.mark.parametrize("bad", [
+    {"seconds": 0}, {"seconds": -1}, {"caption": "no length"}, {"seconds": 1, "caption": "x" * 501}, "hook",
+])
+def test_a_scene_that_cannot_be_planned_whole_is_refused(creative_api, bad):
+    r = creative_api.post("/api/creative/plan", json={**_LAUNCH, "scenes": [bad]})
+    assert r.status_code == 422
+
+
 def test_nothing_is_faked_as_generated():
     plan = plan_pipeline({"goal": "x", "platforms": ["youtube"]})
     assert all(s["generated"] is False for s in plan["stages"])

@@ -3,7 +3,8 @@
 `POST /api/creative/plan` takes a brief (goal / format / platforms / inputs) and returns an
 ordered pipeline plan (script → image prompts → render → assemble → export) plus per-platform
 export-pack *specs* (YouTube / Instagram / README) — each carrying provenance and
-`generated: false`. `POST /api/creative/export-packs` returns just the export specs, or, when
+`generated: false`. A brief that lists its `scenes` also gets a `storyboard` back: the scenes on
+one timeline and their captions per language. `POST /api/creative/export-packs` returns just the export specs, or, when
 it names an approved `cut` from the media catalog, renders those packs from it as local files
 (`creative/export_render.py`) and says `generated: true` for each file that was measured.
 
@@ -14,7 +15,7 @@ goes out on your behalf. Live publish wiring is in `docs/OWNER_TASKS.md`.
 """
 
 import asyncio
-from typing import Literal
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
@@ -26,11 +27,24 @@ from agents.core.web_helpers import nocache_json
 router = APIRouter(tags=["creative"])
 
 
+class SceneBody(BaseModel):
+    """One scene of the storyboard. An unknown `transition` becomes a cut and is named in the plan."""
+
+    id: str = Field("", max_length=80)
+    seconds: float = Field(..., gt=0.0, le=3600.0)
+    caption: str = Field("", max_length=500)
+    transition: str = Field("", max_length=40)
+
+
 class BriefBody(BaseModel):
     goal: str = Field("", max_length=500)
     format: str = Field("short-video", max_length=40)
     platforms: list[str] = Field(default_factory=list, max_length=20)   # youtube | instagram | readme
     inputs: list[str] = Field(default_factory=list, max_length=200)
+    scenes: list[SceneBody] = Field(default_factory=list, max_length=200)
+    #: The language the captions are written in, and those a translation is still needed for.
+    base_lang: str = Field("en", max_length=12)
+    target_langs: list[Annotated[str, Field(max_length=12)]] = Field(default_factory=list, max_length=20)
 
 
 class ExportBody(BaseModel):
@@ -56,7 +70,8 @@ class PublishBody(BaseModel):
 
 @router.post("/api/creative/plan", dependencies=[Depends(user_guard)])
 async def creative_plan(body: BriefBody):
-    """Plan the creative pipeline from a brief — stages + export-pack specs, with provenance."""
+    """Plan the creative pipeline from a brief — stages, export-pack specs, and the storyboard
+    of the scenes it lists, with provenance."""
     from agents.core.creative import plan_pipeline
     return nocache_json(plan_pipeline(body.model_dump()))
 

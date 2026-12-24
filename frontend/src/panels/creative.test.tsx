@@ -85,6 +85,47 @@ describe('CreativePanel — the planner never claims to have generated anything'
     expect(screen.queryByText(/max 0s/)).toBeNull();
   });
 
+  it('plans the storyboard of a launch brief and shows its scenes in order with the key message', async () => {
+    const cue = { start: 3, end: 7, text: 'Meet Nerva | your house, your model' };
+    const fn = routes({
+      '/api/market/watchlist/saved': SAVED([]),
+      '/api/creative/plan': {
+        body: {
+          goal: 'Launch teaser', format: 'short-video', slug: 'launch-teaser', stages: STAGES, exports: [README_PACK],
+          provenance: { source_inputs: [], generated: false, note: 'plan only — render/publish are owner-gated' },
+          storyboard: {
+            runtime_seconds: 7, generated: false,
+            assembly: { scenes: [{ id: 'hook', start: 0, end: 3 }, { id: 'reveal', start: 3, end: 7 }], unknown_transitions: [] },
+            localization: { tracks: [
+              { lang: 'en', needs_translation: false, cues: [cue] }, { lang: 'ro', needs_translation: true, cues: [cue] },
+            ] },
+          },
+        },
+      },
+    });
+    const { container } = render(<CreativePanel />);
+    const scenes = screen.getByPlaceholderText(/^storyboard scenes/);
+
+    // a line that is no scene is named here and nothing is sent
+    fireEvent.change(scenes, { target: { value: 'hook | 3\nreveal' } });
+    fireEvent.click(screen.getByText('plan'));
+    expect(screen.getByText(/not sent · scene 2: expected "name \| seconds \| caption"/)).toBeTruthy();
+    expect(fn.mock.calls.some((c) => String(c[0]).includes('/api/creative/plan'))).toBe(false);
+
+    fireEvent.change(scenes, { target: { value: 'hook | 3\nreveal | 4 | Meet Nerva | your house, your model' } });
+    fireEvent.change(screen.getByPlaceholderText('caption languages'), { target: { value: 'en, ro' } });
+    fireEvent.click(screen.getByText('plan'));
+    await waitFor(() => expect(screen.getByText(/STORYBOARD · 7 s/)).toBeTruthy());
+    expect(bodyOf(fn, '/api/creative/plan')).toMatchObject({
+      scenes: [{ id: 'hook', seconds: 3, caption: '' }, { id: 'reveal', seconds: 4, caption: 'Meet Nerva | your house, your model' }],
+      base_lang: 'en', target_langs: ['ro'],
+    });
+    const shown = container.textContent;
+    expect(shown.indexOf('hook')).toBeLessThan(shown.indexOf('reveal'));
+    expect(screen.getAllByText('3–7 s · Meet Nerva | your house, your model')).toHaveLength(2);
+    expect(screen.getByText(/captions · ro · needs translation/)).toBeTruthy();
+  });
+
   it('renders a 422 from /api/creative/plan as a refusal with the pydantic msg intact', async () => {
     routes({
       '/api/market/watchlist/saved': SAVED([]),

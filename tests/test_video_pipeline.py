@@ -120,6 +120,9 @@ def test_build_video_plan_is_a_plan_never_a_render():
         "cues": [{"start": 0, "end": 3, "text": "meet jarvis"}],
     })
     assert plan["title"] == "Launch teaser"
+    assert [s["id"] for s in plan["assembly"]["scenes"]] == ["hook", "reveal"]
+    assert {t["lang"]: [c["text"] for c in t["cues"]] for t in plan["localization"]["tracks"]} == {
+        "en": ["meet jarvis"], "ro": ["meet jarvis"]}
     assert plan["generated"] is False
     assert plan["assembly"]["generated"] is False
     assert plan["effects"]["generated"] is False
@@ -128,6 +131,25 @@ def test_build_video_plan_is_a_plan_never_a_render():
     assert "no media is rendered or published" in plan["disclaimer"]
 
 
+
+
+def test_a_scene_caption_stays_until_the_next_scene_starts_and_no_longer():
+    plan = vp.build_video_plan({"scenes": [
+        {"id": "hook", "seconds": 3, "caption": "one"},
+        {"id": "silent", "seconds": 2, "transition": "fade"},
+        {"id": "blink", "seconds": 0.25, "caption": "two"},
+        {"id": "end", "seconds": 2, "caption": "three", "transition": "fade"},
+        "not a scene",
+    ]})
+    cues = plan["localization"]["tracks"][0]["cues"]
+    # `end` fades in from before `blink` begins: that caption has no time of its own, but is still there.
+    assert cues == [
+        {"start": 0.0, "end": 2.0, "text": "one"},
+        {"start": 4.0, "end": 4.0, "text": "two"},
+        {"start": 3.25, "end": 5.25, "text": "three"},
+    ]
+    # Cues the brief gives itself are the ones used, an empty list included.
+    assert vp.build_video_plan({"scenes": [{"seconds": 1, "caption": "x"}], "cues": []})["localization"]["tracks"][0]["cues"] == []
 
 
 def test_build_video_plan_tolerates_empty_brief():

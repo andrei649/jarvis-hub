@@ -22,6 +22,8 @@ API, the platform upload APIs) is owner-gated (`docs/OWNER_TASKS.md`).
 
 from __future__ import annotations
 
+from .video_pipeline import build_video_plan
+
 # Export targets → a deterministic render spec (NOT a rendered file). Aspect/size/format
 # mirror each platform's canonical delivery; `caption_kind` names the copy that goes with the
 # file. README is the docs/marketing embed: one still picture. `export_render.py` makes the files.
@@ -54,11 +56,15 @@ def _slug(text: str) -> str:
 
 
 def plan_pipeline(brief) -> dict:
-    """Plan a creative pipeline from *brief* ``{goal, format?, platforms?, inputs?}``.
+    """Plan a creative pipeline from *brief* ``{goal, format?, platforms?, inputs?, scenes?,
+    base_lang?, target_langs?}``.
 
     Returns the ordered stages (each carrying provenance: its inputs + the null generator
     it would call + ``generated: False``) and the export-pack specs for the requested
-    platforms. Pure + deterministic; an empty/garbage brief yields a minimal honest plan.
+    platforms. A brief with ``scenes`` also gets its ``storyboard``: those scenes in order on
+    one timeline, with their captions as one track per language (``video_pipeline.py``). The
+    scenes are the ones given; none is invented from the goal. Pure + deterministic; an
+    empty/garbage brief yields a minimal honest plan.
     """
     b = brief if isinstance(brief, dict) else {}
     goal = str(b.get("goal") or "").strip()
@@ -77,7 +83,7 @@ def plan_pipeline(brief) -> dict:
             "generated": False,        # planner only — nothing is actually produced here
         })
 
-    return {
+    plan = {
         "goal": goal,
         "format": fmt,
         "slug": _slug(goal or fmt),
@@ -86,6 +92,12 @@ def plan_pipeline(brief) -> dict:
         "provenance": {"source_inputs": inputs, "generated": False,
                        "note": "plan only — render/publish are owner-gated"},
     }
+    if b.get("scenes"):
+        plan["storyboard"] = build_video_plan({
+            "title": goal, "scenes": b["scenes"],
+            "base_lang": b.get("base_lang"), "target_langs": b.get("target_langs"),
+        })
+    return plan
 
 
 def build_export_packs(title, targets) -> list[dict]:
