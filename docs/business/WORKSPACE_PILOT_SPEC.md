@@ -859,6 +859,8 @@ headers; `FakeEngine(reply=..., *, stream=True, fail=None, delay=0, …)` (keywo
   emails, the copied answer, the body proposed for an email request, the printed run. A document
   without text (`failed`) reads `false`. A citation is stored with its mark and keeps it when the
   document is later read again or deleted; `null` in the live `sources` event means not known yet.
+  A citation stored without a mark (before schema 9) takes the document's; when the document is read
+  again or deleted, its mark, if known by then, is first written into those citations.
   For PDFs indexed before schema 9 the scheduler reads each file's own text once, without OCR and
   without touching the index: it was a scan when a page has no text of its own and the index holds
   more than the file does. A file that cannot be read stays unmarked until it is re-indexed; it is

@@ -1285,6 +1285,40 @@ def test_scans_read_before_the_upgrade_are_recognised_after_it(scans, monkeypatc
     asyncio.run(scheduler.WorkspaceScheduler().tick())
 
 
+@pytest.mark.parametrize("change", ["read again without OCR", "deleted"])
+def test_an_older_citation_from_a_scan_keeps_its_mark_when_the_document_changes(scans, monkeypatch, change):
+    from agents.core.workspace import reports
+
+    member = scans.company.member_a
+    scans.read_as("nefolosit", SCANNED_FEE)
+    mixed = _add(scans, "Contract cu anexa", _typed_then_scanned_pdf("Contract nou."))
+    answer, _ = scans.cited("Ce penalitate se plateste pentru intarziere?")
+    run_id = reports.start_manual_run(scans.conn, member, reports.create_report(scans.conn, member, {
+        "department_id": scans.company.dept_a, "name": "Contracte", "instructions": "penalitate intarziere"}))
+    run_now(run_id)
+    # Stored before schema 9: no mark of their own.
+    for table in ("messages", "report_runs"):
+        for row in scans.conn.execute(f"SELECT id, citations_json FROM {table}").fetchall():
+            older = [{k: v for k, v in c.items() if k != "ocr"} for c in json.loads(row["citations_json"])]
+            scans.conn.execute(f"UPDATE {table} SET citations_json = ? WHERE id = ?",
+                               (json.dumps(older, ensure_ascii=False), row["id"]))
+
+    def marks() -> list[bool]:
+        read = scans.client.get(f"/api/workspace/conversations/{answer['conversation_id']}").json()
+        run = scans.client.get(f"/api/workspace/report-runs/{run_id}").json()
+        return [c["ocr"] for c in read["messages"][-1]["citations"] + run["citations"][:1]]
+
+    assert marks() == [True, True]
+    if change == "deleted":
+        assert scans.client.delete(f"/api/workspace/documents/{mixed['id']}",
+                                   headers=authed(scans.client, scans.csrf)).status_code == 204
+    else:
+        monkeypatch.setenv("NERVA_WORKSPACE_OCR", "0")
+        again = _reindex(scans, mixed["id"])
+        assert (again["status"], again["ocr"]) == ("ready", False)
+    assert marks() == [True, True]
+
+
 def test_an_old_document_that_cannot_be_read_again_is_tried_once_and_left_as_it_is(scans, monkeypatch):
     from agents.core.workspace import documents, scheduler
 

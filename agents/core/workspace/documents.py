@@ -127,6 +127,13 @@ _VISIBLE_IDS_SQL = (
 _SCANNED_IDS_SQL = (
     "SELECT id FROM documents WHERE ocr = 1 AND id IN (SELECT value FROM json_each(?))"
 )
+# Both writers store citations with json.dumps, so the key and the id stand as in the pattern.
+_CITING_SQL = (
+    ("SELECT id, citations_json FROM messages WHERE citations_json LIKE ? AND json_valid(citations_json)",
+     "UPDATE messages SET citations_json = ? WHERE id = ?"),
+    ("SELECT id, citations_json FROM report_runs WHERE citations_json LIKE ? AND json_valid(citations_json)",
+     "UPDATE report_runs SET citations_json = ? WHERE id = ?"),
+)
 # The newest first: they are the ones people are asking about.
 _UNMARKED_SQL = (
     "SELECT id, page_count, char_count, updated_at FROM documents WHERE ocr IS NULL "
@@ -334,6 +341,26 @@ def from_scan(citation: Mapping, scanned: set[int]) -> bool:
     """
     stored = citation.get("ocr")
     return stored if isinstance(stored, bool) else citation.get("document_id") in scanned
+
+
+def _keep_scan_mark(conn: sqlite3.Connection, document_id: int) -> None:
+    """Write the document's mark into the stored citations from it that have none.
+
+    Called in the transaction that is about to change the mark or delete the document: an
+    older citation takes the document's mark (:func:`from_scan`), and would lose it there.
+    """
+    row = conn.execute("SELECT ocr FROM documents WHERE id = ?", (document_id,)).fetchone()
+    if row is None or row["ocr"] is None:
+        return
+    for select, update in _CITING_SQL:
+        for stored in conn.execute(select, (f'%"document_id": {int(document_id)}%',)).fetchall():
+            citations = json.loads(stored["citations_json"])
+            unmarked = [c for c in citations if isinstance(c, dict) and not isinstance(c.get("ocr"), bool)
+                        and c.get("document_id") == document_id]
+            for citation in unmarked:
+                citation["ocr"] = bool(row["ocr"])
+            if unmarked:
+                conn.execute(update, (json.dumps(citations, ensure_ascii=False), stored["id"]))
 
 
 def _document_row(conn: sqlite3.Connection, document_id: int) -> sqlite3.Row:
@@ -915,6 +942,7 @@ def _store_success(document_id: int, claimed_at: float, extracted: extract.Extra
     conn = db.connect()
     try:
         with db.tx(conn):
+            _keep_scan_mark(conn, document_id)
             updated = conn.execute(
                 "UPDATE documents SET status = 'ready', error = NULL, page_count = ?, "
                 "chunk_count = ?, char_count = ?, ocr = ?, updated_at = ? "
@@ -1094,6 +1122,7 @@ def delete_document(conn: sqlite3.Connection, user: WorkspaceUser, document_id: 
     doomed: Path | None = None
     try:
         with db.tx(conn):
+            _keep_scan_mark(conn, document_id)
             if not conn.execute("DELETE FROM documents WHERE id = ?", (document_id,)).rowcount:
                 raise _not_found()  # a concurrent delete won; it wrote the audit row
             audit.record(conn, actor=user, action="document.deleted", target_type="document",
