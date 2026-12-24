@@ -35,13 +35,15 @@ logger = logging.getLogger("jarvis.skills.load_check")
 
 #: Why a skill is held. ``CHANGED``: the owner approved other bytes at this place.
 #: ``DOUBTFUL`` holds a project's skill only: nobody reviewed it when it arrived.
-CHANGED, DANGEROUS, DOUBTFUL = "changed", "dangerous", "doubtful"
+#: ``UNAPPROVED``: it carries a ``main.py`` that Nerva would run inside itself, and the owner never said yes.
+CHANGED, DANGEROUS, DOUBTFUL, UNAPPROVED = "changed", "dangerous", "doubtful", "unapproved"
 UNSCANNED, PENDING_SCAN = "unscanned", "pending_scan"
 
 HOLD_TEXT = {
     CHANGED: "its files changed after you approved them: review them and approve again",
     DANGEROUS: "the package check found a dangerous line; it cannot be approved until that line is gone",
     DOUBTFUL: "the package check found lines that need your review before it can load",
+    UNAPPROVED: "it has code of its own that you have not approved: review its files, then approve them",
     UNSCANNED: "the package check could not run, so it is not loaded: run /reload_skills to try again",
     PENDING_SCAN: "it is not checked yet: the next message goes on with it, or run /reload_skills",
 }

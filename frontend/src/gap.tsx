@@ -106,6 +106,7 @@ import { CredentialShares } from './panels/credential-shares';
 import { ReleaseAdvisories } from './panels/release-advisories';
 import { UsagePanel } from './panels/usage';
 import { PackageScan } from './panels/package-scan';
+import { SkillAsks } from './panels/skill-asks';
 import { ProjectSkills } from './panels/skill-projects';
 import { FitnessFacts, FitnessTag, MeasurementLine, readFitness, useMeasurement } from './panels/local-fitness';
 
@@ -1564,6 +1565,7 @@ function PendingSkillDetail({ name, onReviewed }) {
         </div>
       )}
       {d && <PackageScan scan={d.scan || {}} />}
+      {d && <SkillAsks asks={d.privileges} />}
       {files.map((f) => (
         <div key={f.path} style={{ marginTop: 6 }}>
           <span style={{ ...mono, color: 'var(--accent-light)' }}>{f.path}</span>

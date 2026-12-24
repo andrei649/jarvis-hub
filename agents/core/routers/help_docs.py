@@ -33,6 +33,7 @@ DOCS: dict[str, tuple[str, str]] = {
     "configuration": ("Where every setting and secret lives", "docs/CONFIGURATION.md"),
     "flags": ("Feature flags — what each switch costs", "docs/FLAGS.md"),
     "privacy": ("Privacy", "docs/PRIVACY.md"),
+    "skill-authoring": ("Write a skill", "docs/SKILL_AUTHORING.md"),
 }
 MAX_DOC_CHARS = 256_000
 

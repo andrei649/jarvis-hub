@@ -33,6 +33,8 @@ def test_preview_is_read_only_and_binds_the_local_tree(tmp_path):
     (root / "OWNER_APPROVED_IN_PROCESS").write_bytes(b"marker")
     view = install_preview.preview(market, "sample", content)
     assert view == {
+        "name": "sample", "privileges": {"code": ["main.py"], "agents": ["*"]}, "added_privileges": {},
+        "changed_code": ["main.py"],
         "installed": True, "source_revision": install_preview.source_revision(root),
         "signature_check": "unverified",
         "added": ["docs/note"], "changed": ["main.py"], "removed": ["personal"], "unchanged": 1,

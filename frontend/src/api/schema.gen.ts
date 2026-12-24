@@ -5141,6 +5141,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/skills/marketplace/zip-preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Marketplace Zip Preview
+         * @description H647: what a ZIP would install, before it does: the skill's name, the files that would change,
+         *     what it may do or needs, and what the package check says. Nothing is placed, run or recorded.
+         */
+        post: operations["marketplace_zip_preview_api_skills_marketplace_zip_preview_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/skills/marketplace/review": {
         parameters: {
             query?: never;
@@ -35031,6 +35052,39 @@ export interface operations {
         };
     };
     marketplace_install_zip_api_skills_marketplace_install_zip_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["InstallZipBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    marketplace_zip_preview_api_skills_marketplace_zip_preview_post: {
         parameters: {
             query?: never;
             header?: never;

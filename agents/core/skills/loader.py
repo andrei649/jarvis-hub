@@ -1472,6 +1472,9 @@ class SkillLoader:
             # Strict mode: refuse to exec untrusted code in-process. The skill is
             # flagged sandboxed; the HUD/executor can run it via the Sandbox.
             skill.sandboxed = True
+            if external and not self.project_root:      # a project's skill has a review of its own
+                # H647: it waits where the owner reviews skills, instead of being absent with no word.
+                skill.hold, skill.view_files = load_check.UNAPPROVED, {}
             if not external_import_allowed:
                 logger.warning(
                     "External skill '%s' is %s without owner approval — module NOT "
@@ -2275,6 +2278,7 @@ def register(skill):
 
             note = HOLD_TEXT.get(self._held_at(skill_dir) or (CHANGED if changed else ""), "")
         from . import package_scan
+        from .install_preview import shown_privileges
 
         try:
             scanned, odd = self._reviewable_files(skill_dir)
@@ -2295,6 +2299,7 @@ def register(skill):
             "more_files": more,
             "warnings": _code_warnings(skill_dir),
             "scan": scan,
+            "privileges": shown_privileges(skill_dir),      # H647: what it may do or needs
             "fingerprint": snapshot.fingerprint if snapshot is not None else None,
         }
 

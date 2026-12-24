@@ -4,6 +4,7 @@ import { useApi, arr, mono, note as noteS, asLive, Card, State, Row, Tag, refusa
 import { ConfirmAction, RISK_TIER } from '../confirm';
 import { useRomanian } from './memory-removal';
 import { PackageScan, scanBlocks, type Scan } from './package-scan';
+import { SkillAsks, type Asks } from './skill-asks';
 
 type Revision = {
   revision: string; sha256: string; version: string; published_at: string;
@@ -11,7 +12,7 @@ type Revision = {
   description: string; author: string;
 };
 type Versions = { name: string; current: Revision; archived: Revision[] };
-type Preview = { source_revision: string; installed: boolean; added: string[]; changed: string[]; removed: string[]; unchanged: number; signature_check?: 'verified' | 'integrity_only' | 'unverified'; scan?: Scan };
+type Preview = { source_revision: string; installed: boolean; added: string[]; changed: string[]; removed: string[]; unchanged: number; signature_check?: 'verified' | 'integrity_only' | 'unverified'; scan?: Scan; privileges?: Asks; added_privileges?: Asks; changed_code?: string[] };
 
 export function MarketplacePanel() {
   const ro = useRomanian();
@@ -181,6 +182,7 @@ export function MarketplacePanel() {
         {preview && <>
           <div>{preview.installed ? t('A local copy is installed.', 'O copie locală este instalată.') : t('No local copy is installed.', 'Nu există o copie locală instalată.')} {t('Unchanged files', 'Fișiere neschimbate')}: {preview.unchanged}</div>
           {(['added', 'changed', 'removed'] as const).map((kind) => <div key={kind}>{t(kind, { added: 'Adăugate', changed: 'Modificate', removed: 'Eliminate' }[kind])}: {preview[kind].length ? <ul>{preview[kind].map((path) => <li key={path} style={{ ...mono, overflowWrap: 'anywhere' }}>{path}</li>)}</ul> : '—'}</div>)}
+          <SkillAsks asks={preview.privileges} added={preview.added_privileges} changedCode={arr(preview, 'changed_code')} update={preview.installed} />
           <div style={{ ...noteS, color: 'var(--amber)' }}>{t('Back up local edits first. Installing replaces the local files and removes prior execution approval.', 'Faceți mai întâi o copie de siguranță a modificărilor locale. Instalarea înlocuiește fișierele locale și elimină aprobarea anterioară de execuție.')}</div>
         </>}
         {current.review_status !== 'approved' && <div>{t('Approve this catalog revision before installing.', 'Aprobați această revizie din catalog înainte de instalare.')}</div>}

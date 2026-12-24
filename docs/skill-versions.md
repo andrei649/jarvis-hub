@@ -1,6 +1,6 @@
 # Try a skill update and return to a working copy
 
-[Daily use](DAILY_USE_P0.md) · Desktop Console → Interop → **Marketplace** (`/v2/console/marketplace`) · [Share a skill](skill-sharing.md)
+[Daily use](DAILY_USE_P0.md) · [Write a skill](SKILL_AUTHORING.md) · Desktop Console → Interop → **Marketplace** (`/v2/console/marketplace`) · [Share a skill](skill-sharing.md)
 
 A package in the local catalog and the files Nerva loads can have different contents. Restoring a catalog revision changes which package you can install. **Installation replaces the local skill folder.** Make a separate copy of your edits first, close editors and stop other writers during the change. The archive only contains published packages.
 
@@ -21,7 +21,7 @@ Use a disposable local profile with normal skill loading. Safe mode skips person
 2. Open **Marketplace Admin** (`/v2/console/marketplace-admin`) and publish the folder by name. This saves a package in this installation's catalog. Save the original folder separately. Change the instruction to ask for a deadline instead. Publish again with the same version label.
 3. In **Marketplace**, review revisions for `trial-notes`. Compare the publication time and package SHA-256. Two packages can share a label. Select the earlier entry and confirm restoration. Check that the local file still asks for a deadline.
 4. Read the source you kept. Compare its origin, declared agents and requirements. A matching keyed signature ties the package to the configured key. A checksum alone verifies integrity. Neither establishes that the instructions or code are appropriate. If the contents or provenance are unclear, stop. Approve only the exact revision you intend to use.
-5. Review the files that installation would add, change or remove. Save anything you want to keep outside the folder. Confirm installation by typing `INSTALL`. If the package, review or local contents changed, open the comparison again. Check the actual file after installation.
+5. Review the files that installation would add, change or remove, and what the package may do or needs: its code, its programs, and the values, files and tools it asks for. For an update, the page starts with what the installed copy did not ask for. Save anything you want to keep outside the folder. Confirm installation by typing `INSTALL`. If the package, review or local contents changed, open the comparison again. Check the actual file after installation.
 6. Reopen the hub in the same profile. In a new owner conversation with a local model, try `/trial-notes We chose the shorter agenda.` Check that the original instruction loads. Actual model wording can vary. To return to the newer package, select it in the archive and repeat the review and installation.
 
 ## Undo a change to a skill
@@ -114,10 +114,11 @@ The [browser trial](../frontend/e2e/routing-consent.spec.ts) changes a local fil
 A skill that did not come with this release is scored every time the hub is about to load bytes it has not scored before: at a start, on `/reload_skills`, after an install, and at the beginning of a message when a file of an installed skill changed since it was loaded. The result is kept by content, so an unchanged skill is not scored twice. The signature and the review marker files count too, although an approval does not cover them.
 
 - **You approved the skill and its files changed.** It is not used. It stands under Pending Skills with the reason; review the new files and approve them, or put the old files back exactly as they were.
+- **It has code that you never approved.** A skill with a `main.py`, also one you wrote or installed yourself, is not used until you approve its files under Pending Skills. One that you signed with your own key needs no approval.
 - **A dangerous line is found.** The skill is not used and cannot be approved or signed until the line is gone.
 - **The check could not run.** The skill is not used until `/reload_skills` checks it. A skill you approved stays in use when only its unchanged, approved files could not be scored.
 
-A skill you wrote in the skills folder and never approved still loads after an edit when nothing dangerous is found. Its text is marked as unreviewed for the model and its code does not run. A new skill folder you copy in is found at the next start or `/reload_skills`. A file that a script leaves in the folder of an approved skill, such as `__pycache__`, is a change too.
+A skill without code that you wrote in the skills folder and never approved still loads after an edit when nothing dangerous is found. Its text is marked as unreviewed for the model. A new skill folder you copy in is found at the next start or `/reload_skills`. A file that a script leaves in the folder of an approved skill, such as `__pycache__`, is a change too.
 
 A message is checked for changes once, when it begins. A file changed while the reply is being written counts from the next message.
 

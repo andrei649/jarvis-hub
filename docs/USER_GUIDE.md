@@ -105,7 +105,8 @@ server is down, Jarvis degrades gracefully with a clear message rather than hang
 use now, the accounts you sign in to (ChatGPT plan, Google, Spotify, Nous), the cloud model
 providers that take a key (native and the ones adopted from Hermes Agent), the search, image,
 video and voice services, your local model servers, your own endpoints, and a link to the
-Hermes skills catalog. The buttons at the top jump to each part.
+Hermes skills catalog. The buttons at the top jump to each part. To teach Nerva a procedure of your
+own, see [Write a skill](SKILL_AUTHORING.md).
 
 - **In use now** shows what a chat would use at this moment: the local model, the chosen cloud
   provider (or Gemini, when it answers instead) and Anthropic, each with its model, host and

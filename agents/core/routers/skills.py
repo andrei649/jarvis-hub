@@ -1697,6 +1697,34 @@ async def marketplace_install_zip(body: InstallZipBody):
         return JSONResponse({"error": "internal error", "code": 500}, status_code=500)
 
 
+@router.post("/api/skills/marketplace/zip-preview", dependencies=[Depends(admin_guard)])
+async def marketplace_zip_preview(body: InstallZipBody):
+    """H647: what a ZIP would install, before it does: the skill's name, the files that would change,
+    what it may do or needs, and what the package check says. Nothing is placed, run or recorded."""
+    orch = get_orch()
+    if not orch:
+        return JSONResponse({"error": "not initialized"}, status_code=503)
+    import base64
+
+    from agents.core.skills import install_preview
+
+    def inspect():
+        zip_data = base64.b64decode(body.zip_base64)
+        return {**install_preview.preview(orch.marketplace, None, zip_data),
+                "scan": orch.marketplace.review_package(zip_data)}
+
+    try:
+        return await asyncio.to_thread(inspect)
+    except SkillDocumentInvalid as e:
+        return _invalid_skill_md(e, "the package's SKILL.md is not valid, so it cannot be installed")
+    except (PermissionError, ValueError):
+        logger.warning("Skill zip preview refused (unsafe path or not a package)")
+        return JSONResponse({"error": "this is not a skill package that can be installed"}, status_code=422)
+    except Exception:
+        logger.exception("Failed to preview a skill zip")
+        return JSONResponse({"error": "internal error", "code": 500}, status_code=500)
+
+
 class ReviewSkillBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     name: str
