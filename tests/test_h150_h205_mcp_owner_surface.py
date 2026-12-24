@@ -551,6 +551,8 @@ def test_the_log_masks_a_hub_variable_the_owner_lets_through(hub, tmp_path, monk
 def test_the_log_masks_the_hubs_variables_when_the_child_gets_them_all(hub, tmp_path, monkeypatch):
     monkeypatch.setenv("ACME_LINE", KEY)
     monkeypatch.setenv("JARVIS_MCP_STDIO_ENV_BASELINE", "0")
+    # PATH stays readable, but not a folder in it that another variable names too, as on a CI machine.
+    monkeypatch.setenv("PATH", os.pathsep.join(("/nerva-one/bin", "/nerva-two/bin")))
     says = """
 import os, sys
 sys.stderr.write("cannot use " + os.environ["ACME_LINE"] + " from " + os.environ["PATH"] + "\\n")
@@ -560,8 +562,7 @@ sys.exit(7)
     for path in ("/local/connect", "/local/probe"):
         hub.call("POST", path, {})
     got = hub.call("POST", "/local/probe", {})["output"] + hub.call("GET", "/local/log")["output"]
-    assert len(got) == 2 and all(line.startswith("cannot use [REDACTED] from ") for line in got)
-    assert KEY not in json.dumps(got) and got[0].split(" from ")[1] == os.environ["PATH"][:len(got[0].split(" from ")[1])]
+    assert got == ["cannot use [REDACTED] from " + os.environ["PATH"]] * 2
 
 
 def test_the_log_masks_the_start_of_a_key_the_program_did_not_finish_writing(hub, tmp_path):

@@ -64,7 +64,8 @@ until you connect one. One agent, Athena, is cloud-only and stays unavailable un
 
 1. **It's proactive.** A self-tasking queue runs around the clock. It finds its own work, does the
    reversible things silently, and brings you a payment over your spending caps and anything else that
-   cannot be undone — one tap to approve on Telegram, once you connect it and say which chat is yours.
+   cannot be undone. On Telegram that is two taps, one to read the whole request and one to approve it,
+   once you connect it and say which chat is yours.
 
 2. **It compounds.** As you talk, it picks out people, projects, and facts into a knowledge graph on
    your machine. With living memory switched on, a nightly pass consolidates what the day left

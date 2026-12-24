@@ -17,12 +17,41 @@ from __future__ import annotations
 
 import hashlib
 import json
+import marshal
 import random
+from importlib.machinery import SourceFileLoader
 from pathlib import Path
 
 import pytest
+from _pytest.assertion import rewrite
 
 MESSAGE_LIMIT = 4000
+
+
+def _one_order_for_written_sets() -> None:
+    """Give a module that is compiled now the code its bytecode file will give the next process.
+
+    With the same hash seed, a set written out in a source file has one order in freshly compiled
+    code and, for some seeds, another when the code comes from the bytecode file (Python 3.12.13).
+    The first run in a checkout compiles and a rerun reads, so the rerun would fail differently."""
+    source_to_code, rewrite_test = SourceFileLoader.source_to_code, getattr(rewrite, "_rewrite_test", None)
+
+    def read_back(code):
+        return marshal.loads(marshal.dumps(code))
+
+    def compiled(self, data, path, *args, **kwargs):
+        return read_back(source_to_code(self, data, path, *args, **kwargs))
+
+    def rewritten(*args, **kwargs):          # test files: pytest compiles and caches these itself
+        stamp, code = rewrite_test(*args, **kwargs)
+        return stamp, read_back(code)
+
+    SourceFileLoader.source_to_code = compiled
+    if rewrite_test is not None:
+        rewrite._rewrite_test = rewritten
+
+
+_one_order_for_written_sets()
 
 
 def pytest_addoption(parser):

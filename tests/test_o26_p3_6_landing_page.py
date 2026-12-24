@@ -1,7 +1,9 @@
 import json
 import os
+import random
 import re
 import shutil
+import string
 import subprocess
 from html.parser import HTMLParser
 from pathlib import Path
@@ -314,10 +316,11 @@ OWNER_CHAT = 4242
 class _Phone:
     """The Telegram channel as the hub drives it, delivering to a list."""
 
+    name = "telegram"
     allowed_users: list = []
 
     def __init__(self):
-        self.cards, self.messages, self.on_callback = [], [], None
+        self.cards, self.messages, self.on_callback, self.on_card_callback = [], [], None, None
 
     async def send_card(self, chat_id, card):
         self.cards.append((chat_id, card))
@@ -326,6 +329,20 @@ class _Phone:
     async def send(self, text, chat_id=None, **_kwargs):
         self.messages.append((chat_id, text))
         return True
+
+
+def _buttons(card: dict) -> dict[str, str]:
+    return {b["callback_data"]: b["text"] for row in card["reply_markup"]["inline_keyboard"] for b in row}
+
+
+@pytest.fixture
+def plain_place():
+    """A folder named in plain words, like the recipe's own. A phone masks a path with a random name in
+    it, such as this machine's temporary folder may have, and then does not offer to approve."""
+    place = Path("/tmp").resolve() / ("nerva-take-" + "".join(random.choices(string.ascii_lowercase, k=8)))
+    place.mkdir(mode=0o700)
+    yield place
+    shutil.rmtree(place)
 
 
 def _held_sender(folder: Path) -> str:
@@ -340,7 +357,7 @@ def _held_sender(folder: Path) -> str:
 
 
 @file_browser_posix
-async def test_the_filmed_approval_runs_after_the_owner_signs_in_every_mode(tmp_path, monkeypatch):
+async def test_the_filmed_approval_runs_after_the_owner_signs_in_every_mode(plain_place, tmp_path, monkeypatch):
     """The footage runbook's section 6.3, step by step, on the hub's own queue and executor."""
     from agents.core import settings_db
     from agents.core.autonomy import mode as mode_module
@@ -353,7 +370,7 @@ async def test_the_filmed_approval_runs_after_the_owner_signs_in_every_mode(tmp_
     assert "approval mode to *Ask*" not in recipe
     assert "TELEGRAM_BOT_TOKEN" in recipe and "AUTONOMY_OWNER_CHAT_ID" in recipe
 
-    folder = tmp_path / "nerva-footage"
+    folder = plain_place / "nerva-footage"
     folder.mkdir()
     monkeypatch.setenv("JARVIS_HOME", str(tmp_path / "data"))
     monkeypatch.delenv("JARVIS_FILE_BROWSER_DIRS", raising=False)
@@ -393,14 +410,25 @@ async def test_the_filmed_approval_runs_after_the_owner_signs_in_every_mode(tmp_
             await orch.autonomy.settle_pushes()
             chat, card = phone.cards[-1]
             assert (len(phone.cards), chat) == (number, OWNER_CHAT)
-            buttons = {b["callback_data"] for row in card["reply_markup"]["inline_keyboard"] for b in row}
-            assert f"aut:{task_id}:accept" in buttons
+            buttons = _buttons(card)
+            assert f"apc:{task_id}:s" in buttons and not [b for b in buttons if "accept" in b or ":a:" in b]
+            assert buttons[f"apc:{task_id}:s"].endswith("Arată cererea") and "Arată cererea" in recipe
             await orch.autonomy.tick()
             assert orch.autonomy_queue.get(task_id).status == "blocked" and note.exists()
 
-            if number == 1:      # the button on the phone; a stranger's tap decides nothing
-                assert await phone.on_callback(task_id, "accept", chat_id=77, user_id=77) is None
-                assert await phone.on_callback(task_id, "accept", chat_id=OWNER_CHAT, user_id=OWNER_CHAT)
+            if number == 1:      # the two taps on the phone; a stranger's decide nothing
+                async def tap(data, who):
+                    return await phone.on_card_callback(data, chat_id=who, user_id=who)
+
+                assert await tap(f"apc:{task_id}:s", 77) == "Not applied." and phone.cards[-1][1] is card
+                assert await tap(f"apc:{task_id}:s", OWNER_CHAT) == "Shown below."
+                chat, request = phone.cards.pop()
+                assert chat == OWNER_CHAT and note.name in request["text"]
+                (approve,) = [data for data, label in _buttons(request).items() if label == "Approve once"]
+                assert "Approve once" in recipe
+                assert await tap(approve, 77) == "Not applied."
+                assert orch.autonomy_queue.get(task_id).status == "blocked"
+                assert await tap(approve, OWNER_CHAT) == "Approved, once."
             else:
                 await orch.autonomy.apply_decision(task_id, "accept", "admin")
             await orch.autonomy.tick()

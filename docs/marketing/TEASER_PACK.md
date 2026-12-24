@@ -71,7 +71,7 @@
 | 0:04–0:08 | Today fades up: the day, the conversation, the docket. | `This one doesn't.` |
 | 0:08–0:16 | The agents page; names in view: Friday, Pepper, Vision, Frigga… | `16 specialist agents. One system, on YOUR hardware.` |
 | 0:16–0:24 | Morning brief slides in; a task auto-completes silently; one escalates. | `It works while you sleep — and asks you only when it matters.` |
-| 0:24–0:32 | Telegram approve/reject card → tap Approve → the task clears. | `One tap to approve. You decide what goes ahead.` |
+| 0:24–0:32 | Telegram card → *Arată cererea* shows the whole request → tap *Approve once* → the task clears. | `Read it, then approve it. You decide what goes ahead.` |
 | 0:32–0:40 | Trust Center: the record reads "Chain intact". | `Every action governed. Every action on the record.` |
 | 0:40–0:48 | Trust Center: the count of runs sent to local runners. | `No cloud model until you connect one.` |
 | 0:48–0:54 | Frigga's family page, "Local-only space". | `The family agent never uses a cloud model. Enforced in code.` |

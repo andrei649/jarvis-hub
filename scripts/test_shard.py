@@ -15,7 +15,8 @@
         passed, and together they ran each test file of this checkout exactly once. Of a shard
         that CI ran again the newest attempt counts, and the failures of the earlier are listed
 
-The seed drives `random` (reset for every test) and PYTHONHASHSEED (the order of sets). A result
+The seed drives `random` (reset for every test) and PYTHONHASHSEED (the order of sets, also of one
+written in a file, whether Python compiles that file now or reads its bytecode). A result
 directory holds manifest.json, junit.xml, output.log and files.txt. It is written once: a rerun
 goes to rerun-1, rerun-2, ... beside them and never touches the first failure. A rerun never exits
 0: 1 = it failed again (or, where the first run had recorded no failure, something failed now),
