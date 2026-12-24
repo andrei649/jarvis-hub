@@ -755,6 +755,38 @@ def test_a_diff_that_is_not_attached_says_the_true_reason(project, key, value, w
 
 
 @needs_git
+def test_a_project_with_thousands_of_branches_has_a_diff(project, monkeypatch):
+    """Each branch brings settings of git's, of an editor and of a branching tool that git does not know."""
+    from agents.core import context_refs
+    from agents.core.verify import workspace
+
+    with (project.root / ".git" / "config").open("a", encoding="utf-8") as config:
+        for n in range(3000):
+            config.write(f'[branch "topic/{n}"]\n\tremote = origin\n\tmerge = refs/heads/topic/{n}\n'
+                         f'\tvscode-merge-base = origin/main\n[gitflow "branch.topic/{n}"]\n\tbase = develop\n')
+    asked, git = [], workspace.git
+    monkeypatch.setattr(workspace, "git", lambda root, *args, **kw: (asked.append(args[0]), git(root, *args, **kw))[1])
+    workspace._sections.clear()
+    attached = context_refs.expand("see @diff")
+    assert attached.any_attached and "+x = 42" in attached.block, attached.warnings
+    assert asked.count("help") == 1                 # not once per setting of the other tool
+
+
+@needs_git
+@pytest.mark.parametrize("step", ["settings", "diff"])
+def test_a_diff_that_took_too_long_says_so(project, monkeypatch, step):
+    from agents.core import context_refs
+    from agents.core.verify import workspace
+
+    if step == "diff":
+        monkeypatch.setattr(workspace, "DIFF_SECONDS", 0.0)
+    else:
+        monkeypatch.setattr(workspace._Budget.__init__, "__defaults__", (0.0, workspace.GIT_TIMEOUT))
+    refused = context_refs.expand("see @diff")
+    assert not refused.any_attached and "git took too long there" in refused.warnings[0]
+
+
+@needs_git
 def test_a_sparse_checkout_and_a_submodule_have_a_diff_too(project, tmp_path, monkeypatch):
     from agents.core import context_refs
 

@@ -117,6 +117,9 @@ attached, and the warning names the setting, when the config has
 - a setting that your version of git has and Nerva does not know, or an unknown one in `core`, `diff`,
   `extensions` or `protocol`.
 
+Reading the settings may take six seconds and the diff itself five; past that the warning says that git took
+too long.
+
 Your own git config is not used, except its line ending rule, long paths and `safe.directory`. So a file
 that a filter of your own converts (Git LFS for the whole machine) is compared as it is on the disk.
 A folder that belongs to another user has a diff once you add it to `safe.directory`.

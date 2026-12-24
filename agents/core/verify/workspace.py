@@ -59,6 +59,11 @@ logger = logging.getLogger("jarvis.verify.workspace")
 GIT_TIMEOUT = 3.0
 TOTAL_BUDGET = 6.0
 MAX_OUTPUT = 64_000
+#: What `git config --list` may print: each local branch adds two or three settings, and thousands are ordinary.
+MAX_CONFIG = 8_000_000
+#: The project's changes, once its settings were checked. Many files with new timestamps take git seconds.
+DIFF_SECONDS = 5.0
+_SLOW = "git took too long there"
 MAX_SESSIONS = 256
 RECENT_COMMITS = 3
 HEADER = "Workspace (snapshot at session start; re-check with git before acting on it):"
@@ -148,11 +153,14 @@ _BASE = (
 
 
 class _Budget:
-    def __init__(self, seconds: float = TOTAL_BUDGET) -> None:
-        self.deadline = time.monotonic() + seconds
+    def __init__(self, seconds: float = TOTAL_BUDGET, each: float = GIT_TIMEOUT) -> None:
+        self.deadline, self.each = time.monotonic() + seconds, each
 
     def left(self) -> float:
-        return min(GIT_TIMEOUT, self.deadline - time.monotonic())
+        return min(self.each, self.deadline - time.monotonic())
+
+    def spent(self) -> bool:
+        return self.deadline <= time.monotonic()
 
 
 def git(root: Path, *args: str, budget: _Budget | None = None, require_complete: bool = False,
@@ -242,7 +250,8 @@ def git(root: Path, *args: str, budget: _Budget | None = None, require_complete:
 
 def _config(root: Path, budget: _Budget | None, env: dict[str, str] | None = None) -> list[tuple[str, str, str]] | None:
     """``(scope, key, value)`` of each setting git would use in *root*, without Nerva's overrides."""
-    listed = git(root, "config", "--list", "--show-scope", "-z", budget=budget, require_complete=True, env=env)
+    listed = git(root, "config", "--list", "--show-scope", "-z", budget=budget, require_complete=True, env=env,
+                 limit=MAX_CONFIG)
     if listed is None:
         return None
     fields = listed.split("\0")
@@ -292,16 +301,19 @@ def project_diff(root: Path, *args: str, limit: int) -> tuple[str | None, str]:
         env = _with_config(Path(folder) / "owner", _owner_settings(root, budget))
         entries = _config(root, budget, env)
         if entries is None:
-            return None, "its git config could not be read"
+            return None, _SLOW if budget.spent() else "its git config could not be read"
         for scope, key, value in entries:
             if scope == "global":
                 continue  # what was just written for the owner
             why = _diff_refusal(root, key, value, budget, env) if scope in _SCOPES else "from outside the repository"
             if why:
-                return None, f"{_sets(key)}, {why}"
-        text = git(root, *DIFF, *args, budget=budget, limit=limit, env=env)
+                return None, _SLOW if budget.spent() else f"{_sets(key)}, {why}"
+        reading = _Budget(DIFF_SECONDS, each=DIFF_SECONDS)
+        text = git(root, *DIFF, *args, budget=reading, limit=limit, env=env)
         if text is not None:
             return text, ""
+        if reading.spent():
+            return None, _SLOW
         # Asking where the repository is starts nothing, whoever owns it.
         where, anyone = ("rev-parse", "--git-dir"), _with_config(Path(folder) / "anyone", [("safe.directory", "*")])
         if git(root, *where, env=env) is None and git(root, *where, env=anyone) is not None:
@@ -337,11 +349,30 @@ def _is_its_own_folder(root: Path, budget: _Budget, env: dict[str, str]) -> bool
     return found is not None and bool(top) and Path(top).resolve() == found.resolve()
 
 
+_sections: dict[tuple, frozenset[str]] = {}
+
+
+def _this_git() -> tuple:
+    """The git program as it is now: after an update its sections are asked for again."""
+    program = shutil.which("git", path=_env().get("PATH")) or shutil.which("git") or "git"
+    try:
+        found = os.stat(program)
+    except OSError:
+        return (program,)
+    return (program, found.st_mtime_ns, found.st_size, found.st_ino)
+
+
 def _foreign(root: Path, section: str, budget: _Budget) -> bool:
-    """A section that this git does not have, so it is another tool's own and git passes over it."""
-    listed = git(Path(root.anchor or os.sep), "help", "--config", budget=budget, require_complete=True) or ""
-    sections = {line.partition(".")[0].lower() for line in listed.splitlines() if "." in line}
-    return {"core", "diff", "filter", "include"} <= sections and section not in sections
+    """A section that this git does not have, so it is another tool's own and git passes over it.
+    git is asked for its list once: some tools write a setting of their own per branch."""
+    program = _this_git()
+    if program not in _sections:
+        listed = git(Path(root.anchor or os.sep), "help", "--config", budget=budget, require_complete=True) or ""
+        found = frozenset(line.partition(".")[0].lower() for line in listed.splitlines() if "." in line)
+        if not {"core", "diff", "filter", "include"} <= found:
+            return False
+        _sections[program] = found
+    return section not in _sections[program]
 
 
 def _owner_settings(root: Path, budget: _Budget) -> list[tuple[str, str]]:
