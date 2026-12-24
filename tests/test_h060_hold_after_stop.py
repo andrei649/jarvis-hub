@@ -23,6 +23,7 @@ from agents.core import chat_reconnect as relay
 from agents.core import code_interruptions, estop, held_input
 from agents.core.channels.chat_lanes import ChatLanes
 from agents.core.orchestrator import Orchestrator
+from agents.core.security import store_seal
 from agents.core.security.anchor import IntentLog
 from tests.test_h026_skill_bundles import _hub
 from tests.test_h064_lifecycle_commands import Telegram, rig, users  # noqa: F401 - rig is a fixture
@@ -541,6 +542,35 @@ async def test_forgetting_a_conversation_forgets_what_waits_in_it(hub, how):
             db.execute("UPDATE sessions SET instance_id=? WHERE id=?", ("e" * 32, SID))
     for table in ("held_inputs", "held_pauses"):
         assert db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] == 0, table
+
+
+async def test_a_credential_in_a_waiting_message_is_encrypted_on_disk_and_never_sent_or_kept_without_its_key(hub, telegram):
+    secret = "Zq9Walker7" * 4
+    words = f"deploy with sk-ant-{secret}"
+    running = asyncio.create_task(telegram.say(LONG))
+    await asyncio.wait_for(hub.running.wait(), 4)
+    session, = hub.orch._channel_sessions.values()
+    await press_stop(telegram)
+    await asyncio.wait_for(running, 4)
+    kept = await hub.say(words, session=session)
+    hub.orch.checkpoints._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
+    assert [path.name for path in hub.tmp.rglob("*") if path.is_file() and secret.encode() in path.read_bytes()] == []
+    assert texts(await hub.held(session)) == [(1, words, "held")], "its writer reads it as it was"
+    listed = await telegram.say("/queue")
+    assert "#1 deploy with" in listed and secret not in listed
+
+    def gone(*_args, **_kwargs):
+        raise OSError("no key")
+
+    hub.patch.setattr(store_seal, "_own_mark", gone)
+    refused = await hub.say(f"and sk-ant-{secret[::-1]}", session=session)
+    assert refused["held"]["state"] == "refused" and "could not encrypt" in refused["reply"]
+    hub.patch.setattr(store_seal, "_ciphers", {})
+    (_, shown, _), = texts(await hub.held(session))
+    told = await hub.say(shown, session=session, held_id=kept["held"]["id"])
+    assert told["held"]["state"] == "refused" and "/queue drop 1" in told["reply"]
+    assert hub.asked == [LONG] and texts(await hub.held(session)) == [(1, shown, "held")]
+    assert "Dropped message #1" in (await hub.say("/queue drop 1", session=session))["reply"]
 
 
 async def test_holding_a_message_on_purpose_needs_no_stop_and_the_same_request_keeps_it_once(hub):

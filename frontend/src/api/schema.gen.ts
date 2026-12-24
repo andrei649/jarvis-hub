@@ -640,8 +640,80 @@ export interface paths {
          *     turns (its session, or the turn id sent with ``POST /chat``); one naming neither is
          *     refused (422), so a client cannot stop every turn of a shared credential by accident. The stopped turn answers its own
          *     request with the interrupted reply and a ``turn_interrupted`` notice.
+         *
+         *     With ``hold`` (H060) what the caller writes there afterwards, and what already waited
+         *     behind the turn, is kept unsent until they send it or resume the chat; ``held`` says
+         *     whether that is so. The hold is saved before the turn is stopped.
          */
         post: operations["interrupt_turn_chat_interrupt_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/chat/held": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Held
+         * @description The caller's own messages that wait in this conversation, whichever window, terminal or
+         *     chat they were written in, and whether the conversation is paused. An ``unconfirmed``
+         *     one was sent and its reply was cut off: it is not sent again.
+         */
+        get: operations["list_held_chat_held_get"];
+        put?: never;
+        /**
+         * Hold Message
+         * @description Keep a message unsent in this conversation. It is sent by ``POST /chat/stream`` or
+         *     ``POST /chat`` with its ``held_id``, once.
+         */
+        post: operations["hold_message_chat_held_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/chat/held/resume": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Resume Held
+         * @description New messages run again. Nothing that waits is sent by this.
+         */
+        post: operations["resume_held_chat_held_resume_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/chat/held/{held_id}/drop": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Drop Held
+         * @description Remove a message that waits, or one that reads as unconfirmed. One that is being
+         *     answered is not touched.
+         */
+        post: operations["drop_held_chat_held__held_id__drop_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -22028,6 +22100,8 @@ export interface components {
             cloud_history?: components["schemas"]["HistoryChoice"] | null;
             /** Preload Skills */
             preload_skills?: string[] | null;
+            /** Held Id */
+            held_id?: string | null;
         };
         /** ChatResponse */
         ChatResponse: {
@@ -22072,6 +22146,10 @@ export interface components {
              */
             notices: components["schemas"]["TurnNotice"][];
             outcome?: components["schemas"]["TurnOutcome"] | null;
+            /** Held */
+            held?: {
+                [key: string]: unknown;
+            } | null;
         };
         /**
          * CheckoutNow
@@ -23162,6 +23240,11 @@ export interface components {
             /** Value */
             value?: string | null;
         };
+        /** HeldSession */
+        HeldSession: {
+            /** Session Id */
+            session_id: string;
+        };
         /** HistoryChoice */
         HistoryChoice: {
             /** Session Id */
@@ -23190,6 +23273,25 @@ export interface components {
              * @default false
              */
             allow_cloud: boolean;
+        };
+        /** HoldMessage */
+        HoldMessage: {
+            /** Session Id */
+            session_id: string;
+            /** Expected Session Instance */
+            expected_session_instance: string;
+            /** Text */
+            text: string;
+            /**
+             * Agent
+             * @default jarvis
+             */
+            agent: string;
+            /**
+             * Request Id
+             * @description The same id keeps the message once.
+             */
+            request_id: string;
         };
         /** HookBody */
         HookBody: {
@@ -26265,6 +26367,12 @@ export interface components {
              * @description Stop the caller's turn sent with this X-Nerva-Turn-Id header (before a session id is known).
              */
             turn_id?: string | null;
+            /**
+             * Hold
+             * @description Also hold the caller's later messages in that conversation until it is resumed (H060).
+             * @default false
+             */
+            hold: boolean;
         };
         /** TurnNotice */
         TurnNotice: {
@@ -27892,6 +28000,138 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["TurnInterrupt"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_held_chat_held_get: {
+        parameters: {
+            query: {
+                session_id: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    hold_message_chat_held_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["HoldMessage"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    resume_held_chat_held_resume_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["HeldSession"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    drop_held_chat_held__held_id__drop_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                held_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["HeldSession"];
             };
         };
         responses: {

@@ -32,6 +32,8 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any
 
+from .security.store_seal import SealUnavailable, unopened
+
 logger = logging.getLogger("jarvis.held_input")
 
 SETTING = "channels.hold_after_stop"
@@ -381,6 +383,10 @@ def hold(orch: Any, session: str | None, scope: str | None, text: str, *, agent:
                        "state IN ('done','dropped') ORDER BY number DESC LIMIT ?)",
                        (session, scope, session, scope, MAX_RECEIPTS))
             return _receipt(db, (ident, session, scope, number, "held", ""), first=True)
+    except SealUnavailable:
+        logger.warning("a held message could not be encrypted, so it was not kept")
+        return Receipt("refused", "Not sent and not kept: your message holds a credential, and the hub could not encrypt "
+                       "it. Resume the chat (/queue resume), then send it again.")
     except sqlite3.Error:
         logger.warning("a held message could not be saved", exc_info=True)
         return Receipt("refused", "Not sent and not kept: the hub could not save it. Copy your text, "
@@ -430,6 +436,12 @@ def take(orch: Any, session: str | None, scope: str | None, ident: str) -> Taken
         return gone
     with cp._lock, cp._conn as db:
         db.execute("BEGIN IMMEDIATE")
+        waits_as = db.execute("SELECT number,text FROM held_inputs WHERE id=? AND session_id=? AND scope=? AND state='held'",
+                              (ident, session, scope)).fetchone()
+        if waits_as is not None and unopened(waits_as[1]):          # H495: not the words that were written
+            return Receipt("refused", f"Message #{waits_as[0]} was not sent: it holds a credential that was encrypted with "
+                           f"a key this hub no longer has. Drop it (/queue drop {waits_as[0]}) and write it again.",
+                           ident, waits_as[0], _waiting(db, session, scope))
         won = db.execute("UPDATE held_inputs SET state='sent', run=?, changed_at=? WHERE id=? AND session_id=? "
                          "AND scope=? AND state='held'", (RUN, time.time(), ident, session, scope)).rowcount == 1
         row = db.execute(f"SELECT {_ROW},text,agent,options FROM held_inputs WHERE id=? AND session_id=? AND scope=?",  # nosec B608 - fixed columns
