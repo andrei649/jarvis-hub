@@ -948,7 +948,7 @@ never pull a strict-local agent to the cloud) → **(2)** `llm_policy` from the 
 ### Backend selection (`HybridRouter.select_backend`)
 
 ```
-howard  → Ollama (howard-lora-qwen-14b) or LMStudio fallback
+howard  → Ollama model llm.howard_model (default howard-lora-qwen-14b), else an installed local model with a note; never cloud
 DEEP_THINK_AGENTS (frigga, hephaestus, hercules) → LMStudio slot 2, DEFAULT_DEEP_MODEL (DDR5)
 CLAUDE_AGENTS → ClaudeBackend (DEFAULT_CLAUDE_MODEL)
 CLOUD_ONLY → GeminiBackend (gemini-2.5-flash)

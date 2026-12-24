@@ -207,13 +207,19 @@ Studio first. `llm.ollama_num_ctx` is the context length Nerva asks Ollama for, 
 Ollama picks one itself (4,096 tokens on the computer used for the check), which is too short for the tool definitions. To go
 back, run `config unset` for the same three names and restart.
 
-Howard is separate. He always asks Ollama for a model named `howard-lora-qwen-14b`; no setting changes
-that name. To give Howard this model, copy it to that name. **This replaces a Howard model you
-already have:**
+Howard is separate: he has his own setting, `llm.howard_model`, which names a model in Ollama. To give Howard
+this model:
 
 ```powershell
-ollama cp jarvis-agentic howard-lora-qwen-14b
+& $py -m agents.cli config set llm.howard_model jarvis-agentic:latest
 ```
+
+The same setting is on the hub's `/admin` page, under the LLM settings, as a list of the models Ollama has on
+this computer. A choice made on that page works from the next message. The shipped value is
+`howard-lora-qwen-14b`, the name for a model trained on Howard's own data. When Ollama does not have the
+chosen model, Howard answers with another local model, your default one when it is available, and the
+HUD or Telegram shows a note under the reply that names both. Howard never uses a cloud model, so the setting refuses the
+name of an Ollama cloud model. With no local model at all he does not answer.
 
 ### 6. Verify
 

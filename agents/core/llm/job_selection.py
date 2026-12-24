@@ -60,9 +60,9 @@ def model_problem(router, agent_id, options) -> str | None:
 
     from .hybrid_router import (
         CLOUD_ONLY_AGENTS,
-        HOWARD_OLLAMA_MODEL,
         LOCAL_ONLY_AGENTS,
         HybridRouter,
+        LocalBackendUnavailableError,
     )
     from .local_turn import strict_local
 
@@ -114,7 +114,10 @@ def model_problem(router, agent_id, options) -> str | None:
         elif (getattr(router, '_ollama_available', False)
                 and getattr(router, '_ollama_backend', None) is not None):
             backend = router._ollama_backend
-            baseline_model = HOWARD_OLLAMA_MODEL
+            try:
+                baseline_model = router.ollama_default_model()
+            except LocalBackendUnavailableError:
+                return 'Install a model in Ollama for this job.'
         else:
             return 'Start the configured Ollama provider for this job.'
     elif provider == 'gemini' and getattr(router, '_gemini_backend', None) is None:
@@ -273,7 +276,7 @@ def apply_selection(router, agent_id, backend, model, route):
         if wanted == 'lm-studio' and router._local_available and router._backend_name == wanted:
             backend, model, route = router._backend, router._local_model, 'local'
         elif wanted == 'ollama' and router._ollama_available:
-            backend, model, route = router._ollama_backend, router.get_howard_model(), 'local-ollama'
+            backend, model, route = router._ollama_backend, router.ollama_default_model(), 'local-ollama'
         else:
             raise SelectionError('requested provider is unavailable or not selected by agent policy')
     if selection.model:

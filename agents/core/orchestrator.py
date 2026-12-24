@@ -35,6 +35,7 @@ from .llm.auth_rotation import AuthLease
 from .llm.custom_endpoint_options import endpoint_meter
 from .llm.gemini import GeminiBackend
 from .llm.providers.admitted_profiles import AdmittedProviderProfile
+from .llm.howard_model import refresh_for
 from .llm.hybrid_router import HybridRouter, LocalBackendUnavailableError
 from .llm.data_handling import DataHandlingRefused
 from .llm.gemini_cache import ContextCache
@@ -4350,6 +4351,7 @@ class Orchestrator:
         t_route = 5
 
         agent_override = self._skill_turn_agent(channel, agent_override, intent)
+        await refresh_for(self.llm_router, [agent_override] if agent_override else intent.target_agents or [])
         t_p0 = time.perf_counter()
         plugin_data = await self._gather_plugin_data(text, intent)
         t_plugin = int((time.perf_counter() - t_p0) * 1000)
@@ -4768,6 +4770,7 @@ class Orchestrator:
             intent.context = {**(intent.context or {}), "_reply_language": reply_language}
 
         agent_override = self._skill_turn_agent(channel, agent_override, intent)
+        await refresh_for(self.llm_router, [agent_override] if agent_override else intent.target_agents or [])
         t_p0 = time.perf_counter()
         plugin_data = await self._gather_plugin_data(text, intent)
         t_plugin = int((time.perf_counter() - t_p0) * 1000)

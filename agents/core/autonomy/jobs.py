@@ -2734,7 +2734,13 @@ class JobRunner:
             raise JobSuppressed("model_silent", notepad=reply[:MAX_NOTEPAD])
         summary = reply[:MAX_TEXT]
         if action.get("deliver", True):
-            delivered = await self._deliver(reply, None, job=job, urgent=action.get("urgent") is True)
+            message = reply
+            if agent == "howard" and selection is None:
+                # A job has no note line beside its reply, so the message carries it.
+                note = getattr(getattr(self._orch, "llm_router", None), "howard_note", None)
+                if callable(note) and (text := note()):
+                    message = f"{reply}\n\nℹ {text}"
+            delivered = await self._deliver(message, None, job=job, urgent=action.get("urgent") is True)
             summary = f"[{delivered}] {summary}"[:MAX_TEXT]
         if callable(detailed) and not stop_reasons and publish_candidate is not None:
             publish_candidate(reply)

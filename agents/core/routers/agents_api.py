@@ -126,6 +126,7 @@ class AgentOpinion(BaseModel):
     model: str | None = None
     route: str | None = None
     reason: str | None = None
+    note: str | None = None   # howard answered with another model than the one chosen for him
 
 
 class AgentOpinionsResponse(BaseModel):

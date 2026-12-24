@@ -18,6 +18,8 @@ import httpx
 from agents.core.app_state import get_orch
 from agents.model_details import clean_details
 
+from .howard_model import cloud_name, embedding_only
+
 _CACHE_TTL_SECONDS = 8.0
 _DEFAULT_LM_STUDIO_URL = "http://localhost:1234"
 _DEFAULT_OLLAMA_URL = "http://localhost:11434"
@@ -170,6 +172,9 @@ async def _probe_providers(lm_url: str, ollama_url: str) -> dict[str, dict[str, 
         "ollama": {
             "catalog_ok": tags is not None,
             "catalog_ids": set(installed),
+            "cloud_ids": {name for name, row in installed.items()
+                          if row.get("remote_host") or row.get("remote_model") or cloud_name(name)},
+            "embedding_ids": {name for name, row in installed.items() if embedding_only({"name": name, **row})},
             "residency_ok": running is not None,
             "resident_ids": set(loaded),
             "details": _ollama_details(installed, loaded),
@@ -395,6 +400,10 @@ async def get_local_model_inventory(
                     ),
                 }
             )
+            # Said only of the models it is true for: what cannot answer a message on this machine.
+            for flag in ("cloud", "embedding"):
+                if model_id in raw.get(f"{flag}_ids", ()):
+                    rows[-1][flag] = True
             details = raw.get("details", {}).get(model_id)
             if details:
                 rows[-1]["details"] = dict(details)

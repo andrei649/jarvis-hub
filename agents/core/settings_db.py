@@ -22,6 +22,7 @@ from agents.core.llm import provider_routing as _routing
 from agents.core.llm.hermes_provider_table import ADOPTED_MODEL_PROVIDER_IDS
 from agents.core.llm.model_config import (
     DEFAULT_CLAUDE_MODEL,
+    HOWARD_OLLAMA_MODEL,
     RETIRED_CLAUDE_DEFAULT,
 )
 from agents.core.llm.reasoning_effort import LADDER as REASONING_EFFORT_LADDER
@@ -269,6 +270,7 @@ DEFAULTS: list[dict[str, Any]] = [
     dict(category="llm",     key="lm_studio_url",    value="http://localhost:1234",  label="LM Studio URL",    kind="text"),
     dict(category="llm",     key="ollama_url",       value="http://localhost:11434", label="Ollama URL",       kind="text"),
     dict(category="llm",     key="default_model",    value="google/gemma-4-12b",  label="Default local model", kind="model-select"),
+    dict(category="llm",     key="howard_model",     value=HOWARD_OLLAMA_MODEL,   label="Howard's Ollama model (this machine only; when it is not installed another local model answers and says so)", kind="text"),
     dict(category="llm", key="auxiliary_models", value={}, label="Local auxiliary task models", kind="json"),
     # H379 - {task: {provider, model}}: the cloud a background task may use. Empty = every
     # one stays on this machine. Only PUT /api/model/auxiliary writes it (ROUTE_ONLY).
@@ -1516,6 +1518,12 @@ def _validate_value(key: str, value: Any, kind: str, opts: list) -> str | None:
             isinstance(value, bool) or not isinstance(value, (int, float))
             or not (isinstance(value, int) or math.isfinite(value)) or not 1 <= value <= 8760):
         return f"{key}: expected a number of hours between 1 and 8760"
+    if key == "howard_model" and isinstance(value, str):
+        from .llm.howard_model import setting_problem as howard_problem
+
+        problem = howard_problem(value)
+        if problem:
+            return f"{key}: {problem}"
     if key == "subagent_model" and isinstance(value, str) and value:
         from .llm.job_selection import validate_pins
 

@@ -3675,6 +3675,11 @@ export function SettingsPanel() {
   // H613 — the voices this hub can speak with (Piper models, the command provider).
   const voiceCaps: any = useApi('/api/voice/capabilities').d;
   const voiceChoices: string[] = Array.isArray(voiceCaps?.voices) ? voiceCaps.voices.filter((v) => typeof v === 'string') : [];
+  // Howard's model: the ones Ollama has on this machine that can answer a message.
+  const localModels: any = useApi('/api/models/local', true, true).d;
+  const howardChoices: string[] = Array.isArray(localModels?.models) ? localModels.models
+    .filter((m: any) => m?.provider === 'ollama' && m.available === true && !m.cloud && !m.embedding && typeof m.id === 'string')
+    .map((m: any) => m.id) : [];
   const [dirty, setDirty] = useState<Record<string, any>>({});
   const [saved, setSaved] = useState(null);
   const [refused, setRefused] = useState<string[]>([]);
@@ -3793,7 +3798,8 @@ export function SettingsPanel() {
                     <span style={{ display: 'block', fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>change it in {it.written_by}</span>
                   </span>
                 : <span style={{ marginLeft: 'auto' }}>{settingsField(it, valOf(cat, it), (v) => setVal(cat, it.key, v),
-                    cat === 'voice' && it.key === 'tts_voice' ? voiceChoices : undefined)}</span>}
+                    cat === 'voice' && it.key === 'tts_voice' ? voiceChoices
+                      : cat === 'llm' && it.key === 'howard_model' ? howardChoices : undefined)}</span>}
             </Row>
           ))}
         </div>

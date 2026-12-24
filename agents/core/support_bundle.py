@@ -40,11 +40,12 @@ from pathlib import Path
 
 #: The llm rows that name what answers a turn. Model ids and enum choices only — a
 #: base URL can carry credentials, so ``lm_studio_url``/``ollama_url`` are not listed.
-_MODEL_KEYS = ("backend_type", "default_model", "gemini_model", "claude_model",
+_MODEL_KEYS = ("backend_type", "default_model", "howard_model", "gemini_model", "claude_model",
                "compatible_provider", "compatible_model", "cloud_fallback", "reasoning_effort")
 
 #: Free-text rows that hold a model id: shown only when the value has a model id's shape.
-_MODEL_ID_ROWS = frozenset({("llm", "default_model"), ("llm", "claude_model"), ("llm", "compatible_model")})
+_MODEL_ID_ROWS = frozenset({("llm", "default_model"), ("llm", "howard_model"), ("llm", "claude_model"),
+                            ("llm", "compatible_model")})
 #: No ``@``: a model id never needs one, and with it ``user:pw@host`` or an e-mail
 #: address would pass as an id (review-H009 round 2).
 _MODEL_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/+-]{0,127}")

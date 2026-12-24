@@ -5,7 +5,8 @@ Decides per-request which backend and model to use based on:
 1. Token budget (context length)
 2. Agent policy (local-only / cloud-only / claude / auto)
 3. Backend availability (graceful degradation)
-4. Howard special case: uses Ollama with fine-tuned model
+4. Howard special case: the Ollama model the owner chose (llm.howard_model), else an
+   installed local one with a note; never a cloud (howard_model.py)
 5. Heavy agents (Vision, Steve) → Claude API via Anthropic
 6. Deep-think agents → second LM Studio model slot (DDR5, async-only)
 7. Complexity-based escalation → auto agents with heavy/complex prompts
@@ -15,7 +16,7 @@ Tier layout (LM Studio multi-model):
   Slot 1 (VRAM, fast):  DEFAULT_LOCAL_MODEL  — interactive agents, voice
   Slot 2 (DDR5, deep):  DEFAULT_DEEP_MODEL   — frigga, hephaestus, hercules
                                                 + auto agents w/ heavy prompts
-  Ollama (VRAM/RAM):    HOWARD_OLLAMA_MODEL  — Howard fine-tuned
+  Ollama (VRAM/RAM):    llm.howard_model     — Howard (default HOWARD_OLLAMA_MODEL)
 
 Set JARVIS_DEEP_MODEL env var to override the deep-slot model name.
 Set JARVIS_AUTO_DEEP=0 to disable complexity-based escalation.
@@ -25,12 +26,13 @@ import asyncio
 import logging
 import os
 import sys
+import time
 from functools import lru_cache
 from pathlib import Path
 from typing import Optional
 
 from ..env_config import env_flag, env_str
-from . import cloud_spend, local_turn, model_config
+from . import cloud_spend, howard_model, local_turn, model_config
 from .base import (
     BANK_FIGURES_ELSEWHERE_REPLY,
     BANK_FIGURES_LOCAL_REPLY,
@@ -282,6 +284,11 @@ class HybridRouter(LLMRouter):
         self._daily_cost_cap = 0.0        # /admin → llm.daily_cost_cap_usd (0 = none)
         self._ollama_backend: Optional[OllamaBackend] = None
         self._ollama_available = False
+        # /admin → llm.howard_model, and what Ollama has installed (None = not known).
+        self._howard_model = HOWARD_OLLAMA_MODEL
+        self._ollama_installed: Optional[howard_model.Installed] = None
+        self._ollama_listed_at: Optional[float] = None
+        self._howard_logged = ""
         self._local_model = DEFAULT_LOCAL_MODEL
         # Resolved in detect(): Claude model from /admin config (settings_db);
         # local model prefers the real model loaded in the live backend.
@@ -430,6 +437,7 @@ class HybridRouter(LLMRouter):
         )
         self._deep_model = model_config.deep_model_name()
         self._gemini_model = setting("gemini_model", DEFAULT_GEMINI_FLASH_MODEL)
+        self._howard_model = str(setting("howard_model", HOWARD_OLLAMA_MODEL)).strip() or HOWARD_OLLAMA_MODEL
         await super().detect()
         self._local_available = self._backend is not None
         if isinstance(self._backend, OllamaBackend):
@@ -598,8 +606,11 @@ class HybridRouter(LLMRouter):
             base_url=self.ollama_url, num_ctx=setting("ollama_num_ctx", 0)
         )
         self._ollama_available = await self._check(f"{self.ollama_url}/api/tags")
+        self._ollama_installed = (await howard_model.read_installed(self.ollama_url)
+                                  if self._ollama_available else None)
+        self._ollama_listed_at = time.monotonic()
         if self._ollama_available:
-            logger.info(f"Ollama available for Howard ({HOWARD_OLLAMA_MODEL})")
+            logger.info(f"Ollama available for Howard ({self._howard_model})")
         else:
             logger.warning("Ollama not available — Howard will fall back to default backend")
 
@@ -818,6 +829,26 @@ class HybridRouter(LLMRouter):
             return True
         return super()._availability_changed(lm_up, ol_up)
 
+    async def refresh_availability(self) -> bool:
+        """The base pass, and Ollama's list: a model can come or go while the server stays up."""
+        if await super().refresh_availability():
+            return True
+        await self.refresh_howard_models(max_age=0.0)
+        return False
+
+    async def refresh_howard_models(self, max_age: float = 2.0) -> None:
+        """Read what Ollama has installed, unless that was done less than *max_age* seconds
+        ago. A read that fails leaves the last list; the 5-minute pass notices a server that
+        is gone."""
+        last = self._ollama_listed_at
+        if not self._ollama_available or (last is not None and time.monotonic() - last < max_age):
+            return
+        self._ollama_listed_at = time.monotonic()
+        url = self.ollama_url
+        found = await howard_model.read_installed(url)
+        if found is not None and url == self.ollama_url:
+            self._ollama_installed = found
+
     def get_agent_policy(self, agent_id: str) -> str:
         # Security floor first: code-enforced, the registry cannot override it.
         if agent_id in LOCAL_ONLY_AGENTS:
@@ -917,6 +948,8 @@ class HybridRouter(LLMRouter):
 
         if private_context_active() and not strict_loopback_backend(agent_id, backend, route):
             raise LocalBackendUnavailableError("Private memory requires a loopback local model")
+        if agent_id == "howard":
+            self._say_howard_note(model)
         return backend, model, route
 
     def _chosen_or_policy(self, agent_id: str, prompt: str) -> tuple[LLMBackend, str, str]:
@@ -1044,11 +1077,9 @@ class HybridRouter(LLMRouter):
 
         Returns: (backend, model_name, route_name)
         """
-        # Howard special case: use Ollama with fine-tuned model
+        # Howard special case: the Ollama model the owner chose for him
         if agent_id == "howard":
-            backend, route = self._select_howard_backend()
-            model = HOWARD_OLLAMA_MODEL if self._ollama_available else self._local_model
-            return backend, model, route
+            return self._select_howard_backend()
 
         bank_figures = local_turn.held()
         if bank_figures and (agent_id in CLOUD_ONLY_AGENTS or not self._local_available):
@@ -1152,20 +1183,94 @@ class HybridRouter(LLMRouter):
 
         raise RuntimeError("No LLM backend available")
 
-    def _select_howard_backend(self) -> tuple[LLMBackend, str]:
-        """Select backend for Howard: prefer Ollama with fine-tuned model,
-        fall back to main LM Studio backend."""
+    def _howard_choice(self) -> tuple[Optional[tuple[LLMBackend, str, str]], str]:
+        """What answers as Howard now, and why it is not his own model ("" when it is).
+
+        His own (``llm.howard_model``) when Ollama has it, or when Ollama's list is not
+        known. Else the owner's default local model, else another one Ollama has. Only
+        servers on this machine are looked at; None when none of them has a model."""
+        wanted = getattr(self, "_howard_model", None) or HOWARD_OLLAMA_MODEL
+        listed = getattr(self, "_ollama_installed", None)
+        in_cloud = howard_model.cloud_name(wanted)
         if self._ollama_available:
-            return self._ollama_backend, "ollama-howard"
-        if self._local_available:
-            logger.warning("Ollama unavailable for Howard, falling back to LM Studio")
-            return self._backend, "local-fallback"
+            if not in_cloud and (listed is None or listed.holds(wanted)):
+                return (self._ollama_backend, wanted, "ollama-howard"), ""
+            listed = listed or howard_model.Installed()
+            in_cloud = in_cloud or howard_model.tagged(wanted) in listed.cloud
+        why = "cloud" if in_cloud else "missing" if self._ollama_available else "offline"
+
+        def allowed(name: str) -> bool:
+            return not self._models_strict() or self.is_model_approved("howard", name)
+
+        ollama_main = self._ollama_available and self._backend_name == "ollama"
+        if self._local_available and not ollama_main:
+            main = self._main_chat_model(allowed)
+            if main:
+                return (self._backend, main, "local-fallback"), why
+        if self._ollama_available:
+            other = listed.pick(self._local_model, allowed)
+            return ((self._ollama_backend, other, "ollama-howard") if other else None), why
+        if self._local_available:           # it lists no model: its own error says so
+            return (self._backend, self._local_model, "local-fallback"), why
+        return None, why
+
+    def _main_chat_model(self, allowed) -> Optional[str]:
+        """The main local server's model that can stand in for Howard's, when it lists any."""
+        def can_chat(name) -> bool:
+            return (isinstance(name, str) and not name.startswith("moa:") and not howard_model.cloud_name(name)
+                    and not howard_model.embedding_only({"name": name}) and allowed(name))
+
+        served = getattr(self, "_served_models", None) or set()
+        if not served and not getattr(self, "_detected_model", None):
+            return None
+        return next((name for name in (self._local_model, *sorted(served)) if can_chat(name)), None)
+
+    def _select_howard_backend(self) -> tuple[LLMBackend, str, str]:
+        """Howard's backend, model and route, or a refusal."""
+        chosen, why = self._howard_choice()
+        if chosen is not None:
+            return chosen
+        if self._ollama_available:          # the server is up; the reply alone says it is not
+            self._say(howard_model.note(self._howard_model, why, None))
         # NON-NEGOTIABLE (MOONSHOT §5.1): Howard is LOCAL_ONLY — the digital twin's
         # archive never leaves the machine. No cloud fallback; fail closed.
         raise LocalBackendUnavailableError(
-            "No local backend available for howard (strict-local) — "
+            "No local model available for howard (strict-local) — "
             "start Ollama or LM Studio; cloud fallback is forbidden"
         )
+
+    def howard_note(self) -> str:
+        """What to tell the owner under Howard's answer: "" while his own model writes it."""
+        chosen, why = self._howard_choice()
+        return howard_model.note(self._howard_model, why, chosen[1]) if chosen is not None and why else ""
+
+    def _say_howard_note(self, model: str) -> None:
+        """Put the note beside the reply, unless a job's own pin chose *model*."""
+        from .job_selection import pinned
+
+        chosen, why = self._howard_choice()
+        if chosen is not None and why and chosen[1] == model and not pinned():
+            self._say(howard_model.note(self._howard_model, why, model))
+
+    def _say(self, text: str) -> None:
+        from agents.core.turn_notices import record_turn_notice
+
+        record_turn_notice("howard_model", text)
+        if text != getattr(self, "_howard_logged", ""):     # once per state, not once per message
+            self._howard_logged = text
+            logger.warning("%s", text)
+
+    def ollama_default_model(self) -> str:
+        """The model a caller that names Ollama and no model gets: Howard's when it is
+        installed, else another chat model Ollama has on this machine."""
+        listed = getattr(self, "_ollama_installed", None)
+        wanted = getattr(self, "_howard_model", None) or HOWARD_OLLAMA_MODEL
+        if not howard_model.cloud_name(wanted) and (listed is None or listed.holds(wanted)):
+            return wanted
+        other = (listed or howard_model.Installed()).pick(self._local_model, lambda _name: True)
+        if other is None:
+            raise LocalBackendUnavailableError("Ollama has no local model that can chat")
+        return other
 
     def set_cloud_fallback_mode(self, mode) -> None:
         """Live update from /admin → llm.cloud_fallback (settings watcher, ≤30s)."""
@@ -1240,12 +1345,15 @@ class HybridRouter(LLMRouter):
         self._local_model = model
 
     def get_howard_model(self) -> str:
-        return HOWARD_OLLAMA_MODEL if self._ollama_available else HOWARD_FALLBACK_MODEL
+        """The model that answers as Howard now (not always the one the owner chose)."""
+        chosen, _why = self._howard_choice()
+        return chosen[1] if chosen is not None else HOWARD_FALLBACK_MODEL
 
     def get_model(self, agent_id: str) -> str:
         """Return the appropriate model name for this agent."""
         if agent_id == "howard":
-            return HOWARD_OLLAMA_MODEL if self._ollama_available else self._local_model
+            chosen, _why = self._howard_choice()
+            return chosen[1] if chosen is not None else self._local_model
         if agent_id in CLAUDE_AGENTS and self._claude_available and not cloud_spend.refusal(self):
             return self._claude_model
         if agent_id in DEEP_THINK_AGENTS and self._local_available:

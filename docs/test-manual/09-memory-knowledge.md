@@ -126,25 +126,23 @@ is hard-coded, a "recall" that is hash noise, a cost that is invented, a "live" 
 - **Surface:** chat · **Tier:** user · **Auto:** ❌ (routing table is tested, the backend split is not)
 - **Why it matters:** run 1's R9. The *mechanism* is now pinned: the literal word **"remember"** is a
   `W_STRONG` keyword for the **howard** intent (`agents/core/router.py:124`), so `Remember: …` is routed to
-  Howard; `_select_howard_backend` (`agents/core/llm/hybrid_router.py:497-509`) prefers the **Ollama**
-  backend whenever `/api/tags` answered at boot, with the model **`howard-lora-qwen-14b`**
-  (`agents/core/llm/model_config.py:19`) — a fine-tune that a normal install has never pulled. It falls back
-  to LM Studio **only when Ollama is unreachable**, so "Ollama installed but that model missing" is the exact
-  failure. `Note for later: …` has no howard keyword, so it takes the normal LM Studio path.
+  Howard; `HybridRouter._howard_choice` prefers the **Ollama** model named by `llm.howard_model`, by default
+  **`howard-lora-qwen-14b`** — a fine-tune that a normal install has never pulled. "Ollama installed but that
+  model missing" used to be the exact failure; now another installed local model answers and a note says so.
+  `Note for later: …` has no howard keyword, so it takes the normal LM Studio path.
 - **Prereq:** LM Studio up with a chat model. Run the case **three times**, in these three states.
 - **Steps:** For each state: send `Remember: my espresso grind is 14 clicks.` and
   `Reține: măcinișul meu de espresso e 14 clickuri.`, then `Note for later: espresso grind 14 clicks.` and
   `Notează pentru mai târziu: măciniș espresso 14 clickuri.`
   - **State A — Ollama not running at all:** `curl -s localhost:11434/api/tags` must fail. Restart Nerva.
   - **State B — Ollama running, `howard-lora-qwen-14b` NOT pulled:** `ollama list` must not contain it. Restart Nerva.
-  - **State C — Ollama running with the model pulled** (or a model you do have copied to that name: `ollama cp <model> howard-lora-qwen-14b`).
-- **Expected:** A → all four succeed via `local-fallback`; `GET /status` `llm_backend` has **no**
-  `ollama-howard` component. B → the two `Remember:` prompts fail with the honest
-  `⚠️ The local Ollama model hit an error and couldn't answer. Check the Ollama server and try again.`
-  (`agents/core/llm/base.py:87`) while `Note for later:` works — **R9 reproduced**. C → all four succeed and
+  - **State C — Ollama running with the model pulled** (or a model you do have, chosen for Howard on `/admin`).
+- **Expected:** A → all four succeed via `local-fallback`, and the two `Remember:` replies carry the note that
+  Ollama was not running; `GET /status` `llm_backend` has **no** `ollama-howard` component. B → all four
+  succeed; the two `Remember:` replies carry the note that `howard-lora-qwen-14b` is not installed and name the
+  model that answered. C → all four succeed without a note and
   `GET /api/agents/howard/history` (**open** tier) shows route `ollama-howard`.
-- **Also acceptable (honest degradation):** the state-B error text above — it *is* a PASS under the golden
-  rule. What is **not** acceptable is the second required service being invisible.
+- **Also acceptable (honest degradation):** none in state B — an Ollama error there is R9 again.
 - **FAIL if:** in state B the reply *invents* a stored fact ("Noted, sir — 14 clicks saved to memory") without
   a real write → **BLOCKER**. If R9 reproduces and neither onboarding
   (`GET /api/onboarding/command-center` / `GET /api/onboarding/wizard`, both **user** tier), the

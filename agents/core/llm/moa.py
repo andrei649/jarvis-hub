@@ -338,7 +338,7 @@ def resolve_member_spec(router: Any, spec: str) -> tuple[LLMBackend, str, str]:
         ollama = getattr(router, "_ollama_backend", None)
         if not getattr(router, "_ollama_available", False) or ollama is None:
             raise LocalBackendUnavailableError(f"Ollama backend is unavailable for MoA member '{s}'")
-        return ollama, (explicit or router.get_howard_model()), "local-ollama"
+        return ollama, (explicit or router.ollama_default_model()), "local-ollama"
 
     if low.startswith(("lm-studio:", "local:")):
         explicit = s.split(":", 1)[1].strip()

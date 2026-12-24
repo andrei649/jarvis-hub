@@ -1425,6 +1425,8 @@ class Agent:
                 raise RouteRefused()
             prompt = prepared.prompt
         else:
+            from .llm.howard_model import refresh_for
+            await refresh_for(self.llm_router, [self.id])
             prompt = self.build_prompt(text, context)
 
         try:

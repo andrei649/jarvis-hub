@@ -27,7 +27,9 @@ from core.llm.hybrid_router import (
     FLASH_MAX_TOKENS,
 )
 from core.llm.base import LLMBackend
+from core.llm.howard_model import Installed
 from core.llm.job_selection import SelectionError, selection_scope
+from agents.core.turn_notices import open_turn_notices, reset_turn_notices
 
 
 class FakeBackend(LLMBackend):
@@ -883,6 +885,86 @@ def test_howard_strict_local_never_cloud():
     router._gemini_backend = FakeBackend()
     with pytest.raises(LocalBackendUnavailableError, match="strict-local"):
         router.select_backend("howard", "hello")
+
+
+def _howard_router(*installed, model="howard-lora-qwen-14b"):
+    """A router whose Ollama lists *installed*, with a cloud ready that Howard must not use."""
+    router = HybridRouter(gemini_api_key="test")
+    router._cloud_available = True
+    router._gemini_backend = FakeBackend()
+    router._ollama_available = True
+    router._ollama_backend = FakeBackend()
+    router._backend_name = "ollama"
+    router._backend, router._local_available = FakeBackend(), True
+    router._howard_model, router._local_model = model, "gemma3:12b"
+    router._ollama_installed = Installed.from_rows({"name": name} for name in installed)
+    return router
+
+
+def _howard_answer(router):
+    """(backend, model, route) of one Howard turn, and the notes the owner sees under it."""
+    notices, token = open_turn_notices()
+    try:
+        return router.select_backend("howard", "hello"), [notice["text"] for notice in notices]
+    finally:
+        reset_turn_notices(token)
+
+
+def test_howard_uses_an_installed_local_model_and_says_so_when_ollama_does_not_have_his():
+    router = _howard_router("qwen3:8b", "gemma3:12b")
+    (backend, model, route), (note,) = _howard_answer(router)
+    assert (backend, model, route) == (router._ollama_backend, "gemma3:12b", "ollama-howard")
+    assert "howard-lora-qwen-14b is not installed" in note and "gemma3:12b" in note
+    # What the rest of the hub reports as Howard's model is the one that answers.
+    assert router.get_model("howard") == router.get_howard_model() == "gemma3:12b"
+
+
+@pytest.mark.parametrize("chosen, listed", [
+    ("jarvis-agentic", "jarvis-agentic:latest"), ("Qwen3:8B", "qwen3:8b"),
+    ("hf.co/team/howard:Q4_K_M", "hf.co/team/howard:q4_k_m")])
+def test_howard_keeps_the_chosen_model_however_ollama_spells_it(chosen, listed):
+    (_backend, model, _route), notes = _howard_answer(_howard_router("gemma3:12b", listed, model=chosen))
+    assert model == chosen and notes == []
+
+
+def test_howard_does_not_take_another_tag_for_his_model():
+    (_backend, model, _route), notes = _howard_answer(_howard_router("qwen3:4b", model="qwen3:8b"))
+    assert model == "qwen3:4b" and len(notes) == 1
+
+
+def test_howard_takes_the_default_model_of_lm_studio_before_another_one_of_ollama():
+    router = _howard_router("tiny:1b")
+    router._backend_name, router._served_models, router._local_model = "lm-studio", {"big-local"}, "big-local"
+    (backend, model, route), (note,) = _howard_answer(router)
+    assert (backend, model, route) == (router._backend, "big-local", "local-fallback")
+    assert "big-local" in note
+    # A caller that names Ollama still gets a model that Ollama has.
+    assert router.ollama_default_model() == "tiny:1b"
+
+
+def test_howard_says_so_when_ollama_is_not_running():
+    router = _howard_router()
+    router._ollama_available, router._ollama_installed, router._backend_name = False, None, "lm-studio"
+    (backend, model, route), (note,) = _howard_answer(router)
+    assert (backend, model, route) == (router._backend, "gemma3:12b", "local-fallback")
+    assert "Ollama was not running" in note and "Start Ollama" in note
+
+
+@pytest.mark.parametrize("model", ["gpt-oss:120b-cloud", "kimi-k2:cloud"])
+def test_howard_never_uses_a_cloud_model_of_ollama_even_a_stored_one(model):
+    router = _howard_router("gemma3:12b", model, model=model)
+    (_backend, used, _route), (note,) = _howard_answer(router)
+    assert used == "gemma3:12b" and "cloud, which Howard never uses" in note
+    router._ollama_installed = None            # the list could not be read: still not that one
+    with pytest.raises(LocalBackendUnavailableError):
+        router.select_backend("howard", "hello")
+
+
+def test_howard_passes_over_models_that_cannot_chat_or_are_not_approved(monkeypatch):
+    router = _howard_router("nomic-embed-text:latest", "qwen3:8b", "phi4:14b")
+    assert _howard_answer(router)[0][1] == "qwen3:8b"
+    monkeypatch.setattr(router, "approved_models", lambda agent: ["phi4:14b"])
+    assert _howard_answer(router)[0][1] == "phi4:14b"
 
 
 def test_cloud_fallback_never_keeps_oversize_local():

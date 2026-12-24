@@ -295,6 +295,40 @@ function ModelPickerRow({ label, value }) {
   );
 }
 
+/* ── Howard's own model (llm.howard_model) ──────────────────────
+ * Picks among the models Ollama has on this machine: no cloud and no embedding model.
+ * Saved with the rest of the page (the dirty/Save flow). A saved model that is not
+ * installed stays selected and is marked; without a list, the name can be typed. */
+function HowardModelRow({ label, value, onChange }) {
+  const [models, setModels] = useState(null);   // null = loading, false = Ollama gave no list
+  useEffect(() => {
+    afetch('/api/models/local')
+      .then(r => (r.ok ? r.json() : Promise.reject()))
+      .then(d => {
+        const known = (d.providers || []).some(p => p.name === 'ollama' && p.catalog_state === 'known');
+        setModels(known ? (d.models || [])
+          .filter(m => m.provider === 'ollama' && m.available === true && !m.cloud && !m.embedding)
+          .map(m => m.id) : false);
+      })
+      .catch(() => setModels(false));
+  }, []);
+  if (!models) {
+    return h('div', null,
+      h(InputRow, { label, value, onChange }),
+      models === false && h('div', { style: { padding: '4px 12px 0 12px', fontSize: 10, color: 'var(--text-dim)' } },
+        'Ollama nu răspunde: lista modelelor instalate nu e disponibilă'));
+  }
+  const tagged = (m) => (String(m).split('/').pop().includes(':') ? String(m) : `${m}:latest`).toLowerCase();
+  const saved = models.find(m => tagged(m) === tagged(value || ''));
+  return h('div', { className: 'admin-row' },
+    h('div', { className: 'admin-row-label' }, label),
+    h('div', { className: 'admin-row-control' },
+      h('select', { className: 'admin-select', 'aria-label': label, value: saved || value || '', onChange: e => onChange(e.target.value) },
+        !saved && h('option', { key: 'saved', value: value || '' }, `${value || '—'} · neinstalat`),
+        models.map(m => h('option', { key: m, value: m }, m)))),
+  );
+}
+
 /* ── Live LM Studio controller status card ───────────────────────
  * Fetches /api/llm/status on mount and shows the live controller state:
  * the kill-switch (enabled?), whether the server is online, and the active
@@ -340,6 +374,9 @@ function LMStudioStatusRow({ label }) {
 
 function renderRow(s, i, onUpdate, onAction) {
   const update = (val) => onUpdate(s.key, val);
+  if (s.key === 'llm.howard_model' || s.key === 'howard_model') {
+    return h(HowardModelRow,{key:i,label:s.label,value:s.value,onChange:update});
+  }
   switch (s.kind) {
     case 'toggle': return h(ToggleRow,{key:i,label:s.label,value:!!s.value,onChange:update});
     case 'select': return h(SelectRow,{key:i,label:s.label,value:s.value,onChange:update,opts:s.opts});
@@ -360,6 +397,7 @@ const FRIENDLY_NAMES = {
   lm_studio_url: "Adresă URL server LM Studio",
   ollama_url: "Adresă URL server Ollama local",
   default_model: "Model lingvistic implicit",
+  howard_model: "Modelul lui Howard (Ollama, doar pe acest computer)",
   temperature: "Creativitate model (Temperatură)",
   max_tokens: "Lungime maximă răspuns (0 = automat: folosește tot contextul modelului)",
   cloud_fallback: "Regim backup în Cloud",
@@ -462,7 +500,7 @@ function GlobalConfigPage({ settings, dirty, onUpdate, onSave }) {
     {
       title: "🤖 Modele Lingvistice & AI (LLM)",
       desc: "Configurarea motoarelor LLM locale (LM Studio / Ollama) și a fallback-urilor inteligente în Cloud.",
-      keys: ["llm.backend_type", "llm.lm_studio_url", "llm.ollama_url", "llm.default_model", "llm.temperature", "llm.max_tokens", "llm.cloud_fallback", "llm.gemini_model", "llm.hybrid_local_max", "llm.hybrid_flash_max", "llm.control_enabled", "llm.chat_control"]
+      keys: ["llm.backend_type", "llm.lm_studio_url", "llm.ollama_url", "llm.default_model", "llm.howard_model", "llm.temperature", "llm.max_tokens", "llm.cloud_fallback", "llm.gemini_model", "llm.hybrid_local_max", "llm.hybrid_flash_max", "llm.control_enabled", "llm.chat_control"]
     },
     {
       title: "🔒 Securitate & Sandbox Protejat",

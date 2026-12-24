@@ -159,7 +159,7 @@ async def test_the_hub_uses_the_new_model_after_the_runbooks_settings(store, oll
         monkeypatch.delenv(name, raising=False)
     settings_db.put_category("llm", {"ollama_url": ollama})
     commands = [command for command in _commands("H12.14") if " config set " in command]
-    assert len(commands) == 3
+    assert len(commands) == 4
     for command in commands:
         out, err = io.StringIO(), io.StringIO()
         argv = _args(command, maxTokens="16384")
@@ -173,14 +173,11 @@ async def test_the_hub_uses_the_new_model_after_the_runbooks_settings(store, oll
         assert router.active_model == "jarvis-agentic:latest"
         assert router._local_model == "jarvis-agentic:latest"
         assert router._backend.num_ctx == 16384
+        # Howard's own setting: he answers with the new model, and there is nothing to note.
+        assert router.select_backend("howard", "hi")[1:] == ("jarvis-agentic:latest", "ollama-howard")
+        assert router.howard_note() == ""
     finally:
         await router.aclose()
-
-
-def test_howard_gets_the_model_name_he_asks_for():
-    from agents.core.llm.model_config import HOWARD_OLLAMA_MODEL
-
-    assert _args(_one("H12.14", "ollama cp")) == ["ollama", "cp", "jarvis-agentic", HOWARD_OLLAMA_MODEL]
 
 
 # ── the data and the training ────────────────────────────────────────────────

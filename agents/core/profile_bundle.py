@@ -248,7 +248,7 @@ _CONSENT = frozenset().union(
 
 _MACHINE = frozenset().union(
     _names("sessions", "stall_channel"),
-    _names("llm", "backend_type lm_studio_url ollama_url default_model auxiliary_models local_fallbacks "
+    _names("llm", "backend_type lm_studio_url ollama_url default_model howard_model auxiliary_models local_fallbacks "
                   "gemini_model claude_model ollama_num_ctx gemini_effort_declarations compatible_provider "
                   "compatible_model compatible_prompt_cache_key compatible_reasoning_enabled "
                   "compatible_effort_declarations vision_model_capabilities reasoning_effort_overrides "

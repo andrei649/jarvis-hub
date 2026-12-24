@@ -200,6 +200,11 @@ PROMPT_SCOPE_ALLOWLIST: dict[tuple[str, str], str] = {
     ("agents/core/llm/hybrid_router.py", "HybridRouter.detect"):
         "calls the inherited LLMRouter._check on its own ollama_url + /api/tags (availability); "
         "header-less GET, no prompt",
+    ("agents/core/llm/howard_model.py", "read_installed"):
+        "header-less GET /api/tags on the configured Ollama server (default loopback) for the "
+        "names of its installed models; no prompt, image or credential",
+    ("agents/core/llm/hybrid_router.py", "HybridRouter.refresh_howard_models"):
+        "hands read_installed the router's own ollama_url; model names back, no prompt",
     ("agents/core/llm/providers/packages.py", "ProviderPackageStore.authorize_native_egress"):
         "calls transport._check(request), the admitted native transport's own request check, not "
         "LLMRouter._check: private send-through methods are matched by name and the name is shared",
