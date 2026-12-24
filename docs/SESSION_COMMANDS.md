@@ -169,14 +169,22 @@ the same second get `-2`, `-3` … at the end of the name.
   the chat is still yours is checked again before every wakeup, exactly as for a message
   you type (the owner ids, the pairing, a running adapter); if it is not, the loop pauses
   and nothing is sent there, not even the pause notice (it is in the conversation and the
-  audit log). `/loop` is refused in a group.
+  audit log).
 - The loop is saved with the conversation, so it continues after a restart, and it moves
   with the conversation to a new session id (`/undo`, `/new`, `/reset`, a chat's rollover;
   a chat's rollover moves only a loop set from that chat). A wakeup holds the conversation
   for its whole run, so a change waits for it, and a wakeup counts as activity in its chat,
   so a chat a loop is still talking in does not roll over for being idle.
-- Wakeup answers appear in the conversation (the HUD chat, `/recap`). On Telegram each
-  answer is also sent to the chat the loop was set from.
+- **Where the answer goes.** It is saved in the conversation the loop was set in, and the wakeup
+  reads that conversation's history, also after a restart. On Telegram the answer is also sent to
+  the chat it was set from, and to the same topic when that chat has topics. For a desktop chat,
+  **Background work** marks the conversation as unread in every open window; `nerva chat` shows it with
+  `/recap`. The same mark, as **review**, tells you in the app about an answer Telegram did not take, a
+  failed wakeup and a pause no chat was told about.
+- Telegram, the desktop chat and the terminal are the places a loop can be set from. A voice turn is not
+  confirmed as the owner's, so it cannot set one. In a group a loop would post with your authority where
+  others read, so it is refused there: send `/loop` in your direct chat with Nerva.
+- If the conversation was deleted or cannot be opened, the loop pauses; it never continues in an empty one.
 
 ## /btw — a side question about this conversation
 

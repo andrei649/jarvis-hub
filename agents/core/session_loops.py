@@ -33,7 +33,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import time
+from dataclasses import replace
 from typing import Any
 
 from .llm import local_turn
@@ -65,12 +67,28 @@ def _loops():
 
 
 def _route_of(principal: Any) -> dict[str, str]:
+    """Where a conversation answers. A topic is named only when there is one, so a route
+    saved before topics were kept still reads the same."""
+    topic = str(getattr(principal, "thread", "") or "")
     return {
         "channel": str(getattr(principal, "channel", "") or ""),
         "chat": str(getattr(principal, "chat", "") or ""),
         "sender": str(getattr(principal, "sender", "") or ""),
         "scope": str(getattr(principal, "scope", "") or "dm"),
+        **({"topic": topic} if topic else {}),
     }
+
+
+def _address(route: dict) -> dict[str, Any]:
+    """The send arguments that reach *route*'s chat, and its topic. ``ValueError`` when the
+    topic cannot be read: the general chat is another conversation, never a substitute."""
+    place = {"chat_id": route["chat"]} if route.get("chat") else {}
+    if "topic" in route:
+        topic = route["topic"]
+        if not isinstance(topic, str) or not re.fullmatch(r"[1-9][0-9]{0,15}", topic) or not place:
+            raise ValueError("unreadable topic")
+        place["message_thread_id"] = int(topic)
+    return place
 
 
 _BUDGET_PREFIX = "loopbudget:"
@@ -172,7 +190,9 @@ def _audit(orch: Any, action: str, why: str) -> None:
 def _session_busy(orch: Any, session_id: str, route: dict | None = None, *,
                   include_session: bool = True) -> bool:
     """A turn holds this conversation: its session, or (for a chat channel) the chat's
-    route, whose lease a channel turn takes before it picks the live session."""
+    route, whose lease a channel turn takes before it picks the live session. Without
+    *include_session* the caller holds the session itself, which is also the route's own
+    key until the chat's first new conversation."""
     rows = getattr(orch, "turn_holders", None)
     try:
         holders = rows() if callable(rows) else []
@@ -180,7 +200,7 @@ def _session_busy(orch: Any, session_id: str, route: dict | None = None, *,
         return True
     keys = {session_id} if include_session else set()
     base = _route_base(route)
-    if base:
+    if base and (include_session or base != session_id):
         keys.add(base)
     return any(str(row.get("session_id")) in keys for row in holders)
 
@@ -192,8 +212,11 @@ def _route_base(route: dict | None) -> str | None:
     try:
         from .channels.session import SessionSource, build_session_key
 
+        thread = route.get("chat") or None
+        if route.get("topic"):
+            thread = f"{thread}:topic:{route['topic']}"     # as Orchestrator._channel_handler_admitted
         return build_session_key(SessionSource(channel=route["channel"], sender=route.get("sender") or None,
-                                               thread_id=route.get("chat") or None))
+                                               thread_id=thread))
     except Exception:  # noqa: BLE001
         return None
 
@@ -303,7 +326,7 @@ _SESSION_SURFACES = frozenset({"", "web", "cli", "loop", "voice"})
 
 
 async def _deliver(orch: Any, route: dict, text: str) -> bool:
-    """Push *text* to the chat the loop was set from (Telegram) through the channel
+    """Push *text* to the chat, and topic, the loop was set from (Telegram) through the channel
     manager's own send contract, which refuses any channel it does not list. The HUD
     and the CLI read the session instead."""
     channel = str((route or {}).get("channel") or "")
@@ -313,36 +336,56 @@ async def _deliver(orch: Any, route: dict, text: str) -> bool:
     send = getattr(manager, "send", None)
     if not callable(send):
         return False
-    delivery = {"chat_id": route["chat"]} if route.get("chat") else {}
     try:
-        return bool(await send(channel, text, **delivery, voice=False, plain=True))
+        return bool(await send(channel, text, **_address(route), voice=False, plain=True))
     except Exception:  # noqa: BLE001 — a failed push never stops the loop
         logger.warning("loop reply could not be delivered on %s", channel, exc_info=True)
         return False
 
 
-async def _notify(orch: Any, session_id: str, message: str, route: dict | None = None) -> None:
+async def _tell_windows(orch: Any, session_id: str, kind: str) -> None:
+    """The unread mark of this conversation in every open app window (Background work), also
+    for a chat that was not told: ``reply`` to read, ``review`` when the owner must look."""
+    from . import session_background_store
+    from .session_continuation import current_instance
+
+    def mark() -> None:
+        cp = getattr(orch, "checkpoints", None)
+        instance = current_instance(cp, session_id)
+        if instance:
+            session_background_store.notify(cp, session_id, instance, kind)
+
+    try:
+        await asyncio.to_thread(mark)
+    except Exception:  # noqa: BLE001 — the answer itself is saved; only its mark is missing
+        logger.warning("loop notice could not be saved for %s", session_id, exc_info=True)
+
+
+async def _notify(orch: Any, session_id: str, message: str, route: dict | None = None) -> bool:
+    """Save *message* in the conversation and send it to its chat: whether the chat got it."""
     memory = getattr(orch, "memory", None)
     if not message:
-        return
+        return False
     if memory is not None:
         try:
             await memory.add_turn(session_id, "assistant", message, agent_id="commands")
         except Exception:  # noqa: BLE001
             logger.debug("loop notice not stored", exc_info=True)
-    await _deliver(orch, route or {}, message)
+    return await _deliver(orch, route or {}, message)
 
 
 async def _pause(orch: Any, session_id: str, manager: Any, reason: str, *, to_chat: bool = True) -> None:
     """Pause with the reason: noted in the session (the HUD and /recap show it), audited, and
     sent to the chat unless *to_chat* is False — a chat whose owner is no longer confirmed
-    is told nothing."""
+    is told nothing. What no chat was told is marked for review in the app."""
     route = dict(getattr(manager.state, "route", {}) or {}) if to_chat else {}
     state = await asyncio.to_thread(manager.pause, reason)
     if state is not None:
         _audit(orch, "loop.paused", f"session {session_id}: {reason}")
-        await _notify(orch, session_id, f"⏸ Loop paused — {reason}. /loop resume continues it, /loop stop ends it.",
-                      route)
+        told = await _notify(
+            orch, session_id, f"⏸ Loop paused — {reason}. /loop resume continues it, /loop stop ends it.", route)
+        if not told:
+            await _tell_windows(orch, session_id, "review")
 
 
 async def run_tick(orch: Any, session_id: str, *, now: float | None = None) -> dict:
@@ -392,6 +435,10 @@ async def _run_tick_held(orch: Any, session_id: str, *, now: float | None = None
     if principal is None:
         await _pause(orch, session_id, manager, refused, to_chat=False)
         return {"ran": False, "why": "owner", "reason": refused}
+    unavailable = await _open_conversation(orch, session_id)
+    if unavailable:
+        await _pause(orch, session_id, manager, unavailable)
+        return {"ran": False, "why": "conversation", "reason": unavailable}
     message = await asyncio.to_thread(manager.fire_tick)
     if not message:
         return {"ran": False, "why": "not_due"}
@@ -410,10 +457,12 @@ async def _run_tick_held(orch: Any, session_id: str, *, now: float | None = None
     except Exception:
         logger.warning("loop tick for %s failed; it counts, and the loop goes on", session_id, exc_info=True)
         await asyncio.to_thread(_release_tick, manager)
+        await _tell_windows(orch, session_id, "review")
         return {"ran": False, "why": "turn_failed"}
     finally:
         reset_turn_principal(token)
     reply = str(reply or "")
+    from .channels.outbound_safety import is_silence
     from .orchestrator import is_failed_turn_reply
 
     failed = is_failed_turn_reply(None, reply)
@@ -425,6 +474,11 @@ async def _run_tick_held(orch: Any, session_id: str, *, now: float | None = None
                 "message": "", "delivered": False}
     delivered = await _deliver(orch, route, reply) if not failed else False
     _touch_route(orch, route)
+    if not delivered and not is_silence(reply):
+        # The page and the terminal read the conversation; a chat that did not get the answer
+        # is the owner's to look at.
+        await _tell_windows(orch, session_id,
+                            "reply" if not failed and route["channel"] in _SESSION_SURFACES else "review")
     until = str(getattr(manager.state, "until", "") or "")
     # As Hermes: a loop whose prompt is a slash command is not judged on the command's
     # output (no LOOP_COMPLETE, no --until verdict, no digest); the caps still apply.
@@ -451,6 +505,27 @@ async def _run_tick_held(orch: Any, session_id: str, *, now: float | None = None
         _audit(orch, f"loop.{result.get('status')}", f"session {session_id}: {result.get('reason')}")
     return {"ran": True, "status": result.get("status"), "stopped": bool(result.get("stopped")),
             "reason": result.get("reason"), "message": result.get("message", ""), "delivered": delivered}
+
+
+async def _open_conversation(orch: Any, session_id: str) -> str:
+    """Load the loop's saved conversation when it is not open, as after a restart: a wakeup
+    that ran without it would answer with no history and save that over the transcript.
+    "" when it is ready, else why the loop cannot go on in it."""
+    if getattr(getattr(orch, "checkpoints", None), "_conn", None) is None:
+        return ""       # no saved conversations on this hub
+    if session_id in orch.memory.conversation.sessions:
+        return ""
+    from .memory.manager import RewindRefused
+    from .session_continuation import ContinuationRefused, prepare_session
+
+    try:
+        async with orch.memory._lock:
+            orch.memory._ensure_rewind_ready(session_id, activate=False)
+        await prepare_session(orch, session_id)
+    except (ContinuationRefused, RewindRefused, OSError):
+        logger.warning("loop conversation %s could not be opened", session_id, exc_info=True)
+        return "its conversation was deleted or could not be opened"
+    return ""
 
 
 def _touch_route(orch: Any, route: dict) -> None:
@@ -496,6 +571,10 @@ def _tick_principal(orch: Any, route: dict):
     scope = str(route.get("scope") or "dm")
     if scope != "dm":
         return None, "a loop runs only in a direct conversation with the owner"
+    try:
+        _address(route)
+    except ValueError:
+        return None, f"the topic on {channel} it was set in could not be read"
     if channel in _LOCAL_OWNER_SURFACES:
         return Principal(channel=channel, sender=route.get("sender") or None, admin=True,
                          chat=route.get("chat") or None, scope="dm"), None
@@ -509,7 +588,7 @@ def _tick_principal(orch: Any, route: dict):
         principal = None
     if principal is None or getattr(principal, "admin", False) is not True:
         return None, f"the sender on {channel} is no longer confirmed as the owner"
-    return principal, None
+    return (replace(principal, thread=route["topic"]) if route.get("topic") else principal), None
 
 
 async def scan(orch: Any, *, now: float | None = None) -> list[dict]:

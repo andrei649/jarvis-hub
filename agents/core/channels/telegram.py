@@ -1190,8 +1190,20 @@ class TelegramChannel(ChannelAdapter):
             await self.send("\n".join(lines), chat_id=cid, voice=False, plain=True)
         return delivered_all
 
-    async def send_file(self, cid, item: "media_delivery.DeliverableFile") -> bool:
-        """Post one checked file: a photo, a voice note for audio, a video, else a document."""
+    async def send_file(self, cid, item: "media_delivery.DeliverableFile", *,
+                        message_thread_id: Optional[int] = None) -> bool:
+        """Post one checked file: a photo, a voice note for audio, a video, else a document.
+        *message_thread_id* names the topic when no turn of that chat is running."""
+        if message_thread_id is not None:
+            if type(message_thread_id) is not int or message_thread_id <= 0:
+                return False
+            scope = _TurnScope(self, cid, message_thread_id)
+            token = _TOPIC_REPLY.set(scope)
+            try:
+                return await self.send_file(cid, item)
+            finally:
+                scope.running = False
+                _TOPIC_REPLY.reset(token)
         return await turn_answers.reported(self.channel_id, cid, f"[file: {item.name}]",
                                            lambda: self._post_file(cid, item))
 

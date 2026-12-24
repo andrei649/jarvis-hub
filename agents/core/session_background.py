@@ -280,7 +280,8 @@ async def _tell_ended(orch):
         if not old and not _may_tell(orch, task["route"]):
             continue
         if await asyncio.to_thread(store.settle_telling, cp, sid, instance, task["revision"]) and not old:
-            chats.setdefault(task["route"]["chat"], (task["route"], []))[1].append(task)
+            place = (task["route"]["chat"], task["route"].get("topic"))
+            chats.setdefault(place, (task["route"], []))[1].append(task)
     for route, tasks in chats.values():
         lines = [f"A background task did not finish ({task['status']}). {task['reason']}" for task in tasks]
         await _deliver(orch, route, "\n".join([*lines, "It will not run again by itself. Start another with /bg <instruction>."]))

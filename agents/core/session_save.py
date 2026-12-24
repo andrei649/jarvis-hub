@@ -75,7 +75,8 @@ async def _attach(orch, principal, raw: bytes, done: dict) -> bool | None:
         return None
     try:
         file = DeliverableFile(Path(done["path"]).name, raw, "application/json", done["sha256"])
-        return bool(await adapter.send_file(int(principal.chat), file))
+        topic = {"message_thread_id": int(principal.thread)} if principal.thread else {}
+        return bool(await adapter.send_file(int(principal.chat), file, **topic))
     except Exception:
         logger.warning("a saved conversation could not be attached", exc_info=True)
         return False
@@ -87,8 +88,10 @@ async def _attach(orch, principal, raw: bytes, done: dict) -> bool | None:
 def _card(payload: dict) -> dict:
     """What the approval shows: which conversation, where the file goes and who gets it."""
     chat = payload["route"]
+    topic = f", topic {chat['topic']}" if chat and chat.get("topic") else ""
     return {"conversation": payload["session_id"], "folder": payload["path"],
-            "attached_to": f"{chat['channel']} chat {chat['chat']}" if chat else "nobody; the file stays on the hub",
+            "attached_to": (f"{chat['channel']} chat {chat['chat']}{topic}" if chat
+                            else "nobody; the file stays on the hub"),
             "contents": "The conversation as it stands when you approve, with known secrets redacted."}
 
 
