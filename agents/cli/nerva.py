@@ -786,6 +786,7 @@ def build_parser() -> argparse.ArgumentParser:
     catalog.add_argument("--category", "-c", default="", help="only this category (mlops, creative, ...)")
     catalog.add_argument("--kind", choices=("instruction", "upstream_only", "excluded"), default="",
                          help="instruction (installable), upstream_only (carries code) or excluded")
+    catalog.add_argument("--recommended", action="store_true", help="only what Nerva recommends (H337)")
     catalog.add_argument("--limit", "-n", type=int, default=100, help="at most this many rows (1-100)")
     catalog.add_argument("--json", action="store_true")
     catalog_verbs = catalog.add_subparsers(dest="catalog_action", required=False, metavar="action")
@@ -5846,8 +5847,8 @@ def _skill_catalog(ns: argparse.Namespace, ctx: Context) -> int:
         ctx.err.write(f"the Hermes catalog is unavailable on the hub: {_plain(catalog.get('error'), 300)}\n")
         return EXIT_FAILED
     rows = catalog.get("skills") if isinstance(catalog.get("skills"), list) else []
-    shown, matched = hermes_catalog.browse(rows, search=ns.search, category=ns.category, kind=ns.kind,
-                                           limit=ns.limit)
+    shown, matched = hermes_catalog.browse(rows, search=ns.search, category=ns.category, kind=ns.kind, limit=ns.limit,
+                                           decided=hermes_catalog.RECOMMENDED if ns.recommended else "")
     if ns.json:
         ctx.dump({"commit": catalog.get("commit"), "counts": catalog.get("counts"), "matched": matched,
                   "shown": len(shown), "truncated": matched > len(shown), "skills": shown})
@@ -5859,11 +5860,13 @@ def _skill_catalog(ns: argparse.Namespace, ctx: Context) -> int:
             f"{_count_value(counts.get('excluded')) or 0} excluded")
     for row in shown:
         kind = row.get("kind")
-        mark = ("installed" if row.get("installed_commit") else "install") if kind == "instruction" \
-            else ("code" if kind == "upstream_only" else "excluded")
+        mark = "code" if kind == "upstream_only" else "excluded" if row.get("installable") is False \
+            else "installed" if row.get("installed_commit") else "install"
         where = f"{row.get('category')}/{row.get('slug')}" if row.get("category") else row.get("slug")
         line = f"  {mark:<9} {_plain(where, 70):<40} {_plain(row.get('description'), 90)}"
         ctx.say(line.rstrip())
+        if row.get("why"):
+            ctx.say(f"            {'recommended: ' if row.get('decision') == 'recommended' else ''}{_plain(row['why'], 160)}")
         needs = [str(k) for k in row.get("required_env") or []]
         if needs:
             ctx.say(f"            needs {_plain(', '.join(needs), 160)}")

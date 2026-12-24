@@ -117,10 +117,11 @@ async def pinned_hermes_catalog():
         pin = _load_hermes_pin()
     except SkillImportError:
         return JSONResponse({"error": "Hermes pin unavailable"}, status_code=503)
+    decided = {entry.slug: hermes_catalog.decision(entry.slug) for entry in pin.skills}
     return {"repository": pin.repository, "release_tag": pin.release_tag,
             "commit": pin.commit, "tree": pin.tree,
-            "skills": [{"slug": entry.slug, "tier": entry.tier,
-                        "reference_count": len(entry.files)} for entry in pin.skills]}
+            "skills": [{"slug": entry.slug, "tier": entry.tier, "reference_count": len(entry.files),
+                        "decision": decided[entry.slug][0], "why": decided[entry.slug][1]} for entry in pin.skills]}
 
 
 @router.post("/api/skills/optional/install", dependencies=[Depends(admin_guard)])
@@ -1054,6 +1055,9 @@ async def _import_remote(orch, source: str, skill_name: str, body: dict, *,
         entry = next((item for item in pin.skills if item.slug == slug), None)
         if entry is None:
             return JSONResponse({"ok": False, "error": f"Skill '{skill_name}' not found in hermes"}, status_code=404)
+        decided, why = hermes_catalog.decision(slug)
+        if decided == hermes_catalog.EXCLUDED and update_from is None:
+            return JSONResponse({"ok": False, "error": why, "reason": "excluded"}, status_code=422)
     else:
         if "pin" not in body:
             return JSONResponse({"error": "immutable source pin required", "reason": "missing_pin"}, status_code=422)

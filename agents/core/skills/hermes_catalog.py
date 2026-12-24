@@ -29,6 +29,11 @@ Nothing here is a second skills system:
   code (a signed marketplace package, ``marketplace.install_from_zip``) is the owner's to
   take. A skill with other non-data files (HTML, images, PDFs) is ``excluded``.
 
+Every skill of the catalog, and every one of the older pin (``hermes_pin_v2.json``), has one
+decision with its reason in ``hermes_selection.json`` (H337): ``recommended`` (fits a personal
+assistant and needs nothing more), ``available`` (the owner may want it) or ``excluded``, which
+neither the catalog nor the pinned import installs.
+
 Frontmatter is never rewritten: the SKILL.md bytes are upstream's, so a Hermes key Nerva
 does not map is still in the file (and in ``skill_view``). The index names those keys
 (``unmapped_keys``) and the environment-variable names a skill's text mentions without
@@ -306,6 +311,23 @@ def _installed_hermes(imported: list) -> dict[str, str]:
     return out
 
 
+#: Nerva's decisions about the library, in the order a listing shows them.
+DECISIONS = (RECOMMENDED, AVAILABLE, EXCLUDED) = ("recommended", "available", "excluded")
+
+
+@functools.cache
+def selection() -> dict[str, tuple[str, str]]:
+    """``{slug: (decision, why)}`` for every skill of the catalog and of the older pin (H337)."""
+    held = json.loads(Path(__file__).with_name("hermes_selection.json").read_text(encoding="utf-8"))
+    return {slug: (decision, why) for decision in DECISIONS
+            for why, slugs in held[decision].items() for slug in slugs}
+
+
+def decision(slug: str) -> tuple[str, str]:
+    """The decision about *slug* and its reason."""
+    return selection().get(slug, (AVAILABLE, ""))
+
+
 def listing(imported: list | None = None, root: Path | None = None) -> dict:
     """What the HUD shows: the catalog's counts and one row a skill (no file bytes)."""
     try:
@@ -324,12 +346,15 @@ def listing(imported: list | None = None, root: Path | None = None) -> dict:
         if item.get("kind") == KIND_UPSTREAM_ONLY:
             # What code it carries, by name: the owner sees it before taking the code path.
             row["code_files"] = [f["path"] for f in files if f.get("executable")]
-        row["installable"] = item.get("kind") == KIND_INSTRUCTION
+        row["decision"], row["why"] = decision(str(item.get("slug") or ""))
+        row["installable"] = item.get("kind") == KIND_INSTRUCTION and row["decision"] != EXCLUDED
         if item.get("kind") == KIND_INSTRUCTION and item.get("slug") in installed:
             row["installed_commit"] = installed[item["slug"]]
         rows.append(row)
+    rows.sort(key=lambda row: DECISIONS.index(row["decision"]))
     return {"available": True, "source": REQUEST_SOURCE, "repository": catalog.index.get("repository"),
-            "commit": catalog.commit, "counts": catalog.index.get("counts", {}), "skills": rows}
+            "commit": catalog.commit, "counts": catalog.index.get("counts", {}), "skills": rows,
+            "decisions": {name: sum(row["decision"] == name for row in rows) for name in DECISIONS}}
 
 
 # ── installing one (POST /skills/import with source "hermes-catalog") ────────
@@ -408,15 +433,9 @@ async def install(importer, slug: str, *, root: Path | None = None) -> tuple[boo
         catalog = load(root)
     except CatalogError as exc:
         return False, InstallRefusal("catalog_unavailable", str(exc))
-    entry = catalog.entry(clean)
-    if entry is None:
-        return False, InstallRefusal("not_found")
-    if entry.get("kind") == KIND_UPSTREAM_ONLY:
-        return False, InstallRefusal(
-            "upstream_only", "this Hermes skill carries code; the catalog installs instructions only",
-            tuple(f["path"] for f in entry.get("files") or [] if f.get("executable")))
-    if entry.get("kind") != KIND_INSTRUCTION:
-        return False, InstallRefusal("excluded", str(entry.get("reason") or ""))
+    entry, refused = _offered(catalog.entry(clean))
+    if refused is not None:
+        return False, refused
     try:
         files = verified_files(catalog, entry)
     except CatalogError as exc:
@@ -501,10 +520,10 @@ def resolve(catalog: Catalog, ident: str) -> dict | None:
     return found[0] if found else None
 
 
-def browse(rows: list, *, search: str = "", category: str = "", kind: str = "",
+def browse(rows: list, *, search: str = "", category: str = "", kind: str = "", decided: str = "",
            limit: int = BROWSE_LIMIT) -> tuple[list, int]:
     """``(shown, matched)``: the listing rows matching ``search`` (in slug, name, category,
-    description or tags, any case), ``category`` and ``kind``, at most ``limit`` of them
+    description or tags, any case), ``category``, ``kind`` and ``decided``, at most ``limit`` of them
     (clamped to 1..``BROWSE_LIMIT``, as Hermes clamps a browse page)."""
     limit = max(1, min(int(limit or BROWSE_LIMIT), BROWSE_LIMIT))
     needle = str(search or "").strip().casefold()
@@ -515,7 +534,7 @@ def browse(rows: list, *, search: str = "", category: str = "", kind: str = "",
             continue
         if cat and str(row.get("category") or "").casefold() != cat:
             continue
-        if kind and row.get("kind") != kind:
+        if (kind and row.get("kind") != kind) or (decided and row.get("decision") != decided):
             continue
         if needle:
             tags = row.get("tags") if isinstance(row.get("tags"), list) else []
@@ -526,8 +545,7 @@ def browse(rows: list, *, search: str = "", category: str = "", kind: str = "",
     return matched[:limit], len(matched)
 
 
-def _checked_entry(catalog: Catalog, ident: str) -> tuple[dict | None, InstallRefusal | None]:
-    entry = resolve(catalog, ident)
+def _offered(entry: dict | None) -> tuple[dict | None, InstallRefusal | None]:
     if entry is None:
         return None, InstallRefusal("not_found")
     if entry.get("kind") == KIND_UPSTREAM_ONLY:
@@ -536,6 +554,9 @@ def _checked_entry(catalog: Catalog, ident: str) -> tuple[dict | None, InstallRe
             tuple(f["path"] for f in entry.get("files") or [] if f.get("executable")))
     if entry.get("kind") != KIND_INSTRUCTION:
         return None, InstallRefusal("excluded", str(entry.get("reason") or ""))
+    decided, why = decision(str(entry.get("slug") or ""))
+    if decided == EXCLUDED:
+        return None, InstallRefusal("excluded", why)
     return entry, None
 
 
@@ -686,7 +707,7 @@ async def repair(importer, ident: str, *, force: bool = False, backup_dir: Path 
         catalog = load(root)
     except CatalogError as exc:
         return None, InstallRefusal("catalog_unavailable", str(exc))
-    entry, refused = _checked_entry(catalog, ident)
+    entry, refused = _offered(resolve(catalog, ident))
     if refused is not None:
         return None, refused
     try:
@@ -748,7 +769,7 @@ async def owner_install(importer, ident: str, *, repair_it: bool = False, force:
         catalog = load(root)
     except CatalogError as exc:
         return None, InstallRefusal("catalog_unavailable", str(exc))
-    entry, refused = _checked_entry(catalog, ident)
+    entry, refused = _offered(resolve(catalog, ident))
     if refused is not None:
         return None, refused
     target = Path(importer.skills_dir) / entry["slug"]

@@ -326,6 +326,26 @@ describe('SkillsImportPanel — the vendored Hermes catalog', () => {
     expect(screen.queryByRole('button', { name: 'install comfyui' })).toBeNull();
   });
 
+  it('says why a skill is recommended or not offered, and offers no install for the second', async () => {
+    const decided = { ...CATALOG, skills: [
+      { ...CATALOG.skills[0], slug: 'spike', decision: 'recommended', why: 'A way of working on code that any model can follow.' },
+      { ...CATALOG.skills[0], decision: 'available', why: 'Needs a program or an account of your own.' },
+      { ...CATALOG.skills[0], slug: 'pinggy-tunnel', decision: 'excluded', installable: false, why: 'It opens this computer to the internet.' },
+      CATALOG.skills[1]] };
+    mockRoutes(() => null, { imported: [], hermes_catalog: decided });
+    render(<SkillsImportPanel />);
+    await waitFor(() => expect(screen.getByText(/HERMES CATALOG · vendored/)).toBeTruthy());
+    const kinds = screen.getByLabelText('catalog kind');
+    expect(Array.from((kinds as HTMLSelectElement).options).map((o) => o.textContent))
+      .toEqual(['recommended (1)', 'installable (2)', 'carries code (1)', 'not offered (1)']);
+    fireEvent.change(kinds, { target: { value: 'recommended' } });
+    expect(screen.getByText('A way of working on code that any model can follow.')).toBeTruthy();
+    expect(btn('install spike').disabled).toBe(false);
+    fireEvent.change(kinds, { target: { value: 'excluded' } });
+    expect(screen.getByText('not offered: It opens this computer to the internet.')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'install pinggy-tunnel' })).toBeNull();
+  });
+
   it('imports through POST /skills/import with source hermes-catalog and no remote pin', async () => {
     const fn = mockRoutes((u, method) => {
       if (u === '/skills/import' && method === 'POST') {

@@ -1,0 +1,56 @@
+{
+ "format": "nerva-hermes-selection/1",
+ "decided": "2026-12-24",
+ "recommended": {
+  "A way of working on code that any model can follow.": [
+   "systematic-debugging", "test-driven-development", "simplify-code", "spike", "grill-me"],
+  "Everyday planning, notes and decisions, from text you already have.": [
+   "document-to-action-items", "meeting-action-items", "weekly-review-planning", "decision-questionnaire", "one-three-one-rule", "obsidian"],
+  "Keeps an eye on names or prices, on Nerva's own schedule.": ["competitor-news-monitor", "product-price-monitor"],
+  "Clearer writing.": ["humanizer"]
+ },
+ "available": {
+  "Nerva's own Email Triage skill does this.": ["email-inbox-triage"],
+  "Nerva does this itself; this is another way to do it.": [
+   "codex", "computer-use", "himalaya", "mcporter", "subagent-driven-development", "xurl", "parallel-cli", "openhue", "sdlc-review", "live-dashboard"],
+  "Needs a program or an account of your own.": [
+   "antigravity-cli", "blackbox", "claude-code", "grok", "opencode", "openhands", "box", "siyuan", "qmd", "blogwatcher", "1password", "agentmail",
+   "inference-sh-cli", "teams-meeting-pipeline", "gif-search", "docker-management", "publish-site", "property-listings"],
+  "Works on a Mac only.": ["apple-notes", "apple-reminders", "findmy"],
+  "For drawing, design, music and video. Some need extra programs.": [
+   "archify", "ascii-art", "ascii-video", "baoyu-article-illustrator", "baoyu-comic", "baoyu-infographic", "brag", "brag-slim", "claude-design",
+   "creative-ideation", "design-md", "draw-your-font", "dream-loop", "heartmula", "impeccable", "ip-as-logo", "mono-color", "popular-web-designs",
+   "sketch", "social-media-content-calendar", "songsee", "songwriting-and-ai-music", "unreal-mcp"],
+  "Its text talks about prompts, so Nerva hands it to a model as data and leaves it out of the list a model sees.": [
+   "requesting-code-review", "simple-english"],
+  "For developers: useful in some projects.": [
+   "adversarial-ux-test", "agent-merge-conflict-arbiter", "code-wiki", "codebase-inspection", "dogfood", "dynamic-workflow", "jupyter-notebook", "llm-wiki",
+   "node-inspect-debugger", "page-agent", "pr-lens", "python-debugpy", "rest-graphql-debug"],
+  "Financial models and decks in Excel and PowerPoint.": ["3-statement-model", "comps-analysis", "lbo-model", "merger-model", "pptx-author"],
+  "For training and serving models, not for a personal assistant.": [
+   "accelerate", "axolotl", "chroma", "dspy", "evaluating-llms-harness", "faiss", "flash-attention", "lambda-labs", "llama-cpp", "modal",
+   "nemo-curator", "peft", "pytorch-lightning", "saelens", "segment-anything-model", "serving-llms-vllm", "simpo", "slime", "tensorrt-llm", "torchtitan"],
+  "A special interest, not a personal assistant's work.": ["bioinformatics", "minecraft-modpack-server", "neuroskill-bci", "pokemon-player"]
+ },
+ "excluded": {
+  "It carries programs. Nerva copies text and data only, and does this itself.": [
+   "blocked-page-recovery", "comfyui", "github", "google-workspace", "grounded-citations", "microsoft-office", "stocks", "telephony", "watchers"],
+  "It carries programs. Nerva copies text and data only.": [
+   "ai-presenter-video", "anatomy", "arxiv", "ast-grep", "auteur", "canvas", "cloudflare-temporary-deploy", "darwinian-evolver", "dcf-model",
+   "drug-discovery", "evm", "excalidraw", "excel-author", "fastmcp", "fitness-nutrition", "gitnexus-explorer", "har-derived-api-client", "here-now",
+   "hyperframes", "hyperliquid", "kanban-video-orchestrator", "manim-video", "maps", "mcp-oauth-remote-gateway", "meme-generation",
+   "memento-flashcards", "oss-forensics", "p5js", "pdf", "pixel-art", "polymarket", "reddit-reading", "research-paper-writing", "rss-feeds",
+   "scrollcraft", "setup-wizard-generator", "solana", "system-atlas", "tldraw-offline", "unbroker", "youtube-content"],
+  "It holds files of a kind or size Nerva does not copy.": ["architecture-diagram", "concept-diagrams", "pretext", "pytorch-fsdp", "unsloth"],
+  "It gets around a site's or a model's protections, or searches for people.": [
+   "domain-intel", "godmode", "obliteratus", "osint-investigation", "scrapling", "sherlock", "web-pentest"],
+  "It would spend money or send messages outside Nerva's own approvals.": ["imessage", "shop", "stripe-link-cli", "stripe-projects"],
+  "It opens this computer to the internet.": ["pinggy-tunnel"],
+  "It is about running or changing Hermes, not Nerva.": [
+   "actual-setup", "hermes-agent", "hermes-agent-skill-authoring", "hermes-s6-container-supervision", "inspecting-hermes-desktop-dom"],
+  "The project no longer ships it in the version Nerva holds.": [
+   "airtable", "audiocraft-audio-generation", "clip", "duckduckgo-search", "guidance", "honcho", "huggingface-hub", "huggingface-tokenizers",
+   "instructor", "llava", "mpp-agent", "notion", "openclaw-migration", "outlines", "pinecone", "pinecone-research", "qdrant", "searxng-search",
+   "shopify", "stable-diffusion", "touchdesigner-mcp", "trl-fine-tuning", "weights-and-biases", "whisper", "yuanbao"]
+ }
+}

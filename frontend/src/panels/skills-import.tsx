@@ -380,6 +380,14 @@ export function SkillTaps({ onInstalled }: { onInstalled?: (skill: string) => vo
   );
 }
 
+/** The views of the vendored catalog: every row is in one of the last three. */
+const CATALOG_VIEWS = {
+  recommended: (r: any) => r.decision === 'recommended',
+  instruction: (r: any) => r.installable === true,
+  upstream_only: (r: any) => r.kind === 'upstream_only',
+  excluded: (r: any) => r.installable !== true && r.kind !== 'upstream_only',
+};
+
 export function SkillsImportPanel() {
   /* Imported-manifest reads use the existing user token. */
   const { d, e, loading, reload } = useApi(IMPORTED_PATH);
@@ -471,10 +479,10 @@ export function SkillsImportPanel() {
   /* The vendored Hermes catalog, only when the backend reported one (slice 3). */
   const catalog: any = loaded && d && typeof d === 'object' && (d as any).hermes_catalog
     && typeof (d as any).hermes_catalog === 'object' ? (d as any).hermes_catalog : null;
-  const [catKind, setCatKind] = useState('instruction');
+  const [catKind, setCatKind] = useState<keyof typeof CATALOG_VIEWS>('instruction');
   const [catQ, setCatQ] = useState('');
   const catRows: any[] = catalog ? arr(catalog, 'skills') : [];
-  const catShown = catRows.filter((r) => r && r.kind === catKind && (!catQ
+  const catShown = catRows.filter((r) => r && CATALOG_VIEWS[catKind](r) && (!catQ
     || [r.slug, r.category, r.description].some((v) => String(v || '').toLowerCase().includes(catQ.toLowerCase()))));
   const CAT_LIMIT = 40;
   /* H336 — the owner route; its own answer says what happened. */
@@ -651,10 +659,12 @@ export function SkillsImportPanel() {
               onChange={(ev) => setCatalogQuery(ev.target.value)} style={{ ...inpS, width: '100%', marginTop: 6 }} />
             {visibleHermes.map((row: any) => (
               <Row key={String(row.slug)}>
-                <span style={{ flex: 1 }}>{String(row.slug)}</span>
+                <span style={{ flex: 1 }}>{String(row.slug)}
+                  {row.why ? <Note>{row.decision === 'excluded' ? 'not offered: ' : ''}{String(row.why)}</Note> : null}</span>
+                {row.decision === 'recommended' ? <Tag c="var(--green)">recommended</Tag> : null}
                 <Tag>{String(row.tier)}</Tag>
                 <Tag>{Number(row.reference_count) || 0} references</Tag>
-                <button className="tool-btn" aria-label={`choose ${String(row.slug)}`}
+                <button className="tool-btn" aria-label={`choose ${String(row.slug)}`} disabled={row.decision === 'excluded'}
                   onClick={() => { setSource('hermes'); setSkill(String(row.slug)); setNote(null); }}>choose</button>
               </Row>
             ))}
@@ -696,10 +706,10 @@ export function SkillsImportPanel() {
             : (
               <>
                 <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
-                  <select aria-label="catalog kind" value={catKind} onChange={(ev) => setCatKind(ev.target.value)} style={inpS}>
-                    <option value="instruction">installable ({Number((catalog.counts || {}).instruction) || 0})</option>
-                    <option value="upstream_only">carries code ({Number((catalog.counts || {}).upstream_only) || 0})</option>
-                    <option value="excluded">excluded ({Number((catalog.counts || {}).excluded) || 0})</option>
+                  <select aria-label="catalog kind" value={catKind} onChange={(ev) => setCatKind(ev.target.value as keyof typeof CATALOG_VIEWS)} style={inpS}>
+                    {([['recommended', 'recommended'], ['instruction', 'installable'], ['upstream_only', 'carries code'],
+                      ['excluded', 'not offered']] as const).map(([view, words]) =>
+                      <option key={view} value={view}>{words} ({catRows.filter((r) => r && CATALOG_VIEWS[view](r)).length})</option>)}
                   </select>
                   <input style={{ ...inpS, flex: 1, minWidth: 120 }} aria-label="filter catalog" placeholder="filter"
                     value={catQ} onChange={(ev) => setCatQ(ev.target.value)} />
@@ -710,6 +720,7 @@ export function SkillsImportPanel() {
                       <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
                         <span style={{ ...mono, color: 'var(--accent-light)' }}>{String(r.slug || '—')}</span>
                         {r.category ? <Tag>{String(r.category)}</Tag> : null}
+                        {r.decision === 'recommended' ? <Tag c="var(--green)">recommended</Tag> : null}
                         {r.installed_commit ? <Tag c="var(--green)">installed @{String(r.installed_commit).slice(0, 8)}</Tag> : null}
                         {arr(r, 'required_env').map((k) => <Tag key={`env-${k}`} c="var(--amber)">needs {String(k)}</Tag>)}
                         {arr(r, 'injection_flags').length ? <Tag c="var(--red)">injection-like text</Tag> : null}
@@ -718,6 +729,7 @@ export function SkillsImportPanel() {
                       {r.kind === 'upstream_only' && arr(r, 'code_files').length
                         ? <Note>code it carries: {arr(r, 'code_files').map(String).join(', ')}</Note> : null}
                       {r.kind === 'excluded' && r.reason ? <Note>excluded: {String(r.reason)}</Note> : null}
+                      {r.why ? <Note>{r.decision === 'excluded' ? 'not offered: ' : ''}{String(r.why)}</Note> : null}
                       {arr(r, 'unmapped_keys').length
                         ? <Note>kept in its SKILL.md, not read by Nerva: {arr(r, 'unmapped_keys').map(String).join(', ')}</Note> : null}
                     </div>

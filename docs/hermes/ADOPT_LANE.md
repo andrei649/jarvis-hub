@@ -430,6 +430,25 @@ Nerva's existing skill import, without a second skills system.
   Hermes's browse and saying when it cut the list; `nerva skills catalog install|repair
   [--force]` call the owner route. The catalog page is [`docs/SKILLS_CATALOG.md`](../SKILLS_CATALOG.md).
 
+### What Nerva recommends, offers and leaves out (H337)
+
+Every skill has one decision and its reason in `agents/core/skills/hermes_selection.json`: the 185 of the
+vendored catalog (pin `9c0560f8`) and the 25 that only the older pin still lists (`hermes_pin_v2.json`,
+v2026.8.31, which the remote import reads). The catalog is the current one. For a skill in both, install it
+from the catalog: 73 of the 165 changed upstream since the older pin.
+
+| Decision | Skills | What happens |
+|---|---|---|
+| `recommended` | 14 | first in the list, with the reason. Nothing is installed by itself |
+| `available` | 99 | installable. The reason says what it needs or whom it is for |
+| `excluded` | 97 | shown with the reason. Neither the catalog nor the remote import installs it (422 `excluded`, or `upstream_only` when it carries code) |
+
+`nerva skills catalog --recommended` lists the first group. The bulk import stays out on purpose: each skill a
+model can see takes room in a local model's small window. To change a decision, move the slug in the file.
+`tests/test_h337_skill_selection.py` fails while a skill of either pin has no decision or two, when one that is
+offered cannot be installed or would be hidden from the model, and when a license is not MIT or Apache-2.0. The
+licenses and their owners are in `agents/vendor/hermes/NOTICE.md`.
+
 ### What is in the catalog (pin `9c0560f8`)
 
 | Kind | Count | What happens |
