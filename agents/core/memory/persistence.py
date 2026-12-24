@@ -57,6 +57,9 @@ def _reindex(session_id: str) -> None:
         logger.warning("session index update failed for one session", exc_info=True)
 
 
+#: Beside a conversation's files while they are written as a copy of another one.
+COPYING = ".copying"
+
 #: Public name for the rewind path (``manager``), which reindexes once its commit landed.
 reindex_session = _reindex
 
@@ -352,6 +355,8 @@ def list_sessions() -> list[str]:
         sid = f.stem
         if sid in sessions or not is_session_stem(sid):
             continue
+        if (f.parent / f"{sid}{COPYING}").exists():
+            continue        # a copy that was never finished (``session_copy``): not a conversation yet
         # Confirm the payload before treating it as a session. Only reached for
         # name-plausible candidates, and the loop stops at 5, so this reads a
         # handful of small files at boot at most.

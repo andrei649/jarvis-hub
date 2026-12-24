@@ -149,7 +149,7 @@ nerva sessions history --telegram only
 nerva sessions history --telegram hide --archived --json
 ```
 
-A Telegram chat is one that holds a message a person sent from Telegram. The row carries a `telegram` mark (`delivery_channel` in JSON). A chat shared between Telegram and the desktop has the mark too, and so does a chat you continue from a Telegram one or copy with `/branch`, `/undo` or `/retry`. A branch made in **Sessions** is a separate text import and has no mark. A message that Nerva alone sent to your phone does not add it. The mark stays when the Telegram message is undone, and a separate Telegram chat has it from the start, before its first message.
+A Telegram chat is one that holds a message a person sent from Telegram. The row carries a `telegram` mark (`delivery_channel` in JSON). A chat shared between Telegram and the desktop has the mark too, and so does a chat you continue from a Telegram one or copy with `/branch`, `/undo` or `/retry`, or with a branch made in **Sessions**. A message that Nerva alone sent to your phone does not add it. The mark stays when the Telegram message is undone, and a separate Telegram chat has it from the start, before its first message.
 
 The mark is separate from the import source above. A conversation imported from Hermes keeps its source and is not marked, even if it once took place on Telegram.
 
@@ -180,9 +180,15 @@ Use a branch to try a different answer while keeping the original conversation. 
 2. Choose a Workshop project or **Unfiled**, then create the branch. This only files the chat. It does not send anything to a model or copy board content.
 3. Choose **resume new chat** when ready. Open Chat to continue. You can rename the copy in Sessions. Its initial name identifies the selected turn. Review the copy to see the immediate source ID, source type and cutoff.
 
-The branch is an independent Nerva text import, even for a native original. Renaming, continuing or deleting one leaves the other intact. Only the displayed redacted text, roles and timestamps through the cutoff are copied. Check the preview for sensitive text the scanner might miss. Hidden instructions, agent IDs, tool calls, attachments and permissions stay behind. Import restrictions still apply. The branch retains its source ID after deletion of the original.
+**What the branch holds.** The whole conversation through the selected message, as it is stored: the unmasked text, times, agents, the hub's own hidden notes, and the records of tools, images and model use. This includes the oldest messages of a long chat, also those it no longer loads. Nothing in the original changes, and renaming, continuing or deleting one leaves the other intact. The branch keeps its source ID after the original is deleted. It does not become the current chat until you resume it.
 
-Review covers the retained history of the selected part, up to 100 turns including hidden messages. The transcript limit is 2 MiB. Each copied message needs nonempty text of at most 32,768 characters and a timestamp with a time zone. The encoded copy must fit within 512 KiB. Try an earlier cutoff if it is too large. For a longer conversation the list holds its newest messages and says where it starts; nothing before that is copied. Editor conversations keep their separate folder scope.
+**What stays behind.** Later messages, pictures you attached (the branch keeps that there were some and what was answered), permissions, approvals, folders, loops and scheduled jobs. Plan mode is on in the branch when it is on in the original.
+
+**Trust.** A branch is trusted no more than its original. Imported history keeps its origin, stays fenced as untrusted text and is for the owner only. A branch counts as written by the owner, so a guest who can read their own conversation cannot read your branch of it. Only the household setting that shares conversations opens it, as it does any other chat of yours.
+
+The review masks recognized secrets; the branch, like the original, does not. A page shows up to 100 messages with the number of images and tool calls beside each. Choose **show earlier messages** for the rest of a long conversation. The review covers all of it, so any change to the chat, or a restart of the hub, asks for a new one. If some of the oldest messages were already lost before Nerva kept them, the review says so. Editor conversations keep their separate folder scope and cannot be branched here.
+
+Branches made by earlier versions are text imports and stay as they are.
 
 **Move the original.** Choose the destination under **Original chat project** and check every listed ID before confirming. A move covers the continuation family and other saved parts of the same split Hermes import. Independent copies keep their own placement. Choose **Unfiled** to detach, including when a linked board is missing. Moving preserves titles, archive status, pins and messages. A placement change can prevent offline undo of an import. If a move loses its confirmation, review the current placements before trying again.
 
@@ -192,13 +198,14 @@ The terminal takes the same actions. Substitute the actual session ID, revision,
 
 ```text
 nerva sessions branch ID
+nerva sessions branch ID --from-turn 0
 nerva sessions branch ID --revision HASH --through-turn 3 --request-id UUID --project-id PROJECT
 nerva sessions move ID
 nerva sessions move ID --revision HASH --project-id PROJECT
 nerva sessions move ID --revision UPDATED_HASH --detach
 ```
 
-Omit `--project-id` on a copy to leave it unfiled. Run the review again before another move. Add `--json` for structured output. An owner review prints the retained text, so keep its output private.
+`--from-turn` reviews another page of a long conversation; the revision is the same on every page. Omit `--project-id` on a copy to leave it unfiled. Run the review again before another move. Add `--json` for structured output. An owner review prints the retained text, so keep its output private.
 
 ### Find an older message
 

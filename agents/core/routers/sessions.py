@@ -772,14 +772,14 @@ class SessionBranchRequest(SessionProjectRequest):
     request_id: str = Field(pattern=r"^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$")
 
 
-async def _branch_response(session_id, body=None, success=200, *, expected_session_instance=None):
+async def _branch_response(session_id, body=None, success=200, *, expected_session_instance=None, from_turn=None):
     from agents.core.foreign_history import ForeignHistoryRefused
     from agents.core.session_branch import session_branch
     from agents.core.session_continuation import ContinuationRefused
 
     try:
         result = await session_branch(get_orch(), session_id, body,
-                                      expected_session_instance=expected_session_instance)
+                                      expected_session_instance=expected_session_instance, from_turn=from_turn)
         return JSONResponse(result, status_code=success, headers=_NO_STORE)
     except (ContinuationRefused, ForeignHistoryRefused) as exc:
         return JSONResponse({"error": exc.reason}, status_code=exc.status, headers=_NO_STORE)
@@ -788,8 +788,12 @@ async def _branch_response(session_id, body=None, success=200, *, expected_sessi
 
 
 @router.get("/sessions/{session_id}/branch", dependencies=[Depends(admin_guard)])
-async def review_session_branch(session_id: str, expected_session_instance: str | None = None):
-    return await _branch_response(session_id, expected_session_instance=expected_session_instance)
+async def review_session_branch(session_id: str, expected_session_instance: str | None = None,
+                                from_turn: Annotated[int | None, Query(ge=0, le=MAX_AROUND_TURN)] = None):
+    """The messages a copy can end with, one page at a time: the newest, or those from message
+    number ``from_turn`` on. ``revision`` covers the whole chat and is the same on every page."""
+    return await _branch_response(session_id, expected_session_instance=expected_session_instance,
+                                  from_turn=from_turn)
 
 
 @router.post("/sessions/{session_id}/branch", dependencies=[Depends(admin_guard)], status_code=201)

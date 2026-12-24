@@ -114,6 +114,28 @@ def test_human_review_does_not_render_terminal_control_sequences(hub):
     assert "\x1b" not in out and "\r" not in out
 
 
+def test_a_long_conversation_is_reviewed_page_by_page_and_forked_whole(hub):
+    hub.payload = {**review(), "earlier_turns": 150, "next_turn": 260, "incomplete": True}
+    hub.payload["turns"] = [{**row, "turn": 160 + at, "images": 1, "tools": 2}
+                            for at, row in enumerate(hub.payload["turns"])]
+    code, out, err = run(hub, "branch", SID, "--from-turn", "160")
+    assert code == EXIT_OK and not err
+    assert hub.calls[0].full_url.endswith(f"/sessions/{SID}/branch?from_turn=160")
+    assert "150 earlier messages" in out and "--from-turn 60" in out and "--from-turn 260" in out
+    assert "1 image · 2 tool calls" in out and "no longer kept" in out and "unmasked text" in out
+    code, out, _ = run(hub, "branch", SID, "--from-turn", "160", "--json")
+    assert json.loads(out) == hub.payload
+    hub.payload = {"session_id": "new_195", "source_session_id": SID, "through_turn": 160, "project_id": None,
+                   "turn_count": 151, "existing": False}
+    fork = ("--through-turn", "160", "--revision", REVISION, "--request-id", REQUEST)
+    code, out, err = run(hub, "branch", SID, *fork)
+    assert code == EXIT_OK and "151 retained turns" in out
+    calls = len(hub.calls)
+    for args in (("--from-turn", "-1"), ("--from-turn", "3", *fork)):
+        code, _, err = run(hub, "branch", SID, *args)
+        assert code == EXIT_USAGE and "--from-turn" in err and len(hub.calls) == calls
+
+
 @pytest.mark.parametrize("bad", ["missing_project", "missing_member_project", "too_many_turns"])
 def test_malformed_review_fails_closed(hub, bad):
     hub.payload = review()

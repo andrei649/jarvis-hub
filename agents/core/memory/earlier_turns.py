@@ -196,6 +196,17 @@ def keep(session_id: str, instance: str | None, left: list[dict], *, window: lis
         _written[path] = (instance, _file_stamp(path), [*tail, *new][-_TAIL:])
 
 
+def begin(session_id: str, instance: str, earlier: list[dict], *, complete: bool) -> None:
+    """The first section of a chat that starts as a copy of another: the messages before its
+    window. *complete* is what is known of the chat they come from. Raises ``OSError``."""
+    if not earlier and complete:
+        return
+    root = persistence.memory_dir()
+    root.mkdir(parents=True, exist_ok=True)
+    with persistence.session_snapshot_lock(session_id):
+        _append(root, session_id, [{_HEADER: instance, "complete": complete}, *earlier])
+
+
 def settle(session_id: str, instance: str | None, checkpoints, *, window: list[dict] | None = None,
            mark: bool = False, only_found: bool = False) -> None:
     """Give a chat its first section, from the append log and what the chat started from.

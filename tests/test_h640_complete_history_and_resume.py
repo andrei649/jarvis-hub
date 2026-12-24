@@ -567,10 +567,12 @@ async def test_an_editor_loads_a_long_conversation_whole_and_forks_it(hub, tmp_p
 async def test_a_compacted_conversation_keeps_its_original_searchable(hub):
     orch, http = hub
     source, _copy = await _compact(orch)
-    # A copy made in chat holds what the chat loads, and says what it leaves behind.
+    # What goes on in a copy holds what the chat loads, and says what it leaves behind.
+    undone = await session_commands.prepare(orch, source, session_commands.SessionChange("undo", 1))
+    assert f"The 14 oldest messages of this long conversation are not in the new session; the original ({source})" in undone.lead
+    # A branch leaves nothing behind (H195).
     copy = await session_commands.prepare(orch, source, session_commands.SessionChange("branch"))
-    assert f"The 14 oldest messages of this long conversation are not in the new session; the original ({source})" in copy.lead
-    assert copy.branch_from["through_turn"] == 19
+    assert copy.branch_from["through_turn"] == 19 and len(copy.turns) == 20 and "oldest" not in copy.lead
     assert {(sid, i) for sid, i, _ in found(http)[0] if sid == source} == {(source, i) for i in range(20)}
 
 
@@ -581,8 +583,11 @@ async def test_a_copy_made_first_thing_after_the_upgrade_says_what_it_leaves_beh
     forget_earlier(orch)
     restart(orch)
     await prepare_session(orch, sid)
-    copy = await session_commands.prepare(orch, sid, session_commands.SessionChange("branch"))
-    assert "The 14 oldest messages" in copy.lead and copy.branch_from["through_turn"] == 19
+    copy = await session_commands.prepare(orch, sid, session_commands.SessionChange("undo", 1))
+    assert "The 14 oldest messages" in copy.lead
+    forget_earlier(orch)
+    branch = await session_commands.prepare(orch, sid, session_commands.SessionChange("branch"))
+    assert branch.branch_from["through_turn"] == 19 and len(branch.turns) == 20
 
 
 def test_the_guide_no_longer_says_a_long_chat_is_refused():

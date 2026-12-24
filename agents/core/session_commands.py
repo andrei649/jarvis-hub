@@ -76,6 +76,10 @@ class Prepared:
     retry: str | None = None
     title: str = ""
     branch_from: dict | None = None
+    #: A branch keeps every message as it is stored, those the chat no longer loads included;
+    #: ``complete`` is whether none of them is known to be lost (H195).
+    exact: bool = False
+    complete: bool = True
     #: The conversation goes on in the new session, so its loop and plan mode go with it.
     #: A branch leaves the original in use: it takes a copy of plan mode and of the model
     #: choices, and no loop.
@@ -377,7 +381,7 @@ def _prepare_branch(orch, source: str, turns: list[dict], users: list[int], chan
     kept = turns[:users[count]] if change.count and count < len(users) else turns
     what = "this conversation" if len(kept) == len(turns) else f"the first {count} of {len(users)} exchanges"
     return Prepared(kept, f"Copied {what} into a new one and switched to it. The original ({source}) is unchanged.",
-                    title=change.text, continues=False,
+                    title=change.text, continues=False, exact=True,
                     branch_from={"session_id": source, "source": "native", "through_turn": len(kept) - 1})
 
 
@@ -444,15 +448,24 @@ async def prepare(orch, source: str, change: SessionChange) -> Prepared:
         raise ChangeRefused("This conversation holds history imported from another tool. "
                             f"Review and copy it from Sessions on the desktop. {_UNCHANGED}")
     reader = orch.memory.get_history
-    turns = await (reader(source) if change.kind != "retry" else reader(source, include_board_sources=True))
+    turns = await (reader(source, include_board_sources=True) if change.kind in {"retry", "branch"}
+                   else reader(source))
+    if change.kind == "branch":
+        from .session_transcript import read_whole
+
+        instance = getattr(orch.memory.conversation, "instances", {}).get(source)
+        turns, _first, complete = await asyncio.to_thread(read_whole, orch, source, instance, turns)
+        prepared = _prepare_branch(orch, source, turns, exchanges(orch, turns), change)
+        prepared.complete = complete
+        if not complete:
+            prepared.lead += " Some of its oldest messages were already missing there."
+        return prepared
     users = exchanges(orch, turns)
     if change.kind == "undo":
         notes = getattr(orch, "notes", None)
         prepared = undone(turns, users, change, notes.context_for(source) if notes is not None else "")
     elif change.kind == "retry":
         prepared = _prepare_retry(orch, source, turns, users)
-    elif change.kind == "branch":
-        prepared = _prepare_branch(orch, source, turns, users, change)
     else:
         prepared = await _prepare_compress(orch, turns, users, change)
     earlier = await asyncio.to_thread(_not_loaded, orch, source, turns)
@@ -460,8 +473,6 @@ async def prepare(orch, source: str, change: SessionChange) -> Prepared:
         prepared.lead += (f" The {_count(earlier, 'oldest message')} of this long conversation "
                           f"{'is' if earlier == 1 else 'are'} not in the new session; the original ({source}) keeps "
                           f"{'it' if earlier == 1 else 'them'}.")
-        if prepared.branch_from:
-            prepared.branch_from["through_turn"] += earlier         # numbered as every reader numbers them
     return prepared
 
 
@@ -478,9 +489,10 @@ def _not_loaded(orch, source: str, turns: list[dict]) -> int:
 
 async def fill(orch, source: str, target: str, prepared: Prepared) -> None:
     """Write *prepared* into the new, empty session *target* and give it its name."""
-    from .session_copy import carry_identity, copy_turns
+    from .session_copy import carry_identity, copy_exactly, copy_turns
 
-    if prepared.copied:
+    if prepared.copied and not (prepared.exact and await copy_exactly(
+            orch, source, target, prepared.turns, complete=prepared.complete)):
         await copy_turns(orch, source, target, prepared.turns)
     checkpoints = getattr(orch, "checkpoints", None)
     if prepared.title:

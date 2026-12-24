@@ -48,7 +48,7 @@ describe('Sessions branch and project review', () => {
     await screen.findByText('Reviewed answer');
     expect(document.querySelector('private')).toBeNull();
     expect(screen.getByText('<private question>')).toBeTruthy();
-    expect(screen.getByText(/Later turns, hidden instructions, tools, media and grants are excluded/)).toBeTruthy();
+    expect(screen.getByText(/whole conversation through the selected message.*approvals and jobs are not copied\. Imported history keeps/)).toBeTruthy();
     fireEvent.click(screen.getByLabelText('Copy through message 0'));
     fireEvent.change(screen.getByLabelText('Project for branch chat-a'), { target: { value: 'project-a' } });
     fireEvent.click(screen.getByText('create independent branch through message 0'));
@@ -151,12 +151,13 @@ describe('Sessions branch and project review', () => {
     expect(calls.filter(c => c.method === 'POST' && c.path.endsWith('/branch'))[1].body).toEqual(first);
   });
 
-  it('lets the owner choose an earlier turn after a definite copy limit refusal', async () => {
-    onBranch = () => reply(422, {error: 'prefix_not_transferable'});
+  it('drops a request the hub refused for good, so the owner can choose again', async () => {
+    onBranch = () => reply(422, {error: 'invalid_turn'});
     await open();
     fireEvent.click(screen.getByText('create independent branch through message 3'));
-    expect((await screen.findByRole('alert')).textContent).toMatch(/earlier message/i);
-    expect(screen.getByLabelText('Copy through message 0').matches(':disabled')).toBe(false);
+    expect((await screen.findByRole('alert')).textContent).toMatch(/Review it again/i);
+    fireEvent.click(screen.getByLabelText('review branch and project chat-a'));
+    expect((await screen.findByLabelText('Copy through message 0')).matches(':disabled')).toBe(false);
     expect(screen.queryByText('retry same branch request')).toBeNull();
   });
 
@@ -168,9 +169,28 @@ describe('Sessions branch and project review', () => {
     expect(screen.getByLabelText('Copy through message 0').matches(':disabled')).toBe(true);
   });
 
-  it('says where the list of a long conversation starts (H640)', async () => {
-    onReview = () => reply(200, { ...review, turns: review.turns.map(t => ({ ...t, turn: t.turn + 40 })) });
+  it('pages through a long conversation, keeps the project choice and counts every copied message (H195)', async () => {
+    const page = (first, extra) => ({ ...review, ...extra, turns: [
+      { turn: first, role: 'user', content: 'Reviewed answer', agent_id: null, timestamp: '', images: 2 },
+      { turn: first + 1, role: 'assistant', content: `at ${first + 1}`, agent_id: 'jarvis', timestamp: '', tools: 1 }] });
+    onReview = call => reply(200, call.from === '30' ? page(30, { earlier_turns: 30, next_turn: 130 }) : page(130, { earlier_turns: 128 }));
+    const inner = global.fetch;
+    global.fetch = vi.fn((url, init) => {
+      const from = new URL(String(url), 'http://hud.test').searchParams.get('from_turn');
+      return from ? Promise.resolve(onReview({ from })) : inner(url, init);
+    });
     await open();
-    expect(screen.getByText('This list starts at message 40. Nothing before it is copied.')).toBeTruthy();
+    expect(screen.getByText(/128 earlier messages are not on this page. A branch copies them too/)).toBeTruthy();
+    expect(screen.getByText(/2 images/)).toBeTruthy(); expect(screen.getByText(/1 tool call/)).toBeTruthy();
+    fireEvent.change(screen.getByLabelText('Project for branch chat-a'), { target: { value: 'project-a' } });
+    fireEvent.click(screen.getByText('show earlier messages'));
+    fireEvent.click(await screen.findByLabelText('Copy through message 30'));
+    expect(screen.getByText('show later messages')).toBeTruthy();
+    // 30 messages before this page, and the one selected.
+    onBranch = () => reply(201, { ...receipt, through_turn: 30, turn_count: 31 });
+    fireEvent.click(screen.getByText('create independent branch through message 30'));
+    await screen.findByTestId('session-branch-receipt');
+    expect(calls.find(c => c.method === 'POST' && c.path.endsWith('/branch')).body)
+      .toMatchObject({ through_turn: 30, project_id: 'project-a' });
   });
 });

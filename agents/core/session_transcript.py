@@ -72,13 +72,18 @@ async def _leased(orch, session_id, **lease):
         yield expected
 
 
-def whole_history(orch, session_id, instance, window):
-    """``(turns, first)``: the whole chat and the number of the first message of *window*, the
-    messages it still loads (H640). The others come from its record of earlier messages."""
+def read_whole(orch, session_id, instance, window):
+    """``(turns, first, complete)``: the stored rows of the whole chat, the number of the first
+    message of *window*, the messages it still loads (H640), and whether no message is known to
+    be missing. The others come from its record of earlier messages."""
     earlier_turns.settle_one(orch.checkpoints, session_id, instance)
-    turns, first, _complete = earlier_turns.joined(
+    return earlier_turns.joined(
         persistence.memory_dir(), {"session_id": session_id, "instance_id": instance, "turns": window})
-    return turns, first
+
+
+def whole_history(orch, session_id, instance, window):
+    """The ``(turns, first)`` of :func:`read_whole`."""
+    return read_whole(orch, session_id, instance, window)[:2]
 
 
 def _lineage(orch, session_id, foreign, history):

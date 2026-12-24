@@ -63,7 +63,11 @@ def read_state_locked(db, sid, instance, turns, change=None):
         ).fetchone()
         if seed and hashlib.sha256(seed[0].encode()).hexdigest() != seed[1]:
             raise ContinuationRefused("invalid_history")
-        state = "unmarked" if seed and _latest(json.loads(seed[0])) == latest else "unread"
+        carried = db.execute(
+            "SELECT json_extract(metadata,'$.branch_from.carried_reply') FROM sessions "
+            "WHERE id=? AND json_valid(metadata)", (sid,)).fetchone()
+        copied = bool(carried and carried[0]) and carried[0] == hashlib.sha256(json.dumps(latest).encode()).hexdigest()
+        state = "unmarked" if copied or (seed and _latest(json.loads(seed[0])) == latest) else "unread"
     return {"read_state": state, "read_revision": revision}
 
 

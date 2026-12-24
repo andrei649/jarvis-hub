@@ -12,17 +12,19 @@ from agents.core.validation import is_valid_session_id
 from .client import HubError, HubUnavailable
 
 _REVISION = re.compile(r"[0-9a-f]{64}\Z")
+_MAX_TURN = 1_000_000
 _SOURCES = {"native", "nerva", "hermes", "codex", "claude"}
 
 
 def register(verbs: Any) -> None:
     branch = verbs.add_parser("branch", help="review a session or fork through a selected retained turn (owner)",
                               description="Without mutation flags, review redacted retained text and its actual turn "
-                                          "indices. A fork copies only turns through the selected index into an "
-                                          "independent owner-only session; the original stays where it is. "
-                                          "Agent IDs, instructions, tools, media and grants do not follow the copy. "
-                                          "Nerva import protections remain in force.")
+                                          "indices. A fork copies the whole conversation through the selected "
+                                          "index, as it is stored, into an independent session; the original stays "
+                                          "as it is. Permissions, approvals and jobs do not follow the copy, and "
+                                          "imported history keeps its origin and limits.")
     branch.add_argument("session_id")
+    branch.add_argument("--from-turn", type=int, help="review the page of messages that starts at this turn index")
     branch.add_argument("--through-turn", type=int, help="inclusive retained turn index to copy")
     branch.add_argument("--revision", help="exact 64-character revision from review")
     branch.add_argument("--request-id", help="stable UUID for safe identical retry")
@@ -75,7 +77,14 @@ def _project_review(raw: Any, session_id: str) -> dict:
                 or "agent_id" not in row
                 or (row["agent_id"] is not None and not isinstance(row["agent_id"], str))):
             raise invalid
-        turns.append({key: row[key] for key in ("turn", "role", "content", "agent_id", "timestamp")})
+        turn = {key: row[key] for key in ("turn", "role", "content", "agent_id", "timestamp")}
+        turn.update({key: row[key] for key in ("images", "tools") if type(row.get(key)) is int and row[key] > 0})
+        turns.append(turn)
+    pages = {key: raw[key] for key in ("earlier_turns", "next_turn") if key in raw}
+    if any(type(value) is not int or value < 1 for value in pages.values()):
+        raise invalid
+    if raw.get("incomplete") is True:
+        pages["incomplete"] = True
     branch = raw.get("branch_from")
     if branch is not None:
         if (not isinstance(branch, dict) or not is_valid_session_id(branch.get("session_id"))
@@ -85,7 +94,7 @@ def _project_review(raw: Any, session_id: str) -> dict:
         branch = {key: branch[key] for key in ("session_id", "through_turn", "source")}
     return {"session_id": session_id, "revision": raw["revision"], "source": raw["source"],
             "project_id": raw["project_id"], "projects": projects, "members": members,
-            "turns": turns, "branch_from": branch}
+            "turns": turns, "branch_from": branch, **pages}
 
 
 def _receipt(raw: Any, ns: argparse.Namespace) -> dict:
@@ -98,7 +107,7 @@ def _receipt(raw: Any, ns: argparse.Namespace) -> dict:
                 or raw.get("source_session_id") != ns.session_id
                 or type(raw.get("through_turn")) is not int or raw["through_turn"] != ns.through_turn
                 or raw.get("project_id") != target
-                or type(raw.get("turn_count")) is not int or not 1 <= raw["turn_count"] <= 100
+                or type(raw.get("turn_count")) is not int or not 1 <= raw["turn_count"] <= ns.through_turn + 1
                 or type(raw.get("existing")) is not bool):
             raise invalid
         return {key: raw[key] for key in ("session_id", "source_session_id", "through_turn",
@@ -131,6 +140,9 @@ def run(ns: argparse.Namespace, ctx: Any) -> int:
                  and isinstance(ns.revision, str) and _REVISION.fullmatch(ns.revision)
                  and isinstance(ns.request_id, str) and _valid_uuid(ns.request_id)
                  and (ns.project_id is None or is_valid_session_id(ns.project_id))))
+        if ns.from_turn is not None and (mutation or not 0 <= ns.from_turn <= _MAX_TURN):
+            ctx.err.write("--from-turn is a turn index from 0 up, for a review only.\n")
+            return EXIT_USAGE
     else:
         mutation = ns.revision is not None or ns.project_id is not None or ns.detach
         valid = (not mutation or (isinstance(ns.revision, str) and _REVISION.fullmatch(ns.revision)
@@ -142,7 +154,9 @@ def run(ns: argparse.Namespace, ctx: Any) -> int:
     path = f"/sessions/{ns.session_id}/branch"
     try:
         if not mutation:
-            document = _project_review(ctx.client().get(path), ns.session_id)
+            page = getattr(ns, "from_turn", None)
+            document = _project_review(ctx.client().get(path if page is None else f"{path}?from_turn={page}"),
+                                       ns.session_id)
         elif ns.session_action == "branch":
             body = {"revision": ns.revision, "through_turn": ns.through_turn,
                     "project_id": ns.project_id, "request_id": ns.request_id}
@@ -171,12 +185,23 @@ def run(ns: argparse.Namespace, ctx: Any) -> int:
                                                     for row in document["members"]) or "(none)"))
         if ns.session_action == "branch":
             ctx.say("Retained user/assistant turns (choose an inclusive turn index):")
+            if "earlier_turns" in document:
+                first = document["turns"][0]["turn"] if document["turns"] else 0
+                ctx.say(f"{document['earlier_turns']} earlier messages are not on this page; "
+                        f"see them with --from-turn {max(0, first - 100)}. A fork copies them too.")
             for turn in document["turns"]:
-                ctx.say(f"[{turn['turn']}] {turn['role']} · {display_text(turn['timestamp'])}\n"
+                beside = "".join(f" · {turn[key]} {word}{'' if turn[key] == 1 else 's'}"
+                                 for key, word in (("images", "image"), ("tools", "tool call")) if key in turn)
+                ctx.say(f"[{turn['turn']}] {turn['role']} · {display_text(turn['timestamp'])}{beside}\n"
                         f"{display_text(turn['content'])}")
-            ctx.say("A fork is an independent owner-only copy of reviewed redacted text through the chosen turn. "
-                    "No later turns, agent IDs, hidden instructions, tools, media or grants follow it. Nerva import "
-                    "protections remain; the original is preserved.")
+            if "next_turn" in document:
+                ctx.say(f"Later messages: --from-turn {document['next_turn']}.")
+            if document.get("incomplete"):
+                ctx.say("Some of this conversation's oldest messages are no longer kept; a fork cannot hold them.")
+            ctx.say("Secrets are masked here. A fork is an independent copy of the whole conversation through the "
+                    "chosen turn, as it is stored: unmasked text, times, agents, tool and usage records. The "
+                    "pictures themselves, permissions, approvals and jobs stay with the original, which does not "
+                    "change. Imported history keeps its origin and limits.")
         else:
             ctx.say("Moving or detaching changes placement for the whole original conversation and may affect "
                     "offline import undo.")

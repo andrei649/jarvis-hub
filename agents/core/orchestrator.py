@@ -1464,7 +1464,9 @@ class Orchestrator:
         """Give a never-used default durable history without reviving suspect history."""
         from .memory.persistence import load_memory_snapshot, memory_dir
         from .session_continuation import ContinuationRefused, history_identity
+        from .session_copy import sweep_copies
 
+        await asyncio.to_thread(sweep_copies, self.checkpoints)     # H195: one that a stop cut short
         before = self.session_id
         restored = self.checkpoints.restore(self)
         if restored and str(self.session_id or "").startswith(("ch_", "guest_")) and await asyncio.to_thread(

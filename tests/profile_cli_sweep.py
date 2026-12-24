@@ -223,6 +223,7 @@ h jobs create --name n --when daily --action '{"type": "remind"}' --no-first-run
 h jobs create --name n --when daily --action {} --options {} --toolsets none --reasoning-effort low --workdir w --no-continuity --confirm-expensive --acknowledge-training
 h jobs edit 1 --action '{"type": "remind"}' --media-id m
 h jobs edit 1 --options {} --toolsets none --reasoning-effort low --workdir w --confirm-expensive --acknowledge-training
+h sessions branch s --from-turn 0
 h sessions branch s --through-turn 1 --revision @sha --request-id 6f9619ff-8b86-4011-b42d-00c04fc964ff --project-id p
 h sessions move s --revision @sha --project-id p
 h sessions move s --revision @sha --detach
