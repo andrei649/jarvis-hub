@@ -22,7 +22,10 @@ COMMAND_CHARS = 16_000
 #: How many lines one folded value or list is followed over.
 FOLDED_LINES = 50
 #: What can stand before a command on its line: quote and list markers (1), a prompt (2), a key.
-_LEAD = re.compile(r"(\s*(?:(?:>|(?:[-*+]|\d{1,9}[.)])(?=\s))\s*)*)((?:PS [^>\n]{0,200}>|[$#%])\s+)?"
+#: A prompt is ``$``, or that after a user and host, a folder in brackets, a drive or a shell's name.
+_LEAD = re.compile(r"(\s*(?:(?:>|(?:[-*+]|\d{1,9}[.)])(?=\s))\s*)*)"
+                   r"((?:PS [^>\n]{0,200}>|[A-Za-z]:\\(?:[^>\n]{0,200}[^>\s])?>|(?:\([\w.-]{1,64}\)\s)?(?:[$#%\u276f\u279c]"
+                   r"|[\w.-]{1,64}@[\w.-]{1,64}[^$#%>\n]{0,200}[$#%>]|\[[^]\n]{1,200}\][$#%]|(?:ba|z|k|da)?sh(?:-[\d.]+)?[$#%]))\s+)?"
                    r"(?:[\w.-]{1,64}\s*[:=]\s+)?")
 #: A command that goes on: a line continuation (POSIX, PowerShell, cmd) or an open pipe or list,
 #: a comment after it included; or the next line opens with the pipe or list.

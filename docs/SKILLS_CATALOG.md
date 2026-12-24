@@ -77,7 +77,9 @@ the admin token.
   the commit its source names, checks each file against the listed digest, scans it and writes
   nothing. The scan reads every line of every text file, prose too, for text that reads like an
   instruction to the model and for commands the approval queue would call dangerous, also when
-  they go on over several lines or stand in quotes. Lines are put together as a shell would, and
+  they go on over several lines or stand in quotes, after a prompt or inside a sentence. An address
+  with look-alike letters and a hidden character in a line are findings too, as they are in the
+  queue. Lines are put together as a shell would, and
   a script, a Markdown block and a paragraph are each read as one command too (one of over 16,000
   characters in pieces that overlap). A list with an argument a line is followed over 50 lines. A
   Python, JavaScript, TypeScript, Go or HTML file is read for its language's risky code, any other

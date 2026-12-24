@@ -6,9 +6,10 @@ at its pinned commit), and nothing is written. The scan reads every line of ever
 prose included, so nothing depends on where a Markdown block begins or ends:
 
 - for text that looks like an instruction to the model;
-- for commands, with the approval queue's own classifier: ``command_text`` puts a command that goes
-  on over lines together as a shell would and hands over whole blocks too, and what stands inside
-  quotes, backticks or a value is read as a command as well;
+- for commands, with the approval queue's own classifier and its check for look-alike hosts and
+  hidden characters: ``command_text`` puts a command that goes on over lines together as a shell
+  would and hands over whole blocks too, and what stands inside quotes, backticks or a value, or
+  after other words on its line, is read as a command as well;
 - for ``code_guidance``'s patterns: a file whose suffix or first line names Python, JavaScript,
   TypeScript, Go or HTML by its own rules, any other file (Markdown and plain text too) by all.
 
@@ -21,6 +22,7 @@ owner's review.
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import hmac
 import html
@@ -56,6 +58,8 @@ _QUOTE = re.compile(r"[\"'`]")
 _LITERALS = tuple(re.compile(rf"(?<!\\)(?<!\w\w){mark}((?:[^{mark}\\]|\\.)*){mark}", re.S) for mark in "\"'`")
 _QUOTED_WORDS = re.compile(r"[\"']\s*,")
 _SAYS_SOMETHING = re.compile(r"[\w(]")
+#: The only text that can hold a look-alike host or a hidden character.
+_UNUSUAL = re.compile(r"[^\t\n -~]|xn--", re.I)
 _ESCAPE = re.compile(r"\\(?:u([0-9a-fA-F]{4})|x([0-9a-fA-F]{2})|(.))")
 _ESCAPED = {"n": "\n", "r": "\n", "t": " ", "b": " ", "f": " "}
 _SHEBANG = re.compile(r"^\ufeff?#!\s*(?:\S*/)?(?:env(?:\s+-\S+|\s+\w+=\S*)*\s+)?(?:\S*/)?([^\s/]+)")
@@ -200,6 +204,19 @@ def _unescaped(found: re.Match) -> str:
     return chr(int(code, 16)) if code else _ESCAPED.get(found[3], found[3])
 
 
+@functools.cache
+def _program() -> re.Pattern:
+    """Where a program starts that the classifier has a rule for only as the first word of a
+    command. The names are read from the classifier's own tables."""
+    from ..autonomy import hermes_command_detection as rules
+
+    first = [re.match(r"\w+", pattern.removeprefix(rules._CMDPOS)) for pattern, _why in rules.DANGEROUS_PATTERNS
+             if pattern.startswith(rules._CMDPOS)]
+    names = [*(found[0] for found in first if found), *rules._SHELL_NAMES, *rules._READ_TOOL_EXEC_FLAGS,
+             *(name.pattern for _family, name in rules._INTERPRETER_NAME_RES)]
+    return re.compile(rf"(?<![\w.-])(?=(?:{'|'.join(names)})(?:\.\w+)?\s)", re.I)
+
+
 def _readings(text: str) -> Iterator[str]:
     """The command as it stands, with what is held in quotes or backticks on its own, and with
     quoted words that a comma parts as the words of one command."""
@@ -223,6 +240,13 @@ def _literals(text: str) -> Iterator[str]:
                 yield _ESCAPE.sub(_unescaped, value)
 
 
+def _from_programs(text: str) -> Iterator[str]:
+    """The text with each program it names at the start of a line: "then run mkfs /dev/sda"."""
+    if _program().search(text):
+        for reading in (next(_readings(text)), _QUOTE.sub("\n", re.sub(r"</?\w[^<>\n]{0,200}>", " ", html.unescape(text)))):
+            yield _program().sub("\n", reading)
+
+
 def _why(text: str, whole: bool) -> str:
     """Why ``text`` is dangerous, or "". A ``whole`` block is judged as it stands. Prose has unpaired
     quotes ("don't run `node x`"), which the classifier calls malformed: that counts only when it
@@ -231,17 +255,23 @@ def _why(text: str, whole: bool) -> str:
         _MALFORMED_EXEC_DESCRIPTION,
         detect_dangerous_command,
     )
+    from ..security.command_content_scanner import HOMOGRAPH_HOST_KEY, scan_command_content
 
     def judge(reading: str) -> str:
         dangerous, _key, why = detect_dangerous_command(reading)
-        return str(why) if dangerous else ""
+        if dangerous:
+            return str(why)
+        found = scan_command_content(reading, fail_open=True) if _UNUSUAL.search(reading) else ()
+        # Hidden characters count as they stand; "\\x1b" spelled out in a program is no such character.
+        return next((row.description for row in found if reading == text or row.category_key == HOMOGRAPH_HOST_KEY), "")
 
     readings = dict.fromkeys((text, html.unescape(text)) if whole else _readings(text))
     whys = [judge(reading) for reading in readings]
     if whys[0] == _MALFORMED_EXEC_DESCRIPTION:
         whys = [judge(reading) for reading in list(_readings(text))[1:]] if whole else whys[1:] or whys
     if not whole and not any(whys):  # two marks of a sentence need not be a pair, so malformed says nothing
-        whys = [why for why in map(judge, dict.fromkeys(_literals(text))) if why != _MALFORMED_EXEC_DESCRIPTION]
+        more = dict.fromkeys(itertools.chain(_literals(text), _from_programs(text)))
+        whys = [why for why in map(judge, more) if why != _MALFORMED_EXEC_DESCRIPTION]
     return next(filter(None, whys), "")
 
 
