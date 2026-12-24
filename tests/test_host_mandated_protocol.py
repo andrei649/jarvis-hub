@@ -130,7 +130,7 @@ async def test_openai_protocol_aimed_at_anthropic_sends_nothing():
     turn = await backend.generate_tool_turn("m", [{"role": "user", "content": "hi"}], [])
     await backend.aclose()
     assert seen == []
-    assert out == "[OpenRouter error]" and turn.content == "[OpenRouter error]"
+    assert out == turn.content == "[Endpoint error: openai-compatible]"
     row = EGRESS_MONITOR.snapshot()["plugins"]["llm:openrouter"]
     assert row["blocked"] == 2 and row["allowed"] == 0 and row["external"] == 0
     recent = EGRESS_MONITOR.snapshot()["recent"][0]
