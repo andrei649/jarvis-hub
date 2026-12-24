@@ -393,6 +393,9 @@ DEFAULTS: list[dict[str, Any]] = [
     dict(category="security",key="data_training_role_ack", value={}, label="Audited model role acknowledgments", kind="json"),
     dict(category="security",key="website_blocklist", value={"enabled": False, "domains": [], "shared_files": []},
          label="Owner website blocklist: JSON enabled, domains and shared_files; URL-taking tools refuse matches", kind="json"),
+    # H645: the same restrictions for programs the hub starts (agents/core/security/child_network.py).
+    dict(category="security",key="child_network_hosts", value=[],               label="The only hosts these programs may reach: commands on this machine, scripts, hooks, local MCP servers, pulled tests (host names or *.example.com; empty = every host your website blocklist leaves)", kind="tags"),
+    dict(category="security",key="child_network_open", value=[],                label="Programs that start with this machine's own network although you restrict where Nerva may connect (as the refusal names them: terminal:local-host, terminal:NAME for an SSH machine, mcp:NAME, hooks, code, lsp, oracle, second-brain, drive-sync, hermes; neither list applies to them; empty = none)", kind="tags"),
     dict(category="security",key="guardrails_mode",  value="WARN",                label="Guardrails mode",    kind="select",  opts=["WARN","REDACT","BLOCK"]),
     dict(category="security",key="scan_input",       value=True,                  label="Scan user input",    kind="toggle"),
     dict(category="security",key="scan_output",      value=True,                  label="Scan LLM output",    kind="toggle"),
@@ -1474,6 +1477,12 @@ def _validate_value(key: str, value: Any, kind: str, opts: list) -> str | None:
         from .security.credential_boundary import setting_problem
 
         problem = setting_problem(value)
+        if problem:
+            return f"{key}: {problem}"
+    if key in ("child_network_hosts", "child_network_open"):
+        from .security.child_network import setting_problem as network_problem
+
+        problem = network_problem(key, value)
         if problem:
             return f"{key}: {problem}"
     if key == "sandbox_temp_dir":

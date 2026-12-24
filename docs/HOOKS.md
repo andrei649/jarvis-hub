@@ -136,6 +136,10 @@ stop comes on, or the hook is switched off or removed. `tool.before` hooks and o
 have four slots, so observers never make a tool call wait; all `tool.before` hooks of one call
 share a 60-second budget; at most 32 observer runs wait.
 
+While you refuse websites or list the only hosts programs may reach, a hook's connections are held to
+that, and where the machine cannot do this the hook does not run (`child_network_not_held`) until you add
+`hooks` to `security.child_network_open` (`docs/EGRESS_INVARIANTS.md`).
+
 What this does **not** do: a hook runs as the hub's operating-system user. It can read
 whatever that user can read, and Nerva does not sandbox it further. Approve only programs
 you trust.

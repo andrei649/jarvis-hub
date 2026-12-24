@@ -1560,6 +1560,10 @@ async def admin_network_calls(plugin: str = Query(None), limit: int = Query(100)
         servers = list(getattr(getattr(orch, "mcp", None), "servers", {}).values())
         snapshot = {**snapshot, "credential_boundary": await asyncio.to_thread(
             boundary.status, servers=servers)}
+    # H645 — whether the programs the hub starts are held to the owner's network lists.
+    from agents.core.security import child_network
+
+    snapshot = {**snapshot, "child_network": await asyncio.to_thread(child_network.status)}
     return nocache_json(snapshot)
 
 

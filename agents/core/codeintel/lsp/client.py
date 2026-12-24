@@ -109,6 +109,13 @@ class _DocState:
         self.at = 0.0
 
 
+async def _spawn_held(*argv: str, **kwargs: Any) -> asyncio.subprocess.Process:
+    from agents.core.security import child_network
+
+    process, _network = await child_network.start("lsp", argv, **kwargs)
+    return process
+
+
 class LspClient:
     """A started server. Use :meth:`start`, then :meth:`diagnostics`, then :meth:`stop`."""
 
@@ -172,13 +179,17 @@ class LspClient:
             cmd_exe = str(Path(sysroot) / "System32" / "cmd.exe")
             spawn_argv = [cmd_exe, "/d", "/c", *spawn_argv]
         try:
-            self.proc = await asyncio.create_subprocess_exec(  # nosec B603 — argv list, no shell
+            # H645: bwrap gives the server no network at all; without it the server is held to
+            # the owner's network lists like any other program.
+            spawn = asyncio.create_subprocess_exec if self.isolation == "bwrap" else _spawn_held
+            self.proc = await spawn(  # nosec B603 — argv list, no shell
                 *spawn_argv, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE, cwd=str(self.cwd or self.root), env=self.env, limit=MAX_HEADER_BYTES,
                 **kwargs)
         except OSError as exc:
-            self.state, self.error = "broken", f"spawn_failed:{type(exc).__name__}"
-            raise LspError("spawn_failed", type(exc).__name__) from None
+            detail = getattr(exc, "reason", None) or type(exc).__name__
+            self.state, self.error = "broken", f"spawn_failed:{detail}"
+            raise LspError("spawn_failed", detail) from None
         self.started_at = self.last_used = time.time()
         self._reader_task = asyncio.create_task(self._read_loop())
         self._stderr_task = asyncio.create_task(self._drain_stderr())

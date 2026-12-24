@@ -139,7 +139,8 @@ def transport_for(timeout_s: int):
     from agents.core.environments.local_transport import LocalHostTransport
 
     return LocalHostTransport([store.run_dir()], default_timeout=timeout_s,
-                              max_timeout=store.TIMEOUT_CEILING_S, max_output=OUTPUT_CAP_BYTES)
+                              max_timeout=store.TIMEOUT_CEILING_S, max_output=OUTPUT_CAP_BYTES,
+                              network_label="hooks")
 
 
 def _halted(orch: Any) -> bool:

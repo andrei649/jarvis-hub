@@ -175,9 +175,11 @@ def run_git(cwd: Path | str, *args: str, mutate: bool = False, timeout: float = 
             limit: int = GIT_OUTPUT) -> subprocess.CompletedProcess:
     """Run one fixed git command in *cwd* with the G5 overrides and a clean environment.
     Output (stdout and stderr merged) is bounded; an overflow is exit code 1."""
+    from agents.core.security import child_network
+
     argv = _argv(*args)
-    with subprocess.Popen(argv, cwd=str(cwd), env=_env(mutate), stdin=subprocess.DEVNULL,  # nosec B603 - fixed git argv, no shell
-                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as proc:
+    with child_network.popen_own("git", argv, cwd=str(cwd), env=_env(mutate), stdin=subprocess.DEVNULL,
+                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as proc:
         deadline = time.monotonic() + timeout
         output, complete = _collect(proc, deadline, limit)
         if not complete:

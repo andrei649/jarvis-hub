@@ -143,6 +143,7 @@ class LocalHostTransport:
         max_output: int = DEFAULT_MAX_OUTPUT_BYTES,
         spawn: Spawn | None = None,
         env_source: Callable[[], dict[str, str]] | None = None,
+        network_label: str = "terminal:local-host",
     ) -> None:
         if isinstance(roots, (str, bytes, Path)) or not roots:
             raise ValueError("roots must be a non-empty sequence of directories")
@@ -168,6 +169,8 @@ class LocalHostTransport:
         self.max_timeout = max_timeout
         self.max_output = max_output
         self._spawn = spawn or asyncio.create_subprocess_exec
+        #: How the owner's network lists know what runs here (H645, security/child_network.py).
+        self.network_label = network_label
         self._env_source = env_source or (lambda: dict(os.environ))
 
     @classmethod
@@ -401,9 +404,11 @@ class LocalHostTransport:
                 await asyncio.wait({job}, timeout=_CHECKPOINT_CANCEL_OBSERVE_S)
                 raise
 
+        from agents.core.security import child_network
+
         try:
-            proc = await self._spawn(
-                *argv_list,
+            proc, network = await child_network.start(
+                self.network_label, argv_list, spawn=self._spawn,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
                 stdin=asyncio.subprocess.DEVNULL if stdin_data is None else asyncio.subprocess.PIPE,
@@ -411,6 +416,13 @@ class LocalHostTransport:
                 env=env,
                 **({"start_new_session": True} if process_group and os.name == "posix" else {}),
             )
+        except child_network.ChildNetworkRefused as refusal:
+            if checkpoint is not None:
+                await asyncio.to_thread(checkpoint_intent.history.mark_scope_no_process,
+                                        checkpoint["id"], reason=refusal.reason,
+                                        run_id=checkpoint["run_id"])
+            return {"ok": False, "reason": refusal.reason, "detail": refusal.detail,
+                    "argv_sha256": fingerprint}
         except FileNotFoundError:
             if checkpoint is not None:
                 await asyncio.to_thread(checkpoint_intent.history.mark_scope_no_process,
@@ -478,6 +490,7 @@ class LocalHostTransport:
                 "duration": round(time.monotonic() - start, 3),
                 "timeout": bounded,
                 "argv_sha256": fingerprint,
+                **(network.report() if network else {}),
                 **({"checkpoint": terminal_checkpoint} if terminal_checkpoint else {}),
             }
         except asyncio.CancelledError:
@@ -498,6 +511,7 @@ class LocalHostTransport:
             "duration": round(time.monotonic() - start, 3),
             "cwd": str(workdir),
             "argv_sha256": fingerprint,
+            **(network.report() if network else {}),
             **({"checkpoint": terminal_checkpoint} if terminal_checkpoint else {}),
         }
 

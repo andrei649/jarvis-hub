@@ -910,3 +910,4 @@ Native mobile ⬜ has none of this structure and keeps its own tabs. What it lac
 
 2026-12-24 GitHub pull request reviews from a webhook (H648): the desktop WEBHOOKS card and `nerva webhook subscribe --deliver github_review --repo OWNER/NAME` set up a hook that drafts a review of each pull request; the draft waits in the Decision Inbox and nothing is posted without approval. mobile: frozen, 2026-11-25
 2026-12-24 H458 ready-made automations: `/blueprint` and `/suggestions` in chat, a link that fills in the desktop job form, suggested automations accepted once. mobile: frozen, 2026-11-25
+2026-12-24 H645 network lists for programs: `security.child_network_hosts` and `security.child_network_open` in the admin settings, and `child_network` in `GET /api/admin/network/calls`, shown by the desktop network monitor. mobile: frozen, 2026-11-25

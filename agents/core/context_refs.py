@@ -42,6 +42,8 @@ MAX_REF_BYTES = 64_000
 MAX_TOTAL_BYTES = 128_000
 BINARY_SNIFF_BYTES = 8_192
 MAX_COMPLETIONS = 50
+#: How much of a diff is read to say how large it is; what is attached is cut as any reference.
+MAX_DIFF_READ = 4_000_000
 #: How far into a file (in characters) a line range may start.
 MAX_SCAN_CHARS = 64_000_000
 REFERENCE_TYPES = ("file", "diff")
@@ -216,15 +218,17 @@ def _fence(text: str) -> str:
 
 
 def _attach_diff(scope, raw_target: str | None, budget: int) -> tuple[dict | None, str | None]:
-    """H412 — attach a bounded ``git diff`` inside ``scope.roots[0]`` via ``@diff``."""
-    import subprocess  # nosec B404 - fixed git argv, never a shell
+    """H412 — attach a bounded ``git diff`` inside ``scope.roots[0]`` via ``@diff``.
 
+    H645: programs write in that folder, and a repository's config can make git run one. So it is
+    the same guarded git as the workspace snapshot's."""
     from .file_tools import FileScopeError
+    from .verify import workspace
 
     target_spec = (raw_target or "").strip()
     label = f"@diff:{target_spec}" if target_spec else "@diff"
     root = scope.roots[0]
-    argv = ["git", "-C", str(root), "diff", "--no-color", "--no-ext-diff"]
+    argv: list[str] = []
     if target_spec == "staged":
         argv.append("--staged")
     elif target_spec:
@@ -235,21 +239,10 @@ def _attach_diff(scope, raw_target: str | None, budget: int) -> tuple[dict | Non
         except (OSError, RuntimeError, ValueError):
             return None, f"{label} — not attached: {_warn_reason('bad_path')}"
         argv.extend(["--", str(resolved)])
-    try:
-        proc = subprocess.run(  # nosec B603 - fixed git argv scoped to root
-            argv,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=5,
-            check=False,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return None, f"{label} — not attached: git diff could not run"
-    if proc.returncode != 0:
-        return None, f"{label} — not attached: not a git repository or diff failed"
-    text = proc.stdout or "(clean working tree — no diff)"
+    text, why = workspace.project_diff(root, *argv, limit=MAX_DIFF_READ)
+    if text is None:
+        return None, f"{label} — not attached: {why}"
+    text = text or "(clean working tree — no diff)"
     encoded = text.encode("utf-8", errors="replace")
     cut = len(encoded) > budget
     if cut:

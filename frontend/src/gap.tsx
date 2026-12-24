@@ -4111,6 +4111,8 @@ export function NetworkMonitorPanel() {
   /* H035/H493 — which keys the hub puts in for a script or a local MCP server that holds only
      a token, and which servers still hold the key itself. An older backend sends no block. */
   const boundary = d && d.credential_boundary ? d.credential_boundary : null;
+  /* H645 — whether the programs the hub starts are held to the owner's network lists. */
+  const programs = d && d.child_network ? d.child_network : null;
   const prompts = ((d && d.recent) || []).filter((r) => String(r.plugin || '').startsWith('llm:')).slice(0, 6);
   const headline = !d ? null
     : !clean ? 'VIOLATION'
@@ -4182,6 +4184,31 @@ export function NetworkMonitorPanel() {
           <span style={{ ...noteS, color: 'var(--amber)' }}>{`MCP server ${s.server} was not started, it would hold a real key: ${(s.names || []).join(', ')}. ${(s.names || []).some((n) => String(n).endsWith('the command')) ? 'A key in the command cannot be bound there: let the server read it from a variable and bind that' : 'Bind the key'} in security.credential_bindings, or add ${s.allow_as || s.server} to security.raw_key_servers, then press connect`}</span>
         </Row>
       ))}
+      {programs && (
+        <Row>
+          <span style={{ ...LABEL, fontSize: 'var(--n-fs-meta)' }}>commands, hooks, local MCP servers</span>
+          <span style={{ marginLeft: 'auto', display: 'flex', gap: 5, alignItems: 'center', flexWrap: 'wrap' }}>
+            {!programs.restricted && <Tag c="var(--ink-2)">not restricted</Tag>}
+            {programs.restricted && programs.can_hold && <Tag c="var(--green)">held to your lists</Tag>}
+            {programs.restricted && !programs.can_hold && <Tag c="var(--amber)">not started</Tag>}
+          </span>
+        </Row>
+      )}
+      {programs && programs.restricted && !programs.can_hold && (
+        <Row><span style={{ ...noteS, color: 'var(--amber)' }}>this machine cannot hold a program to your network lists, so commands, agent code, hooks and local MCP servers are not started; add the ones you need to security.child_network_open</span></Row>
+      )}
+      {programs && programs.restricted && programs.can_hold && programs.unknown_addresses > 0 && (
+        <Row><span style={{ ...noteS, color: 'var(--amber)' }}>{`the addresses of ${programs.unknown_addresses} refused websites are not known, so a program can reach one under a name you did not refuse; to close that, list the only hosts in security.child_network_hosts`}</span></Row>
+      )}
+      {programs && programs.problem && (
+        <Row><span style={{ ...noteS, color: 'var(--red)' }}>{String(programs.problem)}</span></Row>
+      )}
+      {programs && (programs.hosts || []).length > 0 && (
+        <Row><span style={{ ...mono, fontSize: 'var(--n-fs-meta)' }}>{`programs may reach only ${programs.hosts.join(', ')}`}</span></Row>
+      )}
+      {programs && programs.restricted && (programs.open || []).length > 0 && (
+        <Row><span style={{ ...noteS, color: 'var(--amber)' }}>{`outside your network lists: ${programs.open.join(', ')}`}</span></Row>
+      )}
       {prompts.length > 0 && (
         <Row><span style={{ ...LABEL, fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>requested model destinations</span></Row>
       )}

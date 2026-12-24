@@ -76,6 +76,51 @@ describe('NetworkMonitorPanel (H035/H493) — credential boundary', () => {
   });
 });
 
+/* H645 — the programs the hub starts are held to the owner's network lists, or not started. */
+describe('NetworkMonitorPanel (H645) — programs the hub starts', () => {
+  const base = { plugins: {}, recent: [], external_egress_total: 0, local_only_violations: [], clean: true, events_kept: 0 };
+
+  it('says that programs are held, to which hosts, and which are let out', async () => {
+    mockFetch({ ...base, child_network: { restricted: true, can_hold: true, hosts: ['api.example.com'], open: ['mcp:files'] } });
+    render(<NetworkMonitorPanel />);
+    await waitFor(() => expect(screen.getByText('held to your lists')).toBeTruthy());
+    expect(screen.getByText('programs may reach only api.example.com')).toBeTruthy();
+    expect(screen.getByText('outside your network lists: mcp:files')).toBeTruthy();
+    expect(screen.queryByText(/cannot hold a program/)).toBeNull();
+  });
+
+  it('says when the addresses of refused websites are not known', async () => {
+    const held = { restricted: true, can_hold: true, hosts: [], open: [] };
+    mockFetch({ ...base, child_network: { ...held, unknown_addresses: 3 } });
+    const { unmount } = render(<NetworkMonitorPanel />);
+    await waitFor(() => expect(screen.getByText(/addresses of 3 refused websites are not known.*security\.child_network_hosts/)).toBeTruthy());
+    unmount();
+    mockFetch({ ...base, child_network: held });
+    render(<NetworkMonitorPanel />);
+    await waitFor(() => expect(screen.getByText('held to your lists')).toBeTruthy());
+    expect(screen.queryByText(/are not known/)).toBeNull();
+  });
+
+  it('says how to go on where a program cannot be held', async () => {
+    mockFetch({ ...base, child_network: { restricted: true, can_hold: false, hosts: [], open: [] } });
+    render(<NetworkMonitorPanel />);
+    await waitFor(() => expect(screen.getByText(/cannot hold a program .* security\.child_network_open/)).toBeTruthy());
+    expect(screen.queryByText('held to your lists')).toBeNull();
+  });
+
+  it('claims nothing where nothing is restricted, nor for an older hub', async () => {
+    mockFetch({ ...base, child_network: { restricted: false, hosts: [], open: ['hooks'] } });
+    const { unmount } = render(<NetworkMonitorPanel />);
+    await waitFor(() => expect(screen.getByText('not restricted')).toBeTruthy());
+    expect(screen.queryByText(/outside your network lists/)).toBeNull();
+    unmount();
+    mockFetch(base);
+    render(<NetworkMonitorPanel />);
+    await waitFor(() => expect(screen.getByText('0 external')).toBeTruthy());
+    expect(screen.queryByText('commands, hooks, local MCP servers')).toBeNull();
+  });
+});
+
 /* H381 — the ledger survives a restart: the route serves rows recorded before this hub
    started (`origin: restored`) next to live ones, and the panel must show both and say
    since when the proof is kept — or that it is memory-only. */

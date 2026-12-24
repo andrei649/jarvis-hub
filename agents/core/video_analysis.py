@@ -46,6 +46,7 @@ from .llm.video_retry import (
     resolve_video_empty_retry_count,
     resolve_video_retry_count,
 )
+from .local_media import LOCAL_INPUT
 from .tool_rpc import ToolRPCValidationError
 
 # A 37.5 MiB binary becomes at most 50 MiB in the native base64 payload.
@@ -292,7 +293,7 @@ def _prepare_scoped_video(path: Path, scope: FileScope, mime: str, *, inline_cap
                 ("scale='min(480,iw)':-2,fps=1", "36", ["-an"]),
             ):
                 cmd = [
-                    ffmpeg, "-y", "-nostdin", "-loglevel", "error", "-i", str(src_copy),
+                    ffmpeg, "-y", "-nostdin", "-loglevel", "error", *LOCAL_INPUT, "-i", str(src_copy),
                     "-vf", vf, "-c:v", "libx264", "-preset", "veryfast", "-crf", crf,
                     "-pix_fmt", "yuv420p", *audio_args, "-fs", str(target - 65_536),
                     "-movflags", "+faststart", str(proxy_out),
@@ -406,7 +407,7 @@ def _default_local_whisper_transcriber(wav_path: Path) -> str:
 def _extract_local_audio_wav(ffmpeg: str, clip_path: Path, wav_path: Path, env: dict[str, str]) -> bool:
     """Extract bounded 16 kHz mono PCM WAV from a video clip; False when silent/absent."""
     run = subprocess.run(  # nosec B603
-        [ffmpeg, "-y", "-nostdin", "-loglevel", "error", "-i", str(clip_path),
+        [ffmpeg, "-y", "-nostdin", "-loglevel", "error", *LOCAL_INPUT, "-i", str(clip_path),
          "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le",
          "-t", str(MAX_LOCAL_AUDIO_SECONDS), str(wav_path)],
         stdin=subprocess.DEVNULL, capture_output=True, shell=False, timeout=45, check=False, env=env,
@@ -436,7 +437,7 @@ def _ollama_frame_messages(prompt: str, data_url: str, *, audio_transcriber=None
         ffprobe = shutil.which("ffprobe")
         if ffprobe is not None:
             probe = subprocess.run(  # nosec B603
-                [ffprobe, "-v", "error", "-show_entries", "format=duration",
+                [ffprobe, "-v", "error", *LOCAL_INPUT, "-show_entries", "format=duration",
                  "-of", "default=noprint_wrappers=1:nokey=1", str(clip)],
                 stdin=subprocess.DEVNULL, capture_output=True, text=True,
                 shell=False, timeout=15, check=False, env=env,
@@ -450,7 +451,7 @@ def _ollama_frame_messages(prompt: str, data_url: str, *, audio_transcriber=None
                 pass
         pattern = str(tmp_root / "frame_%02d.jpg")
         run = subprocess.run(  # nosec B603
-            [ffmpeg, "-y", "-nostdin", "-loglevel", "error", "-i", str(clip),
+            [ffmpeg, "-y", "-nostdin", "-loglevel", "error", *LOCAL_INPUT, "-i", str(clip),
              "-vf", f"{fps_expr},scale='min(720,iw)':-2", "-frames:v", str(MAX_OLLAMA_FRAMES),
              "-q:v", "5", pattern],
             stdin=subprocess.DEVNULL, capture_output=True, shell=False, timeout=60, check=False, env=env,

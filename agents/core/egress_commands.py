@@ -9,6 +9,7 @@ from . import env_provenance, support_bundle
 from .channels.outbound_safety import sanitize_text
 from .env_config import env_str
 from .observability.egress_monitor import EGRESS_MONITOR
+from .security import child_network
 
 _PROXY_KEYS = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "WSS_PROXY",
                "DISCORD_PROXY", "TELEGRAM_PROXY", "http_proxy", "https_proxy",
@@ -117,6 +118,24 @@ def _collect(orch) -> str:
     except Exception:
         boundary_status = "unavailable"
 
+    # H645 — whether the programs the hub starts are held to the owner's network lists.
+    try:
+        programs = child_network.status()
+        opened = _listed([name for name in programs["open"] if _safe(name)]) if programs["open"] else "none"
+        if programs.get("problem"):
+            program_status = programs["problem"]
+        elif not programs["restricted"]:
+            program_status = "not restricted (no refused websites, no host list)"
+        elif programs["can_hold"]:
+            program_status = f"held to your lists; let out: {opened}"
+        else:
+            program_status = f"cannot be held on this machine, so not started; let out: {opened}"
+        if programs.get("unknown_addresses"):
+            program_status += (f"; the addresses of {programs['unknown_addresses']} refused websites are not known, "
+                               "so under another name they are not recognised")
+    except Exception:
+        program_status = "unavailable"
+
     if not persistent or ledger_error or not counts_available:
         next_step = ("Check /api/admin/network/calls and the hub log; repair unavailable "
                      "ledger or count data before treating this as complete history.")
@@ -139,6 +158,7 @@ def _collect(orch) -> str:
                        f"Credential sources (environment layer only): {credential_status}",
                        f"Secret handles: {handle_status}",
                        f"Keys exchanged at the hub's boundary: {boundary_status}",
+                       f"Commands, hooks and local MCP servers: {program_status}",
                        "Coverage: instrumented model and plugin attempts only; zero is not proof of no network egress.",
                        f"Next: {next_step}"))
     try:

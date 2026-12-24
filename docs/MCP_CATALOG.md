@@ -137,6 +137,13 @@ OAuth (n8n also asks for your instance's URL at install), 10 need no account.
    off lets every server start that way. A local server runs as the hub's own user, so this
    keeps a key out of its environment and command; it does not confine a hostile program.
 
+   **Its network.** While you refuse websites (`security.website_blocklist`) or list the only hosts
+   programs may reach (`security.child_network_hosts`), a local server's connections are held to that.
+   A server that connects without the proxy variables (a database driver, an older library) then
+   reaches nothing, and on a machine that cannot hold it, it is not started
+   (`child_network_not_held`). Add `mcp:NAME` to `security.child_network_open` to give that server the
+   machine's own network again. See `docs/EGRESS_INVARIANTS.md`.
+
    **What counts as a real key.** In the server's environment and among the arguments of its
    command, these stop it: a value the hub already knows as a key; a vendor's key format; a value
    behind a name that ends in what it is (`…_KEY`, `…_TOKEN`, `…_PASSWORD`, `--api-key …`,

@@ -403,6 +403,13 @@ class SshTransport:
         if legacy_physical_gate(self, backend="ssh", argv=tuple(argv_list),
                                 cwd=workdir, timeout=bounded) is False:
             return {"ok": False, "reason": "legacy_terminal_dispatch_unavailable", **base}
+        from agents.core.security import child_network
+
+        try:
+            # H645: the owner's network lists cannot follow a command to another machine.
+            await asyncio.to_thread(child_network.refuse_elsewhere, f"terminal:{host.target}")
+        except child_network.ChildNetworkRefused as refusal:
+            return {"ok": False, "reason": refusal.reason, "detail": refusal.detail, **base}
         try:
             proc = await self._spawn(
                 *self.ssh_argv(host, remote),

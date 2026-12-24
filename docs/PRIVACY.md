@@ -88,6 +88,11 @@ MCP server send requests to that service through the hub. The key goes to that a
 script holds a token instead of it, and each request is a `credential-boundary` row in the network
 monitor.
 
+The websites you refuse (`security.website_blocklist`) are refused to the programs that run the
+agent's commands and code, to hooks, and to local MCP servers as well. Which programs are held, which
+are not, and what a list of refused websites cannot stop is in
+[`EGRESS_INVARIANTS.md`](EGRESS_INVARIANTS.md).
+
 Strict-local agents (`frigga`, `ultron`, `howard`) are **never** forced to make a cloud
 hop. Local-first is enforced, not just promised.
 

@@ -23,6 +23,7 @@ from pathlib import Path
 
 from agents.core.env_config import env_flag, env_str
 from agents.core.mcp.client import stdio_env_baseline
+from agents.core.security import child_network
 from agents.core.security.rag_guard import MemorySnippet, wrap_memory
 from agents.core.tool_rpc import ToolRPCValidationError
 
@@ -280,9 +281,10 @@ def call_mcp(name: str, arguments: dict, *, local_only: Callable[[], bool]) -> d
     init = {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}
     flags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
     try:
-        # Fixed owner-configured local MCP script and interpreter argv; never a shell.
-        result = subprocess.run(  # nosec B603
-            [str(python), str(script)], cwd=str(script.parent), env=_child_env(),
+        # Fixed owner-configured local MCP script and interpreter argv; never a shell. The
+        # question in it is the model's, so the owner's network lists hold for it (H645).
+        result = child_network.run(
+            "second-brain", [str(python), str(script)], cwd=str(script.parent), env=_child_env(),
             input=json.dumps(init) + "\n" + json.dumps(call, ensure_ascii=False) + "\n",
             text=True, encoding="utf-8", capture_output=True, timeout=12, creationflags=flags,
         )
@@ -299,6 +301,8 @@ def call_mcp(name: str, arguments: dict, *, local_only: Callable[[], bool]) -> d
                 if type(text) is str:
                     return {"ok": True, "source": "local_memory_mcp", "text": text[:_MAX_RESULT]}
         return {"ok": False, "reason": "source_failed"}
+    except child_network.ChildNetworkRefused as refusal:
+        return {"ok": False, "reason": refusal.reason, "detail": refusal.detail}
     except (OSError, ValueError, subprocess.TimeoutExpired):
         return {"ok": False, "reason": "source_failed"}
 

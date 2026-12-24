@@ -262,6 +262,22 @@ def _matches(host: str, rule: str) -> bool:
     return host == rule or host.endswith("." + rule)
 
 
+def refuses_any() -> bool:
+    """The owner refuses at least one website, or the list cannot be read (then it refuses all)."""
+    try:
+        return bool(_owner_rules()[1] or _env_rules())
+    except Exception as exc:
+        logger.warning("Owner website policy unavailable (%s)", type(exc).__name__)
+        return True
+
+
+def refused_names() -> tuple[str, ...]:
+    """The rules that refuse a website by its name, not by an address or a pattern of addresses;
+    raises when the owner's list cannot be read."""
+    return tuple(rule for rule in dict.fromkeys((*_owner_rules()[1], *_env_rules()))
+                 if ":" not in rule and re.search("[a-z]", rule))
+
+
 def website_refusal(value: str | None = None) -> str | None:
     """None, ``website_blocked`` or ``website_policy_unavailable``.
 

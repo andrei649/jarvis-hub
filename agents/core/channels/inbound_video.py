@@ -25,6 +25,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from agents.core.local_media import LOCAL_INPUT
 from agents.core.security.quarantine import (
     detect_injection_normalized,
     fence_tool_result,
@@ -154,7 +155,7 @@ class InboundVideoReader:
             pattern = str(root / "frame_%02d.jpg")
             run = subprocess.run(  # nosec B603
                 [
-                    ffmpeg, "-y", "-nostdin", "-loglevel", "error", "-i", str(clip),
+                    ffmpeg, "-y", "-nostdin", "-loglevel", "error", *LOCAL_INPUT, "-i", str(clip),
                     "-vf", "fps=1,scale='min(640,iw)':-2",
                     "-frames:v", str(MAX_VIDEO_FRAMES), "-q:v", "5", pattern,
                 ],
@@ -167,7 +168,7 @@ class InboundVideoReader:
             wav_path = root / "audio.wav"
             wav_run = subprocess.run(  # nosec B603
                 [
-                    ffmpeg, "-y", "-nostdin", "-loglevel", "error", "-i", str(clip),
+                    ffmpeg, "-y", "-nostdin", "-loglevel", "error", *LOCAL_INPUT, "-i", str(clip),
                     "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le",
                     "-t", str(MAX_VIDEO_AUDIO_SECONDS), str(wav_path),
                 ],

@@ -1610,6 +1610,34 @@ key are listed. A change applies at the server's next start.
 the entry; its tokens stop working at once, and a script finds the name withheld. A key is never put
 back into a script's environment.
 
+### `security.child_network_hosts`, `security.child_network_open` — H645
+
+**Defaults: empty · empty.** Runtime settings.
+
+While `security.website_blocklist` or `JARVIS_WEB_BLOCKED_DOMAINS` refuses a website, or
+`child_network_hosts` lists a host, these programs of the hub are held to it as well: commands and
+scripts on this machine, owner hooks, local MCP servers, agent code outside a container, language
+servers, Oracle's pulled tests, the Second Brain's memory script and the Drive import. Their only
+way out is a gate of the hub that checks each connection. `child_network_hosts` names the only hosts
+these programs may reach; the hub's own requests do not read it.
+
+**Refused websites are the weaker of the two.** While you refuse a website by name, a held program
+cannot ask for an internet address by number or reach an address that name has now. It can still
+reach the website at an address the gate does not know to be its own, or through a service that
+passes data on. To keep data in, list the only hosts in `child_network_hosts`.
+
+**A program that cannot be held is not started** (`child_network_not_held`): on macOS, on Windows,
+where Linux does not allow unprivileged user namespaces, for commands over SSH, and the Hermes worker
+everywhere. If you already
+refuse websites, this stops programs that ran before, until you name them in `child_network_open`
+(`terminal:local-host`, `terminal:NAME`, `mcp:NAME`, `hooks`, `code`, `lsp`, `oracle`, `second-brain`,
+`drive-sync`, `hermes`). A named program starts with
+the machine's own network and neither list applies to it. How it works, what a held program cannot
+do and what is not covered: `docs/EGRESS_INVARIANTS.md`.
+
+**Rollback:** empty the lists, or name the programs. A program that is already held stays behind the
+gate until it ends.
+
 ### `llm.execute_code_sessions` (+ `llm.execute_code_image`, `llm.execute_code_max_kernels`, `llm.execute_code_idle_ttl`)
 
 **Execution context (H595):** `llm.execute_code_mode` accepts `project`
@@ -1942,7 +1970,8 @@ tasks, the scout or the gatherer); a gate refusal is never rescued. `JARVIS_WEB_
 `host:port`, unicode or punycode, or an IP in any spelling (`167838211`, `0xa010203` and
 `::ffff:10.1.2.3` all match `10.1.2.3`); it is a list of host names and addresses, not patterns. An
 entry naming no host (a typo) blocks nothing: it is logged as a warning and flagged by the
-verification command. **Cost of ON:** a named paid backend sends your queries to that vendor; rescue sends a
+verification command. Commands, hooks, local MCP servers and agent code are held to the list too
+(`security.child_network_open` above). **Cost of ON:** a named paid backend sends your queries to that vendor; rescue sends a
 failed query to a second configured provider. **Revert:** unset the variable.
 
 ## Decision table

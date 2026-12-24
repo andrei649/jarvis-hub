@@ -1068,9 +1068,10 @@ if __name__ == "__main__":
 
         try:
             from agents.core.environments import prepare_python_child_env
-            proc = await asyncio.create_subprocess_exec(
-                sys.executable if platform.system() == "Windows" else "python3",
-                str(fpath),
+            from agents.core.security import child_network
+            proc, _network = await child_network.start(
+                "code",
+                [sys.executable if platform.system() == "Windows" else "python3", str(fpath)],
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
                 cwd=str(self.work_dir),
@@ -1114,8 +1115,9 @@ if __name__ == "__main__":
 
         try:
             from agents.core.environments import prepare_python_child_env
-            proc = await asyncio.create_subprocess_exec(
-                *shell_cmd,
+            from agents.core.security import child_network
+            proc, _network = await child_network.start(
+                "code", shell_cmd,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
                 cwd=str(self.work_dir),

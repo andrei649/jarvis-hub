@@ -197,6 +197,15 @@ jobs:
       - run: pip install --require-hashes -r requirements-dev.lock
       - name: Lint (ruff)
         run: ruff check .
+      - name: Let this runner hold a program to the owner's network lists (H645)
+        # Ubuntu's default keeps an ordinary user out of a new network namespace. The hub then
+        # refuses to start such a program, and the tests that show a held program cannot reach a
+        # refused website are skipped. This runner allows it, and fails here if it still cannot,
+        # so those tests always run in this lane.
+        if: runner.os == 'Linux'
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          python -c "from agents.core.security import child_network; raise SystemExit(0 if child_network.can_hold() else 'this runner cannot hold a program')"
       - name: Test
         # -n auto: parallelize across runner cores. --dist loadfile keeps each
         # test file on one worker, and conftest gives each worker an isolated

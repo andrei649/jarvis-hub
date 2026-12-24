@@ -10,7 +10,6 @@ import asyncio
 import json
 import logging
 import re
-import subprocess
 import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -27,6 +26,7 @@ from agents.core.automation_contracts import (
 from agents.core.paths import data_path
 from agents.core.persistence import atomic_write_json
 from agents.core.repository_address import REPOSITORY_API
+from agents.core.security import child_network
 
 from ..http_client import PluginHTTPClient
 
@@ -467,8 +467,8 @@ class OracleBridgePlugin:
 
     def _git_pull(self) -> tuple[bool, str]:
         try:
-            result = subprocess.run(
-                ["git", "pull", "--rebase"],
+            result = child_network.run(
+                "oracle", ["git", "pull", "--rebase"],
                 cwd=REPO_DIR,
                 capture_output=True, text=True, timeout=30,
             )
@@ -482,8 +482,10 @@ class OracleBridgePlugin:
 
     def _run_tests(self) -> tuple[int, int, int, str]:
         try:
-            result = subprocess.run(
-                ["python", "-m", "pytest", "tests/", "-v", "--tb=short"],
+            # The tests just pulled are somebody else's code: the owner's network lists hold
+            # for them (H645).
+            result = child_network.run(
+                "oracle", ["python", "-m", "pytest", "tests/", "-v", "--tb=short"],
                 cwd=REPO_DIR,
                 capture_output=True, text=True, timeout=120,
             )

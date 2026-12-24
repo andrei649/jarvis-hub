@@ -56,6 +56,7 @@ class DecisionBody(BaseModel):
 
 def _http_error(exc: Exception) -> HTTPException:
     from agents.core.hermes_runtime.service import RuntimeDenied, RuntimeUnavailable
+    from agents.core.security.child_network import ChildNetworkRefused
 
     if isinstance(exc, RuntimeDenied):
         verdict = getattr(exc, "verdict", "deny")
@@ -64,6 +65,8 @@ def _http_error(exc: Exception) -> HTTPException:
                                        "task_id": getattr(exc, "task_id", None),
                                        "disposition": "queued"})
         return HTTPException(403, {"error": "runtime_denied"})
+    if isinstance(exc.__cause__, ChildNetworkRefused):  # H645: the owner's own network lists
+        return HTTPException(503, {"error": exc.__cause__.reason, "detail": exc.__cause__.detail})
     if isinstance(exc, RuntimeUnavailable):
         return HTTPException(503, {"error": "runtime_unavailable"})
     return HTTPException(503, {"error": "runtime_unavailable"})

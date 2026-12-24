@@ -61,6 +61,10 @@ _WORDS: dict[str, tuple[str, str, str]] = {
                                "Bind the key to its service in security.credential_bindings (with base_env=; a key "
                                "written in the command must first move to a variable), or add the server to "
                                "security.raw_key_servers, then connect again."),
+    "child_network_not_held": (CONFIGURATION, "It was not started: you restrict where Nerva may connect, and this "
+                               "machine cannot hold a local server to that.",
+                               "Add mcp: and the server's name to security.child_network_open, which lets it connect "
+                               "anywhere, then connect again."),
     "tls_config": (CONFIGURATION, "The certificate files for this server cannot be used.",
                    "Check the CA bundle and client certificate paths."),
     "tls_untrusted": (CONFIGURATION, "The server's certificate is not trusted here.",

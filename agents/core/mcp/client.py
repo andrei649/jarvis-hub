@@ -125,6 +125,7 @@ from agents.core.mcp.schema_normalize import (
     normalize_mcp_input_schema,
 )
 from agents.core.resilience import get_circuit_breaker
+from agents.core.security import child_network
 from agents.core.security.credential_boundary import RAW_REFUSED, argument_keys
 
 logger = logging.getLogger("jarvis.mcp")
@@ -583,7 +584,7 @@ def _permanent_refusal(reason: str | None) -> bool:
     """A connect refusal no retry can fix: the configuration itself is refused."""
     text = str(reason or "")
     return text in {"unsafe_command", "missing_command", "oauth_required", "secret_missing",
-                    "token_origin_mismatch", RAW_REFUSED} or text.startswith(
+                    "token_origin_mismatch", RAW_REFUSED, child_network.NOT_HELD} or text.startswith(
         ("unsupported_transport", "transport_disabled", "config_refused", "tls_config"))
 
 
@@ -821,6 +822,8 @@ class MCPServer:
         #: H493 — the tokens this server's process holds in place of keys while it runs, and
         #: the names of the keys it was handed as they are because no binding covers them.
         self._lease: Any = None
+        #: H645 — the gate its connections go through while the owner restricts them, else None.
+        self._network: child_network.ChildNetwork | None = None
         self.raw_credentials: list[str] = []
         #: The command the keys were last looked for in, and what was found there.
         self._argument_keys: tuple[str | None, list[tuple[str, str]]] | None = None
@@ -1054,16 +1057,23 @@ class MCPServer:
                 self.last_error = refusal
                 return False
             group = process_guard.spawn_kwargs()
-            self._proc = await asyncio.create_subprocess_exec(
-                *argv,
-                stdin=asyncio.subprocess.PIPE,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-                cwd=self.cwd or None,
-                env=env,
-                limit=STDIO_IDLE_LINE_LIMIT,
-                **group,
-            )
+            try:
+                self._proc, self._network = await child_network.start(
+                    self.network_label, argv,
+                    forward=[self.host.gateway.port] if self._lease is not None else [],
+                    stdin=asyncio.subprocess.PIPE,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                    cwd=self.cwd or None,
+                    env=env,
+                    limit=STDIO_IDLE_LINE_LIMIT,
+                    **group,
+                )
+            except child_network.ChildNetworkRefused as refusal:
+                logger.warning("MCP server %s was not started: %s", self.name, refusal.detail)
+                self.last_error = refusal.reason
+                await self._teardown()
+                return False
             # H556 — its own process group, recorded so a hub that dies hard does not leave
             # the group running into the next start (process_guard.reap_orphans).
             self._proc._mcp_group = bool(group)
@@ -1346,6 +1356,17 @@ class MCPServer:
         given.update({binding.base_env: address for binding in lease.bindings() if binding.base_env})
         given["NERVA_CREDENTIAL_GATEWAY"] = address
         return given, None
+
+    @property
+    def network_label(self) -> str:
+        """The name the owner's network lists know this server's process by (H645)."""
+        return f"mcp:{self.owner_label}"
+
+    def network_outdated(self) -> bool:
+        """The process started with the machine's own network, and the owner has since begun to
+        restrict where programs may connect. Reads settings: call it off the event loop."""
+        return (self._proc is not None and self._network is None
+                and child_network.must_hold(self.network_label))
 
     @property
     def owner_label(self) -> str:
@@ -2290,6 +2311,7 @@ class MCPServer:
             lease, self._lease = self._lease, None
             await self.host.gateway.detach(lease)
         self.raw_credentials = []
+        self._network = None
         if self._stderr_task is not None:
             self._stderr_task.cancel()
             self._stderr_task = None
@@ -2923,6 +2945,10 @@ class MCPManager:
                 continue
             if srv.is_connected():
                 if srv.transport == TRANSPORT_STDIO and not srv.in_use():
+                    if await self._restart_held(srv):
+                        due.append(srv)
+                        done[srv.name] = "recycled_network"
+                        continue
                     # H547 / H556 — stdio recycling: a server past its lifetime is restarted
                     # now; one unused for its idle timeout is stopped and comes back on its
                     # next call. Never mid-request, the owner's answer included.
@@ -2964,6 +2990,19 @@ class MCPManager:
             for srv, ok in zip(due, results, strict=True):
                 done[srv.name] = "reconnected" if ok else "retry_failed"
         return done
+
+    @staticmethod
+    async def _restart_held(srv: MCPServer) -> bool:
+        """H645 — stop a local server that still has the machine's own network after the owner
+        began to restrict it. The caller starts it again, now held (or refused with the reason)."""
+        if srv.transport != TRANSPORT_STDIO or not await asyncio.to_thread(srv.network_outdated):
+            return False
+        async with srv._connect_lock, srv._io_lock:  # never in the middle of a request
+            if srv._proc is None or srv._network is not None:
+                return False
+            await srv._teardown()
+            srv.health.recycled("network")
+        return True
 
     async def _supervise(self, interval: float) -> None:
         while True:
@@ -3077,6 +3116,8 @@ class MCPManager:
             # Both kill-switch scopes (``mcp`` and ``mcp:<server>``) stop calls too. The
             # e-stop does not: it pauses new autonomous work, not the owner's chat.
             return {"error": "kill_switch_engaged", "tool": bare, "server": srv.name}
+        if srv.is_connected():
+            await self._restart_held(srv)
         if srv.wanted and not srv.is_connected() and not self._halted(srv.name):
             # H556 — a server that dropped is reconnected on its next use, when its
             # backoff allows; otherwise the call answers at once instead of waiting.
