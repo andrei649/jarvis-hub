@@ -415,11 +415,12 @@ if __name__ == "__main__":
         """Prepare a bounded project mirror, then start a context-aware worker.
 
         H342, both optional: ``tree`` (``{"files": {path: bytes}, "env": (names…)}``) is laid out
-        in the run's own folder and mounted read-only at ``/skill``; ``private`` (the same shape)
-        is content no other place may keep: it goes over stdin with the environment and is
-        written by the worker to a memory filesystem at ``/credentials`` that ends with the
-        container; such a run gets no writable folder of the host, so it reports no
-        ``execution_context``. Each name in ``env`` tells the program where its folder is."""
+        in the run's own folder and mounted read-only at ``/skill``, where a strict run then
+        starts; ``private`` (the same shape) is content no other place may keep: it goes over
+        stdin with the environment and is written by the worker to a memory filesystem at
+        ``/credentials`` that ends with the container; such a run gets no writable folder of the
+        host, so it reports no ``execution_context``. Each name in ``env`` tells the program
+        where its folder is."""
         from .code_context import ProjectSnapshotError, normalize_mode, prepare_project
 
         context = execution_context
@@ -476,7 +477,9 @@ if __name__ == "__main__":
             if private is not None:
                 private_root = PRIVATE_TARGET if docker else str(context_dir / "private")
                 exposed_env.update(dict.fromkeys(private[1], private_root))
-            stage = "/workspace" if backend == "docker" else str(self.work_dir)
+            stage = "/workspace" if docker else str(self.work_dir)
+            if tree is not None:
+                stage = TREE_TARGET if docker else str(context_dir / "tree")
             project_cwd = ("/project" if backend == "docker" else str(snapshot)) if snapshot else stage
             payload = {
                 "code": code,

@@ -320,7 +320,8 @@ skill declares, in the folder `$NERVA_SKILL_CREDENTIALS` (`$HERMES_HOME` names t
 - **An agent asks** with the `skill_run` tool. Each run is an approval card with the skill, the script,
   every argument, the names of the values and files it is given, and the fingerprint of the skill's
   files. If the files, the names of the stored values or the declared files are different when it is
-  about to run, that card no longer counts.
+  about to run, or a card does not name all three, that card does not count. An agent the skill is not
+  for (`agents`) is told that there is no such skill, and no card is made.
 - **Only files you approved run**, or those of a skill that ships with Nerva. After an edit the script
   waits for your review again. A clean package can be used as a page without an approval; its scripts
   cannot run until you approve its files, which the same place offers.

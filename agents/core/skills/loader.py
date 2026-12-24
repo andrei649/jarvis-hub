@@ -2510,6 +2510,12 @@ def register(skill):
         return [s for s in self.skills.values() if agent_id in s.agents or "all" in s.agents]
 
     @staticmethod
+    def of_another_agent(skill: "Skill", agent_id: Optional[str]) -> bool:
+        """Whether ``skill`` declares the agents it is for and ``agent_id`` is not one of them."""
+        declared = [a for a in skill.agents if isinstance(a, str) and a.strip()]
+        return bool(agent_id and declared and agent_id not in declared and "all" not in declared)
+
+    @staticmethod
     def catalog_gate(skill: "Skill", agent_id: Optional[str] = None, *, switches: Optional[dict] = None,
                      visibility: Optional[dict] = None) -> str:
         """Why ``skill`` is not advertised to ``agent_id`` ("" when it is): ``disabled``
@@ -2533,8 +2539,7 @@ def register(skill):
         reason = str(getattr(skill, "signature_reason", "") or "")
         if not getattr(skill, "trusted", False) and reason not in CATALOG_TOLERATED_UNTRUSTED_REASONS:
             return "untrusted"
-        declared = [a for a in skill.agents if isinstance(a, str) and a.strip()]
-        if agent_id and declared and agent_id not in declared and "all" not in declared:
+        if SkillLoader.of_another_agent(skill, agent_id):
             return "agent"
         host = (visibility or {}).get("host")
         if skill_visibility.readiness(skill, host=host)[0] != "ready":

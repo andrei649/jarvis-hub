@@ -66,6 +66,7 @@ WHY = {
     "unknown_script": "the skill has no Python script of this name under scripts/",
     "changed": "the skill's files, or the values and files its script is given, are not the ones that were approved; "
                "ask again",
+    "not_named": "the approval card does not say what the script is given or which files it is of",
     "not_shared": "the skill uses the owner's credentials, which are not shared with guests",
     "emergency_stop": "the emergency stop is on",
     "context_backend_unsupported": "a skill's script runs only in the Docker sandbox, and it is not available on this "
@@ -75,11 +76,10 @@ WHY = {
     "skill_too_large": "the skill's files are more than a sandboxed run can be given",
 }
 
+#: Runs in the container, where the sandbox starts it in the folder of the skill's files.
 _LAUNCHER = """\
 import os, runpy, sys
-_root = os.environ["NERVA_SKILL_DIR"]
-_path = os.path.join(_root, *{script!r}.split("/"))
-os.chdir(_root)
+_path = os.path.join(os.getcwd(), *{script!r}.split("/"))
 sys.argv = [_path, *{args!r}]
 sys.path[:2] = [os.path.dirname(_path)]
 runpy.run_path(_path, run_name="__main__")
@@ -434,14 +434,20 @@ ROLLBACK = RollbackContract(
 def register_skill_run_tool(server, *, loader: Callable[[], Any], sandbox: Callable[[], Any],
                             audit: Callable[[], Any] = lambda: None) -> str:
     """Expose ``skill_run``: gated, and offered only while the Docker sandbox can take it."""
-    from agents.core.tool_rpc import ToolRPCValidationError, current_tool_actor
+    from agents.core.tool_rpc import ToolRPCValidationError, checking_a_card, current_tool_actor
 
     from .tools import _gate
 
     def planned(args: Mapping[str, Any]) -> Plan:
-        name = args.get("skill")
-        skills = getattr(loader(), "skills", {})
-        return plan(skills.get(name) if isinstance(name, str) else None, args.get("script"), args.get("args", []))
+        name, actor, target = args.get("skill"), current_tool_actor(), loader()
+        skill = getattr(target, "skills", {}).get(name) if isinstance(name, str) else None
+        # First: of another agent's skill this one is not told whether it is off, held or not set up.
+        if skill is not None and target.of_another_agent(skill, actor):
+            raise RunRefused("unknown_skill")
+        asked = plan(skill, args.get("script"), args.get("args", []))
+        if _gate(target, name, actor) is not skill:
+            raise RunRefused("unknown_skill")
+        return asked
 
     def preflight(args: dict) -> dict:
         """What the card shows, whole; and, once it is approved, the same again or a refusal."""
@@ -451,6 +457,9 @@ def register_skill_run_tool(server, *, loader: Callable[[], Any], sandbox: Calla
             now = planned(args).shown()
         except RunRefused as exc:
             raise ToolRPCValidationError(exc.reason, detail=exc.detail) from None
+        absent = [key for key in _BOUND if key not in args]
+        if absent and checking_a_card():
+            raise ToolRPCValidationError("not_named", detail=f"{WHY['not_named']} (no {', '.join(absent)}); ask again")
         if any(key in args and args[key] != now[key] for key in _BOUND):
             raise ToolRPCValidationError("changed", detail=WHY["changed"])
         return now
@@ -464,14 +473,10 @@ def register_skill_run_tool(server, *, loader: Callable[[], Any], sandbox: Calla
                           f"{len(args['credential_files'])} credential file(s)"}
 
     async def handle(args: dict) -> dict:
-        actor = current_tool_actor()
-        target = loader()
-        if getattr(_gate(target, args["skill"], actor), "name", None) != args["skill"]:
-            raise RunRefused("unknown_skill")          # of another agent, for this one
         asked = Plan(skill=args["skill"], script=args["script"], args=tuple(args["args"]),
                      values=tuple(args["values"]), credential_files=tuple(args["credential_files"]),
                      fingerprint=args["fingerprint"])
-        return await run(target, asked, sandbox=sandbox(), actor=actor or "agent", audit=audit())
+        return await run(loader(), asked, sandbox=sandbox(), actor=current_tool_actor() or "agent", audit=audit())
 
     def usable() -> bool:
         box = sandbox()

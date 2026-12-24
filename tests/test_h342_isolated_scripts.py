@@ -90,8 +90,8 @@ def owner(hub, monkeypatch, tmp_path):  # noqa: F811
     def call(method, path, **kwargs):
         return hub.client.request(method, f"/api/skills/{path}", headers=ADMIN, **kwargs)
 
-    def install(**scripts):
-        files = {"SKILL.md": SKILL_MD, "scripts/count.py": SCRIPT, "scripts/helper.py": "WORD = 'kept'\n",
+    def install(page=SKILL_MD, **scripts):
+        files = {"SKILL.md": page, "scripts/count.py": SCRIPT, "scripts/helper.py": "WORD = 'kept'\n",
                  "scripts/tell.py": PRINTER, **{f"scripts/{name}.py": text for name, text in scripts.items()}}
         assert _post_zip(hub, files).status_code == 200
         return hub.home / NAME
@@ -457,6 +457,69 @@ def test_a_card_does_not_count_for_files_or_values_that_came_after_it(model):
     assert model.approve().status_code == 200                 # even when the owner approved the edit
     assert model.accept(card)["reason"] == "changed"
     assert not [r for r in model.log.rows if r["action"] == "skill.script.run"]
+
+
+@pytest.mark.parametrize("left_out", [("fingerprint",), ("values",), ("credential_files",),
+                                      ("fingerprint", "values", "credential_files")])
+def test_a_card_that_leaves_out_what_it_gives_does_not_count(model, left_out):
+    """A task filed by hand: the owner approved a card that did not say this."""
+    model.ready()
+    model.ask(skill=NAME, script="scripts/count.py")
+    (card,) = model.cards
+    whole = dict(card.payload["args"])
+    for key in left_out:
+        del card.payload["args"][key]
+    refused = model.accept(card)
+    assert refused["status"] == "failed" and refused["reason"] == "not_named", refused
+    assert all(key in refused["detail"] for key in left_out) and "ask again" in refused["detail"]
+    assert not [r for r in model.log.rows if r["action"] == "skill.script.run"]
+    card.payload["args"] = whole
+    assert model.accept(card)["status"] == "ok"
+
+
+def test_a_skill_of_another_agent_makes_no_card_and_runs_off_none(model, monkeypatch):
+    from agents.core.skills import switches
+
+    model.ready(page=SKILL_MD.replace("description:", "agents: [steve]\ndescription:", 1))
+    request = {"tool": "skill_run", "args": {"skill": NAME, "script": "scripts/count.py"}}
+    refused = model.ask(**request["args"])                    # asked by friday
+    assert refused["reason"] == "unknown_skill" and model.cards == []
+    monkeypatch.setattr(switches, "off_reason", lambda skill, channel=None, **_: "everywhere")
+    assert model.ask(**request["args"]) == refused            # nor is it told that there is one
+
+
+def test_a_card_of_the_skills_own_agent_does_not_run_for_another(model):
+    model.ready(page=SKILL_MD.replace("description:", "agents: [steve]\ndescription:", 1))
+    request = {"tool": "skill_run", "args": {"skill": NAME, "script": "scripts/count.py"}}
+    assert asyncio.run(model.server.handle(request, actor="steve"))["reason"] == "approval_required"
+    (card,) = model.cards
+    card.agent = "friday"
+    assert model.accept(card)["reason"] == "unknown_skill"
+    card.agent = "steve"
+    assert model.accept(card)["status"] == "ok"
+
+
+def test_a_check_of_a_call_learns_who_asks_and_whether_it_is_of_an_approved_card():
+    from agents.core.tool_rpc import checking_a_card, current_tool_actor
+
+    seen = []
+
+    def preflight(args):
+        seen.append((current_tool_actor(), checking_a_card()))
+        if args.get("bad"):
+            raise RuntimeError("no")
+        return args
+
+    server = ToolRPCServer(enqueue=lambda *a, **k: 1)
+    server.register_tool("do", lambda args: checking_a_card(), gated=True, preflight=preflight)
+
+    async def both():
+        await server.handle({"tool": "do", "args": {"bad": 1}}, actor="steve")
+        done = await server.execute(SimpleNamespace(id=1, agent="friday", payload={"tool": "do", "args": {}}))
+        return done["result"], current_tool_actor(), checking_a_card()
+
+    assert asyncio.run(both()) == (False, "", False)          # nothing of it stays for the next call
+    assert seen == [("steve", False), ("friday", True)]
 
 
 def test_a_request_that_cannot_run_makes_no_card(model, monkeypatch):

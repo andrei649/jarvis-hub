@@ -78,17 +78,36 @@ logger = logging.getLogger("jarvis.tool_rpc")
 #: on every tool-list build; a hook that recovers is cleared and warns again if it fails.
 _OVERRIDE_WARNED: set[str] = set()
 
-#: Who the call in flight is being made *as*. ``handle`` resolves the actor once and
-#: publishes it here for the length of the handler, so a handler that has to make an
-#: authority decision of its own (``execute_code`` binds a sandbox invocation) reads the
-#: identity the server settled on instead of guessing the server's default agent. It is
-#: written by ``handle`` only, and reset in a ``finally``: nothing leaks to the next call.
+#: Who the call in flight is being made *as*. ``handle`` and ``execute`` resolve the actor
+#: once and publish it here for the length of the preflight and of the handler, so that either
+#: one that has to make an authority decision of its own (``execute_code`` binds a sandbox
+#: invocation) reads the identity the server settled on instead of guessing the server's
+#: default agent. Written by this server only, and reset in a ``finally``: nothing leaks to
+#: the next call.
 _tool_actor: ContextVar[str] = ContextVar("jarvis_tool_actor", default="")
+#: H342 — the preflight in flight is of an approved card, not of a request for one.
+_of_a_card: ContextVar[bool] = ContextVar("jarvis_tool_of_a_card", default=False)
 
 
 def current_tool_actor() -> str:
     """The actor of the ToolRPC call in flight, or ``""`` outside one."""
     return _tool_actor.get()
+
+
+def checking_a_card() -> bool:
+    """Whether the preflight that asks is for a card about to run. Its arguments are then what
+    the owner approved, so a tool that adds to a call what the owner must see can require it."""
+    return _of_a_card.get()
+
+
+@contextlib.contextmanager
+def _preflight_scope(actor: str, *, card: bool):
+    actor_token, card_token = _tool_actor.set(str(actor or "")), _of_a_card.set(card)
+    try:
+        yield
+    finally:
+        _of_a_card.reset(card_token)
+        _tool_actor.reset(actor_token)
 
 
 #: Which model turn a call belongs to (H315 second review): the tool loop binds a fresh
@@ -1110,7 +1129,8 @@ class ToolRPCServer:
         if planned is not None:
             self._record("toolrpc.plan_mode_denied", f"{name}: {planned}", agent=effective_actor)
             return refused("plan_mode", detail=planned)
-        args, denial = self._run_preflight(spec, args, name)
+        with _preflight_scope(effective_actor, card=False):
+            args, denial = self._run_preflight(spec, args, name)
         if denial is not None:
             from .turn_outcome import record_tool_refused
             record_tool_refused()
@@ -1383,7 +1403,8 @@ class ToolRPCServer:
         if self._is_mcp(name, spec) and not spec["gated"]:
             record_tool_refused()
             return {"status": "failed", "reason": "approval_class_mismatch", "tool": name}
-        args, denial = self._run_preflight(spec, args, name)
+        with _preflight_scope(effective_actor, card=True):
+            args, denial = self._run_preflight(spec, args, name)
         if denial is not None:
             record_tool_refused()
             return {
