@@ -298,6 +298,10 @@ def _wire_identity(backend, provider):
             raise ValueError("invalid judge credential")
         if key:
             authorization = f"Bearer {key}"
+    elif not authorization:
+        from ..llm.local_keys import authorization as server_key
+
+        authorization = server_key(endpoint)                        # H382: what its client adds
     return endpoint, authorization
 
 
@@ -563,7 +567,8 @@ def _judge_key(status: JudgeStatus, *, env=None) -> str:
     """The credential this judge's base URL may receive — never one issued for another.
 
     ``JARVIS_ROLE_APPROVAL_JUDGE_KEY`` when set (the only key a judge address ever gets);
-    otherwise none for ``lm-studio`` / ``ollama``, and for ``openai-compatible`` the
+    otherwise for ``lm-studio`` / ``ollama`` the key of the hub's own server, only when the judge
+    is at the address that key was given for (H382), and for ``openai-compatible`` the
     profile's own key only when the judge's scheme, host and port are those of
     ``OPENAI_BASE_URL`` (or the profile default) — the address that key belongs to. That key
     is the usable one of the provider's pool (H372); a judgement is never sent twice. The
@@ -574,7 +579,9 @@ def _judge_key(status: JudgeStatus, *, env=None) -> str:
     if dedicated:
         return dedicated
     if status.provider != "openai-compatible":
-        return ""
+        from ..llm.local_keys import key_for
+
+        return key_for(status.base_url) if env is None else ""
     profile = get_profile("openai-compatible")
     own = ((str(env.get(profile.base_url_env, "")) if env is not None else env_str(profile.base_url_env, "")).strip() if profile.base_url_env else "") \
         or profile.default_base_url or ""

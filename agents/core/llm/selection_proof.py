@@ -49,6 +49,8 @@ from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urlsplit
 
+from . import local_keys
+
 logger = logging.getLogger("jarvis.selection_proof")
 
 MESSAGE = "This is a connection check from Nerva. Reply with the single word: ready."
@@ -230,9 +232,12 @@ def _local(router: Any) -> Route:
     if backend is None or provider not in PROVIDER_LABELS:
         return Route("local", "", "Local model", "", "local", key_kind="none",
                      problem="No local model server answers. Start LM Studio or Ollama, or set its address below.")
+    address = _address(backend, _profile(provider))
+    key = local_keys.key_for(address)           # H382
     return Route("local", provider, PROVIDER_LABELS[provider],
                  str(getattr(router, "_local_model", "") or getattr(router, "active_model", "") or ""),
-                 "local", _address(backend, _profile(provider)), backend, key_kind="none")
+                 "local", address, backend, key_name=local_keys.KEYS[provider] if key else "",
+                 keys=(key,) if key else (), key_kind="key" if key else "none")
 
 
 def _compatible(router: Any, provider: str) -> Route:

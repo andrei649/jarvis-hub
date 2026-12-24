@@ -2003,14 +2003,19 @@ async def admin_agents_put(agent_id: str, req: AgentUpdateRequest, request: Requ
 @router.post("/api/admin/llm/test", dependencies=[Depends(admin_guard)])
 async def admin_llm_test():
     import httpx
+
+    from agents.core.llm.local_keys import authorize
+    from agents.core.llm.local_model_inventory import hub_server_urls
+
+    urls = hub_server_urls()
     configs = [
-        ("LM Studio", "http://localhost:1234/v1/models"),
-        ("Ollama", "http://localhost:11434/api/tags"),
+        ("LM Studio", f"{urls['lm-studio']}/v1/models"),
+        ("Ollama", f"{urls['ollama']}/api/tags"),
     ]
     results = []
     for name, url in configs:
         try:
-            async with httpx.AsyncClient(timeout=5) as client:
+            async with httpx.AsyncClient(timeout=5, event_hooks={"request": [authorize]}) as client:
                 r = await client.get(url)
                 results.append({"name": name, "url": url, "ok": r.is_success, "status": r.status_code})
         except Exception as e:

@@ -43,6 +43,7 @@ from ..screen_grounding import (
 from . import cloud_ledger, model_roles
 from .base import LLMBackend
 from .egress import llm_async_client
+from .local_keys import authorization as server_key
 from .model_roles import LMSTUDIO_VLM_BASE, _is_loopback_base  # noqa: F401 — re-exported by name
 from .native_response import compatible_empty_success, compatible_vision_answer
 from .provider_routing import at_openrouter
@@ -455,6 +456,8 @@ class VLMBackend(LLMBackend):
             auth = authorization(self.base_url, self.api_key)
             if auth:
                 h["Authorization"] = auth
+        elif auth := server_key(self.base_url):         # H382: the hub's own model server
+            h["Authorization"] = auth
         return h
 
     async def generate_vision_checked(self, model: str, prompt: str, images=None, system: str = "",

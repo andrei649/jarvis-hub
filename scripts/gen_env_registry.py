@@ -152,6 +152,8 @@ PURPOSES = {
     "INBOUND_BATCH_MS": "Pause in milliseconds after which messages sent in quick succession are read as one.",
     "LATEST_CI_COMMIT": "Commit scripts/status_sync.py writes as the last verified one, in place of the one it finds itself.",
     "LLM_WARMUP": "Load the local model while the hub starts, so the first answer does not wait for it.",
+    "LM_STUDIO_API_KEY": "Key of the hub's LM Studio server (or the vLLM or llama.cpp server in its place), when it "
+                         "asks for one. Sent only to NERVA_LM_STUDIO_URL, or without it to port 1234 of this computer.",
     "LM_STUDIO_URL": "Address of the LM Studio server; it wins over the llm.lm_studio_url setting.",
     "LOCAL_IMAGE_BACKENDS": "JSON object of further ComfyUI servers on this machine: a name of yours to its url and its"
                             " list of checkpoints (at most 8).",
@@ -201,6 +203,8 @@ PURPOSES = {
     "OIDC_ISSUER": "Address of the OpenID Connect provider the owner may sign in with from another device (https).",
     "OIDC_NAME": "Name of that provider on the sign-in screen (default: its host name).",
     "OIDC_OWNER": "The owner's account there: its subject or a verified e-mail address, comma-separated.",
+    "OLLAMA_API_KEY": "Key of the hub's own Ollama server, when it asks for one. Sent only to NERVA_OLLAMA_URL, or "
+                      "without it to port 11434 of this computer; the key of Ollama's cloud is OLLAMA_API_KEY.",
     "OLLAMA_URL": "Address of the Ollama server; it wins over the llm.ollama_url setting.",
     "OS_REPOSITORY_DOCS": "Show Nerva's own documentation beside your vault in the /os interface (0 shows the vault alone).",
     "OS_VAULT_INBOX": "Vault folder that receives notes captured in the /os interface, when NERVA_OS_INBOX_SUBDIR is not set.",

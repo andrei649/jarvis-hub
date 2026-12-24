@@ -38,6 +38,8 @@ malformed request cannot echo a key either.
   start: stored and removed like a key, in effect at once.
 * ``PUT  /api/admin/integrations/local`` — H208: where LM Studio and Ollama listen, this
   machine or the local network only, saved as the ``llm`` settings and in effect at once.
+  H382: and the key such a server asks for (``""`` takes it out), which is stored like any
+  other key, is sent to that address only (``llm.local_keys``) and never comes back.
 * ``POST /api/admin/integrations/proof`` — H208: send one fixed message through a route
   chats use now and say whether the saved key or address left with it
   (``llm.selection_proof``; the list carries these routes as ``in_use``). With ``cache`` (H363)
@@ -406,8 +408,10 @@ LOCAL_SERVERS = (
 
 
 def _local_servers(router_) -> list[dict]:
-    """Where the local model servers are looked for, and whether one answered last time."""
+    """Where the local model servers are looked for, whether one answered last time, and the
+    key it gets (never its value)."""
     from agents.core.env_config import env_str
+    from agents.core.llm import local_keys
     from agents.core.settings_db import get_value, managed_setting_names
 
     pinned = set(managed_setting_names("llm"))
@@ -425,7 +429,8 @@ def _local_servers(router_) -> list[dict]:
         rows.append({"key": key, "name": name, "url": url, "pending": pending, "asked": asked if pending else "",
                      "default": default, "variable": variable,
                      "source": "env" if env else "managed" if f"llm.{key}" in pinned else "setting",
-                     "answers": answers and not pending})
+                     "answers": answers and not pending, "access": local_keys.state(provider),
+                     "asks_for_key": not pending and local_keys.origin_of(url) in getattr(router_, "key_refused", ())})
     return rows
 
 
@@ -447,6 +452,8 @@ class LocalBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     lm_studio_url: StrictStr | None = Field(default=None, max_length=2048)
     ollama_url: StrictStr | None = Field(default=None, max_length=2048)
+    lm_studio_key: SecretStr | None = Field(default=None, max_length=4096)
+    ollama_key: SecretStr | None = Field(default=None, max_length=4096)
 
 
 def _local_address(value: str, default: str, variable: str) -> str:
@@ -482,6 +489,49 @@ def _local_address(value: str, default: str, variable: str) -> str:
     return address
 
 
+async def _local_keys_refused(keys: dict[str, str]) -> JSONResponse | None:
+    """Why the keys of the local model servers cannot be saved or taken out, or None."""
+    from agents.core import integration_keys
+    from agents.core.llm import local_keys
+
+    for provider, value in keys.items():
+        name = local_keys.KEYS[provider]
+        if (refused := await _managed_env(name)) is not None:       # G1: pinned by the administrator
+            return refused
+        if integration_keys.externally_bound(name) or integration_keys.env_owned(name):
+            return _env_managed(name)
+        if value.strip():
+            try:
+                integration_keys.clean_key(value)
+            except integration_keys.InvalidKey as exc:
+                return nocache_json({"error": "invalid_key", "field": provider, "detail": str(exc)}, status_code=422)
+    return None
+
+
+async def _save_local_keys(keys: dict[str, str]) -> JSONResponse | None:
+    from agents.core import integration_keys, integrations_catalog
+    from agents.core.llm import local_keys
+
+    allowed = integrations_catalog.managed_keys()
+    for provider, value in keys.items():
+        name = local_keys.KEYS[provider]
+        try:
+            if value.strip():
+                await asyncio.to_thread(integration_keys.set_key, name, value, allowed=allowed, owner=f"local.{provider}")
+                await _audit(f"integrations: key {name} set for {integration_keys.given_for(name)} (stored encrypted; "
+                             "value not logged)", "integration_key_set")
+            else:
+                await asyncio.to_thread(integration_keys.clear_key, name, allowed=allowed)
+                await _audit(f"integrations: key {name} removed", "integration_key_removed")
+        except integration_keys.EnvManaged:
+            return _env_managed(name)
+        except ManagedRefused as exc:
+            return await _managed_refused(exc)
+        except integration_keys.InvalidKey as exc:                  # its sentence holds no part of the key
+            return nocache_json({"error": "invalid_key", "field": provider, "detail": str(exc)}, status_code=422)
+    return None
+
+
 @router.put("/api/admin/integrations/local", dependencies=WRITE_GUARDS)
 async def local_servers_put(body: LocalBody):
     from agents.core import integration_keys
@@ -499,15 +549,25 @@ async def local_servers_put(body: LocalBody):
             values[key] = _local_address(value, default, variable)
         except ValueError as exc:
             return nocache_json({"error": "invalid_address", "field": key, "detail": str(exc)}, status_code=422)
-    if not values:
-        return nocache_json({"error": "nothing_to_save", "detail": "no address was given"}, status_code=422)
-    # The guarded, audited settings write; an administrator's pin is refused there.
-    saved = await admin.admin_put_category("llm", admin.AdminPutBody(values=values))
-    if isinstance(saved, JSONResponse):
-        return saved
-    if saved.get("skipped"):
-        return nocache_json({"error": "not_stored", "skipped": saved["skipped"]}, status_code=409)
-    applied = saved.get("applied")          # a changed address was put in use by that write
+    keys = {provider: given.get_secret_value() for provider, given in
+            (("lm-studio", body.lm_studio_key), ("ollama", body.ollama_key)) if given is not None}
+    if not values and not keys:
+        return nocache_json({"error": "nothing_to_save", "detail": "no address and no key was given"}, status_code=422)
+    if refused := await _local_keys_refused(keys):          # before the address is saved: all of it or nothing
+        return refused
+    applied = None
+    if values:
+        # The guarded, audited settings write; an administrator's pin is refused there.
+        saved = await admin.admin_put_category("llm", admin.AdminPutBody(values=values))
+        if isinstance(saved, JSONResponse):
+            return saved
+        if saved.get("skipped"):
+            return nocache_json({"error": "not_stored", "skipped": saved["skipped"]}, status_code=409)
+        applied = saved.get("applied")      # a changed address was put in use by that write
+    if keys:                                # after the address: a key belongs to the one in effect now
+        if refused := await _save_local_keys(keys):
+            return refused
+        applied = None
     if applied is None:                     # the same address again: the server may have started since
         try:
             applied = "now" if await _redetect_router() else "next use"

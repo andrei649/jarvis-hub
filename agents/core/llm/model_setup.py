@@ -235,9 +235,11 @@ def _client(url: str, client: Any, timeout: float):
         return client, False
     import httpx  # lazy: only the network path needs it
 
+    from .local_keys import authorize
+
     return httpx.AsyncClient(base_url=url.rstrip("/"), timeout=timeout, trust_env=False,
                              follow_redirects=False,
-                             event_hooks={"request": [_refuse_non_loopback]}), True
+                             event_hooks={"request": [_refuse_non_loopback, authorize]}), True
 
 
 def _model_names(payload: Any) -> list[str]:

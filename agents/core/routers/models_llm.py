@@ -27,7 +27,7 @@ from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictBool
 
 from core.settings_db import defer_model_epoch_invalidation, get_value, put_category
 
@@ -189,6 +189,12 @@ async def models_local_list():
         await local_fitness.annotate(catalog)       # H634: each model with what was measured of it
     except Exception:
         logger.warning("the local model measurements could not be read", exc_info=True)
+    try:
+        from agents.core.llm.local_capacity import read_memory
+
+        catalog["memory"] = (await asyncio.to_thread(read_memory)).public()     # H382: what is free now
+    except Exception:
+        logger.warning("the free memory could not be measured", exc_info=True)
     return nocache_json(catalog)
 
 
@@ -531,6 +537,8 @@ async def models_local_switch(body: LocalModelSwitch):
 
 class LMLoad(BaseModel):
     model: str = Field(..., min_length=1, max_length=200)
+    #: H382: unload loaded models for it when it does not fit beside them, as few as it takes.
+    make_room: StrictBool = False
 
 
 class LMUnload(BaseModel):
@@ -547,7 +555,7 @@ def _lmstudio_or_503():
 def _llm_status_code(result: dict) -> int:
     """Map a controller result status to an HTTP code (disabled/blocked → 403)."""
     return {"ok": 200, "disabled": 403, "blocked": 403, "rejected": 400,
-            "ambiguous": 409}.get(result.get("status"), 502)
+            "ambiguous": 409, "no_room": 409}.get(result.get("status"), 502)
 
 
 def _restore_lifecycle_router_pair(
@@ -659,7 +667,7 @@ async def llm_load(body: LMLoad):
         live_router = getattr(orch, "llm_router", None) if orch else None
         previous_provider = _local_provider_name(live_router)
         previous_model = getattr(live_router, "active_model", None)
-        result = await ctrl.load_model(body.model, agent="jarvis")
+        result = await ctrl.load_model(body.model, agent="jarvis", **({"make_room": True} if body.make_room else {}))
         if result.get("status") == "ok":
             coherent = _restore_lifecycle_router_pair(
                 live_router,

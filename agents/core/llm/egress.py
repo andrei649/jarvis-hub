@@ -42,6 +42,8 @@ from agents.core.observability.egress_monitor import EGRESS_MONITOR, request_por
 
 from . import cloud_ledger
 from .host_protocol import HostProtocolRefused, protocol_refusal
+from .local_keys import KEYS as LOCAL_KEYS
+from .local_keys import authorize, authorize_sync
 from .wire_witness import show_wire_request
 
 logger = logging.getLogger("jarvis.llm.egress")
@@ -175,7 +177,9 @@ def llm_async_client(backend: str, *, own_pool: bool = False, **kwargs) -> httpx
     client_ref = [None]
     # H373: the shared 429 guard refuses first (a refused request never left, so it is not
     # an egress row); every cloud response's quota headers are then recorded.
-    event_hooks["request"] = [*event_hooks.get("request", []), request_hook(backend), _recorder(backend, client_ref=client_ref)]
+    keyed = [authorize] if backend in LOCAL_KEYS else []        # H382: before every check, so they see it
+    event_hooks["request"] = [*keyed, *event_hooks.get("request", []), request_hook(backend),
+                              _recorder(backend, client_ref=client_ref)]
     event_hooks["response"] = [*event_hooks.get("response", []), _answered,
                                response_hook(backend, own_pool=own_pool)]
     # H504: every model client verifies against the one trust anchor (JARVIS_CA_BUNDLE
@@ -196,6 +200,8 @@ def llm_sync_request_hook(backend):
     def hook(request):
         from .data_handling import check_physical_request_sync
 
+        if backend in LOCAL_KEYS:
+            authorize_sync(request)             # H382
         try:
             check_physical_request_sync(request)
         except Exception:

@@ -239,6 +239,13 @@ def _local_down(router: Any, *, both: bool = False, only: str = "") -> dict[str,
     servers = {"lm-studio": ("LM Studio", router.lm_studio_url), "ollama": ("Ollama", router.ollama_url)}
     pinned = only or ("" if both else router.backend_type)
     asked = [servers[pinned]] if pinned in servers else list(servers.values())
+    from agents.core.llm.local_keys import origin_of
+
+    refused = getattr(router, "key_refused", ())
+    if locked := [(name, url) for name, url in asked if origin_of(url) in refused]:          # H382
+        where = " and ".join(f"{name} at {_host(url)}" for name, url in locked)
+        return _is(CREDENTIAL, "local_key_needed", f"{where} did not accept the last check: it asks for a key. Enter "
+                   "its key beside its address.", "integrations")
     away = [(name, url) for name, url in asked if not is_loopback_url(url)]
     where = " or ".join(f"{name} at {_host(url)}" for name, url in away or asked)
     if away:

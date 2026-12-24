@@ -21,6 +21,38 @@ such as llama.cpp's server or vLLM, can take LM Studio's place: `nerva config se
 http://127.0.0.1:8000`. Start it with the flags its own guide gives for tool calls. Such a server does not tell
 Nerva its context, so Nerva measures it up to the minimum only.
 
+**A server that asks for a key.** LM Studio with authentication on, vLLM or llama.cpp started with `--api-key`, or
+Ollama behind a proxy. **Integrations → Local and your own endpoints** then shows "asks for a key": enter it beside
+the address, or run `nerva config set NERVA_LM_STUDIO_API_KEY` (`NERVA_OLLAMA_API_KEY` for Ollama; it asks for the
+value without showing it). The key is stored encrypted and sent only to the address the server has at that moment.
+When you change the address, the key stays behind and the page says so; enter it again for the new one. A key in
+`.env` belongs to the address in `.env` in the same way (`NERVA_LM_STUDIO_URL`, `NERVA_OLLAMA_URL`). Over plain
+`http` a key is sent to this computer and your own network only.
+
+## Load and unload
+
+**Model Setup → Browse local models** shows the memory that is free for models now, on the graphics card and in
+ordinary memory. Before LM Studio or Ollama is told to load a model, Nerva measures that memory and compares it with
+what the model takes: what it was seen to take here, else the size of its file. The system keeps a tenth of the
+ordinary memory.
+
+- **It does not fit now.** Nothing is loaded. You see how much it needs, how much is free and which loaded models
+  would have to go. In the HUD one button unloads those (as few as it takes, the model in use last) and loads yours.
+- **It cannot fit** even with no other model loaded: nothing is unloaded either. If your graphics card is one that
+  Nerva cannot read (it reads NVIDIA, Apple and AMD with `rocm-smi`), set `NERVA_VRAM_TOTAL_MB` to its memory.
+- **After a load or an unload** Nerva reads the server's own list and the memory again. A model the server does not
+  list is reported as not loaded, whatever the command said, and the answer says how much it took or gave back.
+
+The size of the file is the least a model takes, so one that only just fits can still end up partly in ordinary
+memory, or be refused by the server. For a server on another computer, or one that does not say what is loaded,
+nothing is measured and the answer says so. Loading and unloading by the buttons works for LM Studio on this
+computer; Ollama models are loaded and unloaded in the chat (`ollama load NAME`, `ollama unload NAME`) and by Ollama
+itself when they are used.
+
+With `NERVA_MODEL_MANAGER=1` (off by default) Nerva does this by itself before each local answer: when the model does
+not fit, it unloads the one used longest ago, never one that is answering. It measures in the same way, adds a fifth
+to the size of a file for the context, and keeps `NERVA_VRAM_RESERVE_MB` free on the card.
+
 ## Measure the model
 
 Open **Model Setup → Browse local models** and press **measure** beside a model, or run:

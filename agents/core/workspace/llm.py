@@ -58,6 +58,7 @@ from typing import Any, Protocol
 import httpx
 
 from agents.core import app_state
+from agents.core.llm import local_keys
 from agents.core.llm.base import (
     THINKING_EXHAUSTED_REPLY,
     LMStudioBackend,
@@ -330,7 +331,8 @@ async def _server_answers(backend: Any) -> bool | None:
     # TLS only matters for https; verify_for also announces an insecure target each time.
     verify = verify_for(provider, url) if url.startswith("https:") else True
     try:
-        async with httpx.AsyncClient(timeout=LIVENESS_TIMEOUT_SECONDS, verify=verify) as client:
+        async with httpx.AsyncClient(timeout=LIVENESS_TIMEOUT_SECONDS, verify=verify,
+                                     event_hooks={"request": [local_keys.authorize]}) as client:
             await client.get(url)
         alive = True
     except (httpx.HTTPError, OSError):

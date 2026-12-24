@@ -132,6 +132,8 @@ PROVIDER_ROOTS = (
 
 # Each entry: (repo-relative file, enclosing qualname) -> why that bare client is not a
 # hole in the ledger. Exact keys only; a stale key fails `test_every_exemption_is_still_needed`.
+# "Its own key": the one the owner gave that LM Studio or Ollama server, sent to that server's
+# address only (``llm.local_keys.authorize``, H382; proved in tests/test_h382_local_models.py).
 PROMPT_SCOPE_ALLOWLIST: dict[tuple[str, str], str] = {
     ("agents/core/llm/direct_transport.py", "<module>"):
         "`_NATIVE_ASYNC_CLIENT = httpx.AsyncClient` pins the installed class at import so "
@@ -143,12 +145,12 @@ PROMPT_SCOPE_ALLOWLIST: dict[tuple[str, str], str] = {
     ("agents/core/llm/egress.py", "llm_sync_client"):
         "the synchronous twin of llm_async_client (same hook, same trust anchor)",
     ("agents/core/llm/lmstudio_control.py", "_default_models"):
-        "header-less GET /v1/models on the configured LM Studio server (default loopback) "
-        "to resolve a model id; no prompt, image or credential (control-plane poller — "
+        "GET with its own key at most, /v1/models on the configured LM Studio server (default loopback) "
+        "to resolve a model id; no prompt or image (control-plane poller — "
         "the scope note in egress.py keeps these out of the ledger on purpose)",
     ("agents/core/llm/local_model_inventory.py", "_probe_providers"):
-        "header-less GETs of catalog/residency (/v1/models, /api/v0/models, /api/v1/models, /api/tags, "
-        "/api/ps) on the configured LM Studio/Ollama servers; no prompt, image or credential",
+        "GETs, with its own key at most, of catalog/residency (/v1/models, /api/v0/models, /api/v1/models, /api/tags, "
+        "/api/ps) on the configured LM Studio/Ollama servers; no prompt or image",
     ("agents/core/llm/model_setup.py", "_client"):
         "the loopback Ollama client for tags/pull/delete, loopback enforced in code at the "
         "factory: a non-loopback URL raises OllamaURLNotLoopback, and its request hook refuses "
@@ -156,8 +158,8 @@ PROMPT_SCOPE_ALLOWLIST: dict[tuple[str, str], str] = {
         "(test_the_model_setup_factory_refuses_every_non_loopback_destination)",
     # Every caller of a bare-client factory is checked too, not only the factory.
     ("agents/core/llm/model_setup.py", "ollama_present"):
-        "GET /api/tags on the loopback Ollama through _client (header-less, model names "
-        "back); refuses a non-loopback URL first; no prompt, image or credential",
+        "GET /api/tags on the loopback Ollama through _client (its own key at most, model names "
+        "back); refuses a non-loopback URL first; no prompt or image",
     ("agents/core/llm/model_setup.py", "ollama_pull"):
         "POST /api/pull {model, stream} on the loopback Ollama through _client: the body is a "
         "validated model tag (valid_model_tag), never a prompt; Action-Kernel gated pull",
@@ -167,14 +169,14 @@ PROMPT_SCOPE_ALLOWLIST: dict[tuple[str, str], str] = {
     ("agents/core/llm/ollama_control.py", "OllamaController._http_client"):
         "the Ollama control-plane client on the configured server (default loopback); it is "
         "reached only by the three callers below, each one checked by this rule",
-    ("agents/core/llm/ollama_control.py", "OllamaController.load_model"):
-        "POST /api/generate {model, prompt: \"\", keep_alive: -1}: loads a validated model id "
+    ("agents/core/llm/ollama_control.py", "OllamaController._load"):
+        "POST /api/generate {model, prompt: \"\", keep_alive: -1, num_ctx}: loads a validated model id "
         "with an EMPTY prompt (permission gate + Action-Kernel contract first); no content",
-    ("agents/core/llm/ollama_control.py", "OllamaController.unload_model"):
+    ("agents/core/llm/ollama_control.py", "OllamaController._unload"):
         "POST /api/generate {model, prompt: \"\", keep_alive: 0}: unloads validated model ids "
         "with an EMPTY prompt (permission gate + Action-Kernel contract first); no content",
     ("agents/core/llm/ollama_control.py", "OllamaController._active_models"):
-        "header-less GET /api/ps (resident model names) for unload_model; no prompt or content",
+        "GET with its own key at most, /api/ps (resident model names) for unload_model; no prompt or content",
     ("agents/core/ingestion/embedder.py", "Embedder._policy_client"):
         "reads ollama.Client's own httpx client (ollama.Client._client), which Embedder._setup "
         "built with the ledger request hook, only to describe the embedding data-handling "
@@ -188,15 +190,15 @@ PROMPT_SCOPE_ALLOWLIST: dict[tuple[str, str], str] = {
         "no-credential request hook; the pinned client is only sent through by "
         "PluginHTTPClient._request_pinned/stream after _guard records the plugin egress row",
     ("agents/core/llm/router.py", "LLMRouter._check"):
-        "router health check: header-less GET on the configured LM Studio/Ollama URL; no prompt",
+        "router health check: GET with its own key at most, on the configured LM Studio/Ollama URL; no prompt",
     ("agents/core/llm/router.py", "LLMRouter._fetch_loaded_model"):
-        "router model detection: header-less GET /v1/models or /api/tags; no prompt",
+        "router model detection: GET with its own key at most, /v1/models or /api/tags; no prompt",
     # The callers of every send-through (a sender whose host its caller decides), checked
     # one by one: none of these reasons rests on a further caller (it passes no parameter
     # of its own as the host, or that caller is a finding too).
     ("agents/core/llm/router.py", "LLMRouter.detect"):
         "hands _check/_fetch_loaded_model the router's own lm_studio_url/ollama_url (default "
-        "localhost) + /v1/models or /api/tags: header-less GETs, no prompt",
+        "localhost) + /v1/models or /api/tags: GETs with its own key at most, no prompt",
     ("agents/core/llm/router.py", "LLMRouter.refresh_availability"):
         "hands _check/_fetch_loaded_model the router's own lm_studio_url/ollama_url + /v1/models or "
         "/api/tags; no prompt",
@@ -205,10 +207,10 @@ PROMPT_SCOPE_ALLOWLIST: dict[tuple[str, str], str] = {
         "/api/tags to adopt the loaded model id; no prompt",
     ("agents/core/llm/hybrid_router.py", "HybridRouter.detect"):
         "calls the inherited LLMRouter._check on its own ollama_url + /api/tags (availability); "
-        "header-less GET, no prompt",
+        "a GET with its own key at most, no prompt",
     ("agents/core/llm/howard_model.py", "read_installed"):
-        "header-less GET /api/tags on the configured Ollama server (default loopback) for the "
-        "names of its installed models; no prompt, image or credential",
+        "GET with its own key at most, /api/tags on the configured Ollama server (default loopback) for the "
+        "names of its installed models; no prompt or image",
     ("agents/core/llm/hybrid_router.py", "HybridRouter.refresh_howard_models"):
         "hands read_installed the router's own ollama_url; model names back, no prompt",
     ("agents/core/llm/providers/packages.py", "ProviderPackageStore.authorize_native_egress"):
@@ -216,7 +218,7 @@ PROMPT_SCOPE_ALLOWLIST: dict[tuple[str, str], str] = {
         "LLMRouter._check: private send-through methods are matched by name and the name is shared",
     ("agents/core/llm/lmstudio_control.py", "LMStudioController._available_models"):
         "hands _default_models the controller's own server_url (default loopback LM Studio) for "
-        "GET /v1/models; header-less, no prompt",
+        "GET /v1/models; its own key at most, no prompt",
     ("agents/core/llm/local_model_inventory.py", "_refresh_raw_provider_cache"):
         "hands _probe_providers the LM Studio/Ollama URLs it was given by _raw_provider_snapshot "
         "(itself a finding); catalog/residency GETs only",
@@ -340,8 +342,8 @@ NOT_A_MODEL_PROVIDER: dict[str, tuple[str, frozenset[str]]] = {
         "recorded, separate ledger gap (GET /api/admin/network/calls docstring)",
         frozenset({"TTSEngine._speak_xtts", "TTSEngine._speak_elevenlabs", "TTSEngine._speak_fish"})),
     "agents/core/routers/admin.py": (
-        "POST /api/admin/llm/test: header-less GET of the fixed localhost LM Studio "
-        "/v1/models and Ollama /api/tags URLs (no prompt)",
+        "POST /api/admin/llm/test: GET of /v1/models and /api/tags on the hub's own LM Studio "
+        "and Ollama addresses, with its own key at most (no prompt)",
         frozenset({"admin_llm_test"})),
     "agents/core/observability/fault_injection.py": (
         "the llm_down chaos drill wraps httpx.AsyncClient.send/Client.send to REFUSE matching "
@@ -3436,8 +3438,8 @@ def test_every_caller_of_an_allowlisted_factory_is_checked():
     assert {("agents/core/llm/model_setup.py", "ollama_present"),
             ("agents/core/llm/model_setup.py", "ollama_pull"),
             ("agents/core/llm/model_setup.py", "ollama_delete"),
-            ("agents/core/llm/ollama_control.py", "OllamaController.load_model"),
-            ("agents/core/llm/ollama_control.py", "OllamaController.unload_model"),
+            ("agents/core/llm/ollama_control.py", "OllamaController._load"),
+            ("agents/core/llm/ollama_control.py", "OllamaController._unload"),
             ("agents/core/llm/ollama_control.py", "OllamaController._active_models")} <= callers
     plugin = {qual for qual, _, shape in outside.get("agents/core/http_client.py", [])
               if "hands out a bare client" in shape}

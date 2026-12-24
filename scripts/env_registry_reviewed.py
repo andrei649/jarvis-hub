@@ -154,6 +154,7 @@ DECLARED: dict[str, Default] = {
     "NERVA_INBOUND_BATCH_MS": Default("int", 350),
     "NERVA_KEY_DIR": _rule("path", "computed: ~/.config/jarvis"),
     "NERVA_LATEST_CI_COMMIT": _rule("text", "computed: the commit of the CI event, else the main branch as git knows it"),
+    "NERVA_LM_STUDIO_API_KEY": _rule("credential", "none: the server is asked without a key"),
     "NERVA_LM_STUDIO_URL": _rule("url", "computed: the llm.lm_studio_url setting (shipped as http://localhost:1234)"),
     "NERVA_LOCAL_IMAGE_BACKENDS": _rule("json", "none: only the ComfyUI server of NERVA_COMFYUI_URL"),
     "NERVA_LOCAL_IMAGE_DEFAULT_BACKEND": Default("text", "comfyui"),
@@ -187,6 +188,7 @@ DECLARED: dict[str, Default] = {
     "NERVA_OIDC_ISSUER": _rule("url", "none: sign-in with an identity provider is off"),
     "NERVA_OIDC_NAME": _rule("text", "computed: the host name in NERVA_OIDC_ISSUER"),
     "NERVA_OIDC_OWNER": _rule("list", "none: sign-in with an identity provider is off"),
+    "NERVA_OLLAMA_API_KEY": _rule("credential", "none: the server is asked without a key"),
     "NERVA_OLLAMA_URL": _rule("url", "computed: the llm.ollama_url setting (shipped as http://localhost:11434)"),
     "NERVA_OS_INBOX_SUBDIR": _rule("text", "computed: NERVA_OS_VAULT_INBOX"),
     "NERVA_OS_INDEX_DB": _rule("path", "computed: <data root>/vault_os_index.sqlite"),
@@ -234,7 +236,8 @@ DECLARED: dict[str, Default] = {
     "NERVA_USER_HOME": _rule("path", "none in a checkout; ~/Documents/Nerva in a packaged build"),
     "NERVA_VIDEO_PROVIDER": _rule("choice", "none: video generation stays off until a provider is chosen"),
     "NERVA_VOICE_COMMAND_TIMEOUT_S": _rule("int", "computed: 30 for speech, 120 for transcription"),
-    "NERVA_VRAM_TOTAL_MB": _rule("int", "computed: what the graphics card reports, else 24576"),
+    "NERVA_VRAM_TOTAL_MB": _rule("int", "computed: what the graphics card reports, else 24576 for the model manager and 0 (no card) "
+                                 "when a model is loaded"),
     "NERVA_WASM_PYTHON": _rule("path", "none: the WASM sandbox is not used"),
     "NERVA_WEB_BACKEND": Default("choice", "auto"),
     "NERVA_WEB_BLOCKED_DOMAINS": _rule("list", "none: no site is blocked"),
@@ -463,11 +466,11 @@ AREAS: tuple[Area, ...] = (
     Area("Plugins", "least privilege is on (NERVA_PLUGIN_LEAST_PRIVILEGE or NERVA_HARDENED)", "NERVA_PLUGIN_GRANTS"),
     # ── models ──
     Area("Local models", "a local model server is used",
-         "NERVA_LM_STUDIO_URL NERVA_OLLAMA_URL NERVA_LLM_WARMUP NERVA_AUTO_DEEP NERVA_DEEP_MODEL NERVA_ROLE_DEEP_MODEL "
+         "NERVA_LM_STUDIO_URL NERVA_LM_STUDIO_API_KEY NERVA_OLLAMA_URL NERVA_OLLAMA_API_KEY NERVA_LLM_WARMUP NERVA_AUTO_DEEP NERVA_DEEP_MODEL NERVA_ROLE_DEEP_MODEL "
          "NERVA_LMSTUDIO_CONTROL"),
     Area("Local models", "model control is on (NERVA_LMSTUDIO_CONTROL)", "NERVA_LMSTUDIO_CHAT_CONTROL"),
-    Area("Local models", "always", "NERVA_MODEL_MANAGER NERVA_MODEL_INFO"),
-    Area("Local models", "the model manager is on (NERVA_MODEL_MANAGER)", "NERVA_VRAM_RESERVE_MB NERVA_VRAM_TOTAL_MB"),
+    Area("Local models", "always", "NERVA_MODEL_MANAGER NERVA_MODEL_INFO NERVA_VRAM_TOTAL_MB"),
+    Area("Local models", "the model manager is on (NERVA_MODEL_MANAGER)", "NERVA_VRAM_RESERVE_MB"),
     Area("Model downloads during setup", "NERVA_UNIFIED_ACTION_API and NERVA_ACTION_KERNEL are on too", "NERVA_MODEL_PULL"),
     Area("Models for side jobs", "that job runs and a local model server is used",
          "NERVA_AUX_COMPRESSION_MODEL NERVA_AUX_ONESHOT_MODEL NERVA_AUX_QUERY_REWRITE_MODEL NERVA_AUX_REVIEW_MODEL "

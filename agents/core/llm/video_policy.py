@@ -22,6 +22,7 @@ from .data_handling import (
     physical_request_scope,
 )
 from .direct_transport import require_direct_async_transport
+from .local_keys import authorization as server_key
 from .model_roles import RoleConfigError, _is_loopback_base, resolve_video_route
 from .provider_routing import at_openrouter
 from .providers import get_profile
@@ -122,7 +123,9 @@ def _describe_primary_video_target() -> VideoIdentity | None:
             pass
     if role.provider_id == "openrouter" and not key:
         raise VideoPolicyRefused("OpenRouter video role key is unset")
-    authorization = key if role.provider_id == "gemini" else f"Bearer {key}" if key else ""
+    # H382: without a key of its own, at the hub's own server the role sends that server's.
+    authorization = key if role.provider_id == "gemini" else (
+        f"Bearer {key}" if key else server_key(role.base_url))
     binding = (role.provider_id, role.model, role.base_url, request_url, authorization,
                local, policy, note, env_flag("JARVIS_ROLE_VIDEO_ALLOW_REMOTE"))
     if role.provider_id == "gemini":
@@ -168,7 +171,8 @@ def describe_video_route_set() -> tuple[VideoIdentity, ...]:
         base = route.base_url.rstrip("/")
         request_url = (gemini_request_url(base, route.model) if route.provider == "gemini" else
                        str(httpx.URL(base + ("/chat/completions" if base.endswith("/v1") else "/v1/chat/completions"))))
-        authorization = route.api_key if route.provider == "gemini" else f"Bearer {route.api_key}" if route.api_key else ""
+        authorization = route.api_key if route.provider == "gemini" else (
+            f"Bearer {route.api_key}" if route.api_key else server_key(route.base_url))
         binding = (route.provider, route.model, route.base_url, request_url, authorization,
                    local, policy, note, env_flag("JARVIS_ROLE_VIDEO_ALLOW_REMOTE"))
         if route.provider == "gemini":

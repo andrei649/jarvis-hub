@@ -89,11 +89,13 @@ def embedding_only(row: dict) -> bool:
 
 async def read_installed(url: str) -> Installed | None:
     """The models Ollama at *url* lists, or None when it could not be asked."""
+    from .local_keys import authorize
     from .router import _TRUSTS_NOBODY
 
     try:
         plain = url.lower().startswith("http://")
-        async with httpx.AsyncClient(timeout=3.0, verify=_TRUSTS_NOBODY if plain else True) as client:
+        async with httpx.AsyncClient(timeout=3.0, verify=_TRUSTS_NOBODY if plain else True,
+                                     event_hooks={"request": [authorize]}) as client:
             response = await client.get(f"{url.rstrip('/')}/api/tags")
             rows = response.json().get("models") if response.status_code == 200 else None
     except Exception:  # noqa: BLE001 — unknown is an answer here: the caller keeps what it knew

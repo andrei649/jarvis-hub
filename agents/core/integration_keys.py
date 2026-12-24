@@ -63,6 +63,8 @@ PREFIX = "integration."
 KEY_PREFIX = PREFIX + "key."
 CHOICE_PREFIX = PREFIX + "choice."
 OWNER_PREFIX = PREFIX + "owner."
+#: H382: the address the key of a local model server was given for (``llm.local_keys``).
+ORIGIN_PREFIX = PREFIX + "origin."
 #: The longest key the panel takes (a real key is far shorter).
 MAX_VALUE = 4096
 #: A value shorter than this shows no characters at all, only "set".
@@ -81,6 +83,8 @@ OWNER_KEYS: dict[str, str] = {
 _LOCK = threading.Lock()
 #: name -> sha256 of the value this module placed in os.environ (never the value).
 _PLACED: dict[str, str] = {}
+#: name -> the address the placed key of a local model server belongs to (H382).
+_ORIGINS: dict[str, str] = {}
 
 
 class EnvManaged(Exception):
@@ -190,6 +194,27 @@ def _unplace(name: str) -> None:
     if placed_here(name):
         os.environ.pop(name, None)
     _PLACED.pop(name, None)
+    _ORIGINS.pop(name, None)
+
+
+def given_for(name: str) -> str:
+    """H382 — the address the stored key *name* was given for, "" when that is not known."""
+    return _ORIGINS.get(name, "")
+
+
+def _origin_now(name: str, value: str, *, from_env: bool = False, address: str = "") -> dict[str, str]:
+    """The store entry that ties the key of a local model server to its address now ({} for any
+    other key). :class:`InvalidKey` when a key may not be sent to that address."""
+    from agents.core.llm import local_keys
+
+    if not (server := local_keys.server_of(name)):
+        return {}
+    if " " in value:
+        raise InvalidKey("the key of a local model server has no spaces in it")
+    address = address or (local_keys.given_for(server) if from_env else local_keys.current_address(server))
+    if why := local_keys.unsafe_reason(address):
+        raise InvalidKey(f"the key cannot be used with {local_keys.LABELS[server]}: {why}")
+    return {ORIGIN_PREFIX + name: local_keys.origin_of(address)}
 
 
 def _check(name: str, allowed: frozenset[str] | None) -> None:
@@ -252,10 +277,12 @@ def clean_key(value: str) -> str:
 
 
 def set_key(name: str, value: str, *, allowed: frozenset[str] | None = None, owner: str = "",
-            keep_owners: bool = False) -> dict:
+            keep_owners: bool = False, address: str = "") -> dict:
     """Store *value* for key *name* (encrypted) and put it in effect now. *owner* is the
     panel entry it was typed for; *keep_owners* keeps the entries that already vouched for
-    the same key (the owner confirmed it is the same key), else they are replaced."""
+    the same key (the owner confirmed it is the same key), else they are replaced. *address*
+    is the one a local model server's key is for (H382), when it is not the one this process
+    reads."""
     _refuse_denied(name)                # H499: first, whatever the caller's allowlist says
     _check(name, allowed)
     _refuse_undeclared(name)            # H270: and only a declared name, whoever calls
@@ -272,11 +299,14 @@ def set_key(name: str, value: str, *, allowed: frozenset[str] | None = None, own
         if env_owned(name):
             raise EnvManaged(name)
         before = owners(name) if keep_owners else []
+        origin = _origin_now(name, value, address=address)
         store = _store()
-        store.set(KEY_PREFIX + name, value)
+        store.update({KEY_PREFIX + name: value, **origin}, ())      # one write: never a key without its address
         if owner:
             store.set(_owners_name(name), ",".join(dict.fromkeys([*before, owner])))
         _place(name, value)
+        if origin:
+            _ORIGINS[name] = origin[ORIGIN_PREFIX + name]
     return status(name)
 
 
@@ -290,7 +320,8 @@ def keep_copy(name: str, value: str, vouched: list[str]) -> None:
     with _LOCK:
         if externally_bound(name):
             raise ExternalManaged(name)
-        _store().update({KEY_PREFIX + name: value, _owners_name(name): ",".join(vouched)}, ())
+        _store().update({KEY_PREFIX + name: value, _owners_name(name): ",".join(vouched),
+                         **_origin_now(name, value, from_env=True)}, ())
         if _store().get(KEY_PREFIX + name) != value:
             raise OSError("the stored key does not read back as it was given")
 
@@ -310,6 +341,7 @@ def release_key(name: str, owner: str, *, allowed: frozenset[str] | None = None)
             store = _store()
             store.delete(KEY_PREFIX + name)
             store.delete(_owners_name(name))
+            store.delete(ORIGIN_PREFIX + name)
         env = env_owned(name)
         if not env:
             _unplace(name)
@@ -327,6 +359,7 @@ def clear_key(name: str, *, allowed: frozenset[str] | None = None) -> dict:
             store = _store()
             store.delete(KEY_PREFIX + name)
             store.delete(_owners_name(name))
+            store.delete(ORIGIN_PREFIX + name)
         _unplace(name)
     return status(name)
 
@@ -469,6 +502,11 @@ def apply_stored() -> list[str]:
                 continue
             if value:
                 _place(name, value)
+                if ORIGIN_PREFIX + name in names:
+                    try:
+                        _ORIGINS[name] = store.get(ORIGIN_PREFIX + name) or ""
+                    except Exception:  # noqa: BLE001 — without its address the key is sent nowhere
+                        logger.warning("the address of integration value %s could not be read", name)
                 applied.append(name)
     return applied
 
@@ -484,12 +522,16 @@ def sync_stored() -> None:
             names = set(store.names())
             held = {name: store.get(prefix + name) for name in list(_PLACED)
                     for prefix in (KEY_PREFIX, CHOICE_PREFIX) if prefix + name in names}
+            origins = {name: store.get(ORIGIN_PREFIX + name) or "" for name in list(_ORIGINS)
+                       if ORIGIN_PREFIX + name in names}
         except Exception as exc:  # noqa: BLE001 — an unreadable store must not unset a working key
             logger.warning("stored integration values not re-read (type=%s)", type(exc).__name__)
             return
     else:
-        held = {}
+        held = origins = {}
     with _LOCK:
+        for name in list(_ORIGINS):             # the same key given again, for another address
+            _ORIGINS[name] = origins.get(name, "")
         for name in list(_PLACED):
             value = held.get(name)
             if not value or (placed_here(name) and _digest(value) != _PLACED[name]):

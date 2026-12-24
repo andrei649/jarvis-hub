@@ -273,9 +273,11 @@ _HUB_POLICY_NAMES = frozenset({
 #: ``VIDEO_CHOICE``; a start applies each only with a value the panel offers,
 #: ``integration_keys.apply_stored``), and the two sign-in values of providers that carry a hub
 #: prefix (H158: the Codex image sign-in, which goes to its one fixed address only, and the
-#: public Nous client id). None of them widens what the hub may do.
+#: public Nous client id), and the keys of the hub's own two local model servers (H382, each
+#: sent to the one address it was given for). None of them widens what the hub may do.
 WRITABLE_HUB_NAMES = frozenset({"JARVIS_WEB_BACKEND", "JARVIS_VIDEO_PROVIDER",
-                                "NERVA_CODEX_IMAGE_OAUTH_TOKEN", "JARVIS_NOUS_CLIENT_ID"})
+                                "NERVA_CODEX_IMAGE_OAUTH_TOKEN", "JARVIS_NOUS_CLIENT_ID",
+                                "JARVIS_LM_STUDIO_API_KEY", "JARVIS_OLLAMA_API_KEY"})
 
 #: The hub's own plain variables the owner's edit path may write to the ``.env`` file
 #: (``owner_config.ENV_KEYS``, H268), each reviewed: no credential, no location, nothing

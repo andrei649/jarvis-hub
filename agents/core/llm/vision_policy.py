@@ -47,7 +47,9 @@ def authorization(base_url, api_key):
         request = httpx.Request('POST', url)
         prepared = next(httpx.BasicAuth(url.username, url.password).auth_flow(request))
         return prepared.headers['Authorization']
-    return ''
+    from .local_keys import authorization as server_key
+
+    return server_key(str(base_url))            # H382: the key of the hub's own server there
 
 
 @dataclass(frozen=True)

@@ -772,10 +772,12 @@ def _has_key(entry, environ: Mapping[str, str]) -> bool:
                or integration_keys.stored_copy(name) for name in entry.keys)
 
 
-def _set_key(target: Target, value: Any, *, same_key: bool, given: Mapping[str, bool], audit: Any) -> None:
+def _set_key(target: Target, value: Any, *, same_key: bool, given: Mapping[str, bool], audit: Any,
+             environ: Mapping[str, str]) -> None:
+    from . import env_provenance as ep
     from . import integration_keys
     from . import integrations_catalog as catalog
-    from .llm import key_pools
+    from .llm import key_pools, local_keys
 
     try:
         clean = integration_keys.clean_key(value if isinstance(value, str) else "")
@@ -784,6 +786,13 @@ def _set_key(target: Target, value: Any, *, same_key: bool, given: Mapping[str, 
     if target.lane in (ACCOUNT, APP):
         app = app_of(target.name)
         integration_keys.set_key(target.name, clean, owner=f"app.{app.id}" if app else "account")
+        return
+    if server := local_keys.server_of(target.name):         # H382: it belongs to the address in effect
+        try:
+            integration_keys.set_key(target.name, clean, owner=f"local.{server}",
+                                     address=(ep.hub_value(local_keys.ADDRESSES[server][0], environ) or "").strip())
+        except integration_keys.InvalidKey as exc:
+            raise _invalid(target.shown, str(exc)) from None
         return
     readers = [entry for entry in catalog.entries() if target.name in entry.keys]
     primary = next((entry for entry in readers if entry.keys[0] == target.name), readers[0])
@@ -952,7 +961,7 @@ def set_value(target: Target, value: Any, *, environ: Mapping[str, str], audit: 
             elif target.lane == CHOICE:
                 shown = _set_choice(target, value, environ, given=given, audit=audit)
             else:
-                _set_key(target, value, same_key=same_key, given=given, audit=audit)
+                _set_key(target, value, same_key=same_key, given=given, audit=audit, environ=environ)
             return _result(target, changed=True, stored_in=STORED_IN[target.lane], live=live, value=shown)
 
         out = _mapped(write, target)

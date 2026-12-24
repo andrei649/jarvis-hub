@@ -22,6 +22,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator, 
 from agents.core import session_runtime
 from agents.core.commands import Principal
 from agents.core.image_reply import ImageTurn, respond
+from agents.core.llm.local_keys import authorization as server_key
 from agents.core.llm.vision_review import VisionReviewRefused, VisionReviewStore
 from agents.core.routers._deps import admin_guard, owner_web_principal, user_guard
 from agents.core.web_helpers import nocache_json
@@ -1147,7 +1148,9 @@ async def _composer_selected_chat(body: SelectedImageSend, asked: ImageTurn, pro
 
             def request_check(wire):
                 if (wire.method != "POST" or wire.url != expected.url or
-                        wire.content != expected.content or wire.headers.get("Authorization") or
+                        wire.content != expected.content or
+                        # H382: Ollama's own key at most, which its client adds.
+                        wire.headers.get("Authorization", "") != server_key(str(expected.url)) or
                         wire.headers.get("Cookie")):
                     raise VisionReviewRefused("vlm_destination_changed")
 

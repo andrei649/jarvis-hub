@@ -53,7 +53,10 @@ def describe(client, provider, model):
         raise data_handling.DataHandlingRefused('embedding target is not proven safe local')
     path = '/v1/embeddings' if provider == 'lm-studio' else '/api/embeddings'
     _require_direct_transport(client, client.build_request('POST', path).url)
-    authorization = client.headers.get('Authorization', '')
+    from agents.core.llm.local_keys import authorization as server_key
+
+    # H382: the hub's own server gets its key from the client's request hook.
+    authorization = client.headers.get('Authorization', '') or server_key(str(endpoint))
     binding = (provider, model, str(endpoint), authorization, policy,
                profile.data_policy, tuple(profile.data_policy_models))
     try:

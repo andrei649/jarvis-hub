@@ -121,6 +121,11 @@ ACCOUNT_APPS: tuple[AccountApp, ...] = (
 )
 
 
+#: H382: a local model server and the name of the key it may ask for; no row of its own here, it
+#: is set beside the server's address (``llm.local_keys`` says where it may go).
+LOCAL_SERVER_KEYS = {"lm-studio": "JARVIS_LM_STUDIO_API_KEY", "ollama": "JARVIS_OLLAMA_API_KEY"}
+
+
 def app_names(app: AccountApp) -> tuple[str, ...]:
     return tuple(name for name in (app.client_id, app.client_secret) if name)
 
@@ -369,7 +374,8 @@ def env_file_hint(environ=None) -> tuple[str, str]:
 def managed_keys() -> frozenset[str]:
     """Every key name the panel may set (nothing else is accepted)."""
     return (frozenset(name for e in entries() for name in e.keys)
-            | frozenset(name for app in ACCOUNT_APPS for name in app_names(app)))
+            | frozenset(name for app in ACCOUNT_APPS for name in app_names(app))
+            | frozenset(LOCAL_SERVER_KEYS.values()))
 
 
 # ── status ───────────────────────────────────────────────────────────────────────

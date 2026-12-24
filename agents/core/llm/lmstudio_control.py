@@ -63,8 +63,10 @@ async def _default_models(server_url: str, timeout: float) -> list[str]:
     (server down, bad payload) returns an empty list so resolution degrades to
     using the literal name the caller asked for."""
     import httpx
+
+    from .local_keys import authorize
     try:
-        async with httpx.AsyncClient(timeout=timeout) as client:
+        async with httpx.AsyncClient(timeout=timeout, event_hooks={"request": [authorize]}) as client:
             resp = await client.get(f"{server_url}/v1/models")
             if resp.status_code != 200:
                 return []
@@ -79,8 +81,9 @@ class LMStudioController:
         self,
         *,
         lms_bin: str = "lms",
-        server_url: str = "http://localhost:1234",
+        server_url: str | None = None,
         router=None,
+        capacity=None,
         permission_gate=None,
         enabled: bool = True,
         exec_fn: Optional[ExecFn] = None,
@@ -92,8 +95,10 @@ class LMStudioController:
         verify_delay: float = 0.75,
     ):
         self.lms_bin = lms_bin
-        self.server_url = server_url.rstrip("/")
+        self._server_url = server_url
         self.router = router
+        # H382: what measures the memory around a load and an unload (local_capacity.LocalCapacity).
+        self.capacity = capacity
         self.permission_gate = permission_gate
         # Master kill-switch. When False, every *mutating* action (start / load /
         # unload) is a no-op that returns status "disabled" without touching the
@@ -107,9 +112,20 @@ class LMStudioController:
         self.resolve_timeout = resolve_timeout
         self.verify_attempts = verify_attempts
         self.verify_delay = verify_delay
-        parsed = urlparse(self.server_url)
-        self._host = parsed.hostname or "localhost"
-        self._port = parsed.port or 1234
+
+    @property
+    def server_url(self) -> str:
+        """The server the hub uses now (its router's), unless this controller was given one."""
+        return str(self._server_url or getattr(self.router, "lm_studio_url", None) or "http://localhost:1234").rstrip("/")
+
+    def _elsewhere(self, action: str) -> Optional[dict]:
+        """``lms`` works on this computer only: a server on another one is not started or loaded here."""
+        from .model_setup import is_loopback_url
+
+        if is_loopback_url(self.server_url):
+            return None
+        return self._done("failed", action, reason="LM Studio is set to another computer; load and unload its "
+                          "models there")
 
     # ── public API ────────────────────────────────────────────────
     def set_enabled(self, value: bool) -> None:
@@ -133,6 +149,8 @@ class LMStudioController:
             return blocked
         if self._probe():
             return self._done("ok", "start_server", already_running=True, online=True)
+        if elsewhere := self._elsewhere("start_server"):
+            return elsewhere
         blocked = self._contract_blocked("lmstudio.start", "start_server", agent=agent)
         if blocked:
             return blocked
@@ -144,7 +162,9 @@ class LMStudioController:
         return self._done("ok" if recovered else "failed", "start_server",
                           online=recovered, output=_clip(result))
 
-    async def load_model(self, model: str, agent: str = "jarvis") -> dict:
+    async def load_model(self, model: str, agent: str = "jarvis", *, make_room: bool = False) -> dict:
+        """Load *model* when it fits the memory that is free now (H382). *make_room*: the owner
+        asked that loaded models are unloaded for it, as few as it takes."""
         if not self.enabled:
             return self._done("disabled", "load_model", model=model, reason="LM Studio control is disabled")
         blocked = self._gate(agent, "load_model")
@@ -155,6 +175,8 @@ class LMStudioController:
         blocked = self._contract_blocked("lmstudio.load", "load_model", agent=agent, model=model)
         if blocked:
             return blocked
+        if elsewhere := self._elsewhere("load_model"):
+            return elsewhere
         if not self._probe():
             return self._done(
                 "failed",
@@ -174,18 +196,55 @@ class LMStudioController:
             if not _MODEL_RE.match(resolved):  # defense in depth on the resolved id
                 return self._done("rejected", "load_model", reason=f"invalid model id: {resolved!r}")
             target, resolved_from = resolved, model
+        resolved_note = {} if resolved_from is None else {"resolved_from": resolved_from}
+        if self.capacity is None:
+            return await self._load(target, resolved_note)
+        async with self.capacity.lock:
+            async def unload(victim: str) -> bool:
+                return (await self._unload(victim, agent)).get("status") == "ok"
+
+            load = await self.capacity.before_load("lm-studio", target, unload=unload if make_room else None,
+                                                   in_use=getattr(self.router, "active_model", None) or "")
+            if load.already:                    # a second `lms load` would load a second copy
+                await self._refresh_router()
+                return self._done("ok", "load_model", model=target, already_loaded=True,
+                                  detail="It is loaded already.", **resolved_note)
+            if load.refused:
+                return self._done("no_room", "load_model", model=target, **resolved_note, **load.refusal())
+            result = await self._load(target, resolved_note)
+            if result["status"] != "ok":
+                return {**result, "unloaded": list(load.unloaded)} if load.unloaded else result
+            found = await self.capacity.after_load("lm-studio", load)
+        if found["resident"] is False:
+            return self._done("failed", "load_model", model=target, reason="LM Studio said it loaded the model, but does "
+                              "not list it as loaded", capacity=found["capacity"])
+        return {**result, **found}
+
+    async def _load(self, target: str, resolved_note: dict) -> dict:
         try:
             result = await self._exec_fn([self.lms_bin, "load", target, "-y"], self.timeout, False)
         except Exception as e:
             return self._done("failed", "load_model", model=target, reason=str(e))
         if result.ok:
             await self._refresh_router()
-        extra = {"model": target, "exit_code": result.exit_code, "output": _clip(result)}
-        if resolved_from is not None:
-            extra["resolved_from"] = resolved_from
-        return self._done("ok" if result.ok else "failed", "load_model", **extra)
+        return self._done("ok" if result.ok else "failed", "load_model", model=target, exit_code=result.exit_code,
+                          output=_clip(result), **resolved_note)
 
     async def unload_model(self, model: Optional[str] = None, agent: str = "jarvis") -> dict:
+        if self.capacity is None:
+            return await self._unload(model, agent)
+        async with self.capacity.lock:
+            before = await self.capacity.before_unload("lm-studio")
+            result = await self._unload(model, agent)
+            if result["status"] != "ok":
+                return result
+            found = await self.capacity.after_unload("lm-studio", before, (model,) if model else ())
+        if found["resident"]:
+            return self._done("failed", "unload_model", model=model, capacity=found["capacity"],
+                              reason="LM Studio said it unloaded the model, but still lists it as loaded")
+        return {**result, **found}
+
+    async def _unload(self, model: Optional[str], agent: str) -> dict:
         if not self.enabled:
             return self._done("disabled", "unload_model", model=model, reason="LM Studio control is disabled")
         blocked = self._gate(agent, "unload_model")
@@ -196,6 +255,8 @@ class LMStudioController:
         blocked = self._contract_blocked("lmstudio.unload", "unload_model", agent=agent, model=model or "")
         if blocked:
             return blocked
+        if elsewhere := self._elsewhere("unload_model"):
+            return elsewhere
         argv = [self.lms_bin, "unload", model] if model else [self.lms_bin, "unload", "--all"]
         try:
             result = await self._exec_fn(argv, self.timeout, False)
@@ -271,10 +332,12 @@ class LMStudioController:
         return None
 
     def _probe(self) -> bool:
+        parsed = urlparse(self.server_url)
+        host, port = parsed.hostname or "localhost", parsed.port or 1234
         try:
-            return bool(self._probe_fn(self._host, self._port))
+            return bool(self._probe_fn(host, port))
         except Exception:
-            logger.warning("LM Studio probe failed for %s:%s", self._host, self._port, exc_info=True)
+            logger.warning("LM Studio probe failed for %s:%s", host, port, exc_info=True)
             return False
 
     async def _verify(self) -> bool:

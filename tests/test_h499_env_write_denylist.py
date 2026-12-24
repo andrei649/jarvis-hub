@@ -293,9 +293,11 @@ def test_every_name_the_shipped_panels_write_is_still_accepted():
         "Either the panel must not write it, or (for one of the hub's own variables) it has to be "
         "added to code_env.WRITABLE_HUB_NAMES on purpose.")
     # The only hub variables any surface may persist are the panel's two non-secret choices and
-    # the two sign-in values that carry a hub prefix (H158): the Codex image sign-in, the Nous client id.
+    # the two sign-in values that carry a hub prefix (H158): the Codex image sign-in, the Nous client id;
+    # and the keys of the hub's own two local model servers (H382).
     panel = {integrations_catalog.WEB_BACKEND, integrations_catalog.VIDEO_CHOICE,
-             "NERVA_CODEX_IMAGE_OAUTH_TOKEN", "JARVIS_NOUS_CLIENT_ID"}
+             "NERVA_CODEX_IMAGE_OAUTH_TOKEN", "JARVIS_NOUS_CLIENT_ID",
+             "JARVIS_LM_STUDIO_API_KEY", "JARVIS_OLLAMA_API_KEY"}
     assert panel == code_env.WRITABLE_HUB_NAMES
 
 

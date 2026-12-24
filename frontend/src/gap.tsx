@@ -114,6 +114,7 @@ import { PackageScan } from './panels/package-scan';
 import { SkillAsks } from './panels/skill-asks';
 import { ProjectSkills } from './panels/skill-projects';
 import { FitnessFacts, FitnessTag, MeasurementLine, readFitness, useMeasurement } from './panels/local-fitness';
+import { FreeMemory, MakeRoom, readNoRoom } from './panels/local-memory';
 
 /* Contract §5: `mono` is for identifiers only (ids, paths, code, JSON, model and skill names,
    figures in a column); messages, notes, errors and hints take the kit's `note` (the label
@@ -3384,15 +3385,19 @@ export function LMStudioPanel() {
   const reported = (value) => typeof value === 'boolean'
     ? (value ? (ro ? 'da' : 'yes') : (ro ? 'nu' : 'no')) : unknown;
   const [note, setNote] = useState('');
+  const [blocked, setBlocked] = useState(null);        // H382: a load that needs other models gone first
   const measurement = useMeasurement(reload);
   const say = (r) => { setNote(typeof r === 'object' ? (r.detail || r.status || (r.ok ? 'ok' : JSON.stringify(r).slice(0, 60))) : String(r)); reload(); };
-  const runAction = (label, path, id, provider = '') => {
+  const runAction = (label, path, id, provider = '', extra = {}) => {
+    setBlocked(null);
     const action = ro ? ({configure: 'Selectare', load: 'Încărcare', unload: 'Eliberare'}[label] || label) : label;
     setNote(`${action}…`);
-    const body = provider ? { model: id, provider } : { model: id };
+    const body = provider ? { model: id, provider } : { model: id, ...extra };
     apiPost(path, body, { admin: true }).then(say).catch((err) => {
       const status = Number(err?.status);
-      setNote(localModelRefusal(err)
+      const room = readNoRoom(err, id);
+      if (room) setBlocked(room);
+      setNote(room?.reason || localModelRefusal(err)
         || `${action} ${ro ? 'a eșuat' : 'failed'}${Number.isFinite(status) ? ` · HTTP ${status}` : ''}`.slice(0, 80));
       reload();
     });
@@ -3408,6 +3413,8 @@ export function LMStudioPanel() {
       <label>{ro ? 'Caută modele' : 'Search models'}{' '}<input type="search" aria-label={ro ? 'Caută modele' : 'Search models'}
         value={search} onChange={(ev) => setSearch(ev.target.value)} style={inpS} /></label>
     </div>
+    <FreeMemory memory={d?.memory} ro={ro} />
+    <MakeRoom blocked={blocked} ro={ro} onLoad={(id) => runAction('load', '/api/llm/load', id, '', { make_room: true })} />
     {models.length > 0 && <div style={{ ...noteS, color: 'var(--ink-2)', marginBottom: 6 }}>
       {ro ? `${shown.length} din ${models.length} modele` : `${shown.length} of ${models.length} models`}
     </div>}

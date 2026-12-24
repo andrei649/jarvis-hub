@@ -99,6 +99,8 @@ def _probe_nvidia() -> dict | None:
                 totals = [line.split(",")[-2].strip() for line in stdout.strip().splitlines() if line.count(",") >= 3]
                 if len(totals) > 1:             # one model can be spread over every card
                     out["vram_all_cards_mb"] = sum(int(float(total)) for total in totals)
+                    used = [line.split(",")[-3].strip() for line in stdout.strip().splitlines() if line.count(",") >= 3]
+                    out["vram_used_all_cards_mb"] = sum(int(float(value)) for value in used)
         else:
             return None
     return out

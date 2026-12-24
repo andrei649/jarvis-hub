@@ -103,6 +103,10 @@ _REST: tuple[Credential, ...] = (
     Credential("channel.telegram.proxy", "channel", "Proxy for the Telegram bot", ("TELEGRAM_PROXY",),
                ("reaching Telegram from a network that blocks it",), plugin="telegram",
                unset="the bot connects through the hub's HTTPS_PROXY if one is set, else directly"),
+    *(Credential(f"local.{server}", "model", f"{label} on this computer or network", (name,),
+                 (f"replies from {label}, when that server asks for a key",),
+                 unset=f"only needed when {label} asks for one; it is sent to that server's address only")
+      for (server, name), label in zip(integrations.LOCAL_SERVER_KEYS.items(), ("LM Studio", "Ollama"), strict=True)),
     Credential("plugin.n8n", "plugin", "n8n", ("N8N_API_KEY",), ("n8n workflows",), plugin="n8n"),
     Credential("plugin.postiz", "plugin", "Postiz", ("POSTIZ_API_KEY",), ("social posts through Postiz",),
                plugin="postiz"),

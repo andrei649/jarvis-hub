@@ -9,6 +9,8 @@ import time
 from typing import Optional
 
 import httpx
+
+from . import local_keys
 from .base import LLMBackend, OllamaBackend
 from .moe_routing import is_reasoning_model
 from .reasoning_effort import declare_lmstudio_options
@@ -46,6 +48,8 @@ class LLMRouter:
         self.backend_type: str = "auto"           # auto | lm-studio | ollama
         self.lm_studio_url: str = "http://localhost:1234"
         self.ollama_url: str = "http://localhost:11434"
+        # H382: the addresses whose server answered the last probe by asking for a (valid) key.
+        self.key_refused: set[str] = set()
         # When the availability flags below were last actually MEASURED. `detect()`
         # runs at boot and on an admin reconnect — never on a timer — so everything
         # it sets goes stale silently. Readiness/status surfaces report this age so
@@ -168,12 +172,23 @@ class LLMRouter:
         return expected != (self._backend_name or "none")
 
     async def _check(self, url: str) -> bool:
+        origin = local_keys.origin_of(url)
         try:
             plain = url.lower().startswith("http://")
-            async with httpx.AsyncClient(timeout=3.0, verify=_TRUSTS_NOBODY if plain else True) as c:
+            async with httpx.AsyncClient(timeout=3.0, verify=_TRUSTS_NOBODY if plain else True,
+                                         event_hooks={"request": [local_keys.authorize]}) as c:
                 resp = await c.get(url)
-                return resp.status_code == 200
+            if resp.status_code in (401, 403):
+                if origin not in self.key_refused:
+                    logger.warning("the model server at %s answers, but %s", origin,
+                                   "it does not accept the key it was given" if local_keys.key_for(url)
+                                   else "it asks for a key and has none (Integrations, or nerva config set)")
+                self.key_refused.add(origin)
+            else:
+                self.key_refused.discard(origin)
+            return resp.status_code == 200
         except Exception:
+            self.key_refused.discard(origin)
             return False
 
     @staticmethod
@@ -195,7 +210,7 @@ class LLMRouter:
         """
         backend = self._backend
         try:
-            async with httpx.AsyncClient(timeout=3.0) as c:
+            async with httpx.AsyncClient(timeout=3.0, event_hooks={"request": [local_keys.authorize]}) as c:
                 resp = await c.get(url)
                 if resp.status_code != 200:
                     return None

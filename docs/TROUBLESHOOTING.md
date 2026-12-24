@@ -394,6 +394,8 @@ setting is right — trust `runtime_resolves` then. And a wrong `llm.*_url` show
 | the model stops in the middle of thinking | "⚠️ The local … model stopped answering before it finished" (`idle_timeout`) | in this order: ask for less thinking (`/reasoning low`); raise `agents.agent_timeout_seconds`, or `agents.reasoning_timeout_seconds` for a thinking model (the hub waits for the server as long as the turn may last); if a proxy sits in front of the server, raise its idle limit |
 | the conversation is longer than the model can read | "⚠️ The local … model cannot read this much" (`context_overflow`) | `/compress`, or `/new`, or load the model with a larger context |
 | no server on the default ports | `runtimes` = `no_local_runtime` | start Ollama or LM Studio; if one runs on a custom port, check `runtime_resolves` instead |
+| the server asks for a key | `ollama=http_status:401` / `lm_studio=http_status:401`; `runtime_resolves` = `provider_offline`; "asks for a key" beside its address in Integrations | enter the key there, or `nerva config set NERVA_LM_STUDIO_API_KEY` (`NERVA_OLLAMA_API_KEY`). "The key is not sent" says which address it was given for. See [a server that asks for a key](local-models.md#start-a-server). The `runtimes` row never sends a key, so it keeps showing 401 |
+| a load is refused with "needs … GiB" | `no_room` | the message names the loaded models to unload first, or says that the model cannot fit here. See [load and unload](local-models.md#load-and-unload) |
 | the probe itself broke | `ollama=probe_error:…` / `lm_studio=probe_error:…` (the exception's name) | a local firewall or proxy intercepts loopback; re-run, then check `runtime_resolves` |
 
 ### Ollama

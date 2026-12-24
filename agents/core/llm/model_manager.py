@@ -19,17 +19,21 @@ Design constraints (H22.5):
     so the logic is unit-tested offline with fakes (no GPU / LM Studio / network).
     The default adapter wraps `LMStudioController`; for Ollama, eviction is a
     `keep_alive: 0` request and load is the H22.2 warm-up.
-  - **Coarse headroom.** Total VRAM is now *probed* (`core/hardware.py`, DRA-44)
-    with `JARVIS_VRAM_TOTAL_MB` as the override and the 24GB constant as the last
-    resort; the reserve and the per-model size hints are still static
-    (`JARVIS_VRAM_RESERVE_MB`, per-model size hints). Refine the size hints after
-    measuring on the real card.
+  - **Measured headroom (H382).** With a `capacity` (the hub gives it one) the free
+    memory is read before each load and after each eviction, the loaded models and
+    their sizes are the server's own list, models loaded outside Nerva included, and
+    a model's size is what it was seen to take here, else its file plus a margin.
+  - **Coarse headroom** is what decides when that cannot be measured (the server is on
+    another computer, or does not say what is loaded): total VRAM is *probed*
+    (`core/hardware.py`, DRA-44) with `JARVIS_VRAM_TOTAL_MB` as the override and the
+    24GB constant as the last resort, and the per-model sizes are static hints.
+    `JARVIS_VRAM_RESERVE_MB` is kept free on the card in both.
 
 Each public state mutation is guarded by an asyncio lock. Callers that need
 protection across loading and generation enter `using()` first, then await
 `ensure_resident()` inside it. A standalone ensure call is not an atomic lease.
-Confirmed entries represent controller acknowledgments, not measured hardware
-residency.
+Without a `capacity`, confirmed entries represent controller acknowledgments, not
+measured hardware residency.
 """
 from __future__ import annotations
 
@@ -48,6 +52,8 @@ DEFAULT_VRAM_RESERVE_MB = 2_048
 # Fallback size hint for a model we have no estimate for. Deliberately large so
 # an unknown model is treated as "needs room" rather than "fits for free".
 DEFAULT_MODEL_SIZE_MB = 8_192
+# How long the last reading of the server's list serves a model that was in it.
+_READING_SECONDS = 10.0
 
 
 def _manager_enabled() -> bool:
@@ -106,6 +112,40 @@ class LMStudioControllerAdapter:
                 and type(result.get("exit_code")) is int and result["exit_code"] == 0):
             return ControllerAck(action, model_id)
         return None
+
+
+class LocalServerAdapter:
+    """The controller of the server that answers the chats now: LM Studio's or Ollama's (H382).
+
+    The hub's own two controllers, so every load and unload keeps their switch, permission,
+    contract and measurement."""
+
+    def __init__(self, router, controllers, *, agent: str = "jarvis"):
+        self._router = router
+        self._controllers = controllers
+        self._agent = agent
+
+    @property
+    def server(self) -> str:
+        name = getattr(self._router, "local_backend_name", "none")
+        return name if name in self._controllers else ""
+
+    async def load(self, model_id: str):
+        return await self._told("load", model_id)
+
+    async def unload(self, model_id: str):
+        return await self._told("unload", model_id)
+
+    async def _told(self, action: str, model_id: str) -> ControllerAck | None:
+        if not (server := self.server):
+            return None
+        told = getattr(self._controllers[server], f"{action}_model")
+        result = await told(model_id, agent=self._agent)
+        if server == "lm-studio":
+            return LMStudioControllerAdapter._ack(result, action, model_id)
+        ok = (isinstance(result, dict) and result.get("status") == "ok" and result.get("provider") == "ollama"
+              and result.get("action") == f"{action}_model" and result.get("model") == model_id)
+        return ControllerAck(action, model_id) if ok else None
 
 
 class OllamaControllerAdapter:
@@ -204,8 +244,12 @@ class ModelManager:
         default_size_mb: int = DEFAULT_MODEL_SIZE_MB,
         enabled: Optional[bool] = None,
         clock: Callable[[], float] = time.monotonic,
+        capacity=None,
     ):
         self._controller = controller
+        # H382: a local_capacity.LocalCapacity; its presence turns the measured path on.
+        self._capacity = capacity
+        self._read_at: float | None = None
         from agents.core.env_config import env_int
         # DRA-44 — precedence: explicit arg > JARVIS_VRAM_TOTAL_MB > the detected
         # card > the 24GB constant. env_int() returns its `default` on unset/blank/
@@ -274,6 +318,8 @@ class ModelManager:
             return
         try:
             async with self._lock:
+                if self._capacity is not None and await self._ensure_measured(model_id):
+                    return
                 now = self._clock()
                 resident = self._residents.get(model_id)
                 if resident is not None:
@@ -303,6 +349,72 @@ class ModelManager:
         except Exception:
             # Best-effort: never let residency management break a request.
             logger.warning("model_manager: ensure_resident(%s) failed", model_id, exc_info=True)
+
+    async def _ensure_measured(self, model_id: str) -> bool:
+        """The same, decided by what is measured. False when it cannot be, so the static budget decides."""
+        from .local_capacity import FILE_MARGIN, look, size_of
+
+        server = getattr(self._controller, "server", "")
+        now = self._clock()
+        held = self._resident_of(server, model_id)
+        if not server:
+            return False
+        if held is not None and self._read_at is not None and now - self._read_at < _READING_SECONDS:
+            held.last_used = now
+            return True
+        seen = await look(server)
+        if seen.why_not or seen.loaded is None:
+            return False
+        self._take_in(seen, now)
+        if (held := self._resident_of(server, model_id)) is not None:
+            held.last_used = now
+            return True
+        need, source = await size_of(server, model_id)
+        if not need:
+            return False
+        need = need if source == "measured" else int(need * FILE_MARGIN)
+        while not self._fits(seen.memory, need):
+            victim = self._pick_lru_evictable()
+            if victim is None:
+                logger.warning("model_manager: %s needs %d MB and nothing that is loaded can go; the server decides",
+                               model_id, need >> 20)
+                break
+            if not await self._evict(victim):
+                return True
+            seen = await look(server)
+            if seen.why_not or seen.loaded is None:
+                return True                 # it was measurable a moment ago: do not guess now
+            self._take_in(seen, now)
+        await self._load(model_id, need >> 20, now)
+        return True
+
+    def _fits(self, memory, need: int) -> bool:
+        """A model the card can hold must fit on the card, less the reserve; a larger one, and any
+        model without a card, in all the memory a model may take."""
+        reserve = self.vram_reserve_mb << 20
+        if memory.card_total and memory.card != "apple" and need <= memory.card_total - reserve:
+            return need + reserve <= (memory.card_free or 0)
+        return memory.room is None or need <= memory.room
+
+    def _take_in(self, seen, now: float) -> None:
+        """The server's list is the truth: what it no longer holds is forgotten, and what was
+        loaded outside Nerva counts, as used longest ago."""
+        from .local_capacity import _same
+
+        before = self._residents
+        self._residents = {}
+        for row in seen.loaded:
+            old = next((old for name, old in before.items() if _same(seen.server, row.model, name)), None)
+            entry = _Resident(row.model, (row.size or self._default_size_mb << 20) >> 20,
+                              old.last_used if old else float("-inf"))
+            entry.refs = sum(refs for name, refs in self._active_refs.items() if _same(seen.server, row.model, name))
+            self._residents[row.model] = entry
+        self._read_at = now
+
+    def _resident_of(self, server: str, model_id: str) -> Optional["_Resident"]:
+        from .local_capacity import _same
+
+        return next((row for name, row in self._residents.items() if _same(server, name, model_id)), None)
 
     def using(self, model_id: str) -> "_ResidencyRef":
         """Async context manager that pins `model_id` for an in-flight request.

@@ -367,6 +367,8 @@ BUILTIN_PROFILES: tuple[ProviderProfile, ...] = (
         backend_kind="openai-compatible-local",
         default_base_url="http://localhost:1234",
         base_url_env="JARVIS_LM_STUDIO_URL",
+        # H382: the other servers of its protocol take its place (docs/local-models.md).
+        aliases=("lmstudio", "lm_studio", "local", "vllm", "llamacpp", "llama.cpp", "llama-cpp"),
         capabilities=frozenset({"chat", "streaming", "local"}),
         data_policy="local", data_policy_note="runs on this machine; prompts never leave it",
     ),

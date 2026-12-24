@@ -21,6 +21,7 @@ from agents.model_details import clean_details
 
 from .effective_window import declare_loaded, forget_loaded
 from .howard_model import cloud_name, embedding_only
+from .local_keys import authorize
 from .reasoning_effort import declare_lmstudio_options
 
 _CACHE_TTL_SECONDS = 8.0
@@ -160,7 +161,7 @@ def loaded_sizes(path: str, answer: Any) -> dict[str, int]:
 
 async def _probe_providers(lm_url: str, ollama_url: str) -> dict[str, dict[str, Any]]:
     try:
-        async with httpx.AsyncClient(timeout=5.0) as client:
+        async with httpx.AsyncClient(timeout=5.0, event_hooks={"request": [authorize]}) as client:
             lm, runtime, native, tags, running = await asyncio.gather(
                 _probe(client, f"{lm_url}/v1/models", "data"),
                 _probe(client, f"{lm_url}/api/v0/models", "data"),
@@ -209,6 +210,8 @@ async def _probe_providers(lm_url: str, ollama_url: str) -> dict[str, dict[str, 
             "embedding_ids": {name for name, row in installed.items() if embedding_only({"name": name, **row})},
             "residency_ok": running is not None,
             "resident_ids": set(loaded),
+            "loaded_bytes": {name: row["size"] for name, row in loaded.items()
+                             if type(row.get("size")) is int and row["size"] > 0},
             "details": ollama_details,
             "digests": {name: row["digest"] for name, row in installed.items()
                         if isinstance(row.get("digest"), str) and len(row["digest"]) <= 128},

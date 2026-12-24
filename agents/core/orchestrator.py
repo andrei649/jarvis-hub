@@ -1192,35 +1192,9 @@ class Orchestrator:
         from .kernel.binding import make_egress_kernel_hook
         _http_client.set_egress_kernel_hook(
             make_egress_kernel_hook(lambda: make_action_kernel(self)))
-        # Governed local-model lifecycle control (start / load / unload). Both
-        # controllers share the live router and the system-control permission
-        # gate; the chat entry point additionally requires host contract, Action
-        # Kernel GRANT and durable audit preflight.
-        from .llm.lmstudio_control import LMStudioController
-        from .llm.ollama_control import OllamaController
-        # enabled is re-synced from live settings in load_runtime_settings(); the
-        # env var is the boot-time default and a hard kill-switch (see docs).
-        self.lmstudio = LMStudioController(
-            router=self.llm_router,
-            permission_gate=self.permission_gate,
-            enabled=env_flag("JARVIS_LMSTUDIO_CONTROL", True),
-        )
-        self.ollama = OllamaController(
-            router=self.llm_router,
-            permission_gate=self.permission_gate,
-            enabled=env_flag("JARVIS_LMSTUDIO_CONTROL", True),
-        )
-        # H22.5 — attach the LRU residency manager, backed by the LM Studio
-        # controller above. Default-off via JARVIS_MODEL_MANAGER (GPU-unvalidated):
-        # when off, the router's ensure_resident hook is a no-op and behavior is
-        # exactly today's. Best-effort, never raises into routing.
-        try:
-            from .llm.model_manager import ModelManager, LMStudioControllerAdapter
-            self.llm_router.attach_model_manager(
-                ModelManager(LMStudioControllerAdapter(self.lmstudio))
-            )
-        except Exception:
-            logger.warning("model_manager attach failed — residency tracking off", exc_info=True)
+        # Governed local-model lifecycle control (start / load / unload) and the residency
+        # manager on top of it: self.lmstudio, self.ollama, llm_router.model_manager.
+        llm_control.wire_local_models(self)
         # Backing store for the shared/default session (see `session_id` property
         # below). Per-request turns override this via the `_active_session`
         # ContextVar; this default serves boot, checkpoint restore, autonomy and
