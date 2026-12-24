@@ -173,7 +173,9 @@ def _review_tool_args(preview: dict, payload: dict) -> None:
     if tool == "terminal_run":
         for key in ("target", "cwd", "command"):
             show(key)
-        preview["summary"] = "Review the command and destination. Changes may be permanent."
+        risk = preview.get("command_risk") or {}
+        preview["summary"] = " ".join(filter(None, (
+            risk.get("summary"), "Review the command and destination. Changes may be permanent.")))
     else:
         show("tree")
         show("path")
@@ -780,6 +782,11 @@ def _approval_projection(task, judge=None) -> dict:
     manifest = manifest_for_action(str(task.kind))
     d["capability_id"] = manifest.id if manifest is not None else None
     d["rollback"] = asdict(manifest.rollback) if manifest is not None else None
+    from agents.core.autonomy.terminal_risk import task_risk
+
+    risk = task_risk(task)   # H481: what the command on this card would do, in every spelling
+    if risk is not None:
+        d["command_risk"] = risk
     return d
 
 

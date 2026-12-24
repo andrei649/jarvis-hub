@@ -73,6 +73,7 @@ def build_consent_card(task, offer, nonce: str) -> dict:
         scanner = SecretScanner()
         redacted_target = scanner.redact(target)
         redacted_command = scanner.redact(command)
+        from .terminal_risk import classify
         if (type(redacted_target) is not str or type(redacted_command) is not str
                 or len(redacted_target) > 96 or len(redacted_command) > 24_000):
             raise ValueError("consent redaction exceeded delivery budget")
@@ -84,6 +85,7 @@ def build_consent_card(task, offer, nonce: str) -> dict:
             "Session: this session and matching reviewed target. Always: matching future sessions where the category permits it.",
             "Session-only categories remain session-only. Deny runs nothing.",
             "Warnings: " + "; ".join(categories),
+            "Risk: " + classify(command)["summary"],
             "Target: " + redacted_target,
             "Command: " + redacted_command,
             f"Pending identical requests in this offer: {len(offer.member_ids)}",
@@ -122,6 +124,7 @@ def build_owner_once_card(task, nonce: str) -> dict:
         raise ValueError("owner-once terminal request is malformed or oversized")
 
     from ..security.scanner import SecretScanner
+    from .terminal_risk import classify
 
     scanner = SecretScanner()
 
@@ -138,6 +141,7 @@ def build_owner_once_card(task, nonce: str) -> dict:
         f"⚠️ Guardian denied terminal request #{t['id']}.",
         "Approve this exact request once, or keep it denied.",
         "Tool: terminal_run",
+        f"Risk: {classify(args['command'])['summary']}",
         f"Target: {preview(args.get('target'), 96)}",
         f"Command: {preview(args.get('command'), 24_000)}",
     ))

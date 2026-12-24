@@ -50,6 +50,8 @@ export interface DocketTask {
   readonly judge_pending?: boolean;
   /** A terminal consent offer (see DocketConsentOffer). */
   readonly consent_offer?: unknown;
+  /** H481: `{level, reversible, findings, summary}` for a terminal command (see DocketCommandRisk). */
+  readonly command_risk?: unknown;
   readonly [field: string]: unknown;
 }
 
@@ -126,6 +128,16 @@ export interface DocketConsentOffer {
   readonly categories: readonly { readonly description: string; readonly permanent: boolean }[];
 }
 
+/** What the hub found in the command of a terminal request, in every spelling of it
+ *  (agents/core/autonomy/terminal_risk.py). The findings are the hub's own fixed words, shown
+ *  verbatim; the level and the undo are worded by the docket. */
+export interface DocketCommandRisk {
+  readonly level: 'none' | 'caution' | 'high' | 'refused';
+  /** true: can usually be undone; false: cannot; null: the hub cannot say. */
+  readonly reversible: boolean | null;
+  readonly findings: readonly string[];
+}
+
 /** One line of the docket. */
 export interface DocketEntry {
   /** Unique within a model: 'task:<id>', 'group:<group.id>' or 'same:<leaderId>'. */
@@ -167,6 +179,8 @@ export interface DocketEntry {
   readonly pushed?: boolean | null;
   readonly rollback?: { readonly description: string; readonly limitations: string | null } | null;
   readonly tainted?: boolean;
+  /** Only on a request to run a terminal command. */
+  readonly commandRisk?: DocketCommandRisk;
   /** The judge's opinion. `advisory` false is a guardian's terminal verdict (`verdict`: the
    *  hub's word, 'deny' or 'escalate'); `flagged` and `truncated` are the judge's own caveats. */
   readonly opinion?: {

@@ -682,8 +682,8 @@ def build_parser() -> argparse.ArgumentParser:
     explain.add_argument("--payload", help="JSON object: target, amount, url, …")
     explain.add_argument("--tier", type=int, help="explicit risk tier 0-3 (else classified)")
     explain.add_argument("--command", metavar="TEXT",
-                         help="terminal.exec: the shell command to screen, as in "
-                              "--payload '{\"command\": TEXT}' (never run)")
+                         help="terminal.exec, or toolrpc.terminal_run as a chat asks for it: the shell "
+                              "command to screen (never run)")
     explain.add_argument("--json", action="store_true")
     evidence = kernel_verbs.add_parser(
         "evidence", help="the days that count towards making the kernel the default, and every denial (offline)")
@@ -4479,7 +4479,7 @@ def cmd_approvals(ns: argparse.Namespace, ctx: Context) -> int:
         if not pending and not cards:
             ctx.say("no pending approvals")
             return EXIT_OK
-        from .chat_prompts import card_safe, hook_lines, message_lines, privacy_lines
+        from .chat_prompts import card_safe, hook_lines, message_lines, privacy_lines, risk_lines
 
         for task in pending:
             flag = "reversible" if task.get("reversible") else "IRREVERSIBLE"
@@ -4489,7 +4489,7 @@ def cmd_approvals(ns: argparse.Namespace, ctx: Context) -> int:
                 f"#{card_safe(task.get('id', '?'))[:20]}  tier {card_safe(task.get('risk_tier', '?'))[:8]}  "
                 f"{flag:12s}  {card_safe(task.get('kind', '?'))[:80]}  — {card_safe(task.get('title', ''))[:400]}"
             )
-            for line in (*message_lines(task), *hook_lines(task), *privacy_lines(task)):
+            for line in (*risk_lines(task), *message_lines(task), *hook_lines(task), *privacy_lines(task)):
                 ctx.say(f"  {line}")
             note = _approval_mode_note(task.get("approval_mode"), task.get("asked_under"))
             if note:
@@ -5238,8 +5238,20 @@ def _restore_in_place(ns: argparse.Namespace, ctx: Context, bk: Any, root: Path,
     return EXIT_OK if result.get("status") in ("restored", "deferred") and result.get("ok", True) else EXIT_FAILED
 
 
+#: The kinds that carry a shell command: the runner's own, and the request a chat files.
+_TERMINAL_KINDS = ("terminal.exec", "toolrpc.terminal_run")
+
+
+def _terminal_request(kind: str, payload: dict[str, Any]) -> dict[str, Any]:
+    """The part of *payload* that names the command: a chat's request keeps it in ``args``."""
+    if kind != "toolrpc.terminal_run":
+        return payload
+    args = payload.get("args")
+    return args if isinstance(args, dict) else {} if "args" in payload else payload
+
+
 def _terminal_floor(payload: Mapping[str, Any]) -> tuple[bool, str | None]:
-    """H483 — what the terminal floor does to the command a ``terminal.exec`` payload names.
+    """H483 — what the terminal floor does to the command a terminal payload names.
 
     ``(screened, refusal)``: whether the payload names a ``command`` or an ``argv``, and the
     reason the enforcement path itself returns before any target policy or approval is
@@ -5248,7 +5260,7 @@ def _terminal_floor(payload: Mapping[str, Any]) -> tuple[bool, str | None]:
     accepts, then ``hardline_match``); an argv as the ``terminal.exec`` contract and the
     local transport screen it (its shape, then ``hardline_match``). So every spelling the
     floor reads through — a path, a wrapper and its options, an assignment, a ``sh -c``
-    payload, intra-word quoting — previews the refusal of the plain command, and a
+    payload, quoting, a literal substitution — previews the refusal of the plain command, and a
     spelling the floor does not read previews no refusal, because none is made. Nothing
     here runs the command.
     """
@@ -5292,27 +5304,33 @@ def explain_action(
     anything. What it cannot see: the running hub's live state — per-agent modes, money
     spent today, capability tokens — so the verdict is the *floor*, never a promise.
 
-    For ``terminal.exec`` the command in the payload (``command`` text or an ``argv``
-    list) crosses the terminal floor first, as it does in the runner, ahead of its target
+    For ``terminal.exec``, and for ``toolrpc.terminal_run`` as a chat files it, the command
+    in the payload (``command`` text or an ``argv`` list) crosses the terminal floor first, as it does in the runner, ahead of its target
     policy and approval (H483), so a command refused whoever approves it previews DENY in
     every spelling the floor reads. That refusal is reported ahead of an engaged e-stop:
-    both are DENY, and the floor's outlasts the e-stop's.
+    both are DENY, and the floor's outlasts the e-stop's. What the approval card will say
+    about the command (H481) is in ``command_risk``; it names the risk and decides nothing.
     """
     from agents.core import estop
     from agents.core.autonomy.dry_run import preview_task
     from agents.core.autonomy.policy import AutonomyPolicy
-    from agents.core.environments.terminal_contract import TERMINAL_EXEC_KIND
+    from agents.core.autonomy.terminal_risk import classify as command_risk
     from agents.core.kernel.registry import classify
 
     task: dict[str, Any] = {"kind": kind, "title": title, "payload": dict(payload or {})}
-    terminal = kind == TERMINAL_EXEC_KIND
-    screened, floor_refusal = _terminal_floor(task["payload"]) if terminal else (False, None)
+    terminal = kind in _TERMINAL_KINDS
+    request = _terminal_request(kind, task["payload"]) if terminal else {}
+    screened, floor_refusal = _terminal_floor(request) if terminal else (False, None)
+    risk = None
+    if screened and (floor_refusal is None or floor_refusal.startswith("hardline_denied:")):
+        risk = command_risk(request["command"] if "command" in request else request["argv"])
     if tier is not None:
         task["risk_tier"] = tier
     policy = AutonomyPolicy()
     classified = int(policy.classify({**task, **task["payload"]}))
     preview = preview_task({**task, "risk_tier": tier if tier is not None else classified})
-    mediation = classify(kind)
+    # A chat's tool request goes through the ToolRPC broker, whatever tool it names.
+    mediation = classify("tool.rpc" if kind == "toolrpc.terminal_run" else kind)
     estop_state = estop.get_state()
     from agents.core.autonomy.mode import read_dial, resolve_dial
 
@@ -5361,6 +5379,8 @@ def explain_action(
         path.insert(0, {"gate": "terminal floor", "result": (
             f"refused: {floor_refusal}" if floor_refusal is not None else "clear" if screened
             else "not screened: no command or argv in the payload")})
+        if risk is not None:
+            path.insert(1, {"gate": "command risk", "result": risk["summary"]})
     result = {
         "kind": kind,
         "title": title,
@@ -5377,6 +5397,7 @@ def explain_action(
     }
     if terminal:
         result["floor_refusal"] = floor_refusal
+        result["command_risk"] = risk
     return result
 
 
@@ -5444,10 +5465,21 @@ def cmd_kernel(ns: argparse.Namespace, ctx: Context) -> int:
         return EXIT_USAGE
     if ns.command is not None:
         # One command per preview: two different ones would answer a question nobody asked.
-        if "command" in payload and payload["command"] != ns.command:
+        if ns.kind == "toolrpc.terminal_run":
+            args = payload.setdefault("args", {})
+            if not isinstance(args, dict):
+                ctx.err.write("the payload's \"args\" must be an object\n")
+                return EXIT_USAGE
+            if "command" in payload and payload["command"] != ns.command:
+                args = payload
+            else:
+                payload = {**{k: v for k, v in payload.items() if k != "command"}, "args": args}
+        else:
+            args = payload
+        if "command" in args and args["command"] != ns.command:
             ctx.err.write("--command and the payload's \"command\" differ; give the command once\n")
             return EXIT_USAGE
-        payload["command"] = ns.command
+        args["command"] = ns.command
     result = explain_action(ns.kind, title=ns.title, payload=payload, tier=ns.tier, environ=ctx.environ)
     if ns.json:
         ctx.dump(result)
@@ -5455,6 +5487,8 @@ def cmd_kernel(ns: argparse.Namespace, ctx: Context) -> int:
     ctx.say(f"kernel explain: {ns.kind}")
     for step in result["path"]:
         ctx.say(f"  {step['gate']:14s} {step['result']}")
+    if ns.kind == "toolrpc.terminal_run" and ns.command is not None:
+        ctx.say("  command:       " + _plain(ns.command, width=len(ns.command)))
     if result["effects"]:
         # A previewed command is often one a model proposed: no control character of it
         # reaches the terminal, where it could repaint the verdict below, and none of it is

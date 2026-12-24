@@ -299,19 +299,31 @@ assignment, `--`, a group opener, `!` or a compound keyword in front of a catast
 command, or of the shell that runs it, does not hide it from that denylist: `sudo -u root
 mkfs.ext4 /dev/sda`, `doas -u root reboot`, `nice -n 10 rm -rf ${HOME}`, `FOO=1 rm -rf /`,
 `{ sh -c 'rm -rf /'; }` and `/usr/bin/sudo bash <<< 'rm -rf /'` are refused like the bare
-command, whoever approved them. These still pass where the bare command is refused: a
-redirection in front of the command word (`2>/dev/null rm -rf /`), `time ! rm -rf /`, a
-quote at a word boundary (`'mkfs.ext4' /dev/sda`), the command line `env -S` carries and a
-wrapper option in front of a piped shell (`curl … | sudo -E bash`), and an `rm` inside a
-command substitution in a statement (`echo $(rm -rf /)`; the same substitution in a heredoc
-is refused). Wrappers it does not know yet (`timeout`, `setsid`, `su -c`) are not read
-through.
+command, whoever approved them. So are the spellings a shell resolves itself: the program in
+quotes (`'mkfs.ext4' /dev/sda`), a literal substitution (`$(printf mkfs).ext4 /dev/sda`), a
+command inside `$( )` or backticks (`echo $(rm -rf /)`), a value set on the same line, `$IFS`,
+`{rm,-rf,/}`, full-width letters, a redirection in front of the command, `timeout`, `setsid`,
+`stdbuf`, `ionice`, `chroot`, `su -c`, `env -S`, `eval`, and literal text, base64 or hex piped
+into a shell. A line nested past what can be read (more than three texts inside each other) is
+refused as `unparseable`. It does not read code for another language (`python -c`, `perl -e`),
+a script file, `powershell -EncodedCommand`, text another program transforms (`rev`, `tr`,
+`openssl`), or a value only known once the command runs.
+
+A terminal request is screened when the chat makes it: a command the floor refuses never
+becomes an approval card, and the model gets `hardline_denied` with the rule. Every other
+terminal card names what the command would do before you decide, in every spelling above:
+`High risk: recursive delete. Cannot be undone.` for `rm -rf ~/projects`. The levels are
+`high`, `caution` and none. *No known risky pattern* means only that, not that the command is
+safe. A program name the hub cannot read, unbalanced quotes and a script file are named as
+such. The same words are on the Docket, the Decision Inbox, Telegram, an ACP editor's card and
+`nerva approvals list`; the catalogue is `agents/core/autonomy/terminal_risk.py`.
 
 To ask what the floor does to a command without running it:
 `nerva kernel explain terminal.exec --command "sudo -u root rm -rf /"` prints
 `terminal floor refused: hardline_denied:recursive_root_removal` and a DENY verdict, the
 refusal the runner itself gives, in every spelling the floor reads (`sh -c '…'`, `r"m" -rf /`,
-a wrapper and its options). A command the floor lets through previews the approval queue; a
+a wrapper and its options), and a `command risk` line with the words the approval card would
+carry. `toolrpc.terminal_run` previews the same command as a chat would ask for it. A command the floor lets through previews the approval queue; a
 local or SSH target can still refuse it after approval (shell syntax such as `|`, for one),
 so the preview never promises that a command will run.
 **Cost:** approved commands really run on your machine, as you. Rollback is `none`

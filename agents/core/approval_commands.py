@@ -95,6 +95,9 @@ def request_text(orch: Any, card: dict) -> tuple[str, str | None]:
     out = [f"Request {card['ref']}" + (f": {title}" if title != contract.one_line(card["tool"]) else ""),
            f"Tool: {contract.one_line(card['tool'], 80)}. Asked by: "
            f"{contract.one_line(card['agent'] or 'unknown', 80)}. Effect: {_tier(card)}."]
+    risk = card.get("command_risk")
+    if risk:
+        out.append(f"Risk: {risk['summary']}")
     out += ["What it asks for:"] + [f"  {line}" for line in lines] if lines else ["It has no arguments."]
     if partial:
         out.append(f"  Not all of it is shown: {partial}.")

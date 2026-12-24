@@ -4704,6 +4704,10 @@ export function DecisionInboxPanel() {
                   aria-label={`Approval mode for ${t.title || t.kind || ('task ' + t.id)}`}
                   style={{ ...LABEL, fontSize: 'var(--n-fs-meta)', padding: '1px 5px', border: '1px solid var(--panel-line)', borderRadius: 3, color: 'var(--ink-2)' }}>
                   {approvalModeNote(t.approval_mode, t.asked_under).label}</span>}
+              {t.command_risk?.level && t.command_risk.level !== 'none' &&
+                <span role="note" aria-label={`Command risk for ${t.title || t.kind || ('task ' + t.id)}`} data-command-risk={t.command_risk.level}
+                  style={{ fontSize: 'var(--n-fs-meta)', flex: '1 1 100%', overflowWrap: 'anywhere', color: t.command_risk.level === 'caution' ? 'var(--ink-2)' : 'var(--red)' }}>
+                  {String(t.command_risk.summary || 'This command could not be checked.')}</span>}
               {!isImageProposal(t) && <button className="tool-btn" title="dry-run preview" onClick={() => loadPreview(t.id)}>preview</button>}
               <ConfirmAction tier={acceptTier(t)} className="tool-btn" title="accept" label={groupLeaders.has(t.id) ? 'approve once' : '✓'}
                 phrase={acceptPhrase(t)} enterConfirms={false} repeatConfirms={false} armedLabel="confirm accept" cancelLabel="cancel"

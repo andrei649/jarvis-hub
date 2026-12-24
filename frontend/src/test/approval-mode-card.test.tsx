@@ -121,7 +121,7 @@ describe('Decision Inbox', () => {
             approval_mode: now('auto'), asked_under: asked('ask', true, 'agent', 'auto') },
           { id: 12, agent: 'jarvis', kind: 'note.write', title: 'Older hub card', risk_tier: 1, status: 'blocked' },
           { id: 13, agent: 'jarvis', kind: 'note.write', title: 'Unrecorded card', risk_tier: 1, status: 'blocked',
-            approval_mode: now('ask') },
+            approval_mode: now('ask'), command_risk: { level: 'high', summary: 'High risk: recursive delete. Cannot be undone.' } },
         ] }));
       }
       return Promise.resolve(reply({}));
@@ -136,6 +136,9 @@ describe('Decision Inbox', () => {
     expect(tag.getAttribute('title')).toContain('The mode is auto now.');
     expect(screen.queryByLabelText('Approval mode for Older hub card')).toBeNull();
     expect(screen.getByLabelText('Approval mode for Unrecorded card').textContent).toBe('mode now ask');
+    // H481: the command's risk, in the hub's words, only on the card that has one.
+    expect(screen.getByLabelText('Command risk for Unrecorded card').textContent).toBe('High risk: recursive delete. Cannot be undone.');
+    expect(screen.queryByLabelText('Command risk for Write the note')).toBeNull();
   });
 });
 

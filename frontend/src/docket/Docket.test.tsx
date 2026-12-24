@@ -16,7 +16,11 @@ vi.mock('../api/owner-session', async (importOriginal) => {
 });
 import { isNetworkedOrigin, requireSignIn } from '../api/owner-session';
 import { refreshPolled, resetPolling } from '../signals/poll';
+import { pick } from '../frame/strings';
 import { Docket, DocketLine } from './Docket';
+import { commandRiskWords } from './DocketEntry';
+import { normaliseCommandRisk } from './model';
+import { DOCKET_STRINGS } from './strings';
 import { openDocketEntry } from './links';
 import { DOCKET_FEED_PATH } from './types';
 
@@ -690,6 +694,29 @@ describe('what an entry says', () => {
     expect(text).toContain('Raised from untrusted content.');
     expect(text).toContain('Model opinion · advisory only · you decide · 72/100 · ollama/qwen3 · local');
     expect(text).toContain('Your approval is recorded, but this kind runs only in Auto mode (now Ask).');
+  });
+
+  // H481: the owner reads what the command would do before opening or signing the entry.
+  it('names what a terminal command risks, closed and open, in English and in Romanian', async () => {
+    const risk = { level: 'high', reversible: false, findings: ['recursive delete', '<b>git force push</b>'], summary: 'hub words' };
+    hub.feed = feedOf([
+      t(35, { risk_tier: 3, kind: 'toolrpc.terminal_run', command_risk: risk }),
+      t(36, { risk_tier: 3, kind: 'toolrpc.terminal_run', command_risk: { level: 'none', reversible: null, findings: [] } }),
+      t(37, { risk_tier: 3, kind: 'toolrpc.terminal_run', command_risk: { level: 'refused', reversible: false, findings: ['the terminal refuses it (mkfs)'] } }),
+      t(38, { risk_tier: 3, kind: 'toolrpc.terminal_run', command_risk: { level: 'from-a-newer-hub', findings: 'no list' } }),
+      t(39, { risk_tier: 3, kind: 'toolrpc.file_write' }),
+    ]);
+    await mount();
+    const words = (id: number) => entryEl(id).querySelector('[data-command-risk]')?.textContent ?? null;
+    expect(entryEl(35).getAttribute('data-entry-state')).toBe('open');
+    expect(entryEl(36).getAttribute('data-entry-state')).toBe('closed');
+    expect(words(35)).toBe('High risk: recursive delete; <b>git force push</b>. Cannot be undone.');
+    expect(words(36)).toBe('No known risky pattern in the command. Read it before you sign.');
+    expect(words(37)).toBe('Never allowed: the terminal refuses it (mkfs). Signing will not run it.');
+    expect(words(38)).toBe('High risk: something the hub did not name. May not be reversible.');
+    expect(words(39)).toBeNull();
+    const ro = commandRiskWords(normaliseCommandRisk(risk)!, pick(DOCKET_STRINGS, 'ro'));
+    expect(ro).toBe('Risc mare: recursive delete; <b>git force push</b>. Nu se poate anula.');
   });
 
   it('draws titles as plain text', async () => {

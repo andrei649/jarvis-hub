@@ -1565,21 +1565,30 @@ class AutonomyCoordinator:
                     consent_prompts.release_invocation(task_id)
                 worker._settle_terminal_denial(task_id)
 
-        def _terminal_without_keys(args):
-            """H493 — refused before a card or a reviewing model could be shown the key."""
+        def _terminal_screen(args):
+            """Refused before a card or a reviewing model sees it: a command the floor never
+            runs (H481), whoever approves it, and one that spells out a key the hub holds (H493)."""
             from .tool_rpc import ToolRPCValidationError
 
             boundary = getattr(self._orch, "credential_boundary", None)
             if boundary is not None and boundary.holds_known_value(
                     f"{args.get('command') or ''}\n{args.get('cwd') or ''}"):
                 raise ToolRPCValidationError("raw_credential_refused")
+            from .environments.terminal_contract import hardline_match
+
+            rule = hardline_match(args.get("command") or "")
+            if rule is not None:
+                raise ToolRPCValidationError(
+                    "hardline_denied",
+                    detail=f"The terminal never runs this command ({rule}), and no approval can. "
+                           "It was not put to the owner and nothing ran.")
             return args
 
         server.register_tool(
             "terminal_run",
             _rpc_terminal_run,
             gated=True,
-            preflight=_terminal_without_keys,
+            preflight=_terminal_screen,
             gated_intake=_terminal_intake,
             gated_review=_terminal_review,
             # H399 — its review runs the command inside the model step, so no other

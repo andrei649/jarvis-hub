@@ -189,6 +189,7 @@ def _task_tool(task: Any) -> tuple[str, dict, dict]:
 
 def _task_view(task: Any, queue: Any = None) -> dict:
     from .queue import approval_is_pending
+    from .terminal_risk import task_risk
 
     tool, args, request = _task_tool(task)
     tier = int(task.risk_tier)
@@ -198,6 +199,7 @@ def _task_view(task: Any, queue: Any = None) -> dict:
             # A postponed request still waits: the queue takes a later yes or no.
             "waiting": task.status == DEFERRED or approval_is_pending(task),
             "guardian_denied": queue is not None and queue.guardian_denied(task),
+            "command_risk": task_risk(task),
             "created_at": task.created_at, "expires_at": _iso(task.approval_deadline_at),
             "response": task_response(task, queue)}
 

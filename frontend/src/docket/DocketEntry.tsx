@@ -29,7 +29,7 @@ import { PayloadEditor } from './PayloadEditor';
 import { FILLED_SIGN, OUTLINE_SIGN, SealWord, SignControl } from './SignLine';
 import { DOCKET_STRINGS } from './strings';
 import { agentOf, fillNodes, formatWhen, wholeDays } from './text';
-import type { DocketEntry, DocketPreview, DocketWhy, ModeSource } from './types';
+import type { DocketCommandRisk, DocketEntry, DocketPreview, DocketWhy, ModeSource } from './types';
 import './docket.css';
 
 type S = typeof DOCKET_STRINGS.en;
@@ -102,6 +102,15 @@ function IfYouSign({ entry, preview, lang, s }: { entry: DocketEntry; preview: D
       {onlyInAuto && <span className="n-entry__sentence" data-row="only-in-auto">{onlyInAuto}</span>}
     </>
   );
+}
+
+/** What the command would do, named before it is signed (H481): the hub's findings, verbatim. */
+export function commandRiskWords(risk: DocketCommandRisk, s: S): string {
+  if (risk.level === 'none') return s.riskNone;
+  const what = risk.findings.join('; ') || s.riskUnnamed;
+  if (risk.level === 'refused') return fmt(s.riskRefused, { what });
+  const undo = risk.reversible === true ? s.riskUndoYes : risk.reversible === false ? s.riskUndoNo : s.riskUndoUnknown;
+  return fmt(risk.level === 'caution' ? s.riskCaution : s.riskHigh, { what, undo });
 }
 
 function Opinion({ opinion, s }: { opinion: NonNullable<DocketEntry['opinion']>; s: S }) {
@@ -261,6 +270,10 @@ export function DocketEntryView({ entry, open, lang, mode, armed, busy, outcome,
     </p>
   );
 
+  const commandRisk = entry.commandRisk && (
+    <p className="n-entry__cmdrisk" data-command-risk={entry.commandRisk.level}>{commandRiskWords(entry.commandRisk, s)}</p>
+  );
+
   const liProps = {
     ref: root,
     id: docketAnchorId(entry.taskId),
@@ -296,6 +309,7 @@ export function DocketEntryView({ entry, open, lang, mode, armed, busy, outcome,
             <button type="button" className="n-entry__open" aria-expanded={false} aria-label={fmt(s.openEntry, { title })}
               title={title} onClick={() => onOpen()}>{title}</button>
           </h3>
+          {commandRisk}
           {doesLine}
           {outcomeLine}
         </div>
@@ -369,6 +383,7 @@ export function DocketEntryView({ entry, open, lang, mode, armed, busy, outcome,
       {risk}
       <div className="n-entry__main">
         <h3 className="n-entry__title" id={ids.title} tabIndex={-1}>{title}</h3>
+        {commandRisk}
         {why.length > 0 && <p className="n-entry__why">{why.join(' ')}</p>}
         {entry.kind !== 'single' && (
           <ul className="n-entry__members" aria-label={plural(lang, s.membersLabel, n)}>

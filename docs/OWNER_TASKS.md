@@ -2146,18 +2146,16 @@ imply otherwise. **(b)** Add the per-server `env` surface (POST field + `to_conf
 Either drop both (a GUI-needing MCP server is not a shape this hub supports) or hand both over
 consistently.
 
-### P28.4 — H481's middle tier: does the approval card owe the owner a description? (H481, #1172)
+### P28.4 — H481's middle tier: the levels on terminal cards are yours to adjust (H481)
 
-The hardline floor refuses catastrophic commands and its matching is now repaired. The row's
-**middle tier does not exist**: there is no severity/reversibility-tagged risky-pattern catalogue,
-so `rm -rf ~/projects` is neither refused nor classified, and the card the owner approves says
-*"run this argv"* rather than *"recursive delete, not reversible"*. The row's rationale calls that
-the point of the tier.
+Built 2026-12-24. A terminal card now says what the command would do and whether it can be
+undone (`rm -rf ~/projects`: *High risk: recursive delete. Cannot be undone.*). The patterns are
+the reviewed catalogue the reusable terminal consent already used, plus common programs (git,
+docker, kubectl, terraform, cloud tools, package publishing, disks, accounts).
 
-This is a decision rather than a defect because the catalogue is ~40 rules of judgement about what
-counts as risky in **your** workspace, and a builder guessing at that list would be guessing at
-your risk appetite. **(a)** Specify the tiers and let the next slice build the catalogue.
-**(b)** Accept an argv-only card and close the row's middle tier as intentionally skipped.
+Nothing is blocked by a level: it only describes, so no decision is needed to use it. If a level
+is wrong for your workspace, say which command should be `high`, `caution` or unmarked; the
+table is `agents/core/autonomy/terminal_risk.py`.
 
 ---
 

@@ -422,6 +422,14 @@ def privacy_lines(task: dict) -> list[str]:
     return ["privacy:", GUTTER + _bounded(card_safe(text), 600)] if text else []
 
 
+def risk_lines(task: Any) -> list[str]:
+    """What the hub says the command on this card risks (H481), or nothing."""
+    risk = task.get("command_risk") if isinstance(task, dict) else None
+    if not isinstance(risk, dict) or not isinstance(risk.get("summary"), str):
+        return []
+    return ["risk: " + _bounded(card_safe(risk["summary"]), 600)]
+
+
 def render_card(ctx, task: dict) -> None:
     """One approval card. Nerva's own words at column 0; hub and model text card-safe."""
     flag = "reversible" if task.get("reversible") else "IRREVERSIBLE"
@@ -432,7 +440,7 @@ def render_card(ctx, task: dict) -> None:
     _say(ctx, "title:")
     _say(ctx, GUTTER + _bounded(card_safe(task.get("title", "")), 400))
     payload = task.get("payload") if isinstance(task.get("payload"), dict) else {}
-    for line in message_lines(task) or hook_lines(task) or _payload_summary(payload):
+    for line in (*risk_lines(task), *(message_lines(task) or hook_lines(task) or _payload_summary(payload))):
         _say(ctx, line)
     for line in privacy_lines(task):
         _say(ctx, line)

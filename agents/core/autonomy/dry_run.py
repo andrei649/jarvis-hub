@@ -154,7 +154,14 @@ def preview_task(task: Union[dict, object], *, autonomy_level: str | None = None
             # What the hub says this request keeps about people, on every card with a summary.
             + (f" Privacy: {payload['privacy_note']}" if payload.get("privacy_note") else "")
         )
+    from .terminal_risk import task_risk
+
+    # H481: named from a fixed catalogue, so no part of the command is quoted here.
+    risk = task_risk(t)
+    if risk is not None and risk["level"] != "none":
+        summary = f"{summary} {risk['summary']}"
     return {
+        **({"command_risk": risk} if risk is not None else {}),
         "kind": kind,
         "title": title,
         "target": target,

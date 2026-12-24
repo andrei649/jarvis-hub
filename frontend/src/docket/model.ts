@@ -26,7 +26,7 @@ import { isMoney } from './kinds';
 import { phraseFor } from './phrases';
 import { specialKindOf } from './special';
 import type {
-  ApprovalMode, DocketConsentOffer, DocketEntry, DocketGroup, DocketModel, DocketPreview, DocketSummary, DocketTask,
+  ApprovalMode, DocketCommandRisk, DocketConsentOffer, DocketEntry, DocketGroup, DocketModel, DocketPreview, DocketSummary, DocketTask,
   DocketWhy, Friction, ModeSource, Verb,
 } from './types';
 
@@ -137,6 +137,17 @@ export function isTainted(payload: unknown): boolean {
   const flagged = flags === true || (Array.isArray(flags) && flags.length > 0);
   const source = payload.untrusted_source;
   return flagged || source === true || (typeof source === 'string' && source.trim() !== '');
+}
+
+const RISK_LEVELS = ['none', 'caution', 'high', 'refused'] as const;
+
+/** The command's risk (H481). A level this HUD does not know is shown as high, never dropped. */
+export function normaliseCommandRisk(raw: unknown): DocketCommandRisk | null {
+  if (!isRecord(raw)) return null;
+  const findings = Array.isArray(raw.findings)
+    ? raw.findings.flatMap((f) => { const t = text(f, 200); return t ? [t] : []; }).slice(0, 12) : [];
+  const level = RISK_LEVELS.find((l) => l === raw.level) ?? 'high';
+  return { level, reversible: typeof raw.reversible === 'boolean' ? raw.reversible : null, findings };
 }
 
 const TARGET_KEYS = ['service', 'target', 'url', 'to', 'recipient', 'path', 'file', 'channel'] as const;
@@ -261,6 +272,8 @@ function entryFrom(kind: DocketEntry['kind'], leader: DocketTask, members: reado
   const rollback = normaliseRollback(leader.rollback);
   if (rollback) entry.rollback = rollback;
   if (isTainted(leader.payload)) entry.tainted = true;
+  const commandRisk = normaliseCommandRisk(leader.command_risk);
+  if (commandRisk) entry.commandRisk = commandRisk;
   const opinion = normaliseOpinion(leader.judge);
   if (opinion) entry.opinion = opinion;
   if (consentOffer) entry.consentOffer = consentOffer;

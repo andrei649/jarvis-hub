@@ -157,6 +157,9 @@ def card_tool_call(card: dict[str, Any], *, diff: dict[str, Any] | None = None,
     if origin:
         header += f" · origin {origin}"
     content.append(text_block(header))
+    risk = card.get("command_risk")
+    if isinstance(risk, dict) and isinstance(risk.get("summary"), str):
+        content.append(text_block("Risk: " + safe_line(risk["summary"], 600)))
     if note:
         content.append(text_block(safe_line(note, 400)))
     locations: list[dict[str, Any]] = []
