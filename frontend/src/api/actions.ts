@@ -148,11 +148,16 @@ export async function getAutonomyMode(): Promise<AutonomyModeState> {
 }
 /* H484 — a mode or override write the hub refused is an ANSWER, not a thrown failure:
    503 `mode_not_saved` (nothing stored), 503 `mode_not_effective` (stored, but the live
-   policy runs `live`), 422 `invalid_agent`. The caller shows the mode in force and why. */
+   policy runs `live`), 409 `managed` (a floor or a pin asks for more; `detail` names it),
+   422 `invalid_agent`. The caller shows the mode in force and why. */
 const modeRefusal = (status: number, body: unknown) =>
-  (status === 503 || status === 422) && !!body && typeof body === 'object' && typeof (body as any).error === 'string';
+  (status === 503 || status === 422 || status === 409) && !!body && typeof body === 'object' && typeof (body as any).error === 'string';
 export async function setAutonomyMode(mode: string): Promise<unknown> {
   return apiPost('/autonomy/mode', { mode }, { admin: true, accept: modeRefusal });
+}
+/* POST /api/rooms/{id}/approval-mode {mode} (admin): the least that room asks. */
+export async function setRoomApprovalMode(room: string, mode: string): Promise<unknown> {
+  return apiPost('/api/rooms/' + encodeURIComponent(room) + '/approval-mode', { mode }, { admin: true, accept: modeRefusal });
 }
 export async function setAgentAutonomyMode(agent: string, mode: string): Promise<unknown> {
   return apiPost('/autonomy/policy', { agent, mode }, { admin: true, accept: modeRefusal });
@@ -168,6 +173,9 @@ export function modeRefusalNote(asked: string, r: any): { live: string | null; t
   if (r.error === 'mode_not_effective') {
     return { live, text: `${asked.toUpperCase()} did not take effect: the settings store holds another mode.${now}` };
   }
+  if (r.error === 'managed' && typeof r.detail === 'string') {
+    return { live, text: `${asked.toUpperCase()} was refused: ${r.detail}.${now}` };
+  }
   return { live, text: `${asked.toUpperCase()} was refused (${r.error}).${now}` };
 }
 /* The same for a per-agent override. */
@@ -179,6 +187,7 @@ export function agentModeRefusalNote(agent: string, asked: string, r: any): stri
     const runs = KNOWN_MODES.includes(r.live) ? ` — ${agent} runs ${r.live}` : '';
     return `${agent}: ${asked} did not take effect${runs} (safe mode serves no looser override, or the store could not be read back)`;
   }
+  if (r.error === 'managed' && typeof r.detail === 'string') return `${agent}: ${asked} was refused: ${r.detail}`;
   return `${agent}: ${asked} was refused (${r.error})`;
 }
 

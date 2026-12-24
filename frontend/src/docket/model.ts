@@ -27,7 +27,7 @@ import { phraseFor } from './phrases';
 import { specialKindOf } from './special';
 import type {
   ApprovalMode, DocketConsentOffer, DocketEntry, DocketGroup, DocketModel, DocketPreview, DocketSummary, DocketTask,
-  DocketWhy, Friction, Verb,
+  DocketWhy, Friction, ModeSource, Verb,
 } from './types';
 
 type Rec = Record<string, unknown>;
@@ -68,12 +68,15 @@ const asMode = (v: unknown): ApprovalMode | null => (MODES as readonly unknown[]
 
 /** The Why row's facts, fail-closed as approvalModeNote() reads them: only the three mode words
  *  survive. Null when neither field says anything readable. */
+const MODE_SOURCES: readonly string[] = ['agent', 'global', 'floor', 'managed', 'room', 'unreadable'];
+const asSource = (raw: unknown): ModeSource | null =>
+  (typeof raw === 'string' && MODE_SOURCES.includes(raw) ? raw as ModeSource : null);
+
 export function normaliseWhy(approvalMode: unknown, askedUnder: unknown): DocketWhy | null {
   const now = isRecord(approvalMode) ? asMode(approvalMode.effective) : null;
-  const nowSource = now && isRecord(approvalMode)
-    ? (approvalMode.source === 'agent' ? 'agent' : approvalMode.source === 'global' ? 'global' : null) : null;
+  const nowSource = now && isRecord(approvalMode) ? asSource(approvalMode.source) : null;
   const asked = isRecord(askedUnder) && asMode(askedUnder.mode)
-    ? { mode: asMode(askedUnder.mode) as ApprovalMode, source: askedUnder.source === 'agent' ? 'agent' as const : 'global' as const,
+    ? { mode: asMode(askedUnder.mode) as ApprovalMode, source: asSource(askedUnder.source) ?? 'global' as const,
       byMode: askedUnder.by_mode === true }
     : null;
   if (!now && !asked) return null;

@@ -235,7 +235,7 @@ class decision_push_loop:  # noqa: N801 - a context manager used like a function
 #     Still open: the ledger recognises a key only within
 #     ``delivery_ledger.IDEMPOTENCY_WINDOW_S`` (24 h) of the first send, so a later retry
 #     sends the reply again; and a task that went back to the decision inbox (e.g.
-#     ``_recalled_by_off``) and that the owner approves again, edited or not, runs under
+#     ``_recalled_by_mode``) and that the owner approves again, edited or not, runs under
 #     a new key, so a reply that already went out is sent and recorded again.
 # Each needs its handler to key the write to the task (or roll back before raising).
 #
@@ -1396,17 +1396,14 @@ class AutonomyWorker:
         """H484 — remember, for the approval card, the mode this task was held under and
         whether the mode itself (not its risk tier or a floor) is why it asks."""
         try:
-            from .mode import resolve
             from .policy import MODE_REASON
 
-            effective = getattr(self.policy, "effective_mode", None)
+            in_force = getattr(self.policy, "in_force", None)
             record = getattr(self.queue, "record_ask_context", None)
-            if not callable(effective) or not callable(record):
+            if not callable(in_force) or not callable(record):
                 return
-            overrides = getattr(self.policy, "agent_modes", None)
-            overall, _source = resolve(getattr(self.policy, "mode", None), None)
-            mode, source = resolve(
-                overall, overrides.get(task.agent) if isinstance(overrides, dict) else None)
+            found = in_force(task.agent, room=self._room_of(task))
+            mode, source, overall = found.mode, found.source, found.overall
             by_mode = recalled or (
                 decision is not None and decision.outcome == ASK
                 and str(getattr(decision, "reason", "")).startswith(MODE_REASON))
@@ -1433,19 +1430,38 @@ class AutonomyWorker:
             return False
         return task.decision in HUMAN_APPROVALS or bool(task.human_decision)
 
-    def _recalled_by_off(self, task: Task) -> bool:
-        """H484 — True when *task* must not run now: the approval mode that applies to its
-        agent is ``off`` and no person approved it — the policy, the smart reviewer, a
-        standing consent, or a decider this code does not know did. The task returns to
-        the decision inbox, whatever its attention mode; if the store will not take that
-        transition it stays approved and does not run while the mode is off."""
-        effective = getattr(self.policy, "effective_mode", None)
+    def _room_of(self, task: Task) -> str | None:
+        """H484 — the room *task* was asked in; None for a queue double without rooms."""
+        lookup = getattr(self.queue, "task_room", None)
+        return lookup(task.id) if callable(lookup) else None
+
+    def _recalled_by_mode(self, task: Task) -> bool:
+        """H484 — True when *task* must not run now: no person approved it, and the approval
+        mode that applies to its agent (in the room it was asked in) is ``off`` — whoever
+        else approved it, the policy, the smart reviewer, a standing consent or a decider
+        this code does not know — or a policy above the owner's dial (the administrator's,
+        the hub's or the room's floor) asks for what the risk policy alone let through. The
+        task returns to the decision inbox, whatever its attention mode; if the store will
+        not take that transition it stays approved and does not run while that holds, nor
+        while the mode cannot be read."""
+        in_force = getattr(self.policy, "in_force", None)
         try:
-            if not callable(effective) or effective(task.agent) != "off":
-                return False
+            if callable(in_force):
+                found = in_force(task.agent, room=self._room_of(task))
+                mode, floor = found.mode, found.floor
+            else:
+                effective = getattr(self.policy, "effective_mode", None)
+                mode, floor = (effective(task.agent) if callable(effective) else "auto"), "auto"
         except Exception:
-            return False
+            logger.warning("approval mode: task %s is held, its mode could not be read", task.id, exc_info=True)
+            return True
+        by_floor = (floor != "auto" and task.decided_by == "policy"
+                    and int(task.risk_tier) != int(RiskTier.READ_ONLY))
         if self._human_approved(task):
+            return False
+        if callable(in_force) and found.source == "unreadable":
+            return True                         # held as it is until the mode can be read
+        if mode != "off" and not by_floor:
             return False
         try:
             blocked = self.queue.transition(
@@ -1455,12 +1471,16 @@ class AutonomyWorker:
         except Exception as exc:  # noqa: BLE001 — whatever refused it, the task does not run
             if task.id not in self._recall_refused:
                 self._recall_refused.add(task.id)
-                logger.warning("approval mode off: task %s is held, not run (%s: it could not be "
-                               "returned to the inbox)", task.id, type(exc).__name__)
+                logger.warning("approval mode %s: task %s is held, not run (%s: it could not be "
+                               "returned to the inbox)", mode, task.id, type(exc).__name__)
             return True
         self._recall_refused.discard(task.id)
         self._record_ask_context(blocked, recalled=True)
-        self._audit("autonomy.recalled_by_off", blocked, "approval mode off — returned to the owner")
+        if mode == "off":
+            self._audit("autonomy.recalled_by_off", blocked, "approval mode off — returned to the owner")
+        else:
+            self._audit("autonomy.recalled_by_floor", blocked,
+                        f"a policy asks for {floor} since it was approved — returned to the owner")
         if blocked.attention_mode == "interrupt":
             self._schedule_push(blocked)
         return True
@@ -2229,7 +2249,7 @@ class AutonomyWorker:
                             break
                         if (task.id in initial_ids or task.id in inflight or self._halted(task.agent)
                                 or task.mediation_scope and self._halted(task.mediation_scope)
-                                or self._recalled_by_off(task)
+                                or self._recalled_by_mode(task)
                                 or counts[task.agent] >= current_agent):
                             continue
                         child = group.create_task(self._run_runnable([task]))
@@ -2249,8 +2269,12 @@ class AutonomyWorker:
         return summary
 
     async def _run_runnable(self, runnable):
-        """Admit one row, commit it, release its lease, then run an exact restart hook."""
+        """Admit one row, commit it, release its lease, then run an exact restart hook. The
+        row runs in the room it was asked in, so what it asks for is held to that room's
+        policy too (H484)."""
         from contextlib import nullcontext
+
+        from .mode import room_scope
 
         runtime = self._restart_runtime
         summary = {"ran": 0, "done": 0, "failed": 0, "held": 0}
@@ -2270,7 +2294,7 @@ class AutonomyWorker:
                     logger.warning("restart pre-effect refusal could not be recorded", exc_info=True)
 
             try:
-                with lease.bind() if lease is not None else nullcontext():
+                with lease.bind() if lease is not None else nullcontext(), room_scope(self._room_of(task)):
                     result = await self._run_runnable_admitted([task], restart_completions=completions)
             except BaseException:
                 for completed in completions:
@@ -2316,9 +2340,10 @@ class AutonomyWorker:
             if irreversible.held_here(task):
                 held += 1
                 continue
-            # H484: in OFF nothing the policy approved on its own runs — the task goes
-            # back to waiting for the owner. What a human approved still runs.
-            if self._recalled_by_off(task) or self._recalled_from_chat_edits(task):
+            # H484: in OFF, or under a floor raised since, nothing the policy approved on its
+            # own runs — the task goes back to waiting for the owner. What a human approved
+            # still runs.
+            if self._recalled_by_mode(task) or self._recalled_from_chat_edits(task):
                 held += 1
                 continue
             if self.queue.consent_task_marker(task.id):
@@ -3010,10 +3035,13 @@ class AutonomyWorker:
                     marked_payload,
                     edited_origin,
                 )
-                decision, tier, must_ask = self._policy_decision(
-                    action_payload,
-                    edited.risk_tier,
-                )
+                from .mode import room_scope
+
+                with room_scope(self._room_of(edited)):      # H484: held to its room's policy too
+                    decision, tier, must_ask = self._policy_decision(
+                        action_payload,
+                        edited.risk_tier,
+                    )
                 effective = self._force_ask_for_taint(decision.outcome, tainted)
                 effective = self._strictest_level(edited.autonomy_level, effective)
                 if must_ask:

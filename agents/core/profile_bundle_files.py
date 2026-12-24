@@ -72,7 +72,7 @@ _RUN_TIME: dict[str, tuple[str, ...]] = {
                  "task_approval_expiry_effects task_approval_expiry_state task_approval_group_state "
                  "task_approval_groups task_approval_promotion_effects task_ask_context task_consent_proofs "
                  "task_consent_sources task_mediation_events task_mediation_state task_owner_once "
-                 "task_restart_intents task_restart_sources task_smart_approvals"),
+                 "task_restart_intents task_restart_sources task_rooms task_smart_approvals"),
         *_tables("permissions.db", "audit grant_task_receipts"),
         *_tables("kanban/projects.db", "project_meta discovered_repos"),
         *_tables("autonomy/jobs.db",

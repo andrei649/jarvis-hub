@@ -3125,7 +3125,7 @@ def _write_setting_locked(settings: Any, name: str, category: str, key: str, val
             guards.record(findings, "cli", _audit_log())
         except guards.ConsentNotRecorded as exc:
             return [f"{name}: {exc}"]
-    approval_key = category == "autonomy" and key in ("mode", "agent_modes")
+    approval_key = category == "autonomy" and key in ("mode", "agent_modes", "mode_floor", "room_modes")
     before = settings.get_value(category, key) if approval_key else None
     # H257 — the write itself goes through ``locked_settings_write`` as the route's does
     # (re-entering the lock the caller holds; there is no live policy here to sync).
@@ -4317,6 +4317,9 @@ def _valid_consent_offer(offer: Any) -> bool:
 
 
 _APPROVAL_MODES = ("auto", "ask", "off")
+#: What sets a mode above the global dial (``autonomy.mode.InForce``), as a card names it.
+_MODE_SOURCES = {"agent": "agent override", "floor": "hub floor", "managed": "administrator's policy",
+                 "room": "room policy", "unreadable": "the stored mode could not be read"}
 
 
 def _approval_mode_note(shown: Any, asked: Any = None) -> str:
@@ -4325,8 +4328,8 @@ def _approval_mode_note(shown: Any, asked: Any = None) -> str:
     (an older hub) or something that is not a mode."""
     if isinstance(asked, Mapping) and asked.get("mode") in _APPROVAL_MODES:
         mode, overall = asked["mode"], asked.get("global")
-        where = (f"agent override; global {overall}"
-                 if asked.get("source") == "agent" and overall in _APPROVAL_MODES else "global")
+        source = _MODE_SOURCES.get(str(asked.get("source")))
+        where = f"{source}; global {overall}" if source and overall in _APPROVAL_MODES else "global"
         why = "the mode is why it waits" if asked.get("by_mode") is True else "the mode is not why it waits"
         return f"asked under mode {mode} ({where}; {why})"
     if not isinstance(shown, Mapping):
@@ -4334,8 +4337,9 @@ def _approval_mode_note(shown: Any, asked: Any = None) -> str:
     effective, overall = shown.get("effective"), shown.get("global")
     if effective not in _APPROVAL_MODES:
         return ""
-    if shown.get("source") == "agent" and overall in _APPROVAL_MODES:
-        return f"mode now {effective} (agent override; global {overall})"
+    source = _MODE_SOURCES.get(str(shown.get("source")))
+    if source and overall in _APPROVAL_MODES:
+        return f"mode now {effective} ({source}; global {overall})"
     return f"mode now {effective} (global)"
 
 
@@ -4368,6 +4372,13 @@ def _cmd_approvals_mode(ns: argparse.Namespace, ctx: Context) -> int:
             if mode in _APPROVAL_MODES:
                 ctx.say(f"  {agent}: {mode}" + ("  (ignored while the global mode is off)"
                                                 if overall == "off" else ""))
+        floor = reply.get("floor")
+        if isinstance(floor, Mapping) and floor.get("mode") in ("ask", "off"):
+            ctx.say(f"  never less than {floor['mode']} ({_MODE_SOURCES.get(str(floor.get('source')), 'floor')})")
+        rooms = reply.get("rooms")
+        for room, mode in sorted(rooms.items()) if isinstance(rooms, Mapping) else ():
+            if mode in _APPROVAL_MODES:
+                ctx.say(f"  room {_printable(room) or '?'}: at least {mode}")
         _say_looser_overrides(ctx, reply)
         return EXIT_OK
     wanted = parse_requested(ns.value)
@@ -5303,10 +5314,11 @@ def explain_action(
     preview = preview_task({**task, "risk_tier": tier if tier is not None else classified})
     mediation = classify(kind)
     estop_state = estop.get_state()
-    from agents.core.autonomy.mode import read_mode
+    from agents.core.autonomy.mode import read_dial, resolve_dial
 
-    # H484: the stored value as the policy reads it (unknown → ask, boolean False → off).
-    mode = read_mode(_settings().get_value("autonomy", "mode", "auto"))
+    # H484: the stored value as the policy reads it (unknown → ask, boolean False → off),
+    # raised to the hub's and the administrator's floor.
+    mode = resolve_dial(read_dial()).overall
     # The policy's modes: "auto" — per-tier outcomes; "ask" — anything with a side effect
     # waits (pure reads still act); "off" — everything waits.
     if mode == "off":

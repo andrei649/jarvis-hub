@@ -138,3 +138,19 @@ describe('Decision Inbox', () => {
     expect(screen.getByLabelText('Approval mode for Unrecorded card').textContent).toBe('mode now ask');
   });
 });
+
+describe('a mode forced from above the owner\'s dial (H484)', () => {
+  const lines = (task) => {
+    const [entry] = parseDocketFeed({ tasks: [{ id: 1, kind: 'k', title: 'first', risk_tier: 1, ...task }] }).entries;
+    return whySentences(entry.why, entry.pushed, DOCKET_STRINGS.en);
+  };
+
+  it('names the room, the administrator or the hub floor on every card, and no source it does not know', () => {
+    expect(approvalModeNote(now('ask', 'room'), asked('ask', true, 'room')).label).toBe('asked under ask · room policy');
+    expect(approvalModeNote(now('ask', 'managed')).why).toContain('A policy managed by your administrator asks for it.');
+    expect(approvalModeNote(now('ask', 'constructor')).label).toBe('mode now ask');
+    expect(lines({ asked_under: asked('ask', true, 'room') })).toContain('The policy of the room it was asked in asks for it.');
+    expect(lines({ approval_mode: now('ask', 'floor') })).toContain('This hub never asks less than that (autonomy.mode_floor).');
+    expect(lines({ asked_under: asked('ask', true, 'elsewhere') })).toHaveLength(1);
+  });
+});

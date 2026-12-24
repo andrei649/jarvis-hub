@@ -303,6 +303,10 @@ def _recalled_waiting(orch) -> int:
 _WAITING_STATUSES = frozenset({"proposed", "blocked", "deferred"})
 
 
+#: What can set a mode besides the global dial (``mode.InForce.source``).
+_MODE_SOURCES = frozenset({"agent", "floor", "managed", "room", "unreadable"})
+
+
 def _mode_projection(orch, task) -> dict:
     """H484 — the approval mode that applies to a waiting task's agent right now
     (``approval_mode``) and the one it was held under (``asked_under``, when recorded).
@@ -312,7 +316,9 @@ def _mode_projection(orch, task) -> dict:
     status = getattr(task, "status", None)
     if str(getattr(status, "value", status)) not in _WAITING_STATUSES:
         return {}
-    shown = {"approval_mode": approval_mode.describe(orch, getattr(task, "agent", None))}
+    room = getattr(getattr(orch, "autonomy_queue", None), "task_room", None)
+    shown = {"approval_mode": approval_mode.describe(orch, getattr(task, "agent", None),
+                                                     room(task.id) if callable(room) else None)}
     # The mode in force when the task was held, and whether the mode itself is why it
     # asks — recorded by the worker at that moment. Absent for a task held another way.
     lookup = getattr(getattr(orch, "autonomy_queue", None), "ask_context", None)
@@ -320,7 +326,7 @@ def _mode_projection(orch, task) -> dict:
     if (isinstance(asked, dict) and asked.get("mode") in approval_mode.MODES
             and asked.get("global") in approval_mode.MODES):
         shown["asked_under"] = {"mode": asked["mode"],
-                                "source": "agent" if asked.get("source") == "agent" else "global",
+                                "source": asked["source"] if asked.get("source") in _MODE_SOURCES else "global",
                                 "global": asked["global"], "by_mode": asked.get("by_mode") is True}
     if isinstance(asked, dict) and isinstance(asked.get("delegated"), dict):
         # H400 review (M2): a sub-agent asked for this, on behalf of an agent's turn.
@@ -665,7 +671,9 @@ async def autonomy_get_policy():
 
     An agent absent from ``agents`` runs at the global mode; one present runs at its own
     AUTO/ASK/OFF — except under a global OFF, which no override loosens. ``looser`` names
-    the agents whose override lets them ask less than the global mode."""
+    the agents whose override lets them ask less than the global mode. ``floor`` is the
+    least the hub may ask and who set it, already applied to ``global`` and ``agents``;
+    ``rooms`` the least each room asks."""
     orch = get_orch()
     if not orch:
         return JSONResponse({"error": "not initialized"}, status_code=503)
@@ -673,7 +681,9 @@ async def autonomy_get_policy():
 
     return nocache_json({"global": approval_mode.global_mode(orch),
                          "agents": approval_mode.agent_modes(orch),
-                         "looser": approval_mode.looser_overrides(orch)})
+                         "looser": approval_mode.looser_overrides(orch),
+                         "floor": approval_mode.floor_in_force(orch),
+                         "rooms": approval_mode.room_modes(orch)})
 
 
 class AutonomyPolicyBody(BaseModel):

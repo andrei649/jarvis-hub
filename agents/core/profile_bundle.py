@@ -217,6 +217,7 @@ _ZERO_IS_LEAST = frozenset({"learning.review_daily_budget", "autonomy.cap_per_ac
 #: Choices from the most open to the most closed; one travels only at or past the shipped one.
 _ORDERED: dict[str, tuple[str, ...]] = {
     "autonomy.mode": ("auto", "ask", "off"),
+    "autonomy.mode_floor": ("auto", "ask", "off"),
     "llm.cloud_fallback": ("always", "on-demand", "never"),
     "llm.openrouter_data_collection": ("allow", "deny"),
     "security.guardrails_mode": ("WARN", "REDACT", "BLOCK"),
@@ -264,7 +265,7 @@ _MACHINE = frozenset().union(
     _names("skills", "import_source"),
     _names("mcp", "servers"),
     _names("autonomy", "owner_chat_id owner_user_ids subagent_model subagent_provider priority_senders "
-                       "finance_min_ron finance_min_eur health_min_sleep health_min_hrv"),
+                       "finance_min_ron finance_min_eur health_min_sleep health_min_hrv room_modes"),
     _names("ambient", "generation"),
     _names("pets", "active_id"),
 )

@@ -12,6 +12,16 @@ and every one of them only *adds* asking:
   standing consent, an unknown decider) goes back to waiting instead of running, and the
   proactive loop is paused. ``off`` is a floor: no per-agent override loosens it.
 
+Two policies raise the dial and never lower it. The hub's own floor is ``autonomy.mode_floor``
+(an administrator pins it in the managed layer; a pinned ``autonomy.mode`` is one too, for
+every agent whose looser override he did not pin himself), and ``autonomy.room_modes`` holds
+one floor per room, for what is asked in a turn of that room or by a member of it on another
+machine. The mode in force is the strictest of the dial and the floors that apply
+(:func:`resolve_dial`). ``AutonomyPolicy.in_force`` reads all of it from the store at every
+check (:func:`read_dial`), so an edit another process made binds the next action; a store that
+cannot be read asks. The room is this module's :func:`room_scope`: the turn's, and again the
+task's while the worker runs it (``TaskQueue.task_room``).
+
 There is deliberately no position that silences approvals (Hermes' ``off``; see H066):
 the dial is settings, and every action it governs still crosses ``kernel.authorize`` and
 the permanent owner-approval floor.
@@ -35,6 +45,10 @@ from __future__ import annotations
 import logging
 import re
 import time
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from agents.core.settings_lock import SettingsWriteLock
@@ -151,6 +165,164 @@ def resolve(overall: Any, override: Any) -> tuple[str, str]:
     return read_mode(override, where="autonomy.agent_modes"), "agent"
 
 
+# ── the dial and the floors above it ─────────────────────────────────────────
+
+
+@dataclass(frozen=True)
+class Dial:
+    """Everything that decides a mode, as one read of the store found it. ``rooms`` is None
+    when the stored room policies are not a map: then every room asks."""
+
+    mode: Any = DEFAULT_MODE
+    agents: Any = field(default_factory=dict)
+    floor: str = "auto"                       # for everyone on this hub
+    floor_source: str = "floor"               # "managed" when an administrator set it
+    floor_file: str = ""                      # the managed file, when there is one
+    pinned: str = "auto"                      # the administrator's own `autonomy.mode`, a floor
+    exempt: frozenset = frozenset()           # agents whose override he pinned beside it
+    rooms: Any = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class InForce:
+    """The mode of one check, what set it (``agent``, ``global``, ``floor``, ``managed``,
+    ``room`` or ``unreadable``) and the strictest floor that applied, whether or not it had
+    to raise anything."""
+
+    mode: str
+    source: str
+    floor: str
+    overall: str
+
+
+def _raise_to(mode: str, source: str, floor: str, floor_source: str) -> tuple[str, str]:
+    return (floor, floor_source) if _RANK[floor] > _RANK[mode] else (mode, source)
+
+
+def room_floor(rooms: Any, room: str | None) -> str:
+    """The least that *room* asks: its stored policy, ``auto`` for none. A policy that is no
+    position, or a map that is no map, asks."""
+    if not room:
+        return "auto"
+    if not isinstance(rooms, Mapping):
+        return FALLBACK_MODE
+    value = rooms.get(room)
+    return "auto" if value is None else read_mode(value, where="autonomy.room_modes")
+
+
+def resolve_dial(dial: Dial, agent: str | None = None, room: str | None = None) -> InForce:
+    """The mode in force for *agent* in *room*: the dial, raised to every floor over it."""
+    overall, overall_source = _raise_to(*resolve(dial.mode, None), dial.floor, dial.floor_source)
+    overall, _ = _raise_to(overall, overall_source, dial.pinned, "managed")
+    mode, source = resolve(dial.mode, dial.agents.get(agent) if agent and isinstance(dial.agents, Mapping) else None)
+    pinned = "auto" if agent in dial.exempt else dial.pinned
+    in_room = room_floor(dial.rooms, room)
+    for floor, why in ((dial.floor, dial.floor_source), (pinned, "managed"), (in_room, "room")):
+        mode, source = _raise_to(mode, source, floor, why)
+    return InForce(mode, source, stricter(stricter(dial.floor, pinned), in_room), overall)
+
+
+_ROOM: ContextVar[str | None] = ContextVar("nerva_approval_room", default=None)
+#: ``roommember:<room>:<member>@<hub>``: what a member on another machine asks as (H658).
+_MEMBER_PREFIX = "roommember:"
+
+
+@contextmanager
+def room_scope(room: str | None) -> Iterator[None]:
+    """What is asked inside this block is asked in *room* (None: in no room)."""
+    before = _ROOM.get()
+    _ROOM.set(str(room) if room else None)
+    try:
+        yield
+    finally:
+        _ROOM.set(before)
+
+
+def current_room(agent: str | None = None) -> str | None:
+    """The room of the check in flight: the member's own for a remote room member, else the
+    turn's or the running task's."""
+    if isinstance(agent, str) and agent.startswith(_MEMBER_PREFIX):
+        return agent[len(_MEMBER_PREFIX):].partition(":")[0] or None
+    return _ROOM.get()
+
+
+_DIAL_KEYS = ("mode", "agent_modes", "mode_floor", "room_modes")
+
+
+def read_dial() -> Dial:
+    """The dial and its floors from the settings store, in one read, with the managed layer
+    and safe mode applied. Raises when the store cannot be read (the caller asks)."""
+    from .. import managed_scope, safe_mode, settings_db
+
+    scope = managed_scope.scope()
+    held = settings_db.read_settings("autonomy", _DIAL_KEYS, scope=scope)
+    raw = held.get("agent_modes")
+    agents = {str(name): value for name, value in raw.items()
+              if not is_unset(value)} if isinstance(raw, dict) else {}
+    if safe_mode.enabled():
+        agents = safe_mode.stricter_overrides(agents)
+    floor = read_mode(held.get("mode_floor"), where="autonomy.mode_floor")
+    floor_pin = managed_scope.setting_pin("autonomy", "mode_floor", scope)
+    mode_pin = managed_scope.setting_pin("autonomy", "mode", scope)
+    override_pin = managed_scope.setting_pin("autonomy", "agent_modes", scope)
+    source, file = ("managed", floor_pin[1]) if floor_pin is not None else ("floor", "")
+    if scope.problems and _RANK[floor] < _RANK[FALLBACK_MODE]:
+        # A policy file is there and cannot be used: what it forces is not known, so it asks.
+        floor, source, file = FALLBACK_MODE, "managed", str(scope.directory or "")
+    rooms = held.get("room_modes", {})
+    return Dial(
+        mode=held.get("mode"), agents=agents, floor=floor, floor_source=source, floor_file=file,
+        pinned=read_mode(held.get("mode")) if mode_pin is not None else "auto",
+        exempt=frozenset(map(str, override_pin[0])) if override_pin and isinstance(override_pin[0], dict)
+        else frozenset(),
+        rooms={str(name): value for name, value in rooms.items()} if isinstance(rooms, dict) else None)
+
+
+def _dial(orch: Any) -> Dial:
+    """The dial the hub decides by, for what the surfaces show. A policy that is not the
+    hub's own class (a double) is read from its two fields."""
+    current = getattr(_policy(orch), "current_dial", None)
+    if callable(current):
+        return current()
+    policy = _policy(orch)
+    mode = getattr(policy, "mode", None)
+    agents = getattr(policy, "agent_modes", None)
+    return Dial(mode=_setting(orch, "autonomy.mode", DEFAULT_MODE) if mode is None else mode,
+                agents=_setting(orch, "autonomy.agent_modes", {}) if agents is None else agents)
+
+
+def floor_in_force(orch: Any) -> dict[str, str]:
+    """``{"mode", "source"}`` of the hub-wide floor, for the owner's surfaces."""
+    dial = _dial(orch)
+    mode, source = _raise_to(dial.floor, dial.floor_source, dial.pinned, "managed")
+    return {"mode": mode, "source": source if mode != "auto" else "none"}
+
+
+def floor_text(orch: Any) -> str:
+    """The sentence that names what keeps the hub from asking less, or ``""``."""
+    dial = _dial(orch)
+    if _RANK[dial.floor] < _RANK[dial.pinned]:
+        return f"the administrator pinned autonomy.mode to {dial.pinned}"
+    if dial.floor == "auto":
+        return ""
+    if dial.floor_source == "managed":
+        return (f"the least this hub may ask is {dial.floor}: a policy managed by your administrator "
+                f"says so ({dial.floor_file})")
+    return f"the least this hub may ask is {dial.floor} (autonomy.mode_floor, in Settings)"
+
+
+def room_modes(orch: Any) -> dict[str, str]:
+    """The room policies in force, each read through :func:`read_mode`."""
+    rooms = _dial(orch).rooms
+    return {name: mode for name in rooms if (mode := room_floor(rooms, name)) != "auto"
+            } if isinstance(rooms, Mapping) else {}
+
+
+def room_mode(orch: Any, room: str) -> str:
+    """The least *room* asks by its own policy (``auto``: it has none)."""
+    return room_floor(_dial(orch).rooms, room)
+
+
 def meaning(mode: str) -> str:
     return _MEANING.get(mode, "")
 
@@ -165,32 +337,29 @@ def _setting(orch: Any, key: str, default: Any) -> Any:
 
 
 def global_mode(orch: Any) -> str:
-    """The live global mode: the policy's, else the stored setting."""
-    policy = _policy(orch)
-    value = getattr(policy, "mode", None)
-    if value is None:
-        value = _setting(orch, "autonomy.mode", DEFAULT_MODE)
-    return read_mode(value)
+    """The mode in force for whoever has no override, outside any room: the dial, raised to
+    the hub's floor."""
+    return resolve_dial(_dial(orch)).overall
 
 
 def _live_overrides(orch: Any) -> dict:
-    policy = _policy(orch)
-    raw = getattr(policy, "agent_modes", None)
-    if raw is None:
-        raw = _setting(orch, "autonomy.agent_modes", {})
+    raw = _dial(orch).agents
     return raw if isinstance(raw, dict) else {}
 
 
 def agent_modes(orch: Any) -> dict[str, str]:
-    """The per-agent overrides the live policy holds, each read through :func:`read_mode`.
-    What an override *does* is :func:`resolve` — under a global ``off`` it does nothing."""
-    return {str(agent): read_mode(value, where=f"autonomy.agent_modes[{str(agent)[:32]}]")
+    """The agents with an override, each with the mode it gives them now (a floor over the
+    hub raises it). Under a global ``off`` an override does nothing (:func:`resolve`) and is
+    shown as it is stored."""
+    dial = _dial(orch)
+    floor = {name: resolve_dial(dial, name).floor for name in _live_overrides(orch)}
+    return {str(agent): stricter(read_mode(value, where=f"autonomy.agent_modes[{str(agent)[:32]}]"), floor[agent])
             for agent, value in _live_overrides(orch).items() if not is_unset(value)}
 
 
 def looser_overrides(orch: Any) -> dict[str, str]:
-    """The agents whose override lets them ask *less* than the global mode, with that
-    override. Empty under a global ``off`` (the floor) and under ``auto`` (nothing is looser)."""
+    """The agents whose override lets them ask *less* than the global mode, with the mode it
+    gives them. Empty under a global ``off`` (the floor) and under ``auto`` (nothing is looser)."""
     overall = global_mode(orch)
     if overall == "off":
         return {}
@@ -198,12 +367,11 @@ def looser_overrides(orch: Any) -> dict[str, str]:
             if _RANK[mode] < _RANK[overall]}
 
 
-def describe(orch: Any, agent: str | None = None) -> dict[str, str]:
-    """The mode that applies to *agent* right now, whether it is the agent's own override
-    or the global dial, and the global dial."""
-    overall = global_mode(orch)
-    effective, source = resolve(overall, _live_overrides(orch).get(agent) if agent else None)
-    return {"effective": effective, "source": source, "global": overall}
+def describe(orch: Any, agent: str | None = None, room: str | None = None) -> dict[str, str]:
+    """The mode that applies to *agent* (in *room*) right now, what decides it — the agent's
+    own override, the global dial or a floor — and the global mode."""
+    found = resolve_dial(_dial(orch), agent, room or current_room(agent))
+    return {"effective": found.mode, "source": found.source, "global": found.overall}
 
 
 # ── the per-agent override map: its shape, wherever it is written ────────────
@@ -236,6 +404,30 @@ def overrides_problem(value: Any) -> str | None:
             return f"agent id {_plain(agent)!r} is not valid: {agent_id_problem(agent)}"
         if not isinstance(mode, str) or mode not in MODES:
             return f"override for {agent} must be {USAGE}"
+    return None
+
+
+MAX_ROOMS = 256
+
+
+def room_id_problem(room: Any) -> str | None:
+    """Why *room* cannot carry a policy, or None: 1-80 printable characters."""
+    if not isinstance(room, str) or not 1 <= len(room) <= 80 or not room.isprintable() or room != room.strip():
+        return "a room id is 1-80 printable characters"
+    return None
+
+
+def room_modes_problem(value: Any) -> str | None:
+    """Why *value* cannot be stored as ``autonomy.room_modes``, or None."""
+    if not isinstance(value, dict):
+        return "must be a JSON object of room id → auto|ask|off"
+    if len(value) > MAX_ROOMS:
+        return f"at most {MAX_ROOMS} rooms"
+    for room, mode in value.items():
+        if room_id_problem(room):
+            return room_id_problem(room)
+        if not isinstance(mode, str) or mode not in MODES:
+            return f"the policy of room {_plain(room)} must be {USAGE}"
     return None
 
 
@@ -317,7 +509,8 @@ def _assert_readable() -> None:
 
 def sync_policy(orch: Any) -> str:
     """Make the live policy hold what the settings store holds — the mode and the
-    per-agent overrides — and return the global mode now in force. Under the write lock,
+    per-agent overrides — and return the global mode now in force (the dial raised to the
+    hub's floor). Under the write lock,
     so it never interleaves with a writer; reads the store itself, not the runtime
     settings cache, so a stale cache can neither loosen nor revert the policy (the two
     cached entries are corrected from the store on the way). Runs at the top of every
@@ -326,18 +519,20 @@ def sync_policy(orch: Any) -> str:
     with _write_lock:
         _assert_readable()
         mode, overrides = stored_values()
+        dial = replace(read_dial(), mode=mode, agents=overrides)
         policy = _policy(orch)
-        if policy is not None:
-            if policy.mode != mode:
-                policy.mode = mode
-            policy.agent_modes = overrides
+        follow = getattr(policy, "follow", None)
+        if callable(follow):
+            follow(dial)
+        elif policy is not None:
+            policy.mode, policy.agent_modes = mode, overrides
         cache = getattr(orch, "_runtime_settings", None)
         if isinstance(cache, dict):
             if cache.get("autonomy.mode") != mode:
                 cache["autonomy.mode"] = mode
             if cache.get("autonomy.agent_modes") != overrides:
                 cache["autonomy.agent_modes"] = dict(overrides)
-        return mode
+        return resolve_dial(dial).overall
 
 
 def locked_settings_write(orch: Any, write: Any, *args: Any, **kwargs: Any) -> Any:
@@ -364,6 +559,14 @@ def locked_settings_write(orch: Any, write: Any, *args: Any, **kwargs: Any) -> A
                 logger.warning("approval mode: the live policy was not synced after a settings write",
                                exc_info=True)
         return result
+
+
+def _refuse_below_floor(orch: Any, mode: str, floor: str, change: str, who: str) -> None:
+    """A mode the hub's floor would not let through is not stored: raise with the rule."""
+    if _RANK[mode] < _RANK[floor]:
+        why = floor_text(orch)
+        _audit(orch, f"{change} REFUSED: {_plain(why, 200)} {who}", "settings_managed_refused")
+        raise ModeManaged(why)
 
 
 def _apply_after_write(orch: Any, requested: str) -> str:
@@ -398,6 +601,7 @@ def set_global_mode(orch: Any, requested: str, *, actor: str, surface: str) -> d
     with _write_lock:
         was = global_mode(orch)
         _refuse_if_managed(orch, "mode", mode, f"settings.autonomy.mode: {was} → {mode}", who)
+        _refuse_below_floor(orch, mode, floor_in_force(orch)["mode"], f"settings.autonomy.mode: {was} → {mode}", who)
         try:
             stored_before = read_mode(_read_raw("mode", DEFAULT_MODE))
         except Exception:  # noqa: BLE001 — unknown: not a no-op
@@ -454,6 +658,8 @@ def set_agent_mode(orch: Any, agent: str, requested: str, *, actor: str, surface
             after[agent] = mode
         change = f"settings.autonomy.agent_modes: {_map_text(before)} → {_map_text(after)}"
         _refuse_if_managed(orch, "agent_modes", after, change, who)
+        if mode != "default":
+            _refuse_below_floor(orch, mode, resolve_dial(_dial(orch), agent).floor, change, who)
         try:
             _updated, skipped = _put_category("autonomy", {"agent_modes": after})
         except Exception as exc:
@@ -480,13 +686,47 @@ def set_agent_mode(orch: Any, agent: str, requested: str, *, actor: str, surface
                 "effective": effective, "live": live}
 
 
+def set_room_mode(orch: Any, room: str, requested: str, *, actor: str, surface: str,
+                  only_stricter: bool = False) -> dict:
+    """Persist and audit the least that *room* asks; ``auto`` clears it. The caller has
+    established the owner. With *only_stricter* a looser mode than the stored one is left
+    out (a page from another hub may raise a room's policy, never lower it). Returns
+    ``{"room", "mode", "was", "audited"}``; :class:`ModeNotSaved` when nothing was stored."""
+    if room_id_problem(room) or requested not in MODES:
+        raise ValueError(f"mode must be {USAGE}, for a room of this hub")
+    who = f"(via {_plain(surface, 24)}, by {_plain(actor, 64)})"
+    with _write_lock:
+        try:
+            raw = _read_raw("room_modes", {})
+        except Exception as exc:
+            raise ModeNotSaved("the stored room policies could not be read") from exc
+        before = {str(k): read_mode(v, where="autonomy.room_modes") for k, v in raw.items()
+                  } if isinstance(raw, dict) else {}
+        was = before.get(room, "auto")
+        if only_stricter and _RANK[requested] <= _RANK[was]:
+            return {"room": room, "mode": was, "was": was, "audited": False}
+        after = {**{k: v for k, v in before.items() if k != room}, **({room: requested} if requested != "auto" else {})}
+        change = f"settings.autonomy.room_modes[{_plain(room)}]: {was} → {requested}"
+        _refuse_if_managed(orch, "room_modes", after, change, who)
+        try:
+            _updated, skipped = _put_category("autonomy", {"room_modes": after})
+        except Exception as exc:
+            _audit(orch, f"{change} NOT SAVED {who}", "settings_update_failed")
+            raise ModeNotSaved("the settings store refused autonomy.room_modes") from exc
+        if "room_modes" in (skipped or []):
+            _audit(orch, f"{change} NOT SAVED {who}", "settings_update_failed")
+            raise ModeNotSaved("the settings store did not take autonomy.room_modes")
+        audited = _audit(orch, f"{change} {who}", "settings_update" if was != requested else "settings_noop")
+        return {"room": room, "mode": requested, "was": was, "audited": audited}
+
+
 def audit_offline_write(audit: Any, key: str, before: Any, after: Any, *, actor: str, surface: str) -> bool:
-    """The audit row for a write of ``autonomy.mode`` / ``autonomy.agent_modes`` made
+    """The audit row for a write of the dial or one of its floors (``autonomy.<key>``) made
     straight to the store by a process that is not the hub (``nerva config set``)."""
-    if key == "agent_modes":
-        change = f"settings.autonomy.agent_modes: {_map_text(before)} → {_map_text(after)}"
+    if key in ("agent_modes", "room_modes"):
+        change = f"settings.autonomy.{key}: {_map_text(before)} → {_map_text(after)}"
     else:
-        change = f"settings.autonomy.mode: {_plain(read_mode(before), 8)} → {_plain(read_mode(after), 8)}"
+        change = f"settings.autonomy.{key}: {_plain(read_mode(before), 8)} → {_plain(read_mode(after), 8)}"
     return _audit(SimpleAudit(audit), f"{change} (via {_plain(surface, 24)}, by {_plain(actor, 64)})",
                   "settings_update")
 
@@ -519,8 +759,9 @@ def _audit(orch: Any, preview: str, action: str) -> bool:
 
 __all__ = [
     "ALIASES", "DEFAULT_MODE", "FALLBACK_MODE", "MAX_OVERRIDES", "MODES", "SPECIAL_AGENTS", "USAGE",
-    "ModeNotSaved", "agent_id_problem", "agent_modes", "audit_offline_write", "describe",
-    "global_mode", "is_unset", "locked_settings_write", "looser_overrides", "meaning",
-    "normalize_mode", "overrides_problem", "parse_requested", "read_mode", "resolve",
-    "roster_problem", "set_agent_mode", "set_global_mode", "stored_values", "stricter", "sync_policy",
+    "Dial", "InForce", "ModeNotSaved", "agent_id_problem", "agent_modes", "audit_offline_write", "current_room", "describe",
+    "floor_in_force", "floor_text", "global_mode", "is_unset", "locked_settings_write", "looser_overrides", "meaning",
+    "normalize_mode", "overrides_problem", "parse_requested", "read_dial", "read_mode", "resolve",
+    "resolve_dial", "room_mode", "room_modes", "room_modes_problem", "room_scope",
+    "roster_problem", "set_agent_mode", "set_global_mode", "set_room_mode", "stored_values", "stricter", "sync_policy",
 ]

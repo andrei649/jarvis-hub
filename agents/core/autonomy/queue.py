@@ -559,6 +559,10 @@ class TaskQueue:
         """)
         # H484: the approval mode in force when a task was held for the owner — what its
         # card reports. Display metadata only: no decision, permit or digest reads it.
+        # H484 — the room a task was asked in, so that its policy also holds when the task
+        # is run later, by another tick, boot or process. No row: it was asked in no room.
+        self._conn.execute("CREATE TABLE IF NOT EXISTS task_rooms "
+                           "(task_id INTEGER PRIMARY KEY, room_id TEXT NOT NULL)")
         self._conn.execute("""
             CREATE TABLE IF NOT EXISTS task_ask_context (
                 task_id INTEGER PRIMARY KEY,
@@ -1333,6 +1337,20 @@ class TaskQueue:
     def _scope_allowed(self, scope: str) -> bool:
         return self._mediation_scope == "*" or scope == self._mediation_scope
 
+    def _record_room_locked(self, task_id: int, agent: str) -> None:
+        from .mode import current_room
+
+        room = current_room(agent)
+        if room:
+            self._conn.execute("INSERT INTO task_rooms (task_id, room_id) VALUES (?, ?)", (task_id, room))
+
+    def task_room(self, task_id: int) -> str | None:
+        """H484 — the room *task_id* was asked in, or None. Raises when it cannot be read:
+        whoever runs the task must not take that for "in no room"."""
+        with self._lock:
+            row = self._conn.execute("SELECT room_id FROM task_rooms WHERE task_id=?", (int(task_id),)).fetchone()
+        return row[0] if row is not None else None
+
     def record_ask_context(self, task_id: int, context: dict) -> bool:
         """H484 — remember the approval mode a task was held under (``mode``, ``source``,
         ``global``, ``by_mode``). Best effort: a card without it says so; never raises."""
@@ -1366,7 +1384,8 @@ class TaskQueue:
                 rows = self._conn.execute(
                     "SELECT c.context FROM task_ask_context c JOIN tasks t ON t.id = c.task_id "
                     "WHERE t.status IN ('blocked', 'proposed', 'deferred')").fetchall()
-            return sum(1 for row in rows if json.loads(row[0]).get("recalled") is True)
+            found = [json.loads(row[0]) for row in rows]
+            return sum(1 for row in found if row.get("recalled") is True and row.get("mode") == "off")
         except Exception:
             return 0
 
@@ -1726,6 +1745,7 @@ class TaskQueue:
                         approval_deadline_at,
                     ),
                 )
+                self._record_room_locked(int(cur.lastrowid), agent)
                 self._associate_chat_approval_locked(int(cur.lastrowid), now)
                 self._conn.commit()
                 return cur.lastrowid
@@ -1945,6 +1965,7 @@ class TaskQueue:
                     ),
                 )
                 task_id = int(cur.lastrowid)
+                self._record_room_locked(task_id, agent)
                 if kind == _restart.KIND:
                     self._restart_source_insert_locked(task_id, source_ticket)
                 self._associate_chat_approval_locked(task_id, now)

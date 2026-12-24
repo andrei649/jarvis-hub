@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import JSONResponse
@@ -11,6 +12,7 @@ from pydantic import BaseModel, Field
 
 from agents.core import room_tool_log
 from agents.core.app_state import get_orch
+from agents.core.autonomy import mode as approval_mode
 from agents.core.rooms import RoomAuthorityError
 from agents.core.routers._component import require_component
 from agents.core.routers._deps import admin_guard, user_guard
@@ -38,6 +40,10 @@ class RoomPromoteBody(BaseModel):
     reason: str = Field("", max_length=300)
 
 
+class RoomApprovalModeBody(BaseModel):
+    mode: Literal["auto", "ask", "off"]
+
+
 class RoomDemoteBody(BaseModel):
     proof: dict[str, Any] = Field(default_factory=dict)
 
@@ -46,7 +52,9 @@ class RoomDemoteBody(BaseModel):
 async def rooms_list():
     orch = get_orch()
     store = getattr(orch, "rooms", None) if orch else None
-    return nocache_json({"rooms": store.list() if store else []})
+    held = approval_mode.room_modes(orch) if store else {}
+    return nocache_json({"rooms": [{**room, "approval_mode": held.get(room["id"], "auto")}
+                                   for room in store.list()] if store else []})
 
 
 @router.post("/api/rooms", dependencies=[Depends(user_guard)])
@@ -76,7 +84,30 @@ async def rooms_get(room_id: str):
     room = store.get(room_id) if store else None
     if room is None:
         return JSONResponse({"error": "not found"}, status_code=404)
-    return nocache_json(room)
+    return nocache_json({**room, "approval_mode": approval_mode.room_mode(orch, room_id)})
+
+
+@router.post("/api/rooms/{room_id}/approval-mode", dependencies=[Depends(admin_guard)])
+async def rooms_approval_mode(room_id: str, body: RoomApprovalModeBody):
+    """H484 — the least this room asks before an action: ``auto`` (it adds nothing), ``ask``
+    or ``off`` (everything waits). It raises the approval mode for every action asked in the
+    room, whatever the global mode or the agent's override says, and never lowers it. A room
+    that was deleted can still be set back to ``auto``."""
+    orch, store, err = require_component("rooms", "rooms not available")
+    if err is not None:
+        return err
+    if store.get(room_id) is None and approval_mode.room_mode(orch, room_id) == "auto":
+        return JSONResponse({"error": "not found"}, status_code=404)
+    try:
+        out = await asyncio.to_thread(approval_mode.set_room_mode, orch, room_id, body.mode,
+                                      actor="admin", surface="api")
+    except approval_mode.ModeManaged as exc:
+        return nocache_json({"error": "managed", "detail": str(exc)}, status_code=409)
+    except approval_mode.ModeNotSaved:
+        return nocache_json({"error": "mode_not_saved"}, status_code=503)
+    except ValueError as exc:
+        return nocache_json({"error": "invalid_room", "detail": str(exc)}, status_code=422)
+    return nocache_json({"ok": True, **out})
 
 
 @router.delete("/api/rooms/{room_id}", dependencies=[Depends(user_guard)])
@@ -116,22 +147,34 @@ async def rooms_log_page(
     limit: int = Query(100, ge=1, le=500),
 ):
     """H657 — export a verbatim hash-chained page of room log events for standby replicas."""
-    _, store, err = require_component("rooms", "rooms not available")
+    orch, store, err = require_component("rooms", "rooms not available")
     if err is not None:
         return err
     page = store.export_log_page(room_id, after_seq=after_seq, limit=limit)
     if page is None:
         return JSONResponse({"error": "not found"}, status_code=404)
+    page["room_meta"]["approval_mode"] = approval_mode.room_mode(orch, room_id)   # H484: the standby holds it too
     return nocache_json(page)
 
 
 @router.post("/api/rooms/{room_id}/replicate", dependencies=[Depends(admin_guard)])
 async def rooms_replicate(room_id: str, body: RoomReplicateBody):
-    """H657 — ingest a verbatim room log page onto a standby replica (idempotent, gap/epoch-safe)."""
-    _, store, err = require_component("rooms", "rooms not available")
+    """H657 — ingest a verbatim room log page onto a standby replica (idempotent, gap/epoch-safe).
+    The room's approval floor travels with it (H484): the page may raise this hub's, never lower
+    it, and a page whose floor cannot be kept here is not taken."""
+    orch, store, err = require_component("rooms", "rooms not available")
     if err is not None:
         return err
     page = body.page if isinstance(body.page, dict) else body.model_dump(exclude={"page"}, exclude_none=True)
+    meta = page.get("room_meta") if isinstance(page.get("room_meta"), dict) else {}
+    if meta.get("approval_mode") is not None:
+        floor = approval_mode.read_mode(meta["approval_mode"], where="a replicated room's approval_mode")
+        try:
+            await asyncio.to_thread(approval_mode.set_room_mode, orch, room_id, floor,
+                                    actor="admin", surface="replicate", only_stricter=True)
+        except (approval_mode.ModeNotSaved, ValueError) as exc:
+            return nocache_json({"ok": False, "error": "approval_mode_not_kept", "detail": str(exc)},
+                                status_code=503)
     try:
         result = store.replicate(room_id, page)
     except RoomAuthorityError as exc:
@@ -217,7 +260,8 @@ async def rooms_message(room_id: str, req: Request):
 
     off = agent_overrides.refusal_here(orch, target, "room")   # H260: the hub's words, not the agent's
     try:
-        with room_tool_log.recording(lambda **call: store.add_tool_result(room_id, **call)):   # D18
+        with room_tool_log.recording(lambda **call: store.add_tool_result(room_id, **call)), \
+                approval_mode.room_scope(room_id):   # D18; H484: this room's approval floor holds
             reply = off or await orch.handle_input(
                 prompt,
                 channel="room",

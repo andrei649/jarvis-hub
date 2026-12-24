@@ -64,6 +64,10 @@ export const DOCKET_STRINGS = defineStrings({
     whyDriftAsk: 'The mode is Ask now.',
     whyDriftOff: 'The mode is Off now.',
     whyAgentMode: 'This agent has its own approval mode.',
+    whyHubFloor: 'This hub never asks less than that (autonomy.mode_floor).',
+    whyManagedFloor: 'A policy managed by your administrator asks for it.',
+    whyRoomFloor: 'The policy of the room it was asked in asks for it.',
+    whyUnreadable: 'The stored mode could not be read, so the action asked.',
     notPushed: 'Not sent to your phone.',
 
     // what happens, written out
@@ -249,6 +253,10 @@ export const DOCKET_STRINGS = defineStrings({
     whyDriftAsk: 'Acum modul este Întreabă.',
     whyDriftOff: 'Acum modul este Oprit.',
     whyAgentMode: 'Acest agent are propriul mod de aprobare.',
+    whyHubFloor: 'Hub-ul acesta nu întreabă niciodată mai puțin de atât (autonomy.mode_floor).',
+    whyManagedFloor: 'O politică gestionată de administrator cere asta.',
+    whyRoomFloor: 'Politica încăperii în care a fost cerută cere asta.',
+    whyUnreadable: 'Modul salvat nu a putut fi citit, așa că acțiunea a întrebat.',
     notPushed: 'Nu a fost trimisă pe telefonul tău.',
 
     termIfSign: 'Dacă semnezi',

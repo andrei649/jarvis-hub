@@ -54,12 +54,12 @@ from urllib.parse import urlsplit
 
 logger = logging.getLogger("jarvis.owner_config")
 
-NOW, SOON, TICK, TASK, RESTART = "now", "soon", "tick", "next_task", "restart"
+NOW, SOON, ACTION, TASK, RESTART = "now", "soon", "next_action", "next_task", "restart"
 #: What each answer means, for the hub that is running.
 APPLIES_TEXT = {
     NOW: "in effect now",
     SOON: "a running hub picks it up within 30 s",
-    TICK: "a running hub picks it up at its next autonomy tick (60 s by default)",
+    ACTION: "a running hub holds its next action to it",
     TASK: "next local task unless overridden. Check nerva config task-models",
     RESTART: "restart the hub to apply it",
 }
@@ -97,8 +97,8 @@ def setting_applies(category: str, key: str, kind: str = "") -> str:
     if ((category, key) in RESTART_SETTINGS or category == "loadset"
             or (category == "plugins" and not key.startswith("twilio_"))):
         return RESTART
-    if category == "autonomy" and key in ("mode", "agent_modes"):     # H484: synced per tick
-        return TICK
+    if category == "autonomy" and key in ("mode", "agent_modes", "mode_floor", "room_modes"):   # H484: read per check
+        return ACTION
     return SOON
 
 

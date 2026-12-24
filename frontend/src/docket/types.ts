@@ -91,6 +91,10 @@ export type Verb = 'sign' | 'preview' | 'edit' | 'defer' | 'reject' | 'rejectGro
 /** The approval modes the hub knows (agents/core/autonomy/mode.py). */
 export type ApprovalMode = 'auto' | 'ask' | 'off';
 
+/** What sets a mode: the global dial, the agent's own override, or a floor above both — the hub's,
+ *  the administrator's or the room's (agents/core/autonomy/mode.py InForce) — or an unread store. */
+export type ModeSource = 'agent' | 'global' | 'floor' | 'managed' | 'room' | 'unreadable';
+
 /** The Why row's facts (H484), read fail-closed as loaders.ts approvalModeNote() reads them:
  *  only the three exact mode words survive, anything else is null and the row says nothing about
  *  the mode. The docket words them from its own {en, ro} table; approvalModeNote() is
@@ -98,12 +102,12 @@ export type ApprovalMode = 'auto' | 'ask' | 'off';
 export interface DocketWhy {
   /** `approval_mode.effective`: the mode in force now for the task's agent. */
   readonly modeNow: ApprovalMode | null;
-  /** `approval_mode.source`: the agent's own override, or the global mode. */
-  readonly modeNowSource: 'agent' | 'global' | null;
+  /** `approval_mode.source`: what sets it; null for a source this build does not know. */
+  readonly modeNowSource: ModeSource | null;
   /** `asked_under`: the mode recorded when the task was held; null when not recorded. */
   readonly askedUnder: {
     readonly mode: ApprovalMode;
-    readonly source: 'agent' | 'global';
+    readonly source: ModeSource;
     /** `by_mode`: the mode itself is why it waits ("Held because the approval mode was ask…");
      *  false: its risk tier, a money cap or a safety check is. */
     readonly byMode: boolean;

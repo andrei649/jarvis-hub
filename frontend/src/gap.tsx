@@ -14,7 +14,7 @@ import { isKillSwitchState } from './api/actions';
 import { localModelStatus } from './api/live';
 import { ownerSignedIn } from './api/owner-session';
 import { approvalModeNote } from './api/loaders';
-import { setAgentAutonomyMode, agentModeRefusalNote } from './api/actions';
+import { setAgentAutonomyMode, setRoomApprovalMode, agentModeRefusalNote } from './api/actions';
 import { OperatorPanel } from './operator-panel';
 import { CoachPanel } from './panels/coach';
 import { DocsPanel, docHref, sectionIndex } from './panels/docs';
@@ -3979,6 +3979,20 @@ export function RoomsPanel() {
       .catch((err: any) => setFailoverNote(String(err?.message || 'demote refused')));
   };
   const repData: any = rep.d || {};
+  // H484: the least this room asks. Raising it is one step, lowering it two, as for the approval mode.
+  const selMode = agentModeKnown(rooms.find((r) => (r.id || r.name) === sel)?.approval_mode)
+    ? rooms.find((r) => (r.id || r.name) === sel).approval_mode as AgentMode : null;
+  const [looserRoom, setLooserRoom] = useState<{ room: string; mode: AgentMode } | null>(null);
+  const [roomModeNote, setRoomModeNote] = useState('');
+  const writeRoomMode = (room: string, mode: string) => setRoomApprovalMode(room, mode)
+    .then((r) => { setRoomModeNote(agentModeRefusalNote(`room ${room}`, mode, r) || ''); setLooserRoom(null); reload(); })
+    .catch(() => { setRoomModeNote(`room ${room}: ${mode} was not applied (the hub refused the request)`); setLooserRoom(null); });
+  const chooseRoomMode = (mode: AgentMode) => {
+    setRoomModeNote('');
+    if (!selMode || mode === selMode) { setLooserRoom(null); return; }
+    if (AGENT_MODE_RANK[mode] < AGENT_MODE_RANK[selMode]) setLooserRoom({ room: sel, mode });
+    else void writeRoomMode(sel, mode);
+  };
   return <Card title="ROOMS" live={asLive(d)} sub={rooms.length} onReload={reload}>
     <State e={e} loading={loading} n={rooms.length} />
     {rooms.slice(0, 10).map((r, i) => <Row key={i}><span style={{ ...mono, color: sel === (r.id || r.name) ? 'var(--accent)' : 'var(--accent-light)', cursor: 'pointer' }} onClick={() => { setSel(r.id || r.name); setFailoverNote(''); }}>{r.name || r.id}</span>{r.authority_role && <Tag c={r.authority_role === 'fenced' ? 'var(--amber)' : 'var(--ink-2)'}>{r.authority_role}·e{r.authority_epoch ?? 1}</Tag>}<span style={{ marginLeft: 'auto', fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>{(r.agents || []).join(', ')}</span></Row>)}
@@ -3990,6 +4004,19 @@ export function RoomsPanel() {
       <input value={msg} onChange={(ev) => setMsg(ev.target.value)} placeholder={'message ' + sel + ' (@agent)'} onKeyDown={(ev) => { if (ev.key === 'Enter') send(); }} style={{ ...inp, fontFamily: 'var(--n-font-ui)' }} />
       <button className="tool-btn" onClick={send}>send</button>
       <button className="tool-btn" onClick={() => setShowFailover((v) => !v)} title="H657 room replica failover and fencing">{showFailover ? 'hide failover' : 'failover'}</button>
+    </div>}
+    {sel && selMode && <div style={{ display: 'flex', gap: 6, marginTop: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+      <label style={{ ...noteS, color: 'var(--ink-2)' }}>asks at least{' '}
+        <select value={looserRoom?.room === sel ? looserRoom.mode : selMode} aria-label="Approval floor of this room"
+          onChange={(ev) => chooseRoomMode(ev.target.value as AgentMode)} style={{ ...inp, flex: 'none' }}>
+          <option value="auto">auto · as the hub does</option><option value="ask">ask · side effects wait</option><option value="off">off · everything waits</option>
+        </select></label>
+      {looserRoom?.room === sel && <ConfirmAction tier={RISK_TIER.REVERSIBLE} armed block repeatConfirms={false}
+        label={`room on ${looserRoom.mode}`} groupLabel="Confirm the looser room policy"
+        prompt={looserRoom.mode === 'auto' ? 'This room will ask only as much as the hub does.' : 'This room will let reads run without asking.'}
+        armedLabel={`Lower this room to ${looserRoom.mode}`} cancelLabel="cancel" onCancel={() => setLooserRoom(null)}
+        onConfirm={() => writeRoomMode(looserRoom.room, looserRoom.mode)} />}
+      {roomModeNote && <span role="alert" style={{ ...noteS, color: 'var(--amber)' }}>{roomModeNote}</span>}
     </div>}
     {sel && showFailover && <div style={{ marginTop: 8, padding: 8, background: 'var(--surface)', border: '1px solid var(--panel-line)', borderRadius: 4 }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', marginBottom: 6 }}>
@@ -4964,6 +4991,8 @@ export function AgentAutonomyPanel() {
         </Row>
       ))}
       {entries.length === 0 && <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginTop: 6 }}>no overrides · every agent follows the global mode ({globalMode})</div>}
+      {(d?.floor?.mode === 'ask' || d?.floor?.mode === 'off') && <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginTop: 6 }}>
+        this hub never asks less than {d.floor.mode} ({d.floor.source === 'managed' ? "your administrator's policy" : 'the floor in Settings, autonomy.mode_floor'})</div>}
       {globalMode === 'off' && entries.length > 0 && <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginTop: 6 }}>the global mode is off: no override applies</div>}
       {refusal && <div role="alert" style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--amber)', marginTop: 6 }}>{refusal}</div>}
       <div style={{ display: 'flex', gap: 6, marginTop: 8 }}>

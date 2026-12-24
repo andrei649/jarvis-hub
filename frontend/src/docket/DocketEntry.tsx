@@ -29,7 +29,7 @@ import { PayloadEditor } from './PayloadEditor';
 import { FILLED_SIGN, OUTLINE_SIGN, SealWord, SignControl } from './SignLine';
 import { DOCKET_STRINGS } from './strings';
 import { agentOf, fillNodes, formatWhen, wholeDays } from './text';
-import type { DocketEntry, DocketPreview, DocketWhy } from './types';
+import type { DocketEntry, DocketPreview, DocketWhy, ModeSource } from './types';
 import './docket.css';
 
 type S = typeof DOCKET_STRINGS.en;
@@ -45,6 +45,10 @@ type PreviewState =
  *  click of a double-click is not a decision: by then another entry may sit under the pointer. */
 export const firstClick = (ev: React.MouseEvent): boolean => ev.detail <= 1;
 
+const sourceWords = (source: Exclude<ModeSource, 'global'>, s: S): string => ({
+  agent: s.whyAgentMode, floor: s.whyHubFloor, managed: s.whyManagedFloor, room: s.whyRoomFloor, unreadable: s.whyUnreadable,
+}[source]);
+
 /** Why it waits (H484), worded as approvalModeNote() reads it, plus "not sent to your phone". */
 export function whySentences(why: DocketWhy | null | undefined, pushed: boolean | null | undefined, s: S): string[] {
   const out: string[] = [];
@@ -56,10 +60,10 @@ export function whySentences(why: DocketWhy | null | undefined, pushed: boolean 
     out.push(held ? (mode === 'ask' ? s.whyHeldAsk : s.whyHeldOff)
       : mode === 'auto' ? s.whyQueuedAuto : mode === 'ask' ? s.whyQueuedAsk : s.whyQueuedOff);
     if (held && why.modeNow && why.modeNow !== mode) out.push(drift(why.modeNow));
-    if (source === 'agent') out.push(s.whyAgentMode);
+    if (source !== 'global') out.push(sourceWords(source, s));
   } else if (why?.modeNow) {
     out.push(now(why.modeNow));
-    if (why.modeNowSource === 'agent') out.push(s.whyAgentMode);
+    if (why.modeNowSource && why.modeNowSource !== 'global') out.push(sourceWords(why.modeNowSource, s));
   }
   if (pushed === false) out.push(s.notPushed);
   return out;

@@ -1428,6 +1428,12 @@ async def _approvals(ctx: CommandContext) -> str:
             listed = ", ".join(f"{agent}: {mode}" for agent, mode in sorted(overrides.items()))
             lines.append(f"Per-agent overrides: {listed}."
                          + (" None applies while the global mode is off." if current == "off" else ""))
+        floor = approval_mode.floor_text(ctx.orch)
+        if floor:
+            lines.append(floor[0].upper() + floor[1:] + ".")
+        rooms = approval_mode.room_modes(ctx.orch)
+        if rooms:
+            lines.append("Rooms that ask more: " + ", ".join(f"{room}: {mode}" for room, mode in sorted(rooms.items())) + ".")
         looser = _looser_note(approval_mode, ctx.orch, still=False)
         if looser:
             lines.append(looser)

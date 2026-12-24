@@ -12,7 +12,7 @@ import sqlite3
 import sys
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from contextlib import contextmanager, nullcontext, suppress
 from typing import Any
 
@@ -657,6 +657,8 @@ DEFAULTS: list[dict[str, Any]] = [
     # silently dropped every write and an override lasted one coordinator tick. A global
     # "off" is a floor no override loosens; an unknown value reads as "ask".
     dict(category="autonomy", key="agent_modes",     value={},     label="Per-agent autonomy mode overrides — JSON {\"agent\": \"auto|ask|off\"}; none applies while the mode is off", kind="json"),
+    dict(category="autonomy", key="mode_floor",      value="auto", label="Least this hub may ask (floor) — the approval mode, an agent's override and a room can only ask more", kind="select", opts=["auto","ask","off"]),
+    dict(category="autonomy", key="room_modes",      value={},     label="Per-room approval floors — JSON {\"room id\": \"ask|off\"}; what is asked in that room asks at least this", kind="json"),
     dict(category="autonomy", key="allow_agent_scheduling", value=False, label="Permit scheduled models to see the cronjob tool (loop prevention only)", kind="toggle"),
     dict(category="autonomy", key="earned_autonomy_enabled", value=False, label="Earn autonomy from proven outcomes", kind="toggle"),
     dict(category="autonomy", key="owner_chat_id",   value="",     label="Owner Telegram chat ID", kind="text"),
@@ -1280,6 +1282,33 @@ def read_setting(category: str, key: str, *, readonly: bool = False) -> tuple[bo
         return (False, None) if pin is None else (True, _pinned(category, key, None))
     # H255: read for use, references expanded; G1: an administrator's pin applied last
     return True, _pinned(category, key, _interpolated(category, key, value))
+
+
+def read_settings(category: str, keys: Iterable[str], *, scope=None) -> dict[str, Any]:
+    """Several settings of one category as :func:`read_setting` reads each, from one snapshot
+    of the store; a key that is neither stored nor pinned is left out. Raises
+    :class:`SettingsUnreadable`. *scope* is a managed scope the caller already read."""
+    keys = tuple(keys)
+    try:
+        _ensure_init()
+        conn = get_conn()
+        try:
+            rows = conn.execute(
+                f"SELECT key, value FROM settings WHERE category=? AND key IN ({','.join('?' * len(keys))})",  # nosec B608
+                (category, *keys)).fetchall()
+        finally:
+            conn.close()
+        held = {row["key"]: _decrypt_if_secret(json.loads(row["value"])) for row in rows}
+    except Exception as exc:
+        report_unreadable(DB_PATH, exc)
+        raise SettingsUnreadable(f"{type(exc).__name__}: {exc}") from exc
+    out = {}
+    for key in keys:
+        pin = _pin_for(category, key, scope)
+        if key in held or pin is not None:
+            value = _interpolated(category, key, held[key]) if key in held else None
+            out[key] = value if pin is None else _pinned_value(category, key, value, pin)[0]
+    return out
 
 
 def read_job_tool_policy() -> dict[str, Any]:
@@ -1906,6 +1935,10 @@ def validate_category(cat: str, data: dict[str, Any], *, references: bool = True
             from .autonomy.mode import overrides_problem
 
             err = overrides_problem(value)     # H484: agent id → auto|ask|off, bounded
+        if err is None and (cat, key) == ("autonomy", "room_modes"):
+            from .autonomy.mode import room_modes_problem
+
+            err = room_modes_problem(value)    # H484: room id → auto|ask|off, bounded
         if err is None and (cat, key) == ("commands", "quick_commands"):
             from .quick_commands import configuration_problem
 

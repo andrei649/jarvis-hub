@@ -247,7 +247,10 @@ client. Each kept conversation also records who spoke in it, and that decides wh
   connected. Whatever you put there, they can read. Names you give to things, such as a companion, a
   profile or a device, are not hidden either. In a room the
   assistant answers you as it does in chat, so its answer can repeat something from your own
-  conversation, and everybody who opens that room reads it.
+  conversation, and everybody who opens that room reads it. You can make one room ask you more
+  than the rest: open it in Rooms and set "asks at least" to Ask or Off. What is asked in that
+  room, or by its members on another computer, then waits for you even while the approval mode is
+  Auto. The setting only adds asking.
 - **A chat guest, a website visitor, a webhook and a guest API key** each have a conversation
   of their own and cannot list any other. A webhook that starts a workflow runs it in that
   conversation too, one delivery at a time. The widget names its conversation with a random

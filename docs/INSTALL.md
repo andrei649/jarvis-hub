@@ -231,8 +231,15 @@ the owner's. The files live outside the data root, in a folder the owner cannot 
 llm:
   cloud_fallback: never        # this box never falls back to a cloud model
 autonomy:
-  mode: ask                    # side effects always wait for approval
+  mode_floor: ask              # side effects always wait for approval; the owner may still ask for more
 ```
+
+`autonomy.mode_floor` is the least the hub asks: no global mode, per-agent override or room goes
+below it, and the owner can still choose a stricter mode. Pinning `autonomy.mode` instead fixes the
+mode itself: the owner can neither loosen nor tighten it, and an agent's looser override does not
+apply unless you pin that override (`autonomy.agent_modes`) too. Both hold from the next action
+after you save the file; the hub needs no restart. While the file cannot be used, actions with a
+side effect ask.
 
 A few settings are read from an environment variable first, so that a host can point the hub
 somewhere else without a settings change: `llm.ollama_url` (`JARVIS_OLLAMA_URL`),

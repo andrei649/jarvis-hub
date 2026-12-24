@@ -66,6 +66,17 @@ const MODE_HOLDS: Record<string, string> = {
   off: 'nothing a machine approved runs',
 };
 
+/* What set the mode, beside the global dial: the agent's own override, or a floor above both
+   (agents/core/autonomy/mode.py InForce). A source this build does not know is not named. */
+const MODE_SOURCE: Record<string, { tag: string; why: string }> = {
+  agent: { tag: 'agent override', why: '' },
+  floor: { tag: 'hub floor', why: ' This hub never asks less than that (autonomy.mode_floor).' },
+  managed: { tag: "administrator's policy", why: ' A policy managed by your administrator asks for it.' },
+  room: { tag: 'room policy', why: ' The policy of the room it was asked in asks for it.' },
+  unreadable: { tag: 'mode unreadable', why: ' The stored mode could not be read, so the action asked.' },
+};
+const modeSource = (source: unknown) => (typeof source === 'string' && Object.prototype.hasOwnProperty.call(MODE_SOURCE, source) ? MODE_SOURCE[source] : null);
+
 /* H484 — the approval mode on an approval card, from what the backend sent:
    `approval_mode` ({effective, source, global}) is the mode in force NOW; `asked_under`
    ({mode, source, global, by_mode}) is the mode recorded when the task was held, and
@@ -78,17 +89,19 @@ export function approvalModeNote(shown: any, asked?: any): { label: string; why:
     ? shown.effective : null;
   if (asked && typeof asked === 'object' && APPROVAL_MODES.includes(asked.mode)) {
     const mode: string = asked.mode;
-    const label = `asked under ${mode}` + (asked.source === 'agent' ? ' · agent override' : '');
+    const from = modeSource(asked.source);
+    const label = `asked under ${mode}` + (from ? ` · ${from.tag}` : '');
     if (asked.by_mode === true && MODE_HOLDS[mode]) {
       const drift = current && current !== mode ? ` The mode is ${current} now.` : '';
-      return { label, why: `Held because the approval mode was ${mode} when this was queued: ${MODE_HOLDS[mode]}.${drift}` };
+      return { label, why: `Held because the approval mode was ${mode} when this was queued: ${MODE_HOLDS[mode]}.${from?.why ?? ''}${drift}` };
     }
     return { label, why: `Queued under approval mode ${mode}. The mode is not why it waits: its risk tier, a money cap or a safety check is.` };
   }
   if (!current) return null;
+  const from = modeSource(shown.source);
   return {
-    label: `mode now ${current}` + (shown.source === 'agent' ? ' · agent override' : ''),
-    why: `Approval mode is ${current} now. The mode in force when this was queued was not recorded, so it may not be why this waits.`,
+    label: `mode now ${current}` + (from ? ` · ${from.tag}` : ''),
+    why: `Approval mode is ${current} now.${from?.why ?? ''} The mode in force when this was queued was not recorded, so it may not be why this waits.`,
   };
 }
 

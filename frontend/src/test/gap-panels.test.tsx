@@ -190,6 +190,28 @@ describe('RoomsPanel (H10.20) — saved room history is visible', () => {
   });
 });
 
+describe('RoomsPanel (H484) — the least a room asks', () => {
+  const posts = (fn) => fn.mock.calls.filter((c) => String(c[0]).includes('/approval-mode')).map((c) => JSON.parse(c[1].body).mode);
+  it('raises it in one step, lowers it only after a second one, and shows why the hub refused', async () => {
+    const fn = mockFetch({
+      '/api/rooms/room-1/approval-mode': { error: 'managed', detail: 'autonomy.room_modes is managed by your administrator' },
+      '/api/rooms/room-1/history': { history: [] },
+      '/api/rooms': { rooms: [{ id: 'room-1', name: 'guests', agents: [], approval_mode: 'ask' }] },
+    });
+    render(<RoomsPanel />);
+    fireEvent.click(await screen.findByText('guests'));
+    const pick = await screen.findByLabelText('Approval floor of this room');
+    expect(pick.value).toBe('ask');
+    fireEvent.change(pick, { target: { value: 'auto' } });
+    expect(posts(fn)).toEqual([]);
+    fireEvent.click(await screen.findByText('Lower this room to auto'));
+    await waitFor(() => expect(posts(fn)).toEqual(['auto']));
+    expect((await screen.findByRole('alert')).textContent).toContain('managed by your administrator');
+    fireEvent.change(pick, { target: { value: 'off' } });
+    await waitFor(() => expect(posts(fn)).toEqual(['auto', 'off']));
+  });
+});
+
 describe('RoomsPanel (D18) — the tool calls a turn completed', () => {
   it('names the agent, its child, the tool and the outcome, and keeps the question in sight', async () => {
     const call = (over: any) => ({ role: 'tool', agent: 'friday', child: '', tool: 'booking_lookup', outcome: 'ok', text: '{"seats": 14}', ...over });
