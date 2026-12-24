@@ -1,6 +1,7 @@
 """Conversation Notes endpoints (H10.21) — extracted from web.py (CLN-3)."""
 
 import asyncio
+import re
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
@@ -8,6 +9,7 @@ from pydantic import BaseModel, Field
 
 from agents.core import agent_overrides
 from agents.core.llm import local_turn
+from agents.core.llm.base import is_backend_failure_reply
 from agents.core.llm.hybrid_router import LOCAL_ONLY_AGENTS
 from agents.core.routers._deps import user_guard
 from agents.core.routers._component import require_component
@@ -28,6 +30,9 @@ DEFAULT_REWRITE = (
     "- Do not add anything that is not in the notes: no new facts, advice or conclusions.\n"
     "- Answer in the same language as the notes, with the notes only and no comment before or after."
 )
+#: The mark an agent may put in any reply to pass the turn on. It is no part of a note.
+_HANDOFF = re.compile(r"\[handoff:[^\]\n]*\]")
+NO_REWRITE = "The model answered without a rewrite, so your note was not changed. Try again."
 
 
 class _NoteBody(BaseModel):
@@ -61,18 +66,18 @@ async def notes_clear():
 
 
 async def _single_writer(orch, prompt: str) -> str | None:
-    """The one agent that rewrites this note, or None when the turn would ask Jarvis alone anyway.
+    """The one agent that rewrites this note, or None to leave it to the turn (every agent it
+    would ask is off: the turn then refuses, or stays on local models).
 
-    A turn that several agents answer, or one specialist, is merged by a second model call that
-    is told to be concise and sees neither the note nor the rules above. The agent chosen is one
-    the turn would have asked: a strictly local one first, so the note goes nowhere new.
+    A turn that several agents answer, or one specialist, or one that Jarvis hands off, is merged
+    by a second model call that is told to be concise and sees neither the note nor the rules
+    above. The agent chosen is one the turn would have asked: a strictly local one first, so the
+    note goes nowhere new.
     """
     router = getattr(orch, "router", None)
     if router is None:
         return None
     intent = await router.classify_deterministic(prompt, orch.agents)
-    if intent.is_general:
-        return None
     asked = [agent for agent in intent.target_agents or []
              if agent in orch.agents and agent_overrides.is_on(orch, agent, "notes")]
     return next((agent for agent in asked if agent in LOCAL_ONLY_AGENTS), asked[0] if asked else None)
@@ -103,8 +108,11 @@ async def notes_rewrite(req: Request):
     except Exception:
         logger.exception("notes rewrite failed")
         return JSONResponse({"error": "internal error", "code": 500}, status_code=500)
-    if not_answered(rewritten):          # H061: never saved over the note
+    if not_answered(rewritten) or is_backend_failure_reply(rewritten):      # H061: never saved over the note
         return nocache_json({"ok": False, "error": rewritten}, status_code=503)
+    rewritten = _HANDOFF.sub("", rewritten).strip()
+    if not rewritten:
+        return nocache_json({"ok": False, "error": NO_REWRITE}, status_code=503)
     saved = False
     # The note is read into every later turn, on any model: bank figures do not go there.
     if (body or {}).get("save") and not private:

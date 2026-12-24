@@ -25875,6 +25875,12 @@ export interface components {
         TranscriptPreviewBody: {
             /** Transcript */
             transcript: string;
+            /**
+             * Source
+             * @default meeting
+             * @enum {string}
+             */
+            source: "meeting" | "document";
         };
         /** TurnCompletion */
         TurnCompletion: {

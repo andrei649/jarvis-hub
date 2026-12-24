@@ -288,8 +288,8 @@ PY
 | MEM-055 | `DELETE` is idempotent | `DELETE /api/notes` twice | First `{"ok":true,"cleared":true}`, second `{"ok":true,"cleared":false}` | MINOR | ⚠️tests/test_h10_21_conversation_notes.py (asserts the first `cleared:true` only) |
 | MEM-056 🤖 | `POST /api/notes/rewrite` (preview vs save) | With a messy note saved: `-d '{}'` then `-d '{"save":true,"instruction":"Rewrite as three bullet points."}'` | First: `{"ok":true,"rewritten":"…","saved":false}` and `GET /api/notes` **unchanged**. Second: `saved:true` and `GET /api/notes` now returns the rewritten text. The prompt is `"<instruction>\n\n---\n<content>"`, sent on channel `notes`. With no `instruction` it asks the model to keep every fact, name, number, date and commitment, the author's voice and language, and to add nothing: compare the two texts and check that | MAJOR | ✅tests/test_h10_21_conversation_notes.py |
 | MEM-057 | Rewrite an empty note | `DELETE /api/notes` then `POST /api/notes/rewrite -d '{}'` | `400 {"error":"note is empty"}` | MINOR | ✅same |
-| MEM-058 🤖 | Rewrite failure is a controlled 500 | Stop LM Studio/Ollama entirely, `POST /api/notes/rewrite -d '{}'` with a note saved | Either a degraded-reply string in `rewritten` (the LLM layer's own honest `⚠️ I can't reach…`) **or** `500 {"error":"internal error","code":500}` — never a stack trace, never the note silently overwritten by an error string when `save:true` was **not** sent | MAJOR | ⚠️same |
-| MEM-059 | Rewrite with `save:true` on a model error | With no backend and a note saved, `POST /api/notes/rewrite -d '{"save":true}'` | **Grade this carefully:** the handler saves `rewritten` unconditionally when `save` is truthy, so a degraded-reply string can *replace the user's note*. If `GET /api/notes` now contains `⚠️ I can't reach the local …`, that is destructive-on-error → **MAJOR (G-09-3)** | MAJOR | ❌ |
+| MEM-058 🤖 | Rewrite without a working model is refused | Stop LM Studio/Ollama entirely, `POST /api/notes/rewrite -d '{}'` with a note saved | `503 {"ok":false,"error":"⚠️ I can't reach…"}` (or `500 {"error":"internal error","code":500}` for an unexpected fault) — never a stack trace; the note is unchanged and the HUD NOTES card shows the reason | MAJOR | ✅same |
+| MEM-059 | Rewrite with `save:true` on a model error | With no backend and a note saved, `POST /api/notes/rewrite -d '{"save":true}'` | `503`, and `GET /api/notes` still returns the note as it was. The same when the model answers only with a hand-off mark (`[handoff:…]`) or nothing | MAJOR | ✅same |
 
 ---
 
@@ -791,7 +791,7 @@ Not live-proven by these rows: a real model turn writing the ring (the tests cal
 | 09.1 Conversation memory, sessions, rehydration | 20 (MEM-001…020) | 🤖 ⏱ 👁 | 14 | MEM-006/007/008/017/018 have no offline test; MEM-019 is the run-1 reload regression |
 | 09.2 Remember · recall · forget | 21 (MEM-021…041) | 🤖 ⏱ | 17 | MEM-021 (R9) and MEM-022 (hash fallback) are the two highest-value cases in the section; neither has automated coverage of the *degraded signalling* |
 | 09.3 Data Spaces | 10 (MEM-042…051) | 🌐 | 9 | Requires a manual `memory.db` seed — the feature has no production data source |
-| 09.4 Notes | 8 (MEM-052…059) | 🤖 👁 | 6 | MEM-059 (destructive rewrite-on-error) is uncovered |
+| 09.4 Notes | 8 (MEM-052…059) | 🤖 👁 | 7 | |
 | 09.5 Rooms | 17 (MEM-060…076) | 🤖 ⏱ | 15 | MEM-071 (HUD rooms have no context) uncovered |
 | 09.6 Vector RAG & ingestion | 13 (MEM-077…089) | 🔑 🤖 ⏱ 👁 | 8 | MEM-084/088 are UI/report-honesty defects, not tests to tick |
 | 09.7 KG, bi-temporal, boot seed | 22 (MEM-090…100, 102…112), 1 retired | 🔑 🖥 👁 | 20 | MEM-090 (18 seeded personal facts) and MEM-099 (silent Neo4j fallback) uncovered |
@@ -820,9 +820,8 @@ pointer, for the owner to triage.
   `agents/core/routers/memory_kg.py:148-190` (blanket `error_json(…, 200, "memory search failed")`) plus
   `memory/qdrant_store.py` returning `[]` on any exception. "Nothing stored" and "the vector DB is down" look
   identical. Same shape as §04's KG "down looks empty" finding.
-- **G-09-3 — `POST /api/notes/rewrite` with `save:true` can overwrite the user's note with an error string.**
-  `agents/core/routers/notes.py:46-73`: `orch.handle_input` returns the degraded `⚠️ I can't reach…` string
-  rather than raising, and the handler saves it unconditionally when `save` is truthy.
+- **G-09-3 — fixed.** `POST /api/notes/rewrite` with `save:true` no longer saves a failed model call's message over the
+  user's note: it answers `503` and the note stays (MEM-059).
 - **G-09-4 — Room context is unreachable from the HUD.** `frontend/src/gap.tsx:1276` posts only `{name}`, and
   `RoomStore.context_for` returns `""` when `description` is blank, so the H10.20 "each room carries its own
   context" promise can only be exercised with curl.

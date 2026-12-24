@@ -13,7 +13,7 @@ import { CONSOLE_PANELS } from '../console-routes';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import React from 'react';
 import { render, screen, waitFor, fireEvent } from '@testing-library/react';
-import { NoteDocsPanel } from '../gap';
+import { NoteDocsPanel, NotesPanel } from '../gap';
 
 beforeEach(() => { try { localStorage.clear(); } catch { /* ignore */ } });
 
@@ -161,6 +161,18 @@ describe('NoteDocsPanel — the block store is reachable', () => {
 
     await waitFor(() => expect(find(calls, 'DELETE', '/api/notes/docs/d1').length).toBe(1));
     await waitFor(() => expect(find(calls, 'GET', '/api/notes/docs').length).toBeGreaterThan(before));
+  });
+
+  it('says why the free-text note was not rewritten', async () => {
+    const error = "⚠️ I can't reach the local LM Studio model right now.";
+    mockApi({
+      'GET /api/notes': { body: { session: 'web', content: 'my own words' } },
+      'POST /api/notes/rewrite': { status: 503, body: { ok: false, error } },
+    });
+    render(<NotesPanel />);
+    fireEvent.click(await screen.findByText('rewrite with AI'));
+    expect((await screen.findByRole('alert')).textContent).toContain(error);
+    expect(screen.getByDisplayValue('my own words')).toBeTruthy();
   });
 
   it('is registered in the Memory section, beside the free-text NOTES card', () => {

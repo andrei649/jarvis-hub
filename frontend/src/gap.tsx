@@ -585,16 +585,22 @@ function LocalDocsPanel() {
     {msg && <div role="status" style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--accent-light)', marginTop: 6 }}>{msg}</div>}
   </Card>;
 }
-function NotesPanel() {
+export function NotesPanel() {
   const { d, reload } = useApi('/api/notes');
   const [v, setV] = useState(null);
+  const [said, setSaid] = useState<Said>(null);
+  const rewrite = () => {
+    setSaid(null);
+    act('/api/notes/rewrite', { save: true }, reload, (err) => setSaid({ text: notDone('not rewritten', err), bad: true }));
+  };
   const cur = v != null ? v : (d?.content || d?.notes || '');
   return <Card title="NOTES" live={asLive(d)} onReload={reload}>
     <textarea value={cur} onChange={(ev) => setV(ev.target.value)} placeholder="session notes injected into every turn…" style={{ width: '100%', minHeight: 70, background: 'var(--surface)', color: 'var(--ink)', border: '1px solid var(--panel-line)', borderRadius: 4, padding: 6, ...noteS, fontFamily: 'var(--n-font-ui)' }} />
     <div style={{ display: 'flex', gap: 8, marginTop: 6 }}>
       <button className="tool-btn" onClick={() => apiPut('/api/notes', { content: cur }).catch(() => {})}>save</button>
-      <button className="tool-btn" onClick={() => act('/api/notes/rewrite', { save: true }, reload)}>rewrite with AI</button>
+      <button className="tool-btn" onClick={rewrite}>rewrite with AI</button>
     </div>
+    <SaidLine said={said} />
   </Card>;
 }
 

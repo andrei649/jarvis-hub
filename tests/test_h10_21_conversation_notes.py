@@ -160,3 +160,25 @@ async def test_a_note_about_a_specialists_topic_is_rewritten_once_and_never_summ
     assert len(calls) == 1 and got["rewritten"] == FAITHFUL
     sent = json.dumps(calls[0], ensure_ascii=False)
     assert json.dumps(draft, ensure_ascii=False)[1:-1] in sent and f"Respond as {writer}." in sent
+
+
+@pytest.mark.parametrize("line", ["", "email Ana before the meeting: 3 chairs"], ids=["Jarvis", "a specialist"])
+@pytest.mark.parametrize("answer", [None, "[handoff:friday]"], ids=["a failed call", "a hand-off alone"])
+@on_the_hub
+async def test_an_answer_that_is_no_rewrite_never_replaces_the_note(hub, notebook, answer, line):  # noqa: F811
+    draft = f"{DRAFT}\n{line}".strip()
+    await notebook.put("/api/notes", json={"content": draft})
+    hub.lm.script = [answer] * 8
+    got = await notebook.post("/api/notes/rewrite", json={"save": True})
+    assert (await notebook.get("/api/notes")).json()["content"] == draft
+    assert got.status_code == 503 and got.json()["ok"] is False and got.json()["error"]
+
+
+@pytest.mark.parametrize("line", ["", "email Ana before the meeting: 3 chairs"], ids=["Jarvis", "a specialist"])
+@on_the_hub
+async def test_a_hand_off_beside_the_rewrite_is_not_written_into_the_note(hub, notebook, line):  # noqa: F811
+    await notebook.put("/api/notes", json={"content": f"{DRAFT}\n{line}"})
+    hub.lm.script = [f"{FAITHFUL}\n[handoff:friday]"]
+    got = (await notebook.post("/api/notes/rewrite", json={"save": True})).json()
+    assert got["rewritten"] == FAITHFUL and len(hub.lm.requests) == 1
+    assert (await notebook.get("/api/notes")).json()["content"] == FAITHFUL
