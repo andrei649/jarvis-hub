@@ -789,6 +789,9 @@ Excel workbook, the sheet name. A comparison that exceeds the combined
 attachment budget can be shortened and retried.
 Long Word documents can be paged in 12,000-character windows. Changing the
 preview page leaves the chat draft intact. Only attached passages go to the agent.
+Plain text files (.txt, .md, .csv) up to 1 MiB join the same message. The browser
+reads them, so the file is not uploaded and only the chosen passage is sent. They
+must be UTF-8.
 Native mobile document selection and review remain open.
 
 Chat and Cockpit also inspect native Blender projects. Artifacts opens the

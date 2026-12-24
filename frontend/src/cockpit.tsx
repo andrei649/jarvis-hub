@@ -1,4 +1,5 @@
 import {startsNewChat, windowCommand} from './chat-window';
+import { appUrl } from './base-path';
 import { UnsentCopies, recoveryTitle } from './home/talk/UnsentCopies';
 import {ComposerImages,useComposerImages} from './composer-images';
 import { useVaultNotes, VaultNoteReview } from './composer-vault';
@@ -98,7 +99,7 @@ function TtsButton({ text, lang, words }: { text: string; lang?: string; words: 
      awaitingAnswer   a mid-turn question waits for the owner ("Waiting for your answer"): the
                       turn id that asked, or true (drawn only when one turn is in flight) */
 function Conversation({ messages, thinking, onStop, onProv, onArtifactSaved, exportAllowed = false, messageActionsAllowed = false, messageScope, sessionId, agent, lang, t,
-  variant = 'home', turns = [], agents = [], outcome = null, outcomeTurnId, power, awaitingAnswer = false }: any) {
+  variant = 'home', turns = [], agents = [], outcome = null, outcomeTurnId, power, awaitingAnswer = false, unanswered = null, onAskAgain }: any) {
   const endRef = useRef(null);
   const [action, setAction] = useState<{ kind: 'remember' | 'task' | 'teach' | 'obsidian' | 'saved-source'; message: any; scope: string; opener: HTMLElement; credential?: string } | null>(null);
   const [sourceAllowed, setSourceAllowed] = useState(mayFindSavedSource);
@@ -285,6 +286,13 @@ function Conversation({ messages, thinking, onStop, onProv, onArtifactSaved, exp
               )}
               <TurnApprovals ids={m.approvals as number[] | undefined} slip floating={variant === 'floating'} lang={lang} />
               {typeof m._turnNotice === 'string' && <p className="n-turn__warn" role="status">{m._turnNotice}</p>}
+              {own && unanswered && unanswered.turn === m._turnId && <div className="n-turn__unanswered" role="group" aria-label={s.unansweredTitle}>
+                <p>{s.unansweredTitle} {unanswered.resend ? s.unansweredHelp : s.unansweredHelpResend}</p>
+                <div>
+                  {unanswered.resend && onAskAgain && <button type="button" className="n-btn" onClick={onAskAgain}>{s.askAgain}</button>}
+                  <a className="n-btn" href={appUrl('/v2/console/model-setup')} target="_blank" rel="noreferrer">{s.openModelSetup}</a>
+                </div>
+              </div>}
               {receipt && <div role="status" className="n-turn__receipt">{lang === 'ro' ? 'Salvat în Obsidian: ' : 'Saved to Obsidian: '}{receipt.relPath}
                 {receipt.source && <> · <a href={obsidianOpenUri(receipt.source) || undefined}>
                   {lang === 'ro' ? 'Deschide în Obsidian' : 'Open in Obsidian'}</a></>}</div>}
@@ -516,6 +524,9 @@ function InputBar({ chatWindow, composerDraft, onReconnectNow, missingChat, onSu
   const workshop = useWorkshopCard(demo ? null : workshopCard, agent, sessionId, lang === 'ro', onDismissWorkshopCard);
   const taskInUse = boardResult.active || boardResult.reviewing || boardResult.busy;
   const boardInUse = !!workshopCard || taskInUse;
+  // What the encrypted copy of the draft names as lost after a reload: it never holds the contents.
+  const attachedNames = [...office.attachments.map(item => item.name), ...(draft.images || []).map(image => image.name), ...vault.selected,
+    ...(workshopCard || currentHistory || boardResult.active ? [lang === 'ro' ? 'Un pasaj din Workshop sau dintr-o conversație salvată' : 'A passage from Workshop or a saved chat'] : [])];
   const cardCompatible = canStartAttachment && !taskInUse && !vault.selected.length && !blenderMode && !val.includes('@file:') && !val.includes('@diff');
   // A strictly local agent (signals/agents-policy.ts, the hub's LOCAL_ONLY_AGENTS) never sends
   // board passages to a cloud provider, so it needs no cloud consent.
@@ -733,7 +744,7 @@ function InputBar({ chatWindow, composerDraft, onReconnectNow, missingChat, onSu
         office.clear(); setDirectReplyScope(''); setVal(current => current === val ? '' : current);
         setSentCount(n => n + 1);
       };
-      if (office.kind === 'docx' || office.kind === 'xlsx') {
+      if (office.kind === 'docx' || office.kind === 'xlsx' || office.kind === 'text') {
         setOfficeSending(true);
         const accepted = onSubmit(message, undefined, passages, directReply, { awaitAdmission: true });
         if (accepted?.then) void accepted.then(finish, () => finish(false));
@@ -901,7 +912,7 @@ function InputBar({ chatWindow, composerDraft, onReconnectNow, missingChat, onSu
   return (
     <div className={`n-composer-wrap n-composer-wrap--${variant}`} data-composer-root="" data-composer-variant={variant}
       style={{position:'relative',display:'flex',flexDirection:'column',minHeight:0,flexShrink:1}} onPaste={boardInUse || currentHistory || officeActive ? undefined : draft.onPaste} onDrop={boardInUse || currentHistory || officeActive ? event => event.preventDefault() : draft.onDrop} onDragOver={event=>{if(Array.from(event.dataTransfer.types).includes('Files'))event.preventDefault();}}>
-      {selectedTurn && !demo && <UnsentCopies instance={draftInstance} draft={val} agent={agent} session={sessionId || ''} held={heldFollowups || []}
+      {selectedTurn && !demo && <UnsentCopies instance={draftInstance} draft={val} agent={agent} session={sessionId || ''} held={heldFollowups || []} attached={attachedNames}
         lang={lang} open={copiesOpen} onClose={() => { setCopiesOpen(false); if (copiesOpen) optionsButton.current?.focus(); }}/>}
       {jobsOpen && !demo && (variant === 'chat' || variant === 'floating') && <ChatJobsDialog lang={lang} opener={optionsButton.current} onClose={() => setJobsOpen(false)}
         sessionId={sessionId} instance={draftInstance || null} agent={agent} agents={agents} onHeartbeatChange={exists => { heartbeatVersion.current++; setHeartbeatExists(exists); }}/>}

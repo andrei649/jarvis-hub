@@ -705,6 +705,13 @@ started again. The tab says **Versions differ** with the restart and the reload 
 From `frontend/`, after `npm run build`:
 `E2E_PYTHON=python npx playwright test -c playwright.runtime-mismatch.config.ts`.
 
+`frontend/e2e/sw03-finish-and-resume.spec.ts` follows one piece of work on such a hub: a question
+with a text file, the answer corrected in a Workshop card and exported, a Stop with two questions
+waiting, the hub killed and started again, the exported file compared byte by byte, one waiting
+question released, the chat opened again, and the model's program ended. It reads the model server's
+own list of requests, and the hub has made-up cloud keys, so that an attempt to use a cloud model
+would show. `E2E_PYTHON=python npx playwright test -c playwright.sw03.config.ts`, also after a build.
+
 If a manual check fails but its automated test passes, the bug is almost always
 in the **wiring** (config, token, model backend, CORS, service availability),
 not the core logic — start there.

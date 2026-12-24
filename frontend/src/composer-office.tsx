@@ -4,8 +4,12 @@ import { apiEditOffice, apiPostBlenderPreview, apiPostOfficePreview, getAdminTok
 import { isNetworkedOrigin, loadOwnerSession, onOwnerSession, ownerSession } from './api/owner-session';
 import './composer-office.css';
 
-type Kind = 'docx' | 'xlsx' | 'pptx' | 'blend' | 'godot';
+type Kind = 'docx' | 'xlsx' | 'pptx' | 'text' | 'blend' | 'godot';
 const isOffice = (k: Kind | undefined): k is 'docx' | 'xlsx' | 'pptx' => k === 'docx' || k === 'xlsx' || k === 'pptx';
+/** Several of these go with one message; a Blender or Godot file is sent alone. */
+const isDocument = (k: Kind | undefined) => isOffice(k) || k === 'text';
+/** Read in the browser: the hub never gets the file. */
+const isLocalText = (k: Kind | undefined): k is 'text' | 'godot' => k === 'text' || k === 'godot';
 type Segment = { label: string; text: string; truncated: boolean; offset?: number; total_characters?: number };
 type Preview = { kind: Kind; segments: Segment[]; total_segments: number; thumbnail_png?: string | null };
 export type OfficeAttachment = { name: string; text: string };
@@ -13,7 +17,7 @@ type OfficeEntry = { attachment: OfficeAttachment; file: File; kind: Kind; previ
 
 const MAX_BYTES = 8 * 1024 * 1024;
 const MAX_BLEND_BYTES = 64 * 1024 * 1024;
-const MAX_GODOT_BYTES = 1024 * 1024;
+const MAX_TEXT_BYTES = 1024 * 1024;
 const MAX_ATTACHMENTS = 8;
 const MAX_PASSAGE_BYTES = 64_000;
 const MAX_TOTAL_BYTES = 128_000;
@@ -48,26 +52,26 @@ function validPreview(data: unknown, kind: Kind): data is Preview {
       item.total_characters > item.offset && item.offset + length(item.text) <= item.total_characters));
 }
 
-function attachmentName(fileName: string, segment: Segment, kind: Kind): string {
+function attachmentName(fileName: string, segment: Segment, kind: Kind, whole: boolean): string {
   const sheetLabel = Array.from(clean(segment.label));
-  const sheet = kind !== 'docx' ? ` · ${sheetLabel.slice(0, 100).join('')}${sheetLabel.length > 100 ? '…' : ''}` : '';
+  const sheet = kind !== 'docx' && !(kind === 'text' && whole) ? ` · ${sheetLabel.slice(0, 100).join('')}${sheetLabel.length > 100 ? '…' : ''}` : '';
   return Array.from(kind === 'blend' ? 'Blender' : basename(fileName)).slice(0, 200 - length(sheet)).join('') + sheet;
 }
 
-async function readGodot(file: File, pageLabel: string): Promise<Preview> {
+async function readLocalText(file: File, kind: 'text' | 'godot', pageLabel: string): Promise<Preview> {
   const text = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer());
-  if (!text.trim() || text.includes('\u0000')) throw new Error('godot-text');
+  if (!text.trim() || text.includes('\u0000')) throw new Error('local-text');
   const characters = Array.from(text);
   const segments: Segment[] = [];
   for (let start = 0; start < characters.length; start += 12000) {
     segments.push({ label: `${pageLabel} ${segments.length + 1}`, text: characters.slice(start, start + 12000).join(''), truncated: false });
   }
-  return { kind: 'godot', segments, total_segments: segments.length };
+  return { kind, segments, total_segments: segments.length };
 }
 
 const labels = {
-  en: { attach: 'Attach document', files: 'Files', filesHint: 'Accepts DOCX, XLSX, PPTX, Blender .blend, and local Godot project.godot, .tscn, or .gd text.', close: 'Close document preview', closeBlend: 'Close Blender inspection', closeGodot: 'Close Godot source review', previewGodot: 'Review Godot source', chooseGodot: 'Choose source page', page: 'Page', godotLoading: 'Reading Godot source in your browser…', godotBounds: 'This source is read in your browser. Only the passage you attach goes with your message; the file and its path are not uploaded.', godotSize: 'Choose a Godot text file up to 1 MiB.', godotInvalid: 'Choose a nonempty Godot text file encoded as UTF-8.',
-    retry: 'Retry preview', inspect: 'Inspect with Blender', fileSize: 'Choose a DOCX, XLSX, or PPTX file up to 8 MiB, or a .blend file up to 64 MiB.',
+  en: { attach: 'Attach document', files: 'Files', filesHint: 'Accepts DOCX, XLSX, PPTX, text (TXT, MD, CSV), Blender .blend, and local Godot project.godot, .tscn, or .gd text.', close: 'Close document preview', closeBlend: 'Close Blender inspection', closeGodot: 'Close Godot source review', previewGodot: 'Review Godot source', chooseGodot: 'Choose source page', page: 'Page', godotLoading: 'Reading Godot source in your browser…', textLoading: 'Reading the text file in your browser…', textBounds: 'This file is read in your browser. Only the passage you attach goes with your message; the file and its path are not uploaded.', textSize: 'Choose a text file that is not empty, up to 1 MiB.', textInvalid: 'Choose a nonempty text file. If it is not empty, save it as UTF-8 and choose it again.', godotBounds: 'This source is read in your browser. Only the passage you attach goes with your message; the file and its path are not uploaded.', godotSize: 'Choose a Godot text file up to 1 MiB.', godotInvalid: 'Choose a nonempty Godot text file encoded as UTF-8.',
+    retry: 'Retry preview', inspect: 'Inspect with Blender', fileSize: 'Choose a DOCX, XLSX, or PPTX file up to 8 MiB, a TXT, MD, or CSV file up to 1 MiB, or a .blend file up to 64 MiB.',
     blendSize: 'Choose a .blend file up to 64 MiB.', blendIntent: 'Inspect uploads this file to the connected hub, where Blender lists datablock names without rendering or editing. When you send, the chosen agent receives only the passage you attach.',
     blendUnavailable: 'Blender is unavailable on the connected hub. Install or enable Blender there, then retry.', blendInvalid: 'The hub cannot inspect this .blend file. Choose a valid Blender file.',
     destination: 'Destination', previewBlend: 'Blender inspection', chooseBlend: 'Choose a datablock group',
@@ -81,13 +85,13 @@ const labels = {
     sheets: 'sheets', slides: 'slides', sections: 'sections', characters: 'characters', pageOf: 'Page', of: 'of', previousPage: 'Previous page', nextPage: 'Next page', done: 'Done reviewing', review: 'Review attached passage',
     addAnother: 'Add another document', staged: 'Passages selected for this message', maxCount: 'You can attach up to 8 passages. Remove one before adding another.',
     maxBytes: 'A passage may use up to 64,000 UTF-8 bytes; all passages together may use up to 128,000 bytes.',
-    duplicate: 'This file and sheet already have a passage. Review that passage or choose a distinct source.', cancel: 'Keep selected passages', limits: '64,000 UTF-8 bytes per passage; 128,000 bytes total', officeOnly: 'Add another document accepts DOCX, XLSX, or PPTX. Your selected passages are still here.',
+    duplicate: 'This file and sheet already have a passage. Review that passage or choose a distinct source.', cancel: 'Keep selected passages', limits: '64,000 UTF-8 bytes per passage; 128,000 bytes total', officeOnly: 'Add another document accepts DOCX, XLSX, PPTX, TXT, MD, or CSV. Your selected passages are still here.',
     editCopy: 'Edit a copy', textToReplace: 'Text to replace', cellToEdit: 'Cell (A1)', replacementText: 'Replacement text', replacementValue: 'New value', downloadEditedCopy: 'Download edited copy',
     editHint: 'The original file and selected passage stay unchanged. Only the revised copy downloads; nothing is sent to the agent.',
     editInvalid: 'Choose exact text shown here or an A1 cell, and keep the replacement within 8,192 characters.', editWorking: 'Preparing edited copy…',
     editFailed: 'The edited copy could not be downloaded. Review the target and try again.', editDownloaded: 'Edited copy downloaded. Original file and selected passage are unchanged.' },
-  ro: { attach: 'Atașează document', files: 'Fișiere', filesHint: 'Acceptă DOCX, XLSX, PPTX, Blender .blend și fișiere text Godot locale project.godot, .tscn sau .gd.', close: 'Închide previzualizarea documentului', closeBlend: 'Închide inspecția Blender', closeGodot: 'Închide revizuirea sursei Godot', previewGodot: 'Revizuiește sursa Godot', chooseGodot: 'Alege pagina sursei', page: 'Pagină', godotLoading: 'Se citește sursa Godot în browser…', godotBounds: 'Sursa este citită în browser. Doar pasajul atașat însoțește mesajul; fișierul și calea lui nu sunt încărcate.', godotSize: 'Alege un fișier text Godot de cel mult 1 MiB.', godotInvalid: 'Alege un fișier text Godot nevid, codificat UTF-8.',
-    retry: 'Reîncearcă previzualizarea', inspect: 'Inspectează cu Blender', fileSize: 'Alege un fișier DOCX, XLSX sau PPTX de cel mult 8 MiB sau un fișier .blend de cel mult 64 MiB.',
+  ro: { attach: 'Atașează document', files: 'Fișiere', filesHint: 'Acceptă DOCX, XLSX, PPTX, text (TXT, MD, CSV), Blender .blend și fișiere text Godot locale project.godot, .tscn sau .gd.', close: 'Închide previzualizarea documentului', closeBlend: 'Închide inspecția Blender', closeGodot: 'Închide revizuirea sursei Godot', previewGodot: 'Revizuiește sursa Godot', chooseGodot: 'Alege pagina sursei', page: 'Pagină', godotLoading: 'Se citește sursa Godot în browser…', textLoading: 'Se citește fișierul text în browser…', textBounds: 'Fișierul este citit în browser. Doar pasajul atașat însoțește mesajul; fișierul și calea lui nu sunt încărcate.', textSize: 'Alege un fișier text care nu este gol, de cel mult 1 MiB.', textInvalid: 'Alege un fișier text nevid. Dacă nu este gol, salvează-l ca UTF-8 și alege-l din nou.', godotBounds: 'Sursa este citită în browser. Doar pasajul atașat însoțește mesajul; fișierul și calea lui nu sunt încărcate.', godotSize: 'Alege un fișier text Godot de cel mult 1 MiB.', godotInvalid: 'Alege un fișier text Godot nevid, codificat UTF-8.',
+    retry: 'Reîncearcă previzualizarea', inspect: 'Inspectează cu Blender', fileSize: 'Alege un fișier DOCX, XLSX sau PPTX de cel mult 8 MiB, un fișier TXT, MD sau CSV de cel mult 1 MiB sau un fișier .blend de cel mult 64 MiB.',
     blendSize: 'Alege un fișier .blend de cel mult 64 MiB.', blendIntent: 'Inspecția încarcă fișierul în hubul conectat, unde Blender listează numele blocurilor de date fără să randeze sau să editeze scena. Când trimiți, agentul ales primește doar pasajul pe care îl atașezi.',
     blendUnavailable: 'Blender nu este disponibil pe hubul conectat. Instalează-l sau activează-l acolo, apoi reîncearcă.', blendInvalid: 'Hubul nu poate inspecta acest fișier .blend. Alege un fișier Blender valid.',
     destination: 'Destinație', previewBlend: 'Inspecție Blender', chooseBlend: 'Alege grupul de blocuri de date',
@@ -101,7 +105,7 @@ const labels = {
     sheets: 'foi', slides: 'diapozitive', sections: 'secțiuni', characters: 'caractere', pageOf: 'Pagina', of: 'din', previousPage: 'Pagina precedentă', nextPage: 'Pagina următoare', done: 'Am terminat revizuirea', review: 'Revizuiește pasajul atașat',
     addAnother: 'Adaugă alt document', staged: 'Pasaje selectate pentru acest mesaj', maxCount: 'Poți atașa cel mult 8 pasaje. Elimină unul înainte de a adăuga altul.',
     maxBytes: 'Un pasaj poate avea cel mult 64.000 de octeți UTF-8; toate pasajele împreună pot avea cel mult 128.000 de octeți.',
-    duplicate: 'Acest fișier și această foaie au deja un pasaj. Revizuiește pasajul sau alege altă sursă.', cancel: 'Păstrează pasajele selectate', limits: '64.000 octeți UTF-8 per pasaj; 128.000 de octeți în total', officeOnly: 'Poți adăuga doar DOCX, XLSX sau PPTX. Pasajele selectate sunt păstrate.',
+    duplicate: 'Acest fișier și această foaie au deja un pasaj. Revizuiește pasajul sau alege altă sursă.', cancel: 'Păstrează pasajele selectate', limits: '64.000 octeți UTF-8 per pasaj; 128.000 de octeți în total', officeOnly: 'Poți adăuga doar DOCX, XLSX, PPTX, TXT, MD sau CSV. Pasajele selectate sunt păstrate.',
     editCopy: 'Editează o copie', textToReplace: 'Textul de înlocuit', cellToEdit: 'Celula (A1)', replacementText: 'Text nou', replacementValue: 'Valoare nouă', downloadEditedCopy: 'Descarcă copia editată',
     editHint: 'Fișierul original și pasajul ales rămân neschimbate. Se descarcă doar copia revizuită; nimic nu este trimis agentului.',
     editInvalid: 'Alege textul exact afișat sau o celulă A1 și limitează valoarea nouă la 8.192 de caractere.', editWorking: 'Se pregătește copia editată…',
@@ -166,12 +170,12 @@ export function useOfficeDocument(agent: string, session: string, demo: boolean,
     const controller = new AbortController();
     const request = ++serial.current;
     pending.current = controller;
-    setFile(selected); setKind(selectedKind); setPreview(null); setAttachment(null); setEditing(null); setIndex(0); setBusy(true); setExpanded(true); setStatus(selectedKind === 'godot' ? l.godotLoading : l.loading);
+    setFile(selected); setKind(selectedKind); setPreview(null); setAttachment(null); setEditing(null); setIndex(0); setBusy(true); setExpanded(true); setStatus(selectedKind === 'godot' ? l.godotLoading : selectedKind === 'text' ? l.textLoading : l.loading);
     try {
       if (selectedKind === 'blend' && isNetworkedOrigin() && !ownerSession()) await loadOwnerSession();
       if (fileCredentials.current !== credentials()) { clear(); return; }
-      if (selectedKind === 'godot') {
-        const data = await readGodot(selected, l.page);
+      if (isLocalText(selectedKind)) {
+        const data = await readLocalText(selected, selectedKind, l.page);
         if (fileCredentials.current !== credentials()) { clear(); return; }
         if (request === serial.current && !controller.signal.aborted) { setPreview(data); setStatus(''); }
         return;
@@ -191,7 +195,7 @@ export function useOfficeDocument(agent: string, session: string, demo: boolean,
       if (request === serial.current && !controller.signal.aborted) {
         const code = error instanceof Error ? error.message : '';
         if (code === '401' || code === '403') { clear(); setExpanded(true); setStatus(l.auth); return; }
-        setStatus(selectedKind === 'godot' ? l.godotInvalid : code === 'shape' ? l.invalid : code === '413' ? l.tooLarge :
+        setStatus(selectedKind === 'godot' ? l.godotInvalid : selectedKind === 'text' ? l.textInvalid : code === 'shape' ? l.invalid : code === '413' ? l.tooLarge :
           code === '415' || code === '422' ? selectedKind === 'blend' ? l.blendInvalid : l.unsupported : code === '429' ? l.busy :
           code === '503' && selectedKind === 'blend' ? l.blendUnavailable :
           code === '401' || code === '403' ? l.auth : l.failed);
@@ -234,18 +238,19 @@ export function useOfficeDocument(agent: string, session: string, demo: boolean,
   function choose(selected: File | undefined) {
     if (!selected || blocked || demo) return;
     if (fileCredentials.current && fileCredentials.current !== credentials()) { clear(); return; }
-    const match = /\.(docx|xlsx|pptx|blend|godot|tscn|gd)$/i.exec(selected.name);
+    const match = /\.(docx|xlsx|pptx|txt|md|csv|blend|godot|tscn|gd)$/i.exec(selected.name);
     const extension = match?.[1].toLowerCase();
-    const selectedKind: Kind | undefined = extension === 'godot' || extension === 'tscn' || extension === 'gd' ? 'godot' : extension as Kind | undefined;
-    if (entries.some(item => isOffice(item.kind)) && !isOffice(selectedKind)) {
+    const selectedKind: Kind | undefined = extension === 'godot' || extension === 'tscn' || extension === 'gd' ? 'godot' :
+      extension === 'txt' || extension === 'md' || extension === 'csv' ? 'text' : extension as Kind | undefined;
+    if (entries.some(item => isDocument(item.kind)) && !isDocument(selectedKind)) {
       closePreview(); setKind('docx'); setStatus(l.officeOnly); setExpanded(true); return;
     }
     if (selectedKind === 'blend' || selectedKind === 'godot' || entries.some(item => item.kind === 'blend' || item.kind === 'godot')) clear();
     else closePreview();
-    if (!selectedKind || !selected.size || selected.size > (selectedKind === 'blend' ? MAX_BLEND_BYTES : selectedKind === 'godot' ? MAX_GODOT_BYTES : MAX_BYTES)) {
-      setExpanded(true); setStatus(selectedKind === 'blend' ? l.blendSize : selectedKind === 'godot' ? l.godotSize : l.fileSize); return;
+    if (!selectedKind || !selected.size || selected.size > (selectedKind === 'blend' ? MAX_BLEND_BYTES : isLocalText(selectedKind) ? MAX_TEXT_BYTES : MAX_BYTES)) {
+      setExpanded(true); setStatus(selectedKind === 'blend' ? l.blendSize : selectedKind === 'godot' ? l.godotSize : selectedKind === 'text' ? l.textSize : l.fileSize); return;
     }
-    if (isOffice(selectedKind) && entries.length >= MAX_ATTACHMENTS) {
+    if (isDocument(selectedKind) && entries.length >= MAX_ATTACHMENTS) {
       setStatus(l.maxCount); setExpanded(true); return;
     }
     fileCredentials.current = credentials();
@@ -258,8 +263,8 @@ export function useOfficeDocument(agent: string, session: string, demo: boolean,
   function setPassage(text: string) {
     if (fileCredentials.current !== credentials()) { clear(); return; }
     if (!file || !preview || !text.trim()) { setStatus(l.noSelection); return; }
-    const next = { name: attachmentName(file.name, preview.segments[index], kind), text };
-    if (isOffice(kind) && entries.some((item, i) => i !== editing && item.attachment.name === next.name)) {
+    const next = { name: attachmentName(file.name, preview.segments[index], kind, preview.segments.length === 1), text };
+    if (isDocument(kind) && entries.some((item, i) => i !== editing && item.attachment.name === next.name)) {
       setStatus(l.duplicate); return;
     }
     if (bytes(text) > MAX_PASSAGE_BYTES || bytes(text) + entries.reduce((total, item, i) => total + (i === editing ? 0 : bytes(item.attachment.text)), 0) > MAX_TOTAL_BYTES) {
@@ -347,7 +352,7 @@ export function useOfficeDocument(agent: string, session: string, demo: boolean,
       if (editPending.current === controller) { editPending.current = null; setEditBusy(false); }
     }
   }
-  return { file, kind, preview, index, attachment, attachments: entries.map(item => item.attachment), entries, totalBytes: entries.reduce((total, item) => total + bytes(item.attachment.text), 0), status, busy, expanded, input, passage, trigger, labels: l, destination: agent, clear, closePreview, dismiss: () => isOffice(kind) && entries.length ? closePreview() : clear(), choose, readyToSend, edit, remove,
+  return { file, kind, preview, index, attachment, attachments: entries.map(item => item.attachment), entries, totalBytes: entries.reduce((total, item) => total + bytes(item.attachment.text), 0), status, busy, expanded, input, passage, trigger, labels: l, destination: agent, clear, closePreview, dismiss: () => isDocument(kind) && entries.length ? closePreview() : clear(), choose, readyToSend, edit, remove,
     editOpen, editTarget, editReplacement, editStatus, editBusy, setEditTarget, setEditReplacement, beginEdit, downloadEdit,
     finish: () => { if (readyToSend() && attachment) { setExpanded(false); trigger.current?.focus(); } },
     reopen: () => { if (entries.length) edit(entries.length - 1); else if (readyToSend()) setExpanded(true); },
@@ -363,7 +368,7 @@ export type OfficeDraft = ReturnType<typeof useOfficeDocument>;
 
 export function OfficeButton({ draft, disabled }: { draft: OfficeDraft; disabled: boolean }) {
   return <>
-    <input ref={draft.input} type="file" accept={draft.entries.some(item => isOffice(item.kind)) ? '.docx,.xlsx,.pptx,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.openxmlformats-officedocument.presentationml.presentation' : '.docx,.xlsx,.pptx,.blend,.godot,.tscn,.gd,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.openxmlformats-officedocument.presentationml.presentation'}
+    <input ref={draft.input} type="file" accept={draft.entries.some(item => isDocument(item.kind)) ? '.docx,.xlsx,.pptx,.txt,.md,.csv,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.openxmlformats-officedocument.presentationml.presentation' : '.docx,.xlsx,.pptx,.txt,.md,.csv,.blend,.godot,.tscn,.gd,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.openxmlformats-officedocument.presentationml.presentation'}
       className="office-file-input" tabIndex={-1} aria-label={draft.labels.attach}
       onChange={event => { draft.choose(event.target.files?.[0]); event.target.value = ''; }}/>
     <button ref={draft.trigger} type="button" className="office-trigger" disabled={disabled}
@@ -390,9 +395,9 @@ export function OfficeReview({ draft }: { draft: OfficeDraft }) {
     <div className="office-review-head"><strong>{draft.file ? basename(draft.file.name) : draft.labels.attach}</strong>
       <button ref={closeButton} type="button" className="tool-btn" aria-label={draft.kind === 'blend' ? draft.labels.closeBlend : draft.kind === 'godot' ? draft.labels.closeGodot : draft.labels.close} onClick={() => { draft.dismiss(); draft.trigger.current?.focus(); }}>×</button>
     </div>
-    <p>{draft.kind === 'blend' && draft.file ? draft.labels.blendIntent : draft.kind === 'godot' ? draft.labels.godotBounds : draft.labels.bounds}</p>
+    <p>{draft.kind === 'blend' && draft.file ? draft.labels.blendIntent : draft.kind === 'godot' ? draft.labels.godotBounds : draft.kind === 'text' ? draft.labels.textBounds : draft.labels.bounds}</p>
     {draft.file && <p>{draft.labels.destination}: <strong>{draft.destination}</strong></p>}
-    {draft.entries.length > 0 && isOffice(draft.kind) && <div className="office-staged">
+    {draft.entries.length > 0 && isDocument(draft.kind) && <div className="office-staged">
       <strong>{draft.labels.staged} ({draft.entries.length}/{MAX_ATTACHMENTS})</strong>
       <p>{draft.totalBytes.toLocaleString()} / {MAX_TOTAL_BYTES.toLocaleString()} · {draft.labels.limits}</p>
       <ul>{draft.entries.map((item, i) => <li key={i}><span>{item.attachment.name}</span>
@@ -463,13 +468,13 @@ export function OfficeReview({ draft }: { draft: OfficeDraft }) {
 export function OfficeAttached({ draft }: { draft: OfficeDraft }) {
   if (!draft.attachments.length || draft.expanded) return null;
   return <div className="office-attached"><span>{draft.labels.destination}: {draft.destination}</span>
-    {isOffice(draft.kind) && <p>{draft.attachments.length}/{MAX_ATTACHMENTS} · {draft.totalBytes.toLocaleString()} / {MAX_TOTAL_BYTES.toLocaleString()} · {draft.labels.limits}</p>}
+    {isDocument(draft.kind) && <p>{draft.attachments.length}/{MAX_ATTACHMENTS} · {draft.totalBytes.toLocaleString()} / {MAX_TOTAL_BYTES.toLocaleString()} · {draft.labels.limits}</p>}
     {draft.attachments.map((item, i) => <div className="office-attached-item" key={i}>
       <strong>{draft.labels.included}: {item.name}</strong>
       <p>{item.text}</p>
       <button type="button" className="tool-btn" aria-label={draft.attachments.length === 1 ? draft.labels.review : `${draft.labels.review}: ${item.name}`} onClick={() => draft.edit(i)}>{draft.labels.review}</button>
       <button type="button" className="tool-btn" aria-label={draft.attachments.length === 1 ? draft.labels.remove : `${draft.labels.remove}: ${item.name}`} onClick={() => draft.remove(i)}>{draft.labels.remove}</button>
     </div>)}
-    {isOffice(draft.kind) && <button type="button" className="tool-btn" disabled={draft.attachments.length >= MAX_ATTACHMENTS} onClick={() => draft.input.current?.click()}>{draft.labels.addAnother}</button>}
+    {isDocument(draft.kind) && <button type="button" className="tool-btn" disabled={draft.attachments.length >= MAX_ATTACHMENTS} onClick={() => draft.input.current?.click()}>{draft.labels.addAnother}</button>}
   </div>;
 }

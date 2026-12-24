@@ -407,8 +407,10 @@ After reopening, use the same browser profile and site address. Select the
 copy by its start time, enter the passphrase and choose **Unlock**. Check
 the displayed chat and recipient against history. Select and copy the text
 you need. Unlocking leaves your current typing untouched and sends nothing.
-Reattach files and review context separately. The live queue, permissions,
-attachment contents and reply settings are omitted. Start saving again if needed.
+Of the files, images and vault notes that were attached to the draft the copy
+holds only the names. **Unlock** lists them as lost, so attach them again. The
+live queue, permissions and reply settings are omitted too. Start saving again
+if needed.
 
 Each activation writes a separate encrypted copy. Clearing all text while
 saving removes its copy. Stopping keeps the last saved copy. Use **Delete
@@ -429,6 +431,19 @@ The format uses PBKDF2-SHA256 with 600,000 iterations and a fresh salt per
 activation, then AES-GCM with a new random nonce per write. A copy holds
 at most 1,000 waiting texts and 1,000,000 bytes of serialized content.
 Keep separate backups of important work.
+
+### When no model answers
+
+If the program that serves your local model is not running, the reply says so
+and the chat offers what to do under it. **Ask again** sends the same question
+once more, to the same agent in the same conversation. **Open Model setup in a
+new tab** lets you choose another model and keeps your draft. Nothing is sent
+until you choose. A command, a spoken question and a question with a file,
+an image or a reviewed source have no **Ask again**: send them yourself. The offer is for the newest
+question and goes away when the page is reloaded.
+
+A cloud model takes over only as [your settings](model-fallbacks.md) allow it.
+Having a cloud key on the hub is not enough.
 
 ### When a conversation is replaced
 
@@ -511,7 +526,14 @@ event by event. A separate H060 and H395 trial holds
 two questions, cuts the reply during Stop, checks the interruption receipt
 and releases only the second question. Its model and history each see that
 question once. The same trial reloads, unlocks the remaining question and
-draft, then deletes the copy with new typing intact. Attachment recovery,
+draft, then deletes the copy with new typing intact. The
+[SW-03 trial](../frontend/e2e/sw03-finish-and-resume.spec.ts) kills the hub after
+a Stop with two questions waiting, an unfinished draft and an attached file, and
+starts it again on the same address. The open tab keeps all four. A chat opened
+again shows the saved conversation and the fragment, recovers the text and names
+the lost file. The model server counts one request for each question that was
+released by hand and none for the restart, besides the single token the hub asks
+for to have the model loaded. Attachment contents,
 already submitted queues, actions outside ToolRPC and native
 mobile remain open. Further trials reload the page, open another window and
 move to the floating window with one reply running and one question waiting,

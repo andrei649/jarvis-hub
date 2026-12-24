@@ -999,3 +999,5 @@ tokens each offered tool's definition costs, and the whole offer.
 **2026-12-24 (H289, H431, H432, H600):** the desktop **Remember for search** page lists the places search memory can be kept and moves it from one to another (`GET /api/memory/providers`, `POST /api/memory/provider/move`, admin). mobile: frozen, 2026-11-25.
 2026-12-24 changed functions in a review: the desktop Code Review panel lists, for each changed Python file, the functions and classes whose text differs, and the calls from one changed function to another with what they pass (`functions` and `data_flow` in `GET /api/code-review/diff`). mobile: frozen, 2026-11-25.
 2026-12-24 coach cards: the desktop Coach panel makes a question card from a fact, grades a typed answer, and exports and imports the deck with its due dates (`POST /api/coach/card`, `POST /api/coach/answer`). mobile: frozen, 2026-11-25.
+
+2026-12-24 (SW-03): desktop Chat attaches .txt, .md and .csv files, offers **Ask again** and Model setup under a question no model answered, and names the attachments an encrypted draft copy could not keep. mobile: frozen, 2026-11-25.

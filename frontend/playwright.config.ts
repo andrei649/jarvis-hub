@@ -55,10 +55,11 @@ const WORKSPACE_SPECS = '**/workspace*.spec.ts';
 /* The Home registers and routing consent lanes use separate isolated fixture hubs on their
    own ports. The latter runs real chat streams through two loopback model responders.
    smoke.spec.ts is the chat turn of the short check (playwright.smoke.config.ts), whose hub has a
-   model. The memory map and runtime mismatch lanes start and restart their own hub from their spec. The ordinary HUD lane
+   model. The memory map, runtime mismatch and SW-03 lanes start and restart their own hub from their spec. The ordinary HUD lane
    boots serve.py and does not collect any of these. */
 const FIXTURE_LANE_SPECS = ['**/smoke.spec.ts', '**/talk-recipient.spec.ts', '**/home-registers.spec.ts',
-  '**/routing-consent.spec.ts', '**/memory-graph.spec.ts', '**/runtime-mismatch.spec.ts'];
+  '**/routing-consent.spec.ts', '**/memory-graph.spec.ts', '**/runtime-mismatch.spec.ts',
+  '**/sw03-finish-and-resume.spec.ts'];
 // e2e.yml now exposes this as a dispatch input, so pin what a non-integer means here
 // instead of leaving it to coercion. `Math.max(1, Number(x))` returns NaN for an
 // unparseable x and passes it straight to `repeatEach`; measured on @playwright/test

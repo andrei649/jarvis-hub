@@ -299,6 +299,8 @@ function App({ floating = false }: {
     setHeldFollowups(heldNow.current);
   }, []);
   const [currentOutcome, setCurrentOutcome] = useState<TurnOutcome | null>(null);
+  // The question of a turn that ended without an answer, as it was sent; null when it cannot be sent again from its text.
+  const [unanswered, setUnanswered] = useState<{ turn: number; question: HeldFollowup | null } | null>(null);
   const sessionId = useRef<string | null>(savedChatSession());
   const [activeSessionId, setActiveSessionId] = useState<string | null>(() => sessionId.current);
   const sessionGeneration = useRef(0);
@@ -837,7 +839,7 @@ function App({ floating = false }: {
     const submission=source==='typed' && !resumed ? lastTypedSubmit.current : null;
     const samePrincipal=()=>recipientPrincipal()===principal;
     latestTextTurn.current=id;
-    setCurrentOutcome(null);
+    setCurrentOutcome(null); setUnanswered(null);
     timers.current.forEach(clearTimeout); timers.current = [];
     const ctl = new AbortController();
     const turnAgent = resumed ? resumed.reply.agent : activeId;
@@ -1067,6 +1069,11 @@ function App({ floating = false }: {
         }
         if(id===latestTextTurn.current) setCurrentOutcome(changed && sessionChange(text)
           ? null : turnOutcome(evt.outcome));
+        // The hub's own words for a call that failed: no model answered, and nothing follows by itself.
+        if (id===latestTextTurn.current && ['failed','unavailable','timeout'].includes(evt.outcome?.completion?.kind) && /^(⚠|\[)/.test(finalText)) {
+          setUnanswered({ turn: id, question: ordinaryTextTurn && !text.trimStart().startsWith('/') ? { id: ++heldSerial.current, text,
+            agent: turnAgent, session: evt.session_id ?? null, instance: evt.session_instance ?? null, samePrincipal, originTurn: id } : null });
+        }
         // H674: what the owner should know beside the reply (e.g. the summary was deferred).
         const notes = noticeMessages(evt, fmtTimeShort(new Date())).filter(note => note.notice !== problem);
         if (changed && sessionChange(text)) {
@@ -1516,6 +1523,15 @@ function App({ floating = false }: {
     } catch { setHeldProblem('stale'); return false; }
     finally { releasingHeld.current = false; }
   }, [activeId, demo, recipientReady, thinking, reconnectingTurns, submit, updateHeld]);
+  // "Ask again" goes the way of a waiting message: the same agent and conversation or not at all, and
+  // a question that cannot go now waits there with the reason.
+  const askAgain = useCallback(() => {
+    const question = unanswered?.question;
+    if (!question || heldNow.current.some(item => item.id === question.id)) return;
+    lastTypedSubmit.current = {text:'',at:0};   // the same words on purpose, not one press counted twice
+    updateHeld(items => [...items, question]);
+    void releaseHeld(question.id);
+  }, [unanswered, updateHeld, releaseHeld]);
   // Hands-free voice loop: mic → local Whisper → runTurn → speak the reply, repeat.
   const voice = useVoice({ lang: voiceCfg.lang === 'auto' ? lang : voiceCfg.lang, mode: voiceCfg.mode, ttsSource: voiceCfg.tts, micMuted: trust.mic === 'off', barge: voiceCfg.barge === 'on', wakeWord: voiceCfg.wake === 'on', onTurn: (text:string)=>runTurn(text,'voice') });
   useListeningIndicator(demo, voice.active && voice.micLive !== false);   // H222: the tray says when Nerva is listening
@@ -1883,7 +1899,7 @@ function App({ floating = false }: {
     heldProblem, onHoldFollowupsChange: enabled => { holdEnabledNow.current = enabled; setHoldFollowups(enabled); if (!enabled) holdAfterStop.current = false; setHeldProblem(null); },
     onReleaseHeld: releaseHeld, onDiscardHeld: id => { updateHeld(items => items.filter(item => item.id !== id)); setHeldProblem(null); },
     motion, demo, agent: activeId, agents, recipientStatus, sessionId: activeSessionId || '', selectedTurn: !demo,
-    outcome: currentOutcome, power, projectForChat, onProjectReviewed: () => setProjectForChat(null),
+    outcome: currentOutcome, unanswered: unanswered && { turn: unanswered.turn, resend: !!unanswered.question }, onAskAgain: askAgain, power, projectForChat, onProjectReviewed: () => setProjectForChat(null),
     workshopCard, onDismissWorkshopCard: () => setWorkshopCard(null),
     boardResultForChat, onBoardResultReviewed: () => setBoardResultForChat(null), inspectBlend,
     turnActive: !!thinking, canContinue: canContinueHistory, onSteer: demo ? undefined : steerTurn, onSelectAgent: selectChatAgent,

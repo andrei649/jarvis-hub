@@ -185,6 +185,11 @@ export interface TalkInput extends ConversationProps, InputBarProps {
    *  transcript takes the newest turn it has seen, which is right unless the register mounted
    *  after that turn's bubble was removed (a board or chat source the hub did not use). */
   readonly outcomeTurnId?: number | null;
+  /** The newest turn, when it ended without an answer: the transcript offers what to do about it.
+   *  `resend` is false for a question that had more than its text (a file, an image, a source). */
+  readonly unanswered?: { turn: number; resend: boolean } | null;
+  /** Sends that question once more, to the same agent in the same conversation. */
+  readonly onAskAgain?: () => void;
   /** Optional: the change of recipient the owner asked for while a reply was being written, waiting
    *  for the owner's answer in the composer's To (PHASE_B_PLAN.md §12 item 11). App keeps it, so the
    *  question outlives the composer: leaving Home and coming back shows the same question. It is
