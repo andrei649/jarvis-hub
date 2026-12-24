@@ -84,14 +84,15 @@ let ownerToken = "";       // the one the map answered to
 let refusedOwnerToken = "";
 
 async function askLocalMap(ask) {
-  const res = await ask(ownerToken ? { "X-Admin-Token": ownerToken } : {});
-  if (!HUB || ![401, 403].includes(res.status)) return res;
   let saved = "";
   try {
     saved = localStorage.getItem("hud.admin_token") || "";
   } catch (_) {
     /* storage unavailable: no token to offer */
   }
+  if (saved !== ownerToken) ownerToken = "";   // taken out of this browser, or replaced
+  const res = await ask(ownerToken ? { "X-Admin-Token": ownerToken } : {});
+  if (!HUB || ![401, 403].includes(res.status)) return res;
   if (!saved || saved === ownerToken || saved === refusedOwnerToken) return res;
   const second = await ask({ "X-Admin-Token": saved });
   if ([401, 403].includes(second.status)) refusedOwnerToken = saved;

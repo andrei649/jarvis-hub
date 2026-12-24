@@ -129,7 +129,8 @@ def serve(hub: RehearsalHub, model: Model, vault: Vault, port: int) -> None:
                 hub.stop()
                 for made in (asked, opened):   # by the trial, not by the hub
                     made.unlink(missing_ok=True)
-                left_out = (vault.folder, hub.checkout, hub.python.parents[1])
+                # The checkout is searched too: the hub keeps its saved facts there (agents/data/memory.db).
+                left_out = (vault.folder, hub.python.parents[1])
                 answer = {"left": holders({"disk": [vault.folder.parent]}, left_out)["disk"],
                           "unreadable": unreadable(vault.folder.parent, leave_out=left_out)}
             case other:

@@ -106,7 +106,7 @@ function hubApi(saved, accepts) {
     const ok = !url.startsWith('/api/os/local-map') || accepts(headers);
     return { ok, status: ok ? 200 : 403, clone() { return this; }, json: async () => ({ ok, detail: '' }) };
   };
-  return { api: w.api, sent, close: () => w.close() };
+  return { api: w.api, sent, storage: w.localStorage, close: () => w.close() };
 }
 
 it('asks for the map with the owner token that the HUD keeps, and sends that token to no other route', async () => {
@@ -137,4 +137,17 @@ it('leaves an owner token at home where the map answers without one, and gives u
       expect(sent.slice(before).map(([, , token]) => token)).toEqual(sent === refused.sent ? [undefined, 'old', undefined] : [undefined, undefined]);
     }
   } finally { signedIn.close(); refused.close(); guest.close(); }
+});
+
+it('stops using an owner token that was taken out of this browser, and takes the one that replaced it', async () => {
+  let current = 'owner';
+  const { api, sent, storage, close } = hubApi({ 'hud.admin_token': current }, headers => headers['X-Admin-Token'] === current);
+  try {
+    expect((await api.apiGet('/local-map')).ok).toBe(true);
+    storage.setItem('hud.admin_token', '');
+    expect((await api.apiGet('/local-map')).status).toBe(403);
+    storage.setItem('hud.admin_token', current = 'next');
+    expect((await api.apiGet('/local-map')).ok).toBe(true);
+    expect(sent.map(([, , token]) => token)).toEqual([undefined, 'owner', undefined, undefined, 'next']);
+  } finally { close(); }
 });
