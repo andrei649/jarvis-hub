@@ -5801,15 +5801,20 @@ export function ModelInfoPanel() {
 }
 
 /* T-0.53 — the design-system manifest (GET /api/design-manifest, open like the
-   sibling meters): tokens + component-class inventory parsed live from
-   frontend/src/styles.css, so drift is visible instead of only inspectable by
-   reading the stylesheet. Figma token sync stays a separate owner-gated
-   follow-up (needs a Figma API token) — this panel is the read side. */
+   sibling meters): tokens + component-class inventory parsed live from the
+   stylesheets in frontend/src, so drift is visible instead of only inspectable by
+   reading them. The look an install starts with is shown in full: every token with
+   its dark and light value, and the kit's classes. */
 export function DesignManifestPanel() {
   const { d, e, loading, reload } = useApi('/api/design-manifest');
   const ok = !!(d && !d.error);
   const counts = (ok && d.counts) || {};
-  const variants = ok ? Object.keys((d.tokens && d.tokens.variants) || {}) : [];
+  const tokens = (ok && d.tokens) || {};
+  const variants = Object.keys(tokens.variants || {});
+  const look = (ok && d.default_look) || '';
+  const schemes = ['dark', 'light'].map((scheme) => (tokens.variants || {})[`data-look=${look} data-scheme=${scheme}`]);
+  const [dark, light] = schemes.map((own) => ({ ...tokens.base, ...own }));
+  const kits = Object.entries<string[]>((ok && d.component_sources) || {}).filter(([sheet]) => sheet.endsWith('kit.css'));
   return (
     <Card title="DESIGN MANIFEST" live={asLive(d, ok)} sub={ok ? `${counts.base_tokens || 0} tokens · ${counts.components || 0} components` : null} onReload={reload}>
       <State e={e || (d && d.error) || null} loading={loading} n={ok ? 1 : 0} />
@@ -5825,6 +5830,27 @@ export function DesignManifestPanel() {
               {variants.length ? variants.map((v) => <Tag key={v}>{v}</Tag>) : <span style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>none</span>}
             </span>
           </Row>
+          {schemes.every(Boolean) && (
+            <details>
+              <summary>{`${look} (default look): ${Object.keys(dark).length} tokens, dark and light`}</summary>
+              <div role="region" aria-label="Default look tokens" tabIndex={0} style={{ maxHeight: 360, overflow: 'auto', marginTop: 6 }}>
+                <table style={{ width: '100%', fontSize: 'var(--n-fs-meta)', textAlign: 'left', overflowWrap: 'anywhere' }}>
+                  <thead><tr><th scope="col">token</th><th scope="col">dark</th><th scope="col">light</th></tr></thead>
+                  <tbody>
+                    {Object.keys(dark).sort().map((name) => (
+                      <tr key={name}><th scope="row" style={{ ...mono, fontWeight: 'inherit' }}>{name}</th><td>{dark[name]}</td><td>{light[name]}</td></tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </details>
+          )}
+          {kits.map(([sheet, classes]) => (
+            <details key={sheet}>
+              <summary>{`${sheet}: component classes (${classes.length})`}</summary>
+              <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap', marginTop: 6 }}>{classes.map((c) => <Tag key={c}>{`.${c}`}</Tag>)}</div>
+            </details>
+          ))}
         </>
       )}
     </Card>
