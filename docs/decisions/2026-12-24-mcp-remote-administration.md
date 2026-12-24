@@ -20,9 +20,11 @@ that connects:
    also list conversations and answer reversible approval cards. None of these changes a setting, a server, a
    token, a key, an agent, an update or the emergency stop.
 2. **Nor does a question.** A program with an ordinary token speaks as a guest, so `/pause`, `/model`,
-   `/restart` and the other owner commands are refused when they come as the text of a question. A program
+   `/restart` and the other owner commands are refused when they come as the text of a question, and so is a
+   plain request to start, load or unload a local model. A program
    that is handed the owner's own credential or an owner token speaks as the owner, as anyone holding it does;
-   neither the page nor `nerva mcp inbound` hands one out.
+   neither the page nor `nerva mcp inbound` hands one out. The same holds for any program on the hub's computer
+   once the owner stops asking for a token of its own on a hub that has no owner token.
 3. **It cannot let itself in.** The switch, the agents offered and the tokens are changed only with the
    owner's credential, on the MCP page, with `nerva mcp inbound` or in the settings.
 

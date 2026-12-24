@@ -81,7 +81,7 @@ export function McpInbound({ onToken }: { onToken?: () => void }) {
               onChange={(ev) => write({ oauth_required: ev.target.checked }, ev.target.checked ? 'each program needs its own token' : 'programs need no token of their own')} />
             Each program needs a token of its own
           </label>
-          {!now.token_required && <p style={{ color: 'var(--amber)' }}>Any program on this computer can ask while no user token is set for the hub, and one program cannot be shut out alone.</p>}
+          {!now.token_required && <p style={{ color: 'var(--amber)' }}>Any program on this computer can ask while no user token is set for the hub, and one program cannot be shut out alone. On a hub without an owner token it speaks as you.</p>}
           <fieldset disabled={busy} style={{ border: 0, margin: 0, padding: 0 }}>
             <legend>Agents they may ask</legend>
             {now.agents.map((a) => (

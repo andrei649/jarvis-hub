@@ -70,7 +70,7 @@ _ESCAPED = re.compile(           # one character, as a URL, HTML or JSON writes 
     r"|\\ud[89ab][0-9a-f]{2}\\ud[c-f][0-9a-f]{2}|\\u[0-9a-f]{4}|\\.?",
     re.IGNORECASE | re.DOTALL,
 )
-_RESERVED_VAULT_PREFIXES = ("h034.", "integration.", "mcp.secret.", "mcp.oauth.")
+_RESERVED_VAULT_PREFIXES = ("h034.", "integration.", "mcp.secret.", "mcp.oauth.", "mcp.signing.")
 
 ALLOWED_ARTIFACT_MIMES = frozenset(
     {

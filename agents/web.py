@@ -3876,14 +3876,18 @@ def _mcp_identity_check(token: Optional[str]) -> bool:
 
 
 def _mcp_agent_identity_check(identity: object | None) -> bool:
-    """Accept a user/admin credential or a transport-verified OAuth identity.
+    """Accept the owner, by credential or by a transport-verified OAuth identity.
 
     OAuth proof is represented by a non-string marker created only after the MCP
     resource server validates signature, audience, expiry and scope. Header text
-    can therefore never imitate that proof.
+    can therefore never imitate that proof. A caller the transport did not take for the
+    owner (H651: a program with a token of its own, the user token) is refused first.
     """
+    from agents.core.mcp.inbox_tools import transport_guest
     from agents.core.mcp.server import VerifiedMCPIdentity
 
+    if transport_guest() is not None:
+        return False
     if isinstance(identity, VerifiedMCPIdentity):
         return bool(identity.subject.strip())
     return _mcp_identity_check(identity if isinstance(identity, str) else None)

@@ -14668,6 +14668,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/admin/mcp/inbound": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Admin Mcp Inbound
+         * @description H651 — whether other programs may ask this hub over MCP, what they are offered, and
+         *     what to type into one so that it connects.
+         */
+        get: operations["admin_mcp_inbound_api_admin_mcp_inbound_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/mcp/token": {
         parameters: {
             query?: never;
@@ -51313,6 +51334,26 @@ export interface operations {
         };
     };
     mcp_protected_resource_metadata__well_known_oauth_protected_resource_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    admin_mcp_inbound_api_admin_mcp_inbound_get: {
         parameters: {
             query?: never;
             header?: never;

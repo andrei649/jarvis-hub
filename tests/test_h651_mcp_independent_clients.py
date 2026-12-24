@@ -256,7 +256,8 @@ def test_a_program_gets_in_only_while_the_owner_lets_it(place, kind):
     place.inbound("on", "--all-agents")
     for way in ("http", "stdio"):
         seen = place.visit(kind, way, mine["token"], ("ask_jarvis", "Is the kettle on?"),
-                           ("ask_frigga", "What is in the family diary?"), ("ask_jarvis", "/pause"))
+                           ("ask_frigga", "What is in the family diary?"), ("ask_jarvis", "/pause"),
+                           ("ask_jarvis", "unload the model"))
         assert seen["answers"][0] == [False, "The kettle is on."]
         # An agent that stays on this machine is not handed to a program whose model may be elsewhere.
         assert seen["answers"][1][0] is True and "not exposed" in seen["answers"][1][1]
@@ -264,6 +265,7 @@ def test_a_program_gets_in_only_while_the_owner_lets_it(place, kind):
         assert len(seen["tools"]) > 1 and all(tool.startswith("ask_") for tool in seen["tools"])
         assert "ask_frigga" not in seen["tools"]
         assert "/pause is an owner command" in seen["answers"][2][1]
+        assert seen["answers"][3][0] is True and "owner identity is required" in seen["answers"][3][1]
     assert "401" in place.visit(kind, "http", "")["refused"]
 
     # Only the agents the owner names, at once.

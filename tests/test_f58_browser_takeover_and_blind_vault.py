@@ -122,15 +122,16 @@ async def test_f58_password_blind_vault_fill_enforces_exact_https_origin_and_zer
     assert transport_wire_log == []
 
     # 3. Reserved internal secret prefix refused -> 400 invalid_vault_key.
-    with pytest.raises(BrowserBrokerError) as exc_reserved:
-        await broker.vault_fill_credential(
-            sid,
-            principal_id="owner",
-            vault_key="mcp.secret.internal",
-            expected_origin="https://login.acme.example",
-            selector="#password",
-        )
-    assert exc_reserved.value.status == 400
+    for reserved in ("mcp.secret.internal", "mcp.signing.client"):      # H651: the key of the hub's MCP tokens
+        with pytest.raises(BrowserBrokerError) as exc_reserved:
+            await broker.vault_fill_credential(
+                sid,
+                principal_id="owner",
+                vault_key=reserved,
+                expected_origin="https://login.acme.example",
+                selector="#password",
+            )
+        assert (exc_reserved.value.status, exc_reserved.value.reason) == (400, "invalid_vault_key")
 
     # 4. Exact HTTPS origin match (normalized :443 == default HTTPS) dispatches to transport
     #    while scrubbing secret bytes from every receipt, command record, status, and audit event!
