@@ -28,8 +28,8 @@ const POLICY_TITLE = 'Declared policy before sending; actual model use appears a
 const policy = () => document.querySelector(`[data-register="talk"] header [title="${POLICY_TITLE}"]`)?.textContent ?? null;
 const chosen = (picker: HTMLElement) => (picker as HTMLSelectElement).selectedOptions[0]?.textContent ?? null;
 /* The hands-free voice loop: App hands useVoice its `onTurn` (a spoken turn); the latest one is kept. */
-const voiceLoop = vi.hoisted(() => ({ onTurn: null as null | ((text: string) => Promise<string>) }));
-vi.mock('../voice', () => ({ useVoice: ({ onTurn }: any) => { voiceLoop.onTurn = onTurn; return { active: false, toggle: () => {} }; } }));
+const voiceLoop = vi.hoisted(() => ({ onTurn: null as null | ((text: string) => Promise<string>), refused: [] as string[] }));
+vi.mock('../voice', () => ({ useVoice: ({ onTurn }: any) => { voiceLoop.onTurn = onTurn; return { active: false, toggle: () => {}, refuse: (why: string) => { voiceLoop.refused.push(why); } }; } }));
 vi.mock('../mesh', () => ({ NeuralMesh: () => null, isExecutingAgent: () => false }));
 vi.mock('../analytics', () => ({ initAnalytics: () => {}, trackPageview: () => {} }));
 vi.mock('../gap', () => ({ FirstRunGate: () => null }));
@@ -94,6 +94,7 @@ beforeEach(() => {
   interrupts.hang = false;
   interrupts.resolve = null;
   voiceLoop.onTurn = null;
+  voiceLoop.refused = [];
 });
 
 /** The line over the composer that Send's description points at while no recipient is ready. */
@@ -1090,6 +1091,7 @@ it('ends the line about a dropped question on a hands-free voice turn that is se
   expect(droppedLine()).not.toBeNull();
   // spoken while the reply is still being written: refused, nothing is sent, the line stays
   expect(await speak('Too early')).toBe('');
+  expect(voiceLoop.refused).toEqual([expect.stringContaining('what you said was not sent')]);
   expect(sent).toHaveLength(1);
   expect(droppedLine()).not.toBeNull();
   // the reply ending is not a send either
@@ -1099,6 +1101,7 @@ it('ends the line about a dropped question on a hands-free voice turn that is se
   // a voice turn that is sent goes to the recipient kept, and ends the line
   stream.hold = false;
   expect(await speak('Spoken to Jarvis')).toBe('Done');
+  expect(voiceLoop.refused).toHaveLength(1);
   expect(sent).toHaveLength(2);
   expect(sent[1]).toMatchObject({ message: 'Spoken to Jarvis', agent: 'jarvis' });
   expect(droppedLine()).toBeNull();

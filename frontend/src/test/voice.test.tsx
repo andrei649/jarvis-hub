@@ -127,6 +127,7 @@ function VoiceHarness({ opts = {}, onState = () => {} }: any) {
     <div>
       <button onClick={() => voice.start()}>start</button>
       <button onClick={() => voice.stop()}>stop</button>
+      <button onClick={() => voice.finish()}>finish</button>
       <button onClick={() => voice.speak('spoken reply')}>speak</button>
       <output data-testid="status">{voice.status}</output>
       <output data-testid="barge">{String(voice.bargeInterrupted)}</output>
@@ -223,6 +224,53 @@ describe('useVoice state machine', () => {
       '/api/voice/stt?lang=en',
       expect.objectContaining({ method: 'POST' }),
     );
+  });
+
+  describe('ending a hands-free recording by hand', () => {
+    // A recorder that only ends when told to, and a meter that hears speech throughout.
+    function talking() {
+      const media = installMediaMocks();
+      const recorders: any[] = [];
+      class ManualRecorder {
+        static isTypeSupported = vi.fn(() => true);
+        state = 'inactive';
+        ondataavailable: any = null;
+        onstop: any = null;
+        constructor() { recorders.push(this); }
+        start() { this.state = 'recording'; }
+        stop() {
+          if (this.state === 'inactive') return;
+          this.state = 'inactive';
+          setTimeout(() => {
+            this.ondataavailable?.({ data: new Blob(['x'.repeat(2048)], { type: 'audio/webm' }) });
+            this.onstop?.();
+          }, 0);
+        }
+      }
+      Object.defineProperty(window, 'MediaRecorder', { configurable: true, value: ManualRecorder });
+      const Quiet = (window as any).AudioContext;
+      Object.defineProperty(window, 'AudioContext', { configurable: true, value: class extends Quiet {
+        createAnalyser = vi.fn(() => ({ fftSize: 1024, getByteTimeDomainData: (buf: Uint8Array) => buf.fill(166) }));
+      } });
+      return { media, recorders };
+    }
+    const sttPosts = () => (global.fetch as any).mock.calls
+      .filter(([url, init]: any) => String(url).startsWith('/api/voice/stt') && init.method === 'POST');
+
+    it.each([['finish', 1], ['stop', 0]])('%s() hands over %i recording(s)', async (action, sent) => {
+      const { media, recorders } = talking();
+      const onTurn = vi.fn(async () => '');
+      render(<VoiceHarness opts={{ ttsSource: 'off', onTurn }} />);
+      fireEvent.click(screen.getByText('start'));
+      await waitFor(() => expect(recorders[0]?.state).toBe('recording'));
+      fireEvent.click(screen.getByText(action as string));
+      await waitFor(() => expect(screen.getByTestId('status').textContent).toBe('off'));
+      await act(async () => { await new Promise((r) => setTimeout(r, 30)); });
+      expect(sttPosts()).toHaveLength(sent as number);
+      expect(onTurn.mock.calls.map((call: any[]) => call[0])).toEqual(sent ? ['hello jarvis'] : []);
+      expect(recorders).toHaveLength(1);
+      expect(media.track.stop).toHaveBeenCalled();
+    });
   });
 
   it('tries streaming TTS first, then falls back to whole-reply /tts when streaming is disabled', async () => {

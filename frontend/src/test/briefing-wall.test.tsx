@@ -203,8 +203,8 @@ describe('BriefingWall — hold to talk', () => {
     serverUp: true, clock: new Date(), llm: null, localPct: null,
   };
 
-  it('drives the real voice loop: press starts, release stops', () => {
-    const voice = { status: 'off', supported: true, caps: null, start: vi.fn(), stop: vi.fn() };
+  it('drives the real voice loop: press starts, release hands the recording over', () => {
+    const voice = { status: 'off', supported: true, caps: null, start: vi.fn(), stop: vi.fn(), finish: vi.fn() };
     const { container } = render(<BriefingWall {...base} trust={{ mic: 'on' }} sources={{ tasks: true, trust: true }} voice={voice} />);
     const btn = container.querySelector('.wl-ptt');
     expect(btn.textContent).toContain('hold to talk');
@@ -212,12 +212,13 @@ describe('BriefingWall — hold to talk', () => {
     expect(voice.start).toHaveBeenCalled();
     expect(container.querySelector('.wl-ptt.on')).toBeTruthy();
     fireEvent.pointerUp(btn);
-    expect(voice.stop).toHaveBeenCalled();
+    expect(voice.finish).toHaveBeenCalledTimes(1);
+    expect(voice.stop).not.toHaveBeenCalled();
     expect(container.querySelector('.wl-ptt.on')).toBeNull();
   });
 
   it('refuses honestly when the mic is muted, and never calls start', () => {
-    const voice = { status: 'off', supported: true, caps: null, start: vi.fn(), stop: vi.fn() };
+    const voice = { status: 'off', supported: true, caps: null, start: vi.fn(), stop: vi.fn(), finish: vi.fn() };
     const { container } = render(<BriefingWall {...base} trust={{ mic: 'off' }} sources={{ tasks: true, trust: true }} voice={voice} />);
     const btn = container.querySelector('.wl-ptt');
     expect(btn.textContent).toContain('mic muted');
@@ -304,7 +305,7 @@ describe('BriefingWall — the mic fails closed without current trust evidence',
   };
 
   it('refuses to open the mic when trust evidence is missing, even with a retained mic:on', () => {
-    const voice = { status: 'off', supported: true, caps: null, start: vi.fn(), stop: vi.fn() };
+    const voice = { status: 'off', supported: true, caps: null, start: vi.fn(), stop: vi.fn(), finish: vi.fn() };
     const { container } = render(
       <BriefingWall {...base} trust={{ mic: 'on' }} sources={{ tasks: true, trust: false }} voice={voice} />,
     );
@@ -316,7 +317,7 @@ describe('BriefingWall — the mic fails closed without current trust evidence',
   });
 
   it('refuses with no trust object at all', () => {
-    const voice = { status: 'off', supported: true, caps: null, start: vi.fn(), stop: vi.fn() };
+    const voice = { status: 'off', supported: true, caps: null, start: vi.fn(), stop: vi.fn(), finish: vi.fn() };
     const { container } = render(<BriefingWall {...base} trust={null} sources={{ tasks: true, trust: false }} voice={voice} />);
     expect(container.querySelector('.wl-ptt').disabled).toBe(true);
     fireEvent.pointerDown(container.querySelector('.wl-ptt'));
@@ -335,7 +336,7 @@ describe('BriefingWall — the mic fails closed without current trust evidence',
   });
 
   it('opens only when the trust proof is current', () => {
-    const voice = { status: 'off', supported: true, caps: null, start: vi.fn(), stop: vi.fn() };
+    const voice = { status: 'off', supported: true, caps: null, start: vi.fn(), stop: vi.fn(), finish: vi.fn() };
     const { container } = render(
       <BriefingWall {...base} trust={{ mic: 'on' }} sources={{ tasks: true, trust: true }} voice={voice} />,
     );
@@ -350,7 +351,7 @@ describe('BriefingWall — the spoken line is room-facing', () => {
   const base = {
     agents: AGENTS, tasks: [], sources: { tasks: true, trust: true, agents: true }, trust: { mic: 'on' },
     serverUp: true, clock: new Date(),
-    voice: { status: 'listening', supported: true, caps: null, transcript: 'my private sentence', start() {}, stop() {} },
+    voice: { status: 'listening', supported: true, caps: null, transcript: 'my private sentence', start() {}, stop() {}, finish() {} },
   };
 
   it('opens REDACTED by default — a wall screen has an audience', () => {
@@ -381,7 +382,7 @@ describe('BriefingWall — push-to-talk lifecycle', () => {
     agents: AGENTS, tasks: [], serverUp: true, clock: new Date(),
     sources: { tasks: true, trust: true, agents: true },
   };
-  const mkVoice = () => ({ status: 'off', supported: true, caps: null, start: vi.fn(), stop: vi.fn() });
+  const mkVoice = () => ({ status: 'off', supported: true, caps: null, start: vi.fn(), stop: vi.fn(), finish: vi.fn() });
 
   it.each([
     ['missing', {}],
@@ -436,7 +437,8 @@ describe('BriefingWall — push-to-talk lifecycle', () => {
     fireEvent.keyDown(btn, { key: ' ', repeat: true });
     expect(voice.start).toHaveBeenCalledTimes(1);       // held, not re-triggered
     fireEvent.keyUp(btn, { key: ' ' });
-    expect(voice.stop).toHaveBeenCalledTimes(1);
+    expect(voice.finish).toHaveBeenCalledTimes(1);
+    expect(voice.stop).not.toHaveBeenCalled();
   });
 
   it('reports an unknown mic as UNKNOWN in the footer, not idle or muted', () => {
@@ -527,7 +529,7 @@ describe('BriefingWall — the mic footer states exactly what it knows', () => {
     agents: [], tasks: [], sources: { tasks: true, trust: true, agents: true },
     serverUp: true, clock: new Date(),
   };
-  const active = { status: 'listening', active: true, supported: true, start() {}, stop() {} };
+  const active = { status: 'listening', active: true, supported: true, start() {}, stop() {}, finish() {} };
 
   it.each([
     ['unknown string', { mic: 'unknown' }],
@@ -561,9 +563,9 @@ describe('BriefingWall — identity-only rerenders must not stop a live capture'
     sources: { tasks: true, trust: true, agents: true }, trust: { mic: 'on' },
   };
 
-  it('survives fresh wrapper objects while held, then stops exactly once on release', () => {
-    const start = vi.fn(), stop = vi.fn();
-    const wrapper = () => ({ status: 'listening', level: 0.1, supported: true, caps: null, start, stop });
+  it('survives fresh wrapper objects while held, then hands over exactly once on release', () => {
+    const start = vi.fn(), stop = vi.fn(), finish = vi.fn();
+    const wrapper = () => ({ status: 'listening', level: 0.1, supported: true, caps: null, start, stop, finish });
     const { container, rerender } = render(<BriefingWall {...base} voice={wrapper()} />);
     fireEvent.pointerDown(container.querySelector('.wl-ptt'));
     expect(start).toHaveBeenCalledTimes(1);
@@ -574,12 +576,13 @@ describe('BriefingWall — identity-only rerenders must not stop a live capture'
     expect(container.querySelector('.wl-ptt.on')).toBeTruthy();   // still held
 
     fireEvent.pointerUp(container.querySelector('.wl-ptt'));
-    expect(stop).toHaveBeenCalledTimes(1);
+    expect(finish).toHaveBeenCalledTimes(1);
+    expect(stop).not.toHaveBeenCalled();
   });
 
   it('still stops exactly once when the wall unmounts after such rerenders', () => {
-    const start = vi.fn(), stop = vi.fn();
-    const wrapper = () => ({ status: 'listening', level: 0.1, supported: true, caps: null, start, stop });
+    const start = vi.fn(), stop = vi.fn(), finish = vi.fn();
+    const wrapper = () => ({ status: 'listening', level: 0.1, supported: true, caps: null, start, stop, finish });
     const { container, rerender, unmount } = render(<BriefingWall {...base} voice={wrapper()} />);
     fireEvent.pointerDown(container.querySelector('.wl-ptt'));
     for (let i = 0; i < 3; i++) rerender(<BriefingWall {...base} clock={new Date()} voice={wrapper()} />);
@@ -797,7 +800,7 @@ describe('trust adapter → wall — malformed permission never authorizes', () 
     const { container } = render(
       <BriefingWall agents={[]} tasks={[]} sources={d.sources} trust={d.trust}
         serverUp={true} clock={new Date()}
-        voice={{ status: 'off', supported: true, caps: null, start: vi.fn(), stop: vi.fn() }} />,
+        voice={{ status: 'off', supported: true, caps: null, start: vi.fn(), stop: vi.fn(), finish: vi.fn() }} />,
     );
     expect(container.querySelector('.wl-ptt').disabled).toBe(true);
     expect(container.textContent).toContain('MIC · UNKNOWN');

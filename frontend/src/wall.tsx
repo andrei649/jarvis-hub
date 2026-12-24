@@ -31,7 +31,8 @@ export function wallState({ voice = null, agents = [], tasks = [], serverUp = fa
   if (voice && voice.error) return { word: 'voice error', tone: 'bad' };
   if (status === 'listening') return { word: 'listening', tone: 'live' };
   if (status === 'transcribing') return { word: 'thinking', tone: 'work' };
-  if (status === 'speaking') return { word: 'speaking', tone: 'live' };
+  // the loop speaks from the moment it asks; while no sound plays (before, between or after sentences) Nerva only thinks
+  if (status === 'speaking') return voice.sounding === false ? { word: 'thinking', tone: 'work' } : { word: 'speaking', tone: 'live' };
   // Bolt Optimization: Check for executing agents and running tasks directly via indexed for loops
   // with early return to avoid allocating intermediate filtered arrays from .filter() and runningTasks().
   const agentList = Array.isArray(agents) ? agents : [];
@@ -120,12 +121,13 @@ function Card({ title, stamp, children }: any) {
 function Dot({ tone }: any) { return <i className={'wl-dot wl-' + (tone || 'off')} />; }
 
 /* HOLD TO TALK — the reference's round mic control, wired to the real `useVoice()`
-   loop: press starts it, release stops it. That is genuine push-to-talk regardless of
-   the configured mode, because `stop()` cancels an in-flight turn. It refuses honestly
-   when the mic is muted or the browser can't do voice — it never pretends to listen. */
+   loop: press starts it, letting go hands over what was said (`finish()`), once, whatever
+   the configured mode; the reply then plays to its end. Losing permission or leaving the
+   wall throws the recording away instead (`stop()`, `discard()`). It refuses honestly when
+   the mic is muted or the browser can't do voice — it never pretends to listen. */
 function PushToTalk({ voice, micState, trustEvidence }: any) {
   const [held, setHeld] = useState(false);
-  const usable = !!voice && typeof voice.start === 'function' && typeof voice.stop === 'function' && voice.supported !== false;
+  const usable = !!voice && ['start', 'stop', 'finish'].every((k) => typeof voice[k] === 'function') && voice.supported !== false;
   // Fails closed on a microphone, over the whole lifecycle:
   //  - `sources.trust` must prove the status is CURRENT (a retained object is not proof);
   //  - the mic state must be an EXACT affirmative 'on' — missing, unknown or malformed
@@ -137,53 +139,78 @@ function PushToTalk({ voice, micState, trustEvidence }: any) {
   // every clock tick. Depending on that identity made the unmount cleanup fire on ordinary
   // rerenders and stop a perfectly valid capture ~once a second. Hold the callbacks in refs
   // so release/cleanup identity is stable and only real events stop the mic.
-  const stopRef = useRef(voice && voice.stop);
-  stopRef.current = voice && voice.stop;
+  const voiceRef = useRef(voice);
+  voiceRef.current = voice;
+  const holdRef = useRef<null | 'pointer' | 'key'>(null);    // what holds the button down now
   const release = useCallback(() => {
-    setHeld((wasHeld) => { if (wasHeld && stopRef.current) stopRef.current(); return false; });
+    if (!holdRef.current) return;
+    holdRef.current = null; setHeld(false);
+    voiceRef.current?.finish?.();
   }, []);
-  // release outside the button still ends the turn
+  // Not a letting go: the recording is thrown away. After release that is still possible until
+  // the words have been asked (`discard`); a question already asked keeps its reply.
+  const cut = useCallback(() => {
+    if (!holdRef.current) { voiceRef.current?.discard?.(); return; }
+    holdRef.current = null; setHeld(false);
+    voiceRef.current?.stop?.();
+  }, []);
+  // release outside the button still ends the turn; a touch the browser took over does not send
   useEffect(() => {
     if (!held) return undefined;
     window.addEventListener('pointerup', release);
-    window.addEventListener('pointercancel', release);
-    return () => { window.removeEventListener('pointerup', release); window.removeEventListener('pointercancel', release); };
-  }, [held, release]);
+    window.addEventListener('pointercancel', cut);
+    return () => { window.removeEventListener('pointerup', release); window.removeEventListener('pointercancel', cut); };
+  }, [held, release, cut]);
   // permission lost mid-capture (mute, trust evidence expiry) → cut the mic immediately
-  useEffect(() => { if (held && blocked) release(); }, [held, blocked, release]);
+  useEffect(() => { if (blocked) cut(); }, [held, blocked, cut]);
   // unmount (Esc out of the wall, stage switch) must never leave the loop running.
-  // Empty deps + refs: this runs on a REAL unmount, never on a rerender.
-  const heldRef = useRef(held);
-  heldRef.current = held;
-  useEffect(() => () => { if (heldRef.current && stopRef.current) stopRef.current(); }, []);
-  const press = () => { if (blocked) return; setHeld(true); voice.start(); };
+  // Stable deps + refs: this runs on a REAL unmount, never on a rerender.
+  useEffect(() => cut, [cut]);
+  // While the last sentence waits for its answer a new one would be refused, so none is recorded.
+  const busy = !!(voice && voice.busy);
+  // A press then ends the reading of the reply, even of one still being written, and also in the
+  // silence before its next sentence. That opens no microphone, so it also works while the wall
+  // may not listen.
+  const cuttable = (blocked || busy) && !!voice && voice.reading === true && typeof voice.cancelSpeak === 'function';
+  const press = (by: 'pointer' | 'key') => {
+    if (holdRef.current) return;
+    if (cuttable) { voice.cancelSpeak(); return; }
+    if (blocked || busy) return;
+    holdRef.current = by; setHeld(true); voice.start({ hold: true });
+  };
   // keyboard hold/release — the control must be operable without a pointer
   const keyDown = (e: any) => {
     if (e.key !== ' ' && e.key !== 'Enter') return;
     e.preventDefault();
-    if (e.repeat || held) return;
-    press();
+    if (e.repeat) return;
+    press('key');
   };
   const keyUp = (e: any) => { if (e.key === ' ' || e.key === 'Enter') release(); };
-  const label = !trustEvidence ? 'trust status unavailable'
+  const label = cuttable ? 'press to silence'
+    : !trustEvidence ? 'trust status unavailable'
     : micState === 'off' ? 'mic muted'
     : micState !== 'on' ? 'mic state unknown'
     : !usable ? 'voice unavailable'
-    : held ? 'listening…'
+    : busy ? 'one moment…'
+    : held && voice.status === 'error' ? 'voice error'
+    : held ? (voice.micLive === false ? 'one moment…' : 'listening…')   // not before the mic is open
     : 'hold to talk';
   const lv = held ? Math.min(1, (Number(voice && voice.level) || 0) / 0.25) : 0;
   return (
     <button
-      className={'wl-ptt' + (held ? ' on' : '') + (blocked ? ' off' : '')}
-      onPointerDown={press}
+      className={'wl-ptt' + (held ? ' on' : '') + (blocked && !cuttable ? ' off' : '')}
+      onPointerDown={() => press('pointer')}
       onPointerUp={release}
       onKeyDown={keyDown}
       onKeyUp={keyUp}
-      disabled={blocked}
-      title={!trustEvidence ? 'no current trust status — the wall will not open the mic without it'
+      onBlur={() => { if (holdRef.current === 'key') cut(); }}   // the key-up will go elsewhere
+      onContextMenu={(e) => e.preventDefault()}                  // a long press is a hold, not a menu
+      disabled={blocked && !cuttable}
+      title={cuttable ? 'press to stop reading this reply aloud'
+        : !trustEvidence ? 'no current trust status — the wall will not open the mic without it'
         : micState === 'off' ? 'mic is muted — unmute Nerva to talk'
         : micState !== 'on' ? 'mic permission is not an explicit yes — the wall will not open it'
-        : usable ? 'hold to speak (or hold space)' : 'this browser cannot capture audio'}
+        : usable ? 'hold to speak (or hold space); let go to send' : 'this browser cannot capture audio'}
       style={held ? { boxShadow: `0 0 ${18 + lv * 40}px rgba(65,245,155,${0.3 + lv * 0.5})` } : undefined}
     >
       <span>{label}</span>
@@ -221,7 +248,9 @@ function SpokenLine({ voice }: any) {
   const transcript = voice && voice.transcript;
   return (
     <div className="wl-said">
-      {!shown
+      {voice && voice.error
+        ? <span className="wl-said-idle" role="status">{voice.error}</span>
+        : !shown
         ? <span className="wl-said-idle">transcript hidden · room mode</span>
         : transcript
           ? <><span className="wl-caret">▸</span> {transcript}</>
@@ -420,7 +449,7 @@ export function BriefingWall({
         <span className="wl-foot">MIC · {!trustEvidence || micState === null ? 'UNKNOWN'
           : micState === 'off' ? 'MUTED'
           : micState !== 'on' ? 'UNKNOWN'
-          : voice && voice.active ? 'OPEN' : 'IDLE'}</span>
+          : voice && voice.active && voice.micLive !== false ? 'OPEN' : 'IDLE'}</span>
         <span className="wl-foot wl-foot-mid">{energy.detail}</span>
         <span className="wl-foot">FIELD DRIVEN BY · {energy.source.toUpperCase()}</span>
       </div>

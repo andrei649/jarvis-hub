@@ -755,9 +755,10 @@ function App({ floating = false }: {
     board?: BoardSend & { onFinished: (ok: boolean) => void }, cloudHistory?: CloudHistoryPreview, cardSource?: WorkshopCardRef, allowWorkshopCloud = false) => new Promise<string>((resolve) => {
     const released = typeof origin === 'object' ? origin : null;
     const source = origin === 'voice' ? 'voice' : 'typed';
-    if (recipientSelected.current && recipientPrincipalAtChoice.current !== recipientPrincipal()) { clearRecipient({ reason: 'signin' }); resolve(''); return; }
-    if (!demo && (!recipientReady || (activeId !== 'jarvis' && !selectableChatAgents(agents, false).some(agent => agent.id === activeId)))) { resolve(''); return; }
-    if (turnBusy.current || (source==='voice' && (thinking || textTurns.current.size>0)) || (thinking && textTurns.current.size===0)) { resolve(''); return; }
+    const refuse = (why: string) => { if (source === 'voice') voiceRef.current?.refuse?.(why); resolve(''); };
+    if (recipientSelected.current && recipientPrincipalAtChoice.current !== recipientPrincipal()) { clearRecipient({ reason: 'signin' }); refuse('The sign-in changed, so what you said was not sent. Say it again.'); return; }
+    if (!demo && (!recipientReady || (activeId !== 'jarvis' && !selectableChatAgents(agents, false).some(agent => agent.id === activeId)))) { refuse('The chosen agent is not available right now, so what you said was not sent.'); return; }
+    if (turnBusy.current || (source==='voice' && (thinking || textTurns.current.size>0)) || (thinking && textTurns.current.size===0)) { refuse('Nerva is still working on another message, so what you said was not sent. Say it again when that answer is done.'); return; }
     // The turn is sent, typed or hands-free voice: it ends the line about a dropped change of
     // recipient (switchDropped, below). A turn refused above sends nothing and ends nothing.
     setSwitchDropped(null);
@@ -855,6 +856,7 @@ function App({ floating = false }: {
       ...(cloudHistory ? { cloud_history: cloudHistory } : {}),
       ...(requestedSession ? { session_id: requestedSession, expected_session_instance: requestedInstance } : {}) };
     const refusedSession = (replaced: boolean) => {
+      if (source === 'voice') voiceRef.current?.refuse?.('This chat was replaced or removed, so what you said was not sent. Open a chat and say it again.');
       reportReference(false);
       if (submission===lastTypedSubmit.current) lastTypedSubmit.current={text:'',at:0};
       if (released && samePrincipal()) {
@@ -1277,7 +1279,7 @@ function App({ floating = false }: {
   }, [activeId, demo, recipientReady, thinking, reconnectingTurns, submit, updateHeld]);
   // Hands-free voice loop: mic → local Whisper → runTurn → speak the reply, repeat.
   const voice = useVoice({ lang: voiceCfg.lang === 'auto' ? lang : voiceCfg.lang, mode: voiceCfg.mode, ttsSource: voiceCfg.tts, micMuted: trust.mic === 'off', barge: voiceCfg.barge === 'on', wakeWord: voiceCfg.wake === 'on', onTurn: (text:string)=>runTurn(text,'voice') });
-  useListeningIndicator(demo, voice.active);   // H222: the tray says when Nerva is listening
+  useListeningIndicator(demo, voice.active && voice.micLive !== false);   // H222: the tray says when Nerva is listening
   voiceRef.current = voice;
 
   // Leaving DEMO is a provenance boundary, not just a URL toggle. Clear every

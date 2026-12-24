@@ -41,6 +41,26 @@ mic (getUserMedia)
 
 Push-to-talk mode runs one pass of the same flow per mic tap.
 
+The briefing wall's **hold to talk** button (`m`, then `b`) is a real hold: it records while the button
+(or space) is down, through pauses, for up to a minute. Letting go closes the microphone and sends what
+was said once; the spoken reply plays to its end unless you press again. Letting go without having spoken
+sends nothing. Muting, losing the trust status or leaving the wall before the words have been asked throws
+the recording away. When Nerva is still working on another message, the wall says that your words were not
+sent instead of dropping them silently.
+
+What a press does during a reply:
+
+- **The answer is complete, only the reading is left:** the reading stops and Nerva listens to you.
+- **Nerva reads aloud but is still writing the answer:** the button says "press to silence". The press stops
+  the reading and does not record; the text still arrives in the chat, and the button listens again once the
+  answer is complete.
+- **Nerva has read a sentence and is silent before the next one** (it may be looking something up): the wall
+  says "thinking", and the button still says "press to silence". A press means the rest of this answer is not
+  read aloud; the text still arrives in the chat.
+- **Nerva is working and has not started to read:** the button says "one moment…" and a press does nothing.
+- **The microphone is muted or the trust status is missing:** once a reply has started to be read aloud, the button
+  says "press to silence" until its end, and only stops the reading.
+
 ### Backend endpoints (`agents/web.py`)
 
 | Endpoint | Purpose | Honest degradation |
@@ -68,17 +88,23 @@ Push-to-talk mode runs one pass of the same flow per mic tap.
 ### Frontend hook (`frontend/src/voice.ts`)
 
 `useVoice({ lang, mode, ttsSource, micMuted, barge, wakeWord, onTurn })` →
-`{ supported, wakeSupported, caps, status, error, transcript, level, active, start, stop, toggle, speak, cancelSpeak }`.
+`{ supported, wakeSupported, caps, status, error, transcript, level, active, micLive, busy, sounding, reading, start, stop, finish, discard, refuse, toggle, speak, cancelSpeak }`.
 
 - **Capture + VAD:** `getUserMedia({audio:{echoCancellation,noiseSuppression,autoGainControl}})`,
   an `AnalyserNode` computes mic RMS. `recordUtterance()` stops on trailing silence
   (`SILENCE_MS`), a hard cap (`MAX_UTTER_MS`), or no-speech timeout (`WAIT_SPEECH_MS`).
+- **Three ways to end:** `stop()` throws the recording away and cuts the reply; `finish()` closes the
+  microphone, sends the recording and ends the loop after its answer; `discard()` drops a finished
+  recording that has not reached `onTurn` yet. (`refuse(why)` is how `onTurn` says it did not take the words.) `start({ hold: true })` records until `finish()` or
+  `HOLD_MAX_MS`, and drops a recording whose level never reached `HOLD_SILENT_RMS`.
 - **STT call:** `transcribe()` POSTs the blob; treats `[silence]`/`[STT unavailable]` and 503 as
   "nothing said" / honest error, never text.
 - **Turn loop:** `loop()` = listen → `onTurn(text)` (the app's `runTurn`, which streams the chat
   reply and resolves the final text) → `speak(reply)` → repeat while `active`.
 - **TTS:** `speak()` honors `ttsSource`: `'server'` (cloned voice via `/tts`, falls back to local),
-  `'browser'` (fully-local `speechSynthesis`), `'off'` (silent). Cancellable (`cancelSpeak`).
+  `'browser'` (fully-local `speechSynthesis`), `'off'` (silent). `cancelSpeak()` cuts it at once,
+  also while the answer is still streaming. `sounding` is true only while a clip or the browser voice
+  plays; `reading` lasts from the first sound of a reply to its end or cut, silences included.
 - **Barge-in (opt-in, experimental):** when `barge` is on, a mic monitor runs during playback;
   sustained over-talk above `BARGE_RMS` for `BARGE_MS` cancels the reply so the loop captures the
   user. Default **off** — it depends on the mic's echo cancellation and needs on-device tuning.
