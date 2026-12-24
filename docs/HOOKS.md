@@ -50,6 +50,19 @@ Switching a hook off and removing it apply at once. Turning it back on is a new 
 add the new one with `--replaces <id>`: the old one keeps running until the new card is
 accepted.
 
+## Approving several hooks
+
+`nerva hooks review` goes through the hooks that wait, one after another, without opening the HUD. It
+prints each card whole (when the hook runs, the exact command, and every file with its size and sha256)
+and asks for that hook alone: accept, reject, defer, or Enter to leave it waiting. It needs a terminal
+with a person at it. Piped input approves nothing.
+
+Hermes also has `--accept-hooks`, which approves every hook nobody has seen. Nerva has no such switch on
+any command, and this is a decision (H021), not a gap: a hook is a program that runs on every matching
+event with the hub's rights, and blanket approval stays out of Nerva (H489). One answer per hook gives
+the same result for hooks you know, because an approved hook is not asked about again until its files
+change.
+
 ## Events
 
 | Event | Hermes name | Blocking | What `extra` carries |
@@ -177,6 +190,7 @@ and its receipt names the approval that allowed it.
 | `nerva hooks test <id> [--tool T] [--payload-file F]` | run one active hook once on a synthetic event, through the same gates and evaluation (audited as a test) |
 | `nerva hooks disable <id>` / `enable <id>` / `remove <id>` | switch off now / ask to turn on or re-approve changed files (a card) / delete now |
 | `nerva hooks doctor` | exits non-zero when a hook's files changed or hooks cannot run here |
+| `nerva hooks review` | show each hook that waits for approval and ask about it; exits non-zero while one still waits |
 
 HTTP: admin-only `GET /api/hooks`, `POST /api/hooks`, `POST /api/hooks/{id}/disable`,
 `POST /api/hooks/{id}/enable`, `POST /api/hooks/{id}/test`, `DELETE /api/hooks/{id}`; writes
@@ -187,5 +201,4 @@ must come from this origin as JSON.
 - Hermes's other events (context injection before a model call, `transform_*`, stream,
   sub-agent, kanban, gateway platform events, `pre_command`, `pre_verify`).
 - Rewriting a tool call's arguments (`modify`): refused by design for now.
-- `--accept-hooks`: there is no way to skip the card.
 - Python plugin hooks that veto or rewrite (H080): signed extensions still only observe.

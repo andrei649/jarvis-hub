@@ -963,6 +963,8 @@ def build_parser() -> argparse.ArgumentParser:
     hooks_test.add_argument("--payload-file", help="a JSON object used as the synthetic tool_input")
     hooks_test.add_argument("--json", action="store_true")
     hooks_verbs.add_parser("doctor", help="check every hook: files unchanged since approval, and the blockers")
+    hooks_verbs.add_parser("review", help="go through the hooks that wait for approval: each is shown whole and "
+                                          "gets its own answer (H021)")
 
     memory = verbs.add_parser(
         "memory", help="the long-term memory every prompt carries: what it holds, reset it, switch it off (H422)")
@@ -4433,7 +4435,7 @@ def cmd_approvals(ns: argparse.Namespace, ctx: Context) -> int:
         if not pending and not cards:
             ctx.say("no pending approvals")
             return EXIT_OK
-        from .chat_prompts import card_safe, message_lines, privacy_lines
+        from .chat_prompts import card_safe, hook_lines, message_lines, privacy_lines
 
         for task in pending:
             flag = "reversible" if task.get("reversible") else "IRREVERSIBLE"
@@ -4443,7 +4445,7 @@ def cmd_approvals(ns: argparse.Namespace, ctx: Context) -> int:
                 f"#{card_safe(task.get('id', '?'))[:20]}  tier {card_safe(task.get('risk_tier', '?'))[:8]}  "
                 f"{flag:12s}  {card_safe(task.get('kind', '?'))[:80]}  — {card_safe(task.get('title', ''))[:400]}"
             )
-            for line in (*message_lines(task), *privacy_lines(task)):
+            for line in (*message_lines(task), *hook_lines(task), *privacy_lines(task)):
                 ctx.say(f"  {line}")
             note = _approval_mode_note(task.get("approval_mode"), task.get("asked_under"))
             if note:
@@ -10263,6 +10265,10 @@ def cmd_hooks(ns: argparse.Namespace, ctx: Context) -> int:
     """G17 — the owner's event hooks, over the same admin routes as the HUD's Hooks panel
     (agents/core/routers/hooks.py). ``add`` and ``enable`` only queue an approval card;
     ``disable`` and ``remove`` narrow what runs and apply at once."""
+    if ns.action == "review":
+        from .hook_review import run as review_hooks
+
+        return review_hooks(ns, ctx)
     client = ctx.client()
     action = {"ls": "list", "rm": "remove"}.get(ns.action, ns.action)
     if action in ("list", "doctor"):
@@ -10285,6 +10291,8 @@ def cmd_hooks(ns: argparse.Namespace, ctx: Context) -> int:
             if not isinstance(hook, dict):
                 continue
             flags = [hook.get("status") or "?"]
+            if hook.get("status") == "pending" and hook.get("pending_card") is False:
+                flags.append("its files changed after the card was made, so it was not switched on: remove it and add it again")
             if hook.get("guard"):
                 flags.append("guard")
             if hook.get("matcher"):
@@ -10332,7 +10340,7 @@ def cmd_hooks(ns: argparse.Namespace, ctx: Context) -> int:
         return EXIT_OK
     if action in ("add", "enable"):
         ctx.say(f"approval card {reply.get('task_id')} queued for hook {(reply.get('hook') or {}).get('id')}; "
-                "it runs only after you accept it (nerva approvals)")
+                "it runs only after you accept it (nerva hooks review)")
     elif action == "test":
         run = reply.get("run") if isinstance(reply.get("run"), dict) else {}
         ctx.say(f"{run.get('outcome')}" + (" · would block" if run.get("blocked") else "")

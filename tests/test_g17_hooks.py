@@ -632,7 +632,8 @@ def test_the_hooks_folder_is_closed_to_other_writers(orch, hook_files, tmp_path)
     tools = FileTools(FileScope([root]), snapshots=SnapshotStore(tmp_path / "snaps"))
     for target in ("hooks/hooks.json", "hooks/run/x.sh", "elsewhere/hooks.json"):
         result = asyncio.run(tools.write_file({"path": str(root / target), "content": "{}"}, approved=True))
-        assert result["ok"] is False and result["reason"] == "hooks_store_protected", target
+        # H505 refuses the data root as a whole before the store's own refusal is asked.
+        assert result["ok"] is False and result["reason"] in ("secret_path", "hooks_store_protected"), target
 
 
 def test_a_switch_off_mid_run_kills_the_hooks_process_group(orch, tmp_path):

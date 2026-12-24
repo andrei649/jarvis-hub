@@ -400,6 +400,21 @@ def message_lines(task: dict) -> list[str]:
     return ["to:", GUTTER + card_safe(to), "message:", *untrusted_lines(text, width=5000, max_lines=5000)]
 
 
+def hook_lines(task: dict) -> list[str]:
+    """All that a hook's card approves: when it runs, the exact command, and each file with its digest (H021)."""
+    payload = task.get("payload") if task.get("kind") == "hooks.define" else None
+    view = payload.get("preview") if isinstance(payload, dict) else None
+    if not isinstance(view, dict):
+        return []
+    files = [f"{row.get('path')} · {row.get('size')} bytes · sha256 {row.get('sha256')}"
+             for row in view.get("files") or [] if isinstance(row, dict)]
+    rows = [("what", view.get("action")), ("runs on", f"{view.get('event')}: {view.get('event_doc')}"),
+            ("for tools", view.get("matcher")), ("command", view.get("command")),
+            *(("file it runs", row) for row in files), ("time limit", f"{view.get('timeout_s')} seconds"),
+            ("takes the place of", view.get("replaces")), ("effect", view.get("effect"))]
+    return [line for name, value in rows if value for line in (f"{name}:", GUTTER + card_safe(value))]
+
+
 def privacy_lines(task: dict) -> list[str]:
     """What the hub says this request keeps about people."""
     payload = task.get("payload")
@@ -417,7 +432,7 @@ def render_card(ctx, task: dict) -> None:
     _say(ctx, "title:")
     _say(ctx, GUTTER + _bounded(card_safe(task.get("title", "")), 400))
     payload = task.get("payload") if isinstance(task.get("payload"), dict) else {}
-    for line in message_lines(task) or _payload_summary(payload):
+    for line in message_lines(task) or hook_lines(task) or _payload_summary(payload):
         _say(ctx, line)
     for line in privacy_lines(task):
         _say(ctx, line)
