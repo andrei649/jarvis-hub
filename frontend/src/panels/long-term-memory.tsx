@@ -37,6 +37,7 @@ export const decidePath = (id: string) => `${PROPOSALS_PATH}/${encodeURIComponen
 export const HELD_REASONS: Record<string, string> = {
   write_approval: 'memory write approval is on',
   untrusted_content: 'the conversation read untrusted content, or was not watched from its start',
+  before_compression: 'it was read from older messages before they were compressed',
   captured_text: 'the text was captured, not written by you to Nerva',
   imported_memory: 'it was imported from another assistant\u2019s memory file',
   no_principal: 'the turn had no owner signed in',
@@ -57,7 +58,7 @@ const ORIGINS: Record<string, string> = {
   kg_api: 'knowledge graph edit', consolidate_api: 'consolidation', local_docs: 'folder indexing', drive_import: 'Drive import',
   archive_import: 'new message exports', vault_note: 'note for the vault', situation_awareness: 'situation awareness',
   daily_reflection: 'nightly reflection', turn_index: 'names mentioned in chat', passive_capture: 'captured text',
-  graph_seed: 'facts the hub adds at start', memory_import: 'memory import',
+  memory_facts: 'older messages of a long conversation', graph_seed: 'facts the hub adds at start', memory_import: 'memory import',
 };
 /* What the switch holds, and what it leaves alone (docs/memory-write-review.md, tests/test_h424). */
 export const COVERED = 'reviews, the nightly reflection, the memory tool, remember requests, graph edits, consolidation, '

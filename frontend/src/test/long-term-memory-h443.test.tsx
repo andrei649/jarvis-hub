@@ -53,6 +53,15 @@ beforeEach(() => {
 });
 
 describe('LongTermMemoryPanel — H443 held memory writes', () => {
+  it('H427 says that a held fact was read from older messages before they were compressed', async () => {
+    held = () => reply(200, { available: true, write_approval: false, decided: [], pending_ttl_days: 14,
+                              pending: [proposal({ origin: 'memory_facts', reason: 'before_compression', tainted: false })] });
+    render(<LongTermMemoryPanel />);
+    await waitFor(() => expect(screen.getByText('prefers green tea')).toBeTruthy());
+    expect(document.body.textContent).toContain('source: older messages of a long conversation');
+    expect(document.body.textContent).toContain('it was read from older messages before they were compressed');
+  });
+
   it('reads the held writes as the admin and shows each fact, its ring and why it waits', async () => {
     render(<LongTermMemoryPanel />);
     await waitFor(() => expect(screen.getByText('prefers green tea')).toBeTruthy());

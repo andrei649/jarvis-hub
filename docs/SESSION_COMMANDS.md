@@ -314,6 +314,38 @@ copy kept the summary out, and a `memory.precompress_checkpoint` record for each
 added turns. With the setting on, that record names `transcript_archive` under `verified`
 once the copy was read back. Neither record contains the text of a turn.
 
+#### Take the facts out of them first
+
+The copy keeps the words, but nothing learns from them. With `memory.compression_extract_facts`
+on (it ships off), a model on your own computer reads the older messages before they are
+summarised and lists the lasting facts in them. It is never a cloud model. The facts are not
+saved: they wait for you in **Long-Term Memory** and `/memory pending`, whatever the write
+approval switch says, marked as untrusted when the conversation is not
+[clean](memory-write-review.md#clean-conversations). Each message is read once, also across a
+restart. Text that reads like an instruction, or a fact longer than a memory entry may be, is
+left out and counted in the intent log (`memory.precompress_facts`).
+
+It needs living memory (`cognition.enabled`, `cognition.memory_enabled` and
+`memory.core_enabled`) and `memory.persist`. What happens when the facts could not be read,
+saved and read back from disk depends on `memory.compression_checkpoint_required`:
+
+- **Off:** your message does not wait. The model reads beside it, and a failure is only logged
+  and recorded.
+- **On:** the conversation stays uncompressed, and a note beside the reply gives the reason, for
+  example that the local model did not answer or that 50 changes already wait for you. When it
+  does not fit the model's window without a summary, the turn stops as described above. The
+  message that starts the reading waits for it at most `memory.compression_max_turn_hold_seconds`
+  (10 as shipped). When the model needs longer it keeps reading, and a later message is compressed
+  once it is done. `/compress` follows the same rule and changes nothing until then.
+
+While either setting is on, older replies are not rolled into the durable summary of
+`memory.compression_micro_compact`, and one made earlier is not used. A conversation in which
+only guests wrote is copied and never read for facts. When memory is forgotten, or the
+conversation deleted, while the model reads, what it finds from then on is not kept. Facts that
+already wait for you stay in the list when you delete their conversation, until you decide them.
+If the list is lost, or a decision is no longer among the 200 it keeps, messages that are still
+in the chat are read again when they are next about to be compressed.
+
 ## /sethome and /channels — where Nerva's own messages go
 
 ```

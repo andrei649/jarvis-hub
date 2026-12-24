@@ -209,6 +209,7 @@ def memory_disposition(scope: ReviewScope | None, *, write_approval: bool) -> tu
 STAGE_REASONS: dict[str, str] = {
     "write_approval": "memory write approval is on",
     "untrusted_content": "the conversation read untrusted content, or was not watched from its start",
+    "before_compression": "it was read from older messages before they were compressed",
     "captured_text": "the text was captured, not written by you to Nerva",
     "imported_memory": "it was imported from another assistant's memory file",
     "no_principal": "the turn had no owner signed in",

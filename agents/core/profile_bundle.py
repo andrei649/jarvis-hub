@@ -163,6 +163,7 @@ _PREFERENCES = frozenset().union(
                      "compression_max_tokens compression_max_attempts compression_preflight_timeout_seconds "
                      "compression_idle_after_seconds compression_micro_compact compression_micro_every_n_turns "
                      "compression_micro_defrag_threshold_tokens compression_checkpoint_required "
+                     "compression_extract_facts "
                      "compression_summarizer compression_keep_first compaction_soft compaction_hard "
                      "compaction_protect_last backup_keep compression_summary_max_tokens "
                      "compression_max_turn_hold_seconds compression_summary_idle_seconds recall_top_k "

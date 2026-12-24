@@ -728,6 +728,27 @@ async def _begin_project_context(orch) -> None:
         mark_turn_recall_tainted()
 
 
+def _fact_checkpoint(orch, archive):
+    """H427 — this hub's one reader of older messages for facts (``memory.precompress_facts``):
+    what it is still reading outlives the turn that asked."""
+    from .memory.precompress_facts import FactCheckpoint
+
+    provider = getattr(orch, "_facts_before_compaction", None)
+    if provider is None:
+        provider = orch._facts_before_compaction = FactCheckpoint(orch, archive)
+    provider.archive = archive
+    return provider
+
+
+def _checkpoint_comes_first(orch) -> bool:
+    """H427 — whether no message may leave the prompt before its checkpoint: the rolling view of
+    older replies (``memory.compression_micro_compact``) has none, so it is neither made nor used."""
+    from .memory.precompress import SETTING_REQUIRED
+    from .memory.precompress_facts import SETTING_EXTRACT
+
+    return any(orch.get_setting(name, False) is True for name in (SETTING_REQUIRED, SETTING_EXTRACT))
+
+
 def _precompress_checkpoint(orch, sid: str):
     """H427 — the checkpoint the compressor awaits before it evicts turns: every
     registered provider (the transcript archive by default) sees them first, and with
@@ -735,20 +756,41 @@ def _precompress_checkpoint(orch, sid: str):
     the transcript uncompressed. Landed means read back: only a provider whose
     ``verify_pre_compress`` found the evicted turns in its store counts (the archive reads
     its file again from disk). Audited in the signed intent log. With ``memory.persist``
-    off the archive writes nothing to disk, so a required checkpoint fails closed."""
-    from .memory import precompress
+    off the archive writes nothing to disk, so a required checkpoint fails closed.
+
+    ``memory.compression_extract_facts`` (off by default) adds the provider that has the
+    strict-local model read the turns for facts and holds them for the owner. It reads no
+    conversation in which only guests spoke (nothing is learned from those), and writes nothing
+    with ``memory.persist`` off: when required, that is a refusal like any other. A checkpoint that kept a required summary out says so beside the
+    reply."""
+    from .memory import precompress, precompress_facts
 
     registered = getattr(orch, "precompress_providers", None)
+    persist = orch.get_setting("memory.persist", True)
     if registered is not None:
         providers = list(registered)
     else:
-        providers = precompress.default_providers() if orch.get_setting("memory.persist", True) else []
+        providers = precompress.default_providers() if persist else []
     required = orch.get_setting(precompress.SETTING_REQUIRED, False) is True
+    extract = orch.get_setting(precompress_facts.SETTING_EXTRACT, False) is True and bool(persist or required)
     audit = getattr(orch, "action_audit", None)
 
     async def _checkpoint(evicted, transcript):
-        await precompress.run_checkpoint(providers, evicted, transcript, required=required,
-                                         session_id=sid, audit=audit, verified_only=True)
+        asked = providers
+        if extract and not await asyncio.to_thread(
+                session_access.strangers_only, getattr(orch, "checkpoints", None), sid):
+            archive = next((p for p in providers if isinstance(p, precompress.TranscriptArchive)), None)
+            asked = [*providers, _fact_checkpoint(orch, archive or precompress.TranscriptArchive())]
+        try:
+            await precompress.run_checkpoint(asked, evicted, transcript, required=required,
+                                             session_id=sid, audit=audit, verified_only=True)
+        except precompress.CheckpointAborted as exc:
+            if orch.get_setting("memory.compaction_notices", True) is not False:
+                from .turn_notices import record_turn_notice
+                record_turn_notice("compaction_checkpoint", "This conversation was not compressed, because its "
+                                   "older messages could not be kept first: "
+                                   f"{exc.why or 'the copy failed or could not be read back'}.")
+            raise
 
     return _checkpoint
 
@@ -7162,7 +7204,7 @@ class Orchestrator:
         if (self.get_setting("memory.context_compression", False) is not True
                 or self.get_setting("memory.compression_micro_compact", False) is not True
                 or self.get_setting("memory.context_engine", "summary") != "summary"        # H434: nothing would read it
-                or self.get_setting("memory.compression_checkpoint_required", False) is True
+                or _checkpoint_comes_first(self)
                 or not getattr(getattr(self.memory, "conversation", None), "persist", False)
                 or not isinstance(reply, str) or not reply.strip()
                 or (responder_id is not None and is_failed_turn_reply(responder_id, reply))):
@@ -7909,7 +7951,8 @@ class Orchestrator:
 
         engine = context_engines.chosen(self)            # H434: read for each request
         summarises = engine == context_engines.DEFAULT
-        micro_enabled = summarises and self.get_setting("memory.compression_micro_compact", False) is True
+        micro_enabled = (summarises and self.get_setting("memory.compression_micro_compact", False) is True
+                         and not _checkpoint_comes_first(self))
         micro = None
         if micro_enabled and manager is not None and callable(getattr(manager, "load_micro_view", None)):
             micro = await asyncio.to_thread(manager.load_micro_view, sid)
@@ -9233,6 +9276,9 @@ class Orchestrator:
         summary_holds = getattr(self, "_summary_holds", None)
         if summary_holds is not None:
             await summary_holds.aclose(TASK_CANCEL_BUDGET)   # H674: deferred summaries
+        fact_checkpoint = getattr(self, "_facts_before_compaction", None)
+        if fact_checkpoint is not None:
+            await fact_checkpoint.aclose(TASK_CANCEL_BUDGET)   # H427: older messages being read
         router = getattr(self, "llm_router", None)
         if router is not None:
             await bounded(router.aclose(), CLOSE_STEP_BUDGET, "LLM router close")

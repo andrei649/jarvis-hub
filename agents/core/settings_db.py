@@ -459,6 +459,7 @@ DEFAULTS: list[dict[str, Any]] = [
     dict(category="memory",  key="compression_micro_defrag_threshold_tokens", value=2000, label="Rolling summary defragmentation threshold (tokens)", kind="number"),
     # H427: fail closed when the pre-compression checkpoint did not land (Hermes compression.checkpoint_required).
     dict(category="memory",  key="compression_checkpoint_required", value=False, label="Keep the transcript uncompressed unless its evicted turns were archived", kind="toggle"),
+    dict(category="memory",  key="compression_extract_facts", value=False,       label="Before older messages are compressed, have the local model read them for lasting facts (each waits for approval; needs living memory). With the setting above on, nothing is compressed until that is done", kind="toggle"),
     dict(category="memory",  key="compression_summarizer", value=False,           label="Model-written summaries of older turns (local model, or the cloud chosen in the Model Panel)", kind="toggle"),
     dict(category="memory",  key="compression_keep_first", value=0,               label="Protect first N turns from compression", kind="number"),
     # Two-tier compaction. Fractions of the MODEL's own window rather than a

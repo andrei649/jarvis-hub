@@ -41,6 +41,7 @@ def hub(tmp_path, monkeypatch):
     cp = CheckpointManager(str(tmp_path / "cp.db"))
     cp.initialize()
     orch = Orchestrator.__new__(Orchestrator)
+    orch._runtime_settings = {}
     orch.checkpoints = cp
     restart(orch)
     orch.memory.conversation.max_turns = WINDOW

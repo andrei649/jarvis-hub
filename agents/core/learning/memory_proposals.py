@@ -1126,9 +1126,22 @@ class MemoryProposalStore(JsonStore):
                     "dropped_at_cap": self._dropped, "clean_sessions": len(self._clean),
                     "revoked_sessions": len(self._revoked)}
 
-    def is_full(self) -> bool:
+    def is_full(self, *, tainted: bool = False) -> bool:
         with self._lock:
-            return self._no_room("", False)
+            return self._no_room("", tainted)
+
+    def on_disk(self) -> dict[str, dict]:
+        """The proposals in the ledger's file as it is now, by id: what a restart would find,
+        whatever this store holds in memory. A file that is not there holds none; one that cannot
+        be read raises. Changes nothing. Blocking."""
+        if self.path is None or not self.path.exists():
+            return {}
+        from ..security.store_seal import open_text
+
+        raw = json.loads(open_text(self.path.read_text(encoding="utf-8")))
+        items = raw.get("proposals") if isinstance(raw, dict) else None
+        return {str(key): rec for key, rec in (items.items() if isinstance(items, dict) else ())
+                if isinstance(rec, dict) and isinstance(rec.get("operations"), list)}
 
     def _no_room(self, origin: str, tainted: bool, *, per_writer: bool = False) -> bool:
         """Whether one more proposal may not wait: the list is full, what came from outside
@@ -1458,6 +1471,7 @@ def card_summary(rec: dict) -> str:
            "kg_api": "Knowledge graph API", "consolidate_api": "Memory consolidation",
            "local_docs": "Folder indexing", "drive_import": "Drive import",
            "archive_import": "Message archive import", "vault_note": "Vault note",
+           "memory_facts": "Compressing a long conversation",
            held_writes.SEED_ORIGIN: "Start-up facts",
            held_writes.TURN_ORIGIN: "Conversation indexing",
            held_writes.SITUATION_ORIGIN: "Situation awareness",

@@ -2420,18 +2420,26 @@ erased on request before you accept it. Without a request a copy still goes when
 deletes were made (`NERVA_SESSION_BACKUP_KEEP`), as before. Nothing is left for you here. `system.uninstall` still has no
 approval card of its own.
 
-### P30.2 — H427: what should a pre-compression checkpoint extract into memory?
+### P30.2 — H427: are facts that wait for your approval the right way to keep what compression removes?
 
-Compaction now fails closed when a required checkpoint does not land, but the only shipped
-checkpoint is a raw per-session copy of the evicted turns (`TranscriptArchive`). The row asks
-for a provider that extracts those turns into memory (episodes, consolidation or
-LivingMemory), or an interlock that checks per-turn extraction landed — the way Hermes lets
-the model save what matters before compressing. Episodes E3.0 never copies source payloads
-automatically, and LivingMemory turn records are content-free digests, so writing turn
-content into either is a design change. Options: (a) a model-driven "save what matters"
-pass over the evicted turns through the H314 memory tool (audited, undoable, refused on a
-tainted turn); (b) an interlock over the LivingMemory digests only; (c) keep the raw archive
-and add a read path from recall / `session_search`.
+Built on 2026-12-24 and off as shipped: with `memory.compression_extract_facts` on, a model on
+your own computer reads the older messages of a long conversation before they are summarised.
+The facts it finds wait for you in **Long-Term Memory**. With
+`memory.compression_checkpoint_required` on as well, nothing is summarised until those facts are
+saved and read back ([how it works](SESSION_COMMANDS.md#take-the-facts-out-of-them-first)).
+No message text goes into episodes or LivingMemory by itself, so the rules there did not change.
+
+Answer with one of these:
+
+- **(a) Yes, facts that wait for me.** Nothing more has to be built. To use it, turn on
+  `cognition.enabled`, `memory.context_compression`, `memory.compression_extract_facts` and
+  `memory.compression_checkpoint_required` in Settings. Say also whether it should be on as
+  shipped. The price: a local model that is down keeps a long conversation uncompressed, and one
+  that no longer fits the model's window stops until the model answers.
+- **(b) Yes, and write facts from clean conversations without asking**, as the background review
+  does while memory write approval is off. This is a small change to the same code.
+- **(c) No extraction.** The setting stays off and the private copy of the messages is all that is
+  required before a summary. The messages also stay in the conversation, where search finds them.
 
 ## P31 — H464: three decisions before "park a run" can count as equivalent (H464b, 2026-09-28)
 

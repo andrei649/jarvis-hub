@@ -390,7 +390,8 @@ def _split_for_compress(users: list[int], keep: int) -> int:
     return users[-keep] if len(users) > keep else 0
 
 
-async def _prepare_compress(orch, turns: list[dict], users: list[int], change: SessionChange) -> Prepared:
+async def _prepare_compress(orch, source: str, turns: list[dict], users: list[int],
+                            change: SessionChange) -> Prepared:
     from .context_compressor import ContextCompressor
 
     cut = _split_for_compress(users, change.count)
@@ -411,10 +412,18 @@ async def _prepare_compress(orch, turns: list[dict], users: list[int], change: S
     # Strictly local or nothing: the summariser reads the raw conversation, and with no
     # local model the compressor falls back to its own digest.
     make = build() if callable(build) else None
+    from .orchestrator import _checkpoint_comes_first, _precompress_checkpoint
+
+    checkpoint = _precompress_checkpoint(orch, source) if _checkpoint_comes_first(orch) else None    # H427
     result = await ContextCompressor(
         summarizer=note(make) if make is not None else None, max_tokens=0,
         keep_recent=len(turns) - cut, structured=make is not None, untrusted_history=True,
+        checkpoint=checkpoint,
     ).compress(turns)
+    if result.get("checkpoint_aborted"):
+        why = str(result["checkpoint_aborted"]).split(": ", 1)[-1].rstrip(".")
+        raise ChangeRefused("The older messages have to be kept before they are summarised, and that did not "
+                            f"work: {why}. {_UNCHANGED}")
     if not result["compressed"]:
         raise ChangeRefused(f"A summary would be no shorter than the messages it replaces. {_UNCHANGED}")
     how = "the local model" if answered else "a fixed digest, because no local model answered"
@@ -467,7 +476,7 @@ async def prepare(orch, source: str, change: SessionChange) -> Prepared:
     elif change.kind == "retry":
         prepared = _prepare_retry(orch, source, turns, users)
     else:
-        prepared = await _prepare_compress(orch, turns, users, change)
+        prepared = await _prepare_compress(orch, source, turns, users, change)
     earlier = await asyncio.to_thread(_not_loaded, orch, source, turns)
     if earlier:
         prepared.lead += (f" The {_count(earlier, 'oldest message')} of this long conversation "
