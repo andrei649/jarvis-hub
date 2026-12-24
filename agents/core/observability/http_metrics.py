@@ -107,6 +107,11 @@ class HTTPMetrics:
                 if m == method.upper() and r == route
             )
 
+    def routes(self) -> set[tuple[str, str]]:
+        """Every (method, route) that was asked for since the start."""
+        with self._lock:
+            return {(method, route) for method, route, _status in self._count}
+
     def quantile(self, method: str, route: str, q: float) -> float | None:
         """Latency quantile (seconds) for a (method, route), or None if no samples."""
         with self._lock:

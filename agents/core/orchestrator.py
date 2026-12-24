@@ -8951,6 +8951,10 @@ class Orchestrator:
         from agents.core.lifecycle_budget import CLOSE_STEP_BUDGET, TASK_CANCEL_BUDGET, bounded, wait_task
 
         await bounded(self._flush_checkpoint(), CLOSE_STEP_BUDGET, "checkpoint flush")
+        # H459: whoever starts the hub for its next job is told the time once more.
+        wake = getattr(getattr(self, "jobs", None), "wake", None)
+        if wake is not None:
+            await bounded(asyncio.to_thread(wake.settle, stopping=True), CLOSE_STEP_BUDGET, "wake-up for the next job")
         cache_tasks = getattr(self, "_cache_tasks", None)
         if cache_tasks:
             for task in tuple(cache_tasks):

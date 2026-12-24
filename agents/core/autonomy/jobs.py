@@ -107,6 +107,7 @@ GOAL_CARD_ONLY = ("a goal repeats as its card says: propose it with an `every:` 
 MAX_HELD_PER_JOB = 20
 HELD_FLUSH_MINUTES = 5
 HELD_FLUSH_JOB_ID = "jobs-held-flush"
+WAKE_EVERY_S = 20
 QUIET_START_SETTING = "ambient.quiet_hours_start"
 QUIET_END_SETTING = "ambient.quiet_hours_end"
 DEFAULT_QUIET_START = 22
@@ -1860,6 +1861,12 @@ class JobRunner:
         self._recovery_scan = "not_run"
         self._recovery_checked_at = None
         self._recovery_failures = 0
+        from agents.core.paths import data_root
+
+        from .jobs_wake import JobsWake
+        #: H459: who starts the hub for its next job once it is not running (the setting ``jobs.wake``).
+        self.wake = JobsWake(self, chosen=lambda: getattr(orch, "get_setting", lambda _key, default: default)("jobs.wake", "off"),
+                             root=data_root())
 
     def recovery_report(self) -> dict:
         recent, more = self.store.catch_up_report()
@@ -1945,6 +1952,13 @@ class JobRunner:
             misfire_grace_time=300,
         )
         return True
+
+    def watch_wake(self) -> None:
+        """Keep the trigger outside the hub set to the next job: now, and again every :data:`WAKE_EVERY_S`."""
+        sched = self._scheduler()
+        if sched is not None:
+            sched.add_job(self.wake.settle, "interval", seconds=WAKE_EVERY_S, id="jobs-wake", replace_existing=True,
+                          next_run_time=datetime.now(UTC), misfire_grace_time=None)
 
     def unregister(self, job_id: str) -> None:
         sched = self._scheduler()
@@ -2033,6 +2047,7 @@ class JobRunner:
             "timezone": str(zone),
             "registered": sorted(registered),
             "next_runs": next_runs,
+            "wake": self.wake.status(),
             "jobs": len(jobs),
             "runnable": sum(1 for job in jobs if job.runnable),
             "paused": sum(1 for job in jobs if job.paused_reason),

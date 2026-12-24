@@ -1,0 +1,54 @@
+"""H459: the timer of this very operating system starts the hub for a job, after the hub was killed.
+
+The test sets ``jobs.wake`` to ``computer``, kills the hub and does nothing but look: systemd, launchd or the Task
+Scheduler has to run the job. It writes a user timer into the real home folder, so it runs only on a throw-away
+machine: ``.github/workflows/h459-timer-native.yml``.
+"""
+from __future__ import annotations
+
+import os
+import time
+from datetime import datetime, timedelta
+from pathlib import Path
+
+import pytest
+
+from agents.core.autonomy.jobs_wake import _computer
+from agents.core.install_identity import hub_lock_taken
+from tests.support.rehearsal_hub import rehearsal
+from tests.test_h459_off_process_firing import choose, in_two_minutes, record, runs, until
+
+pytestmark = [
+    pytest.mark.timeout(480),
+    pytest.mark.skipif(os.environ.get("NERVA_TIMER_NATIVE") != "1",
+                       reason="sets a timer of the real user (.github/workflows/h459-timer-native.yml)"),
+]
+
+
+def test_the_operating_systems_timer_starts_the_hub_for_its_job(tmp_path):
+    with rehearsal(tmp_path, seconds=440) as hub:
+        hub._home = Path.home()                     # the timer service reads the real user's folder
+        hub.start()
+        timer = _computer(hub.data)
+        try:
+            choose(hub, "computer")
+            _job, due = in_two_minutes(hub)
+            until(lambda: (found := record(hub)) and datetime.fromisoformat(found["at"]) < due, 40)
+            told = hub.json("GET", "/api/jobs")["scheduler"]["wake"]
+            assert (told["trigger"], told["problem"]) == ("computer", ""), told
+            hub.kill()
+            assert not hub_lock_taken(hub.data) and runs(hub) == []
+
+            until(lambda: hub_lock_taken(hub.data), 200)                    # nobody here started it
+            until(lambda: not hub_lock_taken(hub.data), 240)                # and it ended by itself
+            ((status, at),) = runs(hub)
+            assert status == "ok" and timedelta(0) <= at - due < timedelta(seconds=90), (at, due)
+            assert datetime.fromisoformat(record(hub)["at"]) > due + timedelta(hours=20)
+            time.sleep(5)
+            assert len(runs(hub)) == 1
+
+            hub.start()
+            choose(hub, "off")
+            until(lambda: record(hub) is None, 40)
+        finally:
+            timer.disarm()

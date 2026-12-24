@@ -786,6 +786,10 @@ def run_server(server) -> None:
     path = _restart_path()
     if path is not None:
         hub_restart.install(lambda: setattr(server, "should_exit", True))
+    from agents.core import hub_idle
+
+    if hub_idle.SWITCH in sys.argv[1:]:       # H459: started for the scheduled jobs, by `nerva jobs wake`
+        hub_idle.install(lambda: setattr(server, "should_exit", True))
     try:
         server.run()
     except SystemExit:   # uvicorn leaves by itself, with its own status, when a start fails

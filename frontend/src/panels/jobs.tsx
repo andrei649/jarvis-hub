@@ -221,6 +221,13 @@ function SchedulerDiagnostics({scheduler, jobs, ro, error, loading, reload}: {
     if (row.reason === 'boot_limit') return label('missed: startup recovery limit', 'ratată: limita de recuperare la pornire');
     return label('missed', 'ratată');
   };
+  const wake = scheduler.wake;
+  const wakes = !wake ? '' : wake.problem ? `${label('nothing starts it for its next job', 'nimic nu îl pornește pentru sarcina următoare')}. ${wake.problem}`
+    : wake.trigger === 'off' ? label('its jobs wait until you start it. Set jobs.wake in Settings to have it started',
+      'sarcinile așteaptă până îl pornești. Alege jobs.wake în Setări ca să fie pornit')
+    : `${wake.trigger === 'computer' ? label('this computer’s own timer starts it for the next job', 'temporizatorul acestui calculator îl pornește pentru sarcina următoare')
+      : wake.trigger === 'file' ? label('another scheduler starts it, from jobs/wake.json', 'alt planificator îl pornește, după jobs/wake.json')
+      : wake.trigger} · ${wake.at || label('no job is due', 'nicio sarcină programată')}`;
   const recent = [...arr(recovery, 'recent')].sort((a, b) => String(b.slot).localeCompare(String(a.slot)));
   const renderRow = (row: any, index: number) => {
     const job = jobs.find(item => String(item.id) === String(row.job_id));
@@ -248,6 +255,7 @@ function SchedulerDiagnostics({scheduler, jobs, ro, error, loading, reload}: {
         ? <time dateTime={pulse.last_at}>{pulse.last_at}</time> : label('none recorded', 'niciunul înregistrat')}
       {pulse.age_s != null ? ` · ${pulse.age_s}s` : ''}
       {pulse.pid != null ? ` · PID ${pulse.pid}` : ''}</Note>
+    {wakes && <Note c={wake.problem ? 'var(--amber)' : undefined}>{label('When the hub is not running', 'Când hub-ul nu rulează')}: {wakes}</Note>}
     {owner && <Note c={owner.expected || (owner.state === 'this_process' && owner.recorded !== false) ? undefined : 'var(--amber)'}>
       {label('Scheduler owner', 'Procesul planificatorului')}: {ownerState}
       {owner.pid != null && <> · {owner.state === 'unowned' ? label('last owner ', 'ultimul proces ') : ''}PID {owner.pid}

@@ -379,7 +379,26 @@ The slot and its queue entry or skipped-run record now commit together. If that
 write is interrupted, the next startup can reconsider the slot. This does not
 repair claims left by older versions or guarantee an external recipient received
 a message. For uncertain sends, [review delivery](#recover-one-text-delivery).
-The local scheduler still needs a running hub to fire on time.
+The local scheduler still needs a running hub to fire on time. Something outside
+it can [start the hub for the next job](#have-the-hub-started-for-its-jobs).
+
+## Have the hub started for its jobs
+
+A hub that is not running fires nothing. With the setting `jobs.wake` (**Settings → jobs**, or `nerva config set jobs.wake computer`) something outside it starts it a minute and a half before its next job:
+
+| Choice | What starts the hub |
+| --- | --- |
+| `off` | Nothing. What came due is [caught up](#recover-after-downtime) when you start it. This is the default. |
+| `computer` | The timer of the operating system. It is set again each time the next job changes, and it survives a crash of the hub and a restart of the computer. |
+| `file` | Another scheduler of yours, such as a cron or a home automation. The hub writes `jobs/wake.json` in its data folder, with the time (`at`, UTC), the `command` and the `folder` to run it in. |
+
+- **Linux** uses a systemd user timer. Your units run while you are logged in, or always after `loginctl enable-linger`. A time that passed while the computer was off is made up for at its next start.
+- **macOS** uses a launch agent. A Mac that slept runs it when it wakes, one that was off when you log in.
+- **Windows** uses a task of the Task Scheduler, while you are logged in. The task wakes the computer from sleep.
+
+The hub that is started this way is a whole one. Its own scheduler fires the job on time with every check it always has, so approvals, the emergency stop, pauses, repeat limits and quiet hours apply. It ends by itself about twenty seconds after its last work, and says first when the next job is due. If you open it meanwhile, it stays until you stop it. An approval that you give on Telegram while no hub runs is taken at the next start.
+
+Two hubs never run on one data folder: a timer that finds one running does nothing. `nerva jobs wake --now` starts such a hub by hand. The Jobs page and `nerva jobs doctor` say when it is due, or why the timer could not be set.
 
 ## Find an older run
 

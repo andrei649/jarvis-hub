@@ -145,7 +145,7 @@ A folder that belongs to another user has a diff once you add it to `safe.direct
   folder, a tool on the hub's `PATH`, a project file you open yourself.
 - Programs whose command the agent does not write are not held: voice programs, a password manager's
   command, the Second Brain's copilot and vault builder, service restarts and local model servers,
-  media tools (`ffmpeg`, Blender), the Docker command line, the hub's own update, the SSH connection to
+  media tools (`ffmpeg`, Blender), the Docker command line, the hub's own update, the computer's timer that wakes the hub, the SSH connection to
   another hub of yours, and an application the desktop pilot opens. The pilot's own browser is checked request by request.
 - A command, script or language server that started before you restricted anything keeps the
   network it has until it ends. The Hermes worker keeps it until it is ended, at most a minute.

@@ -1249,6 +1249,10 @@ def build_parser() -> argparse.ArgumentParser:
                             ("tick", "run one scheduler pass now")):
         sub = jobs_verbs.add_parser(verb, help=help_text)
         sub.add_argument("--json", action="store_true")
+    wake = jobs_verbs.add_parser("wake", help="start the hub for the job that is due, and let it end when the jobs are done "
+                                              "(what the setting jobs.wake has the computer run)")
+    wake.add_argument("--file", default="", help="the wake.json to go by (default: this data folder's)")
+    wake.add_argument("--now", action="store_true", help="also when nothing is due yet")
     incidents = jobs_verbs.add_parser("incidents", help="list or acknowledge durable job failures")
     incidents.add_argument("operation", nargs="?", choices=("list", "ack"), default="list")
     incidents.add_argument("incident_id", nargs="?", type=int)
@@ -8147,6 +8151,10 @@ def _job_cli_options(ns):
 
 
 def cmd_jobs(ns: argparse.Namespace, ctx: Context) -> int:
+    if ns.action == "wake":
+        from .jobs_wake_cmd import run as wake_the_hub
+
+        return wake_the_hub(ns, ctx)
     client = ctx.client()
     def machine(payload: Any) -> None:
         ctx.out.write(json.dumps(payload, indent=2, ensure_ascii=True, default=str) + "\n")

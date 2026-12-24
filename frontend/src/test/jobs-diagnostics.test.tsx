@@ -181,3 +181,18 @@ it('preserves the older scheduler warning when the pulse fields are absent', asy
   expect(screen.getByText(/scheduler not running/)).toBeTruthy();
   expect(screen.queryByRole('region', {name: 'Scheduler diagnostics'})).toBeNull();
 });
+
+it.each([
+  [{trigger: 'off', at: null, problem: ''}, 'When the hub is not running: its jobs wait until you start it. Set jobs.wake in Settings to have it started', false],
+  [{trigger: 'computer', at: '2026-12-28T06:58:30+00:00', problem: ''},
+    'When the hub is not running: this computer’s own timer starts it for the next job · 2026-12-28T06:58:30+00:00', false],
+  [{trigger: 'file', at: null, problem: ''}, 'When the hub is not running: another scheduler starts it, from jobs/wake.json · no job is due', false],
+  [{trigger: 'computer', at: null, problem: 'this computer has no systemd'},
+    'When the hub is not running: nothing starts it for its next job. this computer has no systemd', true],
+])('says what starts the hub while it is not running: %o', async (wake, text, warns) => {
+  fetchJobs([{jobs: [job], scheduler: {alive: true, pulse, wake, recovery: {...recovery, recent: []}}}]);
+  render(<JobsPanel />);
+  const line = await screen.findByText(/When the hub is not running/);
+  expect(line.textContent).toBe(text);
+  expect(line.getAttribute('style') || '').toMatch(warns ? /amber/ : /^(?!.*amber)/);
+});

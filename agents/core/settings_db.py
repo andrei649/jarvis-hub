@@ -537,6 +537,8 @@ DEFAULTS: list[dict[str, Any]] = [
     dict(category="learning", key="curator_purge_days", value=0, label="Minimum archive age for explicit owner-approved curator purge (days, 0 = disabled; never automatic)", kind="number"),
     # Owner-authored media reminders: one deadline for the complete delivery.
     dict(category="jobs", key="media_send_timeout_seconds", value=300, label="Scheduled media total delivery deadline (1–300 seconds)", kind="number"),
+    # H459: who starts the hub when a job is due and it is not running.
+    dict(category="jobs", key="wake", value="off", label="Start the hub for its next scheduled job when it is not running: off, computer (the operating system's own timer) or file (another scheduler reads jobs/wake.json)", kind="select", opts=["off", "computer", "file"]),
     # H288 (Hermes HERMES_CRON_TIMEOUT): one wall clock for a whole plain cron run.
     dict(category="jobs", key="run_timeout_seconds", value=900, label="Scheduled job run deadline, delivery included (0 = unbounded, 1–86400 seconds)", kind="number"),
     # channels

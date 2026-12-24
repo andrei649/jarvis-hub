@@ -968,6 +968,7 @@ NOT_MEMORY = {
     "agents/core/memory/providers.py: row['owes']",                       # the deletions a service still owes
     "agents/core/acquisition/research.py: self.store",
     "agents/core/ambient/memory.py: decay",                                # asks whether it can add
+    "agents/core/autonomy/jobs_wake.py: self",                             # writes a timer's file (H459)
     "agents/core/ambient/memory.py: kg",                                   # and add_fact
     "agents/core/learning/evolution.py: store",
     "agents/core/routers/migration.py: log",                               # the audit log

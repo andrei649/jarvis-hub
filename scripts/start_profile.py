@@ -33,7 +33,7 @@ def profile_environment(profile: Path) -> dict[str, str]:
 
 
 def launch(profile: Path, *, port: int | None = None, safe_mode: bool = False,
-           check: bool = False, out=None) -> int:
+           check: bool = False, until_idle: bool = False, out=None) -> int:
     env = profile_environment(profile)
     if port is not None:
         env["JARVIS_PORT"] = str(port)
@@ -49,6 +49,8 @@ def launch(profile: Path, *, port: int | None = None, safe_mode: bool = False,
     command = [sys.executable, "-s", str(ROOT / "serve.py")]
     if safe_mode:
         command.append("--safe-mode")
+    if until_idle:
+        command.append("--until-idle")
     if os.name != "nt":
         os.chdir(ROOT)
         os.execve(sys.executable, command, env)  # nosec B606  # Current interpreter with fixed checkout argv.
@@ -66,10 +68,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("profile", type=Path, help="absolute path to <installation>-profiles/<name>")
     parser.add_argument("--check", action="store_true", help="show the selected checkout and profile, then exit")
     parser.add_argument("--safe-mode", action="store_true", help="use the hub's recovery mode")
+    parser.add_argument("--until-idle", action="store_true",
+                        help="end the hub once its scheduled jobs are done and nobody uses it (`nerva jobs wake`)")
     parser.add_argument("--port", type=valid_port, help="override the profile's loopback port")
     args = parser.parse_args(argv)
     try:
-        return launch(args.profile, port=args.port, safe_mode=args.safe_mode, check=args.check)
+        return launch(args.profile, port=args.port, safe_mode=args.safe_mode, check=args.check, until_idle=args.until_idle)
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
 

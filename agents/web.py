@@ -946,6 +946,8 @@ async def lifespan(application: FastAPI):
     from agents.core.kernel import dogfood
     kernel_evidence = asyncio.create_task(dogfood.watch(), name="kernel-evidence")
     secret_watch = secret_hub.follow(lambda: orch)
+    from agents.core import hub_idle
+    until_idle = asyncio.create_task(hub_idle.watch(orch), name="until-idle") if hub_idle.wanted() else None
     # H283: systemd's READY/STOPPING are not sent from here — uvicorn binds the port
     # only after this startup returns; serve.py's NotifyingServer sends them.
     # H563: A2A's own port (JARVIS_A2A_PORT), beside the hub's; nothing opens without it.
@@ -957,6 +959,9 @@ async def lifespan(application: FastAPI):
             yield
             # Record clean shutdown before even the endpoint file cleanup can block.
             resource_pressure.monitor().stop()
+    if until_idle is not None:
+        until_idle.cancel()
+        await asyncio.wait({until_idle})
     from agents.core import chat_reconnect
     await chat_reconnect.cancel()
     vault_stop.set()

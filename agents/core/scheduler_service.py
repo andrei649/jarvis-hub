@@ -69,6 +69,7 @@ class SchedulerService:
         try:
             registered = runner.register_all()
             logger.info("Owner jobs registered: %d", registered)
+            runner.watch_wake()
         except Exception as e:
             logger.warning(f"Failed to register owner jobs: {e}")
 

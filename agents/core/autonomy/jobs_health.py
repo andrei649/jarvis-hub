@@ -262,6 +262,8 @@ def inspect_jobs(runner) -> dict:
     elif owner["state"] == "unverified" or (owner["state"] == "this_process" and not owner["recorded"]):
         problem(None, "scheduler_owner_unverified",
                 "The scheduler lock or its owner record could not be used. Check the data folder")
+    if runner.wake.problem:
+        problem(None, "wake_not_set", f"Nothing outside the hub will start it for its next job: {runner.wake.problem}")
     scan = f"recovery_{evidence['recovery']['scan']}"
     if scan in {"recovery_failed", "recovery_incomplete", "recovery_unavailable", "recovery_skipped"}:
         problem(None, scan, "Check missed slots and request history before repeating work")
