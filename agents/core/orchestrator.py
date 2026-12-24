@@ -7610,10 +7610,11 @@ class Orchestrator:
 
     async def _history_for_prompt(self, last_n: int, *, staged=False, **how):
         """:meth:`_open_history_for_prompt`, without a conversation this turn must not read. Asked again
-        after the read: a conversation leaves the clean list before the words that taint it are stored."""
+        after the read: a conversation leaves the clean list before the words that taint it are stored.
+        The conversation that was asked about is the one read, also when the owner opens another meanwhile."""
         sid = str(self.session_id or "")
         if not await Orchestrator._withheld_from_job(self, sid):
-            history = await Orchestrator._open_history_for_prompt(self, last_n, staged=staged, **how)
+            history = await Orchestrator._open_history_for_prompt(self, sid, last_n, staged=staged, **how)
             if not await Orchestrator._withheld_from_job(self, sid):
                 return history
         if not staged:
@@ -7622,7 +7623,7 @@ class Orchestrator:
 
         return HistoryStage("", lambda: None)
 
-    async def _open_history_for_prompt(self, last_n: int, *, shared_budget=None, shared_anchor=None, staged=False, raw=False) -> str:
+    async def _open_history_for_prompt(self, sid: str, last_n: int, *, shared_budget=None, shared_anchor=None, staged=False, raw=False) -> str:
         """Conversation history for a prompt, optionally token-budget compressed.
 
         Default (``memory.context_compression`` off): byte-identical to
@@ -7642,7 +7643,6 @@ class Orchestrator:
         """
         import json
 
-        sid = str(self.session_id or "")
         from .session_continuation import prepare_continuation_turn
 
         if not await session_access.still_the_guests(self, sid):

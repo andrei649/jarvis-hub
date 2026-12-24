@@ -8,6 +8,7 @@ timer that the live scheduler uses, and a real APScheduler for the registration.
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -89,6 +90,20 @@ def test_the_days_around_and_a_zone_without_changes_are_as_before():
     assert _fires("30 3 * * *", BACK, 48, zone=ZoneInfo("UTC")) == ["03:30Z", "03:30Z"]
     half = ZoneInfo("Australia/Lord_Howe")                       # half an hour back, on 2026-04-05
     assert _fires("45 1 * * *", datetime(2026, 4, 4, 12, tzinfo=UTC), 24, zone=half) == ["14:45Z"]
+
+
+@pytest.mark.parametrize("cron, start, days, zone, times", [
+    ("0 0 * * *", "2026-03-28T12:00Z", 3, "Europe/Bucharest", ["22:00Z", "21:00Z", "21:00Z"]),
+    ("30 0 1 * *", "2026-03-02T00:00Z", 31, "Europe/Bucharest", ["21:30Z"]),     # April 1, not a month later
+    ("0 * 1 4 *", "2026-03-28T12:00Z", 3.5, "Europe/Bucharest", ["21:00Z", "22:00Z", "23:00Z"]),
+    ("0 0 * * *", "2026-04-23T12:00Z", 2, "Africa/Cairo", ["22:00Z", "21:00Z"]),  # there midnight itself is skipped
+])
+def test_the_first_hour_of_a_day_after_the_clock_went_forward_is_not_left_out(cron, start, days, zone, times):
+    start, zone = datetime.fromisoformat(start), ZoneInfo(zone)
+    assert _fires(cron, start, days * 24, zone=zone) == times
+    owed, _cadence = jobs_module.last_missed_slot(
+        SimpleNamespace(cron=cron), start + timedelta(days=days, minutes=-1), zone, start)
+    assert owed.strftime("%H:%MZ") == times[-1], "a hub that was off then finds it missed"
 
 
 async def test_the_live_scheduler_gets_the_same_times(night, monkeypatch):

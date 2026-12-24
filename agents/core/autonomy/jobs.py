@@ -316,6 +316,10 @@ def _owner_cron():
 
         every_hour = False
 
+        def __init__(self, *, timezone, **fields):
+            super().__init__(timezone=timezone, **fields)
+            self.wall = CronTrigger(timezone=UTC, **fields)      # the same schedule on a clock nobody changes
+
         def get_next_fire_time(self, previous_fire_time, now):
             start = now.astimezone(UTC)
             if previous_fire_time:
@@ -331,13 +335,17 @@ def _owner_cron():
 
         def _next_from(self, start: datetime) -> datetime | None:
             """The first time (UTC) at or after *start*, asked on the clock as it stands and, just
-            after it jumped forward, also on the clock as it would have gone on."""
+            after it jumped forward, also on the clock as it would have gone on. The library counts
+            the way to a later day in elapsed time, so over a jump it lands an hour past midnight and
+            leaves out that day's 00:30: the time is asked as the clock shows it as well."""
             clocks = [start.astimezone(self.timezone)]
             earlier = (start - timedelta(hours=3)).astimezone(self.timezone).utcoffset()
             skipped = (start + earlier).replace(tzinfo=self.timezone, fold=0)
             if earlier < clocks[0].utcoffset() and skipped.astimezone(UTC) == start:
                 clocks.append(skipped)
             found = [CronTrigger.get_next_fire_time(self, None, clock) for clock in clocks]
+            shown = self.wall.get_next_fire_time(None, clocks[0].replace(tzinfo=UTC, fold=0))
+            found.append(shown and shown.replace(tzinfo=self.timezone, fold=0))
             return min((due.astimezone(UTC) for due in found if due is not None and due.astimezone(UTC) >= start),
                        default=None)
 

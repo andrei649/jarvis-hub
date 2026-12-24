@@ -106,6 +106,22 @@ async def test_a_job_does_not_read_an_open_conversation_that_holds_someone_elses
         [(origin, prompt)] = await hub.run(plain, "Good morning.")
         assert "blue notebook" in prompt and origin == "generated"
 
+        if not managed:                          # with compression such a run is refused: its context moved
+            await orch.memory.new_session("other")
+            await orch.memory.add_turn("other", "user", PLANTED, channel="web")
+            await orch._note_turn_taint("other", "web_or_file_or_image")
+            trust = orch.session_trust
+
+            def the_owner_opens_another_meanwhile(sid):
+                orch._session_id_default = "other"
+                return trust(sid)
+
+            with monkeypatch.context() as patch:
+                patch.setattr(orch, "session_trust", the_owner_opens_another_meanwhile)
+                [(origin, prompt)] = await hub.run(plain, "Good morning.")
+            assert orch.session_id == "other" and CANARY not in prompt and origin == "generated"
+            orch.session_id = "own"
+
         read = orch.memory.get_context
 
         async def a_page_arrives_meanwhile(*args, **kwargs):
