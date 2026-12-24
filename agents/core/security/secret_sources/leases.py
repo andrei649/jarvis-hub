@@ -68,7 +68,7 @@ READ_AT_USE = frozenset({"ELEVENLABS_API_KEY", "FISH_AUDIO_API_KEY", "KREA_API_K
 POOLS = {"ANTHROPIC_API_KEY": "ANTHROPIC_API_KEYS", "GEMINI_API_KEY": "GEMINI_API_KEYS"}
 #: Names a library that Nerva uses takes from the environment itself, whatever the name is
 #: bound to, and what for: the owner's list says that such a copy is still read.
-READ_BY_LIBRARIES = {"HF_TOKEN": "the speech model download"}
+READ_BY_LIBRARIES = {"HF_TOKEN": "the speech model download"}  # nosec B105 - what reads the variable, not a value
 #: The states of a copy in ``.env`` or the HUD that is not in use although no source claims it.
 REPLACED, ENDED = "replaced", "ended"
 #: The provider of a name whose stored mapping can no longer be read.

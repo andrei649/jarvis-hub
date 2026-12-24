@@ -48,6 +48,11 @@ def _safe_mode_active() -> bool:
     except Exception:
         return True
 
+#: The answers of :meth:`ChannelManager.change_credential` that need no second call: the channel
+#: took the change, or waits for something other than a retry.
+CREDENTIAL_CHANGE_SETTLED = frozenset(
+    {"resumed", "no_credential", "invalid_credential", "paused", "safe_mode", "shutdown", "unknown"})
+
 CHANNEL_SEND_CONTRACT_KIND = "channel.send"
 CHANNEL_REPLY_TRANSPORT_CONTRACT_KIND = "channel.reply.transport"
 _SAFE_CONTRACT_TOKEN = re.compile(r"^[A-Za-z0-9_.:/@\-]{1,200}$")

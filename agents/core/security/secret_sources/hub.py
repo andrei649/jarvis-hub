@@ -275,11 +275,9 @@ async def _router(orch: Any, _names: set[str]) -> bool:
     return True
 
 
-#: The channel took the change, or there is nothing left for this module to do about it.
-_TAKEN = frozenset({"resumed", "no_credential", "invalid_credential", "paused", "safe_mode", "shutdown", "unknown"})
-
-
 async def _telegram(orch: Any, _names: set[str]) -> bool:
+    from agents.core.channels.manager import CREDENTIAL_CHANGE_SETTLED
+
     manager = getattr(orch, "channel_manager", None)
     if manager is None or manager.get("telegram") is None:
         if env_str(TELEGRAM):
@@ -287,7 +285,7 @@ async def _telegram(orch: Any, _names: set[str]) -> bool:
         return True
     outcome = await manager.change_credential("telegram", env_str(TELEGRAM))
     logger.info("the Telegram bot follows its external source: %s", outcome["status"])
-    return outcome["status"] in _TAKEN
+    return outcome["status"] in CREDENTIAL_CHANGE_SETTLED
 
 
 #: What a change is brought to, in this order; the names the owner's list uses for them.
