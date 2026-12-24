@@ -114,15 +114,21 @@ def prompt_tokens(tool) -> int:
         "parameters": tool.input_schema}, ensure_ascii=False, default=str))
 
 
+def _sendable(text: Any) -> str:
+    """*text* as an answer can carry it: half a surrogate pair is legal in a server's JSON and
+    has no UTF-8 form. A name changed here is no name of the server's, so it is never installed."""
+    return str(text).encode("utf-8", "replace").decode("utf-8")
+
+
 def _tool_row(srv: MCPServer, tool, suggest: Callable[[str], bool], *, installed: bool) -> dict:
     findings = srv.quarantine_reasons(tool)
     shown = str(tool.description or "")
     schema = tool.input_schema if isinstance(tool.input_schema, dict) else {}
     properties = schema.get("properties")
-    names = [str(n)[:120] for n in properties] if isinstance(properties, dict) else []
+    names = [_sendable(n)[:120] for n in properties] if isinstance(properties, dict) else []
     callable_now = srv._trust_denial(tool.name) is None
     return {
-        "name": tool.name, "description": shown[:SHOWN_DESCRIPTION_CHARS],
+        "name": _sendable(tool.name), "description": shown[:SHOWN_DESCRIPTION_CHARS],
         "description_cut": len(shown) > SHOWN_DESCRIPTION_CHARS,
         "arguments": names[:SHOWN_ARGUMENTS], "arguments_more": max(0, len(names) - SHOWN_ARGUMENTS),
         "read_only": tool.read_only, "utility": tool.utility, "findings": findings,

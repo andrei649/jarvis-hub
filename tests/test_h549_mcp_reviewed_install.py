@@ -274,6 +274,30 @@ async def test_a_failed_install_leaves_nothing_and_can_be_tried_again(shelf, mon
     assert (await shelf.post(f"/reviews/{review['id']}/install", body))["connected"] is True
 
 
+async def test_a_tool_name_that_cannot_be_sent_is_shown_and_never_installed(shelf):
+    # Half a surrogate pair is legal in a server's JSON and has no UTF-8 form for the answer.
+    shelf.offer(FIND, tool("sort", **{"\ud800q": "string"}), tool("\ud800odd"))
+    _, review = await shelf.check()
+    assert [(t["name"], t["arguments"]) for t in review["tools"]] == [
+        ("find", ["query"]), ("sort", ["?q"]), ("?odd", [])]
+    path, listing = f"/reviews/{review['id']}/install", review["listing"]
+    refused = await shelf.post(path, {"listing": listing, "tools": ["find", "?odd"]}, status=409)
+    assert refused["error"] == "unsafe_tool" and list(refused["findings"]) == ["?odd"]
+    shelf.untouched()
+    assert (await shelf.post(path, {"listing": listing, "tools": ["find"]}))["tools"] == ["find"]
+
+
+async def test_nothing_is_saved_when_a_turn_would_not_get_exactly_the_chosen_tools(shelf, monkeypatch):
+    _, review = await shelf.check()
+    path, body = f"/reviews/{review['id']}/install", {"listing": review["listing"], "tools": ["find", "count"]}
+    with monkeypatch.context() as stricter:         # the same list, but one tool is withheld at the install
+        stricter.setattr(MCPServer, "quarantined", lambda self, tool: tool.name == "count")
+        refused = await shelf.post(path, body, status=409)
+    assert (refused["error"], refused["missing"], refused["extra"]) == ("tool_set_differs", ["count"], [])
+    shelf.untouched()
+    assert (await shelf.post(path, body))["tools"] == ["find", "count"]
+
+
 async def test_a_name_taken_meanwhile_is_never_overwritten(shelf):
     _, review = await shelf.check()
     # The same name typed without a look is refused while the server is under review.
