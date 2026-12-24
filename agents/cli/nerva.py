@@ -1520,16 +1520,21 @@ def build_parser() -> argparse.ArgumentParser:
         description="Send one message with no model call. The body is the MESSAGE argument, else "
                     "--file PATH (- reads stdin), else whatever is piped on stdin; a terminal is "
                     "never read, with or without -f -. Bodies are text of up to 4,000 characters as "
-                    "delivered (the subject counts where it becomes the first line); native "
-                    "attachments (MEDIA:) are not carried yet. The answer names the chat and Telegram's "
-                    "number of the message. Exit 0 sent · 1 not delivered (the hub refused, or the "
-                    "transport failed) or not confirmed (it may have arrived; the text says so) · "
-                    "2 usage · 3 no hub · 4 not authorised.",
+                    "delivered (the subject counts where it becomes the first line). --attach sends "
+                    "files after the words, to your own private Telegram chat only. The hub reads "
+                    "them, so a file must be on the hub's machine, in its outputs/ folder or a folder "
+                    "listed in NERVA_MEDIA_DELIVERY_DIRS; when one may not leave, nothing is sent. "
+                    "The answer names the chat and Telegram's number of the message. "
+                    "Exit 0 sent, or waiting for your approval (the output says which) · 1 not "
+                    "delivered (the hub refused, or the transport failed), not all of it, or not "
+                    "confirmed (it may have arrived; the text says so) · 2 usage · 3 no hub · "
+                    "4 not authorised.",
         epilog="examples:\n"
                "  nerva send --channel telegram \"deploy finished\"\n"
                "  echo \"RAM 92%\" | nerva send --channel telegram\n"
                "  nerva send --channel telegram -s \"[CI]\" -f build.log\n"
                "  nerva send --channel telegram --key backup-2026-12-24 \"backup finished\"\n"
+               "  nerva send --channel telegram -a outputs/report.pdf \"the report\"\n"
                "  nerva send --list telegram",
         formatter_class=argparse.RawDescriptionHelpFormatter)
     target = send.add_mutually_exclusive_group(required=True)
@@ -1542,11 +1547,15 @@ def build_parser() -> argparse.ArgumentParser:
                       help="the message (up to 4,000 characters); omit it to read --file or stdin")
     send.add_argument("-f", "--file", metavar="PATH",
                       help="read the body from PATH, or from stdin when PATH is -")
+    send.add_argument("-a", "--attach", metavar="PATH", action="append", default=[],
+                      help="send this file too (up to 4 times); a 'MEDIA: PATH' line in the MESSAGE "
+                           "argument does the same, one in --file or stdin is text")
     send.add_argument("-s", "--subject", metavar="LINE",
                       help="one printable subject line (≤200), sent as the first line of the message")
     send.add_argument("--key", metavar="KEY",
                       help="names this delivery, so that a script may run again: within 24 hours the same key is not "
-                           "sent twice to the same --channel while an earlier try arrived or may have")
+                           "sent twice to the same --channel while an earlier try arrived or may have. For words only, "
+                           "not with --attach")
     send.add_argument("-q", "--quiet", action="store_true", help="print nothing on success")
     send.add_argument("--json", action="store_true")
 
@@ -10363,6 +10372,8 @@ def _vision_turn(ns: argparse.Namespace, ctx: Context, message: str, *,
 
 #: What one send carries, subject included — the outbound seam's own bound.
 SEND_MAX_CHARS = 4_000
+#: A send with files waits for their uploads, up to 50 MB each.
+SEND_FILES_SECONDS = 600.0
 #: What one chat turn carries: `ChatRequest.message` is `max_length=4096` (agents/web.py).
 #: Checked here so an over-long prompt is a usage error before the request, not an
 #: HTTP 422 that a script would read as "the turn failed".
@@ -10428,6 +10439,58 @@ def _send_body(ns: argparse.Namespace, ctx: Context, *, verb: str = "nerva send"
     return None, _NO_BODY
 
 
+def _hub_path(path: str) -> str:
+    """*path* for a hub on this machine, which has another working directory. ``outputs/…``
+    stays as it is when there is no such file here: the hub knows its own folders by name."""
+    from agents.core.channels.media_delivery import HUB_FOLDERS
+
+    here = os.path.expanduser(path)
+    if os.path.isabs(here) or (path.startswith(tuple(f"{name}/" for name in HUB_FOLDERS)) and not os.path.lexists(here)):
+        return here
+    return os.path.abspath(here)
+
+
+def _take_send_files(ns: argparse.Namespace) -> tuple[list[str], str]:
+    """``(the files of this send, "")``, or ``([], reason)`` for a usage error.
+
+    ``MEDIA:`` lines are taken out of the MESSAGE argument only. Whoever runs the command wrote
+    that; a file or a pipe may carry a program's output, and output must not pick a file.
+    """
+    from agents.core.channels.media_delivery import MAX_FILES_PER_REPLY, extract_directives
+
+    named: list[str] = []
+    if isinstance(ns.message, str):
+        ns.message, named = extract_directives(ns.message)
+    given = [*ns.attach, *named]
+    if not given:
+        return [], ""
+    if not ns.channel:
+        return [], "--attach goes with --channel; a reply to a thread (--to) carries text only"
+    files = list(dict.fromkeys(_hub_path(path) if path.strip() else "" for path in given))
+    if not all(0 < len(path) <= 1_024 for path in files):
+        return [], "--attach takes a path of up to 1,024 characters"
+    if len(files) > MAX_FILES_PER_REPLY:
+        return [], f"at most {MAX_FILES_PER_REPLY} files go with one message"
+    return files, ""
+
+
+def _say_sent(ns: argparse.Namespace, ctx: Context, reply: dict, *, words: bool) -> None:
+    """What became of a message the hub accepted: files may still wait for the owner."""
+    count, waiting = reply.get("files") or 0, reply.get("waiting") or []
+    receipt = reply.get("receipt")
+    silent = isinstance(receipt, dict) and receipt.get("state") == "silent"
+    if words and not (silent and count):
+        said = _sent_words(ns.channel, receipt)
+    else:
+        said = f"sent to {ns.channel}" if count or not waiting else "nothing was sent yet"
+    if count:
+        said += f" with {count} file{'' if count == 1 else 's'}"
+    if waiting:
+        said += (f"; {len(waiting)} file{' waits' if len(waiting) == 1 else 's wait'} for your approval as request "
+                 f"{', '.join(_plain(task, 20) for task in waiting)} (see nerva approvals list)")
+    ctx.say(said + ("" if reply.get("audited") else "  (WARNING: not recorded in the audit log)"))
+
+
 def _read_body(stream: Any, label: str, *, verb: str = "nerva send",
                bound: int = SEND_MAX_CHARS) -> tuple[str | None, str]:
     """At most the bound plus one character is read: a runaway file is refused, not loaded."""
@@ -10443,7 +10506,8 @@ def _read_body(stream: Any, label: str, *, verb: str = "nerva send",
         if label == "stdin":
             return None, f"stdin is not UTF-8 text; {verb} carries text bodies only"
         return None, (f"{label} is not a text file. --file reads the message body (logs, reports, "
-                      f"markdown); native attachments are not carried by {verb} yet")
+                      "markdown); " + ("--attach PATH sends the file itself; attachments follow the words"
+                                       if verb == "nerva send" else f"attachments are not carried by {verb}"))
     except OSError as exc:
         return None, f"cannot read {label}: {exc.strerror or type(exc).__name__}"
     if isinstance(text, bytes):
@@ -10475,7 +10539,11 @@ def _say_send_names(ctx: Context, named: list[dict]) -> None:
     """H062 — the owner's channel names. Quoted: a shell reads a bare ``#`` as a comment."""
     for row in named:
         mark = "ready " if row.get("ready") else "not ok"
-        ctx.say(f"--channel '{_plain(row.get('name', '?'), 32)}' {mark}  {_plain(row.get('reason', ''))}")
+        ctx.say(f"--channel '{_plain(row.get('name', '?'), 32)}' {mark}  {_send_row_note(row)}")
+
+
+def _send_row_note(row: dict) -> str:
+    return _plain(row.get("reason", "")) or ("takes files" if row.get("files") is True else "")
 
 
 def _send_list_name(ns: argparse.Namespace, ctx: Context, only: str, named: list[dict]) -> int:
@@ -10498,13 +10566,17 @@ SEND_SECONDS = 90.0
 def _post_send(ctx: Context, payload: dict) -> Any:
     """H018 — the hub's answer to one send. A hub that went away with the message already in its
     hands is an answer too: the message may have been sent, so this is never "no hub, try again"."""
+    files = payload.get("attachments")
     try:
-        return ctx.client().post("/api/channels/send", payload, timeout=SEND_SECONDS)
+        return ctx.client().post("/api/channels/send", payload,
+                                 timeout=SEND_FILES_SECONDS if files else SEND_SECONDS)
     except HubUnavailable as exc:
         if not exc.reached:
             raise
         what = "did not answer in time" if exc.timed_out else "went away before it answered"
-        return {"ok": False, "error": f"the hub {what}: the message may have arrived. Look in the chat before you "
+        return {"ok": False, "error": f"the hub {what}: the message "
+                                      f"{'and its files may still be on their way' if files else 'may have arrived'}. "
+                                      "Look in the chat before you "
                                       "send it again" + (", or send it again with the same --key"
                                                          if payload.get("key") else ""),
                 "receipt": {"state": "unknown", "message_ids": [], "chat": ""}}
@@ -10530,13 +10602,13 @@ def _sent_words(channel: str, receipt: Any) -> str:
 def cmd_send(ns: argparse.Namespace, ctx: Context) -> int:
     """One message, no model call. Queue acceptance is never delivery confirmation.
 
-    H480: the body comes from the argument, a file or stdin; a subject rides as the
-    first line; exit codes are 0 sent · 1 not delivered ·
+    H480: the body comes from the argument, a file or stdin; a subject rides as the first
+    line; a file is named and the hub reads it; exit codes are 0 sent · 1 not delivered ·
     2 usage, plus Nerva's own 3 (no hub) and 4 (not authorised).
     """
     if ns.list:
-        if ns.file or ns.subject or ns.key:
-            ctx.err.write("--list takes no body, subject or key; a MESSAGE argument filters by channel\n")
+        if ns.file or ns.subject or ns.key or ns.attach:
+            ctx.err.write("--list takes no body, subject, key or attachment; a MESSAGE argument filters by channel\n")
             return EXIT_USAGE
         only = (ns.message or "").strip().lower()
         if only:
@@ -10571,7 +10643,7 @@ def cmd_send(ns: argparse.Namespace, ctx: Context) -> int:
             ctx.say("configured destinations (no inbox thread needed):")
             for row in rows_t:
                 mark = "ready " if row.get("ready") else "not ok"
-                ctx.say(f"--channel {_plain(row.get('channel', '?'), 32):<9} {mark}  {_plain(row.get('reason', ''))}")
+                ctx.say(f"--channel {_plain(row.get('channel', '?'), 32):<9} {mark}  {_send_row_note(row)}")
             if not only:
                 _say_send_names(ctx, named)
             if rows_t and not any(row.get("ready") for row in rows_t):
@@ -10612,7 +10684,14 @@ def cmd_send(ns: argparse.Namespace, ctx: Context) -> int:
     if not ns.channel and not re.fullmatch(r"[A-Za-z0-9_:-]{1,200}", ns.to or ""):
         ctx.err.write("--to requires an exact thread id from `nerva send --list`\n")
         return EXIT_USAGE
-    from agents.core.channels.outbound import KEY_RULE, carried_length, subject_problem, valid_key
+    from agents.core.channels.media_delivery import extract_directives
+    from agents.core.channels.outbound import (
+        KEY_RULE,
+        KEY_WORDS_ONLY,
+        carried_length,
+        subject_problem,
+        valid_key,
+    )
 
     if ns.key is not None and not ns.channel:
         ctx.err.write("--key goes with --channel; a reply with --to is one request in the approval queue\n")
@@ -10625,10 +10704,21 @@ def cmd_send(ns: argparse.Namespace, ctx: Context) -> int:
     if problem:
         ctx.err.write(f"--subject: {problem}\n")
         return EXIT_USAGE
+    files, reason = _take_send_files(ns)
+    if reason:
+        ctx.err.write(f"{reason}\n")
+        return EXIT_USAGE
+    if files and ns.key is not None:
+        ctx.err.write(f"--key: {KEY_WORDS_ONLY}\n")
+        return EXIT_USAGE
     body, reason = _send_body(ns, ctx)
+    if body is None and reason == _NO_BODY and files:
+        body = ""
     if body is None:
         ctx.err.write(f"{reason}\n")
         return EXIT_USAGE
+    if body and not ns.message and not ns.quiet and extract_directives(body)[1]:
+        ctx.err.write("a MEDIA: line in a piped or --file body is sent as text; use --attach PATH to send the file\n")
     carried = carried_length(ns.channel or "", body, subject)
     if carried > SEND_MAX_CHARS:
         ctx.err.write(f"the message is {carried:,} characters as delivered (subject included); nerva send "
@@ -10644,14 +10734,18 @@ def cmd_send(ns: argparse.Namespace, ctx: Context) -> int:
             payload["subject"] = subject
         if ns.key:
             payload["key"] = ns.key
+        if files:
+            payload["attachments"] = files
         reply = _post_send(ctx, payload)
         sent = isinstance(reply, dict) and reply.get("ok") is True
+        if sent and files and "files" not in reply:
+            ctx.err.write("this hub is older than --attach: it sent the words and no file. Update and restart the hub\n")
+            return EXIT_FAILED
         if ns.json:
             ctx.dump(reply)
-        if sent and not ns.json and not ns.quiet:
-            note = "" if reply.get("audited") else "  (WARNING: not recorded in the audit log)"
-            ctx.say(f"{_sent_words(ns.channel, reply.get('receipt'))}{note}")
-        elif not sent and not ns.json:
+        elif sent and not ns.quiet:
+            _say_sent(ns, ctx, reply, words=bool(body or subject))
+        elif not sent:
             reason = reply.get("error") or reply.get("reason") if isinstance(reply, dict) else None
             receipt = reply.get("receipt") if isinstance(reply, dict) else None
             state = receipt.get("state") if isinstance(receipt, dict) else ""

@@ -2,11 +2,13 @@
 
 import asyncio
 from functools import partial
+from typing import Annotated
 
 from fastapi import APIRouter, Depends
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
+from agents.core.channels.media_delivery import MAX_FILES_PER_REPLY
 from agents.core.routers._component import task_intake
 from agents.core.routers._deps import admin_guard, refused_to_guests, user_guard
 
@@ -288,13 +290,17 @@ async def channels_dead_target_clear(body: DeadTargetClearBody):
 
 class ChannelSendBody(BaseModel):
     channel: str = Field(..., max_length=32)
-    text: str = Field(..., max_length=4_000)
+    #: May be empty only when a file is attached.
+    text: str = Field("", max_length=4_000)
     #: One line, sent as the first line of the message (H480 `-s`).
     subject: str = Field("", max_length=200)
     source: str = Field("api", max_length=64)
     #: H018: names this delivery. The same key for the same destination is not sent twice within
     #: 24 hours while an earlier try arrived or may have.
     key: str = Field("", max_length=100)
+    #: H480: files on the hub's machine, each in a folder Nerva may send from.
+    attachments: list[Annotated[str, Field(min_length=1, max_length=1_024)]] = Field(
+        default_factory=list, max_length=MAX_FILES_PER_REPLY)
 
 
 @router.get("/api/channels/targets", dependencies=[Depends(admin_guard)])
@@ -323,15 +329,20 @@ async def channels_send(body: ChannelSendBody):
     `audited` is reported back rather than assumed. A reply into a live conversation is
     a different action (`channel.reply`, KERNEL) and does not come through here.
 
-    ``receipt`` says how it ended, on a 422 too: ``state`` (``sent``, ``already_sent``, ``silent``,
+    ``receipt`` says how the words ended, on a 422 too: ``state`` (``sent``, ``already_sent``, ``silent``,
     ``failed``, ``partial``, ``held``, or ``unknown``: it may have arrived), the platform's ids of
-    the messages it confirmed, and the end of the chat's number."""
+    the messages it confirmed, and the end of the chat's number.
+
+    ``attachments`` (H480) go only to the owner's private chat, after the file policy of
+    ``media_delivery`` and, when it is on, the Action Kernel. One that may not leave sends
+    nothing (422). 502: the channel did not take everything; the reason says what arrived."""
     from agents.core.channels.outbound import send_to_target
     orch = get_orch()
     if orch is None:
         return JSONResponse({"error": "no orchestrator on this hub"}, status_code=503)
     result = await send_to_target(orch, body.channel, body.text, subject=body.subject, source=body.source,
-                                  key=body.key)
+                                  key=body.key, attachments=body.attachments)
     if not result.get("ok"):
-        return JSONResponse({"error": result.get("reason", "send refused"), **result}, status_code=422)
+        return JSONResponse({"error": result.get("reason", "send refused"), **result},
+                            status_code=502 if "partial" in result else 422)
     return nocache_json(result)

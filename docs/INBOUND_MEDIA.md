@@ -99,5 +99,35 @@ voice note and the rest as documents. A file Telegram refuses in one form is sen
   a message sent to them a `MEDIA:` line is replaced by a note with the file's name. The answer the
   browser chat shows to your own question keeps such a line as text.
 
+### From a script
+
+`nerva send --channel telegram -a outputs/report.pdf "the report"` sends the words and then the file,
+with no model call. Repeat `-a` for up to four files; the words may be left out. A `MEDIA: PATH` line
+in the message argument does the same. In a body from `--file` or a pipe such a line stays text,
+because a program's output must not pick a file.
+
+- The hub reads the file, so the path is one on the hub's machine, under the same folders and checks
+  as above. A relative path starts at the shell's folder; `outputs/`, `reports/` and
+  `media/generated/` mean the hub's own folders when no such file is there.
+- Files go only to your own private chat with the bot, also when the message is addressed by a
+  `#name`. If a group is your home channel, send `/channels name me` to the bot in the private chat
+  and use `--channel '#me'`. `nerva send --list` shows which destinations take files.
+- When one file may not leave, nothing is sent, the words included, and the command ends with 1 and
+  the reason. When Telegram itself refuses a file, the command ends with 1 and says what did arrive.
+- With the Action Kernel on, a file it refuses holds everything back, and one it leaves to you waits
+  as a request: the words are sent, the output names the request, the command ends with 0, and the
+  file follows after you approve it. The request is made in your conversation with the bot, so before
+  you first write to the bot such a file is refused and nothing is sent.
+- Each send leaves one `channel.send` record in the signed action log, also when it fails or a file is
+  refused, with the type, size and digest of each file that arrived and neither its name nor its path.
+  A message turned down before its files are looked at (safe mode, an unknown destination, too long)
+  or by the channel's send rate leaves none.
+
+`--key`, which keeps a repeated script from sending the same words twice, does not go with files:
+the command refuses the two together and sends nothing.
+
+Over HTTP it is `POST /api/channels/send` (admin) with `attachments`, a list of paths; a `MEDIA:` line
+in its `text` is text.
+
 Albums are not sent: each file is its own message. No live Telegram or email provider acceptance was performed for this
 local implementation.

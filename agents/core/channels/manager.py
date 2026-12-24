@@ -1050,13 +1050,38 @@ class ChannelManager:
         """H107: the file of an approved ``channel.reply`` task. The channel must carry files, and
         the chat must still be the owner's: who that is can change while a request waits. A file
         the platform does not take is answered there with the reason."""
+        sent, outcome = await self._owner_file(channel, item, chat_id, message_thread_id, delivery_key,
+                                               self._reply_contract_denial, answer=False)
+        if outcome is not None:
+            topic = {} if message_thread_id is None else {"message_thread_id": message_thread_id}
+            await self.send_channel_reply(channel, self.channels[channel].undelivered("The file you approved", outcome),
+                                          chat_id=chat_id, plain=True, voice=False, **topic)
+        return sent
+
+    async def send_file(self, channel: str, item, what: str, *, chat_id, message_thread_id=None,
+                        delivery_key: str) -> str:
+        """H480: a file a script sends to the owner's chat, with no turn and no request: "" when
+        Telegram took it, else the sentence that says what became of *what*."""
+        sent, outcome = await self._owner_file(channel, item, chat_id, message_thread_id, delivery_key,
+                                               self._contract_denial, answer=True)
+        if sent:
+            return ""
+        if outcome is not None:
+            return self.channels[channel].undelivered(what, outcome).rstrip(".")
+        return (f"{what} was not sent: its delivery could not be recorded, or this chat no longer "
+                "takes messages from the bot")
+
+    async def _owner_file(self, channel: str, item, chat_id, message_thread_id, delivery_key,
+                          denial, *, answer: bool) -> tuple[SendResult, delivery_ledger.SendOutcome | None]:
+        """One checked file to a chat that is the owner's now: whether it went, and what the
+        platform said of one it did not take (None when it was never handed over)."""
         ch = self.channels.get(channel)
         owners = getattr(ch, "is_owner_chat", None)
         if ch is None or not ch.descriptor.supports_media or not callable(owners) or owners(chat_id) is not True:
-            return SendResult.refused("recipient_not_allowed")
+            return SendResult.refused("recipient_not_allowed"), None
         label, where = f"[file: {item.name}]", {"chat_id": chat_id}
-        if self._reply_contract_denial(channel, label, where) is not None:
-            return SendResult.refused("contract")
+        if denial(channel, label, where) is not None:
+            return SendResult.refused("contract"), None
         failed: list = []
 
         async def transport() -> SendResult:
@@ -1065,12 +1090,8 @@ class ChannelManager:
                 failed.append(delivery_ledger.current_outcome())
             return ok
 
-        sent = await self._ledgered(channel, ch, label, where, delivery_key, transport, answer=False)
-        if failed and failed[0] is not None:
-            topic = {} if message_thread_id is None else {"message_thread_id": message_thread_id}
-            await self.send_channel_reply(channel, ch.undelivered("The file you approved", failed[0]),
-                                          chat_id=chat_id, plain=True, voice=False, **topic)
-        return sent
+        sent = await self._ledgered(channel, ch, label, where, delivery_key, transport, answer=answer)
+        return sent, failed[0] if failed else None
 
     @staticmethod
     def _contract_payload_for(kind: str, channel: str, response, kwargs: dict) -> dict:

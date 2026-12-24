@@ -45,7 +45,8 @@ leave is an exfiltration policy, not a convenience, so every rule here refuses b
 A refusal is a short reason (``outside_allowed_dirs``, ``symlink``, ``too_large`` …) that
 the chat is told as one line; the path itself is never echoed back into the chat or the
 log. Who may receive a file, and the kernel crossing, are the adapter's call
-(``telegram.py``: only the owner, inside the turn that produced it).
+(``telegram.py``: only the owner, inside the turn that produced it; ``outbound_files.py``: a
+file a script named, to the owner's private chat).
 """
 
 from __future__ import annotations

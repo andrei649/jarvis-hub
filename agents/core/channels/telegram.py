@@ -112,6 +112,9 @@ logger = logging.getLogger("jarvis.channels.telegram")
 TELEGRAM_MAX_MESSAGE_LENGTH = SHIPPED["telegram"].max_message_length
 #: G16: the longest one attachment's checks may take before it is refused.
 MEDIA_RESOLVE_TIMEOUT_S = 10.0
+#: What the Action Kernel is asked about a file as: an attachment of a reply, or the file of a
+#: script's own message (H480).
+FILE_KINDS = ("channel.reply", "channel_send")
 #: The file name ending of a scheduled artifact, whose stored name is only its id.
 ARTIFACT_SUFFIX = {"image/png": ".png", "image/jpeg": ".jpg", "image/gif": ".gif", "image/webp": ".webp",
                    "application/pdf": ".pdf", "audio/wav": ".wav", "audio/ogg": ".ogg", "audio/mpeg": ".mp3",
@@ -1278,39 +1281,60 @@ class TelegramChannel(ChannelAdapter):
         on. None = may send; otherwise why not. One the kernel leaves to the owner becomes a
         request, and the approved request sends it. The kernel off leaves the allowlist and
         the owner-only rule as the gates."""
+        verdict, why = self.file_verdict(cid, item, kind="channel.reply",
+                                         title=f"Attach {item.name} to a Telegram reply")
+        if verdict == "grant":
+            return None
+        if verdict == "queue":
+            return self._ask_for_file(cid, item, path)
+        return why
+
+    def file_verdict(self, cid, item: "media_delivery.DeliverableFile", *, kind: str,
+                     title: str) -> tuple[str, str]:
+        """What the Action Kernel says of *item* going to the chat *cid* as *kind*: ``grant``,
+        ``queue`` (the owner decides) or ``deny``, and for the last one why. Off, it grants. A
+        kind outside :data:`FILE_KINDS` is denied either way: nothing says how to judge it."""
         from ..kernel import Action, Verdict, kernel_enabled
 
+        if kind not in FILE_KINDS:
+            return "deny", "this is no known way to send a file"
         if not kernel_enabled():
-            return None
+            return "grant", ""
         kernel = self.media_kernel
         if not callable(kernel):
-            return "the Action Kernel is not bound here"
+            return "deny", "the Action Kernel is not bound here"
         try:
             from ..action_origin import current_action_origin
 
             decision = kernel(Action(
-                kind="channel.reply", agent="jarvis", title=f"Attach {item.name} to a Telegram reply",
+                kind=kind, agent="jarvis", title=title,
                 payload={"channel": "telegram", "reply": {"chat_id": cid},
                          "attachment": {"name": item.name, "mime": item.mime, "bytes": len(item.data),
                                         "sha256": item.sha256}},
                 origin=current_action_origin()))
         except Exception:
             logger.warning("Attachment kernel check failed; not sent", exc_info=True)
-            return "the Action Kernel could not decide"
+            return "deny", "the Action Kernel could not decide"
         if decision.verdict is Verdict.GRANT:
-            return None
+            return "grant", ""
         if decision.verdict is Verdict.QUEUE:
-            return self._ask_for_file(cid, item, path)
-        return "the Action Kernel refused it"
+            return "queue", ""
+        return "deny", "the Action Kernel refused it" + (f" ({decision.reason})" if decision.reason else "")
+
+    def request_file(self, cid, item: "media_delivery.DeliverableFile", path: str, *,
+                     topic: Optional[int] = None) -> dict:
+        """Ask the owner to approve that *item* goes to *cid*: the broker's answer, ``{}`` when
+        there was nobody to ask."""
+        if not callable(self.media_request):
+            return {}
+        try:
+            return self.media_request(cid, item, path=media_delivery.located(path), topic=topic) or {}
+        except Exception:
+            logger.warning("The approval of an attachment could not be asked for", exc_info=True)
+            return {}
 
     def _ask_for_file(self, cid, item: "media_delivery.DeliverableFile", path: str) -> str:
-        queued: dict = {}
-        if callable(self.media_request):
-            try:
-                queued = self.media_request(cid, item, path=media_delivery.located(path),
-                                            topic=self._topic_args(cid).get("message_thread_id")) or {}
-            except Exception:
-                logger.warning("The approval of an attachment could not be asked for", exc_info=True)
+        queued = self.request_file(cid, item, path, topic=self._topic_args(cid).get("message_thread_id"))
         task_id = queued.get("task_id") if queued.get("ok") else None
         if type(task_id) is not int:
             return "it needs your approval, and the request could not be saved"
@@ -1354,6 +1378,14 @@ class TelegramChannel(ChannelAdapter):
     def _deliverable(path):
         return media_delivery.resolve(media_delivery.located(path))
 
+    async def checked_file(self, path: str) -> "media_delivery.DeliverableFile | media_delivery.Refusal":
+        """The file at *path*, read once under every rule of ``media_delivery``, or why it stays."""
+        try:
+            return await asyncio.wait_for(asyncio.to_thread(self._deliverable, path),
+                                          timeout=MEDIA_RESOLVE_TIMEOUT_S)
+        except TimeoutError:
+            return media_delivery.Refusal(media_delivery.REASON_TIMEOUT)
+
     @staticmethod
     def undelivered(what: str, outcome) -> str:
         """The line for a file (*what*) Telegram did not take, with the reason it gave."""
@@ -1387,11 +1419,7 @@ class TelegramChannel(ChannelAdapter):
                     media_delivery.REASON_TOO_MANY)))
                 delivered_all = False
                 break
-            try:
-                item = await asyncio.wait_for(asyncio.to_thread(self._deliverable, path),
-                                              timeout=MEDIA_RESOLVE_TIMEOUT_S)
-            except TimeoutError:
-                item = media_delivery.Refusal(media_delivery.REASON_TIMEOUT)
+            item = await self.checked_file(path)
             if isinstance(item, media_delivery.Refusal):
                 logger.info("Telegram attachment %d refused: %s", index, item.reason)
                 lines.append(media_delivery.refusal_line(index, item))

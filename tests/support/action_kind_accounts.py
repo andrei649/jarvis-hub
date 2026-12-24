@@ -70,6 +70,9 @@ CHOSEN_AT_RUN_TIME: dict[str, Callable[[], Iterable[str]]] = {
     "agents/core/autonomy/observer.py::ProactiveObserver._submit [rem.kind]": _remediations,
     "agents/core/autonomy_coordinator.py::AutonomyCoordinator._wire_agent_tool_runtime"
     "._file_mutation_intake ['toolrpc.' + name]": _file_tools,
+    # Any other kind is denied there.
+    "agents/core/channels/telegram.py::TelegramChannel.file_verdict [kind]":
+        _registered("agents.core.channels.telegram", "FILE_KINDS"),
     "agents/core/checkpoint_controller.py::CheckpointController.execute [task.kind]": _CHECKPOINT_KINDS,
     # The names come from the MCP servers the owner connects, so none is known here: the queue
     # asks the running tool server (test_mediate_remaining_producers.py).
