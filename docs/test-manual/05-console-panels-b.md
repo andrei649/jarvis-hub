@@ -382,7 +382,7 @@ LOCAL MODELS · CLOUD AUTH PROFILES · SYSTEM PROFILE`. Seven of the ten routes 
 - **Steps:** 1) `curl -s localhost:8080/api/oauth/status | python -m json.tool`. 2) Read the panel.
 - **Expected (per intent):** three rows — `Gmail`, `Google Calendar`, `Spotify` — each with a green `connected` or grey `disconnected` tag, a **connect** button (opens `auth_url` in a new tab) when disconnected, and a **refresh** button (`POST /api/oauth/refresh?service=…`, admin) when connected.
 - **FAIL if:** the card reads `nothing yet` / sub `0` while the curl shows three services → **MAJOR**.
-- **Also acceptable (honest degradation):** if OAuth client config is absent the API may still list the services as `disconnected` with an `auth_url` — that is the correct honest state and must be visible.
+- **Also acceptable (honest degradation):** if OAuth client config is absent the API still lists the services as `disconnected`, with `auth_url: null` and the missing settings in `needs`; the card then names them instead of a **connect** button.
 - **Evidence to capture:** the curl JSON beside the card.
 
 #### PNB-092 — CLOUD AUTH PROFILES card (health, strategy, add and remove; no key is ever shown)  🔑
@@ -593,7 +593,7 @@ For every condition, the required visible state of every surface in this section
 | LEARNING · SESSIONS · HEARTBEATS | unaffected | heartbeats: `nothing yet` when `scheduler_running:false` | promote/propose 401 (said by the notice, PNB-074) | `nothing yet` | `offline · <err>` | n/a |
 | ESCALATION | n/a | `0 ch` + `nothing yet` — never a chip for an unconfigured channel | send 401 | `0 ch` | `offline · <err>` | n/a |
 | BACKUP / SETTINGS / PROMPTS / LOCAL MODELS / AUTH PROFILES | LOCAL MODELS: `residency unknown` amber, not `loaded` | verify → `verify failed` | `offline · …401` on all five | `0 snapshots`; `nothing yet` | `offline · <err>` | n/a |
-| OAUTH | n/a | services `disconnected` + a **connect** button | refresh 401 | all three `disconnected` | `offline · <err>` | n/a |
+| OAUTH | n/a | services `disconnected` + a **connect** button, or `set <setting> first` without the owner's app | refresh 401, shown under the list | all three `disconnected` | `offline · <err>` | n/a |
 | SYSTEM PROFILE | n/a | n/a | n/a (user) | six rows, active `▸` | `offline · <err>` | n/a |
 | ACTIVITY TIMELINE | unaffected | task feed empty → audit only | audit 401 → an `offline` notice **must** show beside task-only rows | `no activity yet — actions and decisions will appear here` | `offline · <err>` | n/a |
 | Saved replies | unaffected | n/a | n/a (user) | the i18n empty sentence (RO/EN) | `Couldn't load artifacts.` + retry | n/a |

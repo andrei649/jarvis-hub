@@ -110,6 +110,9 @@ def _token_path(service: str) -> Path:
 
 _fernet: Optional[Fernet] = None
 
+#: Counts the saves of this process: two in one tick of the file system's clock are still two.
+_saves = 0
+
 
 def _resolve_token_key() -> bytes:
     """Resolve the Fernet key used to encrypt OAuth tokens at rest.
@@ -157,6 +160,7 @@ def _get_fernet() -> Fernet:
 
 
 def save_token(service: str, data: dict):
+    global _saves
     data.pop("_unreadable", None)
     if "access_token" in data:
         data["access_token"] = _get_fernet().encrypt(data["access_token"].encode()).decode()
@@ -165,6 +169,7 @@ def save_token(service: str, data: dict):
     data["_saved_at"] = time.time()
     data["_encrypted"] = True
     _token_path(service).write_text(json.dumps(data, indent=2), encoding="utf-8")
+    _saves += 1
     logger.info(f"Token saved for {service}")
 
 
@@ -214,6 +219,36 @@ def load_token(service: str) -> Optional[dict]:
                     "service (the secret key may have changed)", service)
                 data["_unreadable"] = True        # what is left is ciphertext, no sign-in
     return data
+
+
+def _sign_in_mark() -> Optional[tuple]:
+    """What changes when the stored Google sign-in is saved again or removed; None without one."""
+    try:
+        now = _token_path("google").stat()
+    except OSError:
+        return None
+    return now.st_mtime_ns, now.st_size, _saves
+
+
+def follow_google_sign_in(plugin, permission: str) -> bool:
+    """Give *plugin* the stored sign-in, as far as its *permission* goes; True when it took a new
+    one. Each running copy asks before a request (the skills keep their own), so a later sign-in,
+    a renewal and a disconnect all count from the next request. A token the plugin was given from
+    elsewhere (``.env``) is left alone."""
+    mark, held = _sign_in_mark(), plugin.access_token
+    if held and mark == plugin.sign_in_mark:
+        return False
+    data = load_token("google")
+    usable = bool(data) and not data.get("_unreadable") and google_grants(data, permission)
+    stored = (data.get("access_token") or "") if usable else ""
+    plugin.sign_in_mark = mark
+    if held and held not in (stored, plugin.from_sign_in):
+        return False
+    plugin.from_sign_in = stored
+    if held == stored:
+        return False
+    plugin.access_token = stored
+    return bool(stored)
 
 
 def has_token(service: str) -> bool:
@@ -324,6 +359,17 @@ def get_spotify_auth_url() -> str:
     )
 
 
+def _sign_in_of(resp) -> Optional[dict]:
+    """The sign-in a provider's answer carries. An answer without one (a captive portal's page,
+    say) is not stored: it would replace the sign-in that is there."""
+    try:
+        data = resp.json() if resp.is_success else None
+    except ValueError:
+        data = None
+    usable = isinstance(data, dict) and isinstance(data.get("access_token"), str) and data["access_token"]
+    return data if usable else None
+
+
 async def exchange_google_code(code: str, state: str = "") -> Optional[dict]:
     code_verifier = _pending_verifiers.pop(state, "")
     resp = await PluginHTTPClient.for_plugin("google-calendar").post(
@@ -339,8 +385,8 @@ async def exchange_google_code(code: str, state: str = "") -> Optional[dict]:
         timeout=15.0,
         follow_redirects=False,
     )
-    if resp.is_success:
-        data = resp.json()
+    data = _sign_in_of(resp)
+    if data:
         save_token("google", data)
         return data
     logger.error("Google sign-in exchange failed (HTTP %s)", getattr(resp, "status_code", "?"))
@@ -362,8 +408,8 @@ async def exchange_spotify_code(code: str, state: str = "") -> Optional[dict]:
         timeout=15.0,
         follow_redirects=False,
     )
-    if resp.is_success:
-        data = resp.json()
+    data = _sign_in_of(resp)
+    if data:
         save_token("spotify", data)
         return data
     logger.error("Spotify sign-in exchange failed (HTTP %s)", getattr(resp, "status_code", "?"))
@@ -454,13 +500,13 @@ async def refresh_google_token(*, asked_by: str = "") -> Optional[str]:
             raise
         raise describe(exc, service=asked_by, account="google", renew=_google_renewal(asked_by),
                        writes=False) from None
-    if resp.is_success:
-        data = resp.json()
+    data = _sign_in_of(resp)
+    if data:
         if not _token_path("google").exists():
             return None          # disconnected while Google was answering: stays disconnected
         merged = {**token_data, **data}
         save_token("google", merged)
-        return data.get("access_token", "")
+        return data["access_token"]
     status = getattr(resp, "status_code", None)
     # A polled plugin asks every minute and reports the outcome itself, once.
     logger.log(logging.DEBUG if asked_by else logging.WARNING,

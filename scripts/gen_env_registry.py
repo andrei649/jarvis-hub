@@ -373,10 +373,10 @@ OTHER_PURPOSES = {
                    "VECTOR_DIMENSION).",
     "EXA_API_KEY": "Exa API key: adds Exa as a web search backend adopted from Hermes; off until set.",
     "FAL_KEY": "FAL API key for the video_generate tool, used once FAL is the chosen video provider.",
-    "GMAIL_ACCESS_TOKEN": "OAuth 2.0 access token for Gmail (refreshed automatically when GOOGLE_CLIENT_ID and "  # nosec B105
-                          "GOOGLE_CLIENT_SECRET are set).",
-    "GOOGLE_CALENDAR_TOKEN": "OAuth 2.0 access token for Google Calendar (refreshed automatically when "  # nosec B105
-                             "GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET are set).",
+    "GMAIL_ACCESS_TOKEN": "OAuth 2.0 access token for Gmail, used at start instead of the Google sign-in; it is not "  # nosec B105
+                          "renewed, so leave it empty and sign in from the Integrations page.",
+    "GOOGLE_CALENDAR_TOKEN": "OAuth 2.0 access token for Google Calendar, used at start instead of the Google "  # nosec B105
+                             "sign-in; it is not renewed, so leave it empty and sign in from the Integrations page.",
     "GOOGLE_CLIENT_ID": "OAuth 2.0 client ID of your Google Cloud project, used to authorize and refresh Gmail and "
                         "Calendar access.",
     "GOOGLE_CLIENT_SECRET": "OAuth 2.0 client secret of your Google Cloud project, paired with GOOGLE_CLIENT_ID.",  # nosec B105

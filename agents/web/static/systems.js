@@ -613,6 +613,8 @@ function OAuthTab({ data, onRefresh, onConnect, onRefreshService }) {
                     className: 'sys-btn sys-btn-primary',
                     onClick: () => onRefreshService(key),
                   }, 'Force Refresh')
+                : !svc.auth_url
+                ? h('span', null, svc.needs && svc.needs.length ? 'Set ' + svc.needs.join(', ') + ' first' : '')
                 : h('button', {
                     className: 'sys-btn sys-btn-success',
                     onClick: () => onConnect(svc.auth_url),

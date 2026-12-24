@@ -19,7 +19,7 @@ from .oauth import (
     ask_google,
     check_google_answer,
     clear_not_authenticated,
-    google_grants,
+    follow_google_sign_in,
     load_token,
     log_not_authenticated,
     may_ask_again,
@@ -36,6 +36,10 @@ class GmailPlugin:
     # H272: written as a reference to a stored secret, it is read there at each use.
     access_token = Configured(env="GMAIL_ACCESS_TOKEN")
 
+    # What follow_google_sign_in took from the stored sign-in, and when.
+    from_sign_in = ""
+    sign_in_mark: Optional[tuple] = None
+
     def __init__(self, access_token: str = ""):
         self.access_token = access_token
         self.api_base = "https://gmail.googleapis.com/gmail/v1/users/me"
@@ -51,13 +55,9 @@ class GmailPlugin:
         return {"Authorization": f"Bearer {self.access_token}"}
 
     async def _ensure_token(self):
-        if self.access_token:
-            return
-        token_data = load_token("google")
-        if token_data and token_data.get("access_token") and google_grants(token_data, "gmail"):
-            self.access_token = token_data["access_token"]
+        if follow_google_sign_in(self, "gmail"):
             clear_not_authenticated("Gmail")
-            logger.info("Gmail: token restored from persistent store")
+            logger.info("Gmail: using the stored sign-in")
 
     async def _request(self, method: str, path: str, **kwargs):
         await self._ensure_token()
@@ -92,7 +92,7 @@ class GmailPlugin:
             if resp.status_code == 401 and attempt == 0:
                 new_token = await refresh_google_token(asked_by="gmail")
                 if new_token:
-                    self.access_token = new_token
+                    self.access_token = self.from_sign_in = new_token
                     headers.update(self._headers())
                     continue
             check_google_answer(resp, "gmail", method)

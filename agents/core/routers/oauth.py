@@ -20,6 +20,7 @@ singleton remains.
 
 import asyncio
 import html
+import logging
 
 from fastapi import APIRouter, Depends, Path, Query, Request
 from fastapi.responses import HTMLResponse, JSONResponse
@@ -43,6 +44,8 @@ from agents.core.plugins.oauth import (
 
 init_from_env()
 
+logger = logging.getLogger("jarvis.oauth")
+
 __all__ = ["_env_truthy"]
 
 OAUTH_SERVICES = {
@@ -58,6 +61,16 @@ def forget_auth_urls() -> None:
 
 _CLIENT_IDS = {"google": ("GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET"),
                "spotify": ("SPOTIFY_CLIENT_ID", "SPOTIFY_CLIENT_SECRET")}
+
+
+def _needs(sid: str) -> list[str]:
+    """The settings of the owner's own app that a sign-in to *sid* still waits for."""
+    return [name for name in _CLIENT_IDS["spotify" if sid == "spotify" else "google"] if not env_str(name)]
+
+
+def _set_first(needs: list[str]) -> str:
+    return f"Set {' and '.join(needs)} on the hub first"
+
 
 router = APIRouter(tags=["oauth"])
 
@@ -80,14 +93,14 @@ async def oauth_status():
         # One Google sign-in is stored for both services; each is connected only with its own
         # permission (H158: one stored before, or with a box left unticked, may lack it).
         connected = signed_in and (stored != "google" or google_grants(token, sid))
-        if connected:
+        needs = _needs(sid)
+        if connected or needs:         # without the owner's app the provider's page only shows an error
             auth_url = None
         else:
             auth_url = _cached_auth_urls.get(sid)
             if auth_url is None:
                 auth_url = info["url"]()
                 _cached_auth_urls[sid] = auth_url
-        needs = [name for name in _CLIENT_IDS["spotify" if sid == "spotify" else "google"] if not env_str(name)]
         result[sid] = {
             "connected": connected,
             "configured": not needs,       # H158: the owner's own app at the provider
@@ -135,14 +148,18 @@ async def _complete(request: Request, code: str, state: str):
     # The address holds a state that is spent now, whatever the exchange says: the next
     # status poll makes a new one, so a failed sign-in can be tried again.
     _cached_auth_urls.pop(service_id.removeprefix("google:"), None)
-    if service_id.startswith("google:"):
-        service = service_id.split(":")[1]
-        result = await exchange_google_code(code, state)
-    elif service_id == "spotify":
-        service = "spotify"
-        result = await exchange_spotify_code(code, state)
-    else:
-        return False, f"Unknown service: {service_id}", False, {}
+    try:
+        if service_id.startswith("google:"):
+            service = service_id.split(":")[1]
+            result = await exchange_google_code(code, state)
+        elif service_id == "spotify":
+            service = "spotify"
+            result = await exchange_spotify_code(code, state)
+        else:
+            return False, f"Unknown service: {service_id}", False, {}
+    except Exception as exc:  # noqa: BLE001 - a provider that cannot be asked is a failed sign-in, not a fault
+        logger.warning("%s could not be asked to finish the sign-in (type=%s)", service, type(exc).__name__)
+        result = None
     if not result:
         return False, "Token exchange failed", False, {}
     # What was stored, not what the exchange returned: saving encrypts that one in place.
@@ -227,18 +244,29 @@ async def oauth_auth_url(service: str = ""):
     info = OAUTH_SERVICES.get(service)
     if not info:
         return JSONResponse({"error": f"Unknown service: {service}"}, status_code=404)
+    needs = _needs(service)
+    if needs:
+        return JSONResponse({"error": _set_first(needs), "needs": needs}, status_code=409)
     return {"url": info["url"]()}
 
 
 @router.post("/api/oauth/refresh", dependencies=[Depends(admin_guard)])
 async def oauth_refresh(service: str = ""):
-    if service == "spotify":
-        token = await refresh_spotify_token()
-    elif service in ("gmail", "calendar"):
-        token = await refresh_google_token()
-    else:
+    if service not in OAUTH_SERVICES:
         return JSONResponse({"error": f"Unknown service: {service}"}, status_code=404)
-    return {"ok": token is not None, "service": service}
+    needs = _needs(service)
+    if needs:
+        return {"ok": False, "service": service, "error": _set_first(needs)}
+    renew, provider = (refresh_spotify_token, "Spotify") if service == "spotify" else (refresh_google_token, "Google")
+    try:
+        token = await renew()
+    except Exception as exc:  # noqa: BLE001 - said to the owner; the stored sign-in is as it was
+        logger.warning("%s could not be asked to renew the sign-in (type=%s)", provider, type(exc).__name__)
+        return {"ok": False, "service": service, "error": f"{provider} could not be asked; try again in a moment"}
+    if token is None:
+        return {"ok": False, "service": service,
+                "error": f"{provider} did not renew the sign-in: disconnect, then connect again"}
+    return {"ok": True, "service": service}
 
 
 #: What a disconnect ends, per stored sign-in: the services it covers, the live plugins that

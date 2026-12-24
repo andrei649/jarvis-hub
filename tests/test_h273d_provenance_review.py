@@ -390,7 +390,8 @@ def test_a_user_token_from_the_env_file_lets_a_remote_client_in(monkeypatch):
 def test_the_oauth_routes_use_client_ids_from_the_env_file(env_home):
     from agents import web
 
-    env_home({"GOOGLE_CLIENT_ID": "g-id-from-dotenv", "SPOTIFY_CLIENT_ID": "s-id-from-dotenv"})
+    env_home({"GOOGLE_CLIENT_ID": "g-id-from-dotenv", "SPOTIFY_CLIENT_ID": "s-id-from-dotenv",
+              "GOOGLE_CLIENT_SECRET": "g-from-dotenv", "SPOTIFY_CLIENT_SECRET": "s-from-dotenv"})
     with TestClient(web.app, client=LOOPBACK) as client:
         google = client.get("/api/oauth/auth-url", params={"service": "gmail"}).json()["url"]
         spotify = client.get("/api/oauth/auth-url", params={"service": "spotify"}).json()["url"]

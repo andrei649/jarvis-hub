@@ -113,7 +113,7 @@ function ServiceRow({ service, state, app, appId, reload }: {
         <span style={{ marginLeft: 'auto', display: 'flex', gap: 6, alignItems: 'center' }}>
           {(state?.connected || state?.damaged || state?.missing_permission) && <>
                 {state.connected && <button className="tool-btn" disabled={busy} aria-label={`renew the ${service.name} sign-in`}
-                  onClick={() => void post(`/api/oauth/refresh?service=${service.id}`, (r) => (r?.ok ? 'The sign-in was renewed.' : 'not renewed · disconnect, then connect again'))}>renew</button>}
+                  onClick={() => void post(`/api/oauth/refresh?service=${service.id}`, (r) => (r?.ok ? 'The sign-in was renewed.' : `not renewed · ${r?.error || 'disconnect, then connect again'}`))}>renew</button>}
                 <ConfirmAction tier={RISK_TIER.REVERSIBLE} label="disconnect" ariaLabel={`disconnect ${service.name}`} busy={busy}
                   armedLabel="yes, disconnect" onConfirm={disconnect}
                   prompt={service.also ? `One Google sign-in serves both: ${service.also} is disconnected too.` : 'Nerva forgets this sign-in.'} />

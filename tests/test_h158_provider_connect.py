@@ -157,6 +157,9 @@ def accounts(hub, monkeypatch, tmp_path):  # noqa: F811
     from agents.core.plugins import oauth
     from agents.core.routers import oauth as routes
 
+    for client_id, client_secret, _account in APPS.values():      # the owner's own apps are set
+        monkeypatch.setenv(client_id, "app-id")
+        monkeypatch.setenv(client_secret, "app-key")
     monkeypatch.setattr(oauth, "TOKEN_DIR", tmp_path)
     monkeypatch.setattr(oauth, "_fernet", None)
     for name in ("GMAIL_ACCESS_TOKEN", "GOOGLE_CALENDAR_TOKEN", "SPOTIFY_ACCESS_TOKEN", "SPOTIFY_REFRESH_TOKEN"):
@@ -326,7 +329,7 @@ def test_a_sign_in_starts_from_the_page_alone_with_the_owners_own_app(accounts, 
     def status():
         return accounts.client.get("/api/oauth/status", headers=ADMIN).json()[account]
 
-    assert status()["needs"] == [client_id, client_secret] and "client_id=&" in status()["auth_url"]
+    assert status()["needs"] == [client_id, client_secret] and status()["auth_url"] is None
     half = accounts.client.put(path, headers=ADMIN, json={"client_id": "the-app-id"})
     assert half.status_code == 422 and client_secret in half.json()["detail"] and status()["configured"] is False
     broken = accounts.client.put(path, headers=ADMIN, json={"client_id": "the-app-id", "client_secret": "a\u2026b"})
@@ -346,7 +349,7 @@ def test_a_sign_in_starts_from_the_page_alone_with_the_owners_own_app(accounts, 
     assert {client_id, client_secret} <= set(integration_keys.apply_stored())
     gone = accounts.client.delete(path, headers=ADMIN).json()
     assert gone["removed"] == [client_id, client_secret] and status()["configured"] is False
-    assert "client_id=&" in status()["auth_url"]
+    assert status()["auth_url"] is None
     # What the hub's environment sets is edited there.
     monkeypatch.setenv(client_id, "from-the-env-file")
     owned = accounts.client.put(path, headers=ADMIN, json={"client_id": "x", "client_secret": "y"})

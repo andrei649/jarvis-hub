@@ -18,7 +18,7 @@ from .oauth import (
     ask_google,
     check_google_answer,
     clear_not_authenticated,
-    google_grants,
+    follow_google_sign_in,
     load_token,
     log_not_authenticated,
     may_ask_again,
@@ -35,6 +35,10 @@ class GoogleCalendarPlugin:
     # H272: written as a reference to a stored secret, it is read there at each use.
     access_token = Configured(env="GOOGLE_CALENDAR_TOKEN")
 
+    # What follow_google_sign_in took from the stored sign-in, and when.
+    from_sign_in = ""
+    sign_in_mark: Optional[tuple] = None
+
     def __init__(self, access_token: str = "", calendar_id: str = "primary"):
         self.access_token = access_token
         self.calendar_id = calendar_id
@@ -50,13 +54,9 @@ class GoogleCalendarPlugin:
         return {"Authorization": f"Bearer {self.access_token}"}
 
     async def _ensure_token(self):
-        if self.access_token:
-            return
-        token_data = load_token("google")
-        if token_data and token_data.get("access_token") and google_grants(token_data, "calendar"):
-            self.access_token = token_data["access_token"]
+        if follow_google_sign_in(self, "calendar"):
             clear_not_authenticated("Google Calendar")
-            logger.info("Calendar: token restored from persistent store")
+            logger.info("Calendar: using the stored sign-in")
 
     async def connected(self) -> bool:
         """Take up the stored sign-in; False without one. Raises when it lacks the permission."""
@@ -96,7 +96,7 @@ class GoogleCalendarPlugin:
             if resp.status_code == 401 and attempt == 0:
                 new_token = await refresh_google_token(asked_by="google_calendar")
                 if new_token:
-                    self.access_token = new_token
+                    self.access_token = self.from_sign_in = new_token
                     headers.update(self._headers())
                     continue
             check_google_answer(resp, "google_calendar", method)
