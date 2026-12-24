@@ -200,10 +200,10 @@ def test_the_other_profile_decides_with_its_own_key_and_never_with_this_hubs(hub
         assert b.key not in (a if name == "default" else b).log.read_text(encoding="utf-8", errors="replace")
 
 
-def _failed_sign_ins(hub: Hub) -> str:
+def _failed_sign_ins(hub: Hub) -> list[dict]:
     found = hub("GET", "/api/admin/audit?limit=200")
     assert found[0] == 200, found
-    return json.dumps([row for row in found[1]["rows"] if "auth_failure" in json.dumps(row)], sort_keys=True)
+    return [json.loads(row["summary"]) for row in found[1]["rows"] if row["event_type"] == "auth_failure"]
 
 
 def test_managing_with_the_right_owner_key_leaves_no_failed_sign_in(hubs):
@@ -214,6 +214,9 @@ def test_managing_with_the_right_owner_key_leaves_no_failed_sign_in(hubs):
     assert a.manage("studio", "jobs", "resume", key=b.key, id=b.job)[1]["status"] == 200
     time.sleep(0.3)                     # the audit writes its rows in the background
     assert _failed_sign_ins(b) == before
+    # Rows of the user kind are merged for a while, so one from an earlier test would hide a new
+    # one from the line above. No test of this file sends a wrong user key: there is none at all.
+    assert [row for row in before if row["tier"] == "user"] == []
     # The same reading does see a wrong key.
     assert a.manage("studio", "jobs", key="not-the-key")[1]["status"] == 401
     for _ in range(50):
