@@ -241,10 +241,10 @@ class RehearsalHub:
     def running(self) -> bool:
         return self._process is not None and self._process.poll() is None
 
-    def start(self) -> None:
-        """Start the hub and wait until it says that it is ready."""
+    def start(self, *, port: int = 0) -> None:
+        """Start the hub, on a free port or on *port*, and wait until it says that it is ready."""
         assert self._process is None, "this hub already runs"
-        self.port = free_port()
+        self.port = port or free_port()
         apart: dict[str, Any] = ({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt"
                                  else {"start_new_session": True})
         with self.log.open("ab") as log:

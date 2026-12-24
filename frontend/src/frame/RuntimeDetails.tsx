@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import type { components } from '../api/schema.gen';
 import { apiFetchOnce } from '../api/client';
 import type { HubSnapshot } from '../signals/types';
@@ -47,6 +47,9 @@ function loadedEntry(): string | null {
 export function RuntimeDetails({ hub, lang, demo }: { hub: HubSnapshot; lang: Lang; demo: boolean }) {
   const [runtime, setRuntime] = useState<Runtime | null>(null);
   const [state, setState] = useState<'checking' | 'ready' | 'unavailable'>('checking');
+  // A person who opens the panel asks about now: a reading of up to a minute ago would still say
+  // that nothing differs right after an update. Only the reads nobody asked for are held apart.
+  const readNow = useRef<() => void>(() => undefined);
   const words = lang === 'ro' ? {
     title: 'Detalii despre rulare', checking: 'Se verifică versiunea…', unavailable: 'Detaliile rulării sunt indisponibile. Verifică autentificarea sau conexiunea, apoi revino aici. Păstrează această filă și ciorna.',
     offline: 'Backend deconectat. Pornește sau reconectează backendul, apoi revino aici. Păstrează această filă și ciorna.',
@@ -80,8 +83,8 @@ export function RuntimeDetails({ hub, lang, demo }: { hub: HubSnapshot; lang: La
     let active = true;
     let busy = false;
     let last = -Infinity;
-    const refresh = async () => {
-      if (!active || busy || Date.now() - last < 30_000 || document.visibilityState === 'hidden') return;
+    const read = async (apart: number) => {
+      if (!active || busy || Date.now() - last < apart || document.visibilityState === 'hidden') return;
       busy = true;
       last = Date.now();
       try {
@@ -93,11 +96,13 @@ export function RuntimeDetails({ hub, lang, demo }: { hub: HubSnapshot; lang: La
         if (active) { setRuntime(null); setState('unavailable'); }
       } finally { busy = false; }
     };
-    void refresh();
+    const refresh = () => void read(30_000);
+    readNow.current = () => void read(0);
+    refresh();
     const timer = window.setInterval(refresh, 60_000);
     window.addEventListener('focus', refresh);
     document.addEventListener('visibilitychange', refresh);
-    return () => { active = false; window.clearInterval(timer); window.removeEventListener('focus', refresh); document.removeEventListener('visibilitychange', refresh); };
+    return () => { active = false; readNow.current = () => undefined; window.clearInterval(timer); window.removeEventListener('focus', refresh); document.removeEventListener('visibilitychange', refresh); };
   }, [demo, hub.serverUp]);
 
   const loaded = demo ? null : loadedEntry();
@@ -113,7 +118,7 @@ export function RuntimeDetails({ hub, lang, demo }: { hub: HubSnapshot; lang: La
   // The accessible name starts with the words the button shows (WCAG 2.5.3 Label in Name), so a
   // voice command that reads the footer finds it; what the button opens follows.
   const shown = `${active ? `${active} · ` : ''}${label}${differs ? ` ⚠ ${words.mismatch}` : ''}`;
-  return <Disclosure align="end" contain className="n-runfoot__runtime" buttonClassName="n-runfoot__runtime-button"
+  return <Disclosure align="end" contain onOpenChange={open => { if (open) readNow.current(); }} className="n-runfoot__runtime" buttonClassName="n-runfoot__runtime-button"
     panelClassName="n-runfoot__runtime-panel" ariaLabel={`${shown}, ${words.title}${active ? `, ${words.profile} ${active}` : ''}`} label={<span>
       {active && <><strong className="n-runfoot__profile" title={active}>{active}</strong> · </>}
       {demo || !hub.chrome.version ? label : <span data-chrome="version">{label}</span>}

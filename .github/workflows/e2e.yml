@@ -197,6 +197,16 @@ jobs:
         env:
           E2E_PYTHON: python
 
+      # An old tab in front of an updated checkout, a stopped hub and a restarted one (SW-01): the
+      # hub runs from a disposable clone that the trial changes (playwright.runtime-mismatch.config.ts).
+      # Chromium only, once per run; about a minute.
+      - name: Old tab trial (real hub in a clone, updated and restarted)
+        if: ${{ !cancelled() && matrix.project == 'chromium' }}
+        run: npx playwright test -c playwright.runtime-mismatch.config.ts
+        working-directory: frontend
+        env:
+          E2E_PYTHON: python
+
       - name: Upload workspace screenshots
         if: ${{ failure() && matrix.project == 'chromium' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2

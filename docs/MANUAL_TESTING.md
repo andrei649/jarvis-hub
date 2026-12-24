@@ -698,6 +698,13 @@ fake model on loopback, and refuses and writes down what its Python processes tr
 another machine (the limits are in the helper's docstring). `python -m pytest
 tests/test_sw01_runtime_rehearsal.py` needs no account, model or network.
 
+`frontend/e2e/runtime-mismatch.spec.ts` does the same trial with a browser tab in front of such a
+hub: a draft is typed, the clone gets another interface build and commit, the hub is stopped and
+started again. The tab says **Versions differ** with the restart and the reload instruction, then
+**Backend offline**, and keeps the draft until the reload; after the reload both warnings are gone.
+From `frontend/`, after `npm run build`:
+`E2E_PYTHON=python npx playwright test -c playwright.runtime-mismatch.config.ts`.
+
 If a manual check fails but its automated test passes, the bug is almost always
 in the **wiring** (config, token, model backend, CORS, service availability),
 not the core logic — start there.
