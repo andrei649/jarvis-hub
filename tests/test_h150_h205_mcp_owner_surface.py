@@ -567,6 +567,31 @@ sys.exit(7)
     assert got == ["cannot use [REDACTED] from " + os.environ["PATH"]] * 2
 
 
+def test_a_program_that_ends_before_it_is_asked_still_says_why(hub, tmp_path, monkeypatch):
+    # Its input closes a moment before its output does, and before the hub has written to it.
+    says = """
+import os, sys, time
+os.close(0)
+time.sleep(0.3)
+sys.stderr.write("no licence file\\n")
+sys.stderr.flush()
+os._exit(7)
+"""
+    hub.call("POST", "", {"name": "local", "command": script(tmp_path, "srv.py", says)})
+    kind = type(hub.mcp.servers["local"])
+    initialize = kind._initialize
+
+    async def once_its_input_is_closed(self):
+        while not self._proc.stdin.is_closing():
+            await asyncio.sleep(0.01)
+        return await initialize(self)
+
+    monkeypatch.setattr(kind, "_initialize", once_its_input_is_closed)
+    got = hub.call("POST", "/local/probe", {})
+    assert got["output"] == ["no licence file"]
+    assert got["failure"]["detail"] == "exited:7"
+
+
 def test_the_log_masks_the_start_of_a_key_the_program_did_not_finish_writing(hub, tmp_path):
     cmd = script(tmp_path, "srv.py", """
 import os, sys

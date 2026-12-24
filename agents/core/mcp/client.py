@@ -1142,8 +1142,10 @@ class MCPServer:
         proc = self._proc
         if proc is None:
             return "no_answer"
-        if getattr(proc.stdout, "at_eof", lambda: False)():
-            # Its output closed: give the exit code and the last error lines a moment.
+        if any(getattr(pipe, closed, lambda: False)()
+               for pipe, closed in ((proc.stdout, "at_eof"), (proc.stdin, "is_closing"))):
+            # A pipe of it closed (either may be seen first): give the exit code and the last
+            # error lines a moment.
             with suppress(TimeoutError):
                 await asyncio.wait_for(proc.wait(), 1.0)
             if self._stderr_task is not None:
