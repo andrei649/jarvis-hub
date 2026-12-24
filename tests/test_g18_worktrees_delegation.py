@@ -270,6 +270,107 @@ async def test_background_results_are_delivered_exactly_once_and_inline_ones_nev
     assert await manager.claim_completions("hud") == []
 
 
+async def test_each_conversation_collects_only_its_own_finished_children_and_each_of_them_once(
+        tmp_path, monkeypatch):
+    """page-completion-backlog-delivery: two conversations of one agent delegate in the
+    background and collect with ``delegate_task`` itself, through the real tool loop, the
+    real manager and the real durable rows."""
+    from agents.core.llm.request_context import session_scope
+    from tests.test_h400_delegation import _delegate, _Hub, _payload
+
+    hub = _Hub(tmp_path, monkeypatch, **{"autonomy.max_subagents": 8})
+    hub.orch.autonomy_queue = queue = _queue(tmp_path)
+    goals = {"conversation-a": [f"Summarise the release notes of build {n}" for n in (1, 2, 3)],
+             "conversation-b": [f"List the failing checks of build {n}" for n in (4, 5)]}
+    last = asyncio.Event()
+
+    async def child(prompt, agent="jarvis", channel="internal"):
+        goal = next(goal for own in goals.values() for goal in own if goal in prompt)
+        if goal.endswith("5"):
+            await last.wait()
+        return f"answer to: {goal}", None
+
+    hub.orch.process_detailed = child
+
+    async def collect(conversation, agent="jarvis"):
+        with session_scope(conversation):
+            _, model = await hub.turn([("delegate_task", {"collect": True})], agent=agent)
+        got = _payload(hub, model)["result"]
+        assert got["ok"] is True and got["collected"] == len(got["children"])
+        return sorted((row["goal"], row["output"]) for row in got["children"])
+
+    async def finished(count):
+        async def reached():
+            while sum(row["status"] == "done" for row in queue.delegation_list()) < count:
+                await asyncio.sleep(0.005)
+        await asyncio.wait_for(reached(), 10)
+
+    def answers(*own):
+        return [(goal, f"answer to: {goal}") for goal in own]
+
+    for conversation, own in goals.items():
+        with session_scope(conversation):
+            name, args = _delegate(*own)
+            _, model = await hub.turn([(name, {**args, "background": True})])
+        started = _payload(hub, model)["result"]
+        assert [row["status"] for row in started["children"]] == ["running"] * len(own), started
+    await finished(4)
+
+    # Who is not a parent gets nothing, and takes nothing from the parents: another
+    # conversation, a turn that belongs to no conversation, another agent.
+    assert await collect("conversation-c") == []
+    assert await collect(None) == []
+    assert await collect("conversation-a", agent="athena") == []
+
+    # Each parent gets its own children in the exact number, while a sibling still runs.
+    first_b, first_a = await asyncio.gather(collect("conversation-b"), collect("conversation-a"))
+    assert first_a == answers(*goals["conversation-a"])
+    assert first_b == answers(goals["conversation-b"][0])
+    assert await collect("conversation-a") == await collect("conversation-b") == []
+
+    last.set()
+    await finished(5)
+    assert await collect("conversation-a") == []
+    assert await collect("conversation-b") == answers(goals["conversation-b"][1])
+    assert await collect("conversation-b") == []
+    assert await hub.manager.claim_completions("owner:/delegations") == []      # nothing left over
+
+
+async def test_a_backlog_is_collected_in_full_and_a_plugin_collects_only_its_own(tmp_path, monkeypatch):
+    from agents.core.llm.request_context import session_scope
+    from agents.core.subagent_lifecycle_api import SubagentLifecycleAPI
+    from tests.test_h400_delegation import _Hub, _payload
+
+    hub = _Hub(tmp_path, monkeypatch)
+    hub.orch.autonomy_queue = queue = _queue(tmp_path)
+    started = [("jarvis", "conversation-a", n) for n in range(23)]
+    started += [("athena", "conversation-a", 23), ("jarvis", "conversation-b", 24), ("jarvis", None, 25)]
+    for parent, session, n in started:
+        queue.delegation_start({"delegation_id": f"d{n}", "spawn_id": f"s{n}", "boot_id": "earlier",
+                                "parent": parent, "parent_session": session, "goal": f"goal {n}",
+                                "background": True})
+        queue.delegation_finish(f"d{n}", "done", {"output": f"answer {n}"})
+
+    def plugin(agent, session):
+        return SubagentLifecycleAPI(hub.manager, parent_agent=agent, parent_offer=(), session_id=lambda: session)
+
+    # A plugin acting for one agent, or outside any conversation, takes nobody else's.
+    assert [row["spawn_id"] for row in await plugin("athena", "conversation-a").collect()] == ["s23"]
+    assert [row["spawn_id"] for row in await plugin("jarvis", None).collect()] == ["s25"]
+
+    got = []
+    with session_scope("conversation-a"):
+        for expected in (20, 3, 0):
+            _, model = await hub.turn([("delegate_task", {"collect": True})])
+            answer = _payload(hub, model)["result"]
+            assert answer["collected"] == len(answer["children"]) == expected
+            assert ("collect again" in answer.get("detail", "")) is (expected == 20)   # never a silent cut
+            got += [row["id"] for row in answer["children"]]
+    assert sorted(got) == sorted(f"s{n}" for n in range(23))
+    # The owner's own command still receives whatever is left, from any conversation.
+    assert [row["spawn_id"] for row in await hub.manager.claim_completions("owner:/delegations")] == ["s24"]
+
+
 def test_concurrent_consumers_in_separate_connections_never_receive_one_result_twice(tmp_path):
     queue = _queue(tmp_path)
     for i in range(20):

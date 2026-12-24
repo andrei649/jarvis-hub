@@ -1862,10 +1862,13 @@ class SubAgentManager:
                 with contextlib.suppress(OSError):
                     stale.unlink()
 
-    async def claim_completions(self, consumer: str, *, parent_session: Optional[str] = None,
-                                limit: int = 20) -> list[dict]:
-        """Finished results nobody has received yet, each handed to exactly one consumer."""
-        rows = await self._store_call("delegation_claim", consumer, parent_session=parent_session, limit=limit)
+    async def claim_completions(self, consumer: str, *, parent: Optional[str] = None,
+                                parent_session: Optional[str] = None, limit: int = 20) -> list[dict]:
+        """Finished results nobody has received yet, each handed to exactly one consumer. An
+        agent or a plugin names itself as *parent* and gets only its own conversation's;
+        without *parent* (the owner's routes and commands) any result may be handed out."""
+        rows = await self._store_call("delegation_claim", consumer, parent=parent,
+                                      parent_session=parent_session, limit=limit)
         return list(rows or [])
 
     async def spawn_background(self, task: str, **kwargs: Any) -> dict:

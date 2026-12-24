@@ -671,6 +671,25 @@ async def test_a_desktop_conversation_gets_its_sub_agent_notice_in_background_wo
     assert "/delegations collect" in (await orch.memory.get_history(sid))[-1]["content"]
 
 
+async def test_two_conversations_are_each_told_the_count_of_their_own_sub_agents(chat):
+    """page-completion-backlog-delivery: whose notice it is, and how many it names."""
+    await chat.say("hello")
+    orch, desktop = chat.orch, "session_desktop"
+    await orch.memory.new_session(desktop)
+    await orch.memory.add_turn(desktop, "user", "hello", channel="web")
+    for n in range(5):
+        session, route = (chat.sid, TELEGRAM) if n < 3 else (desktop, WEB)
+        delegate(orch.autonomy_queue, f"sub-{n}", session=session, route=route, status="done")
+    chat.adapter.sent.clear()
+    await bg.scan(orch)
+    await bg.scan(orch)
+    notice = "{} background sub-agents ended: {} done. /delegations collect shows each result once.".format
+    assert chat.adapter.sent == [("42", notice(3, 3))]
+    for session, count in ((chat.sid, 3), (desktop, 2)):
+        told = [turn["content"] for turn in await orch.memory.get_history(session) if "sub-agent" in turn["content"]]
+        assert told == [notice(count, count)]
+
+
 # ── the front doors: a control answers beside the turn it asks about ──────────
 
 

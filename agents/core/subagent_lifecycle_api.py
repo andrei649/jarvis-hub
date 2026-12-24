@@ -335,7 +335,7 @@ class SubagentLifecycleAPI:
         self._check_not_in_child()
         consumer = f"plugin:{self._plugin_id or self._parent_agent}"[:80]
         return await self._manager.claim_completions(
-            consumer, parent_session=self._active_session_id()
+            consumer, parent=self._parent_agent, parent_session=self._active_session_id()
         )
 
     def stats(self) -> dict[str, Any]:

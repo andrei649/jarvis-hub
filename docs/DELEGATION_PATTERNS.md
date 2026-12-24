@@ -77,7 +77,7 @@ review = await api.spawn(
 ```
 
 ### 4. Background Fire-and-Collect (`background=True` + `collect`)
-Start long-running research asynchronously (`background=True`), continue foreground work, and later claim completed results once via `api.collect()` or `delegate_task` with `{"action": "collect"}`.
+Start long-running research asynchronously (`background=True`), continue foreground work, and later claim completed results once via `api.collect()` or `delegate_task` with `{"action": "collect"}`. Each conversation receives only the results its own agent started there, at most 20 at a time; a turn that belongs to no conversation never receives a conversation's.
 
 ```python
 started = await api.spawn("Index benchmark regressions across logs", background=True)

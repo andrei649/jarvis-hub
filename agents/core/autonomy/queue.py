@@ -5789,16 +5789,22 @@ class TaskQueue:
         return [_delegation_row({**dict(r), "status": "lost", "finished_at": ts, "result_json": result})
                 for r in rows]
 
-    def delegation_claim(self, consumer: str, *, parent_session: str | None = None,
-                         limit: int = 20) -> list[dict]:
+    def delegation_claim(self, consumer: str, *, parent: str | None = None,
+                         parent_session: str | None = None, limit: int = 20) -> list[dict]:
         """Claim finished, undelivered results for *consumer* — each row is handed out
         exactly once, across consumers and processes (one conditional UPDATE per row
-        inside one write transaction)."""
+        inside one write transaction).
+
+        With *parent*, only what that agent started in exactly *parent_session* (None: in
+        no conversation). Without it the caller is the owner, who may receive any row."""
         consumer = str(consumer or "unknown")[:80]
         bound = max(1, min(int(limit or 1), 100))
         clause = "delivered_at IS NULL AND status IN ('done','failed','stopped','lost')"
         params: list = []
-        if parent_session is not None:
+        if parent is not None:
+            clause += " AND parent=? AND parent_session IS ?"
+            params += [str(parent)[:200], _opt_text(parent_session, 200)]
+        elif parent_session is not None:
             clause += " AND parent_session=?"
             params.append(str(parent_session))
         claimed: list[dict] = []

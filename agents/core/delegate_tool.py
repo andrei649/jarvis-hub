@@ -64,6 +64,8 @@ STEER_MAX_CHARS = 2000
 ACTIONS = ("spawn", "collect", "list", "steer", "stop")
 #: What of one child's answer the parent's transcript is given (Hermes: 24 000).
 OUTPUT_MAX_CHARS = 24_000
+#: Results one ``collect`` hands out; the answer says so when it is full.
+COLLECT_MAX = 20
 #: Added to the child timeout for the tool loop's own deadline on this tool, so the
 #: manager's timeout (which cancels the child and reports it) fires first.
 LOOP_GRACE_SECONDS = 15.0
@@ -550,19 +552,23 @@ class DelegateTool:
         return {"action": "stop", **result}
 
     async def _collect(self, manager: Any, agent: str) -> dict:
-        """G18 (H401): this conversation's finished background results, each handed out
-        once (the claim is durable: a restart, another consumer or a second collect never
-        receives the same result again)."""
+        """G18 (H401): the finished background results this agent started in this
+        conversation (the ones ``list`` shows as its own), each handed out once (the claim
+        is durable: a restart, another consumer or a second collect never receives the
+        same result again). A turn of no conversation never receives a conversation's."""
         from .kernel.plan_mode import current_session
 
         claim = getattr(manager, "claim_completions", None)
         if not callable(claim):
             return _refusal("subagents_unavailable")
-        rows = await claim(f"model:{agent}"[:80], parent_session=current_session())
+        rows = await claim(f"model:{agent}"[:80], parent=agent, parent_session=current_session(),
+                           limit=COLLECT_MAX)
         children = [_row_view(row) for row in rows]
         answer: dict[str, Any] = {"ok": True, "collected": len(children), "children": children}
         if not children:
             answer["detail"] = "no background sub-agent of this conversation has finished since the last collect"
+        if len(children) >= COLLECT_MAX:
+            answer["detail"] = f"at most {COLLECT_MAX} results are handed out at a time: collect again for any that are left"
         if any("output" in child or "structured" in child for child in children):
             answer["tainted"] = True
         return answer
