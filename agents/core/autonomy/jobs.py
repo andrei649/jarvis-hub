@@ -2373,10 +2373,8 @@ class JobRunner:
 
         if _role() != "coordinator" or not job.has_attempt:
             return None
-        # An urgent message is sent in quiet hours too, so a missing channel stops it at any time.
-        stops = BLOCKING | ({"channel_unavailable"} if job.action.get("urgent") is True else set())
         try:
-            return next((reason for code, reason in readiness(self, job) if code in stops), None)
+            return next((reason for code, reason in readiness(self, job) if code in BLOCKING), None)
         except Exception:
             logger.warning("job %s could not be checked here", job.id, exc_info=True)
             return "it could not be checked in this process"

@@ -263,13 +263,30 @@ class ScheduledMedia:
             for file in binding["files"]:
                 if not self._present(file["id"]):
                     return "scheduled media is unavailable or invalid"
-            with self.store._lock:
-                unresolved = self.store._conn.execute(
-                    "SELECT 1 FROM job_media_receipts WHERE job_id=? AND generation=? "
-                    "AND status IN ('partial','unknown') LIMIT 1", (job.id, generation)).fetchone()
+            unresolved = self._unresolved(job.id, generation)
         except MediaRefusal as exc:
             return str(exc)
         return "previous media delivery unresolved; review channel, re-save action" if unresolved else None
+
+    def _unresolved(self, job_id, generation):
+        """Whether an earlier delivery ended without a known result, also one a crash cut off.
+        A delivery that is under way holds the job's media gate, so it is never taken for one."""
+        from ..vault import VaultError
+
+        def states():
+            with self.store._lock:
+                return {row["status"] for row in self.store._conn.execute(
+                    "SELECT DISTINCT status FROM job_media_receipts WHERE job_id=? AND generation=?",
+                    (job_id, generation))}
+
+        found = states()
+        if not found & {"partial", "unknown"} and found & {"prepared", "sending"}:
+            try:
+                with self._gate(job_id):
+                    return bool(states() & {"prepared", "sending", "partial", "unknown"})
+            except VaultError:
+                return False
+        return bool(found & {"partial", "unknown"})
 
     @contextlib.contextmanager
     def _gate(self, job_id):

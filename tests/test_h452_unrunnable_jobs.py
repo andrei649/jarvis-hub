@@ -5,6 +5,7 @@ resume) and the runner's own dispatch, on a hub whose job intake is bound by the
 coordinator code."""
 
 import asyncio
+import json
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -293,6 +294,29 @@ def media_for_another_chat(hub, monkeypatch):
             lambda: monkeypatch.setenv("AUTONOMY_OWNER_CHAT_ID", "891"))
 
 
+def media_cut_off_by_a_crash(hub, monkeypatch):
+    # The process ended between two parts: nobody knows what arrived, so nothing is sent again.
+    job_id, _ = _media_job(hub, monkeypatch)
+    action = hub.job(job_id)["action"]
+
+    def crash():
+        _open_media_receipt(hub, job_id)
+
+    def save_again():
+        reply = hub.client.patch(f"/api/jobs/{job_id}", headers=ADMIN, json={"action": action})
+        assert reply.status_code == 200, reply.text
+
+    return job_id, crash, save_again
+
+
+def _open_media_receipt(hub, job_id):
+    generation, _ = hub.runner.media._binding(job_id)
+    data = json.dumps({"text": "report", "sent": 0, "total": 2, "reason": ""})
+    with hub.store._lock, hub.store._conn:
+        hub.store._conn.execute("INSERT INTO job_media_receipts VALUES (?,?,?,?,?,?)",
+                                ("cut", job_id, generation, "sending", data, 1.0))
+
+
 def toolset_uninstalled(hub, monkeypatch):
     return (hub.create(ASK, enabled_toolsets=["basic"]), lambda: hub.toolsets.discard("time"),
             lambda: hub.toolsets.add("time"))
@@ -302,6 +326,15 @@ def reminder_channel_gone(hub, monkeypatch):
     sink = hub.orch.channels["first"]
     return (hub.create({"type": "remind", "message": "water"}, deliver=["first"]),
             hub.orch.channels.clear, lambda: hub.orch.channels.update(first=sink))
+
+
+def urgent_reminder_at_night(hub, monkeypatch):
+    # An urgent message does not wait for the morning, so neither does its missing channel.
+    hub.orch.autonomy.budget = SimpleNamespace(consume=lambda **_kw: True)
+    sink = hub.orch.channels["first"]
+    job_id = hub.create({"type": "remind", "message": "water", "urgent": True}, deliver=["first"])
+    hub.quiet = True
+    return job_id, hub.orch.channels.clear, lambda: hub.orch.channels.update(first=sink)
 
 
 def reminder_with_one_dead_channel(hub, monkeypatch):
@@ -340,8 +373,10 @@ CASES = [
     (model_of_the_agent_not_running, "model_unavailable", "agent", "Ollama is not running"),
     (media_deleted, "delivery_unavailable", "delivery", "media is unavailable"),
     (media_for_another_chat, "delivery_unavailable", "delivery", "re-save its action"),
+    (media_cut_off_by_a_crash, "delivery_unavailable", "delivery", "previous media delivery unresolved"),
     (toolset_uninstalled, "toolsets_unavailable", "config", "unavailable toolset"),
     (reminder_channel_gone, "delivery_unavailable", "delivery", "'first' is not connected"),
+    (urgent_reminder_at_night, "delivery_unavailable", "delivery", "'first' is not connected"),
     (reminder_with_one_dead_channel, "delivery_unavailable", "delivery", "'second' is not connected"),
     (script_output_with_nowhere_to_go, "delivery_unavailable", "delivery", "'first' is not connected"),
     (record_no_longer_valid, "config_invalid", "config", "unsupported job options: skills"),
@@ -414,6 +449,14 @@ def test_quiet_hours_still_hold_a_reminder_for_a_channel_that_is_not_there_yet(h
     hub.quiet = True
     assert hub.run(job_id)["run"]["status"] == "ok"
     assert hub.store.deliveries.list()[0]["status"] == "held" and hub.incidents(job_id) == []
+
+
+def test_a_media_delivery_under_way_is_not_reported_as_cut_off(hub, monkeypatch):
+    job_id, _ = _media_job(hub, monkeypatch)
+    _open_media_receipt(hub, job_id)
+    with hub.runner.media._gate(job_id):        # held for as long as a delivery runs
+        assert [row[0] for row in hub.problems(job_id)] == ["not_registered"]
+    assert "delivery_unavailable" in [row[0] for row in hub.problems(job_id)]
 
 
 def test_script_output_still_reaches_the_destination_that_works(hub, monkeypatch):

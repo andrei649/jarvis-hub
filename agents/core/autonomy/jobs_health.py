@@ -198,7 +198,9 @@ def readiness(runner, job):
         return
     # Direct sends require every destination. Script output can reach the remaining ones.
     scripted = any(job.options.get(key) for key in ("script", "monitor_script", "monitor_url"))
-    if (not scripted or len(missing) == len(targets)) and not runner.quiet_hours():
+    # Quiet hours hold a message until the channel may be back; an urgent one does not wait.
+    waits = runner.quiet_hours() and job.action.get("urgent") is not True
+    if (not scripted or len(missing) == len(targets)) and not waits:
         yield "delivery_unavailable", "Repair the required delivery configuration. " + ". ".join(missing)
     else:
         for issue in missing:
