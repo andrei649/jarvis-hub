@@ -136,10 +136,11 @@ def providers(tmp_path, monkeypatch):
     monkeypatch.setattr(settings_db, "_initialized", False)
     monkeypatch.setattr(settings_db, "_wal_set", False)
     monkeypatch.setattr(chatgpt_connection, "_read", lambda: {})
-    for slow in ("check_config_sources", "check_ai_graph", "check_installed_advisories"):
-        name = {"check_ai_graph": "ai_graph", "check_installed_advisories": "no_compromised_pkg"}.get(
-            slow, "config_sources")
-        monkeypatch.setattr(doctor, slow, lambda *a, _row=name, **k: doctor.Check(_row, doctor.OK, "not_under_test"))
+    # Slow, or about the machine the suite runs on: CI installs into its own interpreter and has
+    # no .venv, a required row, so the exit code would say nothing about the providers there.
+    for check, row in (("check_config_sources", "config_sources"), ("check_ai_graph", "ai_graph"),
+                       ("check_installed_advisories", "no_compromised_pkg"), ("check_venv", "venv")):
+        monkeypatch.setattr(doctor, check, lambda *a, _row=row, **k: doctor.Check(_row, doctor.OK, "not_under_test"))
     provider_probe.reset()
     held = quota.get_store()
     quota.set_store(quota.QuotaStore(tmp_path / "quota.db"))       # a 429 here holds no key elsewhere

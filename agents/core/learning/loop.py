@@ -228,6 +228,8 @@ class LearningLoop:
 
     def _load(self):
         for path in sorted(self.db_path.glob("*.jsonl")):
+            if ".json." in path.name:
+                continue      # a ledger's own journal in the same folder (memory_proposals.json.reasons.jsonl)
             try:
                 with open(path, "r", encoding="utf-8") as f:
                     for line in f:

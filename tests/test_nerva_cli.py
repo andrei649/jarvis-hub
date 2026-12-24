@@ -168,7 +168,11 @@ def test_the_command_tree_is_discoverable_and_complete():
     # The owner-managed compatible endpoint is one explicit local CLI family.
     assert tree["provider"] == ["custom"]
     # G9 (H549, H550, H692): the MCP catalog, a confirmed install, and a loopback-relayed sign-in.
-    assert tree["mcp"] == ["catalog", "install", "login"]
+    # H029 + H150 + H205: a server is added, tested, edited, reconnected, read (its log), refreshed
+    # and signed out here too; `ls` and `rm` are Hermes's short names for list and remove.
+    assert tree["mcp"] == ["add", "catalog", "configure", "connect", "disconnect", "edit", "install", "list",
+                           "login", "logout", "logs", "ls", "reconnect", "refresh", "remove", "revoke", "rm",
+                           "test", "tools"]
     # H010: backup create/list/verify read the data root; restore asks the hub's approval queue;
     # cancel withdraws a staged restore before it is applied.
     assert tree["backup"] == ["cancel", "create", "list", "restore", "verify"]

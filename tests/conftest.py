@@ -2,6 +2,7 @@
 
 import atexit
 import importlib.util
+import itertools
 import os
 import subprocess
 import sys
@@ -257,6 +258,29 @@ def _isolate_channel_reliability(tmp_path_factory):
     yield
     delivery_ledger.set_store(None)
     store.close()
+
+
+_PLAN_MODE_HOMES = itertools.count()
+
+
+@pytest.fixture(autouse=True)
+def _isolate_plan_mode(tmp_path_factory):
+    """Keep a conversation one test left in plan mode out of the next one (H668).
+
+    The process store resolves its file once, at first use, so every later test of a pytest
+    worker shared the first one's: a conversation "s" left in plan mode refused the gated
+    tools of every later test that also calls its conversation "s". Each test gets a store
+    of its own; a test that swaps the store itself puts this one back."""
+    try:
+        from agents.core.kernel import plan_mode
+    except Exception:
+        yield
+        return
+    # A name only: no directory is made until a test enters plan mode.
+    home = tmp_path_factory.getbasetemp() / "plan_mode" / str(next(_PLAN_MODE_HOMES))
+    previous = plan_mode.set_default_store(plan_mode.PlanModeStore(home / "plan_mode.json"))
+    yield
+    plan_mode.set_default_store(previous)
 
 
 @pytest.fixture(autouse=True)
