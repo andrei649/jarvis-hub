@@ -21,10 +21,14 @@ type: a call, and a class handed on (``partial(Action, ...)``), which is a run-t
 
 How a kind is worked out: a literal, a constant of this or another module or class, a choice or
 a joined text of those, a local name every assignment of which is one of those, and a parameter
-of a function whose callers all pass one of those (then each caller is its own site).
+of a function whose callers all pass one of those (then each caller is its own site). A caller
+is found under an imported name, and where the function is handed to ``to_thread`` or ``partial``
+with its arguments; a function handed on in any other way is a run-time site.
 
-Not seen: a table row written by hand, a proposal built from a stored partial, and an ``Action``
-whose kind is changed after it was built.
+Not seen: a table row written by hand; a proposal built from a stored partial, or through an
+intake that was handed over by position to a parameter that is not named after one; an
+``Action`` whose kind is changed after it was built; and a handler registered on a variable
+whose name does not contain ``executor``.
 """
 
 from __future__ import annotations
@@ -127,9 +131,9 @@ class _Module:
         except Exception as exc:  # noqa: BLE001 — a module that cannot be read here names no kind
             raise _Unknown from exc
 
-    def _imported(self, name: str):
-        """What an ``import`` anywhere in the file binds *name* to."""
-        for node in self.nodes:
+    def _imported(self, name: str, nodes: Iterable[ast.AST]):
+        """What an ``import`` among *nodes* binds *name* to."""
+        for node in nodes:
             if not isinstance(node, ast.ImportFrom):
                 continue
             for alias in node.names:
@@ -158,8 +162,14 @@ class _Module:
         if isinstance(node, ast.Name):
             if self._binder(node.id, scope) is not None:
                 raise _Unknown
+            for item in reversed(scope):        # two functions can import two things as ``KIND``
+                own = [] if isinstance(item, ast.ClassDef) else [
+                    part for part in _own_nodes(item) if isinstance(part, ast.ImportFrom)
+                    and node.id in {alias.asname or alias.name for alias in part.names}]
+                if own:
+                    return self._imported(node.id, own)
             module = self._load(self.name)
-            return getattr(module, node.id) if hasattr(module, node.id) else self._imported(node.id)
+            return getattr(module, node.id) if hasattr(module, node.id) else self._imported(node.id, self.nodes)
         if isinstance(node, ast.Attribute):
             if _last_name(node.value) in {"self", "cls"}:
                 owner = next((item for item in reversed(scope) if isinstance(item, ast.ClassDef)), None)
@@ -277,15 +287,18 @@ class _Module:
         """The names this file binds an intake to, and the keywords it hands one over as."""
         bound, handed = set(), set()
         for node in self.nodes:
-            if isinstance(node, ast.Assign) and _is_intake(node.value, INTAKES):
-                bound |= {_last_name(target) for target in node.targets} - {""}
+            if isinstance(node, ast.Assign | ast.AnnAssign | ast.NamedExpr) and _is_intake(node.value, INTAKES):
+                targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                bound |= {_last_name(target) for target in targets} - {""}
+            elif isinstance(node, ast.ImportFrom):
+                bound |= {alias.asname for alias in node.names if alias.asname and alias.name in INTAKES}
             elif isinstance(node, ast.Call):
                 handed |= {keyword.arg.lstrip("_") for keyword in node.keywords
                            if keyword.arg and _is_intake(keyword.value, INTAKES)}
         return frozenset(bound), frozenset(handed)
 
 
-def _is_intake(node: ast.AST, names: frozenset[str]) -> bool:
+def _is_intake(node: ast.AST | None, names: frozenset[str]) -> bool:
     """Is *node* (not called) one of the intakes, or a choice that can be one?"""
     if isinstance(node, ast.BoolOp):
         return any(_is_intake(item, names) for item in node.values)
@@ -300,11 +313,13 @@ def _is_intake(node: ast.AST, names: frozenset[str]) -> bool:
 
 
 def _submits_a_task(call: ast.Call) -> bool:
-    """``worker.submit(agent, kind, title, ...)``; a thread pool's ``submit(f, ...)`` is not one,
-    nor is a call whose first argument is a record of its own."""
+    """``worker.submit(agent, kind, title, ...)``, each by position or by name; a thread pool's
+    ``submit(f, ...)`` is not one, nor is a call whose first argument is a record of its own."""
     receiver = _last_name(call.func.value).lower() if isinstance(call.func, ast.Attribute) else ""
-    return (_last_name(call.func).lstrip("_") == "submit" and len(call.args) >= 3
-            and not isinstance(call.args[1], ast.Dict | ast.DictComp)
+    named = {keyword.arg for keyword in call.keywords}
+    return (_last_name(call.func).lstrip("_") == "submit"
+            and (len(call.args) >= 3 or None in named or "title" in named and ("kind" in named or len(call.args) == 2))
+            and not (len(call.args) > 1 and isinstance(call.args[1], ast.Dict | ast.DictComp))
             and not any(word in receiver for word in ("pool", "executor")))
 
 
@@ -388,28 +403,52 @@ def _argument(call: ast.Call, function: ast.AST, name: str, *, method: bool) -> 
 
 
 def _callers(module: _Module, function: ast.AST, scope: list[ast.AST],
-             paths: tuple[Path, ...]) -> list[tuple[_Module, ast.Call, list[ast.AST], bool]]:
-    """Every call of *function*: of a function of the module, wherever it is imported; of a
-    method or an inner function, in its own file. Empty when no caller was found."""
+             paths: tuple[Path, ...]) -> list[tuple[_Module, ast.AST, list[ast.AST], bool]]:
+    """Every use of *function* outside a type: of a function of the module, wherever it is imported,
+    under any name; of a method or an inner function, in its own file, and of a method in the files
+    of the classes made from its own. A call that is handed the function (``to_thread(ask, kernel,
+    KIND)``) comes back as the call of it that it makes; any other use as the bare name. Empty when
+    nothing calls it."""
     top = not scope
     method = bool(scope) and isinstance(scope[-1], ast.ClassDef)
+    word = re.compile(rf"\b{re.escape(function.name)}\b")
     found = []
-    for other in _modules(paths, _calling(function.name), ("agents/vendor/",)) if top else (module,):
+    for other in _modules(paths, word.search, ("agents/vendor/",)) if top or method else (module,):
+        names, imported = {function.name}, set()
+        if other is not module and method:
+            if not any(isinstance(node, ast.ClassDef) and scope[-1].name in map(_last_name, node.bases)
+                       for node in other.nodes):
+                continue
+        elif other is not module:
+            imported = {alias.asname or alias.name for node in other.nodes if isinstance(node, ast.ImportFrom)
+                        for alias in node.names if alias.name == function.name}
+            names |= imported
+
+        def is_it(node: ast.AST, inside: list[ast.AST], called: bool, other=other, names=names, imported=imported) -> bool:
+            if _last_name(node) not in names or not isinstance(node.ctx, ast.Load):
+                return False
+            if method:
+                return isinstance(node, ast.Attribute)
+            if other is module:
+                return called or isinstance(node, ast.Name)
+            try:
+                return getattr(other.value(node, inside), "__module__", None) == module.name
+            except _Unknown:
+                return called or _last_name(node) in imported     # cannot be told apart, so it counts
+
+        used: set[int] = set()
         for call, inside in other.calls:
-            if _last_name(call.func) != function.name:
-                continue
-            if method and not (isinstance(call.func, ast.Attribute)
-                               and _last_name(call.func.value) in {"self", "cls"}):
-                continue
-            if top and other is not module:
-                try:
-                    called = other.value(call.func, inside)
-                except _Unknown:
-                    called = None       # cannot be told apart, so it counts
-                if called is not None and getattr(called, "__module__", None) != module.name:
-                    continue
-            found.append((other, call, inside, method))
-    return found
+            if is_it(call.func, inside, True):
+                used.add(id(call.func))
+                found.append((other, call, inside, method))
+            for index, arg in enumerate(call.args):
+                if len(call.args) > index + 1 and is_it(arg, inside, False):
+                    used.add(id(arg))
+                    makes = ast.Call(arg, call.args[index + 1:], call.keywords)
+                    found.append((other, ast.copy_location(makes, call), inside, method))
+        found += [(other, node, inside, method) for node, inside in other.scoped
+                  if id(node) not in used and is_it(node, inside, False)]
+    return found if any(isinstance(use, ast.Call) for _other, use, _inside, _method in found) else []
 
 
 def _resolve(module: _Module, node: ast.AST | None, scope: list[ast.AST], line: int, paths: tuple[Path, ...],
@@ -438,6 +477,9 @@ def _resolve(module: _Module, node: ast.AST | None, scope: list[ast.AST], line: 
         return [here]
     found = []
     for other, call, inside, method in callers:
+        if not isinstance(call, ast.Call):
+            found.append(Site(_where(other, inside), call.lineno, None, f"{binder.name} handed on"))
+            continue
         passed = _argument(call, binder, node.id, method=method)
         found += _resolve(other, passed, inside, call.lineno, paths, seen | {(binder, node.id)})
     return found
@@ -531,9 +573,9 @@ def action_kind_sites(*paths: Path) -> tuple[Site, ...]:
             if isinstance(node, ast.Name):
                 return node.id in names and isinstance(node.ctx, ast.Load)
             return isinstance(node, ast.Attribute) and node.attr == "Action" and (
-                _last_name(node.value) in kernels or ast.unparse(node.value) == KERNEL)
+                _last_name(node.value) in {*kernels, "kernel"})
 
-        if not (names or kernels or KERNEL in module.source):
+        if not (names or kernels or "kernel.Action" in module.source):
             continue
         typed = _types_only(module.nodes)
         built = {id(call.func) for call, _scope in module.calls if is_action(call.func)}
@@ -557,13 +599,15 @@ def handler_kind_sites(*paths: Path) -> tuple[Site, ...]:
     """What ``executor.register`` and ``irreversible.register`` are given, in *paths* or the program.
     An executor's name is the beginning of the kinds it runs."""
     found: dict[Site, None] = {}
-    for module in _modules(paths, _calling(".register"), SKIPPED):
+    for module in _modules(paths, re.compile(r"\.register\(|irreversible").search, SKIPPED):
+        imports = [(node, alias) for node in module.nodes if isinstance(node, ast.ImportFrom) for alias in node.names]
+        holders = {"irreversible"} | {alias.asname for _node, alias in imports if alias.name == "irreversible"}
+        bare = {alias.asname or alias.name for node, alias in imports
+                if alias.name == "register" and (node.module or "").endswith("irreversible")}
         for call, scope in module.calls:
             func = call.func
-            if not (isinstance(func, ast.Attribute) and func.attr == "register"):
-                continue
-            holder = _last_name(func.value).lower()
-            if "executor" in holder or holder == "irreversible":
+            holder = _last_name(func.value) if isinstance(func, ast.Attribute) and func.attr == "register" else ""
+            if "executor" in holder.lower() or holder in holders or isinstance(func, ast.Name) and func.id in bare:
                 named = {keyword.arg: keyword.value for keyword in call.keywords}
                 kind = call.args[0] if call.args else named.get("prefix") or named.get("kind")
                 found |= dict.fromkeys(_resolve(module, kind, scope, call.lineno, paths))

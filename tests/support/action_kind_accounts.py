@@ -95,7 +95,7 @@ PASSED_ON: dict[str, str] = {
         "the kind of a capability manifest; a test holds those to ACTION_REGISTRY",
     "agents/core/hub_update_apply.py::_update_effect_check [task.kind]":
         "an approved update or rollback card, asked again before its effect",
-    "agents/core/learning/direct_memory.py::_folder_receipt [proposal_id]": "a thread pool, not the queue",
+    "agents/core/learning/direct_memory.py::_long_run [rec['id']]": "a thread pool, not the queue",
     "agents/core/observability/acquisition_reality.py::_run_s2.kernel_gate [str(payload.get('kind', ''))]":
         "a check that asks a kernel of its own about the kind of the real skill gate",
     "agents/core/observability/reality_harness.py::_probe_custom_endpoint_owner_receipt_unavailable.kernel"
