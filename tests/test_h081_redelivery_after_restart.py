@@ -236,6 +236,35 @@ async def test_a_reply_that_never_left_goes_out_unlabelled_when_the_channel_is_b
     assert api.texts() == ["answer to ping"] and row["state"] == "sent" and row["error"] == "recovered"
 
 
+@pytest.mark.parametrize("trouble", ["flood_wait", "no_connection"])
+async def test_a_streamed_reply_that_is_partly_in_the_chat_is_not_sent_again_without_the_line(
+        root, api, monkeypatch, trouble):
+    for kind in ("not_connected", "rate_limited"):
+        monkeypatch.setitem(delivery_ledger.TRANSIENT, kind, 0.01)
+    async with Hub(root, api.port, streaming=True) as hub:
+        async def stream(text, channel="voice", on_token=None, agent_override=None, session_id=None):
+            await on_token("nearly all of the answer")
+            if trouble == "flood_wait":
+                api.answer = (429, {"ok": False})
+            else:
+                hub.wire.down = True
+            return "nearly all of the answer."
+
+        hub.orch.handle_input_stream = stream
+        api.says("hello")
+        await until(lambda: rows() and rows()[0]["state"] not in ("pending", "attempting"))
+        api.answer, hub.wire.down = None, False
+        await until(lambda: hub.telegram.health.state == "healthy")
+        await asyncio.sleep(0.2)
+        assert rows()[0]["state"] == "partial" and rows()[0]["kept"]
+        assert len(api.texts()) == 1 and api.texts()[0].startswith("nearly all")
+    next_hub(monkeypatch)
+    async with Hub(root, api.port) as hub:
+        await until(lambda: len(api.texts()) == 2)
+        await settled(hub)
+    assert api.texts()[1:] == [f"{NOTE}\n\nnearly all of the answer."]
+
+
 async def test_a_flood_wait_is_kept_and_the_reply_goes_out_after_it(root, api):
     async with Hub(root, api.port) as hub:
         api.answer = (429, {"ok": False, "parameters": {"retry_after": 1}})
@@ -364,6 +393,35 @@ async def test_two_hubs_on_one_folder_send_a_waiting_reply_once(root, api, monke
         assert [mine.claim_waiting("telegram") is None, other.claim_waiting("telegram") is None] == [False, True]
     finally:
         other.close()
+
+
+@pytest.mark.parametrize("knows_when_it_started", [True, False])
+async def test_a_reply_is_recovered_when_another_program_now_has_the_dead_hubs_pid(
+        root, api, monkeypatch, knows_when_it_started):
+    """After a reboot the number of the hub that died often belongs to another service."""
+    await _interrupted(root, api, monkeypatch)
+    monkeypatch.setattr(delivery_ledger, "_pid_alive", lambda _pid: True)
+    store = delivery_ledger.store()
+    with store._conn:
+        store._conn.execute("UPDATE deliveries SET pid=?", (os.getppid(),))
+    if knows_when_it_started:
+        monkeypatch.setattr(delivery_ledger, "_started_after", lambda pid, _moment: pid == os.getppid())
+    async with Hub(root, api.port) as hub:
+        await until(lambda: hub.telegram.health.state == "healthy")
+        if not knows_when_it_started:
+            await asyncio.sleep(0.2)
+            assert api.texts() == [] and kept()                      # it may be a hub at work
+            with store._conn:                                        # an hour later this hub still runs
+                store._conn.execute("UPDATE deliveries SET updated=updated-3700")
+        await until(api.texts)
+        await settled(hub)
+    assert api.texts() == [f"{NOTE}\n\nanswer to ping"] and kept() == []
+
+
+def test_a_program_that_started_after_the_row_was_written_did_not_write_it():
+    assert delivery_ledger._started_after(os.getpid(), 1000.0) is True
+    assert delivery_ledger._started_after(os.getpid(), time.time()) is False
+    assert delivery_ledger._started_after(0, 1000.0) is False         # nothing to ask: the pid stands
 
 
 async def test_a_reply_that_named_a_file_comes_back_without_the_file_or_its_path(root, api, monkeypatch):

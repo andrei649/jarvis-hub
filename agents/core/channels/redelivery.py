@@ -99,7 +99,7 @@ async def sweep(manager: Any, ready) -> int:
     store = delivery_ledger.store()
     if store is None:
         return 0
-    store.drop_expired()
+    store.recover()      # also what startup had to leave: the dead hub's pid looked alive then
     arrived = 0
     for channel in CHANNELS:
         while store.waiting(channel) and ready(channel) and not _held():

@@ -47,9 +47,10 @@ the failure kind, nothing derived from the text (``GET /api/channels/deliveries`
 
 **Which process left a row open.** Each process has a random boot id. At startup a row in
 ``pending``/``attempting`` from another boot is closed when its pid is gone, when its pid is
-this very process (a container restarts the hub as the same PID every time), or when it has
-not moved for ``STALE_OPEN_S``; a row of another live process (a second hub on the same data
-root) is left to that process.
+this very process (a container restarts the hub as the same PID every time) or a program that
+started later (a reboot), or when it has not moved for ``STALE_OPEN_S``; a row of another live
+process (a second hub on the same data root) is left to that process. The running hub looks
+again with every sweep of :mod:`.redelivery`, so what it had to leave at startup is not lost.
 
 What has a receipt: every ``send`` of a channel adapter, whoever calls it (``ChannelManager``
 or the adapter directly), a reply Telegram shows while it is written (one row from its first
@@ -172,6 +173,17 @@ def _pid_alive(pid: int) -> bool:
     except OSError:
         return False
     return True
+
+
+def _started_after(pid: int, moment: float) -> bool:
+    """Whether the program that has *pid* now surely started after *moment*: another one than
+    wrote a row then (a reboot hands the numbers out again). False when nobody can tell."""
+    try:
+        import psutil
+
+        return psutil.Process(pid).create_time() > moment + 2
+    except Exception:  # noqa: BLE001 (psutil missing, or it may not look: the pid stands)
+        return False
 
 
 # ── what an adapter says about a failed send ────────────────────────────────
@@ -603,7 +615,7 @@ class ReliabilityStore:
         one may have (``unknown``). Sends nothing itself (:mod:`.redelivery` does)."""
         alive = alive or _pid_alive
         counts = {"failed": 0, "unknown": 0}
-        now = time.time()
+        waiting, now = 0, time.time()
         self.drop_expired(now=now)
         with self._lock, self._conn:
             rows = self._conn.execute(
@@ -615,8 +627,8 @@ class ReliabilityStore:
                     continue
                 # Another boot: dead unless a different, live process still owns it. The
                 # same pid under another boot is this PID reused (PID 1 in a container).
-                if (pid != os.getpid() and alive(pid)
-                        and now - float(updated or 0) < STALE_OPEN_S):
+                if (pid != os.getpid() and now - float(updated or 0) < STALE_OPEN_S
+                        and alive(pid) and not _started_after(pid, float(updated or 0))):
                     continue
                 if state in (STATE_PENDING, STATE_ATTEMPTING):
                     closed, error = ((STATE_FAILED, "interrupted_before_send") if state == STATE_PENDING
@@ -630,8 +642,8 @@ class ReliabilityStore:
                         continue
                     counts[closed] += 1
                     self._settle_kept(row_id, closed, error, 0.0)
-                self._conn.execute("UPDATE outbox SET ready=1, retry_at=0 WHERE id=?", (row_id,))
-            waiting = int(self._conn.execute("SELECT COUNT(*) FROM outbox WHERE ready=1").fetchone()[0])
+                waiting += self._conn.execute("UPDATE outbox SET ready=1, retry_at=0 WHERE id=?",
+                                              (row_id,)).rowcount
         if counts["failed"] or counts["unknown"]:
             logger.warning("Delivery ledger: %d message(s) interrupted before sending, %d during "
                            "sending (may have arrived)", counts["failed"], counts["unknown"])

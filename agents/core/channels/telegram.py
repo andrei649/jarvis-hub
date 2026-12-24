@@ -406,6 +406,7 @@ class TelegramDraft:
         if ok is False:
             ok = await self._channel._send_chunk(self._chat_id, pieces[0])
             if not ok:
+                delivery_ledger.note_partial()       # what was shown so far is in the chat
                 return False
         for piece in pieces[1:]:
             if not await self._channel._send_chunk(self._chat_id, piece):
