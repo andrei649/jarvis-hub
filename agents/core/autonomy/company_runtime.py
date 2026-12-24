@@ -227,6 +227,13 @@ def _request_withdrawer(orch: Any) -> Callable[[int], Any] | None:
         reason = "the goal run that asked has ended"
         queue.transition(task_id, TaskStatus.REJECTED, decided_by="scheduler", decision=f"withdrawn: {reason}",
                          result={"status": "withdrawn", "reason": reason}, expected_status=status)
+        audit = getattr(getattr(orch, "autonomy", None), "audit", None)
+        if audit is not None:
+            try:
+                audit.log("autonomy.approval.withdrawn", {
+                    "task_id": task_id, "agent": task.agent, "kind": task.kind, "reason": reason})
+            except Exception:
+                logger.warning("could not audit the withdrawal of request %s", task_id, exc_info=True)
 
     return withdraw
 

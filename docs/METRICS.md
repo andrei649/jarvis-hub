@@ -65,6 +65,7 @@ the thing that turns "prove value to a user" from a slogan into a number.
 > on, a second model can approve or deny some requests before they reach you. What it approved and
 > ran is part of `total_accepted`, like what a policy let through, and is counted again here. What it
 > denied is in no `rejected`, `reject_rate`, `decisions` or `accept_rate`: you never refused it.
+> The same goes for a request the hub took back before you answered, such as one whose goal run ended.
 
 > **`night_shift` makes "works while you sleep" a reported number.** Of the accepted actions, how many
 > *completed* during the local night window — the headline P1 claim, now backed by a count and a share

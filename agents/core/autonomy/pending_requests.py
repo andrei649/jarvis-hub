@@ -458,10 +458,11 @@ class PendingRequests:
     def close_ended(self, *, limit: int = 50) -> int:
         """Take back what finished runs still ask the owner, and close those steps (H073).
 
-        A request of a run that is over changes nothing when it is accepted, and a repeating
-        goal would leave one more each time. Only an unanswered request is withdrawn; one the
-        owner answered is recorded as answered. Read from the ledger, so it covers every way a
-        run ends and a restart in between. Returns how many runs it closed asks of."""
+        Accepting a request of a run that is over would still do its step, for a goal nobody
+        works any more, and a repeating goal would leave one more request each time. Only an
+        unanswered request is withdrawn; one the owner answered is recorded as answered. Read
+        from the ledger, so it covers every way a run ends and a restart in between. Returns
+        how many runs it closed asks of."""
         closed = 0
         for run_id in self._ledger.ended_with_asks(limit=limit):
             try:

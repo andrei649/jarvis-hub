@@ -126,6 +126,12 @@ def _by_guardian(task) -> bool:
     return str(getattr(task, "decided_by", "") or "").strip().lower() == "smart_approval"
 
 
+def _taken_back(task) -> bool:
+    """H073 — the hub withdrew *task* before anybody answered it (its goal's run had ended), so
+    nobody refused it."""
+    return str(getattr(task, "decision", "") or "").startswith("withdrawn:")
+
+
 def _proposal_funnel(
     queue,
     cutoff: float,
@@ -156,7 +162,7 @@ def _proposal_funnel(
             accepted += 1
         elif st == "rejected" and _by_guardian(t):
             guardian_denied += 1
-        elif st == "rejected":
+        elif st == "rejected" and not _taken_back(t):
             rejected += 1
     resolved = accepted + rejected
     return {
@@ -165,7 +171,8 @@ def _proposal_funnel(
         "accepted": accepted,
         "rejected": rejected,
         "guardian_denied": guardian_denied,
-        "pending": proposed - accepted - rejected - guardian_denied,   # still-open (or failed)
+        # still open, or closed without an answer: failed, expired, withdrawn
+        "pending": proposed - accepted - rejected - guardian_denied,
         "surface_rate": round(surfaced / proposed, 4) if proposed else None,
         "accept_rate": round(accepted / resolved, 4) if resolved else None,
     }
@@ -241,7 +248,7 @@ def compute_north_star(
                 continue
             if _by_guardian(t):
                 guardian_denied += 1
-            else:
+            elif not _taken_back(t):
                 rejected += 1
         pushed = sum(
             1 for t in queue.list(limit=fetch_limit)

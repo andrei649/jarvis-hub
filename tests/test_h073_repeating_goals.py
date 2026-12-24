@@ -10,6 +10,7 @@ import json
 import re
 import time
 from datetime import datetime
+from types import SimpleNamespace
 
 import pytest
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
@@ -20,6 +21,7 @@ from agents.core.autonomy.goal_contract import GoalContractError
 from agents.core.autonomy.jobs import JobRunner, JobStore
 from agents.core.autonomy.queue import TaskQueueError
 from agents.core.autonomy.work_runs import WorkRunError
+from agents.core.observability.north_star import compute_north_star
 from agents.core.routers import company
 from tests.goal_loop_world import goal_world  # noqa: F401
 from tests.test_h462_goal_entry_e2e import governed  # noqa: F401 — goal_world asks for it
@@ -208,6 +210,25 @@ async def test_a_goal_done_once_ends_at_its_deadline_too_and_a_stop_takes_its_re
     changed = world.queue.get(waits).updated_at
     await world.sweep()                                 # and it rests: nothing is written about it again
     assert world.queue.get(waits).updated_at == changed and world.prompts == []
+
+
+async def test_a_request_taken_back_is_in_the_audit_and_is_not_counted_as_the_owners_no(weeks, monkeypatch):
+    world, seen = weeks.world, []
+    log = SimpleNamespace(log=lambda event, detail: seen.append((event, detail["task_id"], detail.get("reason"))))
+    monkeypatch.setattr(world.worker, "audit", log)
+    for ended_by_owner in (True, False):                    # taken back, then refused by the owner
+        await world.open(GOAL.replace("every: monday at 9\n", ""))
+        await world.sweep()
+        waits = world.steps()[0].task_id
+        if ended_by_owner:
+            await world.say("/goal stop")
+            await world.sweep()
+            assert ("autonomy.approval.withdrawn", waits, "the goal run that asked has ended") in seen
+        else:
+            await world.decide(waits, "reject")
+        measured = compute_north_star(world.queue)
+        refused = 0 if ended_by_owner else 1
+        assert (measured["raw"]["rejected"], measured["proposal_funnel"]["rejected"]) == (refused, refused)
 
 
 async def test_a_request_the_owner_accepted_is_not_taken_back(weeks):
