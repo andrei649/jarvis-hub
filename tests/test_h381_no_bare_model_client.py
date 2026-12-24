@@ -90,12 +90,17 @@ of a hook list) is a finding anywhere in ``agents/`` unless its exact ``(file, q
 .direct_transport import httpcore``) counts as importing that stack, and the four modules that
 may import httpcore for identity checks may use it only in a type/identity position.
 
+**…and through its class or its transport** (H381). A ledgered client's class builds a bare one:
+``type(client)()``, ``client.__class__()``, ``object.__new__(type(backend.client))``. The scan has no
+types, so in the prompt-carrying scope the rule is inverted here too: an object's class may be compared,
+named or asked for an attribute, and every other use of it is a finding, whatever the object is. An
+object's own class (``type(self)``) and that of a caught exception are free. So is another transport put into a
+client after it was built (``client._transport = …``, ``_mounts``), which sends past the host the hook
+saw: each such store is a finding. Both are exempted by :data:`CLASS_AND_TRANSPORT_ALLOWLIST` alone.
+
 **Stated limit.** This is a static scan without types, so it does not catch every possible bare
-client. A client built from a ledgered client's class (``type(client)(…)``,
-``client.__class__(…)``) is a bare ``httpx.AsyncClient`` the scan does not follow, and a class
-classified here because its host comes from a constructor argument is only a finding where it
-is built *with* that argument: an instance built without it and given a host attribute
-afterwards (``q = QdrantVectorStore(dimension=1); q.url = …``, ``setattr`` included) is not.
+client: a class that reaches the caller through a container or another module's function, code made
+from text, and a native extension stay outside its proof.
 
 A finding in the **prompt-carrying scope** — ``agents/core/llm/**`` plus every provider
 module (any module that builds model clients through the ledgered constructor, the
@@ -279,8 +284,9 @@ NOT_A_MODEL_PROVIDER: dict[str, tuple[str, frozenset[str]]] = {
         frozenset({"MemoryManager._init_qdrant"})),
     "agents/core/memory/providers.py": (
         "opens a Qdrant store this profile used before (Qdrant REST API, memory vectors) to delete what it "
-        "still owes or to read the owner's texts for an export; no model prompt",
-        frozenset({"open_place", "settle_left"})),
+        "still owes, to find the copies of a turn that a removal has to reach (H425), or to read the owner's "
+        "texts for an export; no model prompt",
+        frozenset({"marked_left", "open_place", "settle_left"})),
     "agents/core/data_export.py": (
         "reads the owner's texts from the Qdrant stores of this profile for their own export; no model prompt",
         frozenset({"_dump_search_memory"})),
@@ -360,6 +366,21 @@ _PINNED_DESTINATIONS: dict[tuple[str, str], str] = {
 # ledgered client whose hooks are replaced is a bare client). Anywhere in agents/, in or out
 # of the prompt scope; (file, qualname) -> why that rewiring cannot drop the egress recorder or
 # slip a hook past it. A stale key fails `test_every_exemption_is_still_needed_and_justified`.
+#: H381: the uses of an object's class, and the stores of a client's transport, that build or redirect nothing.
+CLASS_AND_TRANSPORT_ALLOWLIST: dict[tuple[str, str], str] = {
+    ("agents/core/llm/nous_auth.py", "NousAuthService._post.exchange"):
+        "wraps the transport of a client that a test or the owner handed in with the guard that checks the "
+        "physical request, after refusing a client with mounts; it can only refuse more",
+    ("agents/core/llm/nous_models.py", "_get_json"):
+        "wraps the transport of an injected client with the same guard, after refusing a client with mounts",
+    ("agents/core/llm/tool_protocol.py", "_json_value_error"):
+        "keeps the class of a parsed JSON value in a local to compare it with dict, list and str",
+    ("agents/core/ingestion/pipeline.py", "clear_live_ingestion"):
+        "makes an empty style profile, a dataclass of word counts, in place of the one that is cleared",
+    ("agents/core/ingestion/pipeline.py", "IngestionPipeline.run"):
+        "makes the style profile of the next run, the same dataclass of word counts",
+}
+
 HOOK_REWIRING_ALLOWLIST: dict[tuple[str, str], str] = {
     ("agents/core/llm/providers/native_transport.py", "native_admitted_client"):
         "replaces llm_async_client's last request hook with the same egress recorder labelled "
@@ -1291,6 +1312,92 @@ def _hook_findings(module: _Module) -> list[tuple[str, int, str]]:
     found = getattr(module, "hook_findings", None)
     if found is None:
         found = module.hook_findings = _HookRewirings(module.tree).findings
+    return found
+
+
+_CLASS_USED = "uses an object's class as more than a type"
+_TRANSPORT_SWAPPED = "puts another transport into a client"
+_TRANSPORT_ATTRS = frozenset({"_transport", "_mounts", "_transport_for_url", "_init_transport"})
+#: What a class may be asked for: its name, and what an identity check compares.
+_CLASS_MAKES = frozenset({"__call__", "__new__", "__init__", "__mro__", "__bases__", "__base__", "mro", "__subclasses__",
+                          "__dict__"})
+
+
+class _ClassUses:
+    """(qualname, line, shape) of each use of an object's class that could build another client, and of each
+    store that changes a client's transport. Only for the prompt-carrying scope: the shapes are common elsewhere."""
+
+    def __init__(self, tree: ast.Module) -> None:
+        self.findings: list[tuple[str, int, str]] = []
+        self._visit(tree, [], frozenset())
+
+    @staticmethod
+    def _subject(node: ast.AST) -> ast.AST | None:
+        """The object whose class *node* reads, or None."""
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.args:
+            if node.func.id == "type" and len(node.args) == 1:
+                return node.args[0]
+            if node.func.id == "getattr" and len(node.args) >= 2 and _const_str(node.args[1]) == "__class__":
+                return node.args[0]
+        return node.value if isinstance(node, ast.Attribute) and node.attr == "__class__" else None
+
+    def _hit(self, node: ast.AST, scope: list[str], shape: str) -> None:
+        self.findings.append((".".join(scope) or "<module>", node.lineno, shape))
+
+    def _visit(self, node: ast.AST, scope: list[str], free: frozenset[str], allowed: bool = False) -> None:
+        """*free*: names whose class may be used, which are those of caught exceptions."""
+        subject = self._subject(node)
+        if subject is not None and not (isinstance(subject, ast.Constant)
+                                        or isinstance(subject, ast.Name) and subject.id in free | _SELF):
+            if not allowed:
+                self._hit(node, scope, _CLASS_USED)
+            return self._visit(subject, scope, free)
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            scope = [*scope, node.name]
+        if isinstance(node, ast.ExceptHandler) and node.name:
+            free = free | {node.name}
+        targets = (node.targets if isinstance(node, ast.Assign) else [node.target]
+                   if isinstance(node, (ast.AnnAssign, ast.AugAssign, ast.NamedExpr)) else [])
+        for target in targets:
+            self._stored(target, node, scope)
+        looked_up = None
+        if isinstance(node, ast.Call):
+            called = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", "")
+            looked_up = node.args[0] if called == "get" and node.args else None        # {Adapter: "name"}.get(type(x))
+            if called in {"setattr", "__setattr__"} and any(_const_str(arg) in _TRANSPORT_ATTRS for arg in node.args):
+                self._hit(node, scope, _TRANSPORT_SWAPPED)
+            elif called in {"update", "setdefault", "__setitem__", "pop", "clear"} and isinstance(node.func, ast.Attribute):
+                held = node.func.value
+                if (isinstance(held, ast.Attribute) and held.attr == "_mounts") or (_instance_dict(held) and (
+                        any(k.arg in _TRANSPORT_ATTRS for k in node.keywords)
+                        or any(_const_str(n) in _TRANSPORT_ATTRS for arg in node.args for n in ast.walk(arg)))):
+                    self._hit(node, scope, _TRANSPORT_SWAPPED)
+        for child in ast.iter_child_nodes(node):
+            fine = (isinstance(node, ast.Compare)
+                    or isinstance(node, ast.Attribute) and node.attr not in _CLASS_MAKES
+                    or isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                    and node.func.id in {"isinstance", "issubclass", "id", "repr", "str"} and child is not node.func
+                    or isinstance(node, ast.FormattedValue) or child is looked_up)
+            self._visit(child, scope, free, fine)
+
+    def _stored(self, target: ast.AST, node: ast.AST, scope: list[str]) -> None:
+        if isinstance(target, (ast.Tuple, ast.List)):
+            for part in target.elts:
+                self._stored(part, node, scope)
+        elif isinstance(target, ast.Subscript):
+            if _instance_dict(target.value) and _const_str(target.slice) in _TRANSPORT_ATTRS:
+                self._hit(node, scope, _TRANSPORT_SWAPPED)
+            else:
+                self._stored(target.value, node, scope)
+        elif (isinstance(target, ast.Attribute) and target.attr in _TRANSPORT_ATTRS
+              and not (isinstance(target.value, ast.Name) and target.value.id in _SELF)):
+            self._hit(node, scope, _TRANSPORT_SWAPPED)
+
+
+def _class_findings(module: _Module) -> list[tuple[str, int, str]]:
+    found = getattr(module, "class_findings", None)
+    if found is None:
+        found = module.class_findings = _ClassUses(module.tree).findings
     return found
 
 
@@ -2368,7 +2475,7 @@ def scan_modules(sources: dict[str, str]) -> dict[str, list[tuple[str, int, str]
     for rel, binding in bindings.items():
         scanner = _Scanner(binding, host_attrs)
         scanner.visit(modules[rel].tree)
-        out[rel] = scanner.findings
+        out[rel] = scanner.findings + (_class_findings(modules[rel]) if _is_provider_module(modules[rel]) else [])
     return out
 
 
@@ -2463,8 +2570,9 @@ def _scan_repo(extra: dict[str, str] | None = None):
     for rel, module in modules.items():
         scanner = _Scanner(bindings[rel], host_attrs)
         scanner.visit(module.tree)
-        if scanner.findings:
-            (in_scope if rel in provider_modules else outside)[rel] = scanner.findings
+        found = scanner.findings + (_class_findings(module) if rel in provider_modules else [])
+        if found:
+            (in_scope if rel in provider_modules else outside)[rel] = found
     scan = _RepoScan((in_scope, outside, provider_modules))
     scan.facts = facts
     return scan
@@ -2529,6 +2637,7 @@ def _prompt_offenders(in_scope) -> list[str]:
             for rel, findings in in_scope.items()
             for qual, line, shape in findings
             if (rel, qual) not in (HOOK_REWIRING_ALLOWLIST if _rewires_hooks(shape)
+                                   else CLASS_AND_TRANSPORT_ALLOWLIST if shape in (_CLASS_USED, _TRANSPORT_SWAPPED)
                                    else PROMPT_SCOPE_ALLOWLIST)]
 
 
@@ -2569,13 +2678,17 @@ def test_every_bare_client_outside_the_scope_is_classified():
 def test_every_exemption_is_still_needed_and_justified():
     in_scope, outside, provider_modules = _scan()
     used = {(rel, qual) for rel, findings in in_scope.items() for qual, _, shape in findings
-            if not _rewires_hooks(shape)}
+            if not _rewires_hooks(shape) and shape not in (_CLASS_USED, _TRANSPORT_SWAPPED)}
     stale = sorted(set(PROMPT_SCOPE_ALLOWLIST) - used)
     assert stale == [], f"allowlist entries that no longer match a bare client: {stale}"
     rewired = {(rel, qual) for bucket in (in_scope, outside) for rel, findings in bucket.items()
                for qual, _, shape in findings if _rewires_hooks(shape)}
     stale_hooks = sorted(set(HOOK_REWIRING_ALLOWLIST) - rewired)
     assert stale_hooks == [], f"hook-rewiring entries that no longer rewire a client's hooks: {stale_hooks}"
+    classes = {(rel, qual) for rel, findings in in_scope.items() for qual, _, shape in findings
+               if shape in (_CLASS_USED, _TRANSPORT_SWAPPED)}
+    stale_classes = sorted(set(CLASS_AND_TRANSPORT_ALLOWLIST) - classes)
+    assert stale_classes == [], f"entries that use no class and change no transport any more: {stale_classes}"
     seen = {(rel, qual) for rel, findings in outside.items() for qual, _, shape in findings
             if not _rewires_hooks(shape)}
     classified = {(rel, qual) for rel, (_, quals) in NOT_A_MODEL_PROVIDER.items() for qual in quals}
@@ -2595,7 +2708,7 @@ def test_every_exemption_is_still_needed_and_justified():
 
 def _reasons() -> list[tuple[object, str]]:
     return [*PROMPT_SCOPE_ALLOWLIST.items(), *_PINNED_DESTINATIONS.items(),
-            *HOOK_REWIRING_ALLOWLIST.items(),
+            *HOOK_REWIRING_ALLOWLIST.items(), *CLASS_AND_TRANSPORT_ALLOWLIST.items(),
             *((rel, why) for rel, (why, _) in NOT_A_MODEL_PROVIDER.items())]
 
 
@@ -3078,7 +3191,7 @@ def _mutated(rel: str, old: str, new: str) -> list[tuple[str, int, str]]:
 
 def test_reverting_a_real_backend_to_a_bare_client_is_caught():
     """The pre-DRA-23 shape, applied to the real Claude backend source."""
-    findings = _mutated("agents/core/llm/anthropic.py", 'llm_async_client("anthropic", timeout=120.0, own_pool=True)',
+    findings = _mutated("agents/core/llm/anthropic.py", 'llm_async_client(provider, timeout=120.0, own_pool=True, **options)',
                         "httpx.AsyncClient(timeout=120.0)")
     assert [(q, s) for q, _, s in findings] == [("ClaudeBackend.__init__", "builds a bare httpx client")]
     assert ("agents/core/llm/anthropic.py", "ClaudeBackend.__init__") not in PROMPT_SCOPE_ALLOWLIST
@@ -3090,7 +3203,7 @@ def test_a_real_cloud_backend_hiding_the_constructor_is_caught():
     call-site scanner passed both; the xAI prompt path then skipped the ledger, the
     host-protocol check and the data-handling gate."""
     rel = "agents/core/llm/xai.py"
-    ledgered = ("self.client = llm_async_client('xai', timeout=TIMEOUT, transport=transport,\n"
+    ledgered = ("self.client = llm_async_client(self.provider, timeout=TIMEOUT, transport=transport,\n"
                 "                                          follow_redirects=False, trust_env=False)")
     hidden = ("self.client = self._client_cls(timeout=TIMEOUT, transport=transport,\n"
               "                                          follow_redirects=False, trust_env=False)")
@@ -3886,7 +3999,7 @@ def test_the_comfyui_backend_refuses_a_non_loopback_config(tmp_path):
 # ── round-5 review: a ledgered client turned bare, and the other ways in ─────
 
 _ANTHROPIC = "agents/core/llm/anthropic.py"
-_ANTHROPIC_LEDGERED = '                       else llm_async_client("anthropic", timeout=120.0, own_pool=True))\n'
+_ANTHROPIC_LEDGERED = '                       else llm_async_client(provider, timeout=120.0, own_pool=True, **options))\n'
 _HOOKS_PROBES = {
     # A new llm/ module stripping the request hooks off its own ledgered client.
     "agents/core/llm/zz_probe_hooks.py": (
@@ -4188,6 +4301,42 @@ def test_dynamic_client_classes_are_bare_constructors():
         target_line = source.count("\n") - int(label.endswith("subclass"))
         assert any(line == target_line and ("bare" in shape or "SDK" in shape)
                    for _, line, shape in findings), (label, findings)
+
+
+def test_the_class_or_the_transport_of_any_object_is_caught_in_the_prompt_scope():
+    """The shapes a scan without types cannot follow: a parameter, another object's attribute, a name in a string."""
+    caught = {
+        "parameter": "def f(client):\n    return type(client)()\n",
+        "parameter, class attribute": "def f(client):\n    return client.__class__(trust_env=True)\n",
+        "another object's attribute": "def f(backend):\n    return type(backend.client)()\n",
+        "by name": "def f(client):\n    return getattr(client, '__class__')()\n",
+        "made without its constructor": "def f(client):\n    return object.__new__(type(client))\n",
+        "kept in a local": "def f(client):\n    kind = type(client)\n    return kind()\n",
+        "handed on": "def f(client, build):\n    return build(type(client))\n",
+        "called by its dunder": "def f(client):\n    return type(client).__call__(client)\n",
+        "a parent class": "def f(client):\n    return type(client).__mro__[1]()\n",
+        "in a container": "def f(client):\n    return [type(client)][0]()\n",
+        "a subclass": "def f(client):\n    class Other(type(client)):\n        pass\n    return Other()\n",
+        "transport": "def f(client, other):\n    client._transport = other\n",
+        "transport of an attribute": "def f(backend, other):\n    backend.client._transport = other\n",
+        "transport by name": "def f(client, other):\n    setattr(client, '_transport', other)\n",
+        "transport in its dict": "def f(client, other):\n    vars(client)['_transport'] = other\n",
+        "transport by update": "def f(client, other):\n    client.__dict__.update(_transport=other)\n",
+        "transport by an update of its vars": "def f(client, other):\n    vars(client).update({'_transport': other})\n",
+        "a mount": "def f(client, other, url):\n    client._mounts[url] = other\n",
+        "a mount by update": "def f(client, other):\n    client._mounts.update(other)\n",
+        "the choice of the transport": "def f(client, other):\n    client._transport_for_url = lambda url: other\n",
+    }
+    for label, source in caught.items():
+        assert scan_source(source), label
+        assert scan_source(source, "agents/core/calendar_view.py") == [], label          # no prompt there
+    free = ("def f(x):\n    return type(x).__name__, type(x) is dict, isinstance(x, dict), f'{type(x)}'\n",
+            "def f(x):\n    return {int: 'a number', type(None): 'nothing'}.get(type(x))\n",
+            "def f():\n    try:\n        g()\n    except OSError as exc:\n        raise type(exc)('late') from exc\n",
+            "class A:\n    def copy(self):\n        return type(self)()\n",
+            "class A:\n    def __init__(self, transport):\n        self._transport = transport\n")
+    for source in free:
+        assert scan_source(source) == [], source
 
 
 def test_host_assignment_after_sender_construction_is_caught():
