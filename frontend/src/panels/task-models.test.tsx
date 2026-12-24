@@ -158,4 +158,46 @@ describe('local task models', () => {
     fireEvent.click(screen.getByRole('button', { name: 'If its model fails: Review' }));
     await waitFor(() => expect(calls.some(c => c.url.endsWith('/api/admin/local-fallbacks?task=review'))).toBe(true));
   });
+
+  // H261
+  const SERVERS = [{ provider: 'lm-studio', origin: 'http://127.0.0.1:1234' }, { provider: 'ollama', origin: 'http://127.0.0.1:11434' }];
+  const FAILED = { provider: 'ollama', model: 'gemma:31b:local', place: 'http://127.0.0.1:11434', reason: 'connection failed', at: 1766600000 };
+
+  it('sends one task to a named server, with that server’s models and the address it uses', async () => {
+    const onOllama = { ...tasks[1], model: 'another-server', source: 'profile', provider: 'ollama', origin: 'http://127.0.0.1:11434' };
+    hub(() => ({ ...VIEW, servers: SERVERS }), () => ({ ...VIEW, servers: SERVERS, revision: NEXT,
+      tasks: tasks.map(row => row.task === 'query_rewrite' ? onOllama : row) }));
+    render(<TaskModels />);
+    fireEvent.change(await screen.findByRole('combobox', { name: 'Task' }), { target: { value: 'query_rewrite' } });
+    fireEvent.change(screen.getByRole('combobox', { name: 'Server' }), { target: { value: 'ollama' } });
+    expect(screen.getByText(/nothing is sent to the other one/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'List local models' }));
+    const select = await screen.findByRole('combobox', { name: 'Available models' });
+    expect(select.textContent).not.toContain('listed-local');
+    fireEvent.change(select, { target: { value: 'another-server' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save model' }));
+    expect(await screen.findByText('Task model saved.')).toBeTruthy();
+    expect(calls.find(c => c.method === 'PUT')!.body).toEqual({ revision: REV, task: 'query_rewrite', model: 'another-server', provider: 'ollama' });
+    expect(screen.getByRole('region', { name: 'Task models' }).textContent).toContain('Ollama http://127.0.0.1:11434');
+    expect(screen.getByRole('combobox', { name: 'Server' })).toHaveProperty('value', 'ollama');
+  });
+
+  it('moves a saved model to another server without typing it again, and back to the chat’s', async () => {
+    hub(() => ({ ...VIEW, servers: SERVERS }));
+    render(<TaskModels />);
+    fireEvent.change(await screen.findByRole('combobox', { name: 'Server' }), { target: { value: 'ollama' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save model' }));
+    await waitFor(() => expect(calls.find(c => c.method === 'PUT')?.body).toEqual({ revision: REV, task: 'session_title', model: 'qwen3:4b', provider: 'ollama' }));
+  });
+
+  it('says where a failed task was sent, and offers no server that is not on this machine', async () => {
+    hub(() => ({ ...VIEW, servers: [SERVERS[0], { provider: 'ollama', origin: null }],
+      tasks: tasks.map(row => row.task === 'review' ? { ...row, source: 'profile', provider: 'ollama', origin: null, failures: [FAILED] } : row) }));
+    render(<TaskModels />);
+    fireEvent.change(await screen.findByRole('combobox', { name: 'Task' }), { target: { value: 'review' } });
+    const text = screen.getByRole('region', { name: 'Task models' }).textContent;
+    expect(text).toContain('ollama/gemma:31b:local @ http://127.0.0.1:11434 · connection failed');
+    expect(text).toContain('its address is not on this machine, so nothing is sent');
+    expect(screen.getByRole('option', { name: 'Ollama · address not on this machine' })).toHaveProperty('disabled', true);
+  });
 });

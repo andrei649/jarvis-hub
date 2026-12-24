@@ -207,7 +207,7 @@ def _provider(router, backend):
     if profile is not None:
         return backend, profile
     known = (("_gemini_backend", "gemini"), ("_claude_backend", "anthropic"),
-             ("_ollama_backend", "ollama"), ("_backend", getattr(router, "_backend_name", "")))
+             ("_ollama_backend", "ollama"), ("_task_lm_studio", "lm-studio"), ("_backend", getattr(router, "_backend_name", "")))
     for attr, provider in known:
         if backend is getattr(router, attr, None) and provider:
             try:

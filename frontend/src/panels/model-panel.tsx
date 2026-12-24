@@ -20,6 +20,7 @@ import { Card, Row, Tag, arr, mono, note } from '../panel-kit';
 import { useSelectionGuard, type GuardFlags } from '../selection-guard';
 import { MoaPresetsPanel, type MoaSeed } from './moa-presets';
 import { useRomanian } from './memory-removal';
+import { TaskFailures, type TaskFailure } from './task-failures';
 
 const AUX = '/api/model/auxiliary';
 const TASK_MODELS = '/api/admin/task-models';
@@ -32,7 +33,8 @@ type AuxTask = {
   provider: string | null; model: string | null; base_url: string; auto: boolean; egress: boolean;
   provider_default: boolean; source: string; hold: string | null; hold_text: string;
   usage: Usage | null; last: { route: string; reason: string; text: string } | null;
-  local: { model: string | null; source: string; fallback: string } | null;
+  local: { model: string | null; source: string; fallback: string; provider?: string | null } | null;
+  failures?: TaskFailure[];
 };
 type Provider = {
   id: string; name: string; configured: boolean; text: boolean; vision: boolean;
@@ -70,6 +72,14 @@ export function guessProvider(model: string, local: LocalModel[]): string {
   if (/^(gpt-|o\d)/.test(model)) return 'openai-responses';
   if (model.startsWith('grok-')) return 'xai';
   return LOCAL;
+}
+
+/** H261: the local server a task's model is on, to be named for it; undefined when that is the
+    chat's own server or not known. A server named already is kept while it has the model. */
+export function taskServer(model: string, named: string | null | undefined, chat: string | null | undefined, local: LocalModel[]): string | undefined {
+  const on = local.filter((m) => m.id === model && m.available !== false).map((m) => m.provider);
+  if (named && (on.length === 0 || on.includes(named))) return named;
+  return !chat || on.includes(chat) ? undefined : on[0];
 }
 
 /** How an ensemble names the same model. */
@@ -191,8 +201,9 @@ export function ModelPanel() {
     if (row.task === 'vision') return;
     const view = await apiGet<any>(TASK_MODELS, { admin: true });
     const now = arr(view, 'tasks').find((r: any) => r.task === row.task);
-    if (id ? now?.model === id && now?.source === 'profile' : now?.source !== 'profile') return;
-    await apiPut(TASK_MODELS, { revision: view.revision, task: row.task, model: id || null }, { admin: true });
+    const server = id ? taskServer(id, now?.provider, view?.provider, local) : undefined;
+    if (id ? now?.model === id && now?.source === 'profile' && (now?.provider || undefined) === server : now?.source !== 'profile') return;
+    await apiPut(TASK_MODELS, { revision: view.revision, task: row.task, model: id || null, ...(server ? { provider: server } : {}) }, { admin: true });
   };
 
   const write = async (flags: GuardFlags) => {
@@ -277,6 +288,7 @@ export function ModelPanel() {
           {row.by_environment && !row.hold && <div style={{ ...note, color: 'var(--ink-2)' }}>{environment}</div>}
           {row.hold && <div style={{ ...note, color: 'var(--amber)' }}>{t('Not used now', 'Nefolosit acum')} · {row.hold_text}</div>}
           {!row.hold && row.last?.reason && <div style={{ ...note, color: 'var(--ink-2)' }}>{t('Last run stayed local', 'Ultima rulare a rămas locală')} · {row.last.text}</div>}
+          <div style={note}><TaskFailures rows={row.failures} ro={ro} /></div>
           {!row.cloud_allowed && <div style={{ ...note, color: 'var(--ink-2)' }}>{row.local_only_reason}</div>}
         </div>)}
       </section>

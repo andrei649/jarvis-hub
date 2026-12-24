@@ -1339,6 +1339,20 @@ controls/nonprintable characters or oversized values refuse that auxiliary call 
 the value or silently selecting another model. These settings do not install a
 model, choose a provider/URL/key, enable a feature, or add retries/cloud fallback.
 
+**The local server of one background task (H261).** A value of `llm.auxiliary_models` is a
+model ID, which runs on the local server that serves the chat, or
+`{"provider": "lm-studio" | "ollama", "model": ID}`, which keeps the task on that server
+whichever one serves the chat (also with `llm.backend_type` set to the other). Two tasks can
+so use two servers, even for one model name. The address is the hub's own (`llm.lm_studio_url`,
+`llm.ollama_url`), never part of the choice, and must be a loopback one: a server elsewhere is
+refused before anything is sent. When the chosen server does not answer, the task fails;
+nothing is sent to the other server or to a cloud unless the owner put it on the task's
+fallback list or, for the three tasks that may use a cloud, chose one. A `JARVIS_AUX_*_MODEL`
+variable replaces the whole choice, server included. `GET /api/admin/task-models` and
+`GET /api/model/auxiliary` list the last failures of each task since the hub started: provider,
+model, address, reason and time, never the prompt or the server's text. Console → Model Setup →
+Task models shows and edits both; `nerva config task-models --edit` asks for the server too.
+
 **Background routes (H379).** `GET /api/model/auxiliary` lists every task above plus
 image reading, with its provider, model, address, recorded use and why a saved route is
 not used now. `PUT` stores the owner's choice in the setting `llm.auxiliary_routes`,

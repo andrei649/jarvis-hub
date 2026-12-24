@@ -339,6 +339,7 @@ class HybridRouter(LLMRouter):
         self._claude_available = False
         self._daily_cost_cap = 0.0        # /admin → llm.daily_cost_cap_usd (0 = none)
         self._ollama_backend: Optional[OllamaBackend] = None
+        self._task_lm_studio: Optional[LLMBackend] = None   # H261: see task_backend()
         self._ollama_available = False
         # /admin → llm.howard_model, and what Ollama has installed (None = not known).
         self._howard_model = HOWARD_OLLAMA_MODEL
@@ -379,6 +380,21 @@ class HybridRouter(LLMRouter):
         # the routing *decision* path — it's a best-effort residency side effect
         # the caller invokes right before a local generate.
         self._model_manager = None
+
+    def task_backend(self, provider: str) -> Optional[LLMBackend]:
+        """H261: the connection to LM Studio or Ollama for a background task the owner sent
+        there by name, whichever of the two serves the chat. Never the other server, and None
+        when it cannot be built. Nothing is contacted: a server that is down fails its request."""
+        if self._backend is not None and self._backend_name == provider:
+            return self._backend
+        if provider == "ollama":
+            return self._ollama_backend
+        if provider != "lm-studio":
+            return None
+        if self._task_lm_studio is None:
+            self._task_lm_studio = self._construct(
+                provider, self._admin_setting, base_url=self.lm_studio_url or "http://localhost:1234")
+        return self._task_lm_studio
 
     def attach_model_manager(self, manager) -> None:
         """Wire in the H22.5 ModelManager (called by the orchestrator at boot).
@@ -545,7 +561,7 @@ class HybridRouter(LLMRouter):
         # An adapter on a key pool closes when it has been idle for a while (H372): the owner
         # adds a key while a reply is being written, and that reply must not be lost.
         from .auxiliary_routes import replace_backends, retire
-        for _attr in ("_gemini_backend", "_claude_backend", "_ollama_backend", "_compatible_backend"):
+        for _attr in ("_gemini_backend", "_claude_backend", "_ollama_backend", "_task_lm_studio", "_compatible_backend"):
             _prev = getattr(self, _attr, None)
             if _prev is not None:
                 if getattr(_prev, "auth_pool", None) is None or not retire(self, _prev):
@@ -1493,7 +1509,7 @@ class HybridRouter(LLMRouter):
         swallows per-backend errors so shutdown never raises.
         """
         await super().aclose()
-        for attr in ("_gemini_backend", "_claude_backend", "_ollama_backend", "_compatible_backend"):
+        for attr in ("_gemini_backend", "_claude_backend", "_ollama_backend", "_task_lm_studio", "_compatible_backend"):
             backend = getattr(self, attr, None)
             if backend is not None:
                 await self._close_backend(backend)

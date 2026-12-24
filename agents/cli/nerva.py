@@ -2631,7 +2631,11 @@ def cmd_config(ns: argparse.Namespace, ctx: Context) -> int:
         return _config_fallbacks(ns, ctx, settings)
     if ns.action == "task-models":
         from agents.core.env_provenance import hub_value
-        from agents.core.llm.auxiliary_text import AuxiliaryConfigError, auxiliary_choices
+        from agents.core.llm.auxiliary_text import (
+            TASK_SERVERS,
+            AuxiliaryConfigError,
+            auxiliary_choices,
+        )
 
         try:
             choices = auxiliary_choices(lookup=lambda name: hub_value(name, ctx.environ) or "")
@@ -2643,7 +2647,8 @@ def cmd_config(ns: argparse.Namespace, ctx: Context) -> int:
         else:
             ctx.say("Local task models for the next hub launch. Model availability is unchecked.")
             for number, item in enumerate(choices, 1):
-                choice = (f"{item['model']} ({item['source']})" if item["model"] is not None
+                server = f" on {TASK_SERVERS[item['provider']]}" if item["provider"] else ""
+                choice = (f"{item['model']}{server} ({item['source']})" if item["model"] is not None
                           else f"active model (fallback {item['fallback']})")
                 ctx.say(f"{number}. {item['task']:<24} {choice}  [{item['env_name']}]")
             if ns.edit:
@@ -2662,10 +2667,21 @@ def cmd_config(ns: argparse.Namespace, ctx: Context) -> int:
                 model = ctx.inp.readline().strip()
                 if not model:
                     return EXIT_OK
+                if model != "-":
+                    ctx.say("Enter lm-studio or ollama to keep this task on that server, "
+                            "or press Enter to follow the chat's local server.")
+                    server = ctx.inp.readline().strip()
+                    if server and server not in TASK_SERVERS:
+                        ctx.err.write(f"Choose {' or '.join(TASK_SERVERS)}. Nothing was saved.\n")
+                        return EXIT_USAGE
+                    if server:
+                        model = json.dumps({"provider": server, "model": model}, ensure_ascii=False)
                 return cmd_config(argparse.Namespace(action="unset" if model == "-" else "set",
                                                      name=f"llm.auxiliary_models.{task}", value=model), ctx)
             ctx.say("Open the menu with nerva config task-models --edit")
             ctx.say("Choose with nerva config set llm.auxiliary_models.TASK MODEL")
+            ctx.say("Choose the server too: nerva config set llm.auxiliary_models.TASK "
+                    """'{"provider": "ollama", "model": "MODEL"}'""")
             ctx.say("Remove with nerva config unset llm.auxiliary_models.TASK")
             ctx.say("Models to ask when that one fails: nerva config fallbacks --task TASK list")
         return EXIT_OK
@@ -2763,8 +2779,12 @@ def cmd_config(ns: argparse.Namespace, ctx: Context) -> int:
                 if ns.action == "unset":
                     value = settings_path.unset_in(current, path)
                 else:
-                    # A numeric model ID is still text.
-                    inner = ns.value if (category, key) == ("llm", "auxiliary_models") else _coerce_inner(ns.value)
+                    # A numeric model ID is still text; an object names the server too (H261).
+                    task_model = (category, key) == ("llm", "auxiliary_models")
+                    inner = (ns.value if task_model and not ns.value.lstrip().startswith("{")
+                             else _coerce_inner(ns.value))
+                    if task_model and inner is ns.value and inner.lstrip().startswith("{"):
+                        raise ValueError("that is not valid JSON")
                     value = settings_path.set_in(current, path, inner)
             elif ns.action == "unset":
                 value = copy.deepcopy(spec.get("value"))
@@ -2773,7 +2793,8 @@ def cmd_config(ns: argparse.Namespace, ctx: Context) -> int:
             if ns.action == "set" and not getattr(ns, "force", False):
                 # H257 — Hermes's `config set` guard: a whole section (an object) is not
                 # replaced by a value that is not one unless the owner says --force.
-                section = _section_replaced(settings.get_value(category, key, spec.get("value")), path, value)
+                section = (None if path and (category, key) == ("llm", "auxiliary_models")   # one model choice
+                           else _section_replaced(settings.get_value(category, key, spec.get("value")), path, value))
                 if section is not None:
                     ctx.err.write(f"{ns.name}: not changed — it holds a section of {section} key(s) and "
                                   "the new value is not an object; rerun with --force to replace the "

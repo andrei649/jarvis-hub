@@ -18,6 +18,7 @@ list nothing here runs, and a task asks its one model once, as before.
 """
 from __future__ import annotations
 
+import asyncio
 import inspect
 import logging
 from collections.abc import Awaitable, Callable
@@ -43,6 +44,7 @@ class Step:
     model: str           # the wire model
     ask: Callable[[Callable | None], Awaitable[str]]    # takes the held token sink, or None
     cloud: bool = False
+    origin: str = ""     # the address a failure is shown with, when *place* cannot say it
 
     @property
     def name(self) -> tuple:
@@ -51,14 +53,32 @@ class Step:
 
 # ── the steps ─────────────────────────────────────────────────────────────────────
 
-def _slot(router, row):
+def _slot(router, task, row):
+    """The connection of a local row. A server the owner named for the task itself (H261) is
+    one, even when the chat does not use it."""
+    from .auxiliary_text import (
+        AuxiliaryConfigError,
+        TaskServerUnavailable,
+        server_backend,
+        task_provider,
+    )
     from .local_fallback import local_slot
+    from .model_roles import public_local_origin
 
-    return local_slot(router, row["provider"], row["origin"])
+    slot = local_slot(router, row["provider"], row["origin"])
+    if slot is not None:
+        return slot
+    try:
+        if task_provider(task) != row["provider"]:
+            return None
+        named = server_backend(router, row["provider"])
+    except (AuxiliaryConfigError, TaskServerUnavailable):
+        return None
+    return named if public_local_origin(named.base_url) == row["origin"] else None
 
 
 def has_local_row(router, task: str) -> bool:
-    return any(not is_cloud_row(row) and _slot(router, row) is not None for row in task_fallbacks(task))
+    return any(not is_cloud_row(row) and _slot(router, task, row) is not None for row in task_fallbacks(task))
 
 
 def local_steps(router, task: str, request: dict, **options) -> list[Step]:
@@ -92,12 +112,12 @@ def _local_step(router, task, row, request, options) -> Step:
     async def ask(on_token):
         from .auxiliary_text import local_call
 
-        backend = _slot(router, row)
+        backend = _slot(router, task, row)
         if backend is None:
             raise Skipped("that local server is not connected")
         if not _fits(backend, wire_model(row["provider"], row["model"]), request):
             raise Skipped("the text does not fit this model")
-        call = local_call(router, task, backend, row["model"], lambda: _slot(router, row), **options)
+        call = local_call(router, task, backend, row["model"], lambda: _slot(router, task, row), **options)
         return await call(**({**request, "on_token": on_token} if on_token is not None else request))
 
     return Step(row["provider"], row["origin"], wire_model(row["provider"], row["model"]), ask)
@@ -118,6 +138,8 @@ def _fits(backend, model, request) -> bool:
 def chosen_step(backend, model, call, missing, request) -> Step:
     """The task's own local model, asked exactly as without a list. *missing*: why the hub has
     no server for it."""
+    from .auxiliary_routes import public_origin
+    from .auxiliary_text import TaskServerUnavailable
     from .base import LMStudioBackend, OllamaBackend
     from .model_roles import public_local_origin
 
@@ -125,12 +147,65 @@ def chosen_step(backend, model, call, missing, request) -> Step:
 
     async def ask(on_token):
         if call is None:
-            raise Skipped("no local model server is connected") from missing
+            raise Skipped(_missing(missing)) from missing
         return await call(**({**request, "on_token": on_token} if on_token is not None else request))
 
     # Any other local connection (an in-process one) has no address and never rests.
     place = public_local_origin(backend.base_url) if provider else ""
-    return Step(provider, place, wire_model(provider, model), ask)
+    origin = public_origin(backend.base_url) if provider else ""
+    if isinstance(missing, TaskServerUnavailable):
+        provider, origin = missing.provider, missing.place
+    return Step(provider, place, wire_model(provider, model), ask, origin=origin)
+
+
+def _missing(missing) -> str:
+    from .auxiliary_text import TaskServerUnavailable
+
+    return str(missing) if isinstance(missing, TaskServerUnavailable) else "no local model server is connected"
+
+
+def note_missing(task: str, model: str, missing) -> None:
+    """The task has no server to ask: the failure says which one, and why."""
+    from .auxiliary_routes import note_failed
+
+    note_failed(task, getattr(missing, "provider", ""), model, getattr(missing, "place", ""), _missing(missing))
+
+
+# ── one model alone ───────────────────────────────────────────────────────────────
+
+async def ask_alone(task: str, step: Step, on_token=None) -> str:
+    """Ask the task's one model, once. A failure leaves the endpoint it was sent to (H261);
+    the answer, the failure text or the exception goes to the caller unchanged."""
+    from .base import is_backend_failure_reply
+    from .job_selection import SelectionError
+
+    with provider_failure_scope(pass_on=True) as failures:
+        try:
+            answer = await step.ask(on_token)
+        except SelectionError:
+            raise
+        except (Exception, asyncio.CancelledError) as exc:
+            _note_failed(task, step, failures, exc)
+            raise
+    if is_backend_failure_reply(answer):
+        _note_failed(task, step, failures, None)
+    return answer
+
+
+def _note_failed(task: str, step: Step, failures, error) -> None:
+    from ..compaction_hold import SummaryStalled
+    from .auxiliary_routes import note_failed
+    from .data_handling import DataHandlingRefused
+
+    if isinstance(error, DataHandlingRefused):
+        why = f"refused by the hub: {error}"
+    elif failures:
+        why = reason_of(failures[-1])
+    elif isinstance(error, asyncio.CancelledError):
+        why = "stopped before it answered"
+    else:
+        why = "stopped answering" if isinstance(error, SummaryStalled) else "no usable answer"
+    note_failed(task, step.provider, step.model, step.origin or step.place, why)
 
 
 # ── the order ─────────────────────────────────────────────────────────────────────
@@ -200,9 +275,15 @@ async def in_order(router, task: str, steps: list[Step], *, on_token=None, on_mo
             except Skipped as exc:
                 missing = missing or exc.__cause__
                 tried.append(_line(step, str(exc)))
+                if exc.__cause__ is not None:
+                    note_missing(task, step.model, exc.__cause__)
                 continue
+            except asyncio.CancelledError as exc:
+                _note_failed(task, step, failures, exc)
+                raise
             except (RouteHeld, DataHandlingRefused) as exc:
                 if not step.cloud:
+                    _note_failed(task, step, failures, exc)
                     raise
                 code = exc.code if isinstance(exc, RouteHeld) else "consent"
                 if code != "failed":
@@ -229,6 +310,7 @@ async def in_order(router, task: str, steps: list[Step], *, on_token=None, on_mo
                 on_cloud()
             return answer
         failure = failures[-1] if failures else None
+        _note_failed(task, step, failures, error)
         asked.add(step.name)
         if failure is not None and moves_chain(failure) == "provider":
             refused.add((step.provider, step.place))

@@ -225,10 +225,13 @@ def replay_mode(router: Any) -> str:
     auxiliary rail's ``review`` task is pointed at another one. Decided from the rail's
     own resolution; a rail that cannot resolve reads ``digest`` (the smaller replay)."""
     try:
-        from ..llm.auxiliary_text import resolve_auxiliary_model
+        from ..llm.auxiliary_text import resolve_auxiliary_model, task_backend, task_provider
 
         active = getattr(router, "active_model", None)
         if not isinstance(active, str) or not active.strip():
+            return "digest"
+        # H261: the same name on another server is another copy of the model.
+        if task_provider("review") and task_backend(router, "review") is not router.local_backend:
             return "digest"
         return "full" if resolve_auxiliary_model("review", active) == active else "digest"
     except Exception:
@@ -242,11 +245,11 @@ def replay_budget(router: Any, max_tokens: int) -> int:
     *max_tokens* and the prompt's fixed part; :data:`UNKNOWN_WINDOW_CHARS` when it reports
     none or cannot be asked. Between :data:`MIN_REPLAY_CHARS` and :data:`MAX_REPLAY_CHARS`."""
     try:
-        from ..llm.auxiliary_text import resolve_auxiliary_model
+        from ..llm.auxiliary_text import resolve_auxiliary_model, task_backend
         from ..llm.effective_window import resolve_effective_window
 
         model = resolve_auxiliary_model("review", getattr(router, "active_model", None))
-        window = resolve_effective_window(router.local_backend, model)
+        window = resolve_effective_window(task_backend(router, "review"), model)
         tokens = window.tokens if window.valid else None
     except Exception:
         tokens = None

@@ -158,6 +158,18 @@ describe('model panel (H144)', () => {
     expect(hub.writes[1].body.revision).toBe('b'.repeat(64));
   });
 
+  it('names the server of a model the chat’s own server does not have, and shows where a task failed', async () => {
+    hub.taskModels.provider = 'lm-studio';
+    hub.aux.tasks[2].failures = [{ provider: 'ollama', model: 'gemma', place: 'http://127.0.0.1:11434', reason: 'HTTP 503', at: 1766600000 }];
+    const editor = within(await open());
+    expect(screen.getByTestId('aux-review').textContent).toContain('ollama/gemma @ http://127.0.0.1:11434 · HTTP 503');
+    fireEvent.change(editor.getByLabelText('Role'), { target: { value: 'session_title' } });
+    fireEvent.change(editor.getByLabelText('Model'), { target: { value: 'qwen3:8b' } });
+    fireEvent.click(editor.getByRole('button', { name: 'Save' }));
+    await screen.findByText('Saved · Conversation titles');
+    expect(hub.writes.map((w) => [w.path, w.body.provider, w.body.model])).toEqual([['/api/admin/task-models', 'ollama', 'qwen3:8b']]);
+  });
+
   it('warns before an expensive main model and stores it only with the owner’s word', async () => {
     const editor = within(await open());
     fireEvent.click(screen.getByRole('button', { name: 'Change main Claude' }));

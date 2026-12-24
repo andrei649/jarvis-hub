@@ -509,8 +509,12 @@ def _local_choices(values: dict, current: Callable[[str], Any]) -> list[Choice]:
     if isinstance(values.get("auxiliary_models"), dict):
         saved = current("auxiliary_models")
         saved = saved if isinstance(saved, dict) else {}
-        rows += [(f"auxiliary_models.{task}", named(model), LocalFit(server, task=True, **terms))
-                 for task, model in values["auxiliary_models"].items() if model != saved.get(task)]
+        for task, choice in values["auxiliary_models"].items():
+            if choice == saved.get(task):
+                continue
+            row = choice if isinstance(choice, dict) else {"model": choice, "provider": server}     # H261
+            where = row.get("provider") if row.get("provider") in SERVERS else server
+            rows.append((f"auxiliary_models.{task}", named(row.get("model")), LocalFit(where, task=True, **terms)))
     if isinstance(values.get("local_fallbacks"), list):
         saved = current("local_fallbacks")
         saved = saved if isinstance(saved, list) else []

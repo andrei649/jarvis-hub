@@ -192,14 +192,18 @@ def moves_chain(failure: ProviderFailure) -> str:
 
 
 @contextmanager
-def provider_failure_scope():
-    """Collect the failures noted while the block runs (and in tasks it starts)."""
+def provider_failure_scope(*, pass_on: bool = False):
+    """Collect the failures noted while the block runs (and in tasks it starts). *pass_on*
+    hands them to the scope around this one as well, which would have had them."""
     notes: list = []
+    around = _FAILURES.get() if pass_on else None
     token = _FAILURES.set(notes)
     try:
         yield notes
     finally:
         _FAILURES.reset(token)
+        if around is not None:
+            around.extend(notes)
 
 
 def note_provider_failure(provider: str, model: str | None, exc: BaseException | None = None, *,

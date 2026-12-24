@@ -38,6 +38,7 @@ import statistics
 import time
 from collections import defaultdict
 from functools import partial
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
@@ -222,6 +223,8 @@ class TaskModelEdit(BaseModel):
     revision: str = Field(pattern=r"^[a-f0-9]{64}$")
     task: str = Field(min_length=1, max_length=64)
     model: str | None = Field(max_length=256)
+    # H261: the local server of the task; left out, it follows the one that serves the chat.
+    provider: Literal["lm-studio", "ollama"] | None = None
 
 
 # A tab from a previous hub must review the new profile even on the same port.
@@ -238,7 +241,7 @@ def _displayable_model(value):
 
 def _task_view(identity):
     from agents.core import settings_db
-    from agents.core.llm.auxiliary_text import AuxiliaryConfigError, auxiliary_settings
+    from agents.core.llm.auxiliary_text import TASK_SERVERS, AuxiliaryConfigError, auxiliary_settings, server_url
     from agents.core.llm.base import LMStudioBackend, OllamaBackend
     from agents.core.llm.model_roles import public_local_origin
 
@@ -256,8 +259,13 @@ def _task_view(identity):
     origin = public_local_origin(backend.base_url) if provider else None
     if any(v is not None and not _displayable_model(v) for v in [active, *(r["model"] for r in tasks)]):
         raise AuxiliaryConfigError("unavailable task model")
+    # H261: only a server on this machine may be named for a task. Nothing is contacted.
+    servers = {name: public_local_origin(server_url(router_, name)) or None for name in TASK_SERVERS}
+    for row in tasks:
+        row["origin"] = servers[row["provider"]] if row["provider"] else origin or None
     view = {"profile": profile, "scope": scope, "active_model": active, "tasks": tasks,
-            "provider": provider, "origin": origin or None}
+            "provider": provider, "origin": origin or None,
+            "servers": [{"provider": name, "origin": place} for name, place in servers.items()]}
     payload = json.dumps([str(settings_db.DB_PATH), saved, view], sort_keys=True).encode()
     view["revision"] = hmac.digest(_TASK_VIEW_KEY, payload, "sha256").hex()
     return view, saved
@@ -272,10 +280,14 @@ def _edit_task_model(identity, edit):
         return nocache_json({"error": "invalid_task_model"}, status_code=422)
     if edit.revision != view["revision"] or row["source"] in {"managed setting", "environment"}:
         return nocache_json({"error": "review_task_models"}, status_code=409)
-    if edit.model is None:
+    if edit.model is None and edit.provider is None:
         saved.pop(edit.task, None)
     elif _displayable_model(edit.model):
-        saved[edit.task] = edit.model
+        if edit.provider and not any(s["provider"] == edit.provider and s["origin"] for s in view["servers"]):
+            return nocache_json({"error": "server_not_local", "detail": (
+                "The hub's address for this server is not on this machine, so no background task can be sent to it by "
+                "name. Set its address under Settings; nothing was saved.")}, status_code=422)
+        saved[edit.task] = {"provider": edit.provider, "model": edit.model} if edit.provider else edit.model
     else:
         return nocache_json({"error": "invalid_task_model"}, status_code=422)
     values = {"auxiliary_models": saved}
@@ -298,6 +310,10 @@ async def admin_task_models(request: Request):
         view, _ = await asyncio.to_thread(_task_view, identity)
     except (ValueError, RuntimeError, OSError, sqlite3.Error):
         return nocache_json({"error": "task_models_unavailable"}, status_code=503)
+    from agents.core.llm.auxiliary_routes import last_failures
+
+    for row in view["tasks"]:       # outside the revision: what happened never makes a tab stale
+        row["failures"] = last_failures(row["task"])
     return nocache_json(view)
 
 
@@ -415,7 +431,7 @@ def _auxiliary_view(identity):
                        auto=False, egress=True, provider_default=not route["model"],
                        source="managed setting" if task in pinned else "profile")
         elif own is not None:
-            row.update(provider=local["provider"], model=own["model"], base_url=local["origin"] or "",
+            row.update(provider=own["provider"] or local["provider"], model=own["model"], base_url=own["origin"] or "",
                        auto=own["model"] is None, egress=False, provider_default=False,
                        source=own["source"])
         else:
@@ -435,6 +451,7 @@ def _auxiliary_view(identity):
                        if row["task"] in saved else None)
         row["hold_text"] = routes.hold_text(row["hold"], off)
         row["usage"] = _auxiliary_usage(agents, row["task"])
+        row["failures"] = routes.last_failures(row["task"])
         last = routes.last_outcome(row["task"])
         row["last"] = None if last is None else {
             "route": last["route"], "reason": last["reason"], "at": last["at"],
@@ -542,6 +559,7 @@ class FallbackEdit(BaseModel):
 def _fallback_view(identity, task=None):
     """The conversation's list, or with *task* that background task's own one (H635)."""
     from agents.core import managed_scope, settings_db
+    from agents.core.llm.auxiliary_text import server_url, task_provider
     from agents.core.llm.base import LMStudioBackend, OllamaBackend
     from agents.core.llm.fallback_settings import (
         fallback_problem,
@@ -570,6 +588,8 @@ def _fallback_view(identity, task=None):
         native = None
     provider = {LMStudioBackend: "lm-studio", OllamaBackend: "ollama"}.get(type(native))
     endpoint = native.base_url if provider else ""
+    if task is not None and (named := task_provider(task)) is not None:       # H261
+        provider, endpoint = named, server_url(router_, named)
     origin = public_local_origin(endpoint) or None
     # Match the primary used by local_fallback._choices, even if discovery
     # has a different display name. Never include a private endpoint path.
@@ -624,10 +644,14 @@ def _task_fallback_terms(task):
 def _row_note(router_, task, row):
     """Why a row would not be used now whoever is talking, or an empty text."""
     from agents.core.llm import auxiliary_routes as routes
+    from agents.core.llm.auxiliary_text import server_url, task_provider
     from agents.core.llm.local_fallback import local_slot
+    from agents.core.llm.model_roles import public_local_origin
 
     if "host" not in row:
-        connected = local_slot(router_, row["provider"], row["origin"]) is not None
+        connected = local_slot(router_, row["provider"], row["origin"]) is not None or (
+            task is not None and task_provider(task) == row["provider"]
+            and public_local_origin(server_url(router_, row["provider"])) == row["origin"])
         return "" if connected else "The hub is not connected to this local server."
     if task is None:
         return ""

@@ -43,7 +43,7 @@ def test_saved_choice_is_used_and_remaining_tasks_keep_prior_fallbacks(store):
     store.put_category("llm", {"auxiliary_models": {"review": "small-local"}})
     rows = {row["task"]: row for row in auxiliary_choices(lookup=lambda _: "")}
     assert rows["review"] == {
-        "task": "review", "model": "small-local", "source": "profile",
+        "task": "review", "provider": None, "model": "small-local", "source": "profile",
         "fallback": "google/gemma-4-31b-a4b", "env_name": "JARVIS_AUX_REVIEW_MODEL",
     }
     assert rows["session_title"]["model"] == DEFAULT_LOCAL_MODEL

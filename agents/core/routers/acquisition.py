@@ -244,7 +244,13 @@ def _drive_seams():
     try:
         if llm_router is None:
             raise RuntimeError("no llm router")
-        llm_router.local_backend  # noqa: B018 — probes the strict-local backend
+        from agents.core.llm.auxiliary_text import AuxiliaryConfigError, task_backend
+
+        try:            # H261: each step may have its own local server
+            for task in ("acquisition_draft", "acquisition_capability"):
+                task_backend(llm_router, task)
+        except AuxiliaryConfigError:
+            llm_router.local_backend  # noqa: B018 — unreadable choices are refused by the step itself
     except RuntimeError:
         return None, None, nocache_json(
             degraded(

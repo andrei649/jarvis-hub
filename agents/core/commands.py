@@ -26,6 +26,7 @@ import inspect
 import logging
 import re
 import shlex
+import time
 from collections.abc import Awaitable, Callable
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -1164,6 +1165,7 @@ async def _btw(ctx: CommandContext) -> str:
         return "There is no conversation here to ask about yet."
     from agents.core.turn_usage import detached_turn_usage, turn_usage_scope
 
+    started = time.time()
     try:
         # The fork's own collector, detached from any turn receipt: its usage is the
         # parent session's, charged below under ``btw``.
@@ -1179,9 +1181,21 @@ async def _btw(ctx: CommandContext) -> str:
         return f"The side question could not be answered: {exc}"
     except Exception:
         logger.warning("/btw: the local model did not answer", exc_info=True)
-        return _BTW_NO_MODEL
+        return _BTW_NO_MODEL + _btw_asked(ctx.principal, started)
     answer = str(answer or "").strip()
     return answer or "The local model gave no answer to that."
+
+
+def _btw_asked(principal: Principal, since: float) -> str:
+    """H261: for the owner, which server was asked after *since* and what happened."""
+    from agents.core.llm.auxiliary_routes import last_failures
+
+    failed = last_failures("oneshot") if principal.admin is True else []
+    if not failed or failed[0]["at"] < since:
+        return ""
+    row = failed[0]
+    where = f" at {row['place']}" if row["place"] else ""
+    return f" Asked: {row['provider'] or 'local'}/{row['model']}{where} ({row['reason']})."
 
 
 def _charge_btw(session_id: str, usage: dict) -> None:

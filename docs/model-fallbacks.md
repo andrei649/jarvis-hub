@@ -267,8 +267,24 @@ nerva config fallbacks --task session_title list
 
 `--task` goes before the action, and every action above works with it. The desktop
 has the same list under Model Setup, Task models, **If its model fails**. That page
-adds models of the local server in use; the terminal also takes a model of the other
+adds models of the task's own local server; the terminal also takes a model of the other
 local server.
+
+### Give a task its own local server
+
+A task runs on the local server that serves the chat until you name one for it. Under
+Model Setup, Task models, choose **Server** and a model, or in the terminal:
+
+```bash
+nerva config task-models --edit           # asks for the task, the model and the server
+nerva config set llm.auxiliary_models.review '{"provider": "ollama", "model": "qwen3:8b"}'
+```
+
+The review then stays on Ollama while the chat uses LM Studio, even if both have a model
+of that name. The address is the one the hub has for that server and must be on this
+computer. If the server does not answer, the task fails and nothing is sent to the other
+one, unless a row of its list names it. The page shows what failed: the time, the
+server, the model, the address and the reason.
 
 The model chosen for the task is asked first, then the list. When you gave the task a
 cloud provider on the Model Panel, the order is that provider, the list, then the

@@ -523,6 +523,35 @@ def last_outcome(task: str) -> dict | None:
         return dict(row) if row else None
 
 
+#: H261: the last models that failed a task, newest first, one row per model and address.
+_FAILED: dict[str, list[dict]] = {}
+MAX_FAILED = 4
+
+
+def note_failed(task: str, provider: str, model: str, place: str, reason: str) -> None:
+    """A model that was to do *task* did not. *place* is the address it was asked at (a local
+    origin or a cloud host), never a path; *reason* is the hub's own words. A model ID that
+    is an address or looks like a key is left out."""
+    from agents.core import settings_db
+
+    if "://" in model or settings_db._looks_like_credential(model):
+        model = ""
+    row = {"provider": provider, "model": model, "place": place, "reason": reason[:200], "at": time.time()}
+    name = ("provider", "model", "place")
+    with _LAST_LOCK:
+        rows = _FAILED.get(task, [])
+        known = bool(rows) and all(rows[0][key] == row[key] for key in (*name, "reason"))
+        _FAILED[task] = [row, *(old for old in rows if any(old[key] != row[key] for key in name))][:MAX_FAILED]
+    logger.log(logging.DEBUG if known else logging.WARNING, "background task %s failed: %s at %s (%s)",
+               task, provider or "local", place or "no address", row["reason"])
+
+
+def last_failures(task: str) -> list[dict]:
+    """What failed for *task* since the hub started, newest first."""
+    with _LAST_LOCK:
+        return [dict(row) for row in _FAILED.get(task, [])]
+
+
 # ── whose words are in the text ───────────────────────────────────────────────────
 
 _OWN_MESSAGE: ContextVar[str | None] = ContextVar("jarvis_own_message", default=None)
@@ -1129,7 +1158,7 @@ __all__ = [
     "RouteHeld", "SENDS", "SETTING", "TurnSources", "VISION", "background_prompt", "capture_caller", "close_backends", "cloud_route",
     "cloud_text_built",
     "configured_backends", "configured_route", "default_model", "features_off", "generate_auxiliary", "hold_reason",
-    "fallback_routes", "hold_text", "hub_hold", "last_outcome", "ledger_name", "metered", "note_file", "note_other_source",
+    "fallback_routes", "hold_text", "hub_hold", "last_failures", "last_outcome", "ledger_name", "metered", "note_failed", "note_file", "note_other_source",
     "note_other_text", "note_outcome", "note_tool_answer", "own_message", "prompt_built",
     "prompt_read", "provider_allowed", "provider_choices", "public_origin", "route_backend", "routes_problem", "saved_routes",
     "standing_hold", "turn_agents", "turn_other_text", "turn_sources_mixed", "turn_text_built", "vision_env", "vision_from_environment",
