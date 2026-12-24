@@ -275,11 +275,42 @@ def test_a_key_in_a_file_that_is_not_utf_8_keeps_its_skill_here(hubs, encoding):
     assert "run.ps1 line 2" in said.get("warning", "")
 
 
+WORD = "Tr0ub4dor" + "3xyz"
+LOGINS = [f"https://bob:{WORD}@example.com/x", f"ftp://bob:{WORD}@example.com", f"redis://:{WORD}@example.com",
+          f"git clone git+https://bob:{WORD}@example.com/a.git", f'"https:\\/\\/bob:{WORD}@example.com"',
+          f"smtps://bob%40example.org:{WORD}@example.com", "https://bob:correct-horse@example.com",
+          "https://bob:p%40ss-w0rd@example.com", "https://bob:12345@example.com", f"[here](https://bob:{WORD}@example.com)",
+          f"https://{'A1b2C3d4' * 3}@example.com/a.git", f"curl -u bob:{WORD} https://example.com",
+          f"curl --user='bob:{WORD}' https://example.com"]
+EXAMPLES = ["https://user:pass@example.com", "https://user:password@example.com", "https://USER:PASSWORD@example.com",
+            "https://user:<your key>@example.com", "postgres://user:<password>@example.com", "https://user:${WORD}@example.com",
+            "https://user:DB_PASSWORD@example.com", "https://user:***@example.com", "https://user:xxxx@example.com",
+            "f'https://{user}:{word}@example.com'", "https://{{user}}:{{word}}@example.com", "https://user:%s@example.com",
+            "http://example.com:8080/@me", "https://{host}:{port}/users/@me", "ssh://git@example.com:22/a.git",
+            "https://firstname.lastname2024%40example.org@example.com", "docker://alpine:3.20@sha256:" + "0" * 64,
+            "[('http://example.com:80', 'someone@example.com')]", "docker run -u 1000:1000 alpine",
+            "docker run --user appuser:appgroup alpine", "curl -u user:password https://example.com"]
+
+
+def test_a_login_written_into_an_address_keeps_its_skill_here_and_an_example_of_one_does_not(hubs):
+    desk, _laptop = hubs
+    said = {}
+    for n, line in enumerate([*LOGINS, *EXAMPLES]):
+        desk.write(f"set-{n}", {"SKILL.md": SKILL.format(name=f"set-{n}"), "how.md": f"# how\n{line}\n"})
+        said[line] = desk.ok("PUT", f"/api/sync/skills/set-{n}", {"enabled": True}).get("warning", "")
+    assert [line for line in LOGINS if "how.md line 2" not in said[line]] == []
+    assert [line for line in EXAMPLES if said[line]] == []
+    assert WORD not in str(list(said.values()))
+    assert len(desk.push()["skills_left_out"]) == len(LOGINS)
+
+
 def test_a_key_in_a_file_name_or_in_the_recorded_source_keeps_its_skill_here(hubs):
     desk, _laptop = hubs
     key = "ghp_" + "A1b2C3d4" * 5
-    record = {"imported": True, "source_repository": f"https://x:{key}@example.com/team/skills"}
-    for folder, extra in (("in-name", {f"docs/{key}.md": "x\n"}), ("in-source", {"manifest.json": json.dumps(record)})):
+    record, login = ({"imported": True, "source_repository": f"https://bob:{word}@example.com/team/skills"}
+                     for word in (key, WORD))
+    for folder, extra in (("in-name", {f"docs/{key}.md": "x\n"}), ("in-source", {"manifest.json": json.dumps(record)}),
+                          ("in-login", {"manifest.json": json.dumps(login)})):
         desk.write(folder, {"SKILL.md": SKILL.format(name=folder), **extra})
         said = desk.ok("PUT", f"/api/sync/skills/{folder}", {"enabled": True})
         assert "looks like a key" in said.get("warning", "") and key not in str(said)
@@ -363,6 +394,17 @@ def test_a_skill_the_kernel_will_not_switch_on_stays_quarantined_and_the_reply_s
     reply = laptop.decide(offer).json()
     assert reply["active"] is False and reply["reason"] == "kernel_denied" and "waiting" in reply["message"]
     assert (laptop.skills / "team-brief" / "PENDING_REVIEW").is_file()
+
+
+def test_an_approval_in_safe_mode_says_that_the_skill_loads_on_the_next_normal_start(hubs, monkeypatch):
+    desk, laptop = hubs
+    offer = offered(desk, laptop)
+    monkeypatch.setenv("JARVIS_SAFE_MODE", "1")
+    reply = laptop.decide(offer).json()
+    assert (reply["active"], reply["reason"]) == (False, "safe_mode") and "next normal start" in reply["message"]
+    assert laptop.listed("team-brief") is None
+    monkeypatch.delenv("JARVIS_SAFE_MODE")
+    assert laptop.start().listed("team-brief")["disabled"] is False
 
 
 def test_a_turn_steered_by_outside_text_cannot_decide_an_offer(hubs, monkeypatch):

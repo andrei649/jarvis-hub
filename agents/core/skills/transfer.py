@@ -170,12 +170,45 @@ _NOT_A_KEY = re.compile(
     r"""|process\.env\.[A-Z0-9_]+|\$\{?[A-Za-z_][A-Za-z0-9_]*\}?|<[A-Za-z][A-Za-z _-]*>|\byour[-_][a-z_-]+|\bsk-\.\.\.""")
 
 
+#: The login of an address: ``name:password@``, or a token alone. It ends at the first ``/``, as the
+#: address does (``host:8080/@me`` has none), and an image's digest is not a host. The lengths are
+#: bounded, so a long text takes linear time.
+_IN_ADDRESS = re.compile(
+    r""":\\?/\\?/([^\s/:@?#"'<>`]{0,256})(?::([^\s/?#"'<>`\[\]]{1,256}))?@(?!sha\d+:)""")
+#: ``curl -u name:password``. ``docker run -u`` takes a user and a group there. ASCII only: two letters
+#: and a colon are in every picture.
+_IN_OPTION = re.compile(
+    r"""(?a)(?<![\w-])(?:-u|--(?:proxy-)?user)[ =]?["']?(?![:"'/])[!-.0-9;-~]{1,64}:([!#-&(-.0-~]{8,256})""")
+#: What an example writes for the password: the word itself, a blank, a variable, or a template's field.
+_STANDS_FOR_A_PASSWORD = re.compile(
+    r"(?i)(?:[a-z]+[-_])*(?:pass|passwd|password|pwd|pw|passphrase|secret|token|key|changeme|value|x+|[a-z])"
+    r"|[\W_]+|%[a-z]|%\w+%|[$#%]?[{(].*[)}]s?")
+#: Digits in two places, which a person's name with a year or a number behind it does not have.
+_A_TOKEN = re.compile(r"\d[^\d]*[A-Za-z][^\d]*\d")
+
+
+def _holds_login(text: str) -> bool:
+    """A password or a token written into an address, or into the option that takes both."""
+    for user, word in _IN_ADDRESS.findall(text):
+        if word and not _STANDS_FOR_A_PASSWORD.fullmatch(word):
+            return True
+        if not word and len(user) >= 16 and _A_TOKEN.search(re.sub(r"%[0-9A-Fa-f]{2}", "", user)):
+            return True                         # https://<token>@host
+    return any(_letters_and_digits(word) and not _STANDS_FOR_A_PASSWORD.fullmatch(word)
+               for word in _IN_OPTION.findall(text))
+
+
+def _letters_and_digits(word: str) -> bool:
+    return bool(re.search(r"[0-9]", word) and re.search(r"[A-Za-z]", word))
+
+
 def _holds_key(text: str) -> bool:
-    """A key of a known shape, a value this hub holds, or a long random value a word calls a key."""
+    """A key of a known shape, a value this hub holds, the login of an address, or a long random
+    value a word calls a key."""
     from ..security.log_redaction import scrub_credentials
     from ..security.scanner import states_a_secret
 
-    return scrub_credentials(text) != text or states_a_secret(text)
+    return _holds_login(text) or scrub_credentials(text) != text or states_a_secret(text)
 
 
 def _credential_at(name: str, content: bytes) -> str:

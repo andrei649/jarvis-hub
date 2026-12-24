@@ -56,8 +56,8 @@ member gave: anyone who holds the organisation's key can write any name.
   A replaced skill is copied to `skill-update-backups` first. The change is in the skill ledger
   too, where it can be undone; what comes back may wait for your review again.
 - Not sent: a skill that waits for your own review, one over 1 MB or 200 files, and one where a
-  file, a file name or the recorded source holds something that looks like a key. The push names each
-  and the reason.
+  file, a file name or the recorded source holds something that looks like a key, or an address with a
+  password in it (`https://name:password@host` as an example is fine). The push names each and the reason.
 - A decision is about the skill's content in that folder: the same skill is not offered again when it
   comes over the other way, your devices or the organisation.
 - Turning a share off stops further sending. It does not remove the skill from a hub that
