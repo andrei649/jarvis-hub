@@ -21,6 +21,7 @@ import { useFrameAttention } from './attention';
 import { PAGE_STRINGS } from './frame-strings';
 import { FRAME_PAGE_ID, HOME_TALK_ID } from './ids';
 import { ChatEdits } from './ChatEdits';
+import { ReviewNotices } from './ReviewNotices';
 import { Masthead } from './Masthead';
 import { Notices } from './Notices';
 import { RunningFoot } from './RunningFoot';
@@ -72,6 +73,7 @@ export function Frame(props: FrameProps) {
         onDismissPressure={onDismissPressure} routeNotice={routeNotice} routeNoticePage={routeNoticePage} onDismissRouteNotice={onDismissRouteNotice}
         appearanceNotice={appearanceNotice} firstRun={firstRun} stopRefusal={stopRefusal}
         onDismissStopRefusal={() => setStopRefusal(null)} />
+      <ReviewNotices lang={lang} demo={demo} />
       <ChatEdits lang={lang} demo={demo} sessionId={sessionId} />
       <main className="n-frame__page" data-frame="page" data-surface-load={surfaceLoad} id={FRAME_PAGE_ID} tabIndex={-1}>
         <RouteBoundary routeKey={`${route.path}:${demo}`}>{children}</RouteBoundary>

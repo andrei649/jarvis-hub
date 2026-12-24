@@ -334,6 +334,22 @@ export const PAGE_STRINGS = defineStrings({
   },
 });
 
+/** A background review that finished (H403). The line under it is the hub's own. */
+export const REVIEW_NOTICE_STRINGS = defineStrings({
+  en: {
+    finished: { one: 'A background review finished', few: '{n} background reviews finished', other: '{n} background reviews finished' },
+    more: 'and {count} more',
+    open: 'Open Long-Term Memory',
+    dismiss: 'Dismiss',
+  },
+  ro: {
+    finished: { one: 'S-a terminat o revizuire de fundal', few: 'S-au terminat {n} revizuiri de fundal', other: 'S-au terminat {n} de revizuiri de fundal' },
+    more: 'și încă {count}',
+    open: 'Deschide memoria de durată',
+    dismiss: 'Închide',
+  },
+});
+
 /** File edits without asking (H066, H192; frame/ChatEdits.tsx): what runs, what waits, the form. */
 export const CHAT_EDITS_STRINGS = defineStrings({
   en: {

@@ -62,6 +62,9 @@ are kept on disk (:class:`ReviewNoticeStore`), so a restart does not lose them.
 from __future__ import annotations
 
 import logging
+import re
+import secrets
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
@@ -380,15 +383,20 @@ class ReviewNotice(str):
     one is shown, if any, is decided where it is shown. :attr:`counts_only`: the pass
     reviewed a turn nobody signed in to (the local voice loop, the terminal), so its
     previews are never shown. :attr:`explain`: the one line that says why this
-    conversation's memory waits for approval (once per conversation)."""
+    conversation's memory waits for approval (once per conversation). :attr:`id` names this
+    notice and no later one of the same conversation; :attr:`finished_at` is when the review
+    ended (epoch seconds, 0 when an older build saved it)."""
 
     verbose: str
     counts_only: bool = False
     explain: str = ""
+    id: str
+    finished_at: float
 
     def __new__(cls, on: str, verbose: str = ""):
         instance = super().__new__(cls, on)
         instance.verbose = verbose or on
+        instance.id, instance.finished_at = secrets.token_hex(8), time.time()
         return instance
 
 
@@ -462,7 +470,8 @@ def _notice_record(session_id: Any, notice: Any) -> dict:
     counts_only = getattr(notice, "counts_only", False) is True
     return {"session": str(session_id), "on": on,
             "verbose": on if counts_only else _bounded_line(str(getattr(notice, "verbose", on) or "")),
-            "counts_only": counts_only, "explain": _bounded_line(str(getattr(notice, "explain", "") or ""))}
+            "counts_only": counts_only, "explain": _bounded_line(str(getattr(notice, "explain", "") or "")),
+            "id": getattr(notice, "id", ""), "finished_at": getattr(notice, "finished_at", 0)}
 
 
 def _saved_notice(record: Any) -> tuple[str, ReviewNotice] | None:
@@ -485,6 +494,10 @@ def _saved_notice(record: Any) -> tuple[str, ReviewNotice] | None:
     if not on and not verbose:
         return None
     notice = ReviewNotice(on, verbose)
+    if isinstance(record.get("id"), str) and re.fullmatch(r"[0-9a-f]{16}", record["id"]):
+        notice.id = record["id"]
+    when = record.get("finished_at")
+    notice.finished_at = float(when) if type(when) in (int, float) and 0 <= when < 1e11 else 0.0
     notice.counts_only = counts_only
     notice.explain = _saved_line(record.get("explain", ""), EXPLAIN_PREFIX) or ""
     return session_id, notice

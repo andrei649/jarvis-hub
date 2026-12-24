@@ -6429,15 +6429,8 @@ class Orchestrator:
         local = str(principal.channel or "").strip().lower() in OPERATOR_TURN_CHANNELS
 
         def line_for(sid: str) -> str:
-            notice = notices[sid]
-            verbose = (mode == "verbose" and (sid == key or local) and not local_unbound
-                       and getattr(notice, "counts_only", False) is not True)
-            line = str(getattr(notice, "verbose", notice)) if verbose else str(notice)
-            if line and sid != key:
-                # The conversation is named on the summary line, before the explanation.
-                line = f"{line} (conversation {sid})"
-            explain = getattr(notice, "explain", "")
-            return f"{line}\n{explain}" if line and explain else line
+            return Orchestrator._review_notice_line(
+                notices[sid], mode, "" if sid == key else sid, previews=(sid == key or local) and not local_unbound)
 
         # H403: what this turn takes off the waiting list is taken off the disk too.
         changed = False
@@ -6457,17 +6450,55 @@ class Orchestrator:
         shown = ready[:_REVIEW_NOTICE_LINES]
         lines = [line_for(sid) for sid in shown]
         if lines and record_turn_notice("background_review", "\n".join(lines)):
-            explained = self.__dict__.setdefault("_unclean_explained", set())
             for sid in shown:
-                if getattr(notices.get(sid), "explain", ""):
-                    explained.add(sid)
-                    while len(explained) > 4096:
-                        explained.pop()
-                notices.pop(sid, None)
+                Orchestrator._review_notice_shown(self, sid)
                 changed = True
         if changed:
             await self._save_review_notices()
         return cancelled
+
+    @staticmethod
+    def _review_notice_line(notice, mode: str, conversation: str, *, previews: bool) -> str:
+        """What a waiting review summary says to this reader; "" when *mode* shows nothing of it.
+        *conversation* names the one it is about, when that is not the one being read."""
+        verbose = mode == "verbose" and previews and getattr(notice, "counts_only", False) is not True
+        line = str(getattr(notice, "verbose", notice)) if verbose else str(notice)
+        if line and conversation:
+            # The conversation is named on the summary line, before the explanation.
+            line = f"{line} (conversation {conversation})"
+        explain = getattr(notice, "explain", "")
+        return f"{line}\n{explain}" if line and explain else line
+
+    def _review_notice_shown(self, sid: str) -> None:
+        """The owner has read it: it waits no longer, and its explanation is not given again."""
+        notice = self._review_notices.pop(sid, None)
+        if getattr(notice, "explain", ""):
+            explained = self.__dict__.setdefault("_unclean_explained", set())
+            explained.add(sid)
+            while len(explained) > 4096:
+                explained.pop()
+
+    def waiting_review_notices(self) -> list[dict]:
+        """H403 — the finished reviews the owner has not read about yet, newest first, for the
+        hub's own pages: no chat turn is needed, and reading them here uses none up."""
+        from .learning.review_policy import notification_mode
+
+        mode = notification_mode(getattr(self, "get_setting", None), "web")
+        notices = {} if mode == "off" else self.__dict__.get("_review_notices") or {}
+        lines = [(sid, notice, Orchestrator._review_notice_line(notice, mode, sid, previews=True))
+                 for sid, notice in reversed(notices.items())]
+        return [{"id": getattr(notice, "id", ""), "session_id": sid, "line": line,
+                 "finished_at": getattr(notice, "finished_at", 0)} for sid, notice, line in lines if line]
+
+    async def review_notice_read(self, notice_id: str) -> bool:
+        """The owner dismissed that summary. By its own ID: a newer review of the same conversation
+        that nobody has read stays. Whether it was still waiting."""
+        for sid, notice in (self.__dict__.get("_review_notices") or {}).items():
+            if notice_id and getattr(notice, "id", "") == notice_id:
+                Orchestrator._review_notice_shown(self, sid)
+                await self._save_review_notices()
+                return True
+        return False
 
     async def refine(self, focus: str = "", session_id: Optional[str] = None) -> dict:
         """H465 — review this conversation now (``/refine [focus]``), as Hermes' /refine does.

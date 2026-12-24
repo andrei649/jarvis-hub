@@ -106,6 +106,20 @@ export function parseChatEdits(raw: unknown): ChatEditsState {
   };
 }
 
+// ---- GET /api/learning/review-notices (admin) ----------------------------------------------------
+
+/** A background review that finished and that the owner has not read about (H403), newest first. */
+export interface ReviewNoticeRow { readonly id: string; readonly line: string; readonly finishedAt: number }
+export function parseReviewNotices(raw: unknown): readonly ReviewNoticeRow[] {
+  const rows = mustBeRecord(raw, 'review notices').notices;
+  if (!Array.isArray(rows)) throw new Error('not a review notices answer');
+  return rows.map((item) => {
+    const v = mustBeRecord(item, 'review notice');
+    if (typeof v.id !== 'string' || !/^[0-9a-f]{16}$/.test(v.id) || typeof v.line !== 'string' || !v.line) throw new Error('not a review notice');
+    return { id: v.id, line: v.line, finishedAt: typeof v.finished_at === 'number' ? v.finished_at : 0 };
+  });
+}
+
 // ---- GET /autonomy/interrupts (admin) -----------------------------------------------------------
 
 /** The interrupt budget. Every count is null when the hub has no budget wired ("Unknown"). */

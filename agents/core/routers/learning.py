@@ -3,8 +3,9 @@
 Covers the learning surface: propose agent promotions into the decision inbox
 (`/api/learning/propose`), propose prompt optimizations (`/api/learning/evolve`),
 the learning overview (`/learning`), manual bench-agent promotion
-(`/learning/promote`), live learning stats for SystemsPanel (`/learning/stats`), and the
-one payload the memory map is drawn from (`/api/learning/graph`, H445).
+(`/learning/promote`), live learning stats for SystemsPanel (`/learning/stats`), the
+one payload the memory map is drawn from (`/api/learning/graph`, H445), and the finished
+background reviews the owner has not read about (`/api/learning/review-notices`, H403).
 
 The orchestrator (which owns `learning`, `agents`, `_run_learning_loop`, and
 `promote_bench_agent`) is resolved at request time via `get_orch()` (late binding
@@ -16,7 +17,7 @@ exactly as the inline versions did.
 import asyncio
 import logging
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Path, Query
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
@@ -24,6 +25,7 @@ from agents.core.app_state import get_orch
 from agents.core.memory.learning_graph import build_learning_graph
 from agents.core.routers._deps import admin_guard, user_guard
 from agents.core.routers.dashboard import read_journey
+from agents.core.routers.integrations_setup import same_origin_write
 from agents.core.routers.memory_kg import read_kg_map
 from agents.core.routers.skills import skill_switch_view
 from agents.core.web_helpers import nocache_json
@@ -60,6 +62,25 @@ async def learning_evolve():
 
 
 _EMPTY_MAP = {"entities": [], "relations": [], "clipped": False, "relations_clipped": False, "error": None}
+
+
+@router.get("/api/learning/review-notices", dependencies=[Depends(admin_guard)])
+async def learning_review_notices():
+    """H403 — the background reviews that finished and the owner has not read about, newest first.
+    Reading them uses none up; the next chat reply shows what still waits, as before."""
+    orch = get_orch()
+    waiting = getattr(orch, "waiting_review_notices", None)
+    return nocache_json({"notices": waiting() if callable(waiting) else []})
+
+
+@router.post("/api/learning/review-notices/{notice_id}/read",
+             dependencies=[Depends(admin_guard), Depends(same_origin_write)])
+async def learning_review_notice_read(notice_id: str = Path(pattern=r"^[0-9a-f]{16}$")):
+    """The owner has read this one (Dismiss): it is not shown again, in chat neither."""
+    orch = get_orch()
+    if orch is None:
+        return JSONResponse({"error": "not initialized"}, status_code=503)
+    return nocache_json({"ok": True, "waiting": await orch.review_notice_read(notice_id)})
 
 
 @router.get("/api/learning/graph", dependencies=[Depends(user_guard)])
