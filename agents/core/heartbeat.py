@@ -31,6 +31,7 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, Optional
 
+from .security.instruction_scan import scan_instructions
 from .security.quarantine import detect_injection_normalized, strip_invisible
 from .turn_runtime import outside_any_turn
 
@@ -181,7 +182,7 @@ def scan_heartbeat_config(config: Any) -> list[str]:
                 # is — so flag-shaped runs that together spell a phrase are named too.
                 for pattern in detect_injection_normalized(decoded):
                     _add(flags, pattern)
-            for pattern in detect_injection_normalized(text):
+            for pattern in (*detect_injection_normalized(text), *scan_instructions(text)[0]):
                 _add(flags, pattern)
     return flags
 

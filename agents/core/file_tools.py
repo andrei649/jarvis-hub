@@ -71,7 +71,8 @@ Governance (MOONSHOT §5):
   The *read* half is not in this module: each loader of the class scans the body
   before a model is given it (``Agent._read_soul`` and ``read_identity`` through
   ``_scan_soul_body``, ``project_context`` through ``_detect``, ``heartbeat``
-  through ``scan_heartbeat_config``), and ``tests/test_h506_every_instruction_loader.py``
+  through ``scan_heartbeat_config``; each asks ``security/instruction_scan.py`` for
+  hidden orders and secrets being read or sent), and ``tests/test_h506_every_instruction_loader.py``
   drives one hostile corpus through all of them.
 * Default-off: :func:`register_file_tools` is a no-op unless
   ``JARVIS_FILE_TOOLS`` is set. Roots come from ``JARVIS_FILE_ROOTS``

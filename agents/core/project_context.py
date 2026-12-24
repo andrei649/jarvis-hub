@@ -27,7 +27,7 @@ session, and again as its tools move into subdirectories. Nerva does the same he
   :data:`MAX_FILES` files, :data:`MAX_RULES_PER_DIR` rules a directory; a file cut short
   says so, one past the total budget is named as left out, and files past a count cap are
   counted. Parallel tool calls share one turn's budget.
-- **Scanned.** Each file's text is scanned with ``detect_injection_normalized``, and so is
+- **Scanned.** Each file's text is scanned with ``detect_injection_normalized`` and ``scan_instructions``, and so is
   its name; Unicode TAG characters (a payload nobody sees on screen) and the fence's own
   markers are flags too. A flagged file becomes a ``[BLOCKED ...]`` line naming the rules
   that fired, and none of its text is shown (nor its name, when the name was flagged). A
@@ -124,9 +124,10 @@ def _scope():
 
 
 def _detect(text: str) -> list[str]:
-    """The scanner's flags, and two of its own: Unicode TAG characters (an ASCII payload
+    """The scanner's flags, those of the instruction-file scan (H506), and two of its own: Unicode TAG characters (an ASCII payload
     nobody sees on screen, decoded and scanned as well) and the fence's markers (the turn's
     block is fenced, and a file must not be able to close the fence)."""
+    from .security.instruction_scan import scan_instructions
     from .security.quarantine import (
         _FENCE_MARKER_TOKENS,
         FENCE_MARKER_FLAG,
@@ -134,7 +135,7 @@ def _detect(text: str) -> list[str]:
         strip_invisible,
     )
 
-    flags = list(detect_injection_normalized(text))
+    flags = [*detect_injection_normalized(text), *scan_instructions(text)[0]]
     if strip_invisible(text) != text:
         flags.append(INVISIBLE_FLAG)
         decoded = "".join(chr(ord(ch) - 0xE0000) for ch in text if 0xE0000 <= ord(ch) <= 0xE007F)

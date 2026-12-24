@@ -19,6 +19,7 @@ from .llm.hybrid_router import HybridRouter, LocalBackendUnavailableError
 from .llm.physical_local import hard_local_agent_call, hard_local_synthesis
 from .reply_language import append_reply_language
 from .security import bind_guardrails
+from .security.instruction_scan import scan_instructions
 from .security.quarantine import (
     blank_format_chars,
     collapse_whitespace,
@@ -301,7 +302,7 @@ def _scan_soul_text(body: str, filename: str,
                     line_offset: int, kind: str) -> "tuple[str, list[str], bool]":
     """Neutralise injection in a SOUL body. Returns ``(body, flags, blocked)``.
 
-    Four passes, in this order:
+    Five passes, in this order:
 
     1. **Invisible Unicode.** ``strip_invisible`` removes the TAG-plane
        characters (U+E0000–U+E007F) that render as nothing and carry an ASCII
@@ -335,7 +336,10 @@ def _scan_soul_text(body: str, filename: str,
        normalised copy the per-line pass scans, and quarantines every line a
        cross-line match touches. Without it, the per-line pass above is defeated
        by pressing Enter.
-    4. **Escalation.** When flagged lines are more than ``_SOUL_BLOCK_RATIO`` of
+    4. **Hidden or stealing text.** ``instruction_scan.scan_instructions`` names what
+       no phrase list does: an order in a comment or an element nobody sees, a read of
+       a key file, a request that carries a secret away. Every line of the match goes.
+    5. **Escalation.** When flagged lines are more than ``_SOUL_BLOCK_RATIO`` of
        the non-blank lines, the file reads as a payload rather than a persona,
        and the whole body is dropped for ``_blocked_soul_body``. So does a body
        that pass 1 emptied outright: a persona made wholly of invisible
@@ -382,6 +386,10 @@ def _scan_soul_text(body: str, filename: str,
         if pattern not in flags:
             flags.append(pattern)
     flagged |= wrapped_lines
+
+    shapes, shape_lines = scan_instructions(body)
+    flags.extend(name for name in shapes if name not in flags)
+    flagged |= shape_lines
 
     kept = [_quarantined_line_stub(lineno + line_offset, filename, kind) if lineno in flagged
             else line
