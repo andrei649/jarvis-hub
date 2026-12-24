@@ -16,7 +16,8 @@ export interface RecordedCall {
 }
 
 export interface Reply { status?: number; body?: unknown; headers?: Record<string, string> }
-export type RouteHandler = unknown | Reply | ((call: RecordedCall) => unknown | Reply | Promise<unknown | Reply>);
+/** `object`, not `unknown`: a union with `unknown` is just `unknown`, and `call` would lose its type. */
+export type RouteHandler = object | ((call: RecordedCall) => unknown);
 
 /** Only `{status: number, body?, headers?}` is a reply envelope: documents, runs and approvals
     carry a string `status` of their own and are bodies. */

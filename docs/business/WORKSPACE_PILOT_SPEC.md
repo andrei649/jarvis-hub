@@ -1508,6 +1508,7 @@ literals assigned to `*password*/*token*/*secret*` names); semgrep `p/python` + 
 'workspace')`); `scripts/gen_api_sweep.py` + `tests/test_api_sweep_current.py` taught the new tiers, then
 `python scripts/gen_api_sweep.py`; `npm run typegen:openapi` with the API on port 8765; `python
 scripts/status_sync.py` after adding tests; frontend `npx tsc --noEmit`, `npm run typecheck:e2e`,
+`npm run typecheck:strict` (null and implicit-`any` mistakes in `src/workspace`; run by hand, not in CI),
 `npm test`, `npm run build` (both bundles committed; CI checks both); `./scripts/lock_deps.sh --check`
 and `pip-audit -r requirements-beta.lock`; `frontend/playwright.config.ts` ignores `workspace*.spec.ts`.
 The `ci.yml` and `e2e.yml` changes made the PR control-plane (owner merged); since the owner directive of 2026-10-26 such PRs merge unattended too (`selfdev-policy.json` → `merge.protected_merge_directive`).

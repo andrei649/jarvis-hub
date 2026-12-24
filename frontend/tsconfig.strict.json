@@ -1,0 +1,18 @@
+// Strict type-check for the Nerva Workspace screens: `npm run typecheck:strict`.
+//
+// The root tsconfig.json has `strict: false`, so `npm run typecheck` lets a value that may be
+// null reach code that needs it. Here such a mistake in src/workspace is a compile error. It is
+// a check to run before handing over a Workspace change; no CI step runs it.
+//
+// The compiler also checks every file the included ones import. src/workspace takes only
+// base-path, markdown and api/page-origin from outside its folder, which already pass. frame,
+// nav and theme would pull in api, gap, app and ui: add those folders one at a time, each when it
+// passes. A `// @ts-nocheck` header opts a file out of this check too; src/workspace has none.
+{
+  "extends": "./tsconfig.json",
+  // The root config sets `noImplicitAny: false` by name, which wins over `strict` unless it is
+  // set here as well.
+  "compilerOptions": { "strict": true, "noImplicitAny": true },
+  // css.d.ts declares the stylesheet imports; nothing imports it, so it has to be named.
+  "include": ["src/workspace", "src/css.d.ts"]
+}
