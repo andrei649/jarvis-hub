@@ -694,13 +694,14 @@ async def test_one_caller_cannot_take_every_ticket_or_socket_from_the_others(hub
 
 @pytest.mark.asyncio
 async def test_the_heartbeat_finds_a_silent_client_and_the_turn_waits_for_it(hub, monkeypatch):
-    monkeypatch.setattr(chat_wire, "SILENCE_SECONDS", 0.4)
+    monkeypatch.setattr(chat_wire, "SILENCE_SECONDS", 1.5)       # a busy test machine is late by tenths of a second
     state = hub
     state.gate(7)
     async with wire(state) as client:
         assert client.ready["heartbeat_seconds"] == chat_wire.HEARTBEAT_SECONDS
         await client.call("turn.start", turn=TURN, key=KEY, request={"message": "once"})
-        await client.until(lambda: client.pings >= 12)  # longer than the limit: answering keeps it open
+        started = time.monotonic()                      # longer than the limit: answering keeps it open
+        await client.until(lambda: time.monotonic() - started > 2 and client.pings >= 12)
         with pytest.raises(ConnectionClosed):           # and a client that stops answering is let go
             started = time.monotonic()
             while time.monotonic() - started < 5:

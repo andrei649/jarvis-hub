@@ -2527,11 +2527,10 @@ class Orchestrator:
             redact = getattr(broker, "redact", None)
             return redact(text) if callable(redact) else text
 
-        def _broker_empty_inventory() -> bool:
-            broker = self.secret_broker
-            return broker.empty_stream_inventory()
+        def _broker_draft_end(text: str) -> int | None:
+            return self.secret_broker.draft_end(text)
 
-        install_known_secret_redactor(_broker_redact, empty_inventory=_broker_empty_inventory)
+        install_known_secret_redactor(_broker_redact, draft_end=_broker_draft_end)
         await self.channel_manager.start_all()
         self.heartbeat_scheduler.start(self)
         self._settings_watcher_task = asyncio.create_task(self._settings_watcher_loop())

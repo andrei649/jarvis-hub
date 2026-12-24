@@ -10,9 +10,11 @@ any known secret value that slips into text (logs, traces, context).
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 import threading
+from collections.abc import Iterable
 
 from agents.core.secrets import SecretStore, SecretStoreError
 
@@ -49,6 +51,32 @@ class _DictStore:
 
     def names(self) -> list[str]:
         return sorted(self._d.keys())
+
+
+def _begun(text: str, value: str) -> int:
+    """How many characters at the end of *text* are the beginning, not all, of *value*."""
+    size = min(len(value) - 1, len(text))
+    while size > 0:
+        size = value.rfind(text[-1], 0, size) + 1
+        if size and text.endswith(value[:size]):
+            return size
+        size -= 1
+    return 0
+
+
+def draft_end(text: str, values: Iterable[str]) -> int:
+    """How much of *text*, which goes on, can be shown before the rest is there: up to where
+    one of the secret *values* may have begun, and never through the middle of one."""
+    values = [value for value in values if value]
+    end = min((len(text) - _begun(text, value) for value in values), default=len(text))
+    moved = True
+    while moved:
+        moved = False
+        for value in values:
+            at = text.find(value, max(0, end - len(value) + 1))
+            if -1 < at < end < at + len(value):
+                end, moved = at, True
+    return end
 
 
 def _shared_with_turn(name: str) -> bool:
@@ -110,26 +138,29 @@ class SecretBroker:
             return False
         return self._store.delete(name)
 
-    def empty_stream_inventory(self) -> bool:
-        """Allow draft output only with a provably empty broker inventory.
+    def draft_end(self, text: str) -> int | None:
+        """How much of *text*, a reply still being written, may be shown now, so that no part
+        of a value :meth:`redact` masks shows (:func:`draft_end`).
 
-        SecretStore's normal loader tolerates malformed files by returning an
-        empty cache, so read the encrypted file itself before trusting names().
-        Populated and unknown stores require final whole-response redaction.
-        """
+        None when the stored values cannot all be read (the file is damaged, one does not
+        decrypt, the store is not the encrypted one): nothing says then where a value may
+        begin, so the reply is shown once it is whole. SecretStore's own loader answers a
+        damaged file with an empty one, so the file itself is asked what it holds."""
         if not isinstance(self._store, SecretStore):
-            return False
+            return None
         try:
-            with self._store.path.open("rb") as inventory:
-                # SecretStore writes an empty mapping as exactly two bytes.
-                if inventory.read(3) != b"{}":
-                    return False
+            held = json.loads(self._store.path.read_bytes())
         except FileNotFoundError:
-            pass
-        with self._lock:
-            if self._store.names():
-                return False
-        return self._sources is None or not self._sources.redaction_values()
+            held = {}
+        except (OSError, ValueError):
+            return None
+        try:
+            values = [value for _name, value in self._known_values(strict=True)]
+        except SecretStoreError:
+            return None
+        if not isinstance(held, dict) or set(held) != set(self._store.names()):
+            return None
+        return draft_end(text, values)
 
     @staticmethod
     def reference(name: str) -> str:
@@ -170,15 +201,20 @@ class SecretBroker:
     def has_handles(self, text: str) -> bool:
         return bool(_HANDLE.search(text or ""))
 
-    def _known_values(self):
-        """``(name, value)`` for everything the hub holds, its internal entries included."""
+    def _known_values(self, *, strict: bool = False):
+        """``(name, value)`` for everything the hub holds, its internal entries included. One
+        that does not decrypt is left out; with *strict* it is an error."""
         with self._lock:
             names = list(self._store.names())
         for name in names:
+            if name.startswith(_INTERNAL_PREFIX) and not name.startswith(_REDACT_INTERNAL):
+                continue
             try:
-                value = (self._store.get(name) if name.startswith(_REDACT_INTERNAL)
-                         else self._safe_get(name))
+                value = self._store.get(name)
             except SecretStoreError:
+                if strict:
+                    raise
+                logger.warning("secret %r could not be decrypted — skipping", name)
                 value = None
             if value:
                 yield name, value
@@ -188,12 +224,22 @@ class SecretBroker:
                     yield name, value
 
     def redact(self, text: str) -> str:
-        """Mask any known secret value that appears in *text* (defense-in-depth)."""
-        out = text or ""
+        """Mask any known secret value that appears in *text* (defense-in-depth). Values that
+        overlap, or one inside another, are hidden as one stretch: masked one after the
+        other, what is left of the second no longer reads as that value."""
+        text = text or ""
+        found = []
         for name, value in self._known_values():
-            if value in out:
-                out = out.replace(value, f"[REDACTED:{name}]")
-        return out
+            at = text.find(value)
+            while at != -1:
+                found.append((at, at + len(value), name))
+                at = text.find(value, at + 1)
+        out, shown = [], 0
+        for start, end, name in sorted(found, key=lambda place: (place[0], -place[1])):
+            if start >= shown:
+                out += [text[shown:start], f"[REDACTED:{name}]"]
+            shown = max(shown, end)
+        return "".join(out) + text[shown:]
 
     def holds(self, text: str, *, min_length: int = 8) -> bool:
         """*text* contains a stored value. A shorter one (a PIN) is an ordinary word as

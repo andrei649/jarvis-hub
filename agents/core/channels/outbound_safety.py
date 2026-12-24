@@ -124,21 +124,21 @@ def _mask_password(match: re.Match) -> str:
     return "[REDACTED:password_assignment]"
 
 _known_redactor: Callable[[str], str] | None = None
-_known_stream_attestation: tuple[Callable[[str], str], Callable[[], bool]] | None = None
+_known_draft_end: tuple[Callable[[str], str], Callable[[str], int | None]] | None = None
 _known_redactor_lock = threading.RLock()
 _patterns: list[tuple[str, re.Pattern]] | None = None
 
 
 def install_known_secret_redactor(redactor: Callable[[str], str] | None, *,
-                                  empty_inventory: Callable[[], bool] | None = None) -> None:
+                                  draft_end: Callable[[str], int | None] | None = None) -> None:
     """Install the callable that masks every secret value the hub stores (the secret
-    broker's ``redact``). Only a verified empty inventory permits draft output;
-    opaque redactors remain final-only. ``None`` uninstalls it."""
-    global _known_redactor, _known_stream_attestation
+    broker's ``redact``). A reply is shown while it is written only as far as *draft_end*
+    (the broker's own) allows; without it, or when it answers None, once it is whole.
+    ``None`` uninstalls it."""
+    global _known_redactor, _known_draft_end
     with _known_redactor_lock:
         _known_redactor = redactor if callable(redactor) else None
-        _known_stream_attestation = ((_known_redactor, empty_inventory)
-                                     if _known_redactor and callable(empty_inventory) else None)
+        _known_draft_end = (_known_redactor, draft_end) if _known_redactor and callable(draft_end) else None
 
 
 def _compiled() -> list[tuple[str, re.Pattern]]:
@@ -398,45 +398,47 @@ def stream_safe_prefix(text: str) -> str:
 
     A secret still arriving is not yet a full match, so a frame of the raw text would show
     its prefix (and the first frame also fires the push notification). Only whole words
-    are shown — the run after the last whitespace is held back — and, when the hub holds
-    credential values, at least the last ``len(longest)`` characters too, cut back to a
-    word boundary. The final text (``finish``) is sanitized whole; nothing is lost."""
+    are shown — the run after the last whitespace is held back — and nothing from the word on
+    in which a credential value of the environment may have begun. The final text (``finish``)
+    is sanitized whole; nothing is lost."""
     if not text:
         return ""
     cut = len(text) if text[-1].isspace() else _last_space(text, len(text))
     try:
-        longest = max((len(value) for _name, value in _env_credentials()), default=0)
+        from ..security.secret_broker import draft_end
+
+        end = draft_end(text, [value for _name, value in _env_credentials()])
     except Exception:
-        longest = 64
-    if longest:
-        cut = min(cut, _last_space(text, max(0, len(text) - longest)))
-    return text[:cut].rstrip()
+        return ""                                   # what may not show is not known
+    return text[:cut if cut <= end else _last_space(text, end)].rstrip()
 
 
 def safe_stream_prefix(text: str) -> str:
     """Sanitize before cutting; never expose a marker or opaque-secret prefix.
 
-    An opaque secret redactor supplies no maximum secret length, so its reply must
-    be checked whole at finish. Bracket-led replies may be provider error markers;
-    hold them until final classification too. Ordinary text still streams at safe
-    word boundaries when the credential lookbehind can be bounded.
+    Where a stored value may have begun only the broker that holds it can say: it ends the
+    draft there. A redactor that cannot say it has its reply checked whole at finish.
+    Bracket-led replies may be provider error markers; hold them until final classification
+    too. Ordinary text streams at safe word boundaries.
     """
     with _known_redactor_lock:
         if not text or text.lstrip().startswith("["):
             return ""
         redactor = _known_redactor
-        attestation = _known_stream_attestation
+        draft_end = _known_draft_end
         if redactor is not None:
-            # An empty broker cannot certify a different opaque redactor. Keep
-            # the identity check and sanitation under the install lock so a
-            # concurrent reinstall cannot change the pair mid-prefix.
-            if attestation is None or redactor is not attestation[0]:
+            # One broker cannot answer for a different redactor. Keep the identity
+            # check and sanitation under the install lock so a concurrent reinstall
+            # cannot change the pair mid-prefix.
+            if draft_end is None or redactor is not draft_end[0]:
                 return ""
             try:
-                if attestation[1]() is not True:
-                    return ""
+                end = draft_end[1](text)
             except Exception:
                 return ""
+            if type(end) is not int or not 0 <= end <= len(text):
+                return ""
+            text = text[:end]
         from ..code_interruptions import MARKER
 
         last_line = text.rsplit("\n", 1)[-1].strip()
