@@ -109,8 +109,11 @@ nerva config set plugins.tuya_secret '{{secret:tuya}}'
   provider and the Telegram bot reconnect within seconds, and a request with the old value is refused meanwhile.
   A part that reads its key once, at the start (the end-to-end sync key, for example), takes a new one at the
   next restart.
-- A secret that is missing, does not decrypt or is misspelled reads as unset. The hub's log names the variable
-  once; the text itself is never sent in place of the key.
+- A secret that is missing or does not decrypt, and a name that is misspelled, read as unset. The hub's log names
+  the variable once; the text itself is never sent in place of the key. Two braces and the word `secret` are what
+  makes it a name: `{secret:openai}` or `{{sceret:openai}}` is taken as the key itself.
+- A variable that lists several keys (`OPENROUTER_API_KEYS={{secret:one}},{{secret:two}}`) reads as unset as a whole
+  while one of them has no value.
 - The admin and user tokens, the A2A key, the skill signing key and the room fencing key may be written so. The hub
   does not start while one of them cannot be read, and deleting such a secret in a running hub shuts everyone out who
   used it. The four keys that open or prove the hub's own files (`NERVA_SECRET_KEY`, `NERVA_BACKUP_KEY`,
@@ -118,7 +121,8 @@ nerva config set plugins.tuya_secret '{{secret:tuya}}'
 - Settings, their export and the environment page show the name as you wrote it, never the value.
 - A mapped name comes from its source only, as above. A program Nerva starts finds the text, not the value, in an
   inherited environment; a local MCP server gets the value of a variable you listed in `NERVA_MCP_STDIO_ALLOWED_ENV`.
-  A library that reads the environment by itself (`HF_TOKEN`) also finds the text: write that one out.
+  A library that reads the environment by itself (`HF_TOKEN`) also finds the text: write that one out. So do the
+  scripts that take a token from your shell (`scripts/hermes_control.py`, `scripts/soak_report.py`): give them the value.
 
 ## Rotation, expiry, revocation
 

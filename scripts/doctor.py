@@ -944,14 +944,25 @@ def hub_open(request, timeout: float = 10.0):
     return urllib.request.build_opener(*handlers).open(request, timeout=timeout)
 
 
+def _hub_token(env, name: str) -> str:
+    """The hub token *name* in *env*; one named as ``{{secret:NAME}}`` (H272) is read from the
+    hub's own store, as the hub reads it, and its text is never sent."""
+    value = env.get(name) or ""
+    if "{{" in value:
+        from agents.core.env_config import in_use
+
+        value = in_use(name, value) or ""
+    return value.strip()
+
+
 def _hub_headers(env, url: str = "") -> dict:
     """The least-privileged local credential that opens the (user-guarded) route read at
     *url*: ``JARVIS_USER_TOKEN`` when set, else ``JARVIS_ADMIN_TOKEN``, and that one only
     to a hub on this machine (``is_loopback_url``) — never both, so the admin token stays
     home whenever a user token will do, and never leaves this machine. Never printed."""
     headers = {"Accept": "application/json"}
-    user = (env.get("JARVIS_USER_TOKEN") or "").strip()
-    admin = (env.get("JARVIS_ADMIN_TOKEN") or "").strip()
+    user = _hub_token(env, "JARVIS_USER_TOKEN")
+    admin = _hub_token(env, "JARVIS_ADMIN_TOKEN")
     if user:
         headers["x-user-token"] = user
     elif admin and is_loopback_url(url):
@@ -1469,7 +1480,7 @@ def _hub_sources(env, opener, readyz, timeout: float = 5.0):
     if opener is None or readyz is None or readyz.status != OK:
         return None, "no running hub answered /readyz"
     url = hub_url(env) + ENV_SOURCES_PATH
-    admin = (env.get("JARVIS_ADMIN_TOKEN") or "").strip()
+    admin = _hub_token(env, "JARVIS_ADMIN_TOKEN")
     attempts = [{"Accept": "application/json"}]
     if admin and is_loopback_url(url):
         attempts.append({"Accept": "application/json", "x-admin-token": admin})

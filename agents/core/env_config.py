@@ -78,6 +78,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from collections.abc import Mapping
 
 TRUTHY_SPELLINGS = frozenset({"1", "true", "yes", "on"})
@@ -244,6 +245,7 @@ def pinned_environment() -> dict[str, str]:
 #: H272 — ``(name, raw value) -> the value in use, or None``; ``secret_refs.resolve_env``, set
 #: when the core package is imported. This module keeps no secret and reads no store itself.
 _SECRET_RESOLVER = None
+_SECRET_FORM = re.compile(r"\{\{(?:\s*|\W{0,8})secrets?(?:\s*:|[^\w}]{1,8}\w)", re.IGNORECASE)
 
 
 def install_secret_resolver(resolver) -> None:
@@ -253,14 +255,9 @@ def install_secret_resolver(resolver) -> None:
 
 
 def names_secret(value: object) -> bool:
-    """Whether *value* is written with a ``{{secret:…}}`` reference, well formed or not."""
-    if not isinstance(value, str) or "{{" not in value:
-        return False
-    for tail in value.split("{{")[1:]:
-        head, colon, _rest = tail.partition(":")
-        if colon and head.strip().lower() in ("secret", "secrets"):
-            return True
-    return False
+    """Whether *value* is written with a ``{{secret:…}}`` reference, well formed or not: the
+    word ``secret`` right after the braces and a name after it, whatever stands between."""
+    return isinstance(value, str) and "{{" in value and _SECRET_FORM.search(value) is not None
 
 
 def env_plain(name: str) -> str:

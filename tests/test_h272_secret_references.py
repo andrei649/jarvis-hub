@@ -189,6 +189,7 @@ def test_a_hub_configured_with_references_only_sends_the_stored_values(hub):
     assert hub.seen == [FIRST["n8n"], FIRST["homebridge"]]
     assert hub.get("/api/admin/env").status_code == 200          # the admin token of the store
     assert hub.orch.plugins["iot-control"].secret == FIRST["tuya"]
+    assert hub.orch.plugins["iot-control"].device_id == "socket-1"      # an ordinary setting, there from the start
     # Nothing copied a value into the environment, where every child process would find it.
     assert not set(FIRST.values()) & set(os.environ.values())
 
@@ -252,6 +253,37 @@ def test_a_revoked_secret_leaves_the_service_unset_and_neither_the_value_nor_the
     hub.store("n8n", SECOND["n8n"])
     hub.call(hub.orch.plugins["n8n"].list_workflows)
     assert hub.seen[-1] == SECOND["n8n"]
+
+
+def test_a_list_of_keys_follows_each_secret_it_names(hub, monkeypatch):
+    """``OPENROUTER_API_KEYS``: the running router takes the new keys, and no old one is sent."""
+    one, two, three, four = (f"or-listed-key-{n}-00000000" for n in ("one", "two", "three", "four"))
+    hub.store("k1", one)
+    hub.store("k2", two)
+    monkeypatch.delenv(MODEL)
+    monkeypatch.setenv(MODEL + "S", handle("k1") + "," + handle("k2"))
+    hub.provider.key = two
+    secret_hub.references_moved()
+    assert until(lambda: hub.ask_model() == "hello")
+    before = hub.orch.llm_router._compatible_backend
+    hub.provider.key = four
+    hub.store("k2", three)
+    assert leases.LEASES.withdrawn("Bearer " + two) and leases.LEASES.withdrawn("Bearer " + one) is None
+    hub.store("k1", four)
+    hub.provider.seen.clear()
+    assert hub.call(before.generate, "synthetic/model", "hi") != "hello"
+    assert until(lambda: hub.ask_model() == "hello") and not {one, two} & set(hub.provider.seen)
+
+
+def test_a_key_that_another_variable_still_holds_is_not_refused_with_the_rotated_one(hub, monkeypatch):
+    hub.store("shared", "one-account-two-variables-1")
+    monkeypatch.setenv(HOME, handle("shared"))
+    monkeypatch.setenv(N8N, "one-account-two-variables-1")
+    secret_hub.references_moved()
+    hub.store("shared", "one-account-two-variables-2")
+    hub.orch.plugins["n8n"].api_key = "one-account-two-variables-1"
+    hub.call(hub.orch.plugins["n8n"].list_workflows)
+    assert hub.seen == ["one-account-two-variables-1"]
 
 
 def test_revoking_the_admin_secret_closes_the_door_and_does_not_open_it(hub):
@@ -375,6 +407,37 @@ def test_the_terminal_reads_the_hubs_token_through_the_same_reference(hub):
     assert client.admin_token == FIRST["admin"]
 
 
+def test_nerva_doctor_asks_the_hub_with_the_stored_tokens_and_never_with_the_reference(hub):
+    from scripts import doctor
+
+    here, asked = "http://127.0.0.1:1/api", []
+    env = {"JARVIS_ADMIN_TOKEN": handle("admin"), "NERVA_HUB_URL": "http://127.0.0.1:1"}
+    assert doctor._hub_headers(env, here)["x-admin-token"] == FIRST["admin"]
+    assert doctor._hub_headers({"JARVIS_USER_TOKEN": handle("n8n")}, here)["x-user-token"] == FIRST["n8n"]
+
+    def refuses(request, timeout):
+        asked.append(request.get_header("X-admin-token"))
+        raise doctor.urllib.error.HTTPError(here, 401, "", {}, None)
+
+    doctor._hub_sources(env, refuses, doctor.Check("readyz", doctor.OK, "ok"))
+    assert asked == [None, FIRST["admin"]]
+
+
+@pytest.mark.parametrize("text", ["{{secret:n8n}", "{{secret.n8n}}", "{{secret n8n}}", "{{ secrets = n8n }}",
+                                  "{{secret/n8n}}", "{{\u200bSecret\uff1an8n}}", "{{secret:}}"])
+def test_a_name_written_with_the_wrong_sign_is_never_the_key(hub, monkeypatch, text):
+    monkeypatch.setenv(N8N, text)
+    assert env_config.env_str(N8N) == ""
+    assert settings_db.validate_category("plugins", {"notion_integration_token": text})
+    for ordinary in ("Hi {{name}}", "{{secret}}", "{{secret_word}}", "{{time:HH}}"):       # a template of the owner's
+        assert not env_config.names_secret(ordinary), ordinary
+
+
+def test_a_plain_part_beside_a_reference_is_not_shown_as_the_name(hub, monkeypatch):
+    monkeypatch.setenv(N8N, "typed-in-plain-" + handle("n8n"))
+    assert integration_keys.status(N8N) == {"set": True, "source": "env", "hint": None}
+
+
 def test_a_setting_that_names_a_variable_that_names_a_secret_is_that_secret_or_blank(hub):
     hub.save("plugins", notion_integration_token="${env:N8N_API_KEY}")
     try:
@@ -454,7 +517,10 @@ def test_a_reference_follows_the_vault_its_name_is_mapped_to_and_ends_with_it(hu
             assert env_config.env_str("H272_VAULT_KEY") == FIRST["openrouter"]
             asked = len(vault.asked)
             assert nerva("vault", "revoke", "H272_NAME")[0] == 0
+            assert env_config.env_str("H272_VAULT_KEY") == ""
+            time.sleep(0.2)                          # a question the hub's own watch had begun
             before = len(vault.asked)
+            time.sleep(0.2)                          # several of its looks
             assert env_config.env_str("H272_VAULT_KEY") == "" and len(vault.asked) == before >= asked
         finally:
             nerva("vault", "remove", "H272_NAME")

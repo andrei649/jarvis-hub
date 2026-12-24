@@ -334,7 +334,10 @@ def status(name: str) -> dict:
                   else "hub" if placed_here(spelling) else "env")
         value = value.strip()
         if names_secret(value):                                 # H272: set when the store has it
-            return {"set": bool(env_str(spelling).strip()), "source": source, "hint": value}
+            from agents.core.secret_refs import is_reference
+
+            return {"set": bool(env_str(spelling).strip()), "source": source,
+                    "hint": value if is_reference(value) else None}     # a plain part is not shown
         hint = f"…{value[-4:]}" if len(value) >= HINT_MIN_LENGTH else None
         return {"set": True, "source": source, "hint": hint}
     return {"set": False, "source": None, "hint": None}

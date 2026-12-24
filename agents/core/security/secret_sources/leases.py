@@ -134,6 +134,28 @@ def _several(name: str) -> str:
     return f"{name}S" if any(profile.auth_env == name for profile in pooled_profiles()) else ""
 
 
+def list_of(name: str) -> str:
+    """The key name whose provider reads several keys from the variable *name* (:func:`_several`
+    seen from the other side), or ""."""
+    if not name.endswith("S"):
+        return ""
+    from agents.core.llm.key_pools import pooled_profiles
+
+    return name[:-1] if any(profile.auth_env == name[:-1] for profile in pooled_profiles()) else ""
+
+
+def _read_now() -> set[str]:
+    """Every key some variable of the hub's environment holds now, those of a list each."""
+    from agents.core.env_config import credential_values
+    from agents.core.env_provenance import masked
+    from agents.core.llm.auth_rotation import _split_keys
+
+    found = set()
+    for name, value in credential_values(masked, min_length=MIN_WITHDRAWN):
+        found.update([value.strip()], _split_keys(value) if list_of(name) else ())
+    return found
+
+
 def _copies(name: str) -> set[str]:
     """Every key the hub's environment holds for *name*'s provider under that name."""
     found = {(in_use(name, os.environ.get(name)) or "").strip()}
@@ -224,11 +246,18 @@ class CredentialLeases:
 
     def replaced(self, name: str, old: str | None, new: str | None) -> None:
         """H272 — the variable *name*, which names a stored secret, read *old* and reads *new*:
-        a client built with *old* may not send it any more."""
-        if old and len(old) >= MIN_WITHDRAWN:
-            self._withdrawn[old] = name
-        if new:
-            self._withdrawn.pop(new, None)
+        a client built with *old* may not send it any more. A list of keys is taken key by key,
+        and a key that a variable still holds, this one or another, stays in use."""
+        from agents.core.llm.auth_rotation import _split_keys
+
+        several = bool(list_of(name))
+        before, after = ((_split_keys(text) if several else [text]) if text else [] for text in (old, new))
+        kept = _read_now() if before else set()
+        for value in before:
+            if len(value) >= MIN_WITHDRAWN and value not in kept:
+                self._withdrawn[value] = name
+        for value in after:
+            self._withdrawn.pop(value, None)
 
     def withdrawn(self, text: str) -> str | None:
         """The name of a key in *text* that may not be sent any more (:meth:`ended`), or None."""
