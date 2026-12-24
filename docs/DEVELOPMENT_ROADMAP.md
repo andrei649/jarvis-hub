@@ -357,9 +357,10 @@ sole privileged-action authority):
   VRAM budget (no more static 24GB assumption) and `GET /api/system/hardware` publishes a
   spec-based score in which an unprobed component scores zero rather than being credited
   (`agents/core/hardware.py`, `tests/test_hardware_profile.py`). The **throughput** table in
-  `docs/HARDWARE_BENCHMARKS.md` is still `— to measure —`: that is DRA-62's measurement half and
-  needs owner hardware; its docs half (no page may promise measured tokens/sec the table does not
-  have) shipped and is pinned by `tests/test_hardware_benchmarks_claims.py`.
+  `docs/HARDWARE_BENCHMARKS.md` has its 24 GB and CPU-only rows measured; the 8, 12 and 16 GB rows
+  are still `— to measure —`: that is DRA-62's measurement half and needs such cards;
+  its docs half (no page may promise measured tokens/sec the table does not have, or deny the ones
+  it has) shipped and is pinned by `tests/test_hardware_benchmarks_claims.py`.
 - **DRA-26** — the GitHub-backed path-prefix lease service is **still unbuilt** (nothing in
   `agents/` implements it), so the only honest lease state stays `none`. What did close is the
   finding's honesty half: `PARALLEL_WORKFLOW.md` §3 now names this backlog row and this phase
