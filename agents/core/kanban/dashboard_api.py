@@ -37,6 +37,7 @@ from .cli_upstream.board_selection import select_board
 from .context import kanban_scope, require_context, require_mutation
 from .dispatcher import preview_board
 from .task_creation import create_task as create_scoped_task
+from .task_creation import refuse_unfit_model
 from .upstream import kanban_db as kb
 from .upstream import kanban_diagnostics as kd
 from .upstream.compat import normalize_profile_name, require_scoped_path
@@ -330,6 +331,18 @@ def get_task(task_id: str, board: str | None = None, run_state_type: str | None 
                                                           state_name=run_state_name)]}
 
 
+def _refuse_unsafe_pin(payload, tasks=()) -> None:
+    """Refuse an unsafe local model before anything is written; not one that every task has already."""
+    pin = payload.model_override, payload.provider_override
+    if getattr(payload, "clear_model_override", False):
+        return
+    if pin[0] and not (tasks and all((task.model_override, task.provider_override) == pin for task in tasks)):
+        try:
+            refuse_unfit_model(*pin)
+        except ValueError as exc:
+            raise _error(409, str(exc)) from exc
+
+
 class CreateTaskBody(StrictBody):
     title: str
     body: str | None = None
@@ -356,6 +369,7 @@ def create_task(payload: CreateTaskBody, board: str | None = None):
     context = _scope(mutate=True)
     if payload.goal_mode or payload.goal_max_turns is not None:
         _unavailable("goal judging")
+    _refuse_unsafe_pin(payload)
     with _conn(board, mutate=True) as (slug, conn):
         try:
             task_id = create_scoped_task(conn, created_by=context.profile, session_id=context.session_id,
@@ -520,6 +534,7 @@ def _apply_patch(conn, task_id: str, payload: UpdateTaskBody, board: str):
 @router.patch("/tasks/{task_id}")
 def update_task(task_id: str, payload: UpdateTaskBody, board: str | None = None):
     with _conn(board, mutate=True) as (slug, conn):
+        _refuse_unsafe_pin(payload, [_task(conn, task_id)])
         try:
             task = _apply_patch(conn, task_id, payload, slug)
         except (ValueError, RuntimeError) as exc:
@@ -543,6 +558,7 @@ def bulk_update(payload: BulkTaskBody, board: str | None = None):
     if payload.archive:
         change.status = "archived"
     with _conn(board, mutate=True) as (slug, conn):
+        _refuse_unsafe_pin(change, [task for task_id in payload.ids if (task := kb.get_task(conn, task_id))])
         outcomes = []
         for task_id in payload.ids:
             try:

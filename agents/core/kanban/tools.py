@@ -55,6 +55,7 @@ from .schemas import (
     KANBAN_SHOW_SCHEMA,
     KANBAN_UNBLOCK_SCHEMA,
 )
+from .task_creation import refuse_unfit_model
 from .tool_compat import (
     cfg_get,
     load_config,
@@ -988,6 +989,7 @@ def _handle_create(args: dict, **kw) -> str:
         _parse_bool_arg(args, "goal_mode"))
     model_override, provider_override = args.get("model"), args.get("provider")
     _check(model_override or not provider_override, "'provider' requires 'model' to be set as well")
+    refuse_unfit_model(model_override, provider_override)
     parents = _coerce_str_list(args.get("parents") or [], "parents", "task ids")
     with _board(args.get("board")) as (kb, conn):
         from .tool_compat import _current_origin_session_id

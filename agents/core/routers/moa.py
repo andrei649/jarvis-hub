@@ -15,12 +15,14 @@ from agents.core.llm.moa import (
     MoAConfigError,
     delete_preset,
     get_active_preset_name,
+    get_preset,
     list_presets,
     recent_runs,
     save_preset,
     set_active_preset,
     validate_preset,
 )
+from agents.core.llm.selection_guards import UnsafeLocalModel, choices_from_moa, refuse_unsafe_local
 from agents.core.managed_scope import check_llm_write
 from agents.core.routers._component import require_component
 from agents.core.routers._deps import admin_guard
@@ -89,7 +91,10 @@ async def moa_put_preset(name: str, body: MoAPresetBody):
             timeout_s=body.timeout_s,
             temperature=body.temperature,
         )
+        await asyncio.to_thread(lambda: refuse_unsafe_local(choices_from_moa(preset, get_preset(preset.name))))
         saved = await asyncio.to_thread(save_preset, preset)
+    except UnsafeLocalModel as exc:
+        return nocache_json(exc.payload(), status_code=409)
     except MoAConfigError as exc:
         return nocache_json({"error": "invalid_moa_preset", "detail": str(exc)}, status_code=422)
     _invalidate_router_cache()
@@ -116,8 +121,13 @@ async def moa_delete_preset(name: str):
 async def moa_set_active(body: MoAActiveBody):
     """Activate a saved MoA committee preset globally, or clear active preset when name is null/blank."""
     check_llm_write(selection=True)
+    chosen = await asyncio.to_thread(get_preset, body.name or "")
     try:
+        if chosen is not None:
+            await asyncio.to_thread(lambda: refuse_unsafe_local(choices_from_moa(chosen)))
         selected = await asyncio.to_thread(set_active_preset, body.name)
+    except UnsafeLocalModel as exc:
+        return nocache_json(exc.payload(), status_code=409)
     except MoAConfigError as exc:
         return nocache_json({"error": "unknown_moa_preset", "detail": str(exc)}, status_code=404)
     _invalidate_router_cache()

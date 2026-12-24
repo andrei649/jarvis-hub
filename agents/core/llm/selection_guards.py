@@ -37,7 +37,7 @@ logger = logging.getLogger("jarvis.llm.selection_guards")
 
 __all__ = ["DATA_POLICIES", "Choice", "Finding", "SelectionRefused", "UnsafeLocalModel", "GUARDS", "register", "evaluate",
            "enforce", "price_of", "choices_from_settings", "choices_from_changes", "choices_from_subagent",
-           "choices_from_job", "consent_rows"]
+           "choices_from_job", "choices_from_moa", "consent_rows", "refuse_unsafe_local"]
 
 COST_SETTING = ("llm", "cost_confirm_usd_per_mtok")
 DEFAULT_COST_LINE = 40.0
@@ -329,6 +329,18 @@ def local_fitness_guard(choice: Choice) -> Finding | None:
     return Finding("local_fitness", "", choice, local_fitness.refusal_text(choice.model, verdict), verdict)
 
 
+def refuse_unsafe_local(choices: Iterable[Choice]) -> None:
+    """Raise :class:`UnsafeLocalModel` when a server on this machine would run one of *choices*
+    and cannot do it well enough. For a surface that asks for no confirmations; it asks the
+    servers first and waits for them, so it does not belong on an event loop."""
+    from .local_fitness import prepare_sync
+
+    choices = [choice for choice in choices if choice.fit is not None]
+    prepare_sync(choices)
+    if unsafe := [found for choice in choices if (found := local_fitness_guard(choice)) is not None]:
+        raise UnsafeLocalModel(unsafe)
+
+
 # ── running them ─────────────────────────────────────────────────────────────────
 
 def evaluate(choices: Iterable[Choice]) -> list[Finding]:
@@ -573,3 +585,23 @@ def choices_from_job(options: Any) -> list[Choice]:
         return []
     provider = options.get("provider") if isinstance(options.get("provider"), str) else ""
     return [Choice("job.model", provider, options["model"].strip(), fit=_pinned_fit(provider))]
+
+
+def choices_from_moa(preset: Any, before: Any = None) -> list[Choice]:
+    """The local models a Mixture-of-Agents *preset* names (H634), without those that *before*,
+    the saved one, has already. ``local``, ``local-deep`` and ``ollama`` alone name none: they
+    are whatever the hub uses."""
+    from .moa import _LOCAL_PREFIXES, _LOCAL_SPECS, _spec_is_local_only
+
+    members = dict.fromkeys((*preset.proposers, preset.aggregator))
+    held = {*before.proposers, before.aggregator} if before is not None else set()
+    choices = []
+    for spec in members:
+        if spec in held or not _spec_is_local_only(spec) or spec.lower() in _LOCAL_SPECS:
+            continue
+        prefix = next((start for start in _LOCAL_PREFIXES if spec.lower().startswith(start)), "")
+        # Only ``ollama:`` picks its server; the others run on the chosen one (moa.resolve_member_spec).
+        fit = LocalFit("ollama" if prefix == "ollama:" else "")
+        if model := spec[len(prefix):].strip():
+            choices.append(Choice("moa.member", "local", model, fit=fit))
+    return choices

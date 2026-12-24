@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 from pathlib import Path
 
 from agents.core.paths import data_path
@@ -14,6 +15,7 @@ from .cli_upstream.board_selection import selected_board
 from .cli_upstream.sink import capture, emit
 from .context import KanbanContext, current_context, kanban_scope, scope_is_bound
 from .runtime import _DELEGATED
+from .task_creation import refuse_unfit_model
 from .upstream import kanban_db as kb
 from .upstream.compat import require_scoped_path, resolve_board_workdir
 
@@ -221,6 +223,13 @@ async def execute_command(orch, argv, principal, session_id=None, profile="owner
                 rejection = _preflight(args, context)
                 if rejection:
                     return _refused("adapter_unbound", rejection)
+                if action in {"create", "set-model"}:
+                    pin = ((args.model_override, args.provider_override) if action == "create"
+                           else (args.model, args.provider))
+                    try:
+                        await asyncio.to_thread(refuse_unfit_model, *pin)
+                    except ValueError as exc:
+                        return _refused("local_model_unsafe", f"kanban {action}: {exc}")
                 args._nerva_profiles = tuple(
                     name for name in (getattr(orch, "agents", {}) or {})
                     if isinstance(name, str) and name

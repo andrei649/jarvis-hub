@@ -61,11 +61,17 @@ def _run_offline(ns: argparse.Namespace, ctx) -> int:
         MoAConfigError,
         delete_preset,
         get_active_preset_name,
+        get_preset,
         list_presets,
         recent_runs,
         save_preset,
         set_active_preset,
         validate_preset,
+    )
+    from agents.core.llm.selection_guards import (
+        UnsafeLocalModel,
+        choices_from_moa,
+        refuse_unsafe_local,
     )
     from agents.core.managed_scope import ManagedRefused, check_llm_write
 
@@ -92,6 +98,7 @@ def _run_offline(ns: argparse.Namespace, ctx) -> int:
                 timeout_s=ns.timeout,
                 temperature=ns.temperature,
             )
+            refuse_unsafe_local(choices_from_moa(preset, get_preset(preset.name)))
             saved = save_preset(preset)
             res = {"ok": True, "preset": saved.to_dict()}
             if ns.json:
@@ -124,6 +131,8 @@ def _run_offline(ns: argparse.Namespace, ctx) -> int:
                 ctx.err.write("pass a preset name or --clear\n")
                 return EXIT_USAGE
             check_llm_write(selection=True)
+            if not ns.clear and (chosen := get_preset(ns.name)) is not None:
+                refuse_unsafe_local(choices_from_moa(chosen))
             selected = set_active_preset(None if ns.clear else ns.name)
             res = {
                 "ok": True,
@@ -140,7 +149,7 @@ def _run_offline(ns: argparse.Namespace, ctx) -> int:
     except MoAConfigError as exc:
         ctx.err.write(f"{exc}\n")
         return EXIT_USAGE
-    except ManagedRefused as exc:
+    except (ManagedRefused, UnsafeLocalModel) as exc:
         ctx.err.write(f"{exc}\n")
         return EXIT_FAILED
 

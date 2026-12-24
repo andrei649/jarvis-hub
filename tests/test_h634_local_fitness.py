@@ -289,6 +289,100 @@ async def test_every_other_way_to_choose_a_local_model_refuses_it_too(box, monke
                 ).status_code == 200
 
 
+async def test_a_board_task_cannot_be_given_an_unsafe_model_in_the_console_by_a_command_or_by_an_agent(box, monkeypatch):
+    from agents.core.kanban import cli, tools
+    from agents.core.kanban.context import KanbanContext, kanban_scope
+    from agents.core.routers import kanban
+
+    box.orch.get_setting = lambda key, default=None: True if key == "llm.kanban" else default
+    for module in (kanban, cli):
+        monkeypatch.setattr(module, "data_path", lambda name: box.tmp / name)
+    box.ollama.add("liar", num_ctx=32768, really=9000)
+    async with box.client() as http:
+        await _measure(http, "liar")
+
+        async def models():
+            board = (await http.get("/api/kanban/board")).json()
+            return {task["title"]: (task["model_override"], task["status"], task["priority"])
+                    for column in board["columns"] for task in column["tasks"]}
+
+        made = await http.post("/api/kanban/tasks", json={"title": "one", "model_override": "daily"})
+        assert made.status_code == 200, made.text
+        task = made.json()["task"]["id"]
+        before = await models()
+        pin = {"model_override": "liar"}
+        for answer in (
+                await http.post("/api/kanban/tasks", json={"title": "two", **pin}),
+                await http.post("/api/kanban/tasks", json={"title": "two", **pin, "provider_override": "ollama"}),
+                await http.patch(f"/api/kanban/tasks/{task}", json={**pin, "priority": 5, "status": "blocked"}),
+                await http.post("/api/kanban/tasks/bulk", json={"ids": [task], **pin, "priority": 5})):
+            assert answer.status_code == 409 and "liar is not safe to choose" in answer.json()["detail"], answer.text
+        for argv in (["set-model", task, "liar"], ["create", "two", "--model", "liar"]):
+            said = (await http.post("/api/kanban/command", json={"argv": argv})).json()
+            assert said["reason"] == "local_model_unsafe" and "tokens really work" in json.dumps(said), said
+            assert not said["ok"]
+
+        def by_an_agent(model):
+            with kanban_scope(KanbanContext(box.tmp / "kanban", "owner", can_mutate=True)):
+                return json.loads(tools._handle_create({"title": "three", "assignee": "jarvis", "model": model}))
+
+        assert "liar is not safe to choose" in (await asyncio.to_thread(by_an_agent, "liar"))["error"]
+        assert await models() == before, "nothing of a refused change is kept"
+
+        assert (await asyncio.to_thread(by_an_agent, "daily"))["ok"]
+        # A task that has the model already can still be edited, and be given a cloud model.
+        with monkeypatch.context() as earlier:                    # chosen before it was measured
+            earlier.setattr(local_fitness, "judge", lambda *_: None)
+            assert (await http.patch(f"/api/kanban/tasks/{task}", json=pin)).status_code == 200
+        assert (await http.patch(f"/api/kanban/tasks/{task}", json={**pin, "priority": 7})).status_code == 200
+        cloud = {"model_override": "gemini-3.1-pro", "provider_override": "gemini"}
+        assert (await http.patch(f"/api/kanban/tasks/{task}", json=cloud)).status_code == 200
+
+
+async def test_a_committee_cannot_be_given_or_started_with_an_unsafe_local_model(box, monkeypatch):
+    from agents.cli.nerva import EXIT_FAILED, EXIT_OK, Context, main
+    from agents.core.llm import moa
+
+    monkeypatch.setattr(moa, "data_root", lambda: box.tmp)
+    box.ollama.add("liar", num_ctx=32768, really=9000)
+    url = "/api/llm/moa/presets/council"
+
+    def terminal(*argv):
+        out = io.StringIO()
+        code = main(["moa", *argv, "--offline"], context=Context(
+            environ={}, out=out, err=out, inp=io.StringIO(), client_factory=lambda _env: pytest.fail("no hub is asked")))
+        return code, out.getvalue()
+
+    async with box.client() as http:
+        early = {"proposers": ["liar", "claude"], "aggregator": "gemini"}
+        assert (await http.put("/api/llm/moa/presets/early", json=early)).status_code == 200, "not measured yet"
+        await _measure(http, "liar")
+        for spec in ("liar", "local:liar", "ollama:liar"):
+            for body in ({"proposers": [spec, "claude"], "aggregator": "gemini"},
+                         {"proposers": ["claude", "gemini"], "aggregator": spec}):
+                refused = await http.put(url, json=body)
+                assert (refused.status_code, refused.json()["error"]) == (409, "local_model_unsafe"), refused.text
+                assert "liar is not safe to choose" in refused.json()["detail"]
+        code, text = await asyncio.to_thread(terminal, "set", "council", "--proposers", "claude,ollama:liar",
+                                             "--aggregator", "gemini")
+        assert code == EXIT_FAILED and "liar is not safe to choose" in text, text
+        assert [preset.name for preset in moa.list_presets()] == ["early"]
+
+        # One that was saved before the measurement cannot be made the one that answers every chat.
+        started = await http.post("/api/llm/moa/active", json={"name": "early"})
+        assert (started.status_code, started.json()["error"]) == (409, "local_model_unsafe"), started.text
+        code, text = await asyncio.to_thread(terminal, "activate", "early")
+        assert code == EXIT_FAILED and "liar is not safe to choose" in text, text
+        assert moa.get_active_preset_name() is None
+        assert (await http.put("/api/llm/moa/presets/early", json={**early, "timeout_s": 60})).status_code == 200, (
+            "a preset that has the model already can still be edited")
+
+        good = {"proposers": ["ollama:daily", "local-deep"], "aggregator": "local"}
+        assert (await http.put(url, json=good)).status_code == 200
+        assert (await http.post("/api/llm/moa/active", json={"name": "council"})).status_code == 200
+        assert (await asyncio.to_thread(terminal, "activate", "council"))[0] == EXIT_OK
+
+
 async def test_the_terminal_refuses_the_same_choice_with_the_hub_down(box):
     from agents.cli.nerva import EXIT_FAILED, EXIT_OK, Context, main
 

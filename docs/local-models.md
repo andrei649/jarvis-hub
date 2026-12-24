@@ -60,16 +60,16 @@ A model is refused when you choose it, with the reason, if:
 
 This holds for the default model, a change of `llm.backend_type` that gives its name to another server, Howard's model,
 local fallback models, `/model` in a chat, the model of an agent, a channel or a chat, a job's or a sub-agent's model,
-and a settings import. A model for a background task needs 2,048 tokens. There is no
-"choose it anyway".
+a board task's own model, the local models of a Mixture-of-Agents preset (when it is saved and when it is activated)
+and a settings import. A model for a background task needs 2,048 tokens. There is no "choose it anyway".
 
 The minimum is yours. A first message is about 11,000 tokens with Nerva's tools on and about 3,000 without them;
 the rest is for the conversation. To accept a shorter context: `nerva config set llm.min_context_tokens 8192`.
 
 The model in use is never switched off by this. It is marked **unsafe** in the list, and you decide. "Not measured"
 means what it says: nothing is known against the model, and nothing for it. Resetting settings, undoing a reset and
-restoring a backup put the old choice back without this check; the list still marks it. A board task's own model and the
-models of a Mixture-of-Agents preset are not checked either.
+restoring a backup or a profile put the old choice back without this check; the list still marks it. A new
+address for Ollama or LM Studio is not checked either: measure the model again there.
 
 When a server does not start, does not list the model or answers slowly, see
 [local model servers](TROUBLESHOOTING.md#local-model-servers).
