@@ -15,6 +15,8 @@
    mode (shell.tsx). */
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { NeuralBurst, burstEnergy } from './burst';
+import { talkStrings } from './home/talk/strings';
+import { micNeedsHttps } from './mic-secure';
 import { isExecutingAgent } from './mesh';
 import { runningTasks, effectiveTaskState } from './task-state';
 import { onOwnerClock, show, showHour, two } from './clock';
@@ -128,6 +130,7 @@ function Dot({ tone }: any) { return <i className={'wl-dot wl-' + (tone || 'off'
 function PushToTalk({ voice, micState, trustEvidence }: any) {
   const [held, setHeld] = useState(false);
   const usable = !!voice && ['start', 'stop', 'finish'].every((k) => typeof voice[k] === 'function') && voice.supported !== false;
+  const needsHttps = !!voice && voice.supported === false && micNeedsHttps();
   // Fails closed on a microphone, over the whole lifecycle:
   //  - `sources.trust` must prove the status is CURRENT (a retained object is not proof);
   //  - the mic state must be an EXACT affirmative 'on' — missing, unknown or malformed
@@ -190,6 +193,7 @@ function PushToTalk({ voice, micState, trustEvidence }: any) {
     : !trustEvidence ? 'trust status unavailable'
     : micState === 'off' ? 'mic muted'
     : micState !== 'on' ? 'mic state unknown'
+    : needsHttps ? 'mic needs HTTPS'
     : !usable ? 'voice unavailable'
     : busy ? 'one moment…'
     : held && voice.status === 'error' ? 'voice error'
@@ -210,6 +214,7 @@ function PushToTalk({ voice, micState, trustEvidence }: any) {
         : !trustEvidence ? 'no current trust status — the wall will not open the mic without it'
         : micState === 'off' ? 'mic is muted — unmute Nerva to talk'
         : micState !== 'on' ? 'mic permission is not an explicit yes — the wall will not open it'
+        : needsHttps ? talkStrings('en').voiceNeedsHttpsFull
         : usable ? 'hold to speak (or hold space); let go to send' : 'this browser cannot capture audio'}
       style={held ? { boxShadow: `0 0 ${18 + lv * 40}px rgba(65,245,155,${0.3 + lv * 0.5})` } : undefined}
     >

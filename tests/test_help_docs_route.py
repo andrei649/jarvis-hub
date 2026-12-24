@@ -36,13 +36,15 @@ def test_the_list_names_every_allowlisted_doc(client):
     reply = client.get("/api/help/docs")
     assert reply.status_code == 200 and "no-store" in reply.headers["cache-control"]
     docs = reply.json()["docs"]
-    assert [d["slug"] for d in docs] == ["user-guide", "configuration", "flags", "privacy", "skill-authoring"]
+    assert [d["slug"] for d in docs] == ["user-guide", "configuration", "flags", "privacy", "phone-access",
+                                         "skill-authoring"]
     assert all(d["available"] is True and d["title"] for d in docs)
 
 
 @pytest.mark.parametrize("slug,path", [
     ("user-guide", "docs/USER_GUIDE.md"),
     ("configuration", "docs/CONFIGURATION.md"),
+    ("phone-access", "docs/PHONE_ACCESS.md"),
     ("flags", "docs/FLAGS.md"),
     ("privacy", "docs/PRIVACY.md"),
     ("skill-authoring", "docs/SKILL_AUTHORING.md"),

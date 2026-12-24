@@ -2,14 +2,17 @@
 why the last one was not reviewed (no local model, the daily limit, an answer cut off, …).
 
 Driven through the real turn bookkeeping, reviewer, settings store and routes of the H443 hub;
-only the local model's transport is a double.
+only the local model's transport is a double. The second half checks that the phone guide names
+the HTTPS steps the composer's microphone message points at.
 """
 
 from __future__ import annotations
 
 import asyncio
+import re
 import time
 from datetime import date
+from pathlib import Path
 
 import pytest
 
@@ -27,6 +30,7 @@ from tests.test_h443_review_loop import (  # noqa: F401 — `hub` is the fixture
     hub,
 )
 
+ROOT = Path(__file__).resolve().parent.parent
 CUT_OFF = '{"user_facts": ["prefers gre'
 
 
@@ -183,3 +187,33 @@ async def test_a_review_the_owner_asked_for_is_told_apart(hub):
 def test_a_hub_without_its_cognition_says_unavailable_not_off_by_choice(hub, monkeypatch):
     monkeypatch.setattr(hub.orch, "cognition", None)
     assert _panel(hub) == {"enabled": False, "review_enabled": False, "available": False}
+
+
+# ── the phone guide ─────────────────────────────────────────────────────────
+
+def test_the_place_the_microphone_message_names_holds_the_https_steps():
+    strings = (ROOT / "frontend/src/home/talk/strings.ts").read_text(encoding="utf-8")
+    named = re.findall(r"voiceNeedsHttps: '([^']*)'", strings)
+    assert len(named) == 2 and all("HTTPS" in text and "docs/PHONE_ACCESS.md" in text for text in named)
+    guide = (ROOT / "docs/PHONE_ACCESS.md").read_text(encoding="utf-8")
+    browser_step = guide.split("**Browser:**", 1)[1].split("**Mobile app**", 1)[0]
+    assert "microphone" in browser_step and "(#https-for-the-microphone)" in browser_step
+    section = guide.split("## HTTPS for the microphone\n", 1)[1].split("\n## ", 1)[0]
+    for needed in ("tailscale serve", "tls internal", "JARVIS_ALLOWED_HOSTS", "JARVIS_TRUSTED_PROXIES", "JARVIS_USER_TOKEN"):
+        assert needed in section, needed
+
+
+def test_the_link_beside_the_message_opens_that_section_in_the_hub(hub):
+    link = (ROOT / "frontend/src/mic-secure.ts").read_text(encoding="utf-8")
+    slug, anchor = re.search(r"/v2/console/docs\?doc=([a-z-]+)#([a-z-]+)'", link).groups()
+    listed = {doc["slug"]: doc for doc in hub.client.get("/api/help/docs", headers=ADMIN).json()["docs"]}
+    assert anchor in [section["anchor"] for section in listed[slug]["sections"]]
+
+
+def test_the_phone_check_sheet_has_ten_lines_the_owner_can_fill_in():
+    text = (ROOT / "docs/MANUAL_TESTING.md").read_text(encoding="utf-8")
+    sheet = text.split("### Physical phone check sheet", 1)[1].split("\n---", 1)[0]
+    rows = re.findall(r"^\| (\d+) \|.*\|$", sheet, re.M)
+    assert rows == [str(n) for n in range(1, 11)]
+    assert all(row.rstrip().endswith("| ☐ |") or row.rstrip().endswith("| |")
+               for row in sheet.splitlines() if re.match(r"\| \d+ \|", row))

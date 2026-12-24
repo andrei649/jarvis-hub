@@ -443,7 +443,7 @@ Ask every 🤖 prompt in **RO and EN** — run 1's fabrications appeared in both
 
 | ID | Check | Do | Expect | Fail | Auto |
 |----|-------|----|--------|------|------|
-| SHL-113 | Composer chrome | Read the composer | `Write to <agent>`, a **To** choice, a **Mode** choice (Auto / Ask / Off), the placeholder `Message <agent>…`, and Attach, Voice, Options and Send. Voice says when it is not usable: `mic muted` or `not supported in this browser` | MINOR | ✅`frontend/src/home/talk/Composer.test.tsx` |
+| SHL-113 | Composer chrome | Read the composer | `Write to <agent>`, a **To** choice, a **Mode** choice (Auto / Ask / Off), the placeholder `Message <agent>…`, and Attach, Voice, Options and Send. Voice says when it is not usable: `mic muted`, `not supported in this browser`, or `microphone needs HTTPS` on a phone that opened the hub over plain `http` | MINOR | ✅`frontend/src/home/talk/Composer.test.tsx` |
 | SHL-114 | Enter sends | Type text, press Enter | Sends and clears the box | MAJOR | ⚠️`frontend/src/home/talk/Composer.test.tsx` |
 | SHL-115 | Send sends | Type text, click **Send** | Same | MAJOR | ⚠️ same |
 | SHL-116 | Whitespace is rejected client-side | Type three spaces, press Enter | Nothing is sent, **zero** network requests. The server-side validator would 422 anyway | MINOR | ❌ (no test asserts the blank-message rejection) |

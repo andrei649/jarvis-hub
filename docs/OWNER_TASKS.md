@@ -270,7 +270,8 @@ Try it before you choose A:
 2. Run `ipconfig` in another window and read the IPv4 address of your network adapter.
 3. On the phone, on the same Wi-Fi, open `http://<that address>:8080/v2`. The screen **SIGN IN TO NERVA** appears and explains why the owner cannot sign in this way. That is expected, because this test uses only a guest token. Press **I have a guest token**, type the token and press **USE TOKEN**. The browser that opens on the computer asks for the same token in a small window.
 4. Send a message, stop a long answer, open Galaxy and go back, rotate the phone, lock it for a minute and continue. Nothing may be cut off or unreachable.
-5. Voice needs HTTPS, because phone browsers block the microphone on plain `http`. To test it, put Tailscale Serve or Caddy in front, add its name to `JARVIS_ALLOWED_HOSTS` and its address to `JARVIS_TRUSTED_PROXIES`. [PHONE_ACCESS.md](PHONE_ACCESS.md) has the network setup.
+5. Voice needs HTTPS, because phone browsers block the microphone on plain `http`. To test it, put Tailscale Serve or Caddy in front, add its name to `JARVIS_ALLOWED_HOSTS` and its address to `JARVIS_TRUSTED_PROXIES`. The steps are in [PHONE_ACCESS.md](PHONE_ACCESS.md#https-for-the-microphone).
+6. Write the results in the [physical phone check sheet](MANUAL_TESTING.md#physical-phone-check-sheet): ten lines, voice included.
 
 It worked if step 4 needed no zooming and no reloading.
 

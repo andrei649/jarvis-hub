@@ -22,6 +22,8 @@ import { armMic, releaseMic, RENEW_MS } from './mic-lease';
 import { SentenceAggregator, unspokenRemainder } from './sentences';
 import { speechText, SpeechStreamFilter } from './speech-text';
 import { streamTts } from './api/ttsStream';
+import { talkStrings } from './home/talk/strings';
+import { micNeedsHttps } from './mic-secure';
 
 const SILENCE_MS = 1100;     // trailing silence (after speech) that ends an utterance
 const SPEECH_RMS = 0.025;    // mic RMS treated as "speaking"
@@ -552,7 +554,10 @@ export function useVoice({ lang = 'ro', mode = 'hands-free', ttsSource = 'server
   }
 
   const start = useCallback(async (opts?: any) => {
-    if (!supported) { setError('Voice not supported in this browser'); setStat('error'); return; }
+    if (!supported) {
+      setError(micNeedsHttps() ? talkStrings('en').voiceNeedsHttpsFull : 'Voice not supported in this browser');
+      setStat('error'); return;
+    }
     // A held button starts afresh over hands-free listening or a playing reply, but never over a
     // sentence that is still waiting for its answer.
     const hold = !!(opts && opts.hold === true);

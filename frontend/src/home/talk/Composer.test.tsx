@@ -9,6 +9,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { InputBar } from '../../cockpit';
 import { V2 } from '../../data';
+import { useVoice } from '../../voice';
 import { composerField, composerSend, openComposerMenu } from './test-support';
 
 const roster = [
@@ -127,6 +128,39 @@ describe('the fixed visible set', () => {
     view.rerender(<InputBar t={V2.I18N.ro} lang="ro" agent="jarvis" onSubmit={vi.fn()} voice={{ supported: false }} />);
     const unsupported = within(frame()).getByRole('button', { name: 'Voce · nu e suportată în acest browser' });
     expect(unsupported.getAttribute('title')).toBe('voice not supported in this browser');
+  });
+
+  describe('a phone that opened the hub over plain http', () => {
+    // the real voice hook, on a page without navigator.mediaDevices
+    function Phone({ lang }: { lang: 'en' | 'ro' }) {
+      const voice = useVoice({ lang });
+      return <InputBar t={V2.I18N[lang]} lang={lang} agent="jarvis" onSubmit={vi.fn()} voice={voice} setMic={voice.toggle} />;
+    }
+
+    it.each([
+      ['en', 'Voice · microphone needs HTTPS: docs/PHONE_ACCESS.md', /The microphone needs HTTPS.*docs\/PHONE_ACCESS\.md.*“HTTPS for the microphone”/],
+      ['ro', 'Voce · microfonul cere HTTPS: docs/PHONE_ACCESS.md', /Microfonul cere HTTPS.*docs\/PHONE_ACCESS\.md.*„HTTPS for the microphone”/],
+    ] as const)('says in %s that the microphone needs HTTPS and where the steps are', async (lang, name, full) => {
+      vi.stubGlobal('isSecureContext', false);
+      const view = render(<Phone lang={lang} />);
+      const button = within(frame()).getByRole('button', { name });
+      expect(button.getAttribute('title')).toMatch(full);
+      fireEvent.click(button);
+      expect(await screen.findByText(full)).toBeTruthy();
+      expect(screen.getByRole('link', { name: lang === 'ro' ? 'Deschide pașii' : 'Open the steps' }).getAttribute('href'))
+        .toBe('/v2/console/docs?doc=phone-access#https-for-the-microphone');
+      expect(view.container.textContent).not.toMatch(/not supported|nu e suportată/);
+    });
+
+    it('keeps the browser message on a secure page without a microphone API', async () => {
+      vi.stubGlobal('isSecureContext', true);
+      const view = render(<Phone lang="en" />);
+      const button = within(frame()).getByRole('button', { name: 'Voice · not supported in this browser' });
+      expect(button.getAttribute('title')).toBe('voice not supported in this browser');
+      fireEvent.click(button);
+      expect(await screen.findByText(/Voice not supported in this browser/)).toBeTruthy();
+      expect(view.container.textContent).not.toContain('HTTPS');
+    });
   });
 
   it('keeps the moved controls, with their names, behind Attach and Options', () => {

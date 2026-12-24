@@ -232,6 +232,16 @@ describe('BriefingWall — hold to talk', () => {
     expect(container.querySelector('.wl-ptt').textContent).toContain('voice unavailable');
     expect(container.querySelector('.wl-ptt').disabled).toBe(true);
   });
+
+  it('says the mic needs HTTPS, and where the steps are, on a page opened over plain http', () => {
+    vi.stubGlobal('isSecureContext', false);
+    try {
+      const { container } = render(<BriefingWall {...base} trust={{ mic: 'on' }} sources={{ tasks: true, trust: true }} voice={{ status: 'off', supported: false, caps: null }} />);
+      const btn = container.querySelector('.wl-ptt');
+      expect([btn.textContent.includes('mic needs HTTPS'), btn.disabled]).toEqual([true, true]);
+      expect(btn.title).toContain('docs/PHONE_ACCESS.md');
+    } finally { vi.unstubAllGlobals(); }
+  });
 });
 
 describe('BriefingWall — edge tabs', () => {

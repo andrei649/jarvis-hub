@@ -622,7 +622,7 @@
 }
 .n-composer__stt { color: var(--n-text-3); font-weight: var(--n-w-reg); font-size: var(--n-fs-meta); }
 /* a muted or unsupported microphone is said in words (never by fading the control) */
-.n-composer__vstate { color: var(--n-text); font-weight: var(--n-w-semi); font-size: var(--n-fs-meta); }
+.n-composer__vstate { color: var(--n-text); font-weight: var(--n-w-semi); font-size: var(--n-fs-meta); text-align: left; }
 .n-composer__keys {
   display: inline-flex;
   gap: var(--n-s-3);

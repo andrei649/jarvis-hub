@@ -66,6 +66,9 @@ Two consequences worth knowing before you start:
 4. **On the phone**, on the same network:
    - **Browser:** open `http://<box-LAN-IP>:8080/v2`. The first 401 prompts once for
      `X-User-Token`; the HUD remembers it (`localStorage` key `hud.user_token`).
+     Text works this way, but the microphone does not: phone browsers hide it from a page
+     opened over plain `http`, and the Voice button says *microphone needs HTTPS*. The steps
+     are in [HTTPS for the microphone](#https-for-the-microphone).
    - **Mobile app** (`mobile/`): Settings → hub address `<box-LAN-IP>:8080` (scheme is
      added), user token = the same value; it is sent as `X-User-Token`. Add the admin
      token only if you want to approve actions from the phone (`X-Admin-Token`,
@@ -73,6 +76,59 @@ Two consequences worth knowing before you start:
 
 To go back to loopback-only: unset `JARVIS_HOST` and restart. The token can stay; with
 a loopback bind it is simply not required from localhost.
+
+## HTTPS for the microphone
+
+A browser gives the microphone only to a page it opened over `https`, or on the hub's own
+machine at `localhost`. So voice from a phone needs a proxy on the hub's machine that
+answers `https` and passes requests on to the hub. Choose one of the two below. With either,
+the hub itself can stay on loopback: leave `JARVIS_HOST` unset.
+
+Both need the same three settings, in the environment you start Nerva from:
+
+- `JARVIS_USER_TOKEN`: the token from step 1 above. A request that came through a proxy is
+  never treated as local.
+- `JARVIS_ALLOWED_HOSTS`: the name the phone opens, without `https://` or a path.
+- `JARVIS_TRUSTED_PROXIES=127.0.0.1/32`: so that the hub believes this proxy when it says
+  that the page was opened over `https`.
+
+**Tailscale Serve** (the phone and the hub's machine are in the same tailnet; it also works
+away from home):
+
+1. In the Tailscale admin console, on the **DNS** page, turn on MagicDNS and HTTPS
+   Certificates. The certificate puts the machine's name in a public log.
+2. On the hub's machine run `tailscale serve --bg 8080`. It prints the address, like
+   `https://<machine>.<tailnet>.ts.net/`.
+3. Set `JARVIS_ALLOWED_HOSTS=<machine>.<tailnet>.ts.net` with the other two settings and
+   restart Nerva.
+4. On the phone open `https://<machine>.<tailnet>.ts.net/v2`, press **Voice** and allow the
+   microphone.
+
+To undo: `tailscale serve reset`. Do not use `tailscale funnel`: it opens the hub to the
+public internet.
+
+**Caddy** (your own network only, no account):
+
+1. Choose a name, for example `nerva.home.arpa`, and make your router's DNS answer it with
+   the address of the hub's machine.
+2. Give Caddy this configuration and start it:
+   ```caddyfile
+   nerva.home.arpa {
+   	tls internal
+   	reverse_proxy 127.0.0.1:8080
+   }
+   ```
+3. Install Caddy's own root certificate on the phone, or its browser will not trust the
+   page. It is `pki/authorities/local/root.crt` in Caddy's data folder; copy only that file,
+   never the key beside it. An iPhone also asks you to switch it on under **Settings**,
+   **General**, **About**, **Certificate Trust Settings**.
+4. Set `JARVIS_ALLOWED_HOSTS=nerva.home.arpa` with the other two settings, restart Nerva,
+   open `https://nerva.home.arpa/v2` on the phone, press **Voice** and allow the microphone.
+
+If the page says `400 host not allowed`, the name in `JARVIS_ALLOWED_HOSTS` is not the one
+the phone opened. If Voice still says that the microphone needs HTTPS, look at the address:
+it must begin with `https://`. The ten checks to do on a real phone are in the
+[physical phone check sheet](MANUAL_TESTING.md#physical-phone-check-sheet).
 
 ## What stays closed even after this
 

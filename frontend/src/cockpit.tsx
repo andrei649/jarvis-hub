@@ -51,6 +51,8 @@ import { RecipientPicker, agentDisplayName, recipientRefusalText } from './home/
 import { openChatEditsForm } from './frame/ChatEdits';
 import { ComposerMode, type ApprovalModeInput } from './home/talk/ComposerMode';
 import { talkStrings } from './home/talk/strings';
+import { internalLink } from './base-path';
+import { HTTPS_STEPS, micNeedsHttps } from './mic-secure';
 import type { RecipientHold, RecipientRefusal, RecipientSwitch, RecipientSwitchDropped, TalkMessage, TalkVariant } from './home/talk/types';
 import { WorkingReply, PendingReply } from './home/talk/WorkingReply';
 import { ReplyFootnote } from './home/talk/ReplyFootnote';
@@ -770,7 +772,9 @@ function InputBar({ chatWindow, composerDraft, onReconnectNow, missingChat, onSu
     if(!val.trim())return;if((directReply ? onSubmit(val.trim(), undefined, undefined, true) : onSubmit(val.trim()))===false)return;vault.clear();setDirectReplyScope('');setVal('');setSentCount(n=>n+1);
   };
   const showPill = voice && (voice.active || voice.error || voice.status === 'interrupted');
-  const label = voice && voice.error ? voice.error
+  // the hook refuses every start on such a page; said here in the interface's language
+  const needsHttps = !!voice && voice.supported === false && micNeedsHttps();
+  const label = voice && voice.error ? (needsHttps ? talkStrings(lang).voiceNeedsHttpsFull : voice.error)
     : voice && voice.status==='interrupted' ? 'interrupted — listening…'
     : voice && voice.status==='listening' ? (voice.bargeInterrupted ? 'barge-in interrupted · listening…' : 'listening…')
     : voice && voice.status==='transcribing' ? 'transcribing…'
@@ -1052,7 +1056,8 @@ function InputBar({ chatWindow, composerDraft, onReconnectNow, missingChat, onSu
       {showPill && (
         <div style={{display:'flex',alignItems:'center',gap:8,padding:'5px 10px',marginBottom:6,borderRadius:8,fontSize:'var(--n-fs-meta)',background:'var(--void-2)',border:'1px solid var(--panel-line)',color:voice.error?'var(--amber)':'var(--accent-light)'}}>
           {!voice.error && <VoiceOrb status={voice.status} level={voice.level||0} motion={motion} density="compact" showLabel={false} className="vorb-inline" />}
-          <span style={{flex:'none'}}>{voice.error ? '⚠ ' : ''}{label}</span>
+          <span style={voice.error ? {flex:'0 1 auto',minWidth:0,overflowWrap:'anywhere'} : {flex:'none'}}>{voice.error ? '⚠ ' : ''}{label}
+            {voice.error && needsHttps && <>{' '}<a href={internalLink(HTTPS_STEPS)} target="_blank" rel="noopener noreferrer">{talkStrings(lang).voiceHttpsSteps}</a></>}</span>
           {/* H247: another surface on this machine holds the microphone — the owner may take it. */}
           {voice.error && voice.micHolder && typeof voice.takeOver === 'function' && (
             <button className="tool-btn" style={{padding:'0 6px',fontSize:'var(--n-fs-meta)'}} onClick={() => voice.takeOver()}
@@ -1146,12 +1151,12 @@ function InputBar({ chatWindow, composerDraft, onReconnectNow, missingChat, onSu
               the button's name and never shown by fading alone. */}
           <button type="button" className={'n-btn n-btn--bare n-composer__tool n-composer__voice' + (mic ? ' is-on' : '')} aria-pressed={!!mic}
             data-muted={micMuted ? '' : undefined} onClick={()=>setMic && setMic()}
-            title={micMuted ? 'mic muted — unmute NERVA' : (voice && voice.supported===false ? 'voice not supported in this browser' : (cfg && cfg.mode==='ptt' ? 'push-to-talk' : 'hands-free voice'))}>
+            title={micMuted ? 'mic muted — unmute NERVA' : needsHttps ? s.voiceNeedsHttpsFull : (voice && voice.supported===false ? 'voice not supported in this browser' : (cfg && cfg.mode==='ptt' ? 'push-to-talk' : 'hands-free voice'))}>
             <svg className="n-composer__ico" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><rect x="6" y="1.8" width="4" height="7.6" rx="2" /><path d="M3.4 7.6a4.6 4.6 0 0 0 9.2 0M8 12.2v2.2" /></svg>
             {s.voice}
             {/* the separating space sits outside the <small>, so the button's name keeps it */}
             {micMuted ? <>{' '}<small className="n-composer__vstate">· {s.voiceMuted}</small></>
-              : voice && voice.supported === false ? <>{' '}<small className="n-composer__vstate">· {s.voiceUnsupported}</small></>
+              : voice && voice.supported === false ? <>{' '}<small className="n-composer__vstate">· {needsHttps ? s.voiceNeedsHttps : s.voiceUnsupported}</small></>
               : voice && voice.caps && voice.caps.stt === true && <>{' '}<small className="n-composer__stt">· {s.voiceLocalStt}</small></>}
           </button>
           <TalkMenu hook="options" menuLabel={s.options} ariaLabel={s.options} open={optionsOpen} onOpenChange={setOptionsOpen} buttonRef={optionsButton}

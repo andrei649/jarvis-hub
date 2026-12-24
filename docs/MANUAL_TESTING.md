@@ -480,6 +480,30 @@ Each needs a real token/account and a live round-trip (send → receive → repl
 - [ ] **PWA install / service worker (`/sw.js`)** 👁 — Installable; offline shell loads.
 - [ ] **Push / proactive notifications** 🔑 — Proactive messages reach the device.
 
+### Physical phone check sheet
+
+Fill this in on a real phone; the automated phone checks run in emulation only. Set the hub up with
+[PHONE_ACCESS.md](PHONE_ACCESS.md) first. Lines 1 to 7 work over plain `http`; lines 8 to 10 need the
+[HTTPS address](PHONE_ACCESS.md#https-for-the-microphone). Tick a line only when it needed no zooming and
+no reloading, and write what went wrong otherwise.
+
+Date: ________ · Phone and system version: ________ · Browser and version: ________ · Nerva revision: ________
+
+| # | Do this on the phone | It passes when | OK | Note |
+|---|---|---|---|---|
+| 1 | Open `http://<LAN address>:8080/v2` | The sign-in screen appears, and nothing is cut off | ☐ | |
+| 2 | Press **I have a guest token**, type it, press **USE TOKEN** | Home opens | ☐ | |
+| 3 | Send a short message | The answer appears as it is written | ☐ | |
+| 4 | Ask for a long answer and press **Stop** | The answer stops, and the next message can be sent | ☐ | |
+| 5 | Open Galaxy, then go back Home | Both fit the screen, and the conversation is still there | ☐ | |
+| 6 | Rotate the phone twice, then lock it for a minute | The page is usable at once, and a typed draft is still there | ☐ | |
+| 7 | Press **Voice** on the `http` address | It says that the microphone needs HTTPS and names the guide | ☐ | |
+| 8 | Open the `https` address (it is a new address, so give the token again) and press **Voice** | The browser asks for the microphone, and the screen says it is listening | ☐ | |
+| 9 | Say a sentence | Your words appear as text and Nerva answers them | ☐ | |
+| 10 | Let Nerva read an answer aloud, then press **Voice** again | You hear it on the phone, and it stops when you press | ☐ | |
+
+Record the result under [Phone clients](OWNER_TASKS.md#step-phone).
+
 ---
 
 ## N. AI-OS owner-host v1 proof (A8)  🔑🤖👁
