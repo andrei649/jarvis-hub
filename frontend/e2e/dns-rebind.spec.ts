@@ -24,7 +24,10 @@ const REAL_DNS = process.env.E2E_REBIND_DNS === '1';
 const NAME = 'rebound.attacker.example';
 const ATTACKER = 'the attacker\'s own server';
 
-test.use({ launchOptions: { args: REAL_DNS ? [] : [`--host-resolver-rules=MAP ${NAME} 127.0.0.1`] } });
+// Without this, a proxy set in the environment takes the WebSocket upgrades, answers them itself, and the
+// hub is never asked.
+test.use({ launchOptions: { args: ['--proxy-server=direct://',
+  ...(REAL_DNS ? [] : [`--host-resolver-rules=MAP ${NAME} 127.0.0.1`])] } });
 test.skip(({ browserName }) => browserName !== 'chromium', 'only Chromium takes a resolver rule');
 
 type Listener = { port: number; rebind: () => void; close: () => Promise<void> };
@@ -116,7 +119,7 @@ async function readEverything(routes: string[], sockets: string[]) {
       const socket = new WebSocket(`ws://${location.host}${path}`);
       let opened = false;
       let messages = 0;
-      socket.onopen = () => { opened = true; };
+      socket.onopen = () => { opened = true; socket.close(); };
       socket.onmessage = () => { messages += 1; };
       socket.onclose = event => resolve({ opened, messages, code: event.code, reason: event.reason });
     });
@@ -128,6 +131,24 @@ const PROBES = ['GET /healthz', 'GET /readyz'];
 const REFUSED = ['GET /metrics', 'GET /status', 'GET /', 'GET /v2/', 'GET /openapi.json', 'GET /api/admin/mcp',
   'GET /api/admin/settings', 'GET /api/hooks', 'GET /api/no-such-route', 'POST /chat'];
 const SOCKETS = ['/api/kanban/events', '/api/hermes/ws', '/api/no-such-socket'];
+
+// The Kanban socket is off by default and would then refuse every name. It is on here, so its refusal
+// can only come from the name. The Hermes socket needs a running Hermes and stays shut in this lane;
+// tests/test_h510_rebound_host_probes_and_upgrades.py pairs that one with an accepted name.
+const LLM_SETTINGS = '/api/admin/settings/llm';
+let kanbanBefore = false;
+
+test.beforeAll(async ({ request }) => {
+  const saved = await request.get(LLM_SETTINGS);
+  expect(saved.ok()).toBe(true);
+  const rows = (await saved.json()).llm as { key: string; value: unknown }[];
+  kanbanBefore = rows.find(row => row.key === 'kanban')?.value === true;
+  expect((await request.put(LLM_SETTINGS, { data: { values: { kanban: true } } })).ok()).toBe(true);
+  expect((await request.get('/api/kanban/board')).ok()).toBe(true);   // creates the board the socket reads
+});
+test.afterAll(async ({ request }) => {
+  expect((await request.put(LLM_SETTINGS, { data: { values: { kanban: kanbanBefore } } })).ok()).toBe(true);
+});
 
 test('a page whose name is rebound to the hub learns only that something is alive', async ({ page, baseURL }) => {
   test.setTimeout(180_000);
@@ -165,11 +186,12 @@ test('a page whose name is rebound to the hub learns only that something is aliv
 test('the same page under the hub\'s own name is answered in full', async ({ page, baseURL }) => {
   // The control: the refusals above come from the name, not from the way there.
   await page.goto('/healthz');
-  const seen = await page.evaluate(`(${readEverything})(${JSON.stringify([...PROBES, 'GET /status', 'GET /api/admin/mcp'])}, [])`) as
+  const seen = await page.evaluate(`(${readEverything})(${JSON.stringify([...PROBES, 'GET /status', 'GET /api/admin/mcp'])}, ${JSON.stringify(['/api/kanban/events'])})`) as
     Awaited<ReturnType<typeof readEverything>>;
   expect(JSON.parse(seen.answers['GET /healthz'].body)).toHaveProperty('uptime_seconds');
   expect(JSON.parse(seen.answers['GET /readyz'].body)).toHaveProperty('checks');
   expect(seen.answers['GET /status'].status).toBe(200);
   expect(seen.answers['GET /api/admin/mcp'].status).toBe(200);
+  expect(seen.upgrades['/api/kanban/events'].opened).toBe(true);
   expect(new URL(page.url()).origin).toBe(new URL(baseURL!).origin);
 });
