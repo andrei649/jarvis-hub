@@ -1343,12 +1343,11 @@ def _pptx_number(text: str | None) -> int | None:
     return int(text) if text and len(text) <= 9 and text.isdecimal() else None
 
 
-def _refit_pptx_shape(root, paragraph) -> None:
-    """Recompute the stored font scale of the shape holding *paragraph* after its text changed.
+def _pptx_shape_fit(root, paragraph):
+    """The ``normAutofit`` element of the shape holding *paragraph* and the scale estimated for it.
 
-    PowerPoint applies the stored scale on open and only works out a new one when it edits the
-    text itself. A shape that does not shrink its text, or whose box, insets, sizes or spacing
-    this file does not state in full, is left as it is.
+    ``None`` when the shape does not shrink its text, or when the slide itself does not state its
+    box and font sizes, or states insets, line spacing or breaks the estimate does not know.
     """
     def tag(name: str) -> str:
         return f"{{{_DRAWING_NS}}}{name}"
@@ -1357,14 +1356,14 @@ def _refit_pptx_shape(root, paragraph) -> None:
     shape = body.getparent() if body is not None else None
     tree = root.find(f"{{{_PPT_NS}}}cSld/{{{_PPT_NS}}}spTree")
     if tree is None or shape is None or shape.getparent() is not tree:
-        return
+        return None
     fit = body.find(f"{tag('bodyPr')}/{tag('normAutofit')}")
     extent = shape.find(f"{{{_PPT_NS}}}spPr/{tag('xfrm')}/{tag('ext')}")
     if fit is None or extent is None or fit.getparent().attrib or fit.get("lnSpcReduction"):
-        return
+        return None
     width, height = _pptx_number(extent.get("cx")), _pptx_number(extent.get("cy"))
     if not width or not height:
-        return
+        return None
     paragraphs = []
     for item in body.iter(tag("p")):
         sizes = [_pptx_number(run.get("sz")) for run in item.iter(tag("rPr"))]
@@ -1373,17 +1372,13 @@ def _refit_pptx_shape(root, paragraph) -> None:
                 or properties is None
                 or any(next(item.iter(tag(name)), None) is not None
                        for name in ("lnSpc", "spcBef", "spcAft", "br", "fld"))):
-            return
+            return None
         steps = _pptx_number(properties.get("lvl", "0")) or 0
         if properties.find(tag("buChar")) is not None:
             steps += 1
         text = "".join(node.text or "" for node in item.iter(tag("t")))
         paragraphs.append((text, max(sizes) / 100, steps))
-    scale = _pptx_fit_scale(paragraphs, width, height)
-    if scale < 100:
-        fit.set("fontScale", str(scale * 1000))
-    else:
-        fit.attrib.pop("fontScale", None)
+    return fit, _pptx_fit_scale(paragraphs, width, height)
 
 
 def _replace_pptx(parts: dict[str, bytes], target: str, replacement: str,
@@ -1417,6 +1412,7 @@ def _replace_pptx(parts: dict[str, bytes], target: str, replacement: str,
             node.tag not in (f"{{{_DRAWING_NS}}}rPr", text_tag) for node in child
         ):
             raise ValueError("Selected slide paragraph contains non-text content")
+    was = _pptx_shape_fit(root, paragraph)
     stop = at + len(target)
     cursor = 0
     inserted = False
@@ -1431,7 +1427,15 @@ def _replace_pptx(parts: dict[str, bytes], target: str, replacement: str,
             if node.text and (node.text[0].isspace() or node.text[-1].isspace()):
                 node.set(_XML_SPACE, "preserve")
         cursor = end
-    _refit_pptx_shape(root, paragraph)
+    # PowerPoint applies the stored scale on open and works out a new one only when it edits the
+    # text itself. A scale that is not this file's own estimate was measured by another program,
+    # with fonts and master spacing unknown here, and is kept.
+    if was and was[0].get("fontScale", "100000") == str(was[1] * 1000):
+        fit, scale = _pptx_shape_fit(root, paragraph)
+        if scale < 100:
+            fit.set("fontScale", str(scale * 1000))
+        else:
+            fit.attrib.pop("fontScale", None)
     parts[part_name] = _xml_bytes(root)
 
 

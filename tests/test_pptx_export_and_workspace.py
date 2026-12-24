@@ -297,6 +297,7 @@ def test_more_text_than_a_slide_holds_is_kept_whole_at_the_smallest_size(tmp_pat
     (b"<a:bodyPr><a:normAutofit/></a:bodyPr>", b"<a:bodyPr/>"),
     (b"<a:bodyPr>", b'<a:bodyPr lIns="0">'),
     (b"<a:normAutofit/>", b'<a:normAutofit fontScale="70000" lnSpcReduction="20000"/>'),
+    (b"<a:normAutofit/>", b'<a:normAutofit fontScale="77500"/>'),  # measured by another program
     (b' sz="2000"', b""),
     (b'<a:ext cx="10820400" cy="4572000"/>', b'<a:ext cx="wide" cy="4572000"/>'),
 ])
