@@ -569,6 +569,15 @@ export async function postStream(
   return readLegacyStream(res, path, onEvent);
 }
 
+/** Read a server-sent event stream that answers GET, once: it never prompts for a key, and the
+    caller decides whether to connect again. Resolves when the hub ends the stream. */
+export async function apiFollow(path: string, onEvent: (evt: any) => void,
+  opts: { admin?: boolean; signal?: AbortSignal } = {}): Promise<void> {
+  const res = await apiFetchOnce(path, { ...opts, accept: 'text/event-stream' });
+  if (!res.ok) throw Object.assign(new Error(`GET ${path} -> ${res.status}`), { status: res.status });
+  return readLegacyStream(res, path, onEvent);
+}
+
 async function readLegacyStream(res: Response, path: string, onEvent: (evt: any) => void): Promise<void> {
   if (!res.body) throw Object.assign(new Error(`stream ${path} -> ${res.status}`), { status: res.status });
   const reader = res.body.getReader();

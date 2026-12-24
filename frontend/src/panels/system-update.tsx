@@ -6,19 +6,22 @@
    it runs. With update trust pinned (H624) it plans and requests an update to the default
    target (the pinned commit, else the upstream) or to a tag or commit the owner types, showing
    the target's signature status; otherwise the hub says why, and the steps are in
-   docs/UPGRADE.md. "Restart" asks the hub to restart itself, then waits until it answers
-   again; a hub that was not started by serve.py says it cannot. */
+   docs/UPGRADE.md. "Restart" asks the hub to restart itself; where the owner's approval mode
+   asks first it becomes an approval card, and a hub that was not started by serve.py says it
+   cannot. The log of whatever runs is the hub's own, live, and goes on after a restart
+   (ops-action-log.tsx). */
 import React, { useEffect, useRef, useState } from 'react';
 import { apiGet, apiPost } from '../api/client';
 // The panel keeps its last answer in a `note` state, so the kit's note style is noteS here.
 import { Card, Tag, mono, note as noteS, refusalReason, useApi } from '../panel-kit';
+import { OpsLogView, useOpsAction } from './ops-action-log';
 
 export const OPS_UPDATE_PATH = '/api/admin/ops/update';
 
 type Check = { version: string; install: string; restart: 'self' | 'manual'; branch: string | null; commit: string | null;
   upstream: string | null; behind: number | null; ahead: number | null; fetched_seconds_ago: number | null;
   dirty: boolean | null; can_apply: boolean; apply_refused: string[]; manual_steps: string };
-type Action = { id: string; kind: string; status: 'running' | 'ok' | 'failed'; lines: string[] };
+type Action = { id: string; kind: string; status: 'running' | 'ok' | 'failed' };
 type Receipt = { id: string; kind: string; from: string | null; to: string | null; from_version?: string | null; to_version?: string | null;
   phase?: string; result?: string | null; reason?: string | null; rollback_reason?: string | null; action_id?: string | null;
   data_restore_staged?: boolean; data_restored?: boolean; stash_restored?: boolean; action_needed?: string | null; log?: string[] };
@@ -45,20 +48,25 @@ const why = (err: any) => {
   return refusalReason(err, String(err?.status || 'error'));
 };
 
-export function SystemUpdatePanel({ pollMs = 1000 }: { pollMs?: number }) {
+export function SystemUpdatePanel({ retryMs }: { retryMs?: number }) {
   const { d, e, reload } = useApi(OPS_UPDATE_PATH, true, true);
   const c = d as UpdateCheck | null;
   const [plan, setPlan] = useState<Plan | null>(null);
-  const [log, setLog] = useState<string[]>([]);
-  const [busy, setBusy] = useState(false);
+  const [sending, setBusy] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const [note, setNote] = useState<string | null>(null);
   const [ref, setRef] = useState('');
   const [receiptsOpen, setReceiptsOpen] = useState(false);
   const [receiptRows, setReceiptRows] = useState<Receipt[] | null>(null);
   const [receiptsErr, setReceiptsErr] = useState<string | null>(null);
-  const timer = useRef<any>(null);
-  useEffect(() => () => { if (timer.current) clearTimeout(timer.current); }, []);
+  const live = useOpsAction(retryMs, !!c);      // once the owner's own read answered
+  const running = live.action?.status === 'running' && live.link !== 'refused';
+  const busy = sending || (running && !live.action?.reporting);   // a report holds nothing back
+  const ran = useRef(false);
+  useEffect(() => {                             // what it did changes the facts above the log
+    if (ran.current && !running) reload();
+    ran.current = running;
+  }, [running]);
 
   const loadReceipts = () => {
     setBusy(true);
@@ -83,38 +91,19 @@ export function SystemUpdatePanel({ pollMs = 1000 }: { pollMs?: number }) {
     loadReceipts();
   };
 
-  const follow = (id: string) => {
-    apiGet<Action>(`/api/admin/ops/actions/${id}`, { admin: true })
-      .then((a) => {
-        setLog(a.lines);
-        if (a.status === 'running') { timer.current = setTimeout(() => follow(id), pollMs); return; }
-        setBusy(false);
-        setNote(a.status === 'ok' ? 'checked' : 'the check failed (see the log)');
-        reload();
-      })
-      .catch((x: any) => { setBusy(false); setNote(`lost the check · ${why(x)}`); });
-  };
   const fetchNow = () => {
-    setBusy(true); setNote(null); setLog([]);
+    setBusy(true); setNote(null);
     apiPost<Action>('/api/admin/ops/update/fetch', {}, { admin: true })
-      .then((a) => { setLog(a.lines); follow(a.id); })
+      .then(() => setBusy(false))
       .catch((x: any) => { setBusy(false); setNote(`not checked · ${why(x)}`); });
-  };
-  const waitBack = (tries: number) => {
-    apiGet<{ ready: boolean }>('/readyz')
-      .then((r) => {
-        if (r?.ready) { setLog((l) => [...l, 'Nerva is back']); setBusy(false); reload(); return; }
-        throw new Error('not ready');
-      })
-      .catch(() => {
-        if (tries <= 0) { setLog((l) => [...l, 'Nerva has not answered yet; reload the page in a moment']); setBusy(false); return; }
-        timer.current = setTimeout(() => waitBack(tries - 1), pollMs * 2);
-      });
   };
   const restart = () => {
     setConfirming(false); setBusy(true); setNote(null);
-    apiPost<Action>('/api/admin/ops/restart', { confirm: 'restart' }, { admin: true })
-      .then((a) => { setLog([...a.lines, 'waiting for Nerva to answer again…']); timer.current = setTimeout(() => waitBack(60), pollMs * 2); })
+    apiPost<Action | { status: 'pending_approval'; task_id: number }>('/api/admin/ops/restart', { confirm: 'restart' }, { admin: true })
+      .then((a) => {
+        setBusy(false);
+        if ('task_id' in a) setNote(`approval card #${a.task_id} queued: your approval mode asks before Nerva restarts — accept it in the approval queue`);
+      })
       .catch((x: any) => { setBusy(false); setNote(`not restarted · ${why(x)}`); });
   };
 
@@ -153,6 +142,7 @@ export function SystemUpdatePanel({ pollMs = 1000 }: { pollMs?: number }) {
           {last && <><dt>Last</dt><dd style={{ margin: 0 }}>{last.kind} {short(last.from)} → {short(last.to)} · {last.result || last.phase}{last.reason ? ` (${last.reason})` : ''}</dd></>}
         </dl>
       )}
+      {c?.can_apply && !flight && <div style={{ fontSize: 'var(--n-fs-meta)', marginTop: 6 }}><Tag c="var(--green)">update available</Tag> plan it below, then request it: it runs once you accept its approval card</div>}
       <div style={{ display: 'flex', gap: 6, marginTop: 8, flexWrap: 'wrap' }}>
         <button className="tool-btn" disabled={busy || c?.install !== 'git'} onClick={fetchNow}>check now</button>
         <button className="tool-btn" type="button" disabled={busy} onClick={toggleReceipts}>
@@ -195,7 +185,7 @@ export function SystemUpdatePanel({ pollMs = 1000 }: { pollMs?: number }) {
           {plan.refused.length > 0 && <div style={{ color: 'var(--amber)' }}>refused: {plan.refused.join(', ')}</div>}
         </div>
       )}
-      {flight?.log && flight.log.length > 0 && log.length === 0 && (
+      {flight?.log && flight.log.length > 0 && !live.action && (
         <pre aria-label="update log" style={{ ...mono, fontSize: 'var(--n-fs-meta)', maxHeight: 220, overflow: 'auto', background: 'var(--surface)', padding: 6, marginTop: 6 }}>{flight.log.join('\n')}</pre>
       )}
       {note && <div role="status" style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginTop: 4 }}>{note}</div>}
@@ -220,9 +210,7 @@ export function SystemUpdatePanel({ pollMs = 1000 }: { pollMs?: number }) {
           )}
         </div>
       )}
-      {log.length > 0 && (
-        <pre aria-label="action log" style={{ ...mono, fontSize: 'var(--n-fs-meta)', maxHeight: 220, overflow: 'auto', background: 'var(--surface)', padding: 6, marginTop: 6 }}>{log.join('\n')}</pre>
-      )}
+      <OpsLogView log={live} />
       {c && !c.can_apply && (
         <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginTop: 6 }}>
           Updating from here is not available: {c.apply_refused.join('; ')}.

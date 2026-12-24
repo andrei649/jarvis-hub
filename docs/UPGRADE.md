@@ -57,7 +57,9 @@ nerva update rollback                                     # queues a card that r
   what still runs is the installed code itself, including any `.pth` file a wheel ships), and
   Nerva restarts. HEAD and the tree are re-read right before the fast-forward: a checkout that
   moved while the backup ran is not updated. Schema migrations run as each store opens.
-  The log is shown in Console → Restart / Update and kept in the receipt.
+  The log is shown live in Console → Restart / Update and on the Projects page, above the
+  sessions, installer output included. It goes on after the restart until the update is verified
+  or rolled back; the receipt keeps it, with the last 20 lines of each install.
 - **Check after restart.** The restarted hub polls its own `/readyz` and checks it booted from the
   target commit and reports the target's version (`JARVIS_UPDATE_VERIFY_SECONDS`, default 180).
   The probe goes straight to loopback, never through `HTTP_PROXY`.
@@ -109,6 +111,26 @@ new minor doesn't suit you.
 Stop the running server and start the new one. Shutdown is **graceful** (H23.11): `SIGTERM`
 / `systemctl stop` / closing the `START.bat` window drains in-flight requests and flushes
 checkpoints before exiting, bounded by `JARVIS_SHUTDOWN_TIMEOUT`.
+
+### Restart from the HUD: the control gate and the live log (H160)
+
+Console → Restart / Update → **restart…** restarts a hub that `serve.py` started. The request
+is the owner's (admin, same origin, confirmed) and still crosses the control gate as a
+`host.control` action, whether or not `JARVIS_ACTION_KERNEL` is on:
+
+- approval mode *auto*: the restart is allowed, recorded in the intent log, and starts at once;
+- approval mode *ask* or *off*: nothing restarts yet. The restart is an approval card
+  ("Restart Nerva"); accept it and the hub restarts once. Asking again shows the same card;
+- a denial, or a gate that cannot decide, refuses the restart and says why. Restart Nerva the
+  way it was started, or change what the reason names. With `JARVIS_ACTION_KERNEL` off, a hub
+  whose approval policy did not load relies on your confirmation and the stops alone.
+
+The log is live in the same panel and on the Projects page, above the sessions
+(`GET /api/admin/ops/actions/stream`, admin only). The connection ends when the hub stops; the
+page keeps the lines, connects again, and the hub that starts goes on with the same log. The
+restart is finished when `/readyz` answers ready. If that takes longer than 3 minutes, or the
+start comes more than 10 minutes after the stop, the log ends with "did not succeed" and the
+reason. The last log is kept for 15 minutes, and only the last 200 lines of a long one.
 
 ### Restart from the HUD while a stop is engaged (H084)
 

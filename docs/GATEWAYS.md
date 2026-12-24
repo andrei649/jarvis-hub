@@ -77,8 +77,9 @@ same as any update there: a git installation and a trusted signing key or commit
 - It is called done only when the other hub's own receipt says the update was verified.
 - Other saved SSH gateways with the same machine, user and folder are profiles of the same
   installation. After a verified update they are restarted onto the new code, and each one has
-  its own line: *runs the new code*, *not running*, or what went wrong. The backup covers the hub
-  that was asked, not the data of the other profiles.
+  its own line: *runs the new code*, *not running*, or what went wrong. One whose approval mode
+  asks first says so: accept the restart card on that hub. The backup covers the hub that was
+  asked, not the data of the other profiles.
 - When only you can go on (a refused key, a changed host key), this hub stops looking and says
   why. **Check again** goes on. It also stops looking two hours after you asked.
 - **Update all** asks every saved hub that passed its test, once for each installation, and this

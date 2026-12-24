@@ -456,6 +456,9 @@ async def _ask_restart(record: dict, row: dict, lines: dict[str, dict]) -> dict:
         return line                   # the answer was cut off: its uptime will tell
     if status != 202:
         return {**line, "state": "failed", "message": _said(said.get("detail") or said.get("error"))}
+    if said.get("status") == "pending_approval":      # H160: its approval mode asks first
+        return {**line, "state": "failed", "message": "Its approval mode asks first. Accept the restart card on "
+                                                      "that hub, and it starts with the new code."}
     return line
 
 

@@ -37,6 +37,7 @@ import { ConfirmAction, RISK_TIER } from './confirm';
 import { LogsPanel } from './panels/logs';
 import { backupMadeNote, backupNotMadeNote, BackupRowActions, BackupUpload, CheckpointList, StagedRestore } from './panels/backup-transfer';
 import { SessionsPanel } from './panels/sessions';
+import { OpsActionLog } from './panels/ops-action-log';
 import { ResetAll, ResetCategory, SettingsSearch, SettingsTransfer, UndoReset, settingMatches, shown as shownSetting } from './panels/settings-tools';
 import { useSelectionGuard, type GuardFlags } from './selection-guard';
 import { PLANS_PATH, PlansInFlight } from './panels/plans';
@@ -4097,6 +4098,7 @@ export function ProjectsMode({ onDiscussResult, demo = false, lang = 'en' }: { t
   if (demo) return <ProjectsSample lang={lang} />;
   return <div style={{ padding: '16px 20px', maxWidth: 1440, margin: '0 auto' }}>
     <div style={{ ...LABEL, textTransform: 'none', fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginBottom: 12 }}>PROJECTS · rooms = topic threads with history · missions = governed workspaces · sessions = reopen a past chat</div>
+    <OpsActionLog />
     <KanbanView onDiscussResult={onDiscussResult} />
     <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: 16, alignItems: 'start' }}>
       <RoomsPanel />

@@ -59,6 +59,8 @@ BUILTIN_KINDS: dict[str, tuple[str, str]] = {
     # H624: updating the hub's own code, rolling it back, and which commits it may update to.
     "hub.update": ("agents.core.hub_update_apply", "apply_approved"),
     "hub.restart": ("agents.core.hub_restart_apply", "apply_approved"),
+    # H160: the restart asked for in the HUD, where the owner's approval mode asks first.
+    "host.control": ("agents.core.hub_restart_request", "apply_approved"),
     "hub.update_rollback": ("agents.core.hub_update_apply", "apply_approved"),
     "hub.update_trust": ("agents.core.hub_update_apply", "apply_approved"),
 }
@@ -71,6 +73,7 @@ BUILTIN_HOLDS: dict[str, tuple[str, str]] = {
     # H624: only the hub can restart itself into the new (or previous) code.
     "hub.update": ("agents.core.hub_update_apply", "held_here"),
     "hub.restart": ("agents.core.hub_restart_apply", "held_here"),
+    "host.control": ("agents.core.hub_restart_request", "held_here"),
     "hub.update_rollback": ("agents.core.hub_update_apply", "held_here"),
     # H089: only the hub has the channels an approved reply goes out on.
     "channel.reply": ("agents.core.channel_reply", "held_here"),

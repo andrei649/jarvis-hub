@@ -42,6 +42,7 @@ class UpdatableHub(FarHub):
         self.receipts: list[dict] = []
         self.current: dict | None = None
         self.born, self.lose_apply, self.apply_to, self.down = time.monotonic() - 500, False, None, False
+        self.asks_first = False             # its approval mode: a restart is a card there
         self.on_apply = lambda: None
 
     def paths(self, method="POST"):
@@ -78,6 +79,8 @@ class UpdatableHub(FarHub):
         if path.endswith("/ops/update/receipts"):
             return JSONResponse({"in_progress": self.current, "receipts": self.receipts})
         if path.endswith("/ops/restart"):
+            if self.asks_first:
+                return JSONResponse({"status": "pending_approval", "task_id": 4}, 202)
             self.born = time.monotonic()
             return JSONResponse({"accepted": True}, 202)
         if path == "/autonomy/tasks":
@@ -379,11 +382,14 @@ def over_ssh(hub, far, label, **more):  # noqa: F811
 @ssh_forward_posix
 @pytest.mark.enable_socket
 def test_every_profile_of_that_installation_is_brought_onto_the_new_code(hub, far, ssh, monkeypatch):  # noqa: F811
-    with UpdatableHub().serve() as work, UpdatableHub().serve() as lab, UpdatableHub().serve() as elsewhere:
+    with UpdatableHub().serve() as work, UpdatableHub().serve() as lab, UpdatableHub().serve() as elsewhere, \
+            UpdatableHub().serve() as asking:
         main = over_ssh(hub, far, "Main")
         second = over_ssh(hub, work, "Work", profile="work")
         third = over_ssh(hub, lab, "Lab", profile="lab")
         over_ssh(hub, elsewhere, "Elsewhere", hub_dir="~/another")
+        over_ssh(hub, asking, "Asking", profile="asking")
+        asking.asks_first = True
         ask(hub, main)
         assert ask(hub, second).json()["error"] == "update_running", "one installation, one update"
         lab.key = "changed there"                                  # this one cannot be asked
@@ -392,7 +398,8 @@ def test_every_profile_of_that_installation_is_brought_onto_the_new_code(hub, fa
     assert done["result"] == "partial"
     lines = {line["label"]: (line["state"], line["message"]) for line in done["restored"]}
     assert lines["Main"] == lines["Work"] == ("restored", "")
-    assert lines["Lab"] == ("failed", "That hub no longer accepts the saved access key.") and len(lines) == 3
+    assert lines["Lab"] == ("failed", "That hub no longer accepts the saved access key.") and len(lines) == 4
+    assert lines["Asking"][0] == "failed" and "Accept the restart card on that hub" in lines["Asking"][1]
     assert work.paths().count("/api/admin/ops/restart") == 1
     assert "/api/admin/ops/restart" not in elsewhere.paths() + far.paths()
     assert third["id"] != second["id"]

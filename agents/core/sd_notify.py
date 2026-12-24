@@ -225,9 +225,10 @@ class NotifyingServer(uvicorn.Server):
         super().handle_exit(sig, frame)
 
     async def shutdown(self, sockets: list[socket.socket] | None = None) -> None:
-        from . import hub_restart
+        from . import hub_restart, hub_update
 
         restarting = hub_restart.requested()
+        hub_update.stop_followers()   # H160: an open action log never holds the drain
         if restarting:
             lifecycle_ledger.stopping(lifecycle_ledger.RESTART, f"restarted itself ({restarting})")
         else:

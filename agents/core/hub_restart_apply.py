@@ -105,6 +105,7 @@ def _conflict(own_action=None) -> str | None:
                     or own_action.get("status") != "running"):
                 return "action_changed"
             if any(record.get("status") == "running" and record is not own_action
+                   and not record.get("adopted")   # only reports how the last restart went
                    for record in hub_update._ACTIONS.values()):
                 return "action_running"
         return None
@@ -275,8 +276,10 @@ async def after_completion(orch, task_id: int, intent_digest: str) -> dict:
         token = runtime.close_admission()
         if token is None:
             return {"status": "refused"}
+        hub_update._log(record, "restart approved in chat; work in progress finishes first")
         if not await runtime.wait_idle(token, DRAIN_SECONDS, orch.restart_work_pending):
             return {"status": "refused"}
+        hub_update.carry_over(record)   # before the last authority check: nothing slow after it
         if not _kernel_current(orch, task, worker=worker, queue=queue, policy=policy, check=current):
             return {"status": "refused"}
         # No await between this last authority check and the stopper. The signed

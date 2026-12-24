@@ -11,14 +11,23 @@ offered (see "Apply" below).
   tracked files, and whether this process can restart itself.
 * **Fetch** (:func:`start_fetch`): one ``git fetch`` of the tracked upstream's remote, run
   in the background with a timeout; its output lines (with any ``user:password@`` in a URL
-  removed) are kept as an action log the HUD polls (:func:`action`). One action at a time.
+  removed) are kept as an action log the HUD follows (:func:`snapshot`). One action at a time.
 * **Restart** (:func:`restart`): the hub's own restart (``hub_restart``, installed by
   ``serve.py``: a same-pid re-exec on POSIX, the service manager's relaunch on Windows). A
   hub started another way cannot restart itself; that is said, never faked. A staged
   backup restore is applied by that restart, as it is by any start. No approval card stands
   behind this restart, so it reads the stops itself (:func:`restart_halt`, H084): it is
   refused while the emergency stop or a kill-switch halt of every agent or of the owner's
-  actions is engaged, the stops that hold the chat ``/restart`` card.
+  actions is engaged, the stops that hold the chat ``/restart`` card. The HUD's request
+  passes a *gate* too: the Action Kernel's verdict (:mod:`agents.core.hub_restart_request`).
+
+**The log goes on through the restart** (H160). An action that stops the hub is not over when
+the hub stops: a restart is written to ``update/action.json`` before the stop
+(:func:`carry_over`) and the hub that starts next takes it up again under the same id
+(:func:`resume_after_restart`), adds what it sees and ends it only once ``/readyz`` answers
+ready. An update or a rollback is carried by its receipt instead
+(``hub_update_apply.on_boot`` calls :func:`adopt`). :func:`view` is what the HUD reads: an
+action whose hub is stopping still reads as running there.
 
 **Apply** — pulling and running new code is host execution and irreversible in the sense
 that the code that runs next is not the code that approved it. H624 adds it in
@@ -46,6 +55,7 @@ import threading
 import time
 import uuid
 from collections import deque
+from collections.abc import Callable
 from contextlib import suppress
 from pathlib import Path
 from typing import Any
@@ -57,6 +67,12 @@ FETCH_TIMEOUT_S = 120
 MAX_LOG_LINES = 200
 MAX_LINE_CHARS = 400
 MAX_ACTIONS = 8
+#: H160 — a finished action is offered to a page that opens later for this long.
+RECENT_S = 900
+#: H160 — how long the hub that starts after a restart may take until ``/readyz`` is ready,
+#: and how long after the stop a start still counts as that restart's own.
+READY_WAIT_S = 180.0
+CARRY_MAX_S = 600.0
 RESTART_CONFIRM = "restart"
 RESTART_DELAY_S = 0.5
 _FETCH_STATE_NAME = "nerva-update-fetch.json"
@@ -64,6 +80,9 @@ _FETCH_STATE_NAME = "nerva-update-fetch.json"
 _LOCK = threading.Lock()
 _ACTIONS: dict[str, dict] = {}
 _ORDER: deque[str] = deque()
+_VERSION = 0
+_STOPPING = False
+_ACTION_ID = re.compile(r"[0-9a-f]{16}")
 #: Review m2: the userinfo runs to the LAST '@' before the host (a password may hold '@'),
 #: and a URL's query string (where tokens travel) is dropped whole.
 _USERINFO = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)[^/\s?#]*@")
@@ -285,26 +304,50 @@ def check() -> dict:
     return body
 
 
-# ── actions (a fetch), polled by the HUD ───────────────────────────────────────
+# ── actions, followed by the HUD ───────────────────────────────────────
+
+def _touch() -> None:
+    """Something a follower shows changed (call with ``_LOCK`` held)."""
+    global _VERSION
+    _VERSION += 1
+
+
+def _register(record: dict) -> None:
+    """Keep *record* as the newest action (call with ``_LOCK`` held)."""
+    _ACTIONS[record["id"]] = record
+    if record["id"] in _ORDER:
+        _ORDER.remove(record["id"])
+    _ORDER.append(record["id"])
+    while len(_ORDER) > MAX_ACTIONS:
+        _ACTIONS.pop(_ORDER.popleft(), None)
+    _touch()
+
+
+def _record(action_id: str, kind: str, started_at: float) -> dict:
+    return {"id": action_id, "kind": kind, "status": "running", "started_at": started_at,
+            "ended_at": None, "lines": [], "dropped": 0, "phase": None, "result": None}
+
 
 def _new_action(kind: str) -> dict | None:
     with _LOCK:
-        if any(a["status"] == "running" for a in _ACTIONS.values()):
+        # An action taken up after a restart only reports; it holds nothing back.
+        if any(a["status"] == "running" and not a.get("adopted") for a in _ACTIONS.values()):
             return None
-        action_id = uuid.uuid4().hex[:16]
-        record = {"id": action_id, "kind": kind, "status": "running", "started_at": time.time(),
-                  "ended_at": None, "lines": [], "result": None}
-        _ACTIONS[action_id] = record
-        _ORDER.append(action_id)
-        while len(_ORDER) > MAX_ACTIONS:
-            _ACTIONS.pop(_ORDER.popleft(), None)
+        record = _record(uuid.uuid4().hex[:16], kind, time.time())
+        _register(record)
         return record
 
 
 def _log(record: dict, line: str) -> None:
+    """Add a line. A full log drops its oldest line and counts it: how an action ended is
+    never the part that is missing."""
     with _LOCK:
-        if len(record["lines"]) < MAX_LOG_LINES:
-            record["lines"].append(clean_line(line))
+        lines = record["lines"]
+        lines.append(clean_line(line))
+        if len(lines) > MAX_LOG_LINES:
+            del lines[0]
+            record["dropped"] = record.get("dropped", 0) + 1
+        _touch()
 
 
 def _finish(record: dict, status: str, result: dict | None = None) -> None:
@@ -312,12 +355,227 @@ def _finish(record: dict, status: str, result: dict | None = None) -> None:
         record["status"] = status
         record["ended_at"] = time.time()
         record["result"] = result
+        crossing = status == "failed" and record.pop("crossing", None)
+        _touch()
+    if crossing:   # it was not stopped after all: the next start has nothing to take up
+        _drop_carried()
+
+
+def note_phase(action_id: Any, phase: str) -> None:
+    """The step an update or a rollback is at, for the page that follows it."""
+    with _LOCK:
+        record = _ACTIONS.get(action_id) if isinstance(action_id, str) else None
+        if record is not None:
+            record["phase"] = phase
+            _touch()
 
 
 def action(action_id: str) -> dict | None:
     with _LOCK:
         record = _ACTIONS.get(action_id)
         return None if record is None else {**record, "lines": list(record["lines"])}
+
+
+def _view(record: dict) -> dict:
+    """*record* as the HUD shows it (call with ``_LOCK`` held). The hub that asked for its own
+    stop has done its part, but the action is not over: it is running until the hub that
+    starts next has said how it went."""
+    out = {**record, "lines": list(record["lines"])}
+    out["reporting"] = bool(out.pop("adopted", None))   # it holds no other action back (_new_action)
+    if out.pop("crossing", None) and record["status"] != "failed":
+        out.update(status="running", phase="restarting", ended_at=None)
+    return out
+
+
+def view(action_id: str) -> dict | None:
+    with _LOCK:
+        record = _ACTIONS.get(action_id)
+        return None if record is None else _view(record)
+
+
+def version() -> int:
+    """Changes with every change :func:`snapshot` could show."""
+    return _VERSION
+
+
+def stop_followers() -> None:
+    """The server drains: the pages following an action are let go (they come back)."""
+    global _STOPPING
+    _STOPPING = True
+
+
+def stopping() -> bool:
+    """Whether this hub is about to stop: a follower gets the last lines and is let go."""
+    from agents.core import hub_restart
+
+    return _STOPPING or hub_restart.requested() is not None
+
+
+def snapshot() -> dict | None:
+    """The action a page should show now: the one under way, else the last one when it ended
+    recently, else None."""
+    with _LOCK:
+        for action_id in reversed(_ORDER):
+            shown = _view(_ACTIONS[action_id])
+            if shown["status"] == "running":
+                return shown
+        if not _ORDER:
+            return None
+        last = _view(_ACTIONS[_ORDER[-1]])
+        return last if time.time() - (last["ended_at"] or 0) < RECENT_S else None
+
+
+# ── an action that goes on in the hub that starts next (H160) ───────────────────
+
+def _carried_file() -> Path:
+    from agents.core.paths import data_root
+
+    return data_root() / "update" / "action.json"
+
+
+def _drop_carried() -> None:
+    with suppress(OSError):
+        _carried_file().unlink(missing_ok=True)
+
+
+def carry_over(record: dict) -> None:
+    """Write *record* down for the hub that starts next, just before this one is asked to
+    stop. A disk that refuses it is said in the log; it never holds the restart."""
+    with _LOCK:
+        record["crossing"] = True
+        row = {"id": record["id"], "kind": record["kind"], "started_at": record["started_at"],
+               "stopped_at": time.time(), "lines": list(record["lines"]), "dropped": record.get("dropped", 0)}
+        _touch()
+    path = _carried_file()
+    tmp = path.with_name(f".action.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp.write_text(json.dumps(row, sort_keys=True), encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError as exc:
+        with suppress(OSError):
+            tmp.unlink()
+        _log(record, f"this log ends here: it could not be kept for the next start ({type(exc).__name__})")
+
+
+def _read_carried() -> dict | None:
+    """The restart the previous hub stopped for, or None; a file that is not one is dropped."""
+    try:
+        row = json.loads(_carried_file().read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError):
+        row = None
+    numbers = (int, float)
+    if (isinstance(row, dict) and _ACTION_ID.fullmatch(str(row.get("id")))
+            and row.get("kind") == "restart" and isinstance(row.get("lines"), list)
+            and all(isinstance(row.get(key), numbers) and not isinstance(row.get(key), bool)
+                    and 0 <= row[key] < 1e11
+                    for key in ("started_at", "stopped_at"))):
+        return row
+    _drop_carried()
+    return None
+
+
+def adopt(action_id: Any, kind: str, *, lines: Any = (), started_at: Any = None, dropped: Any = 0) -> dict | None:
+    """Take up, in this hub, an action another hub started. It reports and holds nothing back
+    (:func:`_new_action`). None for an id that is not an action's."""
+    if not isinstance(action_id, str) or not _ACTION_ID.fullmatch(action_id):
+        return None
+    record = _record(action_id, kind, started_at if isinstance(started_at, (int, float)) else time.time())
+    kept = [clean_line(line) for line in lines or () if isinstance(line, str)]
+    record["lines"] = kept[-MAX_LOG_LINES:]
+    record["dropped"] = (dropped if type(dropped) is int and dropped > 0 else 0) + len(kept) - len(record["lines"])
+    record["adopted"] = True
+    with _LOCK:
+        _register(record)
+    return record
+
+
+def live(action_id: Any) -> dict | None:
+    """The record of a running action, to log to, or None."""
+    with _LOCK:
+        record = _ACTIONS.get(action_id) if isinstance(action_id, str) else None
+        return record if record is not None and record["status"] == "running" else None
+
+
+def left_to_owner(action_id: Any) -> None:
+    """The action waits for a start the owner makes, and is not running until then. The hub
+    that starts next takes it up again and ends it with the receipt's result."""
+    record = live(action_id)
+    if record is None:
+        return
+    note_phase(action_id, "restart_needed")
+    if record.get("adopted"):   # one of this hub's own is ended by the code that runs it
+        _finish(record, "failed", {"result": "restart_needed"})
+
+
+def settle(action_id: Any, result: str, good: bool) -> None:
+    """End an adopted action with its receipt's result. One of this hub's own is ended by the
+    code that runs it."""
+    record = live(action_id)
+    if record is None or not record.get("adopted"):
+        return
+    _log(record, f"{record['kind']} {result.replace('_', ' ')}")
+    _finish(record, "ok" if good else "failed", {"result": result})
+
+
+def resume_after_restart(probe: Any = None, *, wait: float = READY_WAIT_S, poll: float = 0.5,
+                         sleep: Any = time.sleep, background: bool = True) -> dict | None:
+    """Called once by the hub's start: take up the restart the previous hub stopped for and end
+    it when this hub answers ``/readyz`` ready, or say that it did not."""
+    row = _read_carried()
+    if row is None:
+        return None
+    record = adopt(row["id"], row["kind"], lines=row["lines"], started_at=row["started_at"],
+                   dropped=row.get("dropped"))
+    if record is None:
+        return None
+    from agents import __version__
+
+    away = max(0.0, time.time() - row["stopped_at"])
+    code, commit, _ = _git("rev-parse", "--short=12", "HEAD")
+    _log(record, f"Nerva started again {_span(away)} later: version {__version__}"
+                 + (f", commit {commit}" if code == 0 else ""))
+    if away > CARRY_MAX_S:
+        _log(record, "this start came too long after the stop to be the restart's own: "
+                     "Nerva did not come back by itself")
+        _drop_carried()
+        _finish(record, "failed", {"requested": True, "restarted": False})
+        return record
+    note_phase(record["id"], "starting")
+    if probe is None:
+        from agents.core.hub_update_apply import http_probe
+
+        probe = http_probe
+
+    def _until_ready() -> None:
+        end = time.monotonic() + wait
+        while True:
+            try:
+                ready = bool((probe() or {}).get("ready"))
+            except Exception:  # noqa: BLE001 — not answering yet is "not ready"
+                ready = False
+            if ready or time.monotonic() >= end:
+                break
+            sleep(poll)
+        _log(record, "ready: Nerva is back" if ready else
+             f"Nerva started but did not report ready within {_span(wait)}: `nerva doctor` checks why")
+        _drop_carried()
+        _finish(record, "ok" if ready else "failed", {"requested": True, "restarted": ready})
+
+    if background:
+        threading.Thread(target=_until_ready, name="hub-restart-ready", daemon=True).start()
+    else:
+        _until_ready()
+    return record
+
+
+def _span(seconds: float) -> str:
+    whole = round(seconds)
+    if whole < 120:
+        return f"{whole} s"
+    return f"{whole // 60} min" if whole < 7200 else f"{whole // 3600} h"
 
 
 def _remote_of(upstream: str | None) -> str | None:
@@ -500,30 +758,42 @@ def halt_on_disk() -> str | None:
 
 
 def restart(reason: str = "owner restart from the HUD", *,
-            kill_switch: Any = None) -> tuple[dict | None, str | None]:
+            kill_switch: Any = None, gate: Callable[..., str | None] | None = None,
+            ) -> tuple[dict | None, str | None]:
     """Ask the running hub to restart, shortly after the answer leaves: ``(action, None)``,
     ``(None, "manual")`` when this process cannot restart itself, or ``(None, reason)`` with
     :func:`restart_halt`'s reason while a stop is engaged (H084). The delayed step reads the
-    stops again, so a stop engaged after the answer left still holds the restart."""
+    stops again, so a stop engaged after the answer left still holds the restart.
+
+    *gate* is asked at the same two moments, after the stops: it answers None to let the
+    restart go on, or the reason to refuse it (H160: the Action Kernel's verdict)."""
     from agents.core import hub_restart
 
     if not hub_restart.available():
         return None, "manual"
     held = restart_halt(kill_switch)
+    if held is None and gate is not None:
+        held = gate()
     if held is not None:
         return None, held
     record = _new_action("restart")
     if record is None:
         return None, "action_running"
     _log(record, "restart requested; the hub stops serving, then starts again")
+    if getattr(gate, "note", None):
+        _log(record, gate.note)
 
     def _go() -> None:
         held = restart_halt(kill_switch)
+        if held is None and gate is not None:
+            held = gate(final=True)
         if held is not None:
             logger.warning("hub restart held after it was accepted: %s", held)
             _log(record, f"not restarted: {held}")
             _finish(record, "failed", {"requested": False, "refused": held})
             return
+        _log(record, "stopping: requests in progress finish first")
+        carry_over(record)
         requested = hub_restart.request(reason)
         _finish(record, "ok" if requested else "failed", {"requested": requested})
 
@@ -534,11 +804,16 @@ def restart(reason: str = "owner restart from the HUD", *,
 
 
 def reset_for_tests() -> None:
+    global _STOPPING
+    _STOPPING = False
     with _LOCK:
         _ACTIONS.clear()
         _ORDER.clear()
+        _touch()
     _UNREADABLE.clear()
 
 
-__all__ = ["RESTART_CONFIRM", "RESTART_HALT_SCOPE", "action", "check", "clean_line", "halt_on_disk", "repo_root",
-           "restart", "restart_halt", "restart_mode", "start_fetch"]
+__all__ = ["RESTART_CONFIRM", "RESTART_HALT_SCOPE", "action", "adopt", "carry_over", "check", "clean_line",
+           "halt_on_disk", "left_to_owner", "live", "note_phase", "repo_root", "restart", "restart_halt", "restart_mode",
+           "resume_after_restart", "settle", "snapshot", "start_fetch", "stop_followers", "stopping", "version",
+           "view"]

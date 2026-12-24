@@ -57,6 +57,7 @@ const SENTENCES = {
   'goal.approve': ['Starts a night of work on a goal.', 'Pornește o noapte de lucru pentru un obiectiv.'],
   'hub.update': ['Updates the hub.', 'Actualizează hubul.'],
   'hub.restart': ['Restarts the hub.', 'Repornește hubul.'],
+  'host.control': ['Controls this machine’s services: restarts the hub.', 'Controlează serviciile acestui calculator: repornește hubul.'],
   'hooks.define': ['Activates a hook program.', 'Activează un program de tip hook.'],
   'note.write': ['Writes a note.', 'Scrie o notă.'],
   'comms.send': ['Sends a message.', 'Trimite un mesaj.'],

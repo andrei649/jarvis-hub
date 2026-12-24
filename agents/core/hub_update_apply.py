@@ -32,7 +32,7 @@ declare their migrations inline; a scan that cannot run assumes one), the versio
 the trust verdict and every refusal.
 ``request_apply`` queues a ``hub.update`` card showing that plan and the exact target commit.
 Only a person's plain accept of the unchanged card runs the pipeline, as an ops action whose
-log the HUD polls (``GET /api/admin/ops/actions/{id}``) and which is copied into the receipt:
+log the HUD follows live (``GET /api/admin/ops/actions/stream``) and which is copied into the receipt:
 
 1. re-check: HEAD is still the plan's ``from``, the target still verifies, the tree is clean
    (or the owner chose ``stash``: the changes are stashed, never discarded);
@@ -84,6 +84,7 @@ import threading
 import time
 import urllib.request
 import uuid
+from collections import deque
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -216,6 +217,8 @@ def _close_current(record: dict, result: str, **extra: Any) -> dict:
     record["ended_at"] = time.time()
     _phase(record, result)
     _append_receipt(record)
+    good = result == ("rolled_back" if record.get("kind") == "rollback" else "verified")
+    hub_update.settle(record.get("action_id"), result, good)
     in_flight = current()
     if in_flight is None or in_flight.get("id") == record.get("id"):
         (state_dir() / "current.json").unlink(missing_ok=True)
@@ -225,6 +228,7 @@ def _close_current(record: dict, result: str, **extra: Any) -> dict:
 def _phase(record: dict, phase: str) -> None:
     record["phase"] = phase
     record.setdefault("phases", []).append({"phase": phase, "at": time.time()})
+    hub_update.note_phase(record.get("action_id"), phase)
 
 
 def _pending_path() -> Path:
@@ -861,17 +865,35 @@ def _pip_argv(lock: Path) -> list[str]:
             "--require-hashes", "--only-binary", ":all:", "--no-deps", "-r", str(lock)]
 
 
-def _run_command(argv: list[str], timeout: float) -> tuple[int, str]:
+def _run_command(argv: list[str], timeout: float, live: Callable[[str], None] | None = None) -> tuple[int, str]:
+    """Run *argv*: its exit code and the end of what it printed. *live* gets each line as it
+    is printed (H160): an install can take minutes, and a silent log reads as a hung one."""
     env = hub_update._git_env()
-    env.update({"PIP_NO_INPUT": "1", "PIP_DISABLE_PIP_VERSION_CHECK": "1"})
+    env.update({"PIP_NO_INPUT": "1", "PIP_DISABLE_PIP_VERSION_CHECK": "1", "PYTHONUNBUFFERED": "1"})
     try:
-        done = subprocess.run(argv, cwd=hub_update.repo_root(), capture_output=True, text=True,  # nosec B603
-                              timeout=timeout, env=env, check=False)
-    except subprocess.TimeoutExpired:
-        return 124, "timed out"
+        proc = subprocess.Popen(argv, cwd=hub_update.repo_root(), stdin=subprocess.DEVNULL,  # nosec B603
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                                encoding="utf-8", errors="replace", env=env)
     except OSError as exc:
         return 126, type(exc).__name__
-    return done.returncode, (done.stdout + "\n" + done.stderr)[-4000:]
+    tail: deque[str] = deque(maxlen=200)
+
+    def _read() -> None:
+        for line in proc.stdout or ():
+            tail.append(line[:4000])
+            if live is not None and line.strip():
+                live(line.rstrip())
+
+    reader = threading.Thread(target=_read, name="hub-update-output", daemon=True)
+    reader.start()
+    try:
+        code = proc.wait(timeout)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait()
+        code = 124
+    reader.join(5)   # a grandchild that keeps the pipe open is not waited for
+    return code, "timed out" if code == 124 else "".join(tail)[-4000:]
 
 
 def _pip_environment_ready(log) -> bool:
@@ -914,13 +936,24 @@ def install_dependencies(log) -> bool:
     if not _pip_environment_ready(log):
         return False
     log("$ " + " ".join(argv))
-    code, out = _run_command(argv, PIP_TIMEOUT_S)
-    for line in out.splitlines()[-20:]:
-        if line.strip():
-            log(line)
+    code, _out = _pip(argv, log)
     if code == 0:
         _anchor_macos_venv(log)
     return code == 0
+
+
+def _pip(argv: list[str], log) -> tuple[int, str]:
+    """Run pip with its output in the log: live for the page that follows the action, and its
+    last 20 lines for the receipt."""
+    live = getattr(log, "live", None)
+    code, out = _run_command(argv, PIP_TIMEOUT_S, live) if live else _run_command(argv, PIP_TIMEOUT_S)
+    if live and code in (124, 126):
+        live(out)   # not a line the command printed: it timed out, or could not start
+    keep = getattr(log, "keep", log) if live else log
+    for line in out.splitlines()[-20:]:
+        if line.strip():
+            keep(line)
+    return code, out
 
 
 def _anchor_macos_venv(log) -> None:
@@ -936,25 +969,39 @@ def _anchor_macos_venv(log) -> None:
 
 
 class _Logger:
-    """Lines go to the ops action the HUD polls and to the receipt."""
+    """Lines go to the ops action the HUD follows and to the receipt."""
 
     def __init__(self, record: dict | None, receipt: dict):
         self.action = record
         self.receipt = receipt
 
     def __call__(self, line: str) -> None:
+        if self.live is not None:
+            self.live(line)
+        self.keep(line)
+
+    @property
+    def live(self) -> Callable[[str], None] | None:
+        """Where a line goes that only a page following the action needs, or None."""
+        return (lambda line: hub_update._log(self.action, line)) if self.action is not None else None
+
+    def keep(self, line: str) -> None:
         clean = hub_update.clean_line(line)
         logger.info("update: %s", clean)
-        if self.action is not None:
-            hub_update._log(self.action, clean)
         lines = self.receipt.setdefault("log", [])
-        if len(lines) < hub_update.MAX_LOG_LINES:
-            lines.append(clean)
+        lines.append(clean)
+        del lines[:-hub_update.MAX_LOG_LINES]   # a long log keeps how it ended
+
+
+def _logger_for(receipt: dict) -> _Logger:
+    """The log of a receipt this hub took up after a restart."""
+    return _Logger(hub_update.live(receipt.get("action_id")), receipt)
 
 
 def _backup(log, label: str) -> dict:
     from agents.core import backup
 
+    log("backing up the data before anything changes (this can take minutes)")
     made = backup.create_backup(label=label)
     name = Path(made["archive"]).name
     log(f"backup {name} created ({made.get('file_count')} files)")
@@ -976,10 +1023,7 @@ def uninstall_packages(names: list[str], log) -> bool:
     if not _pip_environment_ready(log):
         return False
     log("$ " + " ".join(argv))
-    code, out = _run_command(argv, PIP_TIMEOUT_S)
-    for line in out.splitlines()[-20:]:
-        if line.strip():
-            log(line)
+    code, _out = _pip(argv, log)
     return code == 0
 
 
@@ -1281,7 +1325,7 @@ def _hold_rollback(receipt: dict, held: str, reason: str) -> None:
         return
     receipt["rollback_held"] = held
     receipt["rollback_reason"] = reason
-    receipt.setdefault("log", []).append(f"automatic rollback held ({held}): {reason}")
+    _logger_for(receipt)(f"automatic rollback held ({held}): {reason}")
     _save_current(receipt)
     logger.error("update %s: automatic rollback held (%s): %s — %s; %s", receipt["id"], held, reason,
                  STOP_WORDS[held], _OFFLINE_WAY)
@@ -1414,6 +1458,8 @@ async def apply_approved(task: Any, orch: Any) -> dict:
                                           effect_check=effect_check,
                                           kill_switch=getattr(orch, "kill_switch", None))
         result = receipt.get("result")
+        if result is None:
+            record["crossing"] = True   # the receipt carries it into the hub that starts next
         hub_update._finish(record, "ok" if result is None else "failed", {"receipt": receipt["id"], "result": result})
         _audit(orch, approved_by, "hub.update.apply", f"update {payload['from'][:12]} → {payload['to'][:12]}: "
                f"{result or 'restarting'}", {"receipt": receipt["id"], "result": result, "task_id": task_id})
@@ -1431,6 +1477,8 @@ async def apply_approved(task: Any, orch: Any) -> dict:
         receipt = await asyncio.to_thread(_rollback_command, payload, approved_by, task_id, record,
                                           kill_switch=getattr(orch, "kill_switch", None))
         result = receipt.get("result")
+        if result is None and receipt.get("restart") == "requested":
+            record["crossing"] = True
         hub_update._finish(record, "ok" if result is None else "failed", {"receipt": receipt["id"], "result": result})
         _audit(orch, approved_by, "hub.update.rollback", f"rollback to {payload['to'][:12]}: {result or 'restarting'}",
                {"receipt": receipt["id"], "result": result, "task_id": task_id})
@@ -1512,8 +1560,7 @@ def verify_after_restart(probe=None, *, deadline: float | None = None, poll: flo
         if receipt.get("to_version") and seen.get("version") != receipt["to_version"]:
             problems.append(f"serves version {seen.get('version')}, not {receipt['to_version']}")
         if not problems:
-            receipt.setdefault("log", []).append(f"verified: ready, version {seen.get('version')}, "
-                                                 f"commit {receipt['to'][:12]}")
+            _logger_for(receipt)(f"verified: ready, version {seen.get('version')}, commit {receipt['to'][:12]}")
             logger.warning("update %s verified", receipt["id"])
             if receipt.pop("rollback_held", None):
                 receipt.pop("rollback_reason", None)
@@ -1526,7 +1573,7 @@ def verify_after_restart(probe=None, *, deadline: float | None = None, poll: flo
             _hold_rollback(receipt, held, reason)
         sleep(poll)
     logger.error("update %s failed its post-restart check: %s — rolling back", receipt["id"], reason)
-    receipt.setdefault("log", []).append(f"post-restart check failed: {reason}")
+    _logger_for(receipt)(f"post-restart check failed: {reason}")
     return _auto_rollback(receipt, reason, restart=restart)
 
 
@@ -1600,6 +1647,7 @@ def _finish_moved_back(receipt: dict, log, planned: str, halt: Callable[[], str 
     log("restart Nerva to run the previous commit")
     receipt["action_needed"] = _join_needed(receipt.get("action_needed"), "restart Nerva the way it was started")
     _save_current(receipt)
+    hub_update.left_to_owner(receipt.get("action_id"))
     return receipt
 
 
@@ -1607,7 +1655,7 @@ def _auto_rollback(receipt: dict, reason: str, *, restart: bool) -> dict:
     """Move a failed update back. The callers inside Nerva read the stops first (H084); the
     owner's offline command does not, and never restarts."""
     receipt.pop("rollback_held", None)
-    log = _Logger(None, receipt)
+    log = _logger_for(receipt)
     _phase(receipt, "rolling_back")
     receipt["rollback_reason"] = reason
     _save_current(receipt)
@@ -1690,9 +1738,19 @@ def on_boot() -> dict | None:
     """Called once by the hub's start: finish a rollback, or start the post-restart check."""
     try:
         _BOOT["commit"] = head()
+        try:
+            hub_update.resume_after_restart()
+        except Exception:  # noqa: BLE001 — a log that cannot go on never costs the update its check
+            logger.warning("the last restart's log could not be taken up", exc_info=True)
         receipt = current()
         if not receipt:
             return None
+        # H160: the page that followed the update goes on following it here
+        followed = hub_update.adopt(receipt.get("action_id"), str(receipt.get("kind")),
+                                    lines=receipt.get("log"), started_at=receipt.get("started_at"))
+        if followed is not None:
+            hub_update.note_phase(followed["id"], str(receipt.get("phase")))
+            hub_update._log(followed, f"Nerva started again from commit {str(_BOOT['commit'])[:12]}")
         if receipt.get("phase") == "rolled_back_restarting":
             result, problem = _rollback_result(receipt, _BOOT["commit"])
             extra: dict[str, Any] = {"booted_from": _BOOT["commit"]}
