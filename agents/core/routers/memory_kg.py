@@ -885,8 +885,7 @@ async def kg_write(orch, payload: dict, fields: dict, *, by: str) -> tuple[int, 
         entity, edits = await _kg_call(g.get_entity, name), _graph_edits(orch)
         kept = {}
         if ok and entity is not None and edits is not None:
-            kept["durable"] = await _kg_call(edits.record_edit, name, entity.get("type") or payload["type"],
-                                             entity.get("properties") or {})
+            kept["durable"] = await _kg_call(edits.record_edit, g, name)
         return 200, {"ok": bool(ok), "entity": entity, **kept}
     if op == "delete_entity":
         return await _kg_remove_entity(orch, g, payload["name"], by)
@@ -936,10 +935,10 @@ def _graph_edits(orch):
     return getattr(getattr(orch, "memory", None), "graph_edits", None)
 
 
-async def _deletion_kept(orch, name: str) -> dict:
+async def _deletion_kept(orch, g, name: str) -> dict:
     """``{"durable": …}``: whether *name* stays deleted after a restart."""
     edits = _graph_edits(orch)
-    return {} if edits is None else {"durable": await _kg_call(edits.record_delete, name)}
+    return {} if edits is None else {"durable": await _kg_call(edits.record_delete, g, name)}
 
 
 def _lookup(g, name: str):
@@ -1001,7 +1000,7 @@ async def _kg_remove_entity(orch, g, name: str, by: str) -> tuple[int, dict]:
                           "facts_kept": kept}) if kept else (404, {"error": "not found"})
         await _redraw(orch, ended, draw=False)
         return 200, {"ok": True, "deleted": name, "graph_deleted": False, "facts_retracted": len(ended),
-                     "facts_kept": kept, **await _deletion_kept(orch, name)}
+                     "facts_kept": kept, **await _deletion_kept(orch, g, name)}
     # H206: the timeline must stop asserting what was just deleted. The facts
     # naming the entity are closed (history before now is kept) in this same, already
     # authorised handler. Per-turn ingestion may still re-create the entity later.
@@ -1010,7 +1009,7 @@ async def _kg_remove_entity(orch, g, name: str, by: str) -> tuple[int, dict]:
     # H447: the map may hold it under another spelling too, or the name it was merged into.
     await _redraw(orch, ended, draw=False)
     return 200, {"ok": True, "deleted": name, "graph_deleted": True, "facts_retracted": len(ended),
-                 "facts_kept": kept, **await _deletion_kept(orch, name)}
+                 "facts_kept": kept, **await _deletion_kept(orch, g, name)}
 
 
 @router.post("/api/kg/relations", dependencies=[Depends(user_guard)])

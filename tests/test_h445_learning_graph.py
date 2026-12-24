@@ -177,6 +177,14 @@ def test_journey_list_names_the_same_store_it_could_not_read(brain, monkeypatch)
     assert "No learning yet" not in said                           # unread is not the same as empty
 
 
+def test_journey_list_does_not_call_notes_it_cannot_read_back_no_learning(brain):
+    (brain.tmp / "core.json").write_text("{damaged", encoding="utf-8")
+    code, out, err, _ = _cli(["journey", "list"], brain)
+    assert code == 0 and "core.json" in out + err
+    assert "No learning yet" not in out + err
+    assert _graph(brain)["drift"]
+
+
 def test_a_graph_that_does_not_answer_is_named_not_drawn_as_empty(brain, monkeypatch):
     _teach(brain)
     monkeypatch.setattr(brain.graph, "list_entities", lambda limit=100: [])

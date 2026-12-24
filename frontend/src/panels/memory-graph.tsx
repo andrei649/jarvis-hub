@@ -394,7 +394,8 @@ export function MemoryGraphExplorer() {
   const learnedCount = view.nodes.filter(n => n.learned).length;
   const listed = useMemo(() => [...view.nodes].sort((a, b) => (a.ts ?? 0) - (b.ts ?? 0) || (a.seq ?? 0) - (b.seq ?? 0)), [view]);
   /* Skills it did not learn are not memory: an install with only those is still "nothing learned yet". A store that could not be read is not an empty one. */
-  const isEmptyLive = phase === 'ready' && view.mode === 'live' && map?.missing.length === 0 && !view.nodes.some(n => n.kind === 'memory' || n.learned);
+  const unread = !!map && (map.missing.length > 0 || map.drift !== '');
+  const isEmptyLive = phase === 'ready' && view.mode === 'live' && !unread && !view.nodes.some(n => n.kind === 'memory' || n.learned);
   const noun = axis === 'known' ? 'believed' : 'true';
 
   let timelineText: string;
@@ -540,7 +541,7 @@ export function MemoryGraphExplorer() {
     {phase === 'ready' && map?.skillsClipped && !imported && <p style={{ fontSize: 'var(--n-fs-meta)', margin: '4px 0' }}>Showing the newest {500} skills. More are installed.</p>}
     {phase === 'ready' && map && !imported && map.missing.map(name => <p key={name} style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--amber)', margin: '4px 0' }}>{NOT_READ[name]}</p>)}
     {phase === 'ready' && map?.drift && !imported && <p style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--amber)', margin: '4px 0' }}>{map.drift}</p>}
-    {phase === 'ready' && listOpen && <LearnedList nodes={listed} selectedId={selectedId} when={fmt} onSelect={setSelectedId}
+    {phase === 'ready' && listOpen && <LearnedList nodes={listed} unread={unread && !imported} selectedId={selectedId} when={fmt} onSelect={setSelectedId}
       onActions={(id, from) => { const rect = from.getBoundingClientRect(); const q = relativeTo(rect.left, rect.top); openMenu(id, q.x, q.y); }} />}
 
     {selected && <div role="region" aria-label="Selected node" style={{ fontSize: 'var(--n-fs-label)', borderTop: '1px solid var(--panel-line)', paddingTop: 8, marginTop: 6 }}>

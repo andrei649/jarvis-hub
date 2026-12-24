@@ -6858,7 +6858,7 @@ def _journey_list(ns: argparse.Namespace, ctx: Context, client: HubClient, as_js
     if missing:
         ctx.say("could not be read, so not listed: " + ", ".join(_plain(name, 40) for name in missing))
     if not entries:
-        if not missing:
+        if not missing and not reply.get("drift"):
             ctx.say("No learning yet.")
         return EXIT_OK
     for item in entries:

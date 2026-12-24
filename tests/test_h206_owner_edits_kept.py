@@ -174,3 +174,45 @@ def test_an_edit_made_while_neo4j_is_unreachable_is_not_called_kept(hub, monkeyp
     monkeypatch.setattr(graph_mod.Neo4jGraph, "_check_connection", lambda self: False)
     hub.start()
     assert _edit(hub, OTHER, "Bank").json()["durable"] is False
+
+
+def test_an_edit_made_while_the_deletion_is_still_running_is_kept_as_the_map_shows_it(hub, monkeypatch):
+    _edit(hub, "Boromir", "person", {"rank": "captain"})
+    ending, again = hub.orch.bitemporal.end_entity, []
+
+    def end_entity(name, **kw):
+        again.append(_edit(hub, name, "person", {"rank": "heir"}).json())      # another window, in the middle
+        return ending(name, **kw)
+
+    monkeypatch.setattr(hub.orch.bitemporal, "end_entity", end_entity)
+    hub.client.delete("/api/kg/entities/Boromir")
+    assert again[0]["durable"] is True
+    hub.start()
+    assert hub.client.get("/api/kg/entities/Boromir").json()["entity"]["properties"] == {"rank": "heir"}
+
+
+def test_of_two_edits_at_once_the_one_on_the_map_is_the_one_kept(hub, monkeypatch):
+    from agents.core.memory import graph_edits
+
+    record, later = graph_edits.GraphEdits.record_edit, []
+
+    def overtaken(self, *args):
+        if not later:
+            later.append(True)
+            _edit(hub, "Boromir", "person", {"rank": "heir"})      # written and recorded before the first is
+        return record(self, *args)
+
+    monkeypatch.setattr(graph_edits.GraphEdits, "record_edit", overtaken)
+    _edit(hub, "Boromir", "person", {"rank": "captain"})
+    live = hub.client.get("/api/kg/entities/Boromir").json()["entity"]["properties"]
+    hub.start()
+    assert hub.client.get("/api/kg/entities/Boromir").json()["entity"]["properties"] == live == {"rank": "heir"}
+
+
+def test_one_text_no_file_encoding_holds_does_not_cost_the_edits_after_it(hub):
+    half = TestClient(web.app, raise_server_exceptions=False)
+    half.post("/api/kg/entities", content=b'{"name": "Half", "type": "thing", "properties": {"note": "\\ud83d"}}',
+              headers={"Content-Type": "application/json"})
+    assert _edit(hub, "Boromir", "person").json()["durable"] is True
+    hub.start()
+    assert "Boromir" in _names(hub)

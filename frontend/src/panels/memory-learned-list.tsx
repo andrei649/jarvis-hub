@@ -5,8 +5,8 @@ import type { GNode } from './memory-graph-layout';
 
 const KIND = { memory: 'entity', note: 'learned', skill: 'skill' } as const;
 
-export function LearnedList({ nodes, selectedId, when, onSelect, onActions }: {
-  nodes: GNode[]; selectedId: string | null; when: (seconds: number) => string;
+export function LearnedList({ nodes, unread, selectedId, when, onSelect, onActions }: {
+  nodes: GNode[]; unread: boolean; selectedId: string | null; when: (seconds: number) => string;
   onSelect: (id: string) => void; onActions: (id: string, from: Element) => void;
 }) {
   const dated = nodes.filter(n => n.ts !== null);
@@ -24,6 +24,6 @@ export function LearnedList({ nodes, selectedId, when, onSelect, onActions }: {
     {undated.length > 0 && <>
       <p style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', margin: '6px 0 2px' }}>No date is known for these: entities written directly and skills it did not learn.</p>
       <ul style={{ listStyle: 'none', margin: 0, padding: 0 }}>{undated.map(row)}</ul></>}
-    {nodes.length === 0 && <p style={{ margin: 0 }}>Nothing learned yet.</p>}
+    {nodes.length === 0 && <p style={{ margin: 0 }}>{unread ? 'Nothing to list: not everything could be read.' : 'Nothing learned yet.'}</p>}
   </div>;
 }

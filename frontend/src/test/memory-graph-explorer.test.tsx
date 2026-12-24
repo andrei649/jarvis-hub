@@ -1026,6 +1026,16 @@ describe('what it learned on the map (H445)', () => {
     expect(await screen.findByText(/knowledge graph could not be read/)).toBeTruthy();
     expect(screen.getByText(/stored facts could not be read/)).toBeTruthy();
     expect(screen.queryByText('Nothing learned yet')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Oldest to newest' }));
+    expect(screen.queryByText(/Nothing learned yet/)).toBeNull();
+  });
+
+  it('does not call the memory empty when a file of notes could not be read back', async () => {
+    vi.mocked(api.loadMemoryMap).mockResolvedValue(map({ entities: [], relations: [], skills: [], drift: 'core.json (memory) it is not valid JSON' }));
+    render(<MemoryGraphExplorer />);
+    expect(await screen.findByText(/core\.json \(memory\) it is not valid JSON/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Oldest to newest' }));
+    expect(screen.queryByText(/Nothing learned yet/)).toBeNull();
   });
 
   it('leaves the facts it keeps out of a map code', async () => {

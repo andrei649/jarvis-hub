@@ -19,6 +19,7 @@ made there is not recorded, because it would never reach the server it was meant
 
 from __future__ import annotations
 
+import json
 import logging
 from pathlib import Path
 
@@ -33,6 +34,14 @@ FILE = ("cognition", "graph_edits.json")
 
 #: Who keeps an edited entity: this file, the graph's own storage, or nobody.
 NATIVE, BACKEND, STAND_IN = "native", "backend", "stand_in"
+
+
+def _row(graph, name: str) -> dict | None:
+    """*name* as *graph* holds it now, in the form kept here; ``None`` when it does not."""
+    entity = graph.get_entity(name)
+    if entity is None:
+        return None
+    return {"type": entity.get("type") or "unknown", "properties": dict(entity.get("properties") or {})}
 
 
 class GraphEdits(JsonStore):
@@ -76,22 +85,39 @@ class GraphEdits(JsonStore):
             graph.replace_entity(name, entity_type, properties)
         return len(rows)
 
-    def record_edit(self, name: str, entity_type: str, properties: dict) -> bool:
-        """Remember an edit the graph accepted. ``True`` when it will survive a restart."""
+    def record_edit(self, graph, name: str) -> bool:
+        """Remember an edit *graph* accepted. ``True`` when it will survive a restart.
+
+        What is kept is *name* as the graph holds it now, read under the lock: of two edits
+        made at once the later one on the map is the one written down, whichever comes here last."""
         if self.mode != NATIVE:
             return self.mode == BACKEND
         with self._lock:
+            row = _row(graph, name)
+            if row is None:                 # deleted meanwhile: there is nothing to bring back
+                self._entities.pop(name, None)
+                return self._saved()
+            try:
+                json.dumps({name: row}, ensure_ascii=False).encode("utf-8")
+            except (TypeError, ValueError):
+                # Half a character (a lone surrogate) cannot be in the file. Kept here it would
+                # stop every later change from being written down too.
+                return False
             # A deleted starter made again stays in ``deleted``: its old relations must not
             # return with the seed. The entity itself is put back from here.
-            self._entities[name] = {"type": entity_type, "properties": dict(properties)}
+            self._entities[name] = row
             return self._saved()
 
-    def record_delete(self, name: str) -> bool:
+    def record_delete(self, graph, name: str) -> bool:
         """Remember a deletion. ``True`` when the entity stays gone after a restart."""
         if self.mode == STAND_IN:
             return False
         with self._lock:
-            known = self._entities.pop(name, None) is not None
+            row = self._entities.get(name)
+            # Still on the map exactly as kept here: made again while this deletion was running.
+            known = row is not None and row != _row(graph, name)
+            if known:
+                del self._entities[name]
             if name in starter_names() and name not in self._deleted:
                 self._deleted.add(name)
                 known = True
