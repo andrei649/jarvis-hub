@@ -267,6 +267,9 @@ MODULES_NAMING_THE_CLASS = {
     "agents/core/project_context.py":
         "loader: AGENTS.md, CLAUDE.md, .cursorrules, .cursor/rules/*.mdc (_detect)",
     "agents/core/file_tools.py": "the class itself, for the write side; reads no body",
+    "agents/core/observability/local_live_reality.py":
+        "copies the shipped SOUL.md and IDENTITY.md into the live case's temporary folder, where agent.py "
+        "loads them through its scan",
     "agents/core/orchestrator.py": "writes a stub SOUL.md for a promoted bench agent; agent.py loads it",
     "agents/core/paused_clone.py":
         "a copy of a profile for trying schedules (SW-05): finds the agents by their SOUL.md and rewrites "

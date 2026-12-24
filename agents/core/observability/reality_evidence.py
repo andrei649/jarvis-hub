@@ -225,13 +225,13 @@ async def _run_and_record(args) -> dict:
     )
 
 
-async def _run_local_live(args, ledger: RealityEvidenceLedger) -> dict:
+async def _run_local_live(args, ledger: RealityEvidenceLedger, live: bool) -> dict:
     from agents.core.observability.local_live_reality import (
         CHROME_CASE,
         MODEL_CASE,
         local_live_cases,
     )
-    from agents.core.observability.reality_harness import reality_enabled, run_reality
+    from agents.core.observability.reality_harness import run_reality
 
     named = {"JARVIS_LM_STUDIO_URL": args.lm_studio_url, "JARVIS_OLLAMA_URL": args.ollama_url,
              "model": args.model}
@@ -239,10 +239,10 @@ async def _run_local_live(args, ledger: RealityEvidenceLedger) -> dict:
     cases = [case for case in local_live_cases({key: value for key, value in named.items() if value})
              if case.name in wanted]
     started = _now_iso()
-    run = await run_reality(cases, promote=False)
+    run = await run_reality(cases, promote=False, live=live)
     return ledger.record_run(
         run, cases, revision=args.revision, runner_id=args.runner_id, lane=args.lane,
-        started_at=started, live_enabled=reality_enabled())
+        started_at=started, live_enabled=live)
 
 
 def _record_refusal(args) -> str:
@@ -285,7 +285,9 @@ def _keep_record(args, record: dict) -> list[str]:
 def _local_live_main(args) -> int:
     """``--local-live``: see the module text. Asking for it is the opt-in, unless the owner
     switched the harness off by hand."""
+    from agents.core.env_config import env_str
     from agents.core.observability.local_live_reality import hub_data_roots, inside
+    from agents.core.observability.reality_harness import reality_enabled
 
     try:
         roots = hub_data_roots()
@@ -301,16 +303,9 @@ def _local_live_main(args) -> int:
     if refused:
         print(f"nothing was run: {refused}")
         return 2
-    name = "JARVIS_REALITY_HARNESS"
-    asked = not os.environ.get(name, "").strip()
-    if asked:
-        os.environ[name] = "1"
-    try:
-        with tempfile.TemporaryDirectory(prefix="nerva-reality-run-", ignore_cleanup_errors=True) as unkept:
-            record = asyncio.run(_run_local_live(args, RealityEvidenceLedger(Path(unkept))))
-    finally:
-        if asked:
-            os.environ.pop(name, None)
+    live = reality_enabled() if env_str("JARVIS_REALITY_HARNESS").strip() else True
+    with tempfile.TemporaryDirectory(prefix="nerva-reality-run-", ignore_cleanup_errors=True) as unkept:
+        record = asyncio.run(_run_local_live(args, RealityEvidenceLedger(Path(unkept)), live))
     codes = set()
     for row in record["cases"]:
         if row["skipped"]:

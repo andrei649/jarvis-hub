@@ -482,6 +482,21 @@ async def test_a_model_address_off_this_machine_is_refused_before_anything_is_se
         assert item["passed"] is False
         assert item["metadata"]["reason"] == "owner_live_model_address_not_loopback"
         assert "is not an http address of this computer" in item["detail"]
+    # Under the preferred spelling too: another machine is refused, not replaced by the usual port.
+    monkeypatch.delenv("JARVIS_LM_STUDIO_URL")
+    monkeypatch.setenv("NERVA_LM_STUDIO_URL", "http://192.0.2.7:1234")
+    out = await run_reality([_live("local-model-live")])
+    assert out["results"][0]["detail"].startswith(
+        "not exercised on this host: NERVA_LM_STUDIO_URL is not an http address of this computer")
+
+
+def test_a_blank_model_address_means_the_usual_port_as_in_the_hub(monkeypatch):
+    from agents.core.observability.local_live_reality import _model_environment
+
+    for name in ("JARVIS_LM_STUDIO_URL", "JARVIS_OLLAMA_URL"):
+        monkeypatch.setenv(name, " ")
+    assert _model_environment({}) == {"JARVIS_LM_STUDIO_URL": "http://localhost:1234",
+                                      "JARVIS_OLLAMA_URL": "http://localhost:11434"}
 
 
 async def test_a_local_model_that_fails_to_answer_is_a_failure_and_is_not_excused(monkeypatch):

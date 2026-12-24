@@ -437,8 +437,9 @@ def test_the_command_says_not_exercised_and_does_not_exit_green_without_a_server
     assert daily_hub[1] == set()
 
 
-def test_a_harness_switched_off_by_hand_skips_the_command_too(daily_hub, monkeypatch, capsys):
-    monkeypatch.setenv("JARVIS_REALITY_HARNESS", "0")
+@pytest.mark.parametrize("name", ["JARVIS_REALITY_HARNESS", "NERVA_REALITY_HARNESS"])
+def test_a_harness_switched_off_by_hand_skips_the_command_too(daily_hub, monkeypatch, capsys, name):
+    monkeypatch.setenv(name, "0")
     with fake_local_model() as server:
         code = main(["--local-live", "model", "--lm-studio-url", server.url])
     assert code == 2 and "skipped" in capsys.readouterr().out and server.requests == []

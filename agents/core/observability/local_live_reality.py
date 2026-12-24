@@ -218,14 +218,15 @@ def _run_child(case: str, seconds: float, extra: Mapping[str, str], model: str =
 
 def _model_environment(overrides: Mapping[str, str]) -> dict[str, str]:
     """The two model server addresses for the child. ValueError names one that is not here."""
+    from agents.core.env_alias import preferred_name
+    from agents.core.env_config import env_str
     from agents.core.llm.model_roles import public_local_origin
 
     env = {}
     for name, default in _ADDRESSES:
-        value = (overrides.get(name) or os.environ.get(name) or default).strip()
-        origin = public_local_origin(value)
+        origin = public_local_origin((overrides.get(name) or env_str(name).strip() or default).strip())
         if not origin:
-            raise ValueError(f"NERVA_{name.removeprefix('JARVIS_')}")
+            raise ValueError(preferred_name(name))
         env[name] = origin
     return env
 

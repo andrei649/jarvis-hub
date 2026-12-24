@@ -79,15 +79,17 @@ def reality_coverage_gaps(records: list, cases: list[RealityCase]) -> dict[str, 
 
 
 async def run_reality(
-    cases: list[RealityCase], *, promote: bool = True, now: str | None = None
+    cases: list[RealityCase], *, promote: bool = True, now: str | None = None, live: bool | None = None
 ) -> dict:
-    """Run *cases*, skipping live cases unless enabled. On a pass, promote the capability
+    """Run *cases*, skipping live cases unless enabled. *live* decides that for this run alone;
+    left out, ``JARVIS_REALITY_HARNESS`` does. On a pass, promote the capability
     to VERIFIED in the registry (unless ``promote=False``). Never raises — a probe that
     throws is a failed contract, not a crashed harness."""
     ts = now or _now_iso()
+    live = reality_enabled() if live is None else live
     results, promoted = [], []
     for case in cases:
-        if case.live and not reality_enabled():
+        if case.live and not live:
             results.append(
                 {
                     "capability_id": case.capability_id,

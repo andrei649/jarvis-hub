@@ -4052,6 +4052,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/security/advisories/ack": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Advisory Ack
+         * @description H500: stop the start-up warning for one known-compromised release, in one place. The
+         *     posture keeps listing it while it is there.
+         */
+        post: operations["advisory_ack_api_security_advisories_ack_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/security/credential-shares": {
         parameters: {
             query?: never;
@@ -20763,6 +20784,28 @@ export interface components {
              */
             acknowledge_training: boolean;
         };
+        /**
+         * AdvisoryAck
+         * @description H500: one row of the posture's ``advisories.hits``, as it was shown.
+         */
+        AdvisoryAck: {
+            /** Id */
+            id: string;
+            /** Package */
+            package: string;
+            /** Version */
+            version: string;
+            /**
+             * Surface
+             * @enum {string}
+             */
+            surface: "installed" | "mcp" | "extension";
+            /**
+             * Origin
+             * @default
+             */
+            origin: string;
+        };
         /** AgentCreateBody */
         AgentCreateBody: {
             /** Name */
@@ -32827,6 +32870,39 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["DataHandlingAck"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    advisory_ack_api_security_advisories_ack_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AdvisoryAck"];
             };
         };
         responses: {
