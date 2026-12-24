@@ -21,6 +21,8 @@ import time
 from typing import Any
 
 from agents.core.env_config import names_secret
+from agents.core.mcp.declared_env import MANAGED, why_held
+from agents.core.mcp.declared_env import REASON as HELD
 from agents.core.mcp.http_transport import (
     HTTP_CLIENT_FLAG,
     TRANSPORT_STDIO,
@@ -43,6 +45,8 @@ _WORDS: dict[str, tuple[str, str, str]] = {
     "refresh_failed": (AUTH, "The sign-in could not be renewed.", "Try again; if it stays, sign in again."),
     "token_origin_mismatch": (AUTH, "The stored sign-in belongs to another address, so it was not sent.", _SIGN_IN),
     "secret_missing": (AUTH, "A key this server needs is not set.", "Edit the server and type the key."),
+    "env_not_delivered": (CONFIGURATION, "It was not started: its saved entry declares variables that would not "
+                          "reach it.", "Edit the server and type each one as a key, or remove it there."),
     "unsafe_command": (CONFIGURATION, "The command line holds a shell character or cannot be read.",
                        "Edit the command: a program and its arguments, no pipes or redirects. Put a path with a space or "
                        "an apostrophe in double quotes."),
@@ -138,13 +142,22 @@ def _words(code: str) -> tuple[str, str, str] | None:
     return _WORDS.get(head)
 
 
-def explain(reason: str | None, detail: str | None = None, *, unset: list[str] | None = None) -> dict | None:
+def explain(reason: str | None, detail: str | None = None, *, unset: list[str] | None = None,
+            held: list[dict[str, str]] | None = None) -> dict | None:
     """The failure *reason* (with the *detail* under it) as ``class``, ``message`` and ``fix``.
     The detail decides when the reason only says that a handshake or a listing failed.
     *unset* names this server's secrets that hold no value: a program that quits at once
-    without them is missing its key, not its command."""
+    without them is missing its key, not its command. *held* names the variables its saved
+    entry declares and why each did not reach it (H502)."""
     if not reason:
         return None
+    if held and reason == HELD:
+        shown = "; ".join(f"{row['name']}: {row['why']}" for row in held[:MAX_HELD_SHOWN])
+        more = f"; and {len(held) - MAX_HELD_SHOWN} more" if len(held) > MAX_HELD_SHOWN else ""
+        kind, message, fix = _WORDS[reason]
+        if any(row["why"] == MANAGED for row in held):
+            fix = _MANAGED_FIX
+        return {"class": kind, "reason": reason, "message": f"{message} {shown}{more}.", "fix": fix}
     if detail and detail.startswith("exited") and unset:
         found = (AUTH, "The program ended at once, and a key it needs is not set.",
                  "Edit the server and type: " + ", ".join(unset))
@@ -153,6 +166,12 @@ def explain(reason: str | None, detail: str | None = None, *, unset: list[str] |
             OUTAGE, "The server could not be connected.", _WAIT)
     return {"class": found[0], "reason": reason, **({"detail": detail} if detail else {}),
             "message": found[1], "fix": found[2]}
+
+
+#: H502 — the variables of one failure named in its message; the rest are counted.
+MAX_HELD_SHOWN = 5
+_MANAGED_FIX = ("Have the administrator take it out of the managed configuration and put it in the hub's own "
+                "environment, with its name in NERVA_MCP_STDIO_ALLOWED_ENV.")
 
 
 def unset_secrets(srv: Any) -> list[str]:
@@ -170,7 +189,7 @@ def failure_of(srv: Any) -> dict | None:
         return None
     detail = getattr(health, "detail", None)
     unset = unset_secrets(srv) if (detail or "").startswith("exited") else None
-    return explain(health.last_error, detail, unset=unset)
+    return explain(health.last_error, detail, unset=unset, held=why_held(srv))
 
 
 def last_failure(srv: Any) -> dict | None:
@@ -269,7 +288,8 @@ async def probe(srv: Any, *, stop: str | None = None, host: Any = None) -> dict 
             "tools": [{"name": t.name, "description": t.description[:300], "read_only": t.read_only,
                        "offered": srv.tool_visible(t.name) and not t.findings,
                        "findings": list(t.findings)} for t in srv.tools],
-            "failure": None if ok else explain(reason or "connect_failed", srv.failure_detail, unset=unset),
+            "failure": None if ok else explain(reason or "connect_failed", srv.failure_detail, unset=unset,
+                                               held=why_held(srv)),
             "output": [] if ok else output_tail(srv),
         }
     finally:

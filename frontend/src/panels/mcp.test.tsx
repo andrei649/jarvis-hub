@@ -615,6 +615,22 @@ describe('managing one MCP server', () => {
     expect(screen.queryByRole('region', { name: 'edit remote' })).toBeNull();
   });
 
+  it('names a variable the saved entry declares and takes it out when the owner says so', async () => {
+    const why = 'that variable may not be set for a server';
+    const local = { ...ROW, name: 'forge', transport: 'stdio', url: null, command: 'forge-mcp', auth: 'none', key_header: null,
+      secrets: [{ name: 'FORGE_TOKEN', set: true }], health: { connected: false },
+      undelivered_env: [{ name: 'LD_PRELOAD', why }],
+      failure: { class: 'configuration', reason: 'env_not_delivered', message: `It was not started. LD_PRELOAD: ${why}.`, fix: 'Edit the server.' } };
+    const calls = withRow(local, (url, method) => method === 'PATCH' && { status: 200, body: { ok: true, message: "'forge' saved" } });
+    render(<McpPanel />);
+    expect(await screen.findByText(/LD_PRELOAD: that variable may not be set/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'edit forge' }));
+    const form = within(screen.getByRole('region', { name: 'edit forge' }));
+    fireEvent.click(form.getByLabelText(`remove LD_PRELOAD from the saved entry (${why})`));
+    fireEvent.click(form.getByRole('button', { name: 'save' }));
+    await waitFor(() => expect(sent(calls, 'PATCH', '/forge')?.body).toEqual({ secrets: { LD_PRELOAD: null }, revision: 'rev-1' }));
+  });
+
   it('warns that another address ends the sign-in and keeps the key only when asked', async () => {
     const calls = withRow(ROW, (url, method) => method === 'PATCH' && { status: 409, body: { error: 'changed_elsewhere', message: 'this server changed since you opened it; read it again' } });
     render(<McpPanel />);

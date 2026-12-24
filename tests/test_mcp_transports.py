@@ -533,14 +533,10 @@ async def test_owner_named_env_passthrough_reaches_the_real_subprocess(monkeypat
 
 
 def test_per_server_env_has_no_owner_reachable_config_surface():
-    """The counterpart pin for defect 1: the docs may only call the per-server ``env``
-    block an in-process facility, because that is all it is. If a future change gives it
-    a real surface (POST body + ``to_config`` + ``load_from_config``), this test goes red
-    and the CHANGELOG / FLAGS.md wording that says "not a remedy you can reach" must be
-    updated with it — extend this assertion in place, do not drop it.
-
-    H270 — the route names the field to refuse it aloud (``env_not_accepted``), never to use it:
-    a variable for a server is one of its ``secrets``.
+    """A plain ``env`` block is never handed over from the configuration: the route names
+    the field to refuse it aloud (``env_not_accepted``, H270), because a variable for a
+    server is one of its ``secrets``, and an entry that carries one anyway is moved to the
+    store or refused (``test_h502_declared_env.py``), never dropped.
     """
     from agents.core.routers import mcp as routes
 
@@ -554,6 +550,8 @@ def test_per_server_env_has_no_owner_reachable_config_surface():
     reloaded = MCPManager()
     reloaded.load_from_config([dict(exported, env={"K": "v"})])
     assert reloaded.servers["s"].env == {}
+    # H502: kept as declared, and the server is not started without it.
+    assert reloaded.servers["s"].declared_env == {"K": "v"} and reloaded.to_config()[0]["env"] == {"K": "v"}
 
 
 async def test_stdio_env_withheld_count_counts_host_values_not_names(monkeypatch, caplog):

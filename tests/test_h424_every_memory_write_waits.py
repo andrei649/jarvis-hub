@@ -1082,6 +1082,7 @@ NOT_MEMORY = {
     "agents/core/llm/egress.py: EGRESS_MONITOR",
     "agents/core/llm/providers/install_service.py: selection_guards",
     "agents/core/mcp/client.py: process_guard",
+    "agents/core/mcp/declared_env.py: audit",                             # the intent log
     "agents/core/media_gen.py: self._catalog",
     "agents/core/memory_tool.py: TOOL_EVENTS",
     "agents/core/memory_tool.py: audit",

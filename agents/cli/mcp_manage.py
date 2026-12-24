@@ -150,7 +150,7 @@ def show_failure(out, failure, output=()) -> None:
     if not isinstance(failure, dict):
         out.write("  failed; the hub gave no reason\n")
         return
-    out.write(f"  {_clean(failure.get('class'), 20)}: {_clean(failure.get('message'))}\n")
+    out.write(f"  {_clean(failure.get('class'), 20)}: {_clean(failure.get('message'), 900)}\n")
     out.write(f"  to do: {_clean(failure.get('fix'))}\n")
     detail = failure.get("detail") or failure.get("reason")
     out.write(f"  reason: {_clean(detail, 200)}\n")

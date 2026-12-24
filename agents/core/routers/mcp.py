@@ -167,6 +167,9 @@ async def admin_mcp_list():
             # and the launch shapes that refuse this server's spawn.
             "quarantined_tools": _safe_call(getattr(srv, "quarantined_tools", None)) or [],
             "config_findings": _safe_call(getattr(srv, "config_findings", None)) or [],
+            # H502 — variables the saved entry declares in the clear that keep it from starting:
+            # the name and why, never the value.
+            "undelivered_env": _safe_call(lambda s=srv: _undelivered(s)) or [],
             # H547 / H556 — the operational keys in force (timeouts, keepalive, recycling,
             # parallel calls, CA bundle and client-certificate paths; never a secret).
             "options": _safe_call(lambda s=srv: dict(s.options)) or {},
@@ -469,8 +472,8 @@ def _checked_server(req, held=None):
     from core.mcp.host_requests import SAMPLING_MODES, normalize_sampling_mode
     from core.mcp.http_transport import normalize_transport, validate_mcp_url
 
-    from agents.core.mcp import manage
-    from agents.core.mcp.catalog import NAME_RE
+    from agents.core.mcp import declared_env, manage
+    from agents.core.mcp.catalog import NAME_RE, secret_refs
 
     if getattr(req, "env", None):
         raise _ConfigRefused("env_not_accepted", "a variable for the server goes under secrets, by name; "
@@ -520,12 +523,21 @@ def _checked_server(req, held=None):
     if bad_option:
         raise _ConfigRefused("invalid_option", option=bad_option.split(":", 1)[-1])
     same_kind = held is not None and held.transport == transport
+    # H502: a variable the saved entry declares in the clear is answered by typing it as a key
+    # or removing it, under the same name; what is not answered keeps the server down.
+    declared = getattr(held, "declared_env", None) if same_kind else None
+    secrets = dict(getattr(req, "secrets", None) or {})
+    if declared is not None:
+        waiting = set(declared_env.names(declared))
+        declared = declared_env.without(declared, waiting.intersection(secrets))
+        known = {*held.secret_env, *secret_refs(held.secret_headers), *secret_refs(held.oauth)}
+        secrets = {n: v for n, v in secrets.items() if v is not None or n not in waiting - known}
     # The client of a sign-in the server no longer uses goes with it.
     keeps_pins = same_kind and getattr(req, "oauth", None) is None and (auth or "none") in (held.auth, "oauth")
     pins = oauth_pins or (dict(held.oauth) if keeps_pins else {})
     try:
         secret_env, secret_headers, values, dropped = manage.secret_plan(
-            transport, auth, getattr(req, "secrets", None), getattr(req, "key_header", None),
+            transport, auth, secrets, getattr(req, "key_header", None),
             env_names=held.secret_env if same_kind else None,
             headers=held.secret_headers if same_kind else None, oauth=pins)
     except manage.SecretPlanError as exc:
@@ -562,7 +574,10 @@ def _checked_server(req, held=None):
         accepted_definitions=dict(held.accepted_definitions) if held is not None else None,
         tools_selected=held.tools_selected if held is not None else None,
         imported=getattr(held, "imported", "") if held is not None else "",
+        declared=declared,
     )
+    if declared is not None:
+        srv.declared_why = dict(getattr(held, "declared_why", None) or {})
     refused = srv.config_findings()
     if refused:
         # H555: a launch shape the validator refuses is never saved (and never spawned).
@@ -812,7 +827,8 @@ def _connect_failure(srv) -> Optional[dict]:
     from agents.core.mcp import manage
 
     unset = manage.unset_secrets(srv)
-    return manage.explain(srv.last_error or "connect_failed", srv.failure_detail, unset=unset)
+    return manage.explain(srv.last_error or "connect_failed", srv.failure_detail, unset=unset,
+                          held=manage.why_held(srv))
 
 
 def _failure_row(srv) -> Optional[dict]:
@@ -825,6 +841,12 @@ def _last_failure_row(srv) -> Optional[dict]:
     from agents.core.mcp import manage
 
     return manage.last_failure(srv)
+
+
+def _undelivered(srv) -> list[dict]:
+    from agents.core.mcp.declared_env import why_held
+
+    return why_held(srv)
 
 
 def _key_header(srv) -> Optional[str]:

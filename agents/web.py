@@ -3526,8 +3526,9 @@ def _load_mcp_config():
     """Load MCP servers configuration from settings DB."""
     from copy import deepcopy
 
-    from agents.core.settings_db import get_category
+    from agents.core.settings_db import get_category, put_category
     from agents.core import load_set, safe_mode
+    from agents.core.mcp import declared_env
 
     manager = orch.mcp
     lists = load_set.declared("mcp")
@@ -3558,7 +3559,13 @@ def _load_mcp_config():
                     safe_mode.note("mcp_servers")
                     logger.warning("Safe mode: %d saved MCP servers not loaded", len(item["value"]))
                 return
-            rows = [row for row in (item["value"] or []) if isinstance(row, dict)]
+            # H502: a variable an entry declares in the clear is moved to the encrypted store
+            # before any server is loaded, or its server says why it was not started.
+            settled, undelivered = declared_env.settle(
+                item["value"] if isinstance(item["value"], list) else [],
+                save=lambda done: put_category("mcp", {"servers": done}),
+                audit=getattr(orch, "intent_log", None))
+            rows = [row for row in settled if isinstance(row, dict)]
             load_set.begin("mcp")
             kept = [row for row in rows if load_set.permits("mcp", str(row.get("name") or ""), lists=lists)]
             _MCP_HELD[:] = [row for row in rows if row not in kept]
@@ -3566,6 +3573,9 @@ def _load_mcp_config():
                 load_set.note_skipped("mcp", str(row.get("name") or ""))
             load_set.finish("mcp", {str(row.get("name") or "") for row in rows}, lists=lists)
             orch.mcp.load_from_config(kept)
+            for name, why in undelivered.items():
+                if name in orch.mcp.servers:
+                    orch.mcp.servers[name].declared_why = why
             logger.info(f"Loaded {len(kept)} MCP servers from settings ({len(_MCP_HELD)} switched off)")
             return
     logger.info("No MCP servers configured in settings")

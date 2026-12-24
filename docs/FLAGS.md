@@ -751,20 +751,21 @@ the default; `JARVIS_MCP_STDIO_ALLOWED_ENV` is the narrow remedy, `=0` the blunt
   boundary needs the still-unshipped command screener plus process isolation (separate
   UID, namespace or container).
 
-  **If a server of yours broke on the upgrade**, set `JARVIS_MCP_STDIO_ALLOWED_ENV`
-  (below). Do **not** reach for the per-server `env` block: it wins over the baseline,
-  but it has no owner-facing surface — `POST /api/admin/mcp` has no `env` field,
-  `MCPManager.to_config()` does not persist one and `load_from_config()` does not read
-  one, so it is settable only from in-process Python (first-party callers such as
-  `agents/core/mcp/worldview_write.py`) and does not survive a restart.
+  **If a server of yours broke on the upgrade**, give that server the variable it needs:
+  `nerva mcp edit <server> --secret GITHUB_TOKEN`, or the server's form on the MCP page.
+  Only that server is started with it, and its value is kept in the encrypted store.
+  An `env` block written into the saved entry is moved there at the hub's next start, or
+  the server is not started and says which variable and why
+  ([MCP catalog and servers](MCP_CATALOG.md)). `JARVIS_MCP_STDIO_ALLOWED_ENV` (below) is for a variable every
+  local server should get.
   `JARVIS_MCP_STDIO_ENV_BASELINE=0` restores the historical full inherit wholesale, for
   every stdio server on the box at once — the last resort, not the first.
 - **`JARVIS_MCP_STDIO_ALLOWED_ENV`** (`agents/core/mcp/client.py`
   `STDIO_ENV_ALLOW_FLAG`, `stdio_env_extra_allowed`) — **empty by default.** A
   comma-separated list of host variable **names** stdio MCP servers may keep inheriting
-  on top of the allow-list, e.g. `JARVIS_MCP_STDIO_ALLOWED_ENV=GITHUB_TOKEN`. This is
-  the owner-reachable remedy for the H502 flip: it names the one credential a server
-  legitimately needs instead of surrendering the whole environment. A name listed here
+  on top of the allow-list, e.g. `JARVIS_MCP_STDIO_ALLOWED_ENV=GITHUB_TOKEN`. It names
+  the one credential the servers legitimately need instead of surrendering the whole
+  environment. A name listed here
   is passed through **even when it looks like a credential** — naming one is the point.
   Host-wide, not per-server: every stdio MCP server the hub spawns sees every name on
   the list, so keep it to the minimum. Names are matched case-insensitively; names not

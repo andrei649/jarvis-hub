@@ -131,6 +131,9 @@ export function ServerForm({ server, onDone, onReview, onCancel }: { server?: an
   const set = (part: Partial<Draft>) => { setD({ ...d, ...part }); setTested(null); };
   const id = (field: string) => `mcp-form-${server?.name || 'new'}-${field}`;
   const held: string[] = (server?.secrets || []).filter((x: any) => x.set).map((x: any) => x.name);
+  // H502: variables the saved entry declares that keep the server from starting; the owner types
+  // each as a key above, or takes it out here.
+  const undelivered: { name: string; why: string }[] = (server?.undelivered_env || []).filter((v: any) => !held.includes(v.name));
   const moved = !!server && (d.remote !== (server.transport === 'streamable-http')
     || (d.remote ? origin(d.url.trim()) !== origin(server.url || '') : d.command.trim() !== (server.command || '')));
   const body = bodyOf(d, server);
@@ -197,6 +200,13 @@ export function ServerForm({ server, onDone, onReview, onCancel }: { server?: an
           </label>
         ))}
       </>}
+      {undelivered.map((v) => (
+        <label key={v.name} style={{ ...META, display: 'flex', gap: 6, marginTop: 4, overflowWrap: 'anywhere' }}>
+          <input type="checkbox" checked={d.removed.includes(v.name)}
+            onChange={(ev) => set({ removed: ev.target.checked ? [...d.removed, v.name] : d.removed.filter((n) => n !== v.name) })} />
+          <span>remove {v.name} from the saved entry ({v.why})</span>
+        </label>
+      ))}
       {field('trust', 'Trust', (
         <select id={id('trust')} value={d.trust} onChange={(ev) => set({ trust: ev.target.value })} style={inpS}>
           <option value="read-only">read-only tools</option><option value="full">all tools (changes ask for approval)</option>

@@ -39,10 +39,11 @@ The drop is announced once per connect at INFO as a COUNT, so a server that brea
 because it relied on an inherited credential is diagnosable. The owner's narrow
 remedy is ``JARVIS_MCP_STDIO_ALLOWED_ENV`` (see :func:`stdio_env_extra_allowed`):
 a comma-separated list of host variable names stdio MCP servers may keep
-inheriting. The per-server ``env`` block also wins over the baseline, but it has no
-owner-facing configuration surface today — it is settable only in-process and is
-not persisted (see :meth:`MCPManager.to_config`), so only in-process callers can supply it. ``JARVIS_MCP_STDIO_ENV_BASELINE=0`` is the
-blunt escape hatch back to the historical full-inherit behaviour, for every server
+inheriting. A variable for one server only is one of that server's keys (the MCP page,
+``nerva mcp add/edit --secret NAME``): it wins over the baseline, and its value is kept in the
+encrypted store. An ``env`` block written into the saved entry is moved there at the next start,
+or refused before the server is started (:mod:`agents.core.mcp.declared_env`); it is never left
+out in silence. ``JARVIS_MCP_STDIO_ENV_BASELINE=0`` is the blunt escape hatch back to the historical full-inherit behaviour, for every server
 on the box at once.
 """
 
@@ -60,6 +61,7 @@ import time
 from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager, nullcontext, suppress
 from contextvars import ContextVar
+from copy import deepcopy
 from pathlib import Path
 from typing import Any
 
@@ -72,7 +74,7 @@ from agents.core.automation_contracts import (
 )
 from agents.core.env_alias import canonical
 from agents.core.env_config import env_flag, env_list, in_use, process_env, resolve_spellings
-from agents.core.mcp import process_guard, protocol
+from agents.core.mcp import declared_env, process_guard, protocol
 from agents.core.mcp.guard import config_findings, definition_digest, inspect_tool, split_command
 from agents.core.mcp.host_requests import (
     ElicitationConfig,
@@ -402,11 +404,10 @@ def stdio_env_baseline_enabled() -> bool:
     binary, and handing it ``os.environ`` handed it every provider key on the box.
 
     Two escape hatches, deliberately unequal. ``JARVIS_MCP_STDIO_ALLOWED_ENV`` names
-    the individual host variables that may keep flowing and is the one to reach for.
+    the individual host variables that may keep flowing to every server. A variable one
+    server alone needs is one of that server's keys (``nerva mcp edit NAME --secret VAR``).
     ``JARVIS_MCP_STDIO_ENV_BASELINE=0`` turns the baseline off for every stdio server
-    at once and is the blunt last resort. (The per-server ``env`` block also wins over
-    the baseline, but it is in-process only — it has no admin-API or config surface,
-    so it is not a remedy an owner can reach.)
+    at once and is the blunt last resort.
     """
     return env_flag(STDIO_ENV_BASELINE_FLAG, True)
 
@@ -615,7 +616,7 @@ def _permanent_refusal(reason: str | None) -> bool:
     text = str(reason or "")
     return text in {"unsafe_command", "missing_command", "oauth_required", "secret_missing",
                     "unauthorized", "access_denied", "reauth_required",
-                    "token_origin_mismatch", RAW_REFUSED, child_network.NOT_HELD} or text.startswith(
+                    "token_origin_mismatch", declared_env.REASON, RAW_REFUSED, child_network.NOT_HELD} or text.startswith(
         ("unsupported_transport", "transport_disabled", "config_refused", "tls_config"))
 
 
@@ -816,6 +817,7 @@ class MCPServer:
         options: dict | None = None,
         grant_id: str | None = None,
         imported: str | None = None,
+        declared: Any = None,
     ):
         """
         ``transport`` is normalised (``"HTTP"`` → ``streamable-http``); an unknown
@@ -863,6 +865,10 @@ class MCPServer:
         self.url = url
         self.cwd = cwd
         self.env = dict(env or {})
+        #: H502 — variables the saved entry declares and the hub did not move to its store. While
+        #: there are any the server is not started; they are saved back as they were.
+        self.declared_env: Any = declared
+        self.declared_why: dict[str, str] = {}
         self.headers = dict(headers or {})
         #: G9 — how this server authenticates (``none`` / ``oauth`` / ``api_key``), the names
         #: of its secrets in the encrypted store (``mcp.secret.<server>.<NAME>``: values are
@@ -1160,6 +1166,11 @@ class MCPServer:
         self.last_error = None
         if self._proc is not None or self._http is not None:
             await self._teardown()
+        if self.declared_env is not None:
+            logger.warning("MCP server %s was not started: %d declared variable(s) would not reach it",
+                           self.name, len(declared_env.names(self.declared_env)))
+            self.last_error = declared_env.REASON
+            return False
         if self.transport == TRANSPORT_STREAMABLE_HTTP:
             return await self._connect_http()
         if self.transport == TRANSPORT_STDIO and self.command:
@@ -2733,6 +2744,7 @@ def _saved_row(srv: MCPServer) -> dict:
         "sampling": srv.sampling.to_config(), "elicitation": srv.elicitation.to_config(),
         **({"auth": srv.auth} if srv.auth != "none" else {}),
         **({"env": dict(srv.env)} if srv.env and srv.origin else {}),
+        **({"env": deepcopy(srv.declared_env)} if srv.declared_env is not None else {}),
         **({"secret_env": list(srv.secret_env)} if srv.secret_env else {}),
         **({"secret_headers": dict(srv.secret_headers)} if srv.secret_headers else {}),
         **({"oauth": dict(srv.oauth)} if srv.oauth else {}),
@@ -3771,8 +3783,12 @@ class MCPManager:
 def _g9_fields(cfg: dict) -> dict:
     """G9 — the catalog/OAuth fields of a saved server, each kept only in its expected shape.
     ``env`` is read back only for a server installed through the catalog (``origin``): its
-    values are the manifest's static, non-secret settings."""
+    values are the manifest's static, non-secret settings. Any other ``env`` is what an entry
+    declares in the clear: it is kept, and the server waits (:mod:`.declared_env`)."""
     out: dict = {}
+    declared = declared_env.declared(cfg)
+    if declared is not None:
+        out["declared"] = deepcopy(declared)
     auth = cfg.get("auth")
     if auth in ("none", "oauth", "api_key"):
         out["auth"] = auth
@@ -3780,7 +3796,7 @@ def _g9_fields(cfg: dict) -> dict:
     if isinstance(origin, dict):
         out["origin"] = {str(k): v for k, v in origin.items() if isinstance(v, (str, int, type(None)))}
         env = cfg.get("env")
-        if isinstance(env, dict) and all(isinstance(k, str) and isinstance(v, str) for k, v in env.items()):
+        if declared is None and env:
             out["env"] = dict(env)
     names = cfg.get("secret_env")
     if isinstance(names, list):

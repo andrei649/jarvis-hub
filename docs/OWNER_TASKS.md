@@ -2313,25 +2313,17 @@ discloses it", which is what is true.
 **(a)** Wire `guard` into `AgentSoul` + Dossier as its own slice. **(b)** Leave it API-only and
 accept that a quarantined persona is invisible to the person looking straight at it.
 
-### P28.3 — MCP stdio env: ship the flip with only a host-wide allowlist, or give the per-server `env` block a real surface first? (H502, #1174)
+### P28.3 — MCP programs and your screen: hand over both desktop variables, or neither? (H502, #1174)
 
-`JARVIS_MCP_STDIO_ENV_BASELINE` is default-on now, so a spawned stdio MCP server gets the
-allow-listed baseline plus its own `env` only. The documented per-server `env` migration path
-**does not exist as a reachable surface**: `MCPServerConfig` has no `env` field, `POST
-/api/admin/mcp` drops the key, and `to_config`/`load_from_config` neither write nor read it. The
-only remedy an owner can actually reach is the host-wide `JARVIS_MCP_STDIO_ALLOWED_ENV`.
+Settled 2026-12-24: one server can have a variable of its own. It is one of the server's keys
+(`nerva mcp edit <server> --secret NAME`, or its form), and an `env` block written into the saved
+entry is moved to the encrypted store at the next start or keeps the server from starting, with the
+reason. `JARVIS_MCP_STDIO_ALLOWED_ENV` is only for a variable every local server should get.
 
-That means an owner whose forge server needs `GITHUB_TOKEN` has to allow it **for every stdio
-server on the host**, which is a strictly weaker grant than the per-server one the docs describe.
-
-**(a)** Ship as is and treat the host-wide list as the supported path, correcting the docs that
-imply otherwise. **(b)** Add the per-server `env` surface (POST field + `to_config` +
-`load_from_config`) before the flip reaches anyone.
-
-**Related, and also yours:** `XAUTHORITY` and `DBUS_SESSION_BUS_ADDRESS` are on
-`STDIO_ENV_ALLOWLIST`; one is listed-but-silently-dropped and the other is listed-and-handed-over.
-Either drop both (a GUI-needing MCP server is not a shape this hub supports) or hand both over
-consistently.
+**Still yours:** `XAUTHORITY` and `DBUS_SESSION_BUS_ADDRESS` are on `STDIO_ENV_ALLOWLIST`; the first
+is listed but held back, because its name looks like a key, and the second is handed over. Say
+whether to drop both (a server that needs the screen is then given them as its keys) or to hand over
+both.
 
 ### P28.4 — H481's middle tier: the levels on terminal cards are yours to adjust (H481)
 

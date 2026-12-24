@@ -46,6 +46,7 @@ def candidates(configs: object) -> tuple[dict[str, object], bytes]:
         tls_options_refusal,
         tool_patterns_over_bounds,
     )
+    from .declared_env import declared
     from .http_transport import normalize_transport, validate_mcp_url
 
     if type(configs) is not list or len(configs) > 128:
@@ -111,8 +112,9 @@ def candidates(configs: object) -> tuple[dict[str, object], bytes]:
         _options, refused = operational_options(row, strict=True)
         if refused or tls_options_refusal(transport, row):
             raise SavedReloadRefused("saved_config_invalid")
-        if row.get("env") and not row.get("origin"):
-            raise SavedReloadRefused("saved_config_invalid")
+        if declared(row) is not None:
+            # H502: moved to the encrypted store at the hub's next start, never dropped here.
+            raise SavedReloadRefused("saved_env_declared")
         if row.get("secret_env") is not None and (type(row["secret_env"]) is not list
                                                    or any(type(n) is not str for n in row["secret_env"])):
             raise SavedReloadRefused("saved_config_invalid")

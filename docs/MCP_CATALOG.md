@@ -93,6 +93,21 @@ guests' shares always end. On the same address, changing how the server signs in
 key or to nothing signs out and drops its OAuth client settings. A connected server is connected
 again. A key is accepted for a plain `http` address only on your own network.
 
+**Variables written into the settings.** A local server's variables are its keys: you give them by
+name on the form or with `--secret`, and their values are kept in the encrypted store. The list of
+servers (`mcp.servers`) can also be written without the page, with `nerva config set`, by a restored
+backup or by hand, and such an entry may carry `env: {NAME: value}`. When the hub starts it moves each
+value into the store under that server, leaves only its name in the settings, and records the move
+(`mcp.env_moved`, names only). Copies of the settings made before, such as a backup, still hold the value.
+What cannot be moved stays in the entry as it was and the server is not started. The page and
+`nerva mcp log` then name the variable and why: a name a server may not set, a value that is not one
+line of text or that names another variable (`${GITHUB_TOKEN}`), a different value already stored, a
+store that cannot be written, a remote server, which has no environment. Type it as a key, or remove it
+on the form or with `nerva mcp edit <server> --remove-secret NAME`. `/reload_mcp` changes nothing while
+an entry declares such a variable: restart the hub. In a managed configuration the hub moves nothing;
+the administrator puts the variable in the hub's environment and names it in
+`JARVIS_MCP_STDIO_ALLOWED_ENV`.
+
 **What ends a grant.** Each server runs under a random grant id, which an edit, another choice of tools, a revoke, a
 sign-in, a sign-out and a remove-and-add-again change. An approval card names it, so a card approved before
 the change cannot run after it, even when the tool did not change. Revoke also disconnects the

@@ -292,6 +292,7 @@ async def reload_mcp(ctx) -> str:
     from . import mcp_reload_confirmation as confirmation
     from . import safe_mode
     from .mcp.client import MCPManager
+    from .mcp.saved_reload import SavedReloadRefused
 
     words = ctx.args.strip().split()
     if words and words != ["cancel"] and not (
@@ -344,6 +345,13 @@ async def reload_mcp(ctx) -> str:
             return "MCP saved reload plan unavailable; nothing changed."
     except asyncio.CancelledError:
         raise
+    except SavedReloadRefused as exc:
+        if str(exc) == "saved_env_declared":
+            return ("A saved MCP server declares variables in the settings themselves. Restart the hub, which "
+                    "moves them to the encrypted store, or type them as the server's keys "
+                    "(nerva mcp edit); nothing changed.")
+        logger.warning("MCP saved reload preview refused: %s", exc)
+        return "Saved MCP configuration is unreadable or malformed; nothing changed."
     except Exception:
         logger.warning("MCP saved reload preview failed", exc_info=True)
         return "Saved MCP configuration is unreadable or malformed; nothing changed."
