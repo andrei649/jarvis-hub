@@ -3653,9 +3653,9 @@ def test_the_reviewer_send_through_probes_fail_the_repo_rule():
     offenders = _prompt_offenders(in_scope)
     for rel, target in zip(swaps, (_REST_SENDER, _JSON_SENDER), strict=True):
         failing = [o for o in offenders if o.startswith(rel + ":")]
-        assert any("VLMBackend.generate_vision_checked" in o and f"constructs {target}" in o
+        assert any("VLMBackend._answer_vision" in o and f"constructs {target}" in o
                    for o in failing), (rel, failing)
-        assert any("VLMBackend.generate_vision_checked" in o and f"hands a host to {target}" in o
+        assert any("VLMBackend._answer_vision" in o and f"hands a host to {target}" in o
                    for o in failing), (rel, failing)
     probe = {o.split(" — ")[0].split(" ", 1)[1] for o in offenders
              if o.startswith("agents/core/llm/zz_probe_send.py:")}
@@ -3914,11 +3914,11 @@ def test_the_round_five_probes_fail_the_repo_rule():
     rewired = f"— {_HOOKS_REWIRED}: "
     assert failing(_ANTHROPIC) == [f"ClaudeBackend.__init__ {rewired}assigns .event_hooks"]
     assert failing(_VLM) == [
-        f"VLMBackend.generate_vision_checked {rewired}reaches .clear of a hook container"]
+        f"VLMBackend._answer_vision {rewired}reaches .clear of a hook container"]
     assert failing("agents/core/llm/zz_probe_hooks.py") == [
         f"ask {rewired}assigns an entry of a hook container"]
     assert failing("agents/core/llm/zz_vlm_sysmod.py") == [
-        "VLMBackend.generate_vision_checked — reaches httpx through sys.modules"]
+        "VLMBackend._answer_vision — reaches httpx through sys.modules"]
     unclassified = _unclassified(outside)
     assert failing("agents/core/tools/zz_probe_hooks_outside.py", unclassified) == [
         f"quiet {rewired}assigns .event_hooks"]
@@ -3928,7 +3928,7 @@ def test_the_round_five_probes_fail_the_repo_rule():
                 "agents/core/tools/zz_probe_sysmod.py"} & provider_modules
     # A function allowlisted for a bare client is not thereby allowed to rewire hooks.
     assert not set(HOOK_REWIRING_ALLOWLIST) & {(_ANTHROPIC, "ClaudeBackend.__init__"),
-                                               (_VLM, "VLMBackend.generate_vision_checked")}
+                                               (_VLM, "VLMBackend._answer_vision")}
 
 
 _HOOK_SHAPES = {
@@ -4085,7 +4085,7 @@ def test_sys_modules_is_caught_like_import_module():
     assert vlm.count(_VLM_SEND) == 1, f"{_VLM} changed; update this mutation"
     assert scan_source(vlm, _VLM) == []
     assert [(q, s) for q, _, s in scan_source(vlm.replace(_VLM_SEND, _VLM_SYSMOD_SEND), _VLM)] == [
-        ("VLMBackend.generate_vision_checked", "reaches httpx through sys.modules")]
+        ("VLMBackend._answer_vision", "reaches httpx through sys.modules")]
 
 
 def test_a_reason_must_cite_a_test_that_exists():

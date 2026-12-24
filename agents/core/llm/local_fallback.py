@@ -94,7 +94,7 @@ class ModelCalls:
     endpoint: tuple | None = None     # an owner's named endpoint and its declared price
 
     def add(self, usage):
-        from ..orchestrator import _sum_usage
+        from agents.core.orchestrator import _sum_usage
 
         self.usage = _sum_usage(self.usage, usage)
 
@@ -129,7 +129,7 @@ def fallback_models():
 
     A turn inside a turn (a sub-agent, a workflow step) may use the same agent id. It has its
     own meter maps and bill, so its selectors never reach the turn that started it."""
-    from ..orchestrator import turn_meter
+    from agents.core.orchestrator import turn_meter
 
     turn = turn_meter()
     outer, parent = _answered.get() or (None, None)
@@ -209,7 +209,7 @@ class Target:
 
 def _owner_turn():
     """Only the owner is told which models were skipped and why."""
-    from ..orchestrator import current_principal
+    from agents.core.orchestrator import current_principal
 
     return getattr(current_principal(), "admin", False) is True
 

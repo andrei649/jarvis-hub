@@ -899,8 +899,9 @@ class Agent:
         return model
 
     def build_prompt(self, text: str, context: dict) -> str:
+        from agents.core.orchestrator import _turn_is_guest
+
         from .chat_cloud_history import remember_instructions
-        from .orchestrator import _turn_is_guest
         remember_instructions(self.id, context)
         agent_context = context.get("agent_context", {})
         agent_block = ""
@@ -1583,7 +1584,8 @@ class Agent:
     def _unjoined(self, responses: dict[str, str], reply: str) -> str:
         """What to say when no model could join the answers: the answers themselves, or
         *reply*, the merge model's own failure, when there is none."""
-        from .orchestrator import is_failed_turn_reply
+        from agents.core.orchestrator import is_failed_turn_reply
+
         from .turn_notices import record_turn_notice
 
         joined = self._join_answers({agent_id: resp for agent_id, resp in responses.items()
