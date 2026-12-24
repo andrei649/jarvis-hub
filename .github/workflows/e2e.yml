@@ -17,12 +17,24 @@ on:
     # The matrix used to be reachable ONLY from `schedule`, which meant firefox and
     # webkit could not be exercised from a branch at all: the nightly went red for 63
     # consecutive runs with no way for anyone to iterate on the failures except by
-    # merging a guess to main and waiting until 03:15 UTC. These two inputs make the
+    # merging a guess to main and waiting until 03:15 UTC. `browsers` and `iterations` make the
     # same lane runnable on demand. They change nothing about what runs on `schedule`
     # or on `push` — the defaults are exactly the previous dispatch behaviour
     # (chromium, one iteration), and this workflow still has no `pull_request`
     # trigger, so it gates no PR (see the de-gate note above).
+    #
+    # `suite: smoke` runs the short browser check (`npm run e2e:smoke`) instead: the page
+    # loads, a chat turn is answered, settings open, nothing overlaps at phone width. It is one
+    # Chromium job whatever `browsers` says, without the Workspace journey and the trials, and
+    # its summary says how long the tests and the whole job took.
     inputs:
+      suite:
+        description: "full, or smoke: the short browser check (one Chromium job, `browsers` is ignored)"
+        type: choice
+        options:
+          - full
+          - smoke
+        default: full
       browsers:
         description: "chromium (fast) or the full matrix (chromium + firefox + webkit + mobile emulation)"
         type: choice
@@ -67,18 +79,23 @@ jobs:
       matrix:
         # `project` is the Playwright project (playwright.config.ts), `browser` the engine it
         # needs installed. `inputs` is null on schedule/push, so `inputs.x` is falsy there.
-        include: ${{ fromJSON((github.event_name == 'schedule' || inputs.browsers == 'matrix') && '[{"project":"chromium","browser":"chromium"},{"project":"firefox","browser":"firefox"},{"project":"webkit","browser":"webkit"},{"project":"mobile-chrome","browser":"chromium"}]' || '[{"project":"chromium","browser":"chromium"}]') }}
+        # `smoke` is the one project of playwright.smoke.config.ts; every step below that is
+        # for `chromium` therefore leaves the short check alone.
+        include: ${{ fromJSON(inputs.suite == 'smoke' && '[{"project":"smoke","browser":"chromium"}]' || (github.event_name == 'schedule' || inputs.browsers == 'matrix') && '[{"project":"chromium","browser":"chromium"},{"project":"firefox","browser":"firefox"},{"project":"webkit","browser":"webkit"},{"project":"mobile-chrome","browser":"chromium"}]' || '[{"project":"chromium","browser":"chromium"}]') }}
     env:
       # Push stays lightweight (Chromium x1). Scheduled runs are the M2.2 soak:
       # Chromium + Firefox + WebKit + mobile emulation, with every spec repeated.
       # A dispatch is whatever the operator asked for, defaulting to the lightweight
       # shape. `inputs` is null on schedule/push, so `inputs.x` is falsy there and the
       # `||` fallback supplies the old value unchanged.
-      E2E_BROWSER_MATRIX: ${{ (github.event_name == 'schedule' || inputs.browsers == 'matrix') && '1' || '0' }}
+      E2E_BROWSER_MATRIX: ${{ (github.event_name == 'schedule' || inputs.browsers == 'matrix') && inputs.suite != 'smoke' && '1' || '0' }}
       E2E_SOAK_ITERATIONS: ${{ github.event_name == 'schedule' && '3' || inputs.iterations || '1' }}
       E2E_PROJECT: ${{ matrix.project }}
       PLAYWRIGHT_BROWSERS: ${{ matrix.browser }}
     steps:
+      - name: Start the clock
+        run: echo "JOB_STARTED=$(date +%s)" >> "$GITHUB_ENV"
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
@@ -110,7 +127,39 @@ jobs:
             echo "- Installed browsers: $PLAYWRIGHT_BROWSERS"
           } >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Short browser check
+        if: ${{ matrix.project == 'smoke' }}
+        run: |
+          echo "TESTS_STARTED=$(date +%s)" >> "$GITHUB_ENV"
+          npm run e2e:smoke
+        working-directory: frontend
+        env:
+          E2E_PYTHON: python
+
+      # D1 (docs/decisions/2026-09-02-cto-ci-posture-and-1.0-freeze.md) allows about three more
+      # minutes on a pull request, and a pull request would wait for the whole job, not the tests.
+      - name: Publish smoke times
+        if: ${{ always() && matrix.project == 'smoke' }}
+        run: |
+          now=$(date +%s)
+          job=$((now - JOB_STARTED))
+          {
+            echo "## Short browser check"
+            if [ -n "${TESTS_STARTED:-}" ]; then
+              echo "- Tests, with the hub's start: $((now - TESTS_STARTED)) s"
+            else
+              echo "- Tests: not started"
+            fi
+            echo "- Whole job up to here, with the package and browser installation: $job s"
+            if [ "$job" -gt 180 ]; then
+              echo "- Over the three minutes that decision D1 allows on a pull request"
+            else
+              echo "- Within the three minutes that decision D1 allows on a pull request"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
       - name: E2E (boots serve.py, drives /v2)
+        if: ${{ matrix.project != 'smoke' }}
         run: npm run e2e -- --project="$E2E_PROJECT"
         working-directory: frontend
         env:

@@ -1101,6 +1101,12 @@ Key env vars loaded at startup:
   (`pwa.spec.ts`, the one file that opts back into `serviceWorkers: 'allow'`; the config blocks
   them lane-wide and says why). Type-checked separately by `npm run typecheck:e2e` — the root
   `tsconfig.json` has `include: ["src"]`, so nothing else parses these files.
+- **Short browser check:** `npm run e2e:smoke` from `frontend/` runs the five tests tagged `@smoke:<flow>`:
+  the page loads, a chat turn is answered, settings open, nothing overlaps at 320 and 390px. It starts
+  its own hub with an empty home and a loopback model (`playwright.smoke.config.ts`), on port 8124, and
+  checks the built page, so run `npm run build` first after a change in `src/`. On GitHub it is the
+  `suite: smoke` choice of a manual HUD E2E run; no pull request starts it. Its times, and how to take
+  them again: [`docs/benchmarks/2026-12-24-short-browser-check.md`](benchmarks/2026-12-24-short-browser-check.md).
 - **Footage lane:** `frontend/e2e/footage.spec.ts` records the `TEASER_PACK.md` §6 marketing shots
   off the real HUD; run it via `node scripts/hud_footage.mjs` and see
   `docs/marketing/FOOTAGE_RUNBOOK.md`. Gated twice — the `footage` Playwright project exists only

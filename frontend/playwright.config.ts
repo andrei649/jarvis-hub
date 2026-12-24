@@ -45,8 +45,9 @@ const FOOTAGE_SPEC = /footage\.spec\.ts$/;
 const WORKSPACE_SPECS = '**/workspace*.spec.ts';
 /* The Home registers and routing consent lanes use separate isolated fixture hubs on their
    own ports. The latter runs real chat streams through two loopback model responders.
-   The ordinary HUD lane boots serve.py and does not collect either fixture lane. */
-const FIXTURE_LANE_SPECS = ['**/talk-recipient.spec.ts', '**/home-registers.spec.ts', '**/routing-consent.spec.ts'];
+   smoke.spec.ts is the chat turn of the short check (playwright.smoke.config.ts), whose hub has a
+   model. The ordinary HUD lane boots serve.py and does not collect these. */
+const FIXTURE_LANE_SPECS = ['**/smoke.spec.ts', '**/talk-recipient.spec.ts', '**/home-registers.spec.ts', '**/routing-consent.spec.ts'];
 // e2e.yml now exposes this as a dispatch input, so pin what a non-integer means here
 // instead of leaving it to coercion. `Math.max(1, Number(x))` returns NaN for an
 // unparseable x and passes it straight to `repeatEach`; measured on @playwright/test
