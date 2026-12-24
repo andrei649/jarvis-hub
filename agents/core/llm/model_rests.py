@@ -5,8 +5,8 @@ background task) write a rest here when a call fails in a way another model may 
 a model rests, the lists ask the next one first. It is still asked when no other model in the
 list can answer, so a rest never leaves a message without an answer.
 
-A rest lasts :data:`REST_SECONDS` and doubles with every further failure, up to
-:data:`MAX_REST_SECONDS`; a wait the provider named itself is used instead, under the same
+A rest lasts :data:`REST_SECONDS`. A failure within :data:`MAX_REST_SECONDS` after a rest
+doubles the next one, up to that same limit; one during a rest does not. A wait the provider named itself is used instead, under the same
 limit. An answer ends it. A refused key or account rests every model of that provider. The rests live
 in the profile's quota file (``quota``), so they survive a restart. Only a list writes or
 reads them: without one, every message asks the chosen model, as before.

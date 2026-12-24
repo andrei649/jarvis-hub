@@ -12617,17 +12617,38 @@ export interface paths {
         };
         /**
          * Admin Local Fallbacks
-         * @description Review the saved order. Only an explicit catalog request lists local models and
-         *     the cloud providers that have a key.
+         * @description Review the saved order: the conversation's, or with ``task`` that background task's own
+         *     (H635). It also names the models that rest after a failure (H606). Only an explicit catalog
+         *     request lists local models and the cloud providers that have a key.
          */
         get: operations["admin_local_fallbacks_api_admin_local_fallbacks_get"];
         /**
          * Admin Edit Local Fallbacks
-         * @description Replace the reviewed order under the same settings lock as terminal edits.
+         * @description Replace one reviewed order under the same settings lock as terminal edits.
          */
         put: operations["admin_edit_local_fallbacks_api_admin_local_fallbacks_put"];
         post?: never;
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/local-fallbacks/rests": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Admin End Model Rests
+         * @description H606: ask every model again from the next message on, those resting after a failure too.
+         */
+        delete: operations["admin_end_model_rests_api_admin_local_fallbacks_rests_delete"];
         options?: never;
         head?: never;
         patch?: never;
@@ -16297,6 +16318,74 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/sessions/find": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Find Sessions
+         * @description H438 — the chats one filter means, the one used last first, with how many there are.
+         *
+         *     The same filter fields as the review of a delete and the stats. Each row says what the
+         *     chat used: its models and providers, recorded tool calls, tokens and cost. ``tool_calls``
+         *     is null, and ``tokens_known`` or ``cost_known`` false, when not all of it was recorded.
+         *     A POST because a title to look for is the owner's own words, which stay out of the log.
+         */
+        post: operations["find_sessions_sessions_find_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/sessions/stats": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Session Stats
+         * @description H438 — how many chats the filter means and what they hold, the size of the store, and
+         *     what the automatic sweep is set to do. An empty body counts every chat.
+         */
+        post: operations["session_stats_sessions_stats_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/sessions/defaults": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Session Defaults
+         * @description H218 — what decides where chats go by themselves: after how many idle days one is
+         *     archived (0: never), and the default project folder with the folders that can be picked.
+         *     Both are written through ``PUT /api/admin/settings/{memory,llm}``.
+         */
+        get: operations["session_defaults_sessions_defaults_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/sessions/prune/review": {
         parameters: {
             query?: never;
@@ -16381,6 +16470,29 @@ export interface paths {
          * @description H141 — undo a delete: its chats come back under their own ids, as they were.
          */
         post: operations["restore_deleted_sessions_sessions_deleted__set_id__restore_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/sessions/deleted/{set_id}/purge": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Purge Deleted Sessions
+         * @description H218 — ask to erase the kept copies of a delete, after which it cannot be undone.
+         *
+         *     Erases nothing: the answer names the approval card (``pending``) that waits for the
+         *     owner's decision, the one already waiting when there is one.
+         */
+        post: operations["purge_deleted_sessions_sessions_deleted__set_id__purge_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -20066,6 +20178,106 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/admin/migration/sources": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Migration Sources
+         * @description The assistants installed in this account's home folder. Nothing in them is read.
+         */
+        get: operations["migration_sources_api_admin_migration_sources_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/migration/plan": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Migration Read Plan
+         * @description What could come over from them, line by line. Writes nothing.
+         */
+        post: operations["migration_read_plan_api_admin_migration_plan_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/migration/apply": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Migration Apply
+         * @description Bring over the chosen lines of the plan the owner read. 409 when it says something else now.
+         */
+        post: operations["migration_apply_api_admin_migration_apply_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/migration/runs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Migration Runs
+         * @description The imports made so far and how each thing in them stands now.
+         */
+        get: operations["migration_runs_api_admin_migration_runs_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/migration/runs/{run_id}/undo": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Migration Undo
+         * @description Take one import back, as far as it is still what was brought over.
+         */
+        post: operations["migration_undo_api_admin_migration_runs__run_id__undo_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/workspace/session": {
         parameters: {
             query?: never;
@@ -21700,6 +21912,13 @@ export interface components {
             /** Lang */
             lang?: string | null;
         };
+        /** ApplyBody */
+        ApplyBody: {
+            /** Plan */
+            plan: string;
+            /** Ids */
+            ids: string[];
+        };
         /** ApplyProposalBody */
         ApplyProposalBody: {
             /** Proposal Id */
@@ -23314,6 +23533,63 @@ export interface components {
             root: string;
             /** Path */
             path: string;
+        };
+        /** FindSessionsRequest */
+        FindSessionsRequest: {
+            /** Older Than Days */
+            older_than_days?: number | null;
+            /** Newer Than Days */
+            newer_than_days?: number | null;
+            /** Source */
+            source?: ("native" | "claude" | "codex" | "hermes" | "nerva") | null;
+            /** Title */
+            title?: string | null;
+            /** Model */
+            model?: string | null;
+            /** Provider */
+            provider?: string | null;
+            /** Min Cost Usd */
+            min_cost_usd?: number | null;
+            /** Max Cost Usd */
+            max_cost_usd?: number | null;
+            /** Min Tokens */
+            min_tokens?: number | null;
+            /** Max Tokens */
+            max_tokens?: number | null;
+            /** Min Tool Calls */
+            min_tool_calls?: number | null;
+            /** Max Tool Calls */
+            max_tool_calls?: number | null;
+            /** Telegram */
+            telegram?: ("only" | "hide") | null;
+            /**
+             * Empty Only
+             * @default false
+             */
+            empty_only: boolean;
+            /**
+             * Archived
+             * @default any
+             * @enum {string}
+             */
+            archived: "any" | "active" | "archived";
+            /** Pinned */
+            pinned?: boolean | null;
+            /**
+             * Visitors
+             * @default false
+             */
+            visitors: boolean;
+            /**
+             * Limit
+             * @default 20
+             */
+            limit: number;
+            /**
+             * Offset
+             * @default 0
+             */
+            offset: number;
         };
         /** FunnelBody */
         FunnelBody: {
@@ -25432,26 +25708,53 @@ export interface components {
         };
         /**
          * ReviewPruneRequest
-         * @description The chats by id, or a rule; never both, and never neither.
+         * @description The chats by id, or a rule (the shared filter, H438); never both, and never neither.
          */
         ReviewPruneRequest: {
-            /** Session Ids */
-            session_ids?: string[] | null;
             /** Older Than Days */
             older_than_days?: number | null;
+            /** Newer Than Days */
+            newer_than_days?: number | null;
+            /** Source */
+            source?: ("native" | "claude" | "codex" | "hermes" | "nerva") | null;
+            /** Title */
+            title?: string | null;
+            /** Model */
+            model?: string | null;
+            /** Provider */
+            provider?: string | null;
+            /** Min Cost Usd */
+            min_cost_usd?: number | null;
+            /** Max Cost Usd */
+            max_cost_usd?: number | null;
+            /** Min Tokens */
+            min_tokens?: number | null;
+            /** Max Tokens */
+            max_tokens?: number | null;
+            /** Min Tool Calls */
+            min_tool_calls?: number | null;
+            /** Max Tool Calls */
+            max_tool_calls?: number | null;
+            /** Telegram */
+            telegram?: ("only" | "hide") | null;
             /**
              * Empty Only
              * @default false
              */
             empty_only: boolean;
-            /** Source */
-            source?: ("native" | "claude" | "codex" | "hermes" | "nerva") | null;
             /**
              * Archived
              * @default any
              * @enum {string}
              */
             archived: "any" | "active" | "archived";
+            /** Session Ids */
+            session_ids?: string[] | null;
+            /**
+             * Visitors
+             * @default false
+             */
+            visitors: boolean;
         };
         /** ReviewSkillBody */
         ReviewSkillBody: {
@@ -25895,6 +26198,51 @@ export interface components {
             revision: string;
             /** Read */
             read: boolean;
+        };
+        /** SessionStatsRequest */
+        SessionStatsRequest: {
+            /** Older Than Days */
+            older_than_days?: number | null;
+            /** Newer Than Days */
+            newer_than_days?: number | null;
+            /** Source */
+            source?: ("native" | "claude" | "codex" | "hermes" | "nerva") | null;
+            /** Title */
+            title?: string | null;
+            /** Model */
+            model?: string | null;
+            /** Provider */
+            provider?: string | null;
+            /** Min Cost Usd */
+            min_cost_usd?: number | null;
+            /** Max Cost Usd */
+            max_cost_usd?: number | null;
+            /** Min Tokens */
+            min_tokens?: number | null;
+            /** Max Tokens */
+            max_tokens?: number | null;
+            /** Min Tool Calls */
+            min_tool_calls?: number | null;
+            /** Max Tool Calls */
+            max_tool_calls?: number | null;
+            /** Telegram */
+            telegram?: ("only" | "hide") | null;
+            /**
+             * Empty Only
+             * @default false
+             */
+            empty_only: boolean;
+            /**
+             * Archived
+             * @default any
+             * @enum {string}
+             */
+            archived: "any" | "active" | "archived";
+            /**
+             * Visitors
+             * @default false
+             */
+            visitors: boolean;
         };
         /** SetupValueBody */
         SetupValueBody: {
@@ -47507,6 +47855,7 @@ export interface operations {
         parameters: {
             query?: {
                 include_models?: boolean;
+                task?: string;
             };
             header?: never;
             path?: never;
@@ -47537,6 +47886,7 @@ export interface operations {
     admin_edit_local_fallbacks_api_admin_local_fallbacks_put: {
         parameters: {
             query?: {
+                task?: string;
                 profile?: string | null;
             };
             header?: never;
@@ -47572,6 +47922,38 @@ export interface operations {
                 };
             };
         };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    admin_end_model_rests_api_admin_local_fallbacks_rests_delete: {
+        parameters: {
+            query?: {
+                task?: string;
+                profile?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
         responses: {
             /** @description Successful Response */
             200: {
@@ -52965,6 +53347,92 @@ export interface operations {
             };
         };
     };
+    find_sessions_sessions_find_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FindSessionsRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    session_stats_sessions_stats_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SessionStatsRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    session_defaults_sessions_defaults_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
     review_prune_sessions_prune_review_post: {
         parameters: {
             query?: never;
@@ -53064,6 +53532,37 @@ export interface operations {
         responses: {
             /** @description Successful Response */
             200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    purge_deleted_sessions_sessions_deleted__set_id__purge_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                set_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            202: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -59016,6 +59515,130 @@ export interface operations {
             header?: never;
             path: {
                 process_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    migration_sources_api_admin_migration_sources_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    migration_read_plan_api_admin_migration_plan_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    migration_apply_api_admin_migration_apply_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ApplyBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    migration_runs_api_admin_migration_runs_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    migration_undo_api_admin_migration_runs__run_id__undo_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                run_id: string;
             };
             cookie?: never;
         };
