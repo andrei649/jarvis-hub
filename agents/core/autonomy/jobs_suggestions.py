@@ -135,7 +135,11 @@ class JobSuggestions:
         """Inside the job insert's transaction: this job answers the suggestion it came from,
         or, when the owner scheduled the blueprint on their own, every one of that blueprint."""
         s = self.store
-        column, value = ("dedup_key", key) if key is not None else ("blueprint", blueprint)
-        s._conn.execute("UPDATE job_suggestions SET state='accepted', decided_at=?, job_id=? "
-                        f"WHERE profile=? AND state='pending' AND {column}=?",  # noqa: S608 - one of two literals
-                        (utc_now(), job_id, s.profile, value))
+        if key is not None:
+            s._conn.execute("UPDATE job_suggestions SET state='accepted', decided_at=?, job_id=? "
+                            "WHERE profile=? AND state='pending' AND dedup_key=?",
+                            (utc_now(), job_id, s.profile, key))
+        else:
+            s._conn.execute("UPDATE job_suggestions SET state='accepted', decided_at=?, job_id=? "
+                            "WHERE profile=? AND state='pending' AND blueprint=?",
+                            (utc_now(), job_id, s.profile, blueprint))
