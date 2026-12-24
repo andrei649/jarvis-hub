@@ -61,6 +61,24 @@ verify: plan tasks completed
 
 It needs the governed local terminal, like a gate.
 
+### A goal that comes back
+
+An `every:` line makes the goal a standing one:
+
+```
+Send the weekly figures
+every: monday at 9
+step: draft: write the figures of the week to figures.md
+verify: plan tasks completed
+```
+
+- You approve it once. The card says when it repeats, on your clock, and approving it opens no run yet. Any time that a [scheduled job](#inspect-and-maintain-scheduled-jobs) understands will do, such as `every: weekdays at 8`, `every: 2 hours` or `every: 0 9 1 * *`, at most 24 times a day.
+- Each time, a new run opens with the steps, checks and budget of the card, and 24 hours to finish. Its steps ask for your approval like those of any goal.
+- A time that comes while the run before it still works is left out, and the job's history says so.
+- `/goal status` shows when it is next due and how the last run went. `/goal pause <id>`, `/goal resume <id>` and `/goal stop <id>` hold, release and end it; stopping also ends the run that works now. **Company Room** lists it under **Goals that repeat**, and the Jobs page shows its history and can run it now.
+- To change its steps or its time, stop it and propose it again.
+- Every run looks at the same files, so a file check can hold because of what an earlier run left.
+
 ### Attempts: working again while a check fails
 
 `attempts:` is a number from 1 to 5. Without it, the hub allows 3 when it can look at every check and at least one is about a result, and 1 otherwise. The card says which.

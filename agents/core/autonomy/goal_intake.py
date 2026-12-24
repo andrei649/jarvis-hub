@@ -15,7 +15,8 @@ colon ("Fix bug: the parser drops commas") is a headline, never a field. Nerva a
 one prefix of its own, ``step: <kind>: <summary>``: a row of the plan the owner is
 approving, because a goal approved with no plan proposes nothing (goal_contract).
 ``run: <command>`` is such a row too: a program the run starts, waits for and ends with
-(goal_programs, H464).
+(goal_programs, H464). ``every: <time>`` makes the card a standing one: each time, a new run
+of the same goal opens (goal_repeats, H073).
 
 **Where the fields land.** Every one maps onto a field the contract already
 requires, so nothing here widens or loosens it:
@@ -73,7 +74,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from agents.core import owner_clock
-from agents.core.autonomy import goal_contract, goal_programs
+from agents.core.autonomy import goal_contract, goal_programs, goal_repeats
 from agents.core.autonomy.goal_contract import (
     MAX_ATTEMPTS,
     MAX_SENTENCE,
@@ -123,6 +124,8 @@ RUN_PREFIX = "run"
 #: How many attempts the owner allows at the same checks (H593).
 ATTEMPTS_PREFIX = "attempts"
 DEFAULT_ATTEMPTS = 3
+#: When the goal is opened again (goal_repeats, H073).
+EVERY_PREFIXES = frozenset({"every", "repeat", "repeats"})
 
 #: Hermes' ``goals.max_turns`` default, as a step budget.
 DEFAULT_MAX_STEPS = 20
@@ -171,6 +174,12 @@ REFUSALS: Mapping[str, str] = {
     "program_folder_refused": (
         "a `run:` line starts in an existing folder inside the terminal's folders "
         "(JARVIS_TERMINAL_LOCAL_ROOTS), reached without a link; nothing was proposed"),
+    "every_is_once": ("an `every:` line names a time that comes back, such as `every: monday at 9`; nothing was "
+                      "proposed"),
+    "every_too_often": f"a goal repeats at most {goal_repeats.MAX_PER_DAY} times a day; nothing was proposed",
+    "every_twice": "a goal has one `every:` line; nothing was proposed",
+    "every_needs_steps": ("a goal that repeats needs its steps: add `step: <kind>: <what>` or `run: <command>` lines; "
+                          "nothing was proposed"),
     "check_malformed": (
         "a `verify:` line that starts like a file or gate check is not complete. The forms are "
         "`file exists: <path>`, `file contains: <path> :: <text>`, `file sha256: <path> = <64 "
@@ -245,6 +254,8 @@ def refusal_text(reason: str) -> str:
     if code.startswith("gate_script_refused:"):
         return (f"the `gate:` script cannot be used: {code.split(':', 1)[1]}. It is a Python file "
                 "in the hub's scripts folder; nothing was proposed")
+    if code.startswith("every_not_read:"):
+        return f"the `every:` line was not understood: {code.split(':', 1)[1]}; nothing was proposed"
     return REFUSALS.get(code, code or "the goal was refused")
 
 
@@ -264,6 +275,8 @@ class ParsedGoal:
     attempts: int | None = None
     #: The places in ``steps`` of the ``run:`` rows, whose summary is the line itself.
     programs: frozenset[int] = frozenset()
+    #: The ``every:`` line, as it was written.
+    every: str | None = None
 
     def get(self, name: str) -> tuple[str, ...]:
         return tuple(self.fields.get(name, ()))
@@ -303,6 +316,7 @@ def parse_goal_text(text: str) -> ParsedGoal:
     scope: list[str] = []
     programs: set[int] = set()
     attempts: int | None = None
+    every: str | None = None
     for line in raw.splitlines():
         if not line.strip():
             continue
@@ -323,6 +337,11 @@ def parse_goal_text(text: str) -> ParsedGoal:
             if attempts is not None or not re.fullmatch(r"[0-9]{1,3}", value):
                 raise GoalContractError("invalid_attempts")
             attempts = int(value)
+            continue
+        if match and _alias_key(key) in EVERY_PREFIXES:
+            if every is not None:
+                raise GoalContractError("every_twice")
+            every = value
             continue
         name = _alias(key) if match else None
         if name is None:
@@ -345,6 +364,7 @@ def parse_goal_text(text: str) -> ParsedGoal:
         unrestricted=unrestricted,
         attempts=attempts,
         programs=frozenset(programs),
+        every=every,
     )
 
 
@@ -466,6 +486,10 @@ def draft_from_text(
     )
     if any(c.probe_ref == PLAN_TASKS_COMPLETED for c in checks) and not plan:
         raise GoalContractError("completion_needs_steps")
+    try:
+        repeats = None if parsed.every is None else goal_repeats.read(parsed.every)
+    except goal_repeats.RepeatRefused as exc:
+        raise GoalContractError(exc.reason) from exc
     attempts = _attempts(parsed.attempts, checks, len(plan))
     # Room for every row and gate of every attempt, and one step more: at the step limit
     # the supervisor settles the budget before it can grade.
@@ -485,6 +509,7 @@ def draft_from_text(
         plan=plan,
         attempts=attempts,
         gates=gates,
+        repeats=repeats,
     )
 
 
@@ -499,14 +524,20 @@ def card_lines(draft: GoalDraft) -> list[str]:
     """What the owner is being asked to approve, line by line (chat and CLI)."""
     budget = draft.budget
     hours = budget.max_seconds / 3600.0
-    deadline = owner_clock.shown(float(draft.deadline_at))
-    lines = [
-        f"goal: {draft.title}",
+    ends = (f"each run ends {draft.repeats['seconds'] // 3600}h after it opens at the latest" if draft.repeats
+            else f"deadline {owner_clock.shown(float(draft.deadline_at))}")
+    lines = [f"goal: {draft.title}"]
+    if draft.repeats:
+        lines.append(f"repeats: {goal_repeats.said(draft.repeats)}, until you stop it. Each time a new run opens with "
+                     "these steps, checks and budget, and its steps ask as usual. A time that comes while the run "
+                     "before it still works is left out.")
+    lines += [
         f"scope: {UNRESTRICTED if draft.unrestricted else ', '.join(draft.scope_kinds)}",
-        f"budget: {budget.max_steps} steps, {hours:g}h, {budget.max_interrupts} interrupt(s); "
-        f"deadline {deadline}",
+        f"budget: {budget.max_steps} steps, {hours:g}h, {budget.max_interrupts} interrupt(s); {ends}",
     ]
     lines += [f"check {c.id}: {c.describe}" for c in draft.checks]
+    if draft.repeats and any(form_of(c.probe_ref).startswith(("file", "json")) for c in draft.checks):
+        lines.append("Every run looks at the same files, so a check can hold because of what an earlier run left.")
     if any(c.probe_ref == PLAN_TASKS_COMPLETED for c in draft.checks):
         lines.append("The scheduler checks that every listed queue task finished. Review output quality separately.")
     for gate in draft.gates:

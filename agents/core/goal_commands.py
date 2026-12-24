@@ -24,6 +24,11 @@ the routes — never a second, weaker one:
   additions: the checks approved on the goal card stay, so the run returns to —
   never below — the contract that was approved.
 
+A goal with an ``every:`` line repeats (``autonomy.goal_repeats``, H073): its card is accepted once,
+and a job opens a new run of it each time. ``status`` lists it with its next time and how the run
+before went. ``pause``, ``resume`` and ``stop`` take its id as they take a run's: they hold, release
+and end the runs to come, and ``stop`` ends the one that works too.
+
 A control verb is the whole argument, optionally followed by a run id
 (``/goal pause 3f2a…``), so a goal text that merely starts with one of these
 words ("/goal stop the leaking tap") is still a goal; ``remove``/``clear`` in
@@ -53,11 +58,13 @@ GOAL_USAGE = (
     "  attempts: <1-5, how many times to work toward checks that fail>\n"
     "  scope: <step kinds, e.g. research, write> | unrestricted\n"
     "  step: <kind>: <one step of the plan>\n"
+    "  run: <command> :: <folder> :: <minutes> min (a program the goal starts and waits for)\n"
+    "  every: <when it comes back, e.g. monday at 9> (approved once, a new run each time)\n"
     "  must not: <a constraint>\n"
     "  boundaries: <a limit in words or paths, e.g. only docs/>\n"
     "  stop when: <when to give up>\n"
     "It goes to the decision inbox; nothing runs until you approve it there.\n"
-    "Controls: /goal status · /goal pause · /goal resume · /goal stop [run id]"
+    "Controls: /goal status · /goal pause · /goal resume · /goal stop [id]"
 )
 
 SUBGOAL_USAGE = ("Usage: /subgoal <criterion> — or /subgoal <run id> <criterion> when several "
@@ -66,8 +73,8 @@ SUBGOAL_USAGE = ("Usage: /subgoal <criterion> — or /subgoal <run id> <criterio
 #: The control verbs of ``/goal`` (Hermes' names; ``clear`` is Hermes' stop).
 CONTROL_VERBS = frozenset({"status", "stop", "clear", "pause", "resume"})
 
-#: A run id as the ledger mints it.
-_RUN_ID = re.compile(r"^[0-9a-f]{16}$")
+#: A run id as the ledger mints it, or the id of the job behind a repeating goal.
+_RUN_ID = re.compile(r"^(?:[0-9a-f]{16}|[0-9a-f]{12})$")
 _SUBGOAL_REF = re.compile(r"^(?:subgoal:)?(\d{1,4})$")
 
 _PAUSE_REASON = "paused by the owner"
@@ -151,28 +158,57 @@ def _control(args: str, known: set[str]) -> tuple[str, str] | None:
     return None
 
 
-def _pick(runs: list[Any], run_id: str, verb: str) -> tuple[Any | None, str]:
-    """The run a control verb means, or ``(None, why not)``."""
+def _pick(runs: list[Any], repeating: list[Any], run_id: str, verb: str) -> tuple[Any | None, str]:
+    """The run or the repeating goal a control verb means, or ``(None, why not)``."""
     if run_id:
-        for run in runs:
-            if run.id == run_id:
-                return run, ""
+        for found in (*runs, *repeating):
+            if found.id == run_id:
+                return found, ""
         return None, f"there is no running goal {run_id}"
     if verb == "resume":
         paused = [r for r in runs if _paused(r)] or [r for r in runs if r.barrier]
-        if len(paused) == 1:
-            return paused[0], ""
-        runs = paused or runs
-    if len(runs) == 1:
-        return runs[0], ""
-    if not runs:
+        held = [job for job in repeating if not job.runnable]
+        if len(paused) + len(held) == 1:
+            return (paused or held)[0], ""
+        if paused or held:
+            runs, repeating = paused, held
+    if len(runs) + len(repeating) == 1:
+        return (runs or repeating)[0], ""
+    if not runs and not repeating:
         return None, ("no goal is running (a goal still waiting in the decision inbox is "
                       "decided there)")
-    ids = ", ".join(r.id for r in runs)
-    return None, f"several goals are running ({ids}); say which: /goal {verb} <run id>"
+    ids = ", ".join([*(r.id for r in runs), *(f"{job.id} repeats" for job in repeating)])
+    return None, f"several goals are running ({ids}); say which: /goal {verb} <id>"
 
 
-async def _goal_control(ledger: Any, verb: str, run_id: str) -> str:
+async def _repeat_control(orch: Any, ledger: Any, verb: str, job: Any) -> str:
+    """Hold, release or end the runs a repeating goal has still to open."""
+    from agents.core.autonomy.goal_repeats import line, working
+
+    now = await asyncio.to_thread(working, ledger, job)
+    if verb in {"stop", "clear"}:
+        orch.jobs.delete(job.id)
+        reply = f"Stopped “{job.name}” ({job.id}): no new run of it opens."
+        if now is not None:
+            await asyncio.to_thread(ledger.request_stop, now.id, reason="owner")
+            reply += f" The run that works now ({now.id}) takes no further step."
+        return reply
+    if verb == "pause":
+        if not job.runnable:
+            return f"“{job.name}” is already paused; /goal resume {job.id} lets it go on."
+        orch.jobs.pause(job.id, _PAUSE_REASON)
+        reply = f"Paused “{job.name}” ({job.id}): no new run of it opens until you /goal resume {job.id}."
+        if now is not None:
+            reply += f" The run that works now goes on; /goal pause {now.id} holds that one."
+        return reply
+    if job.runnable:
+        return f"Nothing changed: “{job.name}” was not paused."
+    after = orch.jobs.resume(job.id)
+    return "Resumed. " + await asyncio.to_thread(line, orch, ledger, after)
+
+
+async def _goal_control(orch: Any, ledger: Any, verb: str, run_id: str) -> str:
+    from agents.core.autonomy.goal_repeats import jobs_of, line
     from agents.core.autonomy.run_barriers import (
         MAX_BARRIER_SECONDS,
         RunBarriers,
@@ -181,17 +217,22 @@ async def _goal_control(ledger: Any, verb: str, run_id: str) -> str:
     )
     from agents.core.autonomy.work_runs import WorkRunError
 
-    runs = await asyncio.to_thread(_active, ledger)
+    runs, repeating = await asyncio.to_thread(lambda: (_active(ledger), jobs_of(orch)))
     if verb == "status":
         chosen = [r for r in runs if not run_id or r.id == run_id]
-        if not chosen:
+        standing = [job for job in repeating if not run_id or job.id == run_id]
+        if not chosen and not standing:
             return ("No goal is running." if not run_id
                     else f"There is no running goal {run_id}.") + " /goal proposes one."
-        lines = await asyncio.to_thread(lambda: [_status_line(ledger, r) for r in chosen])
-        return "\n".join(["Running goals:", *(f"  {line}" for line in lines)])
-    run, why = _pick(runs, run_id, verb)
+        lines = await asyncio.to_thread(lambda: [
+            *(["Running goals:"] if chosen else []), *(f"  {_status_line(ledger, r)}" for r in chosen),
+            *(["Goals that repeat:"] if standing else []), *(f"  {line(orch, ledger, job)}" for job in standing)])
+        return "\n".join(lines)
+    run, why = _pick(runs, repeating, run_id, verb)
     if run is None:
         return f"Nothing changed: {why}."
+    if run in repeating:
+        return await _repeat_control(orch, ledger, verb, run)
     try:
         if verb in {"stop", "clear"}:
             # The route's own call: a one-way door, narrowing only.
@@ -242,7 +283,8 @@ async def _goal_control(ledger: Any, verb: str, run_id: str) -> str:
 
 async def goal_command(ctx: Any) -> str:
     """``/goal <text>`` proposes a goal; bare ``/goal`` shows the usage and what runs;
-    ``/goal status|stop|clear|pause|resume [run id]`` intervene in a running one."""
+    ``/goal status|stop|clear|pause|resume [id]`` intervene in a running or a repeating one."""
+    from agents.core.autonomy import goal_repeats
     from agents.core.autonomy.goal_contract import GoalContractError
     from agents.core.autonomy.goal_intake import propose_goal, refusal_text
 
@@ -257,6 +299,9 @@ async def goal_command(ctx: Any) -> str:
                 count = len(await asyncio.to_thread(ledger.subgoals, run.id))
                 added = f", {count} criteria added" if count else ""
                 lines.append(f"  {run.id} · {run.status} · {run.title}{added}")
+        if ledger is not None and (standing := await asyncio.to_thread(goal_repeats.jobs_of, ctx.orch)):
+            lines.append("Goals that repeat:")
+            lines += [f"  {await asyncio.to_thread(goal_repeats.line, ctx.orch, ledger, job)}" for job in standing]
         return "\n".join(lines)
     if "\n" not in text:
         known = ({r.id for r in await asyncio.to_thread(_active, ledger)}
@@ -265,7 +310,7 @@ async def goal_command(ctx: Any) -> str:
         if control is not None:
             if ledger is None:
                 return "Company mode's run ledger is not available on this hub."
-            return await _goal_control(ledger, *control)
+            return await _goal_control(ctx.orch, ledger, *control)
     try:
         # The card is an interrupt: capture this loop before leaving it, so the
         # intake (in a worker thread) can still push the card to the owner.

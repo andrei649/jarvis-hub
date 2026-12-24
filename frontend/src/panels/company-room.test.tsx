@@ -499,4 +499,29 @@ describe('CompanyRoomPanel — proposing a goal and adding a criterion (H462)', 
     expect(screen.getByLabelText('criterion for run-1')).toBeTruthy();
     expect(screen.queryByLabelText('criterion for run-2')).toBeNull();
   });
+
+  it('lists the goals that repeat, holds and releases one, and ends its repeating', async () => {
+    const goal = { id: 'a1b2c3d4e5f6', title: 'Weekly figures', paused: false, when: 'every Mon at 09:00 (Europe/Bucharest); no run yet' };
+    const fn = mockFetch({
+      '/api/jobs/': ok({ ok: true }),
+      '/api/company/runs': ok({ ...BRIEF, repeating: [goal, { ...goal, id: 'b2', title: 'Daily note', paused: true, when: 'paused' }] }),
+    });
+    localStorage.setItem('hud.admin_token', 'adm');
+    render(<CompanyRoomPanel />);
+    await waitFor(() => expect(screen.getByText('GOALS THAT REPEAT')).toBeTruthy());
+    expect(screen.getByText(/every Mon at 09:00/)).toBeTruthy();
+    fireEvent.click(screen.getByLabelText('pause Weekly figures'));
+    await waitFor(() => expect(screen.getByText(/Weekly figures · paused · no new run opens/)).toBeTruthy());
+    fireEvent.click(screen.getByLabelText('resume Daily note'));
+    await waitFor(() => expect(screen.getByText('Daily note · resumed')).toBeTruthy());
+    fireEvent.click(screen.getByLabelText('stop repeating Weekly figures'));
+    await waitFor(() => expect(screen.getByText(/Weekly figures · ended · no new run opens/)).toBeTruthy());
+    expect(fn.mock.calls.filter((c) => String(c[0]).includes('/api/jobs/')).map((c) => [c[1].method, String(c[0])])).toEqual([
+      ['POST', '/api/jobs/a1b2c3d4e5f6/pause'], ['POST', '/api/jobs/b2/resume'], ['DELETE', '/api/jobs/a1b2c3d4e5f6']]);
+  });
+
+  it('writes the time a goal comes back into its text', () => {
+    expect(composeGoalText({ goal: 'Look', verify: '', scope: '', steps: 'draft: a note', mustNot: '', stopWhen: '', every: ' monday at 9 ' }))
+      .toBe('Look\nstep: draft: a note\nevery: monday at 9');
+  });
 });

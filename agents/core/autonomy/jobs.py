@@ -89,13 +89,16 @@ def valid_run_timeout(value: Any) -> bool:
     return type(value) is int and 0 <= value <= MAX_RUN_TIMEOUT_SECONDS
 
 
-ACTION_TYPES = ("remind", "ask", "brief", "task")
+ACTION_TYPES = ("remind", "ask", "brief", "task", "goal")
 _ACTION_KEYS = {
     "remind": {"type", "message", "channel", "urgent", "media_ids"},
     "ask": {"type", "prompt", "agent", "deliver", "urgent", "snapshot"},
     "brief": {"type", "kind", "urgent"},
     "task": {"type", "kind", "title", "payload", "risk_tier"},
+    "goal": {"type", "approval"},       # H073: made by an accepted goal card (goal_repeats), by nothing else
 }
+GOAL_CARD_ONLY = ("a goal repeats as its card says: propose it with an `every:` line (/goal), and remove the old one to "
+                  "change its time or its steps")
 # Quiet hours (Hermes absorption 4e): a job's message that would land in the owner's
 # night is held and delivered when the night ends; an ``urgent`` one may still go, but it
 # spends the same daily interrupt budget every other night-time push spends (MOONSHOT §5:
@@ -509,6 +512,11 @@ def validate_action(action: Any, options: dict | None = None) -> list[str]:
     elif kind == "brief":
         if action.get("kind") not in ("morning", "evening"):
             errors.append("action.kind must be morning or evening")
+    elif kind == "goal":
+        if type(action.get("approval")) is not int or action["approval"] <= 0:
+            errors.append("action.approval must be the number of the accepted goal card")
+        if set(options or {}) - {"deliver", "repeat"}:
+            errors.append("a goal takes no other options")
     else:
         _text("kind", required=True)
         _text("title", required=True)
@@ -1343,6 +1351,8 @@ class JobStore:
                 if row is None:
                     raise KeyError(job_id)
                 current = self._row_to_job(row)
+                if "goal" in {current.action.get("type"), (action or {}).get("type")}:
+                    raise ValueError(GOAL_CARD_ONLY)
                 fields: dict[str, Any] = {}
                 proposed_options = options
                 if continuity is not None or context_from is not None:
@@ -2328,6 +2338,8 @@ class JobRunner:
         """
         create_key = kwargs.pop('create_key', None)
         payload_hash = kwargs.pop('payload_hash', None)
+        if not kwargs.pop("approved_goal", False) and (kwargs.get("action") or {}).get("type") == "goal":
+            raise ValueError(GOAL_CARD_ONLY)
         self._toolset_names(kwargs.get('options'))
         self._check_chosen_agent(kwargs.get("action"), kwargs.get("options"))
         binding = self.media.prepare(kwargs.get("action") or {}, kwargs.get("options"))
@@ -2797,6 +2809,10 @@ class JobRunner:
             return await self._ask(job, action, publish_candidate=publish_candidate)
         if kind == "task":
             return self._task(job, action), None
+        if kind == "goal":
+            from .goal_repeats import open_due
+
+            return await open_due(self._orch, job), None
         raise ValueError(f"unknown action type {kind!r}")
 
     async def _ask(self, job: Job, action: Mapping[str, Any], *,

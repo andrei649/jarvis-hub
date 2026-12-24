@@ -3,7 +3,8 @@
 Five user-guarded routes from before H462, three of them read-only:
 
 * ``GET /api/company/runs`` — the brief: every run, its honest headline, what is
-  waiting on the owner and which runs took unauthorised steps.
+  waiting on the owner and which runs took unauthorised steps; and the goals that
+  repeat (H073), whose jobs ``/api/jobs/{id}`` pauses, resumes and removes.
 * ``GET /api/company/runs/{run_id}`` — one run in full: steps, budget, verdicts.
 * ``GET /api/company/waiting`` — every outstanding ask, and how long it has been
   outstanding. Read-only on purpose: this route says what is waiting, it never
@@ -45,6 +46,7 @@ from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
 
 from agents.core.app_state import get_orch
+from agents.core.autonomy import goal_repeats
 from agents.core.autonomy.company_report import build_company_brief
 from agents.core.autonomy.goal_contract import GoalContractError
 from agents.core.autonomy.goal_intake import MAX_TEXT, propose_goal, refusal_text
@@ -130,7 +132,10 @@ async def company_runs(active_only: bool = False, limit: int = 50):
                 # A run that vanished between the list and the read is not an
                 # error worth failing the whole brief for.
                 continue
-        return build_company_brief(snapshots, company_mode_enabled=_enabled(), now=now)
+        orch = get_orch()
+        repeating = [without_words(row, "title", "when")
+                     for row in goal_repeats.view(orch, ledger, goal_repeats.jobs_of(orch))]
+        return {**build_company_brief(snapshots, company_mode_enabled=_enabled(), now=now), "repeating": repeating}
 
     return nocache_json(await asyncio.to_thread(_read))
 

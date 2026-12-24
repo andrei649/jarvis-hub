@@ -45,7 +45,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from agents.core.autonomy import goal_programs
+from agents.core.autonomy import goal_programs, goal_repeats
 from agents.core.autonomy.goal_probes import (
     GATE_KIND,
     MAX_GATES,
@@ -180,6 +180,8 @@ class GoalDraft:
     attempts: int = 1
     # H463: the scripts behind the ``gate:`` checks, as the exact bytes the owner approves.
     gates: tuple[Gate, ...] = ()
+    # H073: when the goal is opened again (goal_repeats); None for a goal that is done once.
+    repeats: Mapping[str, Any] | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "title", _text(self.title, "title", limit=MAX_TITLE))
@@ -263,6 +265,12 @@ class GoalDraft:
         if type(self.attempts) is not int or not 1 <= self.attempts <= MAX_ATTEMPTS:
             raise GoalContractError("invalid_attempts")
         self._validate_gates(kinds, plan)
+        if self.repeats is not None:
+            if not goal_repeats.valid(self.repeats):
+                raise GoalContractError("invalid_repeats")      # another time than the card says
+            if not plan:
+                raise GoalContractError("every_needs_steps")
+            object.__setattr__(self, "repeats", dict(self.repeats))
 
         object.__setattr__(
             self, "deliverable", str(self.deliverable or "").strip()[:MAX_SENTENCE]
@@ -317,6 +325,7 @@ class GoalDraft:
             # Only when used, so a goal approved before these existed keeps its fingerprint.
             **({"attempts": self.attempts} if self.attempts != 1 else {}),
             **({"gates": [gate.as_dict() for gate in self.gates]} if self.gates else {}),
+            **({"repeats": dict(self.repeats)} if self.repeats else {}),
             "risk_tier": int(RiskTier.EXTERNAL),
             "reversible": True,
         }
@@ -355,6 +364,11 @@ class ApprovedGoal:
     @property
     def budget(self) -> Budget:
         return self.draft.budget
+
+    @property
+    def repeats(self) -> Mapping[str, Any] | None:
+        """When it is opened again (H073); None for a goal that is done once."""
+        return self.draft.repeats
 
     @property
     def approved_fingerprint(self) -> str:
@@ -474,7 +488,7 @@ def propose(
     task_id = govern_enqueue(
         agent=agent,
         kind=KIND,
-        title=f"Approve goal: {draft.title}",
+        title=f"Approve {'a repeating goal' if draft.repeats else 'goal'}: {draft.title}",
         payload=payload,
         risk_tier=int(RiskTier.EXTERNAL),
         autonomy_level=ASK,
@@ -560,6 +574,7 @@ def draft_from_payload(payload: Mapping[str, Any]) -> GoalDraft:
             plan=tuple(row for row in (payload.get("plan") or ()) if isinstance(row, Mapping)),
             attempts=payload.get("attempts", 1),
             gates=gates,
+            repeats=payload.get("repeats"),
         )
     except GoalContractError:
         raise

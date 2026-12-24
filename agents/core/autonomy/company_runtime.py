@@ -284,10 +284,13 @@ def _read_back(run: Any, read_task: Callable[[int], Any] | None) -> _ReadBack:
                        getattr(run, "id", "?"), exc.__class__.__name__)
         return _ReadBack(reason="approved_goal_invalid")
     try:
+        # A run of a repeating goal has its hours from its own start (H073).
+        deadline = run.started_at + goal.repeats["seconds"] if goal.repeats else goal.deadline_at
         bound = (
             goal.approved_by == run.approved_by
             and goal.title == run.title
-            and float(goal.deadline_at) == float(run.deadline_at)
+            and float(deadline) == float(run.deadline_at)
+            and bool(goal.repeats) == bool(run.occurrence)
             and goal.budget.as_dict() == run.budget.as_dict()
         )
     except Exception:

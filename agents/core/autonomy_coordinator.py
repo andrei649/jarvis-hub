@@ -2897,6 +2897,16 @@ class AutonomyCoordinator:
                 goal = approve_from_task(task)
             except GoalContractError as exc:
                 return {"status": "refused", "reason": exc.reason}
+            if goal.repeats:
+                # H073: a standing card opens no run now; its job opens one each time.
+                from .autonomy import goal_repeats
+
+                try:
+                    job = goal_repeats.start(self._orch, goal, task.id)
+                except ValueError as exc:
+                    return {"status": "refused", "reason": f"goal_not_scheduled: {exc}"[:200]}
+                return {"status": "ok", "kind": "goal.approve", "job_id": job.id,
+                        "repeats": goal_repeats.said(goal.repeats)}
             runs = getattr(self._orch, "work_runs", None)
             if not isinstance(runs, WorkRunLedger):
                 # The ledger is bound above whatever the flag says, so its absence
