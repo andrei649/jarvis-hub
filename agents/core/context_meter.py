@@ -79,7 +79,9 @@ def _fixed_floor(orch: Any, agent: str) -> dict[str, list[dict]]:
     except Exception:  # noqa: BLE001
         specs = []
     rows["tools"] = [c.as_dict() for c in tool_schema_components(specs) if c.tokens]
-    loader = getattr(orch, "skills", None)
+    from .skills.project_skills import turn_view
+
+    loader = turn_view(getattr(orch, "skills", None))
     index = ""
     try:
         index = loader.prompt_index(agent) if callable(getattr(loader, "prompt_index", None)) else ""

@@ -99,6 +99,7 @@ from .skills.skill_history import SkillHistory
 from .skills import switches as skill_switches  # H329: the turn's channel for the skill switches
 from .skills.tools import bind_carry_turn, reset_carry_turn  # H326: one real turn for the skill carry
 from .skills import bundles as skill_bundles  # H026: the owner's /<bundle> load, one turn's
+from .skills import load_check, project_skills  # H343: the skills of the project a session works in
 from .mcp.client import MCPManager
 from .autonomy import AutonomyWorker, TaskQueue, AutonomyPolicy, PreferenceStore, InterruptBudget, MissionStore
 from .autonomy import ProactiveObserver, default_probes
@@ -629,9 +630,13 @@ async def _begin_project_context(orch) -> None:
 
     from . import worktrees
 
+    # H343: an installed skill whose files changed since it was loaded is checked and loaded
+    # again before this turn, anyone's, can use it.
+    await asyncio.to_thread(load_check.refresh, getattr(orch, "skills", None))
     if classify_turn(current_principal(), current_action_origin()).principal == PRINCIPAL_GUEST:
         worktrees.apply_session_tree(None)   # G18: a guest's turn is never in the owner's tree
         project_context.set_turn(None)
+        project_skills.set_turn(None)        # H343: nor given its skills
         return
     getter = getattr(orch, "get_setting", None)
     on = getter(project_context.SETTING, True) if callable(getter) else True
@@ -639,11 +644,13 @@ async def _begin_project_context(orch) -> None:
         session = orch.session_id or "default"
     except AttributeError:
         session = "default"
-    workdir = getter("llm.project_dir", "") if callable(getter) and on else ""   # H218
+    chosen = getter("llm.project_dir", "") if callable(getter) else ""   # H218
+    workdir = chosen if on else ""
     from .kanban.workspace_context import current_workspace
 
     workspace = current_workspace()
     scope = workspace.file_scope() if workspace is not None else None
+    tree = None
     if workspace is not None:
         workdir = str(workspace.cwd)
     else:
@@ -675,6 +682,11 @@ async def _begin_project_context(orch) -> None:
     state = await asyncio.to_thread(project_context.build_turn, session, setting=lambda _k, _d: on,
                                     scope=scope, workdir=workdir)
     project_context.set_turn(state)
+    # H343: the skills of the project the session works in, when the owner trusts it. They
+    # are read, and what changed is scored, off the loop and before anything can load one.
+    works_in = workspace.cwd if workspace is not None else tree
+    project_skills.set_turn(await asyncio.to_thread(project_skills.read_for, getattr(orch, "skills", None),
+                                                    works_in, chosen))
     if state is not None and state.workdir:
         from .verify.coding import prewarm   # G5: the session's workspace snapshot, off the loop
 
@@ -1564,6 +1576,7 @@ class Orchestrator:
         except Exception as e:
             logger.warning(f"Autonomy init failed: {e}")
 
+        await asyncio.to_thread(self.skills.prescan)     # H343: scored off the loop, then loaded
         self.skills.discover()
         logger.info(f"Skills loaded: {list(self.skills.skills.keys())}")
 
@@ -3095,7 +3108,7 @@ class Orchestrator:
             return agent_override
         if not agent:
             # The HUD sends no override for Jarvis. Keep its own procedures with it.
-            skill = self.skills.get_skill(load.skill_name)
+            skill = project_skills.turn_view(self.skills).get_skill(load.skill_name)
             if channel == "web" and skill and skill.agents == ["jarvis"]:
                 agent = "jarvis"
             else:
@@ -3108,7 +3121,7 @@ class Orchestrator:
     async def _begin_skill_load(self, text: str, agent_override: str | None = None):
         """Resolve explicit skills through the same owner and per-agent checks."""
         preload = skill_bundles.preload_skills()
-        loader = getattr(self, "skills", None)
+        loader = project_skills.turn_view(getattr(self, "skills", None))
         if current_principal().admin is not True or loader is None:
             if preload:
                 return CommandOutcome("skill", "refused", "The skill could not be loaded; nothing was sent to the model."), False
@@ -3120,7 +3133,9 @@ class Orchestrator:
             inv = (slash_load.resolve_preload(preload, loader, taken=self._command_name_taken)
                    if preload else slash_load.resolve(text, loader, taken=self._command_name_taken))
             if inv is None:
-                return None, False
+                # H343: a project's skill that waits is not "unknown": say what it waits for.
+                held = "" if preload else project_skills.held_answer(text, taken=self._command_name_taken)
+                return (CommandOutcome("skill", "refused", held), False) if held else (None, False)
             answer = slash_load.begin_load(inv, loader, owner=True, agent=agent_override or "",
                                            session=str(self.session_id or ""),
                                            template_vars=self.get_setting(TEMPLATE_VARS_SETTING, {}))
@@ -3146,7 +3161,7 @@ class Orchestrator:
             return None, False
         if current_principal().admin is not True:
             return None, False
-        loader = getattr(self, "skills", None)
+        loader = project_skills.turn_view(getattr(self, "skills", None))
         if loader is None:
             return None, False
 
@@ -4194,6 +4209,7 @@ class Orchestrator:
         title_token = _TURN_TITLE.set([])
         _taint_attached_context()   # H579: attached file content taints the turn
         project_token = project_context.bind()   # H594: begun once the session is known
+        project_skills_token = project_skills.bind_turn()   # H343: with it
         awake = power.hold_for_turn(self)        # H182: off unless JARVIS_KEEP_AWAKE=1
         hook_turn = _owner_hook_turn_started(text, channel, session_id)
         try:
@@ -4277,6 +4293,7 @@ class Orchestrator:
             Orchestrator._settle_bill(self, text)   # H374: paid calls of a turn that ended early
             _TURN_METER_MAPS.reset(meter_token)
             project_context.reset(project_token)
+            project_skills.reset_turn(project_skills_token)
             titles = _TURN_TITLE.get()
             _TURN_TITLE.reset(title_token)
             if titles:
@@ -4356,10 +4373,11 @@ class Orchestrator:
             record_turn_completion("command")
             return outcome.reply
 
-        skill_cmd = None if bundle_loaded else self.skills.parse_command(text)
+        skills = project_skills.turn_view(self.skills)      # H343: with the project's own
+        skill_cmd = None if bundle_loaded else skills.parse_command(text)
         if skill_cmd:
             skill_name, command, args = skill_cmd
-            skill = self.skills.get_skill(skill_name)
+            skill = skills.get_skill(skill_name)
             if skill:
                 result = await skill.execute(command, args, {"channel": channel})
                 if result:
@@ -4581,6 +4599,7 @@ class Orchestrator:
         title_token = _TURN_TITLE.set([])
         _taint_attached_context()   # H579: attached file content taints the turn
         project_token = project_context.bind()   # H594: begun once the session is known
+        project_skills_token = project_skills.bind_turn()   # H343: with it
         awake = power.hold_for_turn(self)        # H182: see handle_input
         hook_turn = _owner_hook_turn_started(text, channel, session_id)
         try:
@@ -4664,6 +4683,7 @@ class Orchestrator:
             Orchestrator._settle_bill(self, text)   # H374: paid calls of a turn that ended early
             _TURN_METER_MAPS.reset(meter_token)
             project_context.reset(project_token)
+            project_skills.reset_turn(project_skills_token)
             titles = _TURN_TITLE.get()
             _TURN_TITLE.reset(title_token)
             if titles:
@@ -4754,10 +4774,11 @@ class Orchestrator:
             self.last_cognition = self._command_cognition(outcome)
             return outcome.reply
 
-        skill_cmd = None if bundle_loaded else self.skills.parse_command(text)
+        skills = project_skills.turn_view(self.skills)      # H343: with the project's own
+        skill_cmd = None if bundle_loaded else skills.parse_command(text)
         if skill_cmd:
             skill_name, command, args = skill_cmd
-            skill = self.skills.get_skill(skill_name)
+            skill = skills.get_skill(skill_name)
             if skill:
                 result = await skill.execute(command, args, {"channel": channel})
                 if result:

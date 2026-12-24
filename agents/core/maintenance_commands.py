@@ -141,7 +141,7 @@ def _safe_report_name(value: object, limit: int) -> str:
 def _report(diff: dict, candidate: skill_loader.SkillLoader) -> str:
     skipped = sorted(set(candidate.discovery_skipped))
     pending = sorted(name for name, skill in candidate.skills.items()
-                     if "pending review" in str(skill.signature_reason).lower())
+                     if "pending review" in str(skill.signature_reason).lower() or skill.hold)   # H343
     restricted = sorted(name for name, skill in candidate.skills.items()
                         if name not in pending and (skill.sandboxed or not skill.owner_vouched))
     return "\n".join((

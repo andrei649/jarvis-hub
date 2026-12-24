@@ -1050,6 +1050,13 @@ def _unknown(name: str) -> dict:
     return _refuse("skill_unknown", f"no skill named {name!r} is available to you: call skills_list")
 
 
+def _project_skill(name: str) -> dict:
+    # H343 — an installed skill of the same name is hidden in this session: changing that one
+    # instead of the one the model read would be a surprise.
+    return _refuse("skill_propose_project", f"{name!r} is a skill of the project this session works in: change its "
+                                            "files in the project, and it is checked again before it loads")
+
+
 def _clean_path(raw: str) -> str | None:
     """A relative POSIX path inside the skill, normalised; None when it would leave it."""
     if "\\" in raw or "\x00" in raw or raw.startswith("/") or not raw.isprintable():
@@ -1162,6 +1169,8 @@ def read_skill(target: Any, name: Any, *, agent: str = "", session: str = "",
         shown_files.append(path)
     reply = {"ok": True, "name": skill.name, "description": description, "body": body,
              "files": shown_files}
+    if getattr(skill, "project", ""):
+        reply["source"] = "project"         # H343: of the project this session works in
     if len(shown_files) < len(listed):
         reply["files_more"] = len(listed) - len(shown_files)
     warning = taint_warning(skill, f"{description}\n{body}")
@@ -1210,6 +1219,7 @@ def declare_skill_environment(environment_registry: Any, loader: Callable[[], An
     if warning:
         environment_registry.revoke(agent=actor, principal=tag, session_id=session, skill_id=skill.name)
         return
+    from .project_skills import installed_loader, is_current
     from .visibility import SOFT_GATES
 
     target = loader()
@@ -1217,8 +1227,8 @@ def declare_skill_environment(environment_registry: Any, loader: Callable[[], An
     names = tuple(getattr(skill, "required_env", ()) or ())
 
     def current_skill():
-        return (loader() is target
-                and getattr(target, "skills", {}).get(skill.name) is skill
+        return (installed_loader(loader()) is installed_loader(target)
+                and is_current(target, skill)
                 and getattr(skill, "owner_vouched", False) is True
                 and dict(getattr(skill, "view_files", {}) or {}) == snapshot
                 and tuple(getattr(skill, "required_env", ()) or ()) == names
@@ -1248,6 +1258,12 @@ def register_skill_tools(
     turn runs on the HUD's shared default session (H315; a missing probe counts as shared):
     an inbound non-owner turn there neither records a skill load nor is pointed at one."""
     from ..security.taint import is_untrusted_source
+    from .project_skills import turn_view
+
+    def _visible():
+        """The loader as this turn reads it (H343: with its project's skills). A change to a
+        skill is made on ``loader()``, which holds the installed ones only."""
+        return turn_view(loader())
 
     # Proposals made today (one entry, keyed by the day). A proposal's approval card is
     # bound to it in the ledger (queue_card): a retry after a failed card queues one, a
@@ -1298,7 +1314,7 @@ def register_skill_tools(
 
     def _skill(name: Any):
         """The skill ``skill_view`` may read for the calling agent (:func:`_gate`)."""
-        return _gate(loader(), name, _actor())
+        return _gate(_visible(), name, _actor())
 
     _warning = taint_warning
 
@@ -1316,7 +1332,7 @@ def register_skill_tools(
                                                   + (f" to {high}" if high else ""))
         from . import visibility
 
-        target = loader()
+        target = _visible()
         agent = _actor() or None
         needle = query.strip().lower()
         rows = []
@@ -1337,7 +1353,8 @@ def register_skill_tools(
                 continue
             if needle and needle not in name.lower() and needle not in description.lower():
                 continue
-            rows.append({"name": name, "description": description, "commands": commands})
+            rows.append({"name": name, "description": description, "commands": commands,
+                         **({"source": "project"} if getattr(skill, "project", "") else {})})
         page = rows[offset:offset + limit]
         following = offset + limit if offset + limit < len(rows) else None
         return {"ok": True, "skills": page, "total": len(rows), "offset": offset, "next_offset": following}
@@ -1361,7 +1378,7 @@ def register_skill_tools(
                 logger.warning("skill_view: %s could not be read; none rendered", TEMPLATE_VARS_SETTING,
                                exc_info=True)
                 variables = {}
-            reply, skill, rendered = read_skill(loader(), name, agent=_actor(),
+            reply, skill, rendered = read_skill(_visible(), name, agent=_actor(),
                                                 session=str(session_id() or ""), template_vars=variables)
             if skill is None:
                 return reply
@@ -1370,7 +1387,7 @@ def register_skill_tools(
         else:
             skill = _skill(name)
             if skill is _UNSUPPORTED:
-                return _unsupported(loader(), name)
+                return _unsupported(_visible(), name)
             files = getattr(skill, "view_files", None) or {}
             if skill is None or _SKILL_FILE not in files:
                 return _unknown(name)
@@ -1401,7 +1418,7 @@ def register_skill_tools(
         if file is None and environment_registry is not None:
             try:
                 declare_skill_environment(
-                    environment_registry, loader, skill, files, warning,
+                    environment_registry, _visible, skill, files, warning,
                     actor=_actor(), tag=principal(), session=str(session_id() or ""))
             except Exception:
                 # Invalid/unreadable declarations never make a view fail or grant env.
@@ -1414,7 +1431,7 @@ def register_skill_tools(
         # follow. The pointer gives it nothing new, so it stays a view. Best-effort, like
         # the loader's `use` hook.
         try:
-            note = getattr(loader(), "note_usage", None)
+            note = getattr(_visible(), "note_usage", None)
             if callable(note):
                 if "already_loaded" in answer:
                     note(skill.name, "view")
@@ -1565,6 +1582,8 @@ def register_skill_tools(
         current = files.get(_SKILL_FILE) if skill is not None else None
         if not isinstance(current, bytes):
             return _unknown(name)
+        if getattr(skill, "project", ""):
+            return _project_skill(skill.name)
         if not getattr(skill, "external", True):
             # Bundled skills are product source: a change would unbundle one and, with its
             # code, stop it loading (review-H318b M-1). A new skill is the way to extend one.
@@ -1642,16 +1661,16 @@ def register_skill_tools(
                         and not any(isinstance(o, dict) and o.get("action") == "create" and o.get("name") == name
                                     for o in operations[:index])):
                     skill = _skill(name)
-                    if skill is None or skill is _UNSUPPORTED:
-                        refused = _unknown(name)
+                    if skill is None or skill is _UNSUPPORTED or getattr(skill, "project", ""):
+                        refused = _project_skill(name) if getattr(skill, "project", "") else _unknown(name)
                         refused["failed_op"] = {"index": index, "action": op.get("action"), "name": name}
                         return refused
                 # H330 — so does an absorbing skill it may not see (one the batch creates is new).
                 absorbed = op.get("absorbed_into") if isinstance(op, dict) else None
                 if isinstance(absorbed, str) and absorbed and absorbed not in created:
                     seen = _skill(absorbed)
-                    if seen is None or seen is _UNSUPPORTED:
-                        refused = _unknown(absorbed)
+                    if seen is None or seen is _UNSUPPORTED or getattr(seen, "project", ""):
+                        refused = _project_skill(absorbed) if getattr(seen, "project", "") else _unknown(absorbed)
                         refused["failed_op"] = {"index": index, "action": op.get("action"), "name": name}
                         return refused
         today = time.strftime("%Y-%m-%d")
@@ -1660,7 +1679,7 @@ def register_skill_tools(
         expect = fingerprints(operations, target) if isinstance(operations, list) else {}
         def _may_see(name: str) -> bool:
             seen = _skill(name)
-            return seen is not None and seen is not _UNSUPPORTED
+            return seen is not None and seen is not _UNSUPPORTED and not getattr(seen, "project", "")
 
         checked = run_batch(operations, target, dry_run=True, flagger=lambda text: bool(_flags(text)),
                             may_see=_may_see, actor=f"agent:{_actor() or 'agent'}")

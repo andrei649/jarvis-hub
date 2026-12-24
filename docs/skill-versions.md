@@ -75,7 +75,7 @@ Every skill package is read and scored before its folder is placed: a catalog in
 
 - A dangerous package has no override: not a setting, not a request field, not an approval. That holds for an edit too: a batch with one dangerous skill changes nothing at all, also when you send it yourself, and a model gets the refusal instead of a card. The refusal also crosses the action kernel as a denial. An update that is refused leaves the installed version as it was. A held update does replace the installed version, and stays off until you approve it.
 - Remote imports, optional skills, skills from another assistant and skills an agent writes are held for your review whatever the verdict. Approving a held skill scores it again, so one held before this check existed is covered too. A proposed batch or change shows what was found beside its diffs and on its card, and is scored again when you approve it.
-- An installed skill that already holds a dangerous line keeps working, but an edit that leaves the line in is refused. An edit that removes it, or a delete, goes through. When a delete would update the `related_skills` of such a skill, that skill is left as it is and named in the report.
+- An installed skill that already holds a dangerous line keeps working while its files are exactly the ones you approved or signed; one you never approved is not loaded (see below). An edit that leaves the line in is refused. An edit that removes it, or a delete, goes through. When a delete would update the `related_skills` of such a skill, that skill is left as it is and named in the report.
 - A finding is critical in two cases: the line has no honest use (sending a private key away, a reverse shell, deleting the home folder), or it runs something nobody can read first, such as `curl … | bash` or a decoded block passed to a shell. A download that is only data for a script the line names by its path, or for a program written on the line itself, is no finding: `curl … | python3 ${NERVA_SKILL_DIR}/scripts/parse.py`. When the check cannot tell which script runs, because of an option it does not know or a name that is only a variable, the finding is high. A line with honest uses, such as `LD_PRELOAD`, a setuid bit or a ZIP password, is at most high, so you can decide. Words addressed to the model are never critical.
 - A package that only shows a critical line, for example as a warning, is refused too: the check cannot tell a warning from an instruction. The author can link to the installer's page instead. `rm -rf /` and similar commands are critical only where a shell would run them or the text says to run them, such as "Run `rm -rf ~`". In a list of blocked commands, or in a sentence that describes them or says "never run", they are high.
 - The rules cover twelve kinds of threat (data theft, instructions aimed at the model, persistence, obfuscation, supply chain, network, destruction, exposed keys, code execution, path traversal, privilege escalation, mining). Files are also judged by what they are: links, compiled programs, archives, files that pretend to be media, hidden characters, size and number.
@@ -86,7 +86,7 @@ Every skill package is read and scored before its folder is placed: a catalog in
 - The report quotes the line it found. A key or a password in it is replaced by `[hidden]`, because the report is kept after the package is gone.
 - **Marketplace Admin → Package checks** keeps the decisions (the newest 5,000): name, source, verdict, findings, content hash, rule version, signature and outcome. `GET /api/skills/install-scans` returns the same to an administrator. Edits are listed with the source `batch:` or `proposal:` and who sent them. If a decision cannot be recorded, nothing is installed or changed.
 
-`safe` means these rules found nothing serious. It does not show that a package is harmless, and new wording can get past any list of rules. The rules know the usual ways to write a command and many variants of them, not every possible one. Some folders are not checked here: one you copy into the skills directory by hand, one whose files an editor, a terminal command or a file tool changes (file tools have their own approval rules), and a skill that is put back as it was, from the archive, from a backup, by undoing a curator pass or any recorded change, or after an update that was cut short. What is put back was on this machine before; a skill installed since this check exists was scored then. A skill you had approved comes back for your review when you undo a recorded change, and the approval scores it. Opting a skill out of updates or back in changes none of its files.
+`safe` means these rules found nothing serious. It does not show that a package is harmless, and new wording can get past any list of rules. The rules know the usual ways to write a command and many variants of them, not every possible one. Some folders are not checked at the moment they are written, only before they load ([below](#a-skill-is-checked-again-before-it-loads)): one you copy into the skills directory by hand, one whose files an editor, a terminal command or a file tool changes (file tools have their own approval rules), and a skill that is put back as it was, from the archive, from a backup, by undoing a curator pass or any recorded change, or after an update that was cut short. What is put back was on this machine before; a skill installed since this check exists was scored then. A skill you had approved comes back for your review when you undo a recorded change, and the approval scores it. Opting a skill out of updates or back in changes none of its files.
 
 ## For clients
 
@@ -99,3 +99,47 @@ Older calls without revision fields keep their existing behavior. A direct ZIP i
 The skill record is under `/api/skills/ledger` for administrators: the list (`name`, `limit`), one entry with its review, and `POST …/{id}/restore` with the review's `current` value as `expected_current`. A changed skill answers 409.
 
 The [browser trial](../frontend/e2e/routing-consent.spec.ts) changes a local file between comparison and confirmation. The [signed package test](../tests/test_skill_install_preview.py) checks refusal with a different key and follows the restored instruction into a new turn's prompt. The [change record test](../tests/test_h346_mutation_ledger.py) undoes and redoes one change of each kind and compares the bytes: an edit, a delete, a new or generated skill, a marketplace and a ZIP install, an uninstall, a catalog install and repair, an optional, a pinned and a local import, an approved proposal, an approval, a rejection, a signature and a curator archive. An approval that is undone and redone comes back waiting for review. The [writer test](../tests/test_h346_skill_writers.py) does the same for an update of a pinned skill and for a file written, patched or deleted by an approved tool call. It undoes each act of the curator that moves a skill, and each entry of a `/rollback`. Broader imports, tool grants and third-party code execution remain separate trials.
+
+## A skill is checked again before it loads
+
+A skill that did not come with this release is scored every time the hub is about to load bytes it has not scored before: at a start, on `/reload_skills`, after an install, and at the beginning of a message when a file of an installed skill changed since it was loaded. The result is kept by content, so an unchanged skill is not scored twice. The signature and the review marker files count too, although an approval does not cover them.
+
+- **You approved the skill and its files changed.** It is not used. It stands under Pending Skills with the reason; review the new files and approve them, or put the old files back exactly as they were.
+- **A dangerous line is found.** The skill is not used and cannot be approved or signed until the line is gone.
+- **The check could not run.** The skill is not used until `/reload_skills` checks it. A skill you approved stays in use when only its unchanged, approved files could not be scored.
+
+A skill you wrote in the skills folder and never approved still loads after an edit when nothing dangerous is found. Its text is marked as unreviewed for the model and its code does not run. A new skill folder you copy in is found at the next start or `/reload_skills`. A file that a script leaves in the folder of an approved skill, such as `__pycache__`, is a change too.
+
+A message is checked for changes once, when it begins. A file changed while the reply is being written counts from the next message.
+
+## Skills that belong to a project
+
+A project folder can carry its own skills, one folder each, in `.nerva/skills`, `.hermes/skills` or `.agents/skills`. When two of these hold a skill of the same name, the first in this order is used.
+
+They are used only when both are true:
+
+1. **The conversation works in that project.** This is the default project folder, the conversation's own worktree, the folder of your editor or the workspace of a board task. The project is the nearest folder with a `.git`, inside your file roots.
+2. **You trust that project.** Do it once under Pending Skills, Project skills, or with `nerva skills project trust FOLDER`. While the action kernel is on, the decision passes it as a `permission.grant`, so a halt refuses it.
+
+A project skill is marked `[project]` in the list the model reads. It takes the place of an installed skill of the same name in that conversation, and only there. Messages from guests and safe mode get no project skills.
+
+Trusting a project is not a review of its files. They are read before every message, and anything that changed is scored first:
+
+- nothing found: the text is used, marked as unreviewed for the model;
+- something to read first, or code in `main.py`: it waits until you approve those exact files;
+- something dangerous: it is not used and cannot be approved;
+- you approved it before and a file changed: it waits for your approval again.
+
+A project skill that waits does not hide the installed skill of the same name. When there is none, `/<name>` answers with the reason. An approval is kept in the hub; nothing is written into the project.
+
+```text
+nerva skills project list
+nerva skills project trust [FOLDER]
+nerva skills project show [FOLDER] [--skill .agents/skills/deploy]
+nerva skills project approve .agents/skills/deploy --fingerprint sha256:... [--project FOLDER]
+nerva skills project untrust [FOLDER]
+```
+
+Trust is kept for the folder and for the address of its `origin` remote. Another repository in the same folder asks again. A git worktree of a trusted repository is covered; a submodule or another repository inside the project is not. Ending the trust also takes back the approvals of its skills, in its worktrees too.
+
+Limits: 64 skills or 32 MB for one project, 500 files or 8 MB for one skill. Links are not followed. A message waits at most about 20 seconds for new content to be checked, and the next message goes on with the rest. The skill picker in the composer lists installed skills only; a project skill is loaded with `/<name>`.

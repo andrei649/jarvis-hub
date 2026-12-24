@@ -1354,8 +1354,9 @@ def _personality_refusal(preset, wanted: str, usage: str) -> str:
 def _bundles(ctx: CommandContext) -> str:
     """H026 — Hermes' ``/bundles``: the skill bundles, and how each is loaded into a turn."""
     from .skills import bundles
+    from .skills.project_skills import turn_view
 
-    loader = getattr(ctx.orch, "skills", None)
+    loader = turn_view(getattr(ctx.orch, "skills", None))
     try:
         return bundles.list_reply((getattr(loader, "skills", None) or {}).values())
     except OSError:

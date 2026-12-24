@@ -805,6 +805,10 @@ def _why(loader: Any, skill: Any, reply: dict, agent: str = "") -> str:
         gate = loader.catalog_gate(skill, agent or None)
     except Exception:
         gate = ""
+    if getattr(skill, "hold", ""):         # H343: its files changed, or were not scored
+        from .load_check import HOLD_TEXT
+
+        return HOLD_TEXT[skill.hold]
     if gate == "sandboxed" and "pending review" in str(getattr(skill, "signature_reason", "") or ""):
         return "quarantined, waiting for the owner's review"
     if gate in _WHY:

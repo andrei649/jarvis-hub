@@ -100,6 +100,7 @@ import { DataHandling } from './panels/data-handling';
 import { CredentialShares } from './panels/credential-shares';
 import { UsagePanel } from './panels/usage';
 import { PackageScan } from './panels/package-scan';
+import { ProjectSkills } from './panels/skill-projects';
 
 /* Contract §5: `mono` is for identifiers only (ids, paths, code, JSON, model and skill names,
    figures in a column); messages, notes, errors and hints take the kit's `note` (the label
@@ -1650,7 +1651,9 @@ function PendingSkillsPanelBody() {
               <strong>{s.name}</strong>
               {s.description && <span>{s.description}</span>}
               <span className="pending-skill-scope">
-                <Tag c="var(--amber)">quarantined</Tag>
+                <Tag c="var(--amber)">{s.held ? 'held' : 'quarantined'}</Tag>
+                {/* H343 — an installed skill whose files changed, or hold a dangerous line. */}
+                {s.held && <span>{s.reason}</span>}
                 {arr(s, 'agents').length > 0 && <span>For {arr(s, 'agents').join(', ')}</span>}
               </span>
             </div>
@@ -1719,6 +1722,7 @@ function PendingSkillsPanelBody() {
         LLM-authored code is never exec&apos;d in-process until approved. Review the files before deciding.
         Leaving a skill here is a safe outcome.
       </div>}
+      <ProjectSkills />
     </Card>
   );
 }

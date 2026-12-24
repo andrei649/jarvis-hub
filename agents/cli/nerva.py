@@ -28,7 +28,7 @@ from urllib.parse import quote, urlencode
 from agents.core import profile_endpoint
 from agents.core.extensions.manifest import MAX_DECLARATIONS
 
-from . import service_install, skill_sources
+from . import service_install, skill_projects, skill_sources
 from .client import (
     HubClient,
     HubError,
@@ -789,6 +789,7 @@ def build_parser() -> argparse.ArgumentParser:
     # H025 — extra skill sources (taps), a portable skill set (snapshot), and the diff of an
     # edited stock skill against its stock copy.
     skill_sources.register(skills_verbs)
+    skill_projects.register(skills_verbs)     # H343
 
     estop = verbs.add_parser("estop", help="the global emergency stop")
     estop_verbs = estop.add_subparsers(dest="action", required=True, metavar="action")
@@ -5249,7 +5250,10 @@ def cmd_skills(ns: argparse.Namespace, ctx: Context) -> int:
     H336 — ``nerva skills catalog [install|repair]``: the vendored Hermes skill catalog.
     H346 — ``nerva skills history | restore``: the skill ledger, and undoing one change.
     H025 — ``nerva skills tap | snapshot | diff`` and H024 — ``search | check | update |
-    list-modified | reset`` (``agents/cli/skill_sources.py``)."""
+    list-modified | reset`` (``agents/cli/skill_sources.py``).
+    H343 — ``nerva skills project``: the skills of a trusted project."""
+    if ns.action == "project":
+        return skill_projects.run(ns, ctx)
     if ns.action in skill_sources.VERBS:
         return skill_sources.run(ns, ctx)
     if ns.action in ("list", "off", "on", "config"):

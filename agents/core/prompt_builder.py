@@ -12,6 +12,7 @@ from typing import Any
 from .action_origin import current_action_origin
 from .llm.model_config import agent_model
 from .skills import bundles as skill_bundles
+from .skills import project_skills
 
 logger = logging.getLogger("jarvis.prompt_builder")
 
@@ -51,7 +52,7 @@ class PromptBuilder:
         skills_enabled = get_setting("llm.skills_in_prompt", True) if callable(get_setting) else True
         if "skills" in merged or not skills_enabled:
             return merged
-        loader = getattr(orch, "skills", None)
+        loader = project_skills.turn_view(getattr(orch, "skills", None))    # H343
         catalog = getattr(loader, "prompt_catalog", None)
         if not callable(catalog):
             return merged
@@ -156,14 +157,14 @@ class PromptBuilder:
             get_setting = getattr(orch, "get_setting", None)
             tpl_vars = get_setting(TEMPLATE_VARS_SETTING, {}) if callable(get_setting) else {}
             block = skill_bundles.turn_block(
-                getattr(orch, "skills", None),
+                project_skills.turn_view(getattr(orch, "skills", None)),
                 agent_id,
                 session=str(getattr(orch, "session_id", "") or ""),
                 template_vars=tpl_vars,
                 max_bytes=skill_bundles.load_budget(window),
                 environment_registry=getattr(orch, "code_environment", None),
                 principal_tag=_principal(),
-                current_loader=lambda: getattr(orch, "skills", None),
+                current_loader=lambda: project_skills.turn_view(getattr(orch, "skills", None)),
             )
         except Exception:
             logger.warning("skill bundle load failed; none loaded", exc_info=True)

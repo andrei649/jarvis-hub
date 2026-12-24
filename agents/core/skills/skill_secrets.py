@@ -137,7 +137,8 @@ def identity(skill: Any) -> str:
     try:
         from .loader import install_id_of
 
-        install = install_id_of(Path(path))
+        # H343: a project's skill was not installed, whatever id a file of the project states.
+        install = "" if getattr(skill, "project", "") else install_id_of(Path(path))
     except Exception:  # noqa: BLE001
         install = ""
     if install:

@@ -33,6 +33,7 @@ from agents.core.skills import hermes_catalog, pinned_update
 from agents.core.skills.marketplace import BrokerOnlyInstall, StaleMarketplaceRevision
 from agents.core.skills.mutation_ledger import SkillLedgerError
 from agents.core.skills.bundles import MAX_MEMBER_PATH_CHARS
+from agents.core.skills.load_check import HOLD_TEXT
 from agents.core.skills.signing import SkillSourceSnapshotError
 from agents.core.skills.validate import SkillDocumentInvalid
 from agents.core.paths import app_root
@@ -100,6 +101,15 @@ async def optional_skills_catalog():
     return {"skills": await asyncio.to_thread(rows)}
 
 
+async def _rediscover(orch) -> None:
+    """Load what an install changed. New content is scored first, off the event loop: a load on
+    it holds a skill it would have to wait for (H343)."""
+    prescan = getattr(orch.skills, "prescan", None)
+    if callable(prescan):
+        await asyncio.to_thread(prescan)
+    orch.skills.discover()
+
+
 @router.get("/skills/hermes/catalog", dependencies=[Depends(user_guard)])
 async def pinned_hermes_catalog():
     """Read-only local pin inventory; listing it never fetches upstream bytes."""
@@ -160,7 +170,7 @@ async def optional_skills_install(body: OptionalSkillInstallBody):
         if blocked is not None:
             return JSONResponse({"status": "refused", **blocked[0]}, status_code=blocked[1])
         return JSONResponse({"status": "refused", "reason": "source_changed_or_target_exists"}, status_code=409)
-    orch.skills.discover()
+    await _rediscover(orch)
     return {"status": "installed_review_required", "name": name, "tier": "optional",
             "kernel": verdict, "quarantined": True}
 
@@ -997,7 +1007,7 @@ async def skills_import(req: Request):
         if refused is not None:
             return _catalog_refusal(skill_name, refused)
         if ok:
-            orch.skills.discover()
+            await _rediscover(orch)
             return {"ok": True, "source": source, "skill": skill_name}
         return _import_refused(orch.skill_importer, skill_name, source)
     return await _import_remote(orch, source, skill_name, body)
@@ -1148,20 +1158,20 @@ async def _import_remote(orch, source: str, skill_name: str, body: dict, *,
             return JSONResponse({"ok": False, "error": "remote import authority was not crossed",
                                  "reason": "authorization_unavailable"}, status_code=503)
         if plan is not None:
-            return _pinned_update_done(orch, source, skill_name, plan, gate_verdicts[-1])
-        orch.skills.discover()
+            return await _pinned_update_done(orch, source, skill_name, plan, gate_verdicts[-1])
+        await _rediscover(orch)
         return {"ok": True, "source": source, "skill": skill_name,
                 "kernel": gate_verdicts[-1],
                 "quarantined": True, "status": "installed_review_required"}
     return _import_refused(orch.skill_importer, skill_name, source)
 
 
-def _pinned_update_done(orch, source: str, skill_name: str, plan, verdict: str) -> dict:
+async def _pinned_update_done(orch, source: str, skill_name: str, plan, verdict: str) -> dict:
     """After the swap (H024): the approval of the old bytes goes, the loader reads the new
     ones (quarantined by their ``PENDING_REVIEW``) and the owner's intent log says so."""
     revoke = getattr(orch.skills, "revoke_approval", None)
     revoked = bool(revoke(plan.target)) if callable(revoke) else False
-    orch.skills.discover()
+    await _rediscover(orch)
     change = {"previous_commit": plan.previous_commit, "commit": plan.commit,
               "replaced_edits": list(plan.replaced[:20]), "approval_revoked": revoked}
     if plan.moved_from:
@@ -1378,7 +1388,7 @@ async def catalog_install(body: CatalogInstallBody):
     audited = False
     if result.get("changed"):
         try:
-            orch.skills.discover()
+            await _rediscover(orch)
         except Exception:
             logger.warning("skill discovery after a catalog install failed", exc_info=True)
         audit = getattr(orch, "intent_log", None)
@@ -1588,7 +1598,7 @@ async def marketplace_install(body: InstallSkillBody):
             ok, warned = await asyncio.to_thread(_installed, orch.marketplace, orch.marketplace.install_skill,
                                                  body.name, **reviewed)
         if ok:
-            orch.skills.discover()
+            await _rediscover(orch)
             return {"ok": True, "installed": body.name, **warned, **_scan_result(scan)}
         return JSONResponse({"error": f"Failed to install skill '{body.name}'"}, status_code=500)
     except SkillDocumentInvalid as e:
@@ -1649,7 +1659,7 @@ async def marketplace_install_zip(body: InstallZipBody):
             ok, warned = await asyncio.to_thread(_installed, orch.marketplace, orch.marketplace.install_from_zip,
                                                  zip_bytes)
         if ok:
-            orch.skills.discover()
+            await _rediscover(orch)
             return {"ok": True, **warned, **_scan_result(scan)}
         return JSONResponse({"error": "Failed to install skill from zip"}, status_code=500)
     except SkillDocumentInvalid as e:
@@ -1769,7 +1779,7 @@ async def marketplace_uninstall(body: UninstallSkillBody):
         forget_removed = getattr(orch.skills, "forget_removed", None)
         if going_name and callable(forget_removed) and forget_removed(going_name, going_id):
             with contextlib.suppress(Exception):
-                orch.skills.discover()
+                await _rediscover(orch)
         # DRA-54 — drop the owner approval bound to that path immediately, so a
         # re-created (byte-identical) tree at the same path cannot inherit it.
         with contextlib.suppress(Exception):
@@ -2119,16 +2129,23 @@ async def submit_procedure_revision(body: ProcedureRevisionBody):
     return _procedure_reply({"proposal_id": rec["id"], "skill": surface["skill"]}, 202)
 
 
+def _held(skill) -> bool:
+    return getattr(skill, "hold", "") in HOLD_TEXT
+
+
 @router.get("/api/skills/pending", dependencies=[Depends(admin_guard)])
 async def list_pending_skills():
-    """CDX-8: auto-generated skills awaiting owner review — quarantined, NOT yet executable."""
+    """CDX-8: skills awaiting owner review — quarantined, NOT yet executable: the generated and
+    imported ones, and (H343) an installed one held because its files changed or are dangerous."""
     orch = get_orch()
     if not orch:
         return JSONResponse({"error": "not initialized"}, status_code=503)
     pending = [
-        {"name": name, "description": getattr(s, "description", ""), "agents": getattr(s, "agents", [])}
-        for name, s in orch.skills.skills.items()
-        if getattr(s, "signature_reason", "") == _PENDING_REASON
+        {"name": name, "description": getattr(s, "description", ""), "agents": getattr(s, "agents", []),
+         # H343: an installed skill the load check holds, with why (its files changed, a dangerous line).
+         **({"held": s.hold, "reason": HOLD_TEXT[s.hold]} if _held(s) else {})}
+        for name, s in list(orch.skills.skills.items())
+        if getattr(s, "signature_reason", "") == _PENDING_REASON or _held(s)
     ]
     return JSONResponse({"pending": pending, "count": len(pending)})
 
