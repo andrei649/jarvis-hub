@@ -96,6 +96,8 @@ _KEY_UNSET = "none: the service stays off until a key is set"
 
 DECLARED: dict[str, Default] = {
     # ── the hub's own ──
+    "NERVA_A2A_HOST": _rule("text", "none: only this computer is answered"),
+    "NERVA_A2A_PORT": _rule("int", "none: A2A shares the hub's port"),
     "NERVA_ACP_MCP_TRUST": Default("choice", "read-only"),
     "NERVA_ACP_PERMISSION_TIMEOUT": Default("float", 300.0),
     "NERVA_ACQUISITION_SANDBOX_IMAGE": _rule("text", "none: without an image pinned by its sha256 no candidate is run"),
@@ -588,7 +590,7 @@ AREAS: tuple[Area, ...] = (
     Area("Chat rooms", "you use rooms", "NERVA_HOST_ID NERVA_ROOM_PEERS"),
     Area("Chat rooms", "rooms span machines (NERVA_ROOM_PEERS)", "NERVA_ROOM_PEERS_ALLOW_HTTP NERVA_ROOM_FENCING_SECRET"),
     Area("Agent-to-agent endpoint", "always", "NERVA_A2A_ENABLED"),
-    Area("Agent-to-agent endpoint", "the endpoint is on (NERVA_A2A_ENABLED)", "NERVA_A2A_KEY"),
+    Area("Agent-to-agent endpoint", "the endpoint is on (NERVA_A2A_ENABLED)", "NERVA_A2A_HOST NERVA_A2A_KEY NERVA_A2A_PORT"),
     Area("Sync between your devices", "a key is set (NERVA_E2E_SYNC_KEY)", "NERVA_E2E_SYNC"),
     Area("Sync between your devices", "sync is on (NERVA_E2E_SYNC)",
          "NERVA_E2E_SYNC_DIR NERVA_E2E_SYNC_KEY NERVA_DEVICE_LABEL"),

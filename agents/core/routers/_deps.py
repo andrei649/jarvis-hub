@@ -93,6 +93,13 @@ def audit_client(request) -> str:
     return request.client.host if request.client else ""
 
 
+def origin_host(request) -> str:
+    """The caller's address as the localhost rule sees it (``agents.web._real_client_host``):
+    ``""`` when forwarding headers come from a proxy the owner did not list."""
+    resolve = getattr(_web(), "_real_client_host", None)
+    return resolve(request) if callable(resolve) else ""
+
+
 def audit_door(request, surface: str, *, ok: bool, supplied: bool = True, tier: str = "service",
                reason: str = "") -> None:
     """The row of a door that judges a secret of its own: a webhook, a peer hub, a widget (H512).

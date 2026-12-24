@@ -3248,6 +3248,8 @@ value Nerva cannot read does:
 | **`JARVIS_ALLOWED_HOSTS`** | A listed name is reachable from any page that resolves it to this machine | Loopback, IP addresses and the bind host | refuses to start |
 | **`JARVIS_CA_BUNDLE`** | Every authority in the file can vouch for any server Nerva talks to | The system's certificates | refuses to start |
 | **`JARVIS_HOST`** | An address other than loopback puts the hub on the network | 127.0.0.1 | refuses to start |
+| **`JARVIS_A2A_HOST`** | With an allowed peer, other computers can reach the agent-to-agent endpoint at this address | This computer only | allows less |
+| **`JARVIS_A2A_PORT`** | Without a port of its own, a peer let in from the network connects to the port of the whole hub | The hub's own port | allows less |
 | **`JARVIS_TRUSTED_PROXY`** | The older on/off form: on believes the client address a proxy on this machine names | Off | allows less |
 | **`JARVIS_CORS_ORIGINS`** | A listed site can call the hub from a browser that is signed in | Same origin only | allows less |
 | **`JARVIS_TLS_INSECURE_TARGETS`** | A named model server is talked to without checking its certificate | None | allows less |

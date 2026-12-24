@@ -259,6 +259,7 @@ def _narrow_probes(tmp_path, folder_policy):
     import httpx
 
     from agents.core import (
+        a2a_listener,
         browser_runtime,
         file_browser,
         managed_scope,
@@ -291,6 +292,9 @@ def _narrow_probes(tmp_path, folder_policy):
             lambda: _embedding_target(tmp_path), httpx.UnsupportedProtocol)),
         "OLLAMA_HOST": ("http://[qzxyv", lambda: _embeds_on_this_machine(tmp_path)),
         "JARVIS_ROLE_VISION_PROVIDER": ("openruoter", lambda: _raises(vlm.resolve_vlm_config, vlm.VLMNotConfigured)),
+        "JARVIS_A2A_HOST": ("0.0.0.0/0", lambda: a2a_listener.resolve_a2a_bind(
+            env_config.env_str("JARVIS_A2A_HOST"), usable_peer=True)[:2] == ("127.0.0.1", False)),
+        "JARVIS_A2A_PORT": ("80800", lambda: a2a_listener.own_port() == 0),      # closed, not the hub's port
         "JARVIS_TRUSTED_PROXY": ("ture", lambda: proxy_trust.resolve_trusted_proxies() == ()),
         "JARVIS_CORS_ORIGINS": ("qzxyv,*", lambda: normalize_cors_origins(
             env_config.env_list("JARVIS_CORS_ORIGINS"), allow_credentials=True)[0] == []),

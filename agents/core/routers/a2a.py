@@ -10,7 +10,7 @@ from typing import Optional
 from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, ConfigDict, Field
 
-from agents.core.routers._deps import admin_guard, audit_door
+from agents.core.routers._deps import admin_guard, audit_door, origin_host
 
 from agents.core.security.log_redaction import scrub_record
 from agents.core.web_helpers import nocache_json, shown_json
@@ -27,6 +27,23 @@ def _get_a2a_registry():
         from agents.core.a2a import get_registry
         _a2a_registry = get_registry()
     return _a2a_registry
+
+
+def _reachable(request: Request) -> bool:
+    """Whether A2A answers this caller at all (H563): it came through A2A's own port, which
+    has checked, or the hub's port is A2A's and may answer this address."""
+    from agents.core import a2a_listener
+
+    if request.scope.get(a2a_listener.OWN_PORT_KEY):
+        return True
+    arrived_at = (request.scope.get("server") or ("",))[0] or ""
+    return a2a_listener.answers_on_the_hub(origin_host(request), arrived_at, _get_a2a_registry)
+
+
+async def _peers_changed() -> None:
+    from agents.core import a2a_listener
+
+    await a2a_listener.peers_changed()
 
 
 def _secret_broker():
@@ -109,10 +126,11 @@ class A2AOutboundBody(BaseModel):
 
 
 @router.get("/.well-known/agent-card")
-async def a2a_agent_card():
-    """Public: our advertised, signed Agent Card — only when A2A is enabled."""
+async def a2a_agent_card(request: Request):
+    """Public: our advertised, signed Agent Card — only when A2A is enabled and answers
+    the caller's address (H563)."""
     from agents.core.a2a import a2a_enabled
-    if not a2a_enabled():
+    if not a2a_enabled() or not _reachable(request):
         return nocache_json({"error": "a2a disabled"}, status_code=404)
     return nocache_json(_get_a2a_registry().agent_card())
 
@@ -122,7 +140,8 @@ async def a2a_receive_task(request: Request):
     """Inbound peer task. Authenticated by the peer's HMAC signature (not a user
     token); off unless enabled; verified tasks land in the inbox for approval."""
     from agents.core.a2a import MAX_BODY_BYTES, a2a_enabled
-    if not a2a_enabled():
+    from agents.core.a2a_listener import OWN_PORT_KEY
+    if not a2a_enabled() or not _reachable(request):
         return nocache_json({"error": "a2a disabled"}, status_code=404)
     from agents.core import idempotency
 
@@ -134,6 +153,11 @@ async def a2a_receive_task(request: Request):
     # H563 review m4: a peer that sends both signs "<timestamp>.<nonce>." + body.
     stamp = request.headers.get("x-a2a-timestamp")
     nonce = request.headers.get("x-a2a-nonce")
+    if (stamp is None or nonce is None) and request.scope.get(OWN_PORT_KEY):
+        # H563: on A2A's own port every task is bound to a moment. Said before anyone is
+        # identified, so it tells a stranger nothing about the peers.
+        audit_door(request, "a2a", ok=False, supplied=bool(signature))
+        return nocache_json({"error": "timestamp_required"}, status_code=401)
     raw = await _read_capped(request, MAX_BODY_BYTES)
     if raw is None:                       # H563: refused unread, before anyone is identified
         return nocache_json({"error": "too_large"}, status_code=413)
@@ -182,7 +206,11 @@ async def a2a_receive_task(request: Request):
 
 @router.get("/api/a2a/peers", dependencies=[Depends(admin_guard)])
 async def a2a_list_peers():
-    return shown_json({"peers": _get_a2a_registry().list_peers()})
+    """The peers, and where they reach this hub (H563): the address in effect and why."""
+    from agents.core import a2a_listener
+
+    return shown_json({"peers": _get_a2a_registry().list_peers(),
+                       "listener": a2a_listener.status(_get_a2a_registry)})
 
 
 @router.post("/api/a2a/peers", dependencies=[Depends(admin_guard)])
@@ -190,14 +218,16 @@ async def a2a_add_peer(body: A2APeerBody):
     """Allowlist a peer; the shared secret is returned ONCE."""
     try:
         peer = _get_a2a_registry().add_peer(body.peer_id, name=body.name)
-        return nocache_json({**scrub_record(peer), "secret": peer["secret"]})      # H495: the secret, this once
     except ValueError:
         return nocache_json({"error": "peer_id is required"}, status_code=400)
+    await _peers_changed()
+    return nocache_json({**scrub_record(peer), "secret": peer["secret"]})      # H495: the secret, this once
 
 
 @router.delete("/api/a2a/peers/{peer_id}", dependencies=[Depends(admin_guard)])
 async def a2a_remove_peer(peer_id: str):
     ok = _get_a2a_registry().remove_peer(peer_id, secret_broker=_secret_broker())
+    await _peers_changed()
     return nocache_json({"ok": ok}, status_code=200 if ok else 404)
 
 
@@ -210,6 +240,7 @@ async def a2a_set_peer_policy(peer_id: str, body: A2APeerPolicyBody):
         return nocache_json({"error": "unknown peer"}, status_code=404)
     except ValueError:
         return nocache_json({"error": "invalid_turn_cap"}, status_code=400)
+    await _peers_changed()
     await _audit("a2a_peer_policy", f"peer={peer_id} allowed={result['allowed']} turn_cap={result['turn_cap']}")
     return nocache_json(result)
 

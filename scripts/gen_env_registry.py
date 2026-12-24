@@ -272,6 +272,10 @@ PURPOSES = {
     # docs paragraph about another variable); each sentence was read against its reader.
     "A2A_ENABLED": "Expose the Agent-to-Agent surface (/.well-known/agent-card and POST /api/a2a/task); "
                    "inbound tasks land in an approval inbox and never auto-execute.",
+    "A2A_HOST": "IP address at which other computers may reach the A2A routes; it counts only while a peer is "
+                "allowed (unset: this computer only).",
+    "A2A_PORT": "A port of its own for A2A that serves the agent card and the task route and nothing else (unset: "
+                "the hub's port).",
     "A2A_KEY": "Secret that HMAC-signs the hub's advertised A2A Agent Card; without it the card is advisory.",
     "ACP_PERMISSION_TIMEOUT": "Seconds an ACP editor has to answer one permission request (default 300); "
                               "no answer rejects the approval card.",

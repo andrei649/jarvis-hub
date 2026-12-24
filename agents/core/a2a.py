@@ -38,6 +38,12 @@ escape, a number that is not finite — is refused (400); a task the hub could n
 not kept in memory either. A malformed credential gets the answer an unknown peer gets
 (401), so a stranger cannot learn which peer ids exist.
 
+Which computers may reach the two peer routes, and A2A's own port, is
+``agents/core/a2a_listener.py``. An accepted request is remembered for as long as its
+signature could verify again, so one peer's traffic never makes the hub forget another's:
+a peer that signs the body alone may send :data:`MAX_SEEN` of those with one shared secret
+and is then asked for the timestamp and nonce (``timestamp_required``).
+
 File-backed (JSON under ``memory_logs/a2a.json``), pure-Python, offline-testable.
 """
 
@@ -83,7 +89,8 @@ MAX_VIEW_CHARS = 4000
 MAX_PENDING_PER_PEER = 100
 #: A timestamped request is accepted this many seconds either side of the hub's clock.
 REPLAY_WINDOW_SECONDS = 300
-#: Signed requests remembered against a replay (oldest dropped past this).
+#: Body-only requests remembered for one peer against a replay. None is ever forgotten while
+#: the peer's shared secret still verifies it; past this the peer must send timestamp and nonce.
 MAX_SEEN = 2000
 #: The largest inbound request body, in bytes: the route stops reading past it (413).
 MAX_BODY_BYTES = 64_000
@@ -385,7 +392,8 @@ class A2ARegistry(JsonStore):
         self._inbox = raw.get("inbox", [])
         self._card = raw.get("card", {})
         seen = raw.get("seen")
-        self._seen = [row for row in seen if isinstance(row, list) and len(row) == 3]\
+        # [key, when, timestamped, peer id]; a row from before H563's per-peer count has no peer.
+        self._seen = [row for row in seen if isinstance(row, list) and len(row) in (3, 4)]\
             if isinstance(seen, list) else []
 
     # ── Our Agent Card ───────────────────────────────────────────────────────
@@ -411,7 +419,12 @@ class A2ARegistry(JsonStore):
         """Allowlist a peer; the shared secret is returned ONCE."""
         if not peer_id:
             raise ValueError("peer_id is required")
-        secret = secret or secrets.token_urlsafe(32)
+        if not secret:
+            secret = secrets.token_urlsafe(32)
+            # Nothing this peer signed before verifies under the new one: its replay rows go.
+            with self._lock:
+                seen = self._seen_list()
+                seen[:] = [row for row in seen if row[3:] != [peer_id]]
         self._peers[peer_id] = {
             "peer_id": peer_id, "name": name or peer_id, "secret": secret, "added_at": time.time(),
         }
@@ -429,6 +442,13 @@ class A2ARegistry(JsonStore):
                     secret_broker.delete(peer_token_name(peer_id))
             return True
         return False
+
+    def has_usable_peer(self) -> bool:
+        """Whether any peer is allowed and could sign a request (H563: half of what A2A needs
+        before it answers a network address, ``a2a_listener.scope``)."""
+        return any(isinstance(rec, dict) and rec.get("allowed", True) is not False
+                   and isinstance(rec.get("secret"), str) and rec["secret"]
+                   for rec in list(self._peers.values()))
 
     def list_peers(self) -> list[dict]:
         """List peers with the secret masked (never re-exposed after creation).
@@ -597,6 +617,8 @@ class A2ARegistry(JsonStore):
             seen = self._seen_list()
             if replay_key in {row[0] for row in seen}:
                 raise A2ARefused("replayed", 409)
+            if not nonce and sum(1 for row in seen if not row[2] and row[3:] == [peer_id]) >= MAX_SEEN:
+                raise A2ARefused("timestamp_required", 403)
         self._admit(peer_id)
         try:
             payload = json.loads(raw_body if isinstance(raw_body, str) else raw_body.decode("utf-8"))
@@ -647,7 +669,7 @@ class A2ARegistry(JsonStore):
                 drop = {id(r) for r in decided[:len(self._inbox) - _MAX_INBOX + 1]}
                 self._inbox[:] = [r for r in self._inbox if id(r) not in drop]
             self._inbox.append(record)
-            seen.append([replay_key, time.time(), bool(nonce)])
+            seen.append([replay_key, time.time(), bool(nonce), peer_id])
             self._prune_seen(seen)
             try:
                 self._save()
@@ -668,9 +690,10 @@ class A2ARegistry(JsonStore):
     @staticmethod
     def _prune_seen(seen: list) -> None:
         """Timestamped requests are forgotten once outside the window (a replay of one is
-        then refused by its timestamp); body-only ones are kept up to :data:`MAX_SEEN`."""
+        then refused by its timestamp). A body-only one is never dropped to make room (H563):
+        :meth:`receive_task` refuses the next one instead."""
         horizon = time.time() - 2 * REPLAY_WINDOW_SECONDS
-        seen[:] = [row for row in seen if not (row[2] and row[1] < horizon)][-MAX_SEEN:]
+        seen[:] = [row for row in seen if not (row[2] and row[1] < horizon)]
 
     def list_inbox(self, status: Optional[str] = None, *, raw: bool = False) -> list[dict]:
         """Inbox rows, newest first, with the cleaned and framed ``view`` (computed for a row

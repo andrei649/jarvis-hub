@@ -151,6 +151,7 @@ def _a2a(rig):
     from agents.core.routers import a2a as a2a_router
 
     rig.monkeypatch.setenv("JARVIS_A2A_ENABLED", "1")
+    rig.monkeypatch.setenv("JARVIS_A2A_HOST", "0.0.0.0")   # H563: the peer comes from another computer
     registry = a2a.A2ARegistry(rig.tmp_path / "a2a.json", identity_secret="h512-identity")  # nosec
     registry.add_peer("peer", secret="h512-peer", name="h512")  # nosec
     rig.monkeypatch.setattr(a2a_router, "_get_a2a_registry", lambda: registry)

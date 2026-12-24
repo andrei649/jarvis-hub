@@ -942,11 +942,15 @@ async def lifespan(application: FastAPI):
     secret_watch = secret_hub.follow(lambda: orch)
     # H283: systemd's READY/STOPPING are not sent from here — uvicorn binds the port
     # only after this startup returns; serve.py's NotifyingServer sends them.
-    with profile_endpoint.publish(application.state, os.environ, env_int("JARVIS_PORT", 8080),
-                                  installation=install_identity.install_id()):
-        yield
-        # Record clean shutdown before even the endpoint file cleanup can block.
-        resource_pressure.monitor().stop()
+    # H563: A2A's own port (JARVIS_A2A_PORT), beside the hub's; nothing opens without it.
+    from agents.core import a2a_listener
+    from agents.core.routers import a2a as a2a_routes
+    async with a2a_listener.beside(application, lambda: a2a_routes._get_a2a_registry()):
+        with profile_endpoint.publish(application.state, os.environ, env_int("JARVIS_PORT", 8080),
+                                      installation=install_identity.install_id()):
+            yield
+            # Record clean shutdown before even the endpoint file cleanup can block.
+            resource_pressure.monitor().stop()
     from agents.core import chat_reconnect
     await chat_reconnect.cancel()
     vault_stop.set()

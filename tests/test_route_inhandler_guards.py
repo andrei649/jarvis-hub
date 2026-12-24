@@ -131,6 +131,7 @@ def _probe_a2a(client, monkeypatch, tmp_path):
     from agents.core.routers import a2a as a2a_router
 
     monkeypatch.setenv("JARVIS_A2A_ENABLED", "1")
+    monkeypatch.setenv("JARVIS_A2A_HOST", "0.0.0.0")   # H563: the peer comes from another computer
     registry = a2a.A2ARegistry(tmp_path / "a2a.json", identity_secret="h511-identity")  # nosec
     secret = "h511-peer-secret"  # nosec
     registry.add_peer("peer", secret=secret, name="h511")

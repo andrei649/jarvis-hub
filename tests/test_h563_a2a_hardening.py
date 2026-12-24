@@ -112,7 +112,7 @@ def test_routes_answer_the_policy_refusals_and_audit_every_exchange(monkeypatch,
     monkeypatch.setattr(a2a_router, "_a2a_registry", registry)
     monkeypatch.setattr(web, "ADMIN_TOKEN", "adm")
     monkeypatch.setattr("agents.core.app_state.get_orch", lambda: Orch())
-    client, admin = TestClient(web.app), {"X-Admin-Token": "adm"}
+    client, admin = TestClient(web.app, client=("127.0.0.1", 50000)), {"X-Admin-Token": "adm"}
     secret = registry.add_peer("alice")["secret"]
 
     def post(payload):
@@ -279,7 +279,7 @@ def hostile(monkeypatch, tmp_path):
     monkeypatch.setattr("agents.core.app_state.get_orch", lambda: Orch())
     monkeypatch.setattr(idempotency, "_store", idempotency.IdempotencyStore(tmp_path / "idem.db"))
     keys = {name: registry.add_peer(name)["secret"] for name in ("alice", "mallory")}
-    client = TestClient(web.app, raise_server_exceptions=False)  # a failure reads as the status
+    client = TestClient(web.app, raise_server_exceptions=False, client=("127.0.0.1", 50000))  # a failure reads as the status
 
     def post(peer, payload, *, key=None, headers=None):
         raw = payload if isinstance(payload, str) else json.dumps(payload)
