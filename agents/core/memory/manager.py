@@ -496,11 +496,12 @@ class MemoryManager:
             document, digest = persistence.read_snapshot_for_rewind(sid)
         except (OSError, ValueError, TypeError, json.JSONDecodeError) as exc:
             raise RewindRefused("conversation rewind head unavailable") from exc
+        behind = getattr(self.conversation, "_rewound_at", {}).get(sid)  # H426: a refused save
         if (self.conversation.instances.get(sid) != head[0]
                 or document.get("instance_id") != head[0]
                 or document.get("rewound") is not True
-                or document.get("revision", 0) != self.conversation.revisions.get(sid, 0)
-                or document["turns"] != rows
+                or document.get("revision", 0) != (self.conversation.revisions.get(sid, 0) if behind is None else behind)
+                or (behind is None and document["turns"] != rows)
                 or document.get("revision", 0) != head[1]
                 or digest != head[2]):
             raise RewindRefused("conversation changed after rewind")

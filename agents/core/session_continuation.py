@@ -577,10 +577,11 @@ def _load_locked(orch, sid, *, saved_only=False):
                 document, digest = persistence.read_snapshot_for_rewind(sid)
             except (OSError, ValueError, TypeError, json.JSONDecodeError):
                 raise ContinuationRefused("invalid_history") from None
+            behind = getattr(conversation, "_rewound_at", {}).get(sid)      # H426: a refused save
             if (document.get("instance_id") != instance
                     or document.get("rewound") is not True
-                    or document.get("revision", 0) != conversation.revisions.get(sid, 0)
-                    or document["turns"] != turns
+                    or document.get("revision", 0) != (conversation.revisions.get(sid, 0) if behind is None else behind)
+                    or (behind is None and document["turns"] != turns)
                     or document.get("revision", 0) != head[1]
                     or digest != head[2]):
                 raise ContinuationRefused("invalid_history")

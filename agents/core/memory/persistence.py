@@ -217,10 +217,11 @@ def _staged(path: Path, payload: dict):
 
 
 def _publish_snapshot(path: Path, payload: dict, publish, session_id: str, *, instance_id: str | None,
-                      revision: int | None, checkpoint_mgr, foreign_origin) -> bool:
+                      revision: int | None, checkpoint_mgr, foreign_origin, after: int | None = None) -> bool:
     """Put a written snapshot in place, when nothing newer or undone is there: under the locks,
     and nothing slower than the checks. False, with nothing changed, when the conversation was
-    rewound and *payload* does not say so."""
+    rewound and *payload* does not say so. *after*: the revision a rewound conversation's file is
+    known to be at, when the saves since then were refused (else the one before *revision*)."""
     rewound = payload.get("rewound") is True
     with (checkpoint_mgr._lock if checkpoint_mgr is not None else nullcontext()), session_snapshot_lock(session_id):
         conn = getattr(checkpoint_mgr, "_conn", None)
@@ -277,7 +278,7 @@ def _publish_snapshot(path: Path, payload: dict, publish, session_id: str, *, in
             # is idempotent, never a way to replace history at the same revision.
             if revision == current["revision"] and new_digest == current_digest:
                 return True
-            if current["revision"] != revision - 1:
+            if current["revision"] != (revision - 1 if after is None else after):
                 raise SnapshotRevisionConflict("conversation changed after rewind")
             wrote = False
             try:
@@ -315,7 +316,7 @@ def _publish_snapshot(path: Path, payload: dict, publish, session_id: str, *, in
 
 def save_memory(session_id: str, turns: list[dict], *, instance_id: str | None = None,
                 revision: int | None = None, checkpoint_mgr=None,
-                require_rewind: bool = False, foreign_origin=None) -> bool:
+                require_rewind: bool = False, foreign_origin=None, after: int | None = None) -> bool:
     """Return true only when the full snapshot was saved; strict failures still raise."""
     # AUD-5: never let an id that isn't an inert identifier reach the path — a
     # second line of defense behind the router validation, so any internal caller
@@ -343,7 +344,7 @@ def save_memory(session_id: str, turns: list[dict], *, instance_id: str | None =
                 payload["rewound"] = True
             with _staged(path, payload) as publish:
                 if _publish_snapshot(path, payload, publish, session_id, instance_id=instance_id, revision=revision,
-                                     checkpoint_mgr=checkpoint_mgr, foreign_origin=foreign_origin):
+                                     checkpoint_mgr=checkpoint_mgr, foreign_origin=foreign_origin, after=after):
                     break
             rewound = True      # another process undid something here since: the file must say so
         # H574: after the locks are released, never under them.

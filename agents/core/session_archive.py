@@ -665,7 +665,7 @@ async def delete_session(session_id: str, *, checkpoints: Any, memory: Any = Non
         conversation = getattr(memory, "conversation", memory)
         for live in (getattr(conversation, "sessions", None), getattr(conversation, "instances", None),
                      getattr(conversation, "foreign_origins", None), getattr(conversation, "evicted", None),
-                     getattr(conversation, "_leaving", None)):
+                     getattr(conversation, "_leaving", None), getattr(conversation, "_rewound_at", None)):
             if isinstance(live, dict):
                 live.pop(session_id, None)
         getattr(conversation, "_unsaved", set()).discard(session_id)

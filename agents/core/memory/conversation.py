@@ -297,6 +297,9 @@ class ConversationMemory:
         #: H426 — conversations whose newest snapshot could not be written: the next message
         #: saves them whole, and the hub's stop tries once more.
         self._unsaved: set[str] = set()
+        #: H426 — ``{conversation: revision}`` of the rewound ones whose save was refused after the
+        #: reply was shown: what their file still holds. Their next save goes on from there.
+        self._rewound_at: dict[str, int] = {}
         #: H443 — the one check every turn written into a session passes first:
         #: ``async (session_id, channel, *, force=False)``. The hub installs it
         #: (``Orchestrator._history_write_guard``); a turn whose speaker or channel is
@@ -638,10 +641,13 @@ class ConversationMemory:
                                                 rewound, draft, newest)
                     except BaseException as exc:
                         self._unsaved.add(session_id)
+                        if rewound:
+                            self._rewound_at.setdefault(session_id, revision - 1)
                         logger.warning("a message of conversation %s was not saved: %s", session_id, exc)
                         raise
                     if done:
                         self._unsaved.discard(session_id)
+                        self._rewound_at.pop(session_id, None)
                         if receipt is not None:
                             record_saved_reply(session_id, content)
                     elif done is False:
@@ -656,6 +662,7 @@ class ConversationMemory:
                         self._dirty.discard(session_id)
                     if not was_unsaved:
                         self._unsaved.discard(session_id)
+                        self._rewound_at.pop(session_id, None)
 
                 save = persist_lane.LANE.submit(
                     lane_key(session_id), write, skippable=not strict and not rewound,
@@ -732,16 +739,18 @@ class ConversationMemory:
         """Queue the conversations whose last save failed once more (the hub's stop); how many."""
         waiting = [sid for sid in sorted(self._unsaved)
                    if self.persist and self.sessions.get(sid) and not self.saving(sid)
-                   and sid not in self.foreign_origins and sid not in self.rewound_sessions]
+                   and sid not in self.foreign_origins]
         for sid in waiting:
             turns = [turn.to_dict() for turn in self.sessions[sid]]
             instance, revision = self.instances.get(sid), self.revisions.get(sid, 0)
+            rewound = sid in self.rewound_sessions
 
-            def write(_newest: bool, sid=sid, turns=turns, instance=instance, revision=revision):
+            def write(_newest: bool, sid=sid, turns=turns, instance=instance, revision=revision, rewound=rewound):
                 self._keep_leaving(sid, turns, instance)
-                done = self._write_snapshot(sid, turns, instance, revision, False)
+                done = self._write_snapshot(sid, turns, instance, revision, rewound)
                 if done:
                     self._unsaved.discard(sid)
+                    self._rewound_at.pop(sid, None)
                 return done
 
             persist_lane.LANE.submit(lane_key(sid), write)
@@ -807,7 +816,7 @@ class ConversationMemory:
         try:
             saved = save_memory(session_id, turns_data, instance_id=instance_id, revision=revision,
                                 checkpoint_mgr=self._rewind_checkpoint_mgr,
-                                require_rewind=require_rewind,
+                                require_rewind=require_rewind, after=self._rewound_at.get(session_id),
                                 foreign_origin=self.foreign_origins.get(session_id))
         except RewindPersistenceError as exc:
             record_history_save_failure(exc)
@@ -881,6 +890,7 @@ class ConversationMemory:
                 self.revisions.pop(session_id, None)
                 self._leaving.pop(session_id, None)
                 self._unsaved.discard(session_id)
+                self._rewound_at.pop(session_id, None)
                 self.evicted.pop(session_id, None)
                 self.last_used.pop(session_id, None)
                 self.rewound_sessions.discard(session_id)
@@ -894,6 +904,7 @@ class ConversationMemory:
                 self.revisions.clear()
                 self._leaving.clear()
                 self._unsaved.clear()
+                self._rewound_at.clear()
                 self.evicted.clear()
                 self.last_used.clear()
                 self.rewound_sessions.clear()

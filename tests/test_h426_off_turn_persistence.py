@@ -653,6 +653,59 @@ async def test_a_conversation_that_was_rewound_does_not_wait_for_the_disk_either
     assert await _say(hub, "still answered", sid) == hub.fake.reply
 
 
+@pytest.mark.parametrize("recovers", ["with the next message", "at the stop"])
+async def test_a_rewound_conversation_whose_save_was_refused_after_the_reply_goes_on_and_loses_nothing(hub, recovers):
+    """The refusal comes when the reply is already shown, so the message cannot be taken back."""
+    orch = hub.orch
+    sid = await orch.memory.new_session(f"h426_rewound_late_{recovers[-4:]}")
+    await _say(hub, "kept", sid)
+    await _say(hub, "taken back", sid)
+    clock = orch.checkpoints.clock_snapshot(sid)
+    await orch.memory.commit_rollback_rewind(await orch.memory.prepare_rollback_rewind(sid, clock.instance_id, clock))
+    hub.disk.stall(only=sid)
+    assert await _prompt(hub, "shown", sid) == hub.fake.reply
+    hub.disk.error = OSError(28, "No space left on device")
+    hub.disk.go.set()
+    assert await after_turn.settled(orch, sid, 10)
+    said = ["kept", hub.fake.reply, "shown", hub.fake.reply]
+    assert _on_disk(sid) == said[:2] and orch.memory.conversation.unsaved == {sid}
+    hub.disk.error = None
+    if recovers == "at the stop":
+        assert (await _stop(hub))["transcript"]["unsaved_conversations"] == 0
+    else:
+        assert await _say(hub, "goes on", sid) == hub.fake.reply
+        said += ["goes on", hub.fake.reply]
+    assert _on_disk(sid) == said and not orch.memory.conversation.unsaved
+    # Its head moved with it: the file is the one a restart accepts, and it can be undone again.
+    assert [turn["content"] for turn in orch.memory._verified_rewind_document(sid)["turns"]] == said
+    clock = orch.checkpoints.clock_snapshot(sid)
+    await orch.memory.commit_rollback_rewind(await orch.memory.prepare_rollback_rewind(sid, clock.instance_id, clock))
+    assert await _say(hub, "still answered", sid) == hub.fake.reply
+    assert _on_disk(sid) == [*said[:-2], "still answered", hub.fake.reply]
+
+
+async def test_a_rewound_conversation_that_is_behind_never_writes_over_what_another_process_saved(hub):
+    orch = hub.orch
+    sid = await orch.memory.new_session("h426_rewound_race")
+    await _say(hub, "kept", sid)
+    await _say(hub, "taken back", sid)
+    clock = orch.checkpoints.clock_snapshot(sid)
+    await orch.memory.commit_rollback_rewind(await orch.memory.prepare_rollback_rewind(sid, clock.instance_id, clock))
+    hub.disk.stall(only=sid)
+    await _prompt(hub, "shown here", sid)
+    hub.disk.error = OSError(28, "No space left on device")
+    hub.disk.go.set()
+    assert await after_turn.settled(orch, sid, 10)
+    hub.disk.error = None
+    document, _digest = persistence.read_snapshot_for_rewind(sid)
+    theirs = [*document["turns"], {**document["turns"][0], "content": "said in another process"}]
+    assert persistence.save_memory(sid, theirs, instance_id=document["instance_id"], revision=document["revision"] + 1,
+                                   checkpoint_mgr=orch.checkpoints, require_rewind=True)
+    with pytest.raises(Exception, match="rewind"):
+        await _say(hub, "one more", sid)
+    assert _on_disk(sid) == ["kept", hub.fake.reply, "said in another process"]
+
+
 async def test_a_reader_is_given_the_message_that_is_still_on_its_way_to_disk(hub):
     sid = await hub.orch.memory.new_session("h426_reader")
     await _say(hub, "saved", sid)
