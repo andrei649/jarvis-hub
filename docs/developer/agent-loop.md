@@ -136,7 +136,9 @@ When the budget runs out: `ITERATION_LIMIT`, with a reply that says so.
   `tool_loop_stall_notice`, `tool_offer_refreshed`, `tool_call_id_rewritten` with the
   provider's own id in `provider_call_id`, `tool_call_duplicate_dropped` under the id
   of the call that ran (also in `same_as`) with the dropped copy's provider id in
-  `provider_call_id`, ...) go to the agent's sink and
+  `provider_call_id`, or with status `replayed` under the copy's own id when an earlier
+  response of the turn arrived again: that call is answered `already_answered` and not
+  run again, ...) go to the agent's sink and
   into `agents/core/observability/tool_events.py`: bounded, in memory, names and
   reasons only — never arguments or results. Read them with `nerva tools` or
   `GET /api/admin/tool-events`.

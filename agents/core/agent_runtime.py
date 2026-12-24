@@ -128,6 +128,11 @@ _MIN_TURN_REMAINDER_BYTES = 2_000
 # The same tool failing again and again with different arguments has a separate
 # contiguous threshold in StallObserver; hard stall stops require owner opt-in.
 _FAILURE_REPLY = "I stopped the tool loop because the same tool kept failing."
+# H411 — a call of an earlier response that arrived again under its own id.
+_REPLAYED_NOTICE = ("The same call arrived a second time, so it was not run again. Its answer is the "
+                    "earlier one, for call {call}. To run it again on purpose, make a new call.")
+_REPLAYED_REPLY = ("I stopped because the provider sent an action again that had already been taken in this "
+                   "turn. It ran once and was not repeated. Check its result before you ask again.")
 # Hermes absorption 4f — two more guardrails from the same family. A per-tool cap ends a
 # turn that leans on one tool without end (0 = off, set from llm.tool_loop_per_tool_cap);
 # and a successful result byte-identical to one already in the transcript is replaced by a
@@ -283,6 +288,24 @@ def _step_call_key(call: ToolCall) -> tuple[str, str, bytes]:
     return call.id, call.name, hashlib.sha256(text.encode("utf-8", "surrogatepass")).digest()
 
 
+_CALL_ID_WORDS = re.compile(r"chatcmpl|functions?|tool(?:u|_use)?|calls?|use|id|fc", re.IGNORECASE)
+
+
+def _is_unique_call_id(call: ToolCall) -> bool:
+    """H411 — whether the provider made this id for this one call (``toolu_01AbC…``, a uuid),
+    so that the same id on the same call later in the turn is that call sent again. A counter
+    (``0``, ``call_1``, ``functions.search:3``, ``step2``) or a fixed word is not: the provider gives it
+    to a new call as well."""
+    rest = _CALL_ID_WORDS.sub("", call.id.replace(call.name, "") if call.name else call.id)
+    rest = re.sub(r"[^A-Za-z0-9]", "", rest)
+    if rest.isdigit():
+        return len(rest) >= 8 and not rest.startswith("00")
+    if re.fullmatch(r"[A-Za-z]+[0-9]{1,4}", rest) and len(rest) < 9:
+        return False
+    mixed = any(c.isdigit() for c in rest) or (rest != rest.lower() and rest != rest.upper())
+    return len(rest) >= 4 and mixed
+
+
 def _unique_step_calls(
     calls: Iterable[ToolCall], used_ids: set[str],
 ) -> tuple[tuple[ToolCall, ...], list[tuple[ToolCall, str]], list[tuple[str, ToolCall]]]:
@@ -297,8 +320,8 @@ def _unique_step_calls(
     OpenAI-compatible layer numbers its calls "0" in every response), is replaced by a
     fresh runtime id before anything keys on it, so each result answers its own call, two
     calls never share an image slot or a trail row, and the next request carries no
-    duplicate tool ids. A reused id on a call that is not such a repeat still runs: across
-    responses an id alone cannot tell a replay from a provider that reuses its ids.
+    duplicate tool ids. A reused id on a call that is not such a repeat is kept here; whether
+    it is a call of an earlier response sent again is ``_is_unique_call_id``'s question.
 
     ``used_ids`` is the turn's id set, updated in place. Returns ``(kept, repeats,
     rewritten)``: each dropped repeat with the final id of the call it repeats, and each
@@ -1102,6 +1125,7 @@ class AgentToolRuntime:
         schema_tokens = _specs_tokens(tools) if known_window else 0
         attempted: set[bytes] = set()
         used_call_ids: set[str] = set()   # H411: every call id this turn's transcript holds
+        answered: dict[tuple[str, str, bytes], str] = {}   # H411: a provider's own call -> its id here
         while budget.consume():
             from .steering import prepare_steering_rows
             steering = prepare_steering_rows(agent_id)
@@ -1389,6 +1413,17 @@ class AgentToolRuntime:
                 step_calls, repeats, rewritten = _unique_step_calls(turn.tool_calls, used_call_ids)
             else:
                 used_call_ids.update(call.id for call in turn.tool_calls)
+            # H411: a provider or proxy can send an earlier response again. A call ToolRPC
+            # already answered under this very id is not run a second time: it is answered
+            # with where its result stands.
+            provider_ids = {call.id: provider_id for provider_id, call in rewritten}
+            wire_keys = {call.id: _step_call_key(replace(call, id=provider_ids.get(call.id, call.id)))
+                         for call in step_calls}
+            replayed = {call_id: answered[key] for call_id, key in wire_keys.items() if key in answered}
+            if replayed and turn.provider_replay is not None:
+                # This turn's ids are signed by the provider, so the copy can be neither
+                # renamed nor listed twice.
+                return ToolLoopResult(_REPLAYED_REPLY, ToolLoopExitReason.REPEATED_CALL)
             # A provider response is untrusted input. Keep at most the executable
             # fan-out plus one representative overflow call so both scheduling
             # and the next-turn context stay O(configured cap), not O(provider N).
@@ -1454,7 +1489,15 @@ class AgentToolRuntime:
                         "same_as": _bounded_identity(same_as),
                         "provider_call_id": _bounded_identity(repeat.id),
                     })
-            capped = self._note_tool_counts(exec_calls, tool_counts)
+            for call_id, same_as in replayed.items():
+                if call_id in ran:
+                    await self._emit(event_sink, {
+                        **self._event(ran[call_id], agent_id, "tool_call_duplicate_dropped", "replayed"),
+                        "same_as": _bounded_identity(same_as),
+                        "provider_call_id": _bounded_identity(provider_ids.get(call_id, call_id)),
+                    })
+            capped = self._note_tool_counts(
+                tuple(call for call in exec_calls if call.id not in replayed), tool_counts)
             assistant_message = turn.as_assistant_message()
             assistant_message["tool_calls"] = [call.as_openai() for call in bounded_calls]
             messages.append(assistant_message)
@@ -1475,7 +1518,13 @@ class AgentToolRuntime:
                 capped=capped,
                 spent=spent,
                 disclosure=disclosure,
+                replayed=replayed,
             )
+            for call in bounded_calls:
+                if call.id in spent["ran"]:
+                    provider_call = replace(call, id=provider_ids.get(call.id, call.id))
+                    if _is_unique_call_id(provider_call):
+                        answered.setdefault(wire_keys[call.id], call.id)
             stall_halt: tuple[ToolCall, str, int] | None = None
             # The fence's granularity is this loop, not the individual call: the batch
             # above ran concurrently and every call in it was composed from a transcript
@@ -2088,8 +2137,10 @@ class AgentToolRuntime:
         capped: Mapping[str, tuple[int, int]] | None = None,
         spent: dict[str, int] | None = None,
         disclosure: Any = None,
+        replayed: Mapping[str, str] | None = None,
     ) -> list[tuple[dict[str, Any], str]]:
         capped = capped or {}
+        replayed = replayed or {}
         for call in calls:
             room_tool_log.asked(call.arguments if isinstance(call.arguments, dict) else [call.raw_arguments])
             await self._emit(
@@ -2116,6 +2167,7 @@ class AgentToolRuntime:
                 cap_limit=cap_limit,
                 spent=spent,
                 disclosure=disclosure,
+                same_as=replayed.get(call.id),
             )
 
         def parallel_safe(call: ToolCall) -> bool:
@@ -2262,7 +2314,14 @@ class AgentToolRuntime:
         cap_limit: int = 0,
         spent: dict[str, int] | None = None,
         disclosure: Any = None,
+        same_as: str | None = None,
     ) -> tuple[dict[str, Any], str]:
+        if same_as is not None:
+            result = {"ok": True, "status": "already_answered", "tool": call.name, "same_as": same_as,
+                      "notice": _REPLAYED_NOTICE.format(call=same_as)}
+            prepared, content = self._prepare_result(result, call.name, spent)
+            await self._emit_result(event_sink, call, agent_id, prepared, result)
+            return prepared, content
         if overflow:
             return await self._local_failure(
                 call,

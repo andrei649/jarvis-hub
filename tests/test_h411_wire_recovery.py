@@ -14,6 +14,9 @@ side-effecting tool that records each time it really ran:
   runtime id before anything keys on it: each call runs once, each result answers its
   own call (image parts included), the trail never shows two calls under one id and the
   next request carries no duplicate tool ids;
+* an earlier response that arrives again (a proxy or gateway that repeats itself) runs
+  nothing again: a call under an id made for that one call is answered "already answered"
+  and the turn goes on; a counter id is no such proof, so there the call runs;
 * a dropped copy's trail row is keyed by the call that ran, with the provider's own id
   in ``provider_call_id``: no row carries an empty id (which opens a tool card that
   never finishes) or an id another call of the turn holds, and a call reached through
@@ -28,9 +31,11 @@ from __future__ import annotations
 import base64
 import json
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 import httpx
+import pytest
 
 repo_root = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(repo_root))
@@ -205,6 +210,135 @@ async def test_calls_without_ids_keep_their_own_results_and_images():
     assert attached == [[1], [2]]
     rewritten = [e for e in events if e["event"] == "tool_call_id_rewritten"]
     assert [(e["provider_call_id"], e["status"]) for e in rewritten] == [("", "missing")] * 2
+
+
+# ── an earlier response that arrives again ───────────────────────────────────
+
+_UNIQUE_IDS = ["toolu_01AbCdEf23", "call_9sYk2Lq7wXbN", "chatcmpl-tool-5b2f0c6e9d1a4f37",
+               "365174485", "VvvODyxmT", "call_d5wg", "0195f3c2-8a11-7c30-b1d2-0a4e6f7a8b9c"]
+
+
+@pytest.mark.parametrize("call_id", _UNIQUE_IDS)
+async def test_a_whole_response_replayed_by_the_provider_runs_its_effect_once(call_id):
+    effects, events = [], []
+    first = _wire(_raw(call_id, "bump", {"n": 1, "m": 2}), _raw("", "snap", {"n": 5}))
+    again = _wire(_raw(call_id, "bump", '{"m":2,"n":1}'))              # re-serialized on the way
+    backend = _Backend(first, again, again, _wire(_raw("toolu_01Other999", "bump", {"n": 1, "m": 2})))
+    assert await _run(backend, effects, events) == "done"
+    # Two copies ran nothing; the model's own new call, with the same arguments, did run.
+    assert effects == [("bump", {"n": 1, "m": 2}), ("snap", {"n": 5}), ("bump", {"n": 1, "m": 2})]
+    request = backend.requests[-1]
+    ids, answers = _assistant_call_ids(request), _tool_results(request)
+    assert len(set(ids)) == 5 and [call for call, _ in answers] == ids
+    for _call, body in answers[2:4]:
+        assert (body["status"], body["same_as"]) == ("already_answered", call_id)
+        assert "not run again" in body["notice"]
+    copies = [e for e in events if e["event"] == "tool_call_duplicate_dropped"]
+    assert [(e["call_id"], e["same_as"], e["provider_call_id"], e["status"]) for e in copies] == [
+        (copy, call_id, call_id, "replayed") for copy in ids[2:4]]
+    # The copy's card in the trail is closed, and never says it started.
+    rows = _rows_by_call(events)
+    assert all("tool_started" not in rows[copy] and "tool_result" in rows[copy] for copy in ids[2:4])
+
+
+@pytest.mark.parametrize("call_id", ["0", "", "call_1", "functions.bump:0", "bump_2", "call_000007", "step2",
+                                     "call_id", "tool_call"])
+async def test_an_id_the_provider_gives_to_new_calls_too_does_not_stop_one(call_id):
+    """Nothing tells a repeat from a new call here, and refusing the new call would lose it."""
+    effects = []
+    backend = _Backend(_wire(_raw(call_id, "bump", {"n": 1})), _wire(_raw(call_id, "bump", {"n": 1})))
+    assert await _run(backend, effects, []) == "done"
+    assert effects == [("bump", {"n": 1})] * 2
+
+
+async def test_only_the_same_call_under_the_id_is_a_replay():
+    effects = []
+    backend = _Backend(_wire(_raw("toolu_01AbCdEf23", "bump", {"n": 1})),
+                       _wire(_raw("toolu_01AbCdEf23", "bump", {"n": 2})),
+                       _wire(_raw("toolu_01AbCdEf23", "snap", {"n": 1})))
+    assert await _run(backend, effects, []) == "done"
+    assert effects == [("bump", {"n": 1}), ("bump", {"n": 2}), ("snap", {"n": 1})]
+
+
+async def test_a_replayed_malformed_call_still_never_runs_and_its_correction_does():
+    effects = []
+    broken = _wire(_raw("toolu_01AbCdEf23", "bump", '{"n": 1'))
+    backend = _Backend(broken, broken, _wire(_raw("toolu_01AbCdEf23", "bump", {"n": 1})))
+    assert await _run(backend, effects, []) == "done"
+    assert effects == [("bump", {"n": 1})]
+    reasons = [body.get("reason") for _, body in _tool_results(backend.requests[2])]
+    assert reasons == ["bad_tool_arguments"] * 2        # neither was answered "already ran"
+
+
+async def test_a_replayed_call_whose_first_run_failed_is_not_tried_again():
+    """The tool may have acted before it failed; only a new call of the model asks again."""
+    attempts = []
+    server = ToolRPCServer()
+
+    async def send(args):
+        attempts.append(dict(args))
+        raise RuntimeError("connection lost after the request was sent")
+
+    server.register_tool("send", send, description="send", input_schema=_SCHEMA)
+    call = _wire(_raw("toolu_01AbCdEf23", "send", {"n": 1}))
+    backend = _Backend(call, call)
+    runtime = AgentToolRuntime(server, enabled=lambda: True, max_iterations=lambda: 8)
+    assert await runtime.run(agent_id="nerva", backend=backend, model="m", prompt="p", system="s",
+                             max_tokens=64, temperature=0.1) == "done"
+    assert attempts == [{"n": 1}]
+
+
+async def test_a_replayed_response_does_not_use_up_the_turns_tool_cap():
+    effects = []
+    call = _wire(_raw("toolu_01AbCdEf23", "bump", {"n": 1}))
+    backend = _Backend(call, call, _wire(_raw("toolu_01Other999", "bump", {"n": 2})))
+    runtime = AgentToolRuntime(_server(effects), enabled=lambda: True, max_iterations=lambda: 8,
+                               per_tool_limit=2)
+    assert await runtime.run(agent_id="nerva", backend=backend, model="m", prompt="p", system="s",
+                             max_tokens=64, temperature=0.1) == "done"
+    assert effects == [("bump", {"n": 1}), ("bump", {"n": 2})]
+
+
+async def test_a_replayed_bridged_call_runs_the_tool_it_reaches_once():
+    effects, events = [], []
+    server = ToolRPCServer()
+
+    async def append(args):
+        effects.append(dict(args))
+        return {"appended": True}
+
+    server.register_tool("mcp__notes__append", append, description="Append a line to a note.",
+                         input_schema=_SCHEMA)
+    bridged = _wire(_raw("toolu_01AbCdEf23", TOOL_CALL_NAME, {"name": "mcp__notes__append", "arguments": {"n": 3}}))
+    runtime = AgentToolRuntime(server, enabled=lambda: True, max_iterations=lambda: 8,
+                               tool_search=lambda: {"mode": "on"})
+    assert await runtime.run(agent_id="nerva", backend=_Backend(bridged, bridged), model="m", prompt="p",
+                             system="s", max_tokens=64, temperature=0.1, event_sink=events.append) == "done"
+    assert effects == [{"n": 3}]
+    (dropped,) = [e for e in events if e["event"] == "tool_call_duplicate_dropped"]
+    assert dropped["tool"] == "mcp__notes__append"
+
+
+async def test_a_signed_response_that_arrives_again_ends_the_turn_and_runs_nothing(monkeypatch):
+    """A provider that signs its turns (``provider_replay``) cannot have the copy renamed."""
+    from agents.core.llm.provider_replay import ProviderReplay
+
+    monkeypatch.setattr(ProviderReplay, "check", lambda self, message: None)
+    envelope = object.__new__(ProviderReplay)
+    object.__setattr__(envelope, "items", ())
+    monkeypatch.setattr(ProviderReplay, "__deepcopy__", lambda self, memo: self, raising=False)
+    signed = replace(_wire(_raw("fc_01AbCdEf23", "bump", {"n": 1})), provider_replay=envelope)
+    effects, backend = [], _Backend(signed, signed)
+    backend.generate_tool_turn = _unserialized(backend)
+    reply = await _run(backend, effects, [])
+    assert effects == [("bump", {"n": 1})]
+    assert "It ran once and was not repeated" in reply
+
+
+def _unserialized(backend):
+    async def generate_tool_turn(**_kwargs):
+        return backend.turns.pop(0)
+    return generate_tool_turn
 
 
 # ── a dropped copy's trail row ───────────────────────────────────────────────
