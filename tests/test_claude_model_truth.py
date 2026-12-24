@@ -1,5 +1,6 @@
-"""The operational Claude default is single-sourced, current, and priced; and every other
-shipped model name is typed once, in ``agents/core/llm/model_config.py`` (AUD-14)."""
+"""The operational Claude default is single-sourced, current, and priced; and the default
+agent, Gemini Flash and OpenAI models are typed once, in ``agents/core/llm/model_config.py``,
+beside the price and capability tables (AUD-14)."""
 
 import asyncio
 import json
@@ -93,7 +94,8 @@ ROOT = Path(__file__).resolve().parents[1]
 CORE = ROOT / "agents" / "core"
 
 #: Tables keyed by model name: prices, context windows, thinking levels, download sizes. They
-#: describe many models and choose none, so a new default does not rewrite them.
+#: describe many models (the last one also recommends one per graphics card size) and hold no
+#: default of an agent or a setting, so a new default does not rewrite them.
 TABLES = {
     "cost_tracker.py", "context_compressor.py", "llm/cost_estimator.py",
     "llm/provider_request.py", "llm/model_setup.py",

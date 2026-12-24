@@ -1065,7 +1065,7 @@ model residency; server-process shutdown remains an explicit owner/host operatio
 | `general.wake_words` | `["jarvis","hub"]` | |
 | `llm.temperature` | `0.7` | |
 | `llm.max_tokens` | `2048` | Deep route uses `llm.deep_max_tokens` (`8192`) |
-| `llm.default_model` | `google/gemma-4-12b` | `DEFAULT_LOCAL_MODEL_SETTING`: the model the router looks for on the local server. The shipped model names all live in `agents/core/llm/model_config.py`; an agent whose registry row names no model uses `DEFAULT_AGENT_MODEL` from there |
+| `llm.default_model` | `google/gemma-4-12b` | `DEFAULT_LOCAL_MODEL_SETTING`: the model the router looks for on the local server. An agent whose registry row names no model uses `DEFAULT_AGENT_MODEL`. Both are in `agents/core/llm/model_config.py`, beside the default Claude, Gemini, OpenAI and deep models |
 | `llm.cloud_fallback` | `on-demand` | `never`/`on-demand`/`always` — governs cloud *escalation* for auto-policy agents (never = stay local even oversized; honored live, ≤30s). Explicit cloud policies (athena) are unaffected |
 | `llm.control_enabled` | `true` | Master kill-switch for LM Studio/Ollama chat lifecycle (and LM Studio admin lifecycle) |
 | `llm.chat_control` | `true` | Allow natural-language LLM control in chat (admin buttons unaffected) |
