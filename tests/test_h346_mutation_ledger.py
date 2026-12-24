@@ -1458,7 +1458,7 @@ _RECORDED = {
     ("marketplace.py", "SkillMarketplace._place"), ("marketplace.py", "SkillMarketplace.uninstall_skill"),
     ("mutation_ledger.py", "SkillMutationLedger._swap"), ("mutation_ledger.py", "SkillMutationLedger._write_tree"),
     ("pinned_update.py", "UpdatePlan._publish"), ("pinned_update.py", "recover_interrupted"),
-    ("proposals.py", "SkillProposalStore._apply"), ("proposals.py", "_write_via"), ("signing.py", "sign_skill"),
+    ("proposals.py", "SkillProposalStore._write_approved"), ("proposals.py", "_write_via"), ("signing.py", "sign_skill"),
     ("umbrella.py", "_apply_undo"), ("umbrella.py", "_apply_undo.stage"), ("umbrella.py", "_apply_undo.take_out"),
     ("umbrella.py", "_apply_undo.put_aside_back"),
 }
@@ -1496,6 +1496,7 @@ _NOT_A_SKILL = {
     ("mutation_ledger.py", "SkillMutationLedger._rewrite"): "the ledger's own store",
     ("mutation_ledger.py", "SkillMutationLedger._trim"): "the ledger's own store",
     ("mutation_ledger.py", "_Log.append"): "the ledger's own store",
+    ("package_scan.py", "ScanStore._open"): "the record of package checks",
     ("pinned_update.py", "UpdatePlan._copy_aside"): "the update's own copy of the old folder",
     ("pinned_update.py", "_write_choices"): "the owner's opt-outs",
     ("skill_history.py", "SkillHistory.__init__"): "the version history",

@@ -8,7 +8,6 @@ import { PackageScan } from './package-scan';
 import { ConfirmAction, RISK_TIER } from '../confirm';
 import { LABEL } from '../theme/type';
 
-const BASE = '/api/skill-projects';
 const small = { ...noteS, fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', overflowWrap: 'anywhere' as const };
 
 const TRUST = {
@@ -19,7 +18,7 @@ const TRUST = {
 
 /** Every file of one project skill, and the approval of exactly those files. */
 function ProjectSkillReview({ root, path, onDecided }: { root: string; path: string; onDecided: () => void }) {
-  const { d, e, loading } = useApi(`${BASE}/skill?root=${encodeURIComponent(root)}&path=${encodeURIComponent(path)}`, true, true);
+  const { d, e, loading } = useApi(`/api/skill-projects/skill?root=${encodeURIComponent(root)}&path=${encodeURIComponent(path)}`, true, true);
   const [said, setSaid] = useState('');
   const files = arr(d, 'files');
   const whole = files.length > 0 && !(d.more_files > 0) && files.every((f: any) => typeof f.text === 'string' && !f.truncated);
@@ -39,7 +38,7 @@ function ProjectSkillReview({ root, path, onDecided }: { root: string; path: str
         <ConfirmAction tier={RISK_TIER.REVERSIBLE} label="Approve these files" ariaLabel={`approve ${path}`}
           armedLabel="approve" prompt="its text may load and its code may run, until a file of it changes"
           disabled={d.scan?.verdict === 'dangerous' || !d.scan}
-          onConfirm={() => actA(`${BASE}/approve`, { root, path, expected_fingerprint: d.fingerprint },
+          onConfirm={() => actA('/api/skill-projects/approve', { root, path, expected_fingerprint: d.fingerprint },
             () => { setSaid('approved'); onDecided(); }, (err: any) => setSaid(`refused · ${refusalReason(err)}`))} />
       </div>}
       {said && <div role="status" style={small}>{said}</div>}
@@ -48,7 +47,7 @@ function ProjectSkillReview({ root, path, onDecided }: { root: string; path: str
 }
 
 function ProjectDetail({ root, trust, onDecided }: { root: string; trust: string; onDecided: () => void }) {
-  const { d, e, loading, reload } = useApi(`${BASE}/project?root=${encodeURIComponent(root)}`, true, true);
+  const { d, e, loading, reload } = useApi(`/api/skill-projects/project?root=${encodeURIComponent(root)}`, true, true);
   const [open, setOpen] = useState('');
   const rows = arr(d, 'skills');
   return (
@@ -73,12 +72,12 @@ function ProjectDetail({ root, trust, onDecided }: { root: string; trust: string
 }
 
 export function ProjectSkills() {
-  const { d, e, loading, reload } = useApi(BASE, true, true);
+  const { d, e, loading, reload } = useApi('/api/skill-projects', true, true);
   const [open, setOpen] = useState('');
   const [said, setSaid] = useState<{ bad: boolean; text: string } | null>(null);
   const projects = arr(d, 'projects');
   if (!e && !loading && !projects.length) return null;
-  const decide = (verb: 'trust' | 'untrust', root: string) => actA(`${BASE}/${verb}`, { root },
+  const decide = (verb: 'trust' | 'untrust', root: string) => actA(verb === 'trust' ? '/api/skill-projects/trust' : '/api/skill-projects/untrust', { root },
     () => { setSaid({ bad: false, text: verb === 'trust' ? `trusted ${root}` : `not trusted any more: ${root}` }); setOpen(''); reload(); },
     (err: any) => setSaid({ bad: true, text: `refused · ${refusalReason(err)}` }));
   return (

@@ -666,6 +666,8 @@ def test_every_reader_of_the_flag_only_leaves_something_out():
         "agents/core/agent.py",
         # H592: no /personality overlay enters a turn, and the command refuses to change one.
         "agents/core/cognition/personality_presets.py",
+        # H343: a project's own skills are not read, trusted or not.
+        "agents/core/skills/project_skills.py",
         # H076: a channel's instructions and example messages stay out of the prompt.
         "agents/core/session_runtime.py",
         "agents/core/commands.py",

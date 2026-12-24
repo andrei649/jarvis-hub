@@ -5068,7 +5068,8 @@ export interface paths {
         };
         /**
          * List Pending Skills
-         * @description CDX-8: auto-generated skills awaiting owner review — quarantined, NOT yet executable.
+         * @description CDX-8: skills awaiting owner review — quarantined, NOT yet executable: the generated and
+         *     imported ones, and (H343) an installed one held because its files changed or are dangerous.
          */
         get: operations["list_pending_skills_api_skills_pending_get"];
         put?: never;
@@ -5774,6 +5775,128 @@ export interface paths {
          *     refuses this one before anything is fetched.
          */
         post: operations["imported_update_api_skills_imported_update_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/skill-projects": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Skill Projects
+         * @description The trusted projects, and those with skills that a session worked in and nobody trusts yet.
+         */
+        get: operations["skill_projects_api_skill_projects_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/skill-projects/project": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Skill Project
+         * @description One project's skills, each with what the package check found. Loads none of an untrusted one.
+         */
+        get: operations["skill_project_api_skill_projects_project_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/skill-projects/skill": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Skill Project Skill
+         * @description Every file of one project skill, as the owner reviews it before approving.
+         */
+        get: operations["skill_project_skill_api_skill_projects_skill_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/skill-projects/trust": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Skill Project Trust
+         * @description Trust one project: its skills are used by the sessions that work in it. Crosses the
+         *     action kernel as a ``permission.grant``.
+         */
+        post: operations["skill_project_trust_api_skill_projects_trust_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/skill-projects/untrust": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Skill Project Untrust
+         * @description End a project's trust and the approvals of its skills, at once.
+         */
+        post: operations["skill_project_untrust_api_skill_projects_untrust_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/skill-projects/approve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Skill Project Approve
+         * @description Approve exactly the reviewed bytes of one project skill: the text of a doubtful one may
+         *     load, and its code may run. A dangerous one is refused, and so are any other bytes.
+         */
+        post: operations["skill_project_approve_api_skill_projects_approve_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -14389,9 +14512,9 @@ export interface paths {
          *     comes back `{"ok": false, "reason": ...}` with 200: a refusal is a real
          *     answer from this surface, not a transport error.
          *
-         *     A returned step is **not** directly postable to `/api/desktop/run`; see
-         *     `desktop_control.plan` for why, and the pinned gap in
-         *     `tests/test_desktop_control.py`.
+         *     A returned step can be sent to `/api/desktop/run` unchanged, where a launch
+         *     waits for approval. An allowlisted action that no desktop driver performs yet
+         *     is refused with that reason.
          */
         post: operations["desktop_plan_api_desktop_plan_post"];
         delete?: never;
@@ -17303,6 +17426,50 @@ export interface paths {
         get: operations["permissions_snapshot_api_permissions_get"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/permissions/chat-edits": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Chat Edits State
+         * @description The timed file-edit permissions running now, the ones waiting, and this chat's offer.
+         */
+        get: operations["chat_edits_state_api_permissions_chat_edits_get"];
+        put?: never;
+        /**
+         * Chat Edits Request
+         * @description File the card that asks for it. Nothing is allowed until the owner approves the card.
+         */
+        post: operations["chat_edits_request_api_permissions_chat_edits_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/permissions/chat-edits/{task_id}/decision": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Chat Edits Decide
+         * @description The owner's answer to one of these cards, applied at once.
+         */
+        post: operations["chat_edits_decide_api_permissions_chat_edits__task_id__decision_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -21035,6 +21202,23 @@ export interface components {
              */
             acknowledge_training: boolean;
         };
+        /** ChatEditsBody */
+        ChatEditsBody: {
+            /** Session Id */
+            session_id: string;
+            /** Folder */
+            folder: string;
+            /** Minutes */
+            minutes: number;
+        };
+        /** ChatEditsDecisionBody */
+        ChatEditsDecisionBody: {
+            /**
+             * Action
+             * @enum {string}
+             */
+            action: "accept" | "reject";
+        };
         /** ChatNoteBody */
         ChatNoteBody: {
             /** Targetid */
@@ -23630,6 +23814,20 @@ export interface components {
             skill: string;
             /** Review Deferred */
             review_deferred: boolean;
+        };
+        /** ProjectBody */
+        ProjectBody: {
+            /** Root */
+            root: string;
+        };
+        /** ProjectSkillBody */
+        ProjectSkillBody: {
+            /** Root */
+            root: string;
+            /** Path */
+            path: string;
+            /** Expected Fingerprint */
+            expected_fingerprint: string;
         };
         /** PromoteRequest */
         PromoteRequest: {
@@ -34775,6 +34973,188 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["ImportedUpdateBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    skill_projects_api_skill_projects_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    skill_project_api_skill_projects_project_get: {
+        parameters: {
+            query: {
+                root: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    skill_project_skill_api_skill_projects_skill_get: {
+        parameters: {
+            query: {
+                root: string;
+                path: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    skill_project_trust_api_skill_projects_trust_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProjectBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    skill_project_untrust_api_skill_projects_untrust_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProjectBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    skill_project_approve_api_skill_projects_approve_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProjectSkillBody"];
             };
         };
         responses: {
@@ -52395,6 +52775,105 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+        };
+    };
+    chat_edits_state_api_permissions_chat_edits_get: {
+        parameters: {
+            query?: {
+                session_id?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    chat_edits_request_api_permissions_chat_edits_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ChatEditsBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    chat_edits_decide_api_permissions_chat_edits__task_id__decision_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                task_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ChatEditsDecisionBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

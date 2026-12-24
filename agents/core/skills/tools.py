@@ -69,6 +69,7 @@ names them in ``llm.guest_tools`` (critic note 22).
 
 from __future__ import annotations
 
+import asyncio
 import contextvars
 import hashlib
 import itertools
@@ -1502,9 +1503,13 @@ def register_skill_tools(
                 reply["notice"] = PRUNED_RELOAD_DATA_NOTICE
         return reply
 
-    # H346, H332: a plain function, which the tool server runs in a worker thread: the package
-    # check, the skill ledger and the new folder take time the event loop does not have.
-    def _propose(args: dict) -> dict:
+    # H346, H332: in a worker thread as a whole, for the package check, the skill ledger and the
+    # new folder take time the event loop does not have. A coroutine, not a plain function: the
+    # tool server gives those four threads and answers the next call ``tool_busy``.
+    async def _propose(args: dict) -> dict:
+        return await asyncio.to_thread(_propose_now, args)
+
+    def _propose_now(args: dict) -> dict:
         unknown = sorted(str(k) for k in args if k not in PROPOSE_SCHEMA["properties"])
         if unknown:
             return _refuse("skill_propose_bad_args", f"skill_propose takes name, content, description, "

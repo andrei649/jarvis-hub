@@ -170,6 +170,7 @@ RULES = [
     ("/api/workflows", "build"),
     ("/api/tools/toolsets", "build"),  # H147: the toolsets grid of the Skills page
     ("/api/skills", "build"),
+    ("/api/skill-projects", "build"),  # H343: under the installed skills
     ("/skills", "build"),
     ("/sandbox", "build"),
     ("/api/llm/grammar", "build"),
