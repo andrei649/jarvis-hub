@@ -188,6 +188,36 @@ async def test_a_wakeup_after_a_restart_still_has_the_conversation_and_does_not_
     assert orch.turns[-1].session == session and "number 41" in orch.turns[-1].history
 
 
+@pytest.mark.parametrize("stop", ["emergency stop", "kill switch", "owner"])
+async def test_a_pause_after_a_restart_is_added_to_the_conversation_and_never_replaces_it(rig, stop):
+    from agents.core.session_continuation import prepare_session
+
+    orch = rig()
+    await say(orch, "the build is number 41", topic=TOPIC)
+    await say(orch, "/loop 1m check the build", topic=TOPIC)
+    session, _state = loop_of()
+    await web_say(orch, "s_newer", "the hub opens the newest conversation at start, not this one")
+    orch = rig()
+    assert session not in orch.memory.conversation.sessions
+    due(session)
+    if stop == "emergency stop":
+        estop.engage("test")
+    elif stop == "kill switch":
+        orch.kill_switch = SimpleNamespace(is_halted=lambda scope: True)
+    else:
+        orch._channel_principal = lambda *a: None
+    try:
+        assert (await run_tick(orch, session))["ran"] is False
+    finally:
+        estop.disengage()
+    assert _loops().LoopManager(session).state.status == "paused"
+    await web_say(orch, "s_newer", "newer again")
+    orch = rig()
+    await prepare_session(orch, session)
+    history = await orch.memory.get_context(session)
+    assert "number 41" in history and "Loop paused" in history
+
+
 async def test_a_turn_running_in_the_topic_holds_the_wakeup_back_and_another_topic_does_not(rig):
     from agents.core.channels.session import SessionSource, build_session_key
 
@@ -356,6 +386,7 @@ async def test_a_loop_of_a_deleted_conversation_pauses_instead_of_starting_an_em
     due("s_desk")
     assert (await run_tick(orch, "s_desk"))["why"] == "conversation"
     assert orch.turns == [] and _loops().LoopManager("s_desk").state.status == "paused"
+    assert "s_desk" not in orch.memory.conversation.sessions        # nor is it made again by the note
 
 
 # ── the neighbours that use the same route ───────────────────────────────────

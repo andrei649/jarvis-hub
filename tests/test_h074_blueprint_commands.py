@@ -188,6 +188,14 @@ async def test_a_reminder_an_agent_proposed_is_read_whole_and_dismissed_from_tel
     assert "No proposal" in await say(hub, f"/suggestions accept {proposal[:8]}") and jobs(hub) == []
 
 
+async def test_an_agent_that_is_called_owner_does_not_pass_for_the_owner(hub):  # noqa: F811
+    proposal = hub.orch.jobs.propose("reminder", {"message": "Stretch", "schedule_text": "every day at 9"}, agent="owner")
+    listed = await say(hub, "/suggestions")
+    assert "proposed by owner" in listed and "proposed by you" not in listed
+    await say(hub, f"/suggestions accept {proposal['id'][:8]}")
+    assert jobs(hub)[0].options == {"deliver": []}
+
+
 async def test_the_app_and_the_chat_deciding_the_same_proposal_make_one_job(hub):  # noqa: F811
     proposal = await agent_proposes(hub, blueprint="reminder",
                                     params={"message": "Stretch", "schedule_text": "every day at 9"})

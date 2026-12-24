@@ -18,8 +18,10 @@ from .jobs_guard import guard_job
 MAX_PENDING = 32
 #: What the chat may ask for on an existing job. Each waits for the owner's decision.
 CHANGES = ("edit", "pause", "resume", "remove", "run")
-#: Who proposed a blueprint the owner filled in themselves, and where its result goes.
-OWNER = "owner"
+#: Who proposed a blueprint the owner filled in themselves. No agent's id has a space.
+OWNER = "the owner"
+#: Where its result goes (``deliver`` of the proposal).
+OWNER_CHANNEL = "owner"
 #: A blueprint half filled in from a chat is kept this long after the last answer.
 DRAFT_SECONDS = 3600
 
@@ -154,7 +156,7 @@ class JobProposals:
         zone = s._schedule_zone()
         cron, _ = resolve_schedule(schedule, zone=zone)
         return {"blueprint": blueprint, "name": name, "agent": agent, "schedule_text": schedule,
-                "cron": cron, "timezone": str(zone), "action": action, **({"deliver": OWNER} if own else {})}
+                "cron": cron, "timezone": str(zone), "action": action, **({"deliver": OWNER_CHANNEL} if own else {})}
 
     def propose_change(self, operation, target, changes, *, agent):
         if not isinstance(target, str) or not target.strip():

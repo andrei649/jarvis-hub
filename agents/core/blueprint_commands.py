@@ -23,7 +23,7 @@ from typing import Any
 from .autonomy.approval_contract import _exact, _masked, one_line
 from .autonomy.jobs import BLUEPRINTS, blueprint_catalog, instantiate_blueprint
 from .autonomy.jobs_blueprints import parse_slash, prefilled
-from .autonomy.jobs_proposals import OWNER
+from .autonomy.jobs_proposals import OWNER, OWNER_CHANNEL
 from .autonomy.jobs_routes import answers_in, origin_of
 
 UNAVAILABLE = "Scheduled jobs are not available on this hub."
@@ -239,7 +239,7 @@ def _reference(proposal: dict) -> str:
 
 
 def _results(runner: Any, proposal: dict) -> str:
-    if proposal.get("deliver") != OWNER:
+    if proposal.get("deliver") != OWNER_CHANNEL:
         return "Result: stays in Scheduled jobs in the app"
     return "\n".join(f"Result: {place['label']}" + ("" if place["ready"] else f" (not ready: {place['reason']})")
                      for place in runner.owner_targets())

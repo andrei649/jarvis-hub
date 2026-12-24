@@ -361,9 +361,11 @@ async def _tell_windows(orch: Any, session_id: str, kind: str) -> None:
         logger.warning("loop notice could not be saved for %s", session_id, exc_info=True)
 
 
-async def _notify(orch: Any, session_id: str, message: str, route: dict | None = None) -> bool:
-    """Save *message* in the conversation and send it to its chat: whether the chat got it."""
-    memory = getattr(orch, "memory", None)
+async def _notify(orch: Any, session_id: str, message: str, route: dict | None = None, *,
+                  save: bool = True) -> bool:
+    """Save *message* in the conversation, unless not *save*, and send it to its chat: whether
+    the chat got it."""
+    memory = getattr(orch, "memory", None) if save else None
     if not message:
         return False
     if memory is not None:
@@ -377,13 +379,21 @@ async def _notify(orch: Any, session_id: str, message: str, route: dict | None =
 async def _pause(orch: Any, session_id: str, manager: Any, reason: str, *, to_chat: bool = True) -> None:
     """Pause with the reason: noted in the session (the HUD and /recap show it), audited, and
     sent to the chat unless *to_chat* is False — a chat whose owner is no longer confirmed
-    is told nothing. What no chat was told is marked for review in the app."""
+    is told nothing. What no chat was told is marked for review in the app. The note is kept
+    only in a conversation that is open: saved in one that is not, it would replace the
+    transcript, or bring a deleted conversation back."""
     route = dict(getattr(manager.state, "route", {}) or {}) if to_chat else {}
     state = await asyncio.to_thread(manager.pause, reason)
     if state is not None:
         _audit(orch, "loop.paused", f"session {session_id}: {reason}")
+        try:
+            opened = not await _open_conversation(orch, session_id)
+        except Exception:  # noqa: BLE001 — the loop is paused; its chat is still told
+            logger.warning("loop conversation %s could not be opened for its pause note", session_id, exc_info=True)
+            opened = False
         told = await _notify(
-            orch, session_id, f"⏸ Loop paused — {reason}. /loop resume continues it, /loop stop ends it.", route)
+            orch, session_id, f"⏸ Loop paused — {reason}. /loop resume continues it, /loop stop ends it.", route,
+            save=opened)
         if not told:
             await _tell_windows(orch, session_id, "review")
 
