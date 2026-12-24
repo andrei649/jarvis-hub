@@ -338,6 +338,11 @@ class AcpServer:
                 continue
             kind = "user_message_chunk" if row.get("role") == "user" else "agent_message_chunk"
             await self._notify(session, {"sessionUpdate": kind, "content": {"type": "text", "text": text}})
+            cut = row.get("interrupted_reply")
+            if isinstance(cut, dict):           # H678
+                words = render.safe_block(cut.get("text"), MAX_REPLAY_CHARS)
+                await self._say(session, f"{words}\n\n(This reply was cut off here.)\n\n" if words
+                                else "(The reply to this message was cut off. None of its text is kept.)\n\n")
 
     async def _list_sessions(self, params: Any) -> dict[str, Any]:
         params = params if isinstance(params, dict) else {}

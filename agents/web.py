@@ -2507,7 +2507,7 @@ async def _chat_event_stream(orch, message: str, agent: str, agent_override, pri
                              attached=None, own_words=None, pending_actor=None, pending_current=None, refused=None,
                              tool_events=False, turn_id=None, pending_poll=False, pending_owner=None, board_sources=None,
                              disclosure=None, local_projects=False, still_bound=None, expected_session_instance=None,
-                             save_partial=False, save_tool_outcomes=False, entry=None):
+                             save_partial="off", save_tool_outcomes=False, entry=None):
     """SSE producer for /chat/stream — cancellation-safe (AUD-7 / F8).
 
     The model turn runs in a background ``runner`` task feeding a queue; this
@@ -2732,10 +2732,10 @@ async def _chat_event_stream(orch, message: str, agent: str, agent_override, pri
                         try:
                             # H223/H224: POST /chat/interrupt stops this streamed turn too,
                             # for the credential that started it and the turn it names.
-                            if save_partial and bound_instance:
+                            if save_partial != "off" and bound_instance:
                                 from agents.core.memory.interrupted import Capture
                                 draft = Capture(orch.checkpoints, bound_session, bound_instance,
-                                                tools=save_tool_outcomes)
+                                                tools=save_tool_outcomes, asked=save_partial == "asked")
                             with (steer_ctx as steer_entry, draft or nullcontext(),
                                   entry.running() if entry is not None else nullcontext()):
                                 try:
@@ -2761,7 +2761,7 @@ async def _chat_event_stream(orch, message: str, agent: str, agent_override, pri
                                             "tool_effects_review",
                                             "An action may still finish. Reopen this chat and check its tool "
                                             "outcomes and activity before repeating anything.")
-                                    if save_partial and (draft is None or not draft.size):
+                                    if save_partial == "asked" and (draft is None or not draft.size):
                                         turn_notices_mod.record_turn_notice(
                                             "reply_fragment_not_confirmed",
                                             "No saved text was confirmed before Stop. Some replies stay hidden "
@@ -2955,6 +2955,12 @@ async def chat_stream(req: ChatRequest, request: Request):
     pending_poll = request.headers.get("x-nerva-pending", "").strip().lower() == "poll"
     if reconnect and not (binding.bound() and chat_reconnect.make_room()):
         reconnect, binding = False, None
+    from agents.core.memory.interrupted import copy_mode
+    keeps = copy_mode(orch, request.headers.get("x-nerva-save-partial"), _web_principal(request).admin)     # H678
+    if keeps == "asked" and not (expansion is not None and not expansion.block and not req.message.lstrip().startswith("/")
+                                 and not (req.attachments or req.history_reference or req.board_references
+                                          or req.workshop_source or req.cloud_history)):
+        keeps = copy_mode(orch, None, _web_principal(request).admin)    # asked by name: ordinary typed text only
     stream = _chat_event_stream(orch, message, req.agent, agent_override, principal=_web_principal(request), reasoning=req.reasoning, session_id=req.session_id,
                            disclosure=disclosure,
                            attached=expansion, own_words=req.message, pending_actor=actor, board_sources=verified_boards,
@@ -2965,12 +2971,9 @@ async def chat_stream(req: ChatRequest, request: Request):
                             local_projects=direct_local_owner(request), still_bound=binding,
                             expected_session_instance=req.expected_session_instance,
                             entry=_held_entry(req, request),
-                            save_tool_outcomes=request.headers.get("x-nerva-save-tool-outcomes") == "1",
-                            save_partial=(request.headers.get("x-nerva-save-partial") == "1"
-                                          and expansion is not None and not expansion.block
-                                          and not req.message.lstrip().startswith("/")
-                                          and not (req.attachments or req.history_reference or req.board_references
-                                                   or req.workshop_source or req.cloud_history)))
+                            save_tool_outcomes=(keeps == "auto"
+                                                or request.headers.get("x-nerva-save-tool-outcomes") == "1"),
+                            save_partial=keeps)
     if reconnect:
         return chat_reconnect.start(request, stream, binding)
     return StreamingResponse(

@@ -130,7 +130,8 @@ async def test_stop_explains_when_no_visible_prefix_could_be_saved(hub, monkeypa
     events, visible = await run_turn(client, state, held=True)
     assert not visible
     assert any(n["code"] == "reply_fragment_not_confirmed" for n in events[-1]["notices"])
-    assert not partials((await client.get("/memory")).json()["turns"])
+    # H678: the question still says that its reply was cut off.
+    assert partials((await client.get("/memory")).json()["turns"]) == [{"text": "", "truncated": False}]
     assert not orch.checkpoints._conn.execute("SELECT 1 FROM session_reply_fragments WHERE body != ''").fetchone()
 
 
@@ -146,12 +147,15 @@ async def test_completed_turn_has_one_assistant_and_no_partial(hub):
 
 
 @pytest.mark.asyncio
-async def test_save_partial_is_opt_in(hub):
+async def test_the_owner_has_the_copy_by_default_and_a_request_can_decline_it(hub):
     client, orch, state, _ = hub
-    await run_turn(client, state, save=False)
+    _, visible = await run_turn(client, state, save=False)
     assert [turn["role"] for turn in await orch.memory.get_history(SESSION)] == ["user"]
-    assert not partials((await client.get("/memory")).json()["turns"])
-    assert not partials((await client.post("/sessions/resume", json={"session_id": SESSION})).json()["turns"])
+    expected = [{"text": visible, "truncated": False}]
+    assert partials((await client.get("/memory")).json()["turns"]) == expected
+    await run_turn(client, state, save=False, turn_id="b" * 32, auth={"X-Nerva-Save-Partial": "0"})
+    assert partials((await client.get("/memory")).json()["turns"]) == expected
+    assert partials((await client.post("/sessions/resume", json={"session_id": SESSION})).json()["turns"]) == expected
 
 
 @pytest.mark.asyncio
@@ -231,6 +235,30 @@ async def test_tool_recovery_requires_both_options_and_never_trusts_a_handler_cl
     assert [r["tool_outcomes"] for r in rows if "tool_outcomes" in r] == [
         [{"tool": "file_read", "outcome": "unknown"}]]
     assert all("tool_outcomes" not in r for r in await orch.memory.get_history(SESSION))
+
+
+@pytest.mark.asyncio
+async def test_by_default_a_whole_answer_leaves_only_what_waits_for_approval_and_a_stopped_one_every_tool(hub):
+    from agents.core.tool_rpc import ToolRPCServer
+
+    client, orch, state, _ = hub
+    server = ToolRPCServer()
+    server.register_tool("file_write", lambda _: {"ok": True})
+
+    async def invoke():
+        assert (await server.handle({"tool": "file_write"}))["ok"]
+
+    async def shown():
+        return [row["tool_outcomes"] for row in (await client.get("/memory")).json()["turns"] if "tool_outcomes" in row]
+
+    state.invoke = invoke
+    events, _ = await run_turn(client, state, save=False, finish=True)
+    assert await shown() == [] and events[-1]["notices"] == []
+    state.finish.clear()
+    state.started.clear()
+    events, _ = await run_turn(client, state, save=False, turn_id="b" * 32)
+    assert await shown() == [[{"tool": "file_write", "outcome": "unknown"}]]
+    assert [n["code"] for n in events[-1]["notices"]] == ["turn_interrupted", "tool_effects_review"]
 
 
 @pytest.mark.asyncio

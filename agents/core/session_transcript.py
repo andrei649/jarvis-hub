@@ -115,6 +115,18 @@ def _rows(history, ineligible, *, references):
     return turns, eligible
 
 
+async def _mark_cut_off(cp, session_id, instance, history, turns):
+    """H678: a question whose reply was cut off says so here too, with the words that are kept.
+    A copy or an import (``transfer``) holds only what the conversation itself holds."""
+    from .memory.interrupted import for_display
+
+    shown = await for_display(cp, session_id, instance, history)
+    for row in turns:
+        cut = shown[row["turn"]].get("interrupted_reply")
+        if cut and not cut.get("live"):
+            row["interrupted_reply"] = dict(cut)
+
+
 def redact_row(scanner, row):
     """Mask recognized secrets in the text fields of *row*, in place."""
     for field in ("content", "agent_id", "timestamp"):
@@ -221,6 +233,8 @@ async def reviewed_transcript(orch, session_id, *, references=False, transfer=Fa
         except ForeignHistoryRefused as exc:
             raise ContinuationRefused("invalid_history") from exc
         turns, eligible = _rows(whole, references and foreign, references=references)
+        if page and not references:
+            await _mark_cut_off(cp, session_id, expected[1], whole, turns)
         after = None
         if page:
             shown, after = _page(turns, from_turn)
@@ -241,6 +255,8 @@ async def reviewed_transcript(orch, session_id, *, references=False, transfer=Fa
         scanner = SecretScanner()
         for row, can_reference in zip(turns, eligible, strict=True):
             redact_row(scanner, row)
+            if "interrupted_reply" in row:
+                row["interrupted_reply"]["text"] = scanner.redact(row["interrupted_reply"]["text"])
             if references and can_reference:
                 row["reference_revision"] = _revision(expected, session_id, row)
         with cp._lock:

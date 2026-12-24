@@ -676,7 +676,9 @@ export type ReconnectEnd = 'moved' | 'restarted' | 'unavailable' | 'timeout';
 export async function postReconnectStream(path: string, body: unknown, onEvent: (evt: any) => void,
   opts: { turnId: string; admin?: boolean; signal?: AbortSignal; isCurrent: () => boolean;
     /** While waiting for the hub, `retry` tries again at once ("Reconnect now"). */
-    onReconnectStateChange?: (active: boolean, retry?: () => void) => void; savePartial?: boolean;
+    onReconnectStateChange?: (active: boolean, retry?: () => void) => void;
+    /** H678: keep the words of a reply that is cut off, or not; without it the hub decides. */
+    savePartial?: boolean;
     /** The conversation, so a page that fell too far behind can ask for the reply from its start. */
     session?: string | null; instance?: string | null;
     /** `after`: when to attach. Until then the hub alone keeps the reply. */
@@ -714,10 +716,7 @@ export async function postReconnectStream(path: string, body: unknown, onEvent: 
       Accept: 'text/event-stream', ...(cursorHeader === undefined ? {} : { 'Last-Event-ID': String(cursorHeader) }) };
     if (stop) delete requestHeaders['X-Nerva-Profile'];
     if (payload !== undefined) requestHeaders['Content-Type'] = 'application/json';
-    if (target === path && opts.savePartial) {
-      requestHeaders['X-Nerva-Save-Partial'] = '1';
-      requestHeaders['X-Nerva-Save-Tool-Outcomes'] = '1';
-    }
+    if (target === path && opts.savePartial !== undefined) requestHeaders['X-Nerva-Save-Partial'] = opts.savePartial ? 'auto' : '0';
     const timeout = timeoutMs ? new AbortController() : null;
     const signal = timeout ? opts.signal ? AbortSignal.any([opts.signal, timeout.signal]) : timeout.signal : opts.signal;
     const timer = timeout ? setTimeout(() => timeout.abort(), timeoutMs) : undefined;

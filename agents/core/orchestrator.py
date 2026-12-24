@@ -857,10 +857,29 @@ def _takes_a_place(turn):
     return placed
 
 
+def _marks_its_question(turn):
+    """H678 — the message this turn answers is marked until the turn gave its reply. A Stop, an
+    error or the hub going down leaves the mark, so the conversation never shows a reply that was
+    cut off as if nothing had been asked."""
+    signature = inspect.signature(turn)
+
+    @functools.wraps(turn)
+    async def marked(self, text, *args, **kwargs):
+        given = signature.bind(self, text, *args, **kwargs).arguments
+        session = given.get("session_id") or getattr(self, "session_id", None)
+        with interrupted.turn(self, session, given.get("channel", "voice")) as question:
+            reply = await turn(self, text, *args, **kwargs)
+            await question.ended()
+            return reply
+
+    return marked
+
+
 def _chat_turn(turn):
     """What is around every public chat turn, plain or streamed (:meth:`Orchestrator._run_turn`
-    holds the scopes inside it): a place in the hub, its measured time, the hold of private figures."""
-    return _takes_a_place(measure_turn_latency(local_turn.scoped(turn)))
+    holds the scopes inside it): a place in the hub, its measured time, the hold of private figures,
+    the mark of a question that has no whole answer yet."""
+    return _takes_a_place(measure_turn_latency(local_turn.scoped(_marks_its_question(turn))))
 
 
 async def _say(on_token: Callable, text: str) -> None:

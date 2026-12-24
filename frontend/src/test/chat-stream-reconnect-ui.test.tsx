@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import App from '../app';
 import { InputBar } from '../cockpit';
+import { savedCutOff, saveCutOff } from '../chat-window';
 import { V2 } from '../data';
 import { composerSend, openComposerMenu } from '../home/talk/test-support';
 import { savedToolOutcomes } from '../home/talk/tool-outcomes';
@@ -61,7 +62,7 @@ it('reconnects replies by default and remembers in this browser when that is tur
   await waitFor(() => expect(requests.some(r => r.path === '/chat/stream/discard')).toBe(true));
   const chat = requests.find(r => r.path === '/chat/stream')!;
   expect((chat.init.headers as Record<string, string>)['X-Nerva-Reconnect']).toMatch(/^[a-f0-9]{64}$/);
-  expect(new Headers(chat.init.headers).has('X-Nerva-Save-Partial')).toBe(false);
+  expect(new Headers(chat.init.headers).get('X-Nerva-Save-Partial')).toBe('auto');   // H678: the default
   expect(new Headers(chat.init.headers).has('X-Nerva-Save-Tool-Outcomes')).toBe(false);
   expect(sessionStorage.getItem('X-Nerva-Reconnect')).toBeNull();
   for (const command of ['/reset', '/undo', '/retry']) {
@@ -87,7 +88,7 @@ it('reconnects replies by default and remembers in this browser when that is tur
   expect((requests.filter(r => r.path === '/chat/stream')[4].init.headers as Record<string, string>)['X-Nerva-Reconnect']).toBeUndefined();
 }, 20_000);
 
-it('sends the separate interrupted-text choice only on ordinary typed chat, with and without reconnect', async () => {
+it('keeps a cut-off reply on the hub by default, and remembers in this browser when that is turned off', async () => {
   const requests: Array<{ path: string; init: RequestInit }> = [];
   vi.stubGlobal('fetch', vi.fn(async (path: string, init: RequestInit) => {
     requests.push({ path, init });
@@ -98,34 +99,52 @@ it('sends the separate interrupted-text choice only on ordinary typed chat, with
   await screen.findByLabelText('Attach images');
   openComposerMenu('options');
   const choice = screen.getByRole('button', { name: 'Save interrupted text to this hub' });
-  expect(choice.getAttribute('aria-pressed')).toBe('false');
-  expect(screen.getByText(/short record of tool attempts.*Only the owner/)).toBeTruthy();
-  fireEvent.click(choice);
   expect(choice.getAttribute('aria-pressed')).toBe('true');
-  fireEvent.change(document.querySelector('[data-composer]')!, { target: { value: 'Question' } });
-  fireEvent.click(composerSend());
-  await waitFor(() => expect(requests.filter(r => r.path === '/chat/stream')).toHaveLength(1));
-  expect(new Headers(requests.filter(r => r.path === '/chat/stream')[0].init.headers).get('X-Nerva-Save-Partial')).toBe('1');
-  expect(new Headers(requests.filter(r => r.path === '/chat/stream')[0].init.headers).get('X-Nerva-Save-Tool-Outcomes')).toBe('1');
+  expect(screen.getByText(/short record of tool attempts.*Only the owner/)).toBeTruthy();
+  const chats = () => requests.filter(r => r.path === '/chat/stream').map(r => new Headers(r.init.headers));
+  const ask = async (text: string) => {
+    const before = chats().length;
+    fireEvent.change(document.querySelector('[data-composer]')!, { target: { value: text } });
+    fireEvent.click(composerSend());
+    await waitFor(() => expect(chats()).toHaveLength(before + 1));
+    return chats()[before];
+  };
+  expect((await ask('Question')).get('X-Nerva-Save-Partial')).toBe('auto');
   fireEvent.click(screen.getByRole('button', { name: 'Reconnect text replies' }));
-  fireEvent.change(document.querySelector('[data-composer]')!, { target: { value: 'Second question' } });
-  fireEvent.click(composerSend());
-  await waitFor(() => expect(requests.filter(r => r.path === '/chat/stream')).toHaveLength(2));
-  const second = requests.filter(r => r.path === '/chat/stream')[1];
-  expect(new Headers(second.init.headers).get('X-Nerva-Save-Partial')).toBe('1');
-  expect(new Headers(second.init.headers).get('X-Nerva-Save-Tool-Outcomes')).toBe('1');
-  expect(new Headers(requests.filter(r => r.path === '/chat/stream')[0].init.headers).has('X-Nerva-Reconnect')).toBe(true);
-  expect(new Headers(second.init.headers).has('X-Nerva-Reconnect')).toBe(false);
-  fireEvent.change(document.querySelector('[data-composer]')!, { target: { value: '/reset' } });
-  fireEvent.click(composerSend());
-  await waitFor(() => expect(requests.filter(r => r.path === '/chat/stream')).toHaveLength(3));
-  expect(new Headers(requests.filter(r => r.path === '/chat/stream')[2].init.headers).has('X-Nerva-Save-Partial')).toBe(false);
-  expect(new Headers(requests.filter(r => r.path === '/chat/stream')[2].init.headers).has('X-Nerva-Save-Tool-Outcomes')).toBe(false);
+  const plain = await ask('Second question');
+  expect([plain.get('X-Nerva-Save-Partial'), plain.has('X-Nerva-Reconnect')]).toEqual(['auto', false]);
+  fireEvent.click(choice);
+  expect(choice.getAttribute('aria-pressed')).toBe('false');
+  expect((await ask('Third question')).get('X-Nerva-Save-Partial')).toBe('0');
   cleanup();
   render(<App />);
   await screen.findByLabelText('Attach images');
   openComposerMenu('options');
   expect(screen.getByRole('button', { name: 'Save interrupted text to this hub' }).getAttribute('aria-pressed')).toBe('false');
+}, 20_000);
+
+it('leaves another sign-in out of it unless that is chosen here', () => {
+  expect(savedCutOff()).toBe(true);
+  localStorage.setItem('hud.user_token', 'guest');
+  expect(savedCutOff()).toBe(false);
+  saveCutOff(true);
+  expect(savedCutOff()).toBe(true);
+});
+
+it('says of a question whose reply was cut off that it was, with no text kept or while it is written', async () => {
+  sessionStorage.setItem('nerva.chat.session_id', 'saved-session');
+  vi.stubGlobal('fetch', vi.fn(async (path: string) => path === '/sessions/saved-session/view'
+    ? Response.json({ session: 'saved-session', session_instance: 'instance-1', turns: [
+      { role: 'user', content: 'Lost question', interrupted_reply: { text: '', truncated: false } },
+      { role: 'user', content: 'Live question', interrupted_reply: { text: 'So far', truncated: false, live: true } },
+    ] }) : Response.json({})));
+  render(<App />);
+  const lost = await screen.findByText('This reply was cut off. None of its text is saved.');
+  expect(lost.closest('[data-turn="owner"]')?.querySelector('[data-turn-body]')?.textContent).toBe('Lost question');
+  expect(lost.closest('aside')?.querySelector('pre')).toBeNull();
+  const live = screen.getByText('This reply was still being written').closest('aside')!;
+  expect(live.textContent).toContain('So far');
+  expect(live.textContent).not.toContain('not confirmed complete');
 }, 20_000);
 
 it('reopens an interrupted fragment beside its question as display-only plain text', async () => {
@@ -153,7 +172,7 @@ it('reopens an interrupted fragment beside its question as display-only plain te
   expect(fragment.closest('[data-saved-fragment]')).toBeTruthy();
   expect(fragment.closest('[data-turn="owner"]')?.querySelector('[data-turn-body]')?.textContent).toBe('Original question');
   expect(screen.getByText('Saved interrupted text')).toBeTruthy();
-  expect(screen.getByText(/This fragment was cut at 64 KiB/)).toBeTruthy();
+  expect(screen.getByText(/The saved text ends early: at 64 KiB/)).toBeTruthy();
   expect(fragment.querySelector('strong, script')).toBeNull();
   expect(fragment.closest('[data-turn="reply"]')).toBeNull();
   expect(fragment.closest('[data-saved-fragment]')?.querySelector('button')).toBeNull();

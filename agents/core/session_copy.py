@@ -186,7 +186,19 @@ async def copy_exactly(orch, source: str, target: str, rows: list[dict], *, comp
     await conversation.reload_evicted(target)
     checkpoints.update_session(target, turn_count=loaded)
     await asyncio.to_thread(persistence.reindex_session, target)
+    await _carry_interrupted(orch, source, rows, target)
     return True
+
+
+async def _carry_interrupted(orch, source: str, rows: list[dict], target: str) -> None:
+    """H678: a question that was never answered in full is one in the copy too, with the words
+    of its reply. The copy is whole without them, so a failure here never undoes it."""
+    from .memory.interrupted import carry
+
+    try:
+        await asyncio.to_thread(carry, orch.checkpoints, source, rows, target, await orch.memory.get_history(target))
+    except Exception:
+        logger.warning("the interrupted replies of %s could not be copied to %s", source, target, exc_info=True)
 
 
 async def copy_turns(orch, source: str, target: str, turns: list[dict]) -> None:
@@ -216,6 +228,8 @@ async def copy_turns(orch, source: str, target: str, turns: list[dict]) -> None:
         own_messages.carry_others(getattr(orch, "checkpoints", None), source, target)
     own_messages.carry(getattr(orch, "checkpoints", None), source, target,
                        [turn["content"] for turn in turns if turn.get("role") == "user"][-own_messages.KEEP:])
+    if turns:
+        await _carry_interrupted(orch, source, turns, target)
 
 
 def _automatic(meta: dict) -> str | None:

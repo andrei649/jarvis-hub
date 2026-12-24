@@ -1,4 +1,4 @@
-import {apiGet} from './api/client';
+import {apiGet, getAdminToken, getToken} from './api/client';
 import {appUrl} from './base-path';
 import {inheritGateway} from './gateway';
 import type {CurrentSessionSnapshot} from './session-recovery';
@@ -39,6 +39,20 @@ export function savedReconnect(): boolean {
 export function saveReconnect(enabled: boolean) {
   try { if (enabled) localStorage.removeItem(reconnectKey); else localStorage.setItem(reconnectKey, 'off'); }
   catch { /* The choice still holds until this page closes. */ }
+}
+
+const cutOffKey = 'nerva.chat.keep_cut_off';
+
+/** H678 — whether the hub keeps the words of a reply that was cut off. It does so for its owner unless
+ *  this browser was told otherwise; for another sign-in only when it was asked to here. */
+export function savedCutOff(): boolean {
+  let chosen: string | null = null;
+  try { chosen = localStorage.getItem(cutOffKey); } catch { /* the default applies */ }
+  return chosen === null ? !getToken() || !!getAdminToken() : chosen === 'on';
+}
+
+export function saveCutOff(enabled: boolean) {
+  try { localStorage.setItem(cutOffKey, enabled ? 'on' : 'off'); } catch { /* The choice still holds until this page closes. */ }
 }
 
 /** Whether this window was opened to hold its conversation, until another window takes it back. */

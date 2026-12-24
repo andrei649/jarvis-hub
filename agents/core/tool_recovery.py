@@ -1,4 +1,4 @@
-"""Owner display evidence for opted-in web turns. Never replay a tool from this record."""
+"""Owner display evidence for web turns that keep a copy (interrupted.copy_mode). Never replay a tool from this record."""
 import asyncio
 import logging
 import uuid
@@ -107,7 +107,7 @@ async def track(draft, name):
         saved = await asyncio.to_thread(attempt.reserve)
     except Exception:
         saved = False
-    if not saved:
+    if not saved and (draft.asked or (draft.question and not draft.closed)):
         _unavailable()
     try:
         yield attempt

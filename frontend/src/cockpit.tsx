@@ -209,9 +209,9 @@ function Conversation({ messages, thinking, onStop, onProv, onArtifactSaved, exp
               <div className="n-turn__body">
                 <p className="n-turn__said" data-turn-body="">{text}</p>
                 {m.interruptedReply && <aside className="n-turn__saved-fragment" data-saved-fragment="">
-                  <strong>{s.savedFragment}</strong>
-                  <p>{s.savedFragmentHelp}{m.interruptedReply.truncated ? ` ${s.savedFragmentTruncated}` : ''}</p>
-                  <pre>{m.interruptedReply.text}</pre>
+                  <strong>{m.interruptedReply.live ? s.liveFragment : m.interruptedReply.text ? s.savedFragment : s.lostFragment}</strong>
+                  <p>{m.interruptedReply.live ? s.liveFragmentHelp : s.savedFragmentHelp}{m.interruptedReply.truncated ? ` ${s.savedFragmentTruncated}` : ''}</p>
+                  {m.interruptedReply.text && <pre>{m.interruptedReply.text}</pre>}
                 </aside>}
                 {!!m.toolOutcomes?.length && <aside className="n-turn__tool-outcomes" data-tool-outcomes="">
                   <strong>{s.toolOutcomesTitle}</strong>

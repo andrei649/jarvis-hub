@@ -514,6 +514,10 @@ class ConversationMemory:
                        channel: str | None = None, model_calls: list[dict] | None = None,
                        tool_activity: dict | None = None, reply_usage: dict | None = None,
                        contributors: list[str] | None = None, exchange: str | None = None):
+        if role == "assistant" and media is None and not str(content or "").strip():
+            # H678: a blank answer would read as a finished one everywhere the history goes.
+            logger.warning("a blank reply was not added to conversation %s", session_id)
+            return None
         guard = self.write_guard
         if guard is not None:
             # H443: before the turn joins the history, outside the lock (the guard may
@@ -566,8 +570,7 @@ class ConversationMemory:
                 turn_dict = turn.to_dict()
                 turns_data = [t.to_dict() for t in self.sessions[session_id]]
                 from . import interrupted
-                draft = (None if session_id in self.foreign_origins else
-                         interrupted.writer_for(session_id, self.instances.get(session_id), role, channel))
+                draft = interrupted.writer_for(session_id, self.instances.get(session_id), role, channel)
                 try:
                     saved = await _finish_append(asyncio.to_thread(
                         self._persist_turn, session_id, turn_dict, turns_data,

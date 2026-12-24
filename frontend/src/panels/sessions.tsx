@@ -215,7 +215,9 @@ function appendUniqueSessions(current: any[], incoming: any[]): any[] {
 type RetainedTranscript = {
   schema_version: 1; session_id: string; scope: 'retained_current_history'; redacted: true;
   turn_count: number;
-  turns: { turn?: number; role: 'user' | 'assistant'; content: string; agent_id: string | null; timestamp: string }[];
+  turns: { turn?: number; role: 'user' | 'assistant'; content: string; agent_id: string | null; timestamp: string;
+    /** H678: the reply to this message was cut off, with the words that are kept. */
+    interrupted_reply?: { text?: unknown } }[];
   earlier_turns?: number; next_turn?: number;   // H640: one page of a long conversation
   read_state?: ReadState; read_revision?: string | null;
 };
@@ -998,6 +1000,9 @@ export function SessionsPanel() {
             {preview.data.turns.map((turn, index) => <div key={index} style={{ paddingTop: 8 }}>
               <div style={{ ...mono, color: 'var(--ink-2)' }}>{turn.role}{turn.agent_id ? ` · ${turn.agent_id}` : ''}{turn.timestamp ? ` · ${turn.timestamp}` : ''}</div>
               <div style={{ whiteSpace: 'pre-wrap', fontSize: 'var(--n-fs-label)' }}>{turn.content}</div>
+              {turn.interrupted_reply && <div style={{ whiteSpace: 'pre-wrap', fontSize: 'var(--n-fs-meta)' }}>
+                {typeof turn.interrupted_reply.text === 'string' && turn.interrupted_reply.text
+                  ? `The reply was cut off after: ${turn.interrupted_reply.text}` : 'The reply was cut off. None of its text is saved.'}</div>}
             </div>)}
           </div>
         </>}

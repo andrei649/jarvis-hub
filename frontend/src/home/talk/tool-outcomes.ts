@@ -16,3 +16,9 @@ export function savedToolOutcomes(value: unknown): SavedToolOutcome[] {
       ...(Number.isSafeInteger(entry.task_id) && entry.task_id > 0 ? { taskId: entry.task_id } : {}) }];
   });
 }
+
+/** H678: what the hub keeps of a reply that was cut off, `text: ''` when only that it was. */
+export function cutOffReply(value: any): { text: string; truncated: boolean; live?: boolean } | null {
+  return value && typeof value === 'object' && typeof value.text === 'string'
+    ? { text: value.text, truncated: value.truncated === true, ...(value.live === true ? { live: true } : {}) } : null;
+}

@@ -220,7 +220,8 @@ for (const interruption of ['Stop', 'reload']) {
     const session = (await ask(page, '/new')).end.session_id;
     await to(page).selectOption('frigga');
     await page.getByRole('button', {name: 'Options', exact: true}).click();
-    await page.getByRole('button', {name: 'Save interrupted text to this hub', exact: true}).click();
+    // On by default (H678).
+    await expect(page.getByRole('button', {name: 'Save interrupted text to this hub', exact: true})).toHaveAttribute('aria-pressed', 'true');
     // With reconnection off, a reload ends the reply and leaves its fragment.
     if (interruption === 'reload') await page.getByRole('button', {name: 'Reconnect text replies', exact: true}).click();
     await page.keyboard.press('Escape');
@@ -1103,9 +1104,6 @@ test('an approved file change appears on the original question after reopening',
   await expect(to(page)).toBeVisible();
   await ask(page, '/new');
   await to(page).selectOption('frigga');
-  await page.getByRole('button', {name:'Options', exact:true}).click();
-  await page.getByRole('button', {name:'Save interrupted text to this hub', exact:true}).click();
-  await page.keyboard.press('Escape');
   expect((await page.request.put('/api/admin/settings/llm', {
     headers: adminHeaders, data: {values: {tool_loop_enabled: true}},
   })).ok()).toBe(true);
@@ -1137,9 +1135,6 @@ test('Stop after a real tool round reopens its outcome without a second send', a
   await expect(to(page)).toBeVisible();
   await ask(page, '/new');
   await to(page).selectOption('frigga');
-  await page.getByRole('button', {name:'Options', exact:true}).click();
-  await page.getByRole('button', {name:'Save interrupted text to this hub', exact:true}).click();
-  await page.keyboard.press('Escape');
   const enable = await page.request.put('/api/admin/settings/llm', {
     headers: adminHeaders, data: {values: {tool_loop_enabled: true}},
   });

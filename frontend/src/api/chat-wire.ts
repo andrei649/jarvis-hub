@@ -112,7 +112,7 @@ export async function wireFetch(path: '/chat/stream' | '/chat/stream/resume', in
     };
     say(path === '/chat/stream'
       ? { id: 1, method: 'turn.start', params: { turn, key, request: JSON.parse(String(init.body)),
-        ...(headers['X-Nerva-Save-Partial'] ? { save_partial: true } : {}) } }
+        ...(headers['X-Nerva-Save-Partial'] ? { save_partial: headers['X-Nerva-Save-Partial'] === '0' ? false : 'auto' } : {}) } }
       : { id: 1, method: 'turn.attach', params: { turn, key, after: Number(headers['Last-Event-ID']) } });
   });
 }

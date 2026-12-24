@@ -30,6 +30,10 @@ describe('SessionsPanel retained conversation preview', () => {
   expect(calls.some(c => c.path === '/sessions/resume')).toBe(false); expect(selected).not.toHaveBeenCalled(); expect(calls.filter(c => c.path.endsWith('/transcript'))).toHaveLength(1);
   window.removeEventListener('nerva:session-selected', selected);
  });
+ it('says under a question that its reply was cut off, with the words that are kept', async () => {
+  const cut = transcript(); cut.turns[0].interrupted_reply = { text: 'Half of', truncated: false }; onTranscript = () => reply(200, cut);
+  render(<SessionsPanel />); await open(); expect(await screen.findByText('The reply was cut off after: Half of')).toBeTruthy();
+ });
  it.each(['close', 'row', 'tab', 'search', 'reload', 'mutation', 'rename'])('discards a pending private response after %s', async action => {
   let release; onTranscript = () => new Promise(resolve => { release = resolve; }); render(<SessionsPanel />); await open(); await waitFor(() => expect(release).toBeDefined());
   if (action === 'close') fireEvent.click(screen.getByLabelText('close retained conversation chat-a'));

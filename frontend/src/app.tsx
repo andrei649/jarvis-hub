@@ -41,7 +41,7 @@ import type { WorkshopRef } from './workshop-projects';
 import { savedWorkshopCard, type WorkshopCardRef } from './workshop-card-ref';
 import type { BoardReference, BoardResultRef } from './composer-board-result';
 import { boardSources } from './board-sources';
-import { savedToolOutcomes } from './home/talk/tool-outcomes';
+import { cutOffReply, savedToolOutcomes } from './home/talk/tool-outcomes';
 import { initAnalytics, trackPageview } from './analytics';
 import { useDemoMode } from './demo-mode';
 import { hasDesktopBridge, notifyDesktopConversation, showFloatingChat, useDesktopConversation, useDesktopDecisionNotifications, useQuickEntryFocus } from './desktop';
@@ -50,7 +50,7 @@ import { SessionRecovery } from './session-recovery';
 import { ChatSessionDialog, type ChatCommand } from './chat-session-dialog';
 import { useHeldOnHub } from './home/talk/held-on-hub';
 import { HubRefusal, postStop, stopWhenBack } from './stop-turn';
-import { CHAT_RECIPIENT_KEY, CHAT_SESSION_KEY, endPopout, hadChat, isPopout, noteChatOwner, readChatView, savedReconnect, saveReconnect, saveSelection, sessionChange, startsNewChat, windowInstance, windowCommand } from './chat-window';
+import { CHAT_RECIPIENT_KEY, CHAT_SESSION_KEY, endPopout, hadChat, isPopout, noteChatOwner, readChatView, savedCutOff, savedReconnect, saveCutOff, saveReconnect, saveSelection, sessionChange, startsNewChat, windowInstance, windowCommand } from './chat-window';
 import { floatingChat, popOutChat, popoutProblem, receivePopout, type PopoutProblem } from './chat-popout';
 import { chatIsMissing, watchChat } from './session-presence';
 import { claimChat, type ChatClaim, type Ownership } from './chat-ownership';
@@ -158,8 +158,7 @@ export function visibleTurns(turns: any[]): any[] {
       && typeof tn.agent_id === 'string' && tn.agent_id.trim()
       ? toolActivity(tn.tool_activity) : null;
     const ownerTurn = tn.role === 'user' && !('foreign_origin' in tn) && !('tainted' in tn);
-    const interruptedReply = ownerTurn && tn.interrupted_reply && typeof tn.interrupted_reply.text === 'string'
-      && tn.interrupted_reply.text ? { text: tn.interrupted_reply.text, truncated: tn.interrupted_reply.truncated === true } : null;
+    const interruptedReply = ownerTurn ? cutOffReply(tn.interrupted_reply) : null;
     const toolOutcomes = ownerTurn ? savedToolOutcomes(tn.tool_outcomes) : [];
     const source = ownerTurn ? historySourceLabel(tn.history_source) : null;
     const workshop = ownerTurn ? savedWorkshopCard(tn.workshop_source) : undefined;
@@ -285,7 +284,7 @@ function App({ floating = false }: {
   const liveAttempt = useRef(0);
   const continueLiveNow = useRef<(options?: { reread?: boolean; take?: boolean }) => Promise<void>>(async () => {});
   const refreshPeer = useRef<() => Promise<void>>(async () => {});
-  const [saveInterruptedText, setSaveInterruptedText] = useState(false);
+  const [saveInterruptedText, setSaveInterruptedText] = useState(savedCutOff);
   // The turns waiting for the hub, each with the seconds it is kept without a page; null while it
   // is not known whether the hub got the question.
   const [reconnectingTurns, setReconnectingTurns] = useState<ReadonlyMap<number, number | null>>(() => new Map());
@@ -925,7 +924,7 @@ function App({ floating = false }: {
     setInflight(list => [...list, { turnId: id, agent: turnAgent, askedAt }]);
     const saved = resumed?.row ? visibleTurns([resumed.row])[0] : undefined;
     setMessages((m) => [...m,
-      { role: 'user', text, ...(saved ?? {}), ts: saved?.ts ?? fmtTimeShort(new Date()), ...(cardSource ? { workshopCard: cardSource } : {}), _draftTurnId: id, ...(board ? { _boardTurnId: id } : {}), ...(history ? { _historyTurnId: id, attachmentNames: [historySourceLabel({ ...history.reference, role: history.role })].filter(Boolean) } : vision ? { imageNames: [...vision.names] } : excerpts?.length ? { attachmentNames: excerpts.map(item => item.name) } : {}) },
+      { role: 'user', text, ...(saved ? { ...saved, interruptedReply: undefined } : {}), ts: saved?.ts ?? fmtTimeShort(new Date()), ...(cardSource ? { workshopCard: cardSource } : {}), _draftTurnId: id, ...(board ? { _boardTurnId: id } : {}), ...(history ? { _historyTurnId: id, attachmentNames: [historySourceLabel({ ...history.reference, role: history.role })].filter(Boolean) } : vision ? { imageNames: [...vision.names] } : excerpts?.length ? { attachmentNames: excerpts.map(item => item.name) } : {}) },
       { role: 'agent', who: turnAgent, role_label: '', ts: fmtTimeShort(new Date()), text: '', _turnId:id, _askedAt:askedAt, ...(cardSource ? { workshopCard: cardSource } : {}) },
     ]);
     setThinking({ label: vision ? 'Vision analysis' : t.think + ' · routing', route: null });
@@ -950,7 +949,7 @@ function App({ floating = false }: {
     const ordinaryTextTurn = source === 'typed' && !demo && !resumed &&
       !excerpts?.length && !history && !board && !cloudHistory && !cardSource && !onAdmitted;
     const reconnectTurn = !!resumed || (reconnectChat && secureRandom && !demo);
-    const savePartial = saveInterruptedText && ordinaryTextTurn && !text.trimStart().startsWith('/');
+    const savePartial = saveInterruptedText;
     const streamBody = image ? image.body : { message: text, agent: turnAgent, tool_events: true,
       ...(released?.hub ? { held_id: released.hub } : {}),
       ...(source==='typed' && directReply && !text.trim().startsWith('/') ? { reasoning: 'none' } : {}),
@@ -1152,7 +1151,7 @@ function App({ floating = false }: {
         } })
       : postStream('/chat/stream', streamBody, onStreamEvent,
         { signal: ctl.signal, admin: streamAdmin, headers: { 'X-Nerva-Turn-Id': wireTurnId,
-          ...(savePartial ? { 'X-Nerva-Save-Partial': '1', 'X-Nerva-Save-Tool-Outcomes': '1' } : {}) } });
+          'X-Nerva-Save-Partial': savePartial ? 'auto' : '0' } });
     streamCall.then(() => {
       // EOF without an end frame must still release the composer and voice promise.
       if(closed || textTurns.current.get(id)?.stopping)return;
@@ -1976,7 +1975,7 @@ function App({ floating = false }: {
       least === null || seconds === null ? null : Math.min(least, seconds), Infinity),
     onReconnectNow: () => { for (const retry of [...retryReconnect.current.values()]) retry(); },
     onReconnectChatChange: enabled => { setReconnectChat(enabled); saveReconnect(enabled); }, composerDraft,
-    draftInstance: sessionInstance.current, saveInterruptedText, onSaveInterruptedTextChange: setSaveInterruptedText,
+    draftInstance: sessionInstance.current, saveInterruptedText, onSaveInterruptedTextChange: enabled => { setSaveInterruptedText(enabled); saveCutOff(enabled); },
     holdFollowups, heldFollowups: heldFollowups.filter(item => item.samePrincipal()),
     holdAfterStop: holdAfterStop.current,
     heldBusy: !!thinking || textTurns.current.size > 0 || turnBusy.current || reconnectingTurns.size > 0,

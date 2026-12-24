@@ -48,7 +48,9 @@ export interface TalkMessage extends ReplyStamps {
   readonly _complete?: boolean;
   readonly _stopPending?: boolean;
   readonly _turnNotice?: string;
-  readonly interruptedReply?: { readonly text: string; readonly truncated: boolean };
+  /** H678: the reply to this message was cut off: the words that are kept, `''` when none are, and
+      `live` while it was still being written when the chat was read. */
+  readonly interruptedReply?: { readonly text: string; readonly truncated: boolean; readonly live?: boolean };
   readonly toolOutcomes?: readonly SavedToolOutcome[];
   readonly _unattributed?: boolean;
   /** Tool cards, one per call (turn-tools.tsx mergeToolEvent). */

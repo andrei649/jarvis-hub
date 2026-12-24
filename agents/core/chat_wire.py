@@ -157,11 +157,15 @@ class _Call:
 
 def _start(params: dict) -> _Call:
     _only(params, "turn", "key", "request", "save_partial")
-    if not isinstance(params.get("request"), dict) or not isinstance(params.get("save_partial", False), bool):
+    keep = params.get("save_partial")           # H678: without it the hub decides, as over HTTP
+    if (not isinstance(params.get("request"), dict)
+            or not ("save_partial" not in params or isinstance(keep, bool) or keep == "auto")):
         raise WireError(-32602, "invalid request")
     headers = _turn_headers(params)
-    if params.get("save_partial"):
-        headers |= {"x-nerva-save-partial": "1", "x-nerva-save-tool-outcomes": "1"}
+    if keep is not None:
+        headers["x-nerva-save-partial"] = "auto" if keep == "auto" else "1" if keep else "0"
+    if keep is True:
+        headers["x-nerva-save-tool-outcomes"] = "1"
     return _Call("POST", "/chat/stream", params["request"], headers)
 
 

@@ -38,13 +38,13 @@ page. In **Options**, enable reconnect or **Hold follow-ups** independently.
 The latter keeps later typed messages in the tab for individual release. A short interruption can now recover
 ordered events without submitting the prompt again. A notice above the input
 explains the retry. If the window ends or the hub can no longer resume,
-check the fragment and activity before repeating work. Owners can also opt into [saved fragments](../chat-reconnect.md#read-an-interrupted-answer-after-reopening)
-and reopen recent interrupted text after a reload or hub restart. Desktop users can separately enable
+check the fragment and activity before repeating work. The owner reads [saved fragments](../chat-reconnect.md#read-an-interrupted-answer-after-reopening)
+of recent interrupted replies after a reload or hub restart, by default. Desktop users can separately enable
 [encrypted browser copies](../chat-reconnect.md#recover-unsent-text) of
 the composer and held text. Unlocking is read-only. Live generation,
 attachments and automatic queue restoration remain open. Mobile stays frozen.
 
-The optional desktop hub copy includes [tool outcomes](../chat-reconnect.md#check-what-an-interrupted-tool-did)
+The copy on the hub includes [tool outcomes](../chat-reconnect.md#check-what-an-interrupted-tool-did)
 under recent questions. Reopen as the owner for a fresh check of signed file
 receipts. Keep unknown effects visible. Other action paths and native mobile
 still need separate evidence.

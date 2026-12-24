@@ -1,5 +1,7 @@
 # Mobile ⇄ Browser parity ledger
 
+**A reply that was cut off is marked, with the words that were shown (`H678`, mobile: frozen, 2026-11-25).**
+Desktop Chat and Sessions, `nerva chat -i` and editors show it under its question (`interrupted_reply` on the owner's history routes). Mobile: frozen, 2026-11-25.
 **After Stop, new messages wait on the hub until you send them (`H060`, mobile: frozen, 2026-11-25).**
 Desktop Chat (`frontend/src/home/talk/HeldOnHub.tsx`, `/chat/held`), `nerva chat -i` and Telegram (`/stop`, `/queue`) show one list; each message is sent once. Mobile: frozen, 2026-11-25.
 **Every message of a long conversation is found, read and saved (`H640`, mobile: frozen, 2026-11-25).**

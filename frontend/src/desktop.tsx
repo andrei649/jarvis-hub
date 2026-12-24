@@ -6,7 +6,7 @@ import { defineStrings, fmt, pick } from './frame/strings';
 import { TALK_STRINGS } from './home/talk/strings';
 import { fmtTimeShort } from './primitives';
 import { boardSources } from './board-sources';
-import { savedToolOutcomes } from './home/talk/tool-outcomes';
+import { cutOffReply, savedToolOutcomes } from './home/talk/tool-outcomes';
 import type { SessionRecovery } from './session-recovery';
 import { useAppearanceContext } from './theme/appearance-context';
 
@@ -71,8 +71,7 @@ export function useDesktopConversation(setMessages: (messages: any[]) => void, b
         setMessages(r.turns.map((tn: any) => ({ role: tn.role === 'user' ? 'user' : 'agent', who: tn.agent_id || 'jarvis', role_label: '', text: tn.content, ts: fmtTimeShort(new Date(tn.timestamp || Date.now())),
           ...(tn.role === 'user' && !('foreign_origin' in tn) && !('tainted' in tn) ? {
             boardSources: boardSources(tn.board_sources),
-            ...(typeof tn.interrupted_reply?.text === 'string' && tn.interrupted_reply.text
-              ? { interruptedReply: { text: tn.interrupted_reply.text, truncated: tn.interrupted_reply.truncated === true } } : {}),
+            ...(cutOffReply(tn.interrupted_reply) ? { interruptedReply: cutOffReply(tn.interrupted_reply) } : {}),
             ...(tn.tool_outcomes ? { toolOutcomes: savedToolOutcomes(tn.tool_outcomes) } : {}),
           } : {}) })));
       }).catch((error: unknown) => {

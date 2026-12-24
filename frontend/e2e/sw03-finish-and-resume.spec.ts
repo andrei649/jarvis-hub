@@ -150,8 +150,6 @@ test('a piece of work outlives a Stop, a killed hub and a missing model, and not
   await expect(composer(page)).toBeEditable();
   await option(page, 'Hold follow-ups');
   await page.keyboard.press('Escape');
-  await option(page, 'Save interrupted text to this hub');
-  await page.keyboard.press('Escape');
   await option(page, 'Recover unsent text');
   await page.getByLabel('Local passphrase').fill(PASSPHRASE);
   await page.getByRole('button', { name: 'Start saving' }).click();

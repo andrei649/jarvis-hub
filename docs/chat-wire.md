@@ -45,7 +45,7 @@ reply itself goes on.
 
 | Method | Parameters | What it does | HTTP route |
 | --- | --- | --- | --- |
-| `turn.start` | `turn`, `key`, `request`, optional `save_partial` | Asks a question. `request` is the body of the HTTP route. | `POST /chat/stream` |
+| `turn.start` | `turn`, `key`, `request`, optional `save_partial` | Asks a question. `request` is the body of the HTTP route. `save_partial` is `"auto"`, `true` or `false`, for `auto`, `1` or `0` in the [`X-Nerva-Save-Partial` header](chat-reconnect.md#read-an-interrupted-answer-after-reopening). | `POST /chat/stream` |
 | `turn.attach` | `turn`, `key`, `after` | Continues the reply after event number `after`. | `POST /chat/stream/resume` |
 | `turn.list` | `session_id` | Lists your kept replies in a conversation. | `GET /chat/stream/live` |
 | `turn.take` | `turn`, `key`, `session_id`, `session_instance`, optional `take` | Takes over a reply with a new key, from its start. | `POST /chat/stream/attach` |

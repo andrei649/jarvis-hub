@@ -50,8 +50,9 @@ before displaying the first word. Reconnection also works during that wait.
 What the hub keeps:
 
 - The running reply lives in the hub's memory only. A restart of the hub ends
-  it. To keep unfinished text on disk, enable the separate interrupted-text
-  option before starting.
+  it. The words that were already shown are also
+  [kept on disk](#read-an-interrupted-answer-after-reopening) until the whole
+  reply is saved.
 - Only the sign-in that sent the question can see, continue or stop its reply.
   The page that has a reply holds a random key for it, never written to browser
   storage. When another page takes the reply over, the earlier key stops
@@ -279,46 +280,72 @@ copy already moved into Chat.
 
 ### Read an interrupted answer after reopening
 
-In desktop Chat, open **Options** and enable **Save interrupted text to this hub**.
-This separate choice starts off in each tab and works with or without reconnect.
-Use it only if the hub owner may read the reply. The hub writes visible text
-locally as the model answers. It removes the temporary copy when the ordinary
-answer is saved. A stopped turn, a lost connection or a hub restart can leave
-a fragment beside the original question.
+A question whose reply was cut off says so when you open the conversation again:
+after a Stop, a lost connection, an error or a restart of the hub. For your own
+questions in desktop Chat, `nerva chat -i` and an editor, the hub also keeps the
+words that were already on screen. This is on by default.
 
-Reopen the conversation as the owner. Look for **Saved interrupted text**.
-The text may still be arriving in another window. Check activity and approvals
-before sending another request. A tool may already have run. Reading a fragment
-does not continue the model, repeat the question or add the fragment to future
-model context.
+| What you see under the question | What it means |
+| --- | --- |
+| **Saved interrupted text** | The reply stopped after these words. |
+| **This reply was cut off. None of its text is saved.** | It stopped before a word was shown, or its text was not kept. |
+| **This reply was still being written** | The hub was answering when the page read the chat. Refresh the saved messages for the rest. |
 
-Only eligible typed chat on an updated hub supports this option. Commands,
-attachments and explicitly reviewed context are outside this path. The hub
-needs a saved native question and the same conversation instance. Some providers
-or privacy checks hold the entire answer until completion. This can happen when
-the hub stores a provider key. Stop reports when it could not confirm any saved
-text. Hidden output stays out of the fragment. The hub stores
-up to 64 KiB of the visible prefix per question in the local checkpoint database.
-Only recent questions can show fragments. The hub retains up to eight entries
-per conversation and desktop history opens the latest 20 turns. A completed
-answer takes precedence. Closing the tab resets the option. Delete the
-conversation to remove its fragments from the live database. Existing backups
-may retain earlier copies. Save important work separately.
+Check activity and approvals before you send the question again: a tool may
+already have run. The text is only for you to read. It is not part of the
+conversation, so the model does not know it, and it is in no summary, search or
+later question. When a whole answer is saved, the hub removes it.
 
-API clients opt in per request with `X-Nerva-Save-Partial: 1` on
-`POST /chat/stream`. Older hubs ignore the header. Owner responses from
-`GET /memory` and `POST /sessions/resume` may include an `interrupted_reply`
-object on the corresponding user row. Render its `text` as plain text, indicate
-`truncated` when true and keep the fragment out of answer actions. A live reply continues after a reload while the hub keeps it.
+The terminal shows it when you resume a conversation or `/switch` to one, an
+editor when it loads one, and the preview in **Sessions** under each question.
+Conversations that move with `/undo`, `/branch` or `/compress` take it along for
+the questions they keep. A question that `/compress` summarised keeps its
+fragment in the original conversation.
+
+What is kept, and what is not:
+
+- At most 64 KiB for each reply, written to the checkpoint database on this hub
+  about four times a second. If the hub is killed, the last quarter second can be
+  missing. Recognised credentials are masked, and a last word that may be the
+  start of one is left out.
+- The newest eight interrupted replies of a conversation keep their words, the
+  newest 64 the mark. Chat opens the latest 20 messages.
+- Bank figures and answers from your private notes are never kept: the text ends
+  before them. Some privacy checks hold a reply back until it is complete. If it
+  is cut off then, there are no words to keep.
+- A question sent with `POST /chat`, in Telegram or by voice is marked without its
+  words. An image question is saved together with its answer, so an interrupted
+  one is not in the saved conversation at all.
+- Only the owner reads it. For someone who signs in with their own key nothing is
+  kept unless they choose it, and then the owner can read it.
+- Deleting the conversation or clearing its history removes it. Existing backups
+  may hold earlier copies.
+
+To keep no words, turn off **Save interrupted text to this hub** in **Options**:
+this browser remembers it. For the terminal, editors and every browser, turn off
+**Keep on this hub the words of a chat reply that was cut off** in the channel
+settings (`channels.keep_interrupted_replies`). The question is still marked.
+
+For API clients, `X-Nerva-Save-Partial` on `POST /chat/stream` decides for one
+request: `0` keeps nothing, `auto` is the default described above, also for a
+sign-in that is not the owner, and `1` keeps the words of ordinary typed text and
+reports when they could not be saved. Without the header the owner's requests
+count as `auto` and others as `0`. The owner's `GET /memory`,
+`GET /sessions/{id}/view`, `POST /sessions/resume` and
+`GET /sessions/{id}/transcript` can include an `interrupted_reply` object on a
+user row. Show its `text` as plain text. It is empty when only the mark is kept.
+`truncated` means that the saved words end early, `live` that the reply is still
+being written.
 Use the separate browser option below for unsent text.
 
 ### Check what an interrupted tool did
 
-On an updated desktop and hub, **Save interrupted text to this hub** also
-records short tool labels and outcomes on eligible typed requests. Reopen
-the conversation as the owner. Look under the original question for
-**Saved tool outcomes**, even if no reply text appeared. Check again after
-an approval or a delayed action. Opening history never retries an action.
+Together with the interrupted text the hub records short tool labels and
+outcomes. Reopen the conversation as the owner. Look under the original
+question for **Saved tool outcomes**, even if no reply text appeared. Under a
+question that was answered in full, only what went to an approval is listed.
+Check again after an approval or a delayed action. Opening history never
+retries an action.
 
 | What you see | What to do |
 | --- | --- |
@@ -360,9 +387,9 @@ these outcomes.
 Ordinary requests retain their existing permissions. A user-tier request can leave an owner-visible warning without an owner
 approval link. No new approval is granted by enabling recovery.
 
-Updated clients send both `X-Nerva-Save-Partial: 1` and
-`X-Nerva-Save-Tool-Outcomes: 1`. The text header alone keeps its original
-meaning. Owner history can include `tool_outcomes` on a user row, with a
+A client that sends `X-Nerva-Save-Partial: 1` gets the outcomes only with
+`X-Nerva-Save-Tool-Outcomes: 1` beside it, and then also those of answered
+questions. With `auto` they come along. Owner history can include `tool_outcomes` on a user row, with a
 short `tool`, an `outcome` and an optional `task_id`. Keep this display
 data outside subsequent prompts, summaries and replay. The recovery table
 stores identifiers and classifications without tool arguments, file paths

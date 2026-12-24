@@ -962,6 +962,38 @@ class Repl:
             self.session_id, self.gone = chosen, False
             self._generation += 1
         self.say(f"now in {chosen}")
+        self.show_cut_off()
+
+    def show_cut_off(self) -> None:
+        """H678 — whether the last message of the conversation just opened has a whole reply. One
+        that was cut off is shown as far as the hub kept it; nothing is sent again. Asked beside
+        the keyboard: a chat that is answering keeps its reader waiting."""
+        with self._lock:
+            session, generation = self.session_id, self._generation
+        if session:
+            threading.Thread(target=self._show_cut_off, args=(session, generation), name="nerva-chat-cut-off",
+                             daemon=True).start()
+
+    def _show_cut_off(self, session: str, generation: int) -> None:
+        from .client import HubError
+        from .nerva import _plain
+
+        try:
+            view = self.ctx.client().get(f"/sessions/{quote(session, safe='')}/view")
+        except HubError:                 # an older hub, or a chat that is answering: nothing to say
+            return
+        turns = view.get("turns") if isinstance(view, dict) else None
+        asked = [row for row in turns or () if isinstance(row, dict) and row.get("role") == "user"]
+        cut = asked[-1].get("interrupted_reply") if asked else None
+        if not isinstance(cut, dict) or cut.get("live") is True or generation != self._generation:
+            return
+        words = cut.get("text") if isinstance(cut.get("text"), str) else ""
+        self.say(f"the reply to your last message here was cut off: {_plain(asked[-1].get('content'), 100)}")
+        if words.strip():
+            self.answer(words)
+            self.say("the reply stops there. Check what it did before you ask again; nothing is sent by itself")
+        else:
+            self.say("none of its text is kept. Check what it did before you ask again; nothing is sent by itself")
 
     def clear_skills(self, *, quiet_if_empty: bool = False, keep_waiting: bool = False) -> None:
         """End the selection of preload skills, and drop what was queued with it. *keep_waiting*
@@ -1508,6 +1540,7 @@ class Repl:
             with contextlib.suppress(Exception):      # where it runs: never a reason not to start
                 for line in self.where_lines():
                     self.say(line)
+            self.show_cut_off()
             self.send_startup()
             while not self.stopped:
                 try:

@@ -29,7 +29,7 @@ stdin/stdout. Rows: G11 / H542, H543, H544, H545, H056.
 - **Earlier threads come back.** The hub keeps an owner-only list of the conversations editors
   opened (`<memory dir>/acp/editor_sessions.json`: the id, its folder, when it was made, what it
   was forked from). The editor can list them (`session/list`, 50 a page, newest first), open one
-  again with its history shown (`session/load` replays the hub's **redacted** transcript) or
+  again with its history shown (`session/load` replays the hub's **redacted** transcript, a reply that was cut off with a note that says so) or
   without it (`session/resume`), or continue one in a new conversation (`session/fork`, the
   hub's own continuation, so the copy keeps its source's lineage and standing). Each only for
   **the folder the conversation was made for** (`cwd_mismatch` otherwise), and a conversation

@@ -57,7 +57,7 @@ it('recovers every event in order after the socket drops, with a new ticket and 
   expect(first.url).toBe('ws://localhost:3000/chat/wire');
   expect(first.protocols).toEqual(['nerva.chat.v1', 'nerva-ticket.' + '1'.repeat(64)]);
   const start = first.sent('turn.start')[0].params;
-  expect(start).toMatchObject({ turn: TURN, request: { message: 'hi' }, save_partial: true });
+  expect(start).toMatchObject({ turn: TURN, request: { message: 'hi' }, save_partial: 'auto' });
   expect(start.key).toMatch(/^[0-9a-f]{64}$/);
   first.accept();
   first.event(1, { type: 'start' });
