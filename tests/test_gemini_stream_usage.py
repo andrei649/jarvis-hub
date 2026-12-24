@@ -80,8 +80,11 @@ async def test_terminal_local_usage_after_clean_eof(kind):
     )
     assert "".join(tokens) == ("answer" if kind == "text" else "")
     assert answer == (CONTENT_REFUSED_REPLY if kind == "blocked" else "".join(tokens))    # H394
-    assert len(events) == 1 and events[0].input_tokens == 123
-    assert events[0].output_tokens == {"text": 17, "empty": 3, "blocked": 0}[kind]
+    # H392: a model that stopped without a word is asked once more, and both calls are counted.
+    assert len(events) == len(requests) == (2 if kind == "empty" else 1)
+    for event in events:
+        assert event.input_tokens == 123
+        assert event.output_tokens == {"text": 17, "empty": 3, "blocked": 0}[kind]
     assert "usage" not in requests[0] and "stream_options" not in requests[0]
 
 
