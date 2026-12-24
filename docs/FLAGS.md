@@ -3343,6 +3343,7 @@ value Nerva cannot read does:
 | **`JARVIS_OS_VAULT_INCLUDE`** | Each folder is indexed for the /os interface | The whole vault | allows less |
 | **`JARVIS_OS_VAULT_EXCLUDE`** | A folder left out of the list is indexed for the /os interface | Nothing left out | allows less |
 | **`AUTONOMY_OWNER_CHAT_ID`** | Approval cards and reports go to this Telegram chat, whose owner may answer them | The autonomy.owner_chat_id setting | allows less |
+| **`JARVIS_OIDC_OWNER`** | Whoever signs in with one of these accounts at your identity provider is the hub's owner | Nobody | allows less |
 | **`TELEGRAM_ALLOWED_USER_IDS`** | Each id is answered as you, without pairing | Nobody, so pairing decides | allows less |
 | **`JARVIS_PLUGIN_GRANTS`** | Each pair lets an agent use a plugin that writes outside the machine | None | allows less |
 | **`JARVIS_MCP_STDIO_ALLOWED_ENV`** | Each name hands that host variable to every stdio MCP server | None | allows less |

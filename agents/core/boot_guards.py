@@ -310,6 +310,8 @@ POSTURE_VALUES: tuple[PostureValue, ...] = (
     # Who may do what.
     PostureValue("AUTONOMY_OWNER_CHAT_ID", "the autonomy.owner_chat_id setting", NARROWS,
                  "approval cards and reports go to this Telegram chat, whose owner may answer them"),
+    PostureValue("JARVIS_OIDC_OWNER", "nobody", NARROWS,
+                 "whoever signs in with one of these accounts at your identity provider is the hub's owner"),
     PostureValue("TELEGRAM_ALLOWED_USER_IDS", "nobody, so pairing decides", NARROWS,
                  "each id is answered as you, without pairing"),
     PostureValue("JARVIS_PLUGIN_GRANTS", "none", NARROWS,

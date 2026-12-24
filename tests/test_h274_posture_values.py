@@ -313,6 +313,7 @@ def _narrow_probes(tmp_path, folder_policy):
             root for root in media_delivery.allowed_roots() if "qzxyv" in str(root)]),
         "JARVIS_OS_VAULT_INCLUDE": ("../qzxyv", lambda: _raises(folder_policy, ValueError)),
         "JARVIS_OS_VAULT_EXCLUDE": ("Private;;x", lambda: _raises(folder_policy, ValueError)),
+        "JARVIS_OIDC_OWNER": (" , ,", lambda: _no_account_is_the_owner()),
         "TELEGRAM_ALLOWED_USER_IDS": ("qzxyv", lambda: not pairing.allowlisted_sender_ids("telegram")),
         "JARVIS_PLUGIN_GRANTS": ("social_x,:veronica", lambda: plugin_gate.grants_from_env() == {}),
         "JARVIS_MCP_STDIO_ALLOWED_ENV": ("*", lambda: "H274_CANARY" not in stdio_env_baseline(
@@ -350,6 +351,17 @@ def _embedding_target(tmp_path):
     from agents.core.ingestion.embedder import Embedder
 
     return Embedder.from_env(cache_dir=str(tmp_path))._embed_primary("x")
+
+
+def _no_account_is_the_owner() -> bool:
+    from agents.core.security import oidc_sign_in
+
+    with pytest.MonkeyPatch.context() as on:
+        on.setenv("JARVIS_OIDC_ISSUER", "https://id.example.test")
+        on.setenv("JARVIS_OIDC_CLIENT_ID", "nerva")
+        nobody = oidc_sign_in.provider()
+        on.setenv("JARVIS_OIDC_OWNER", "boss@example.test")
+        return nobody is None and oidc_sign_in.provider().owners == ("boss@example.test",)
 
 
 def test_garbage_in_an_allowlist_allows_less(clean, tmp_path):
