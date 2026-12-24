@@ -14,6 +14,7 @@ import { apiGet, apiPost, apiPut, apiPatch, apiDelete, actionFailures, onActionF
 import { isKillSwitchState } from './api/actions';
 import { localModelStatus } from './api/live';
 import { ownerSignedIn } from './api/owner-session';
+import { LearningNote, reviewsToday } from './learning-review';
 import { approvalModeNote } from './api/loaders';
 import { setAgentAutonomyMode, setRoomApprovalMode, agentModeRefusalNote } from './api/actions';
 import { OperatorPanel } from './operator-panel';
@@ -1473,8 +1474,8 @@ export function AuditAnchorsPanel() {
 }
 
 /* Self-Improvement dashboard — read-only aggregation of subsystems that already
-   exist (error diagnostics, the resource/service Observer, H32 Capability
-   Acquisition, H33 Ambient Intelligence, the Proactive Technology Scout), plus a
+   exist (error diagnostics, the resource/service Observer, the per-turn learning loop,
+   H32 Capability Acquisition, H33 Ambient Intelligence, the Proactive Technology Scout), plus a
    one-button convenience toggle for the documented enable-bundle (each flag it
    flips already exists and is individually admin-settable; see
    docs/OWNER_TASKS.md). Admin-guarded like PosturePanel — the aggregation can
@@ -1486,7 +1487,9 @@ export function SelfImprovementPanel() {
   const acquisition = (d && d.acquisition) || {};
   const ambient = (d && d.ambient) || {};
   const techScout = (d && d.tech_scout) || {};
-  const allOn = observer.enabled && acquisition.enabled && ambient.enabled && techScout.enabled;
+  const cognition = (d && d.cognition) || {};
+  const allOn = observer.enabled && cognition.enabled && cognition.review_enabled
+    && acquisition.enabled && ambient.enabled && techScout.enabled;
   return (
     <Card title="SELF-IMPROVEMENT" live={asLive(d)} sub={d ? `${errors.active_groups ?? 0} active error group(s)` : null} onReload={reload}>
       <State e={e} loading={loading} n={d ? 1 : 0} />
@@ -1503,6 +1506,15 @@ export function SelfImprovementPanel() {
               <Tag>{(observer.unhealthy || []).length} unhealthy</Tag>
             </span>
           </Row>
+          <Row><span style={{ ...LABEL, fontSize: 'var(--n-fs-meta)' }}>learning loop</span>
+            <span style={{ marginLeft: 'auto', display: 'flex', gap: 5, alignItems: 'center' }}>
+              <Tag c={cognition.review_enabled ? 'var(--green)' : 'var(--ink-2)'}>{cognition.review_enabled ? 'on' : 'off'}</Tag>
+              {cognition.available ? <Tag>{reviewsToday(cognition.reviews_today, cognition.daily_budget)}</Tag>
+                : <Tag c="var(--amber)">unavailable</Tag>}
+            </span>
+          </Row>
+          {cognition.available && <LearningNote enabled={cognition.enabled} reviewEnabled={cognition.review_enabled}
+            outcome={cognition.last_review} lastReviewAt={cognition.last_review_at} />}
           <Row><span style={{ ...LABEL, fontSize: 'var(--n-fs-meta)' }}>capability acquisition</span>
             <span style={{ marginLeft: 'auto', display: 'flex', gap: 5, alignItems: 'center' }}>
               <Tag c={acquisition.enabled ? 'var(--green)' : 'var(--ink-2)'}>{acquisition.enabled ? 'on' : 'off'}</Tag>
@@ -1788,6 +1800,7 @@ export function CognitionPanel() {
   const onCount = flagKeys.filter((k) => flags[k]).length;
   const reloadAll = () => { st.reload(); hon.reload(); per.reload(); mem.reload(); lrn.reload(); ens.reload(); };
   const num = (x) => (x == null ? '—' : Number(x).toFixed(2));
+  const review = lrn.d && lrn.d.review;
   return (
     <Card
       title="COGNITION (H21)"
@@ -1827,10 +1840,12 @@ export function CognitionPanel() {
           <CogModule label="governed learning" s={lrn.d}>
             <Tag>{(lrn.d && lrn.d.kc_count) ?? 0} kc</Tag>
             <Tag>{(lrn.d && lrn.d.corrections) ?? 0} correction(s)</Tag>
-            {lrn.d && lrn.d.review ? <Tag>review loop</Tag> : null}
+            {review ? <Tag>{reviewsToday(review.reviews_today, review.daily_budget)}</Tag> : null}
             {lrn.d && lrn.d.curator ? <Tag>curator</Tag> : null}
             {lrn.d && lrn.d.skill_proposals ? <Tag>skill proposals</Tag> : null}
           </CogModule>
+          {review ? <LearningNote enabled={st.d.enabled} reviewEnabled={flags.review_enabled}
+            outcome={review.last_outcome || review.last_result} lastReviewAt={review.last_review_at} /> : null}
           <CogModule label="ensemble" s={ens.d}>
             <Tag>{arr(ens.d, 'agents').length} agent(s)</Tag>
             <Tag>diversity {num(ens.d && ens.d.diversity)}</Tag>

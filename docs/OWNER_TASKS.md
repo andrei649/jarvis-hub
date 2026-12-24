@@ -301,13 +301,13 @@ Use the disposable profile and made-up facts. In both windows, the one that star
 3. Wait 30 seconds or restart the hub. Open **Observe**, then **Cognition**. The master and review rows must read `on`.
 4. Say in chat: `Remember for this test: my project is called Blue Lamp and I want short answers.` Send nothing for a minute, because a new message cancels the review. Then type `/refine`, which reviews the conversation at once and prints what it did.
 5. Correct one of Nerva's answers and wait again. A change to an existing skill waits in **Work**, **Decisions**. A new skill waits in **Build**, **Pending skills**. Read it, then approve or reject it. Finding none is a normal result.
-6. Open `http://127.0.0.1:8080/api/cognition/learning` on the same computer and read `review.last_result`.
+6. In **Observe**, **Cognition**, read the line under **governed learning**. It says when the last review ran and how many changes it kept, or why the last turn was not reviewed, and the row above it shows today's reviews against the daily limit.
 
-It worked if `last_result` has `"ran": true`, a new conversation knows the project name, and any skill change waits for you. `"reason": "llm_error"` means that the local model did not answer.
+It worked if that line gives a time and a number of changes, a new conversation knows the project name, and any skill change waits for you. If it says that the review needs a local model and none answered, start the model and try again.
 
 To undo: set `product.posture` back to `off`, or both `cognition` settings to `off`, and restart.
 
-Record: date, revision, model name, the reason and counts in `last_result`, and whether the later conversation knew the fact.
+Record: date, revision, model name, the line from step 6, and whether the later conversation knew the fact.
 
 Unblocks: the cognition row and the "Learning loop" line in [WORKSHOP_ROADMAP.md](WORKSHOP_ROADMAP.md).
 

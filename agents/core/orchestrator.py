@@ -6396,8 +6396,6 @@ class Orchestrator:
                 return
             if self._session_has_media(self.session_id or "default"):
                 return
-            if is_degraded_reply(synthesized):
-                return
             cog = getattr(self, "cognition", None)
             if cog is None or not cog.sub_enabled("review_enabled"):
                 return
@@ -6414,10 +6412,16 @@ class Orchestrator:
             if not scope.admitted:
                 logger.debug("background review skipped (not the owner's turn)")
                 return
+            # Why an owner's turn is not reviewed is kept for the learning screens.
+            if is_degraded_reply(synthesized):
+                reviewer.note_skip("reply_failed")
+                return
             if not scope.granted:
+                reviewer.note_skip("no_tools")
                 logger.debug("background review skipped (learning.review_tools grants it no tool)")
                 return
             if scope.mode == "off":
+                reviewer.note_skip("approvals_off")
                 logger.debug("background review skipped (the approval dial is off)")
                 return
             ok, reason = reviewer.should_run()
@@ -6691,6 +6695,7 @@ class Orchestrator:
             return
         # The e-stop pauses the machine's own new work; the check stats files.
         if await asyncio.to_thread(estop.check_paused, "background_review", logger):
+            self.reviewer.note_skip("paused")
             return
         if (await asyncio.to_thread(status, self.checkpoints, sid)).tainted:
             return

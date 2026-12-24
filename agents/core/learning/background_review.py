@@ -260,6 +260,18 @@ def parse_review_json(raw: str) -> dict:
     }
 
 
+#: The cadence knob says "not at this turn": the loop is waiting, nothing went wrong.
+_NOT_YET = frozenset({"cadence_n", "cadence_idle"})
+
+
+def _kept(counts: object) -> int:
+    """How many facts, corrections and skill changes a pass kept or put up for approval."""
+    if not isinstance(counts, dict):
+        return 0
+    return sum(int(counts.get(key) or 0)
+               for key in ("facts", "corrections", "skills_new", "skill_patches", "proposed"))
+
+
 class BackgroundReviewer:
     """Per-turn learning distiller — cadence-gated, budgeted, fail-quiet.
 
@@ -316,6 +328,38 @@ class BackgroundReviewer:
         self._quiet_day = ""          # the day a per-turn cut-off was last logged
         self._day_cut_offs = 0        # today's per-turn passes the model cut off
         self._demand_unit_day: str | None = None
+        #: What became of the last turn that was due a review, for the learning screens:
+        #: ``{ran, reason, trigger, kept, ts}``. Unlike ``last_result`` it also names a turn
+        #: that never got as far as a pass (the day's limit, a switch). No fact text.
+        self.last_outcome: dict | None = None
+        self.last_review_at: float | None = None
+
+    def note_skip(self, reason: str) -> None:
+        """The hub did not send an owner's turn to a review, and why."""
+        self._note({"ran": False, "reason": reason})
+
+    def _note(self, result: dict, trigger: str = "turn") -> None:
+        ran = bool(result.get("ran"))
+        reason = "" if ran else str(result.get("reason") or "")
+        if reason in _NOT_YET:
+            return
+        if reason == "daily_budget":
+            reason = self._limit_reason(self._budget())
+        at = time.time()
+        self.last_outcome = {"ran": ran, "reason": reason, "trigger": trigger,
+                             "kept": _kept(result.get("counts")), "ts": at}
+        if ran:
+            self.last_review_at = at
+
+    def _limit_reason(self, budget: int) -> str:
+        """Which limit stopped a review, when the day's count has reached *budget*."""
+        if budget == 0:
+            return "reviews_off"
+        # When per-turn passes the model cut off spent most of the day, the budget is
+        # not what to raise: the reply names the token cap (review-H465d m-1). One
+        # cut-off among real reviews is not that (review-H465e m-1).
+        cut = self._day_cut_offs
+        return "daily_budget_cut_off" if cut and 2 * cut >= self._day_count else "daily_budget"
 
     def _budget(self) -> int:
         """The day's review budget. 0 means no reviews. A value that is not a number, or
@@ -365,6 +409,7 @@ class BackgroundReviewer:
             return False, "on_demand"
         self._roll_day()
         if self._day_count >= self._budget():
+            self.note_skip("daily_budget")
             return False, "daily_budget"
         return (False, refused) if (refused := self._cadence_refusal()) else (True, "ok")
 
@@ -399,15 +444,8 @@ class BackgroundReviewer:
             return {"ran": False, "reason": "busy", "actions": []}
         self._roll_day()
         budget = self._budget()
-        if budget == 0:
-            return {"ran": False, "reason": "reviews_off", "actions": []}
         if self._day_count >= budget:
-            # When per-turn passes the model cut off spent most of the day, the budget is
-            # not what to raise: the reply names the token cap (review-H465d m-1). One
-            # cut-off among real reviews is not that (review-H465e m-1).
-            cut = self._day_cut_offs
-            reason = "daily_budget_cut_off" if cut and 2 * cut >= self._day_count else "daily_budget"
-            return {"ran": False, "reason": reason, "actions": []}
+            return {"ran": False, "reason": self._limit_reason(budget), "actions": []}
         self._on_demand = True
         self._demand_unit_day = None      # set by _run on the day it spends the unit
         try:
@@ -421,6 +459,7 @@ class BackgroundReviewer:
             self._refund_demand_unit()                              # no review was had
             result = {"ran": False, "reason": "llm_timeout", "actions": []}
             self.last_result = result
+            self._note(result, "refine")
             return result
         except asyncio.CancelledError:
             self._refund_demand_unit()                              # review-H465b nit 6
@@ -460,9 +499,11 @@ class BackgroundReviewer:
             return {"ran": False, "reason": "on_demand", "actions": []}
         self._in_flight += 1
         try:
-            return await self._run(user_text, assistant_text, history, focus=focus,
-                                   context_chars=context_chars, cadence=cadence, on_demand=on_demand,
-                                   scope=scope)
+            result = await self._run(user_text, assistant_text, history, focus=focus,
+                                     context_chars=context_chars, cadence=cadence, on_demand=on_demand,
+                                     scope=scope)
+            self._note(result, "refine" if on_demand else "turn")
+            return result
         finally:
             self._in_flight -= 1
 
@@ -507,8 +548,10 @@ class BackgroundReviewer:
             # so the model is free for the reply. No review was had: the unit goes back,
             # on the day it was spent. A /refine cut short is refunded by run_on_demand
             # (its wait_for cancels this coroutine too): one refund, not two.
-            if not on_demand and self._day == spent_day:
-                self._day_count = max(0, self._day_count - 1)
+            if not on_demand:
+                if self._day == spent_day:
+                    self._day_count = max(0, self._day_count - 1)
+                self.note_skip("superseded")
             raise
         except Exception as e:
             logger.debug("background review LLM call failed: %s", e)
@@ -928,8 +971,13 @@ class BackgroundReviewer:
         last = self.last_result
         if isinstance(last, dict) and "details" in last:
             last = {key: value for key, value in last.items() if key != "details"}
+        # The counts roll with the next turn; read before it, yesterday's are not today's.
+        today = self._day == date.today().isoformat()
         return {"available": True, "last_result": last,
-                "reviews_today": self._day_count, "cut_offs_today": self._day_cut_offs, "day": self._day}
+                "last_outcome": dict(self.last_outcome) if self.last_outcome else None,
+                "last_review_at": self.last_review_at, "daily_budget": self._budget(),
+                "reviews_today": self._day_count if today else 0,
+                "cut_offs_today": self._day_cut_offs if today else 0, "day": self._day}
 
 
 def action_summary(result, label: str = "Background review") -> str:

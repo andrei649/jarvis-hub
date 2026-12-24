@@ -99,6 +99,62 @@ describe('CognitionPanel — the H21 subsystem is readable from the Console', ()
     expect(screen.getByText('2/6 on')).toBeTruthy();
   });
 
+  const ON = { enabled: true, available: true, modules: ['learning'],
+    flags: { honesty_enabled: false, affect_enabled: false, memory_enabled: true, learning_enabled: true,
+             personality_enabled: false, review_enabled: true } };
+  const learning = (review) => ({ ...ALL_OFF, '/api/cognition/status': ON,
+    '/api/cognition/learning': { available: true, kc_count: 7, corrections: 1, review: { available: true, ...review } } });
+
+  it('shows the reviews of today and says in a plain sentence that no local model answered', async () => {
+    mockApi(learning({ reviews_today: 3, daily_budget: 20, last_review_at: 1766570000,
+      last_outcome: { ran: false, reason: 'llm_error', trigger: 'turn', kept: 0, ts: 1766580000 } }));
+    render(<CognitionPanel />);
+    await waitFor(() => expect(screen.getByText('3/20 reviews today')).toBeTruthy());
+    const said = screen.getByText(/needs a local model and none answered/).textContent;
+    expect(said).toContain(new Date(1766580000 * 1000).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }));
+    expect(said).toContain(`Last review: ${new Date(1766570000 * 1000).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}`);
+    expect(said).not.toContain('llm_error');
+  });
+
+  it.each([
+    ['daily_budget', /the daily limit was reached/], ['reviews_off', /the daily limit is set to 0/],
+    ['daily_budget_cut_off', /cut off or left malformed/], ['review_cut_off', /spent its whole answer thinking/],
+    ['review_unparsed', /cut off or malformed/], ['llm_timeout', /did not finish in time/],
+    ['superseded', /a new message arrived/], ['reply_failed', /error message/], ['approvals_off', /approval mode is off/],
+    ['no_tools', /learning\.review_tools/], ['paused', /emergency stop/], ['something_new', /something_new/],
+  ])('has a sentence for %s', async (reason, words) => {
+    mockApi(learning({ reviews_today: 0, daily_budget: 20, last_outcome: { ran: false, reason, trigger: 'turn', ts: 1766580000 } }));
+    render(<CognitionPanel />);
+    await waitFor(() => expect(screen.getByText(words)).toBeTruthy());
+    expect(screen.getByText(/No turn has been reviewed since the hub started/)).toBeTruthy();
+  });
+
+  it('says what a review that ran kept, and when nothing was reviewed yet', async () => {
+    mockApi(learning({ reviews_today: 1, daily_budget: 20, last_review_at: 1766580000,
+      last_outcome: { ran: true, reason: '', trigger: 'refine', kept: 2, ts: 1766580000 } }));
+    const first = render(<CognitionPanel />);
+    await waitFor(() => expect(screen.getByText(/2 change\(s\) kept or put up for approval/)).toBeTruthy());
+    expect(screen.getByText(/asked for with \/refine/)).toBeTruthy();
+    first.unmount();
+    mockApi(learning({ reviews_today: 0, daily_budget: 20, last_outcome: null }));
+    render(<CognitionPanel />);
+    await waitFor(() => expect(screen.getByText('No turn has been reviewed since the hub started.')).toBeTruthy());
+  });
+
+  it('reads the reason from an older hub that only sends the last result', async () => {
+    mockApi(learning({ reviews_today: 0, last_result: { ran: false, reason: 'llm_error', actions: [] } }));
+    render(<CognitionPanel />);
+    await waitFor(() => expect(screen.getByText(/needs a local model and none answered/)).toBeTruthy());
+    expect(screen.getByText('0 reviews today')).toBeTruthy();
+  });
+
+  it('says the loop is off when it is off, next to what it last did', async () => {
+    mockApi({ ...learning({ reviews_today: 0, daily_budget: 20, last_outcome: null }),
+      '/api/cognition/status': ALL_OFF['/api/cognition/status'] });
+    render(<CognitionPanel />);
+    await waitFor(() => expect(screen.getByText(/The learning loop is off: Cognition is switched off/)).toBeTruthy());
+  });
+
   it('is registered in the Observe section so the Console can reach it', () => {
     const observe = CONSOLE_PANELS.filter(panel => panel.group === 'Observe').map(panel => panel.component);
     expect(observe).toContain('CognitionPanel');
