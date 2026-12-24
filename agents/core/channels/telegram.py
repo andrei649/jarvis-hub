@@ -1240,16 +1240,18 @@ class TelegramChannel(ChannelAdapter):
         return media_delivery.resolve(media_delivery.located(path))
 
     @staticmethod
-    def _undelivered(index: int, outcome) -> str:
-        """The line for a file Telegram did not take, with the reason it gave."""
+    def undelivered(what: str, outcome) -> str:
+        """The line for a file (*what*) Telegram did not take, with the reason it gave."""
         if outcome.retry_after:
-            return (f"Attachment {index} was not sent: Telegram asked to wait "
+            return (f"{what} was not sent: Telegram asked to wait "
                     f"{math.ceil(outcome.retry_after)} seconds. Ask for it again after that.")
         if outcome.ambiguous:
-            return f"Attachment {index} may not have arrived: Telegram did not confirm it."
-        if outcome.kind == "http_413":
-            return f"Attachment {index} was not sent: it is too large for Telegram."
-        return f"Attachment {index} could not be delivered."
+            return f"{what} may not have arrived: Telegram did not confirm it."
+        if outcome.kind in (None, "error"):
+            return f"{what} could not be delivered."
+        why = {"http_413": "it is too large for Telegram", "rate_limited": "Telegram asked to wait",
+               "not_connected": "Telegram could not be reached"}.get(outcome.kind, "Telegram refused it")
+        return f"{what} was not sent: {why}."
 
     async def _deliver_media(self, cid, paths: list) -> bool:
         """Attach each allowed file after the words. Refusals are told as one line, never
@@ -1325,7 +1327,7 @@ class TelegramChannel(ChannelAdapter):
             if delivery is not None:
                 delivery.finished(ok, outcome)
             if not ok:
-                lines.append(self._undelivered(index, outcome))
+                lines.append(self.undelivered(f"Attachment {index}", outcome))
                 delivered_all = False
         if lines:
             await self.send("\n".join(lines), chat_id=cid, voice=False, plain=True)

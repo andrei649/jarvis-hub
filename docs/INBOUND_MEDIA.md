@@ -73,8 +73,9 @@ voice note and the rest as documents. A file Telegram refuses in one form is sen
   The request states the folder, type, size and digest. After you approve it, the file is sent only
   if it is still the same file; otherwise the chat is told it was not sent.
 - A scheduled reminder with attachments sends them as the same kinds.
-- The browser and the voice channel carry no files. There a `MEDIA:` line is replaced by a note with
-  the file's name.
+- The browser and the voice channel carry no files, and Nerva is not told there how to attach one. In
+  a message sent to them a `MEDIA:` line is replaced by a note with the file's name. The answer the
+  browser chat shows to your own question keeps such a line as text.
 
 Albums are not sent: each file is its own message. No live Telegram or email provider acceptance was performed for this
 local implementation.

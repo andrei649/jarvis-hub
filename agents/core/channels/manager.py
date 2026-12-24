@@ -993,7 +993,8 @@ class ChannelManager:
     async def send_channel_file(self, channel: str, item, *, chat_id, message_thread_id=None,
                                 delivery_key=None, **_reply) -> bool:
         """H107: the file of an approved ``channel.reply`` task. The channel must carry files, and
-        the chat must still be the owner's: who that is can change while a request waits."""
+        the chat must still be the owner's: who that is can change while a request waits. A file
+        the platform does not take is answered there with the reason."""
         ch = self.channels.get(channel)
         owners = getattr(ch, "is_owner_chat", None)
         if ch is None or not ch.descriptor.supports_media or not callable(owners) or owners(chat_id) is not True:
@@ -1001,8 +1002,20 @@ class ChannelManager:
         label, where = f"[file: {item.name}]", {"chat_id": chat_id}
         if self._reply_contract_denial(channel, label, where) is not None:
             return False
-        return await self._ledgered(channel, ch, label, where, delivery_key, lambda: ch.send_file(
-            chat_id, item, message_thread_id=message_thread_id), answer=False)
+        failed: list = []
+
+        async def transport() -> bool:
+            ok = await ch.send_file(chat_id, item, message_thread_id=message_thread_id)
+            if not ok:
+                failed.append(delivery_ledger.current_outcome())
+            return ok
+
+        sent = await self._ledgered(channel, ch, label, where, delivery_key, transport, answer=False)
+        if failed and failed[0] is not None:
+            topic = {} if message_thread_id is None else {"message_thread_id": message_thread_id}
+            await self.send_channel_reply(channel, ch.undelivered("The file you approved", failed[0]),
+                                          chat_id=chat_id, plain=True, voice=False, **topic)
+        return sent
 
     @staticmethod
     def _contract_payload_for(kind: str, channel: str, response, kwargs: dict) -> dict:

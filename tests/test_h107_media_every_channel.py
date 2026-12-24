@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+from types import SimpleNamespace
 
 import pytest
 
@@ -149,6 +150,11 @@ def test_telegrams_own_refusals_fall_back_or_say_why(hub, monkeypatch):
         assert "Attachment 1 was not sent: Telegram asked to wait 3 seconds." in words(calls)
         assert "Attachment 2 may not have arrived: Telegram did not confirm it." in words(calls)
         assert "Attachment 3 was not sent: it is too large for Telegram." in words(calls)
+        # A document has no plainer form left, and a 429 may name no time.
+        hub.answers.update({"sendDocument": [(400, {"description": "Bad Request"})], "sendVideo": [(429, {})]})
+        calls, _ = ask(hub, "MEDIA: reports/report.pdf\nMEDIA: outputs/clip.mp4", lambda c: "Attachment 2" in words(c))
+        assert "Attachment 1 was not sent: Telegram refused it." in words(calls)
+        assert "Attachment 2 was not sent: Telegram asked to wait." in words(calls)
     finally:
         hub.answers.clear()
 
@@ -243,6 +249,24 @@ def test_with_the_action_kernel_on_a_file_waits_for_the_owner_and_only_that_file
     calls, task = approve(changed)
     assert not set(methods(calls)) & set(UPLOADS)
     assert task.result["status"] == "blocked" and "was not sent: it has changed" in words(calls)
+
+
+@pytest.mark.parametrize("answer, told", [
+    ((400, {"description": "Bad Request"}), "was not sent: Telegram refused it."),
+    ((413, {}), "was not sent: it is too large for Telegram."),
+    ((429, {"parameters": {"retry_after": 40}}), "was not sent: Telegram asked to wait 40 seconds."),
+    ((500, {}), "may not have arrived: Telegram did not confirm it.")], ids=["refused", "too-large", "flood", "unknown"])
+def test_an_approved_file_that_telegram_does_not_take_is_answered_with_its_reason(hub, answer, told):
+    path = str(hub.root / "reports" / "report.pdf")
+    file = media_delivery.described(media_delivery.resolve(path), path)
+    task = SimpleNamespace(payload={"thread_id": "telegram:1", "text": "File", "channel": "telegram",
+                                    "reply": {"chat_id": OWNER}, "attachment": file})
+    hub.answers["sendDocument"] = [answer]
+    before = len(hub.calls)
+    assert hub.client.portal.call(hub.orch.channel_replies.execute, task)["status"] == "failed"
+    calls = hub.calls[before:]
+    assert methods(calls) == ["sendDocument", "sendMessage"]
+    assert f"The file you approved {told}" in words(calls)
 
 
 def test_an_approved_file_leaves_only_for_a_chat_that_is_still_the_owners(hub, monkeypatch):
