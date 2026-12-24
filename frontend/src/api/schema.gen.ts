@@ -23101,6 +23101,11 @@ export interface components {
              * @default false
              */
             clear_reasoning_effort: boolean;
+            /**
+             * Accept Unjudged
+             * @default false
+             */
+            accept_unjudged: boolean;
             /** Ids */
             ids: string[];
             /**
@@ -28263,6 +28268,11 @@ export interface components {
              * @default false
              */
             clear_reasoning_effort: boolean;
+            /**
+             * Accept Unjudged
+             * @default false
+             */
+            accept_unjudged: boolean;
         };
         /** UpdateTaskPlanBody */
         UpdateTaskPlanBody: {

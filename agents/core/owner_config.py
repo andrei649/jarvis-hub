@@ -1076,9 +1076,25 @@ def _env_text(path: Path) -> str | None:
         return None
 
 
+def _another_key(name: str, value: str, used: str, files: list[tuple[str, Path]]) -> str:
+    """The first of *files* that sets *name* to a key that is not *value* and not in use (*used* names the file that
+    is), or "". That key may be the only copy of it."""
+    from . import env_provenance as ep
+
+    for label, file in files:
+        held = {key: text for key, text in ep._bindings(_env_text(file) or "") if key in _spelled(name)}
+        if label != used and any((other or "").strip() not in ("", value.strip()) and "${" not in other for other in held.values()):
+            return label
+    return ""
+
+
+#: A shorter key can be a word of a sentence (``ollama``), so a comment with it is named and not rewritten.
+_KEY_NOT_A_WORD = 16
+
+
 def _clear_copies(target: Target, value: str, label: str, path: Path) -> list[dict]:
     """Take *value* out of the comments of one ``.env`` file, and say what else in it still holds the value: a
-    line that sets another name is in use, so it stays for the owner to decide."""
+    line that sets another name is in use, so it stays for the owner to decide. So does a comment with a short key."""
     from dotenv.parser import parse_stream
 
     def left(name: str, does: str = "still holds the same key in plain text") -> dict:
@@ -1087,14 +1103,17 @@ def _clear_copies(target: Target, value: str, label: str, path: Path) -> list[di
     text = _env_text(path)
     if text is None:
         return [{"name": "", "file": label, "text": f"{label} could not be read, so it may still hold the key"}] if os.path.lexists(path) else []
-    if value not in text:
-        return []
+    long = len(value) >= _KEY_NOT_A_WORD
+    holds = re.compile(re.escape(value) if long else rf"(?<![\w-]){re.escape(value)}(?![\w-])").search
     out, still, comments = [], [], False
     for binding in parse_stream(io.StringIO(text)):
         line = binding.original.string
-        if value in line and binding.key is None and not binding.error:
-            line, comments = line.replace(value, "(moved)"), True
-        elif value in line and binding.key not in _spelled(target.name):
+        if holds(line) and binding.key is None and not binding.error:
+            if long:
+                line, comments = line.replace(value, "(moved)"), True
+            else:
+                still.append(left("a comment"))
+        elif (holds(line) or holds(binding.value or "")) and binding.key not in _spelled(target.name):
             still.append(left(shown_name(binding.key) if binding.key else ""))
         out.append(line)
     if comments:
@@ -1132,6 +1151,9 @@ def move_into_store(target: Target, *, environ: Mapping[str, str], audit: Any = 
             raise Refused("not_in_env", f"no .env file of this hub sets {target.shown}. Nothing was changed", name=target.shown)
         if names_secret(value):
             raise Refused("names_secret", f"{target.shown} names a stored secret already. Nothing was changed", name=target.shown)
+        if other := _another_key(target.name, value, (_layer(target.name, environ) or ("", ""))[1], files):
+            raise Refused("two_keys", f"{target.shown} stays: {other} has another key under this name, which is not in use. "
+                          "Keep it elsewhere or take that line out first. Nothing was changed", name=target.shown)
         if user := _refers_to(target.name, every):
             raise Refused("referred_to", f"{target.shown} stays: the value of {user} is made with it and would be empty. "
                           "Change that line first. Nothing was changed", name=target.shown)

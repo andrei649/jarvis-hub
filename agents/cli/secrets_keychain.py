@@ -114,7 +114,7 @@ def _move(ns: argparse.Namespace, ctx) -> int:
         for name in found:
             ctx.out.write(f"{name}\n")
         ctx.err.write("These keys are stored in plain text in .env. Name them, or use --all, to move them into the encrypted store\n"
-                      if found else "no key is stored in plain text in .env\n")
+                      if found else ".env has no key that this command can move\n")
         return 0
     failed, moved, still = False, set(), []
     for name in dict.fromkeys([*ns.names, *(found if ns.all else ())]):

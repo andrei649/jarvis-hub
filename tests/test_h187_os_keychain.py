@@ -251,7 +251,7 @@ def test_a_provider_key_leaves_env_without_a_plain_copy(root, ring, tmp_path, mo
     assert code == 0 and "OPENROUTER_API_KEY: moved out of .env into the encrypted key store" in said and KEY not in said
     assert env.read_text() == "# mine\nNERVA_PORT=8081\n"
     assert KEY not in everything(root, tmp_path / "home", ring.folder)       # and nowhere else
-    assert nerva("secrets", "move") == (0, "", "no key is stored in plain text in .env\n")
+    assert nerva("secrets", "move") == (0, "", ".env has no key that this command can move\n")
     computer(monkeypatch, ring)
     from agents.core import integration_keys
 
@@ -309,6 +309,37 @@ def test_a_key_that_another_line_refers_to_stays_until_that_line_is_changed(root
     from agents.core import integration_keys
 
     assert integration_keys.apply_stored() == []
+
+
+def test_a_short_key_does_not_rewrite_the_comments_it_happens_to_be_in(root, ring, files):
+    text = "# one option, only for ollama\nHONK=only\n"
+    env = files(user=text + "OPENROUTER_API_KEY=on\n", checkout="# ollama is not a key\n")
+    assert nerva("secrets", "move", "OPENROUTER_API_KEY")[0] == 0 and env["user"].read_text() == text
+    files(user=text + "OPENROUTER_API_KEY=ollama\n")
+    code, _, warned = nerva("secrets", "move", "OPENROUTER_API_KEY")
+    assert code == 1 and "a comment in the user's .env still holds the same key" in warned and "HONK" not in warned
+    assert env["user"].read_text() == text and env["checkout"].read_text() == "# ollama is not a key\n"
+
+
+def test_a_copy_that_is_quoted_in_another_way_is_named_too(root, ring, files):
+    files(user="OPENROUTER_API_KEY=\"a/b+c'd-0123456789\"\nMY_TOOL='a/b+c\\'d-0123456789'\n")
+    code, _, warned = nerva("secrets", "move", "OPENROUTER_API_KEY")
+    assert code == 1 and "MY_TOOL in the user's .env still holds the same key" in warned
+
+
+def test_another_key_under_the_same_name_in_the_other_file_is_not_thrown_away(root, ring, files):
+    from agents.core import integration_keys
+
+    env = files(checkout=f"OPENROUTER_API_KEY={KEY}\n", user="OPENROUTER_API_KEY=sk-of-another-account\n")
+    code, _, said = nerva("secrets", "move", "OPENROUTER_API_KEY")
+    assert code == 1 and "the user's .env has another key" in said and "Nothing was changed" in said
+    assert "another-account" in env["user"].read_text() and KEY in env["checkout"].read_text()
+    assert "sk-of" not in said and integration_keys.apply_stored() == []
+
+
+def test_the_list_does_not_say_that_env_is_clean_while_a_line_that_cannot_move_has_a_key(root, ring, files):
+    files(user=f"OPENROUTER_API_KEYS=another,{KEY}\n")
+    assert nerva("secrets", "move") == (0, "", ".env has no key that this command can move\n")
 
 
 @pytest.mark.timeout(330)
