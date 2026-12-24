@@ -19,6 +19,7 @@ import httpx
 from agents.core.app_state import get_orch
 from agents.model_details import clean_details
 
+from .effective_window import declare_loaded, forget_loaded
 from .howard_model import cloud_name, embedding_only
 from .reasoning_effort import declare_lmstudio_options
 
@@ -136,6 +137,27 @@ def _ollama_details(catalog: dict[str, dict], running: dict[str, dict]) -> dict[
     return result
 
 
+def _residents(runtime: list[dict] | None) -> set[str]:
+    return {name for item in runtime or [] if (name := _trim_id(item.get("id")))
+            and isinstance(item.get("state"), str) and item["state"].lower() == "loaded"}
+
+
+def _loaded_contexts(details: dict[str, dict]) -> dict[str, int]:
+    """The context size each model is loaded with; what a model could take is not one."""
+    return {name: row["context_tokens"] for name, row in details.items() if row.get("context_tokens")}
+
+
+def loaded_sizes(path: str, answer: Any) -> dict[str, int]:
+    """:func:`_loaded_contexts` of one list a model server answered (H673)."""
+    rows = _object(answer).get("data" if path == "/api/v0/models" else "models")
+    rows = [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
+    if path == "/api/ps":
+        return _loaded_contexts(_ollama_details({}, _index(rows, "name", "model")))
+    if path == "/api/v0/models":
+        return _loaded_contexts(_lm_details(rows, [], _residents(rows)))
+    return _loaded_contexts(_lm_details(None, rows, set()))
+
+
 async def _probe_providers(lm_url: str, ollama_url: str) -> dict[str, dict[str, Any]]:
     try:
         async with httpx.AsyncClient(timeout=5.0) as client:
@@ -166,13 +188,18 @@ async def _probe_providers(lm_url: str, ollama_url: str) -> dict[str, dict[str, 
             residents.add(name)
     installed = _index(tags or [], "name")
     loaded = _index(running or [], "name", "model")
+    lm_details, ollama_details = _lm_details(runtime, native or [], residents), _ollama_details(installed, loaded)
+    if runtime is not None or native is not None:
+        declare_loaded(lm_url, _loaded_contexts(lm_details))
+    if running is not None:
+        declare_loaded(ollama_url, _loaded_contexts(ollama_details))
     return {
         "lm-studio": {
             "catalog_ok": lm is not None,
             "catalog_ids": set(_index(lm or [], "id")) - excluded,
             "residency_ok": runtime is not None,
             "resident_ids": residents,
-            "details": _lm_details(runtime, native or [], residents),
+            "details": lm_details,
         },
         "ollama": {
             "catalog_ok": tags is not None,
@@ -182,7 +209,7 @@ async def _probe_providers(lm_url: str, ollama_url: str) -> dict[str, dict[str, 
             "embedding_ids": {name for name, row in installed.items() if embedding_only({"name": name, **row})},
             "residency_ok": running is not None,
             "resident_ids": set(loaded),
-            "details": _ollama_details(installed, loaded),
+            "details": ollama_details,
             "digests": {name: row["digest"] for name, row in installed.items()
                         if isinstance(row.get("digest"), str) and len(row["digest"]) <= 128},
         },
@@ -519,3 +546,4 @@ def invalidate_local_model_inventory_cache() -> None:
     with _cache_state_lock:
         _invalidation_generation += 1
         _raw_cache.update(key=None, at=0.0, providers=None)
+    forget_loaded()

@@ -170,7 +170,9 @@ this order — the first ones are the most common and the cheapest to rule out:
 3. **Is the context window truncated?** On Ollama, a model without a `num_ctx` parameter
    runs at the server's small default and silently drops the start of the conversation:
    set `nerva config set llm.ollama_num_ctx 32768`. On LM Studio the context length is
-   chosen when the model is loaded — reload it with a larger one. `nerva model --measure MODEL`
+   chosen when the model is loaded — reload it with a larger one. `/context` says how much the
+   model reads at once, and marks the number **estimated** when the server did not report it
+   ([how Nerva plans with it](model-fallbacks.md#where-a-models-size-and-price-come-from)). `nerva model --measure MODEL`
    fills the window and says how much of it [really works](local-models.md).
 4. **Is the fixed prompt eating the window?** `nerva prompt-size --window 8192` (use your
    model's window) compares what a fresh turn costs before anyone speaks against the

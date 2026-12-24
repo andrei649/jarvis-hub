@@ -87,6 +87,24 @@ Conversations, tool results and a job with its own model are cut to that size. W
 limits the question more than the whole exchange, the smaller number counts, so `nerva model`
 can show less than **Find a model**. A size taken from the list is never shown as measured.
 
+`/context`, `/compress --preview` and the Context meter panel say how much the model reads at
+once and where the number comes from. Rows 2 to 4 are marked **estimated**: the provider did not
+report a limit. What happens then depends on **Compress long context** (Settings, Memory):
+
+- On: older messages are compacted for that size. The hub also asks LM Studio or Ollama which
+  context size the model is loaded with, at most once a minute (every five seconds while the model
+  is not loaded, and at once after a refusal), and uses that number instead of an estimate. Ollama lists it only while the
+  model is loaded, so the first message after a start can still go out with the estimate.
+- Off: nothing is shortened, and no message asks the server (`/context` does). When a request passes
+  60% of a size the provider did not report with the model, the reply carries a notice that names the
+  size and where it comes from: once in a conversation, and again only if that source changes.
+
+If a provider refuses a request as too long, Nerva plans that model smaller for an hour: with the
+limit the refusal names, or else with three quarters of what was sent, marked as an estimate. The
+next message is then compacted, if compression is on. The refused message itself is not sent
+again. A model that the server reports with another loaded size, or that reads a longer request,
+ends this sooner, and so does a restart of the hub.
+
 Some vendors ask more for the whole request once the question is long: Claude Haiku 5.5 costs five
 times as much above 100,000 tokens. The list has these prices and where each starts. The daily
 total and the cost line price every request by its own size, and `nerva model`, `/model` and

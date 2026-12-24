@@ -324,8 +324,8 @@ def _price_words(choice: dict[str, str]) -> str:
             f"(checked {cost['price_checked']}).")
 
 
-async def _reads(ctx: Any) -> int | None:
-    """How many tokens the model of the next message here reads at once."""
+async def _reads(ctx: Any) -> Any:
+    """How many tokens the model of the next message here reads at once (``Capacity`` or None)."""
     from .context_engines import reads
 
     with _peek(ctx):

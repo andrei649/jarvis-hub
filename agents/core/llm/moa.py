@@ -421,6 +421,15 @@ class MoACommitteeBackend(LLMBackend):
         self.last_run_telemetry: dict[str, Any] | None = None
 
     def context_window(self, model: str | None = None) -> int:
+        windows = self._known_windows()
+        return min(windows) if windows else 32768
+
+    @property
+    def window_is_a_default(self) -> bool:
+        """None of its models gave a window, so :meth:`context_window` is a default (H673)."""
+        return not self._known_windows()
+
+    def _known_windows(self) -> list[int]:
         windows: list[int] = []
         for _, backend, member_model, _ in [*self._proposers, (self._agg_spec, self._agg_backend, self._agg_model, self._agg_route)]:
             probe = getattr(backend, "context_window", None)
@@ -433,7 +442,7 @@ class MoACommitteeBackend(LLMBackend):
                     logging.getLogger(__name__).debug(
                         "MoA context-window probe unavailable (%s)", type(exc).__name__,
                     )
-        return min(windows) if windows else 32768
+        return windows
 
     async def is_available(self) -> bool:
         return await self._agg_backend.is_available()

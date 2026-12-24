@@ -6,7 +6,8 @@
    tier where images go first, the hard tier where older text is summarised), so the bar and
    the tier names here are the compressor's own, never a second estimate. Every figure is an
    estimate from the runtime's token estimator and the panel says so; when the provider
-   measured the last request (H673) that number is shown beside it.
+   measured the last request (H673) that number is shown beside it. `capacity` says where the
+   window itself comes from; a size the provider did not report carries the word "estimated".
 
    The categories (system, tools, skills, memory, history, attachments) add up to `used`;
    `free` is the rest of the window. Read-only: nothing here compacts or changes the
@@ -79,6 +80,12 @@ export function ContextMeterPanel() {
           <div style={{ ...note, margin: '6px 0' }}>
             {Number(meter.used).toLocaleString()} of {Number(meter.window).toLocaleString()} tokens ({meter.percent}%) · model {meter.model || 'default'}
           </div>
+          {meter.capacity ? (
+            <div style={{ fontSize: 'var(--n-fs-label)', margin: '0 0 6px' }} data-testid="capacity">
+              The model reads {Number(meter.capacity.tokens).toLocaleString()} tokens at once{' '}
+              {meter.capacity.estimated ? <Tag>estimated</Tag> : null} {String(meter.capacity.words || '').replace(/^estimated: /, '')}
+            </div>
+          ) : null}
           <MeterBar meter={meter} />
           {arr(meter, 'categories').map((c: any) => (
             <Row key={c.name}>

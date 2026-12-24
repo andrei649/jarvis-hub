@@ -51,6 +51,21 @@ describe('ContextMeterPanel', () => {
     expect(screen.getByText(/measured the last request at 8,800/)).toBeTruthy();
   });
 
+  it('marks a size the provider did not report as estimated, and only that', async () => {
+    const show = async (capacity) => {
+      mockRoutes({ '/sessions': { sessions: [{ session_id: 's-1' }] }, '/sessions/s-1/context': { ...METER, capacity } });
+      const view = render(<ContextMeterPanel />);
+      const text = (await screen.findByTestId('capacity')).textContent;
+      view.unmount();
+      return text;
+    };
+    expect(await show({ tokens: 32000, source: 'default', estimated: true,
+      words: 'estimated: the provider did not report a limit; this is a small default' })).toBe(
+      'The model reads 32,000 tokens at once estimated the provider did not report a limit; this is a small default');
+    expect(await show({ tokens: 131072, source: 'provider', estimated: false, words: 'given by the provider' })).toBe(
+      'The model reads 131,072 tokens at once  given by the provider');
+  });
+
   it('names the engine in use and what it does with the older messages', async () => {
     const matching = { name: 'matching', does: 'stay only where they share words with your message', on: true };
     const show = async (meter) => {

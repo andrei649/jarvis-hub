@@ -23,6 +23,8 @@ class SelectionError(RuntimeError):
 class _Lifetime:
     open: bool = True
     resolved: tuple | None = None
+    # How the pinned window is known, a key of effective_window.SOURCES; "" is the provider's own.
+    window_origin: str = ''
 
 
 @dataclass(frozen=True)
@@ -273,6 +275,8 @@ def apply_selection(router, agent_id, backend, model, route):
         resolved = selection.lifetime.resolved
         if resolved is not None and (resolved[0] is not backend or resolved[1:] != (model, window)):
             raise SelectionError('job provider/model/window changed during execution')
+        guessed = not callable(probe) or getattr(backend, 'window_is_a_default', False) is True
+        selection.lifetime.window_origin = 'default' if guessed else ''
         selection.lifetime.resolved = (backend, model, window)
         return scoped_backend(backend, model), model, route
     if route.startswith(('local', 'ollama')):
@@ -305,9 +309,10 @@ def apply_selection(router, agent_id, backend, model, route):
                 raise SelectionError('pinned model is not one Gemini serves')
             model = name
     from ..context_compressor import MODEL_WINDOWS, window_for
-    from .effective_window import listed_window
+    from .effective_window import given_by, listed_window, table_source
     probe = getattr(backend, 'context_window', None)
     window = probe(model) if callable(probe) else None
+    origin = given_by(backend)
     if type(window) is not int or window <= 0:
         name = model.lower().rsplit('/', 1)[-1]
         if route.startswith(('local', 'ollama')) and (backend is not baseline_backend or model != baseline_model):
@@ -316,11 +321,13 @@ def apply_selection(router, agent_id, backend, model, route):
         if listed is None and not any(name.startswith(family) for family in MODEL_WINDOWS) and model != baseline_model:
             raise SelectionError('pinned model context window is unknown')
         window = listed or window_for(model)
+        origin = 'list' if listed else table_source(model)
     if window < 2048:
         raise SelectionError('pinned context window is too small for the job runtime')
     resolved = selection.lifetime.resolved
     if resolved is not None and (resolved[0] is not backend or resolved[1:] != (model, window)):
         raise SelectionError('job provider/model/window changed during execution')
+    selection.lifetime.window_origin = origin
     selection.lifetime.resolved = (backend, model, window)
     return scoped_backend(backend, model), model, route
 
@@ -334,6 +341,12 @@ def reply_share(window):
     backend, model, _window = current_selection().lifetime.resolved
     row = model_catalog.row(listed_provider(backend), model)
     return min(share, row.output) if row is not None and row.output else share
+
+
+def selected_window_origin():
+    """How the window of :func:`selected_window` is known (H673)."""
+    selection = current_selection()
+    return selection.lifetime.window_origin if selection is not None else ''
 
 
 def selected_window(model=None):

@@ -1109,7 +1109,7 @@ class Agent:
                 prompt=prompt, system=system, model=model,
                 window_tokens=effective_window.tokens if effective_window is not None else None,
                 planned_tokens=effective_window.working(model) if effective_window is not None else None,
-                max_tokens=max_tokens,
+                max_tokens=max_tokens, window=effective_window,
             )
         from .llm.base import OllamaBackend
         from .llm.data_handling import physical_request_guard_active
@@ -1314,7 +1314,7 @@ class Agent:
                     prompt=final_prompt, system=system, model=model,
                     window_tokens=effective_window.tokens if effective_window is not None else None,
                     planned_tokens=effective_window.working(model) if effective_window is not None else None,
-                    max_tokens=max_tokens,
+                    max_tokens=max_tokens, window=effective_window,
                 )
 
         runtime = self.tool_runtime

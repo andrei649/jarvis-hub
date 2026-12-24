@@ -9,6 +9,14 @@ from threading import Lock
 _active: ContextVar["TurnCompaction | None"] = ContextVar("h391_turn_compaction", default=None)
 
 
+@dataclass(frozen=True)
+class Sent:
+    """The size of the request the model is reading now, as Nerva counted it (H673)."""
+    tokens: int
+    planned: int                 # how much it was taken to read at once
+    loaded: int | None = None
+
+
 class TurnLifetime:
     def __init__(self):
         self._lock = Lock()
@@ -36,6 +44,11 @@ class TurnCompaction:
     _warned: bool = False
     lifetime: TurnLifetime = field(default_factory=TurnLifetime)
     _route_key: tuple | None = None
+    #: What the model of this turn reads at once and how that is known (``effective_window.Capacity``).
+    capacity: object | None = field(default=None, repr=False)
+    sent: dict[str, Sent] = field(default_factory=dict, repr=False)      # by model
+    #: The models this conversation was already told about, with compression off (H673).
+    _told: set[tuple[str, str]] = field(default_factory=set, repr=False)
 
     def __post_init__(self):
         self.attempts = CompressionAttempts(self.max_attempts)
@@ -46,6 +59,8 @@ class TurnCompaction:
             self._warned = prior._warned
             self.threshold_tokens = prior.threshold_tokens
             self._route_key = prior._route_key
+        if prior is not None and prior.session_id == self.session_id:
+            self._told = prior._told
         self.previous = None
 
     def bind_route(self, instance: str, model: str, window: int, threshold: int) -> None:
@@ -70,16 +85,43 @@ class TurnCompaction:
         message = (f"Context is over the compression threshold (~{tokens:,} tokens >= "
                    f"{threshold:,}), but compression is blocked ({safe_reason}). "
                    "The model may stop responding. Start a new session or retry compression.")
+        if self.capacity is not None:
+            message += (f" The model is taken to read {self.capacity.tokens:,} tokens at once "
+                        f"({self.capacity.words}).")
         accepted = record_turn_notice("context_overflow_blocked", message)
         if not accepted:
             logging.getLogger("jarvis.context").warning(message)
         self._warned = True
         return True
 
+    def tell_too_long(self, model: str, tokens: int) -> None:
+        """With compression off a long request goes out as it is. Where no limit was reported the
+        provider can cut it without a word, so the owner is told, once for each model."""
+        from .turn_notices import record_turn_notice
+
+        key = (model, self.capacity.source)
+        if key in self._told or tokens < max(1, int(self.capacity.tokens * 0.6)):
+            return
+        if len(self._told) < 64:
+            self._told.add(key)
+        message = (f"This request is about {tokens:,} tokens long, and {model} is taken to read "
+                   f"{self.capacity.tokens:,} at once ({self.capacity.words}). Past its limit a model loses part "
+                   "of the conversation or does not answer. Turn on Compress long context under Settings, "
+                   "Memory, or start again with /new.")
+        if not record_turn_notice("context_capacity", message):
+            logging.getLogger("jarvis.context").warning(message)
+
     def pressure_below_threshold(self) -> None:
         """A local estimate cannot prove that a provider accepted the shorter prompt."""
 
     def observe_usage(self, usage, *, provider_succeeded: bool) -> bool:
+        if provider_succeeded is True and len(self.sent) == 1:
+            read = [getattr(usage, name, None) for name in ("input_tokens", "cache_read", "cache_write")]
+            if all(type(value) is int and value >= 0 for value in read):
+                from .llm.effective_window import note_read_size
+
+                note_read_size(next(iter(self.sent)), sum(read))
+            self.sent.clear()       # answered: a later refusal is of another request
         if not self.enabled or self.threshold_tokens <= 0 or usage is None:
             return False
         categories = (getattr(usage, "input_tokens", None),
@@ -99,16 +141,31 @@ class TurnCompaction:
         )
 
     def guard_request(self, *, prompt: str, system: str, model: str,
-                      window_tokens: int | None, max_tokens: int, planned_tokens: int | None = None) -> None:
-        """Refuse a request whose conservative input charge cannot fit on the wire."""
+                      window_tokens: int | None, max_tokens: int, planned_tokens: int | None = None,
+                      window=None) -> None:
+        """Refuse a request whose conservative input charge cannot fit on the wire.
+
+        *window*: the model's ``EffectiveWindow``. A size nobody reported never refuses a request
+        with compression off; the owner is told of it instead."""
         known_window = type(window_tokens) is int and window_tokens > 0
-        if not self.enabled and not known_window:
+        if window is None and not self.enabled and not known_window:
             return
+        if window is not None:
+            self.capacity = window.capacity(model)
+            short = len(prompt) + len(system)
+            if not self.enabled and not known_window and short < int(self.capacity.tokens * 0.6):
+                # Far from any limit: not worth counting the tokens of.
+                self.note_sent(model, short // 4, window)
+                return
         from .conversation_clock import CONTEXT_REFUSED_REPLY, CompactionClockRefused
 
         charged, ceiling, capacity = request_room(
             prompt=prompt, system=system, model=model, window_tokens=window_tokens, max_tokens=max_tokens,
             planned_tokens=planned_tokens)
+        self.note_sent(model, charged, window)
+        if not self.enabled and not known_window:
+            self.tell_too_long(model, charged)
+            return
         if not self.enabled and charged >= max(1, int(capacity * 0.6)):
             self.warn_blocked("disabled", tokens=charged,
                               threshold=max(1, int(capacity * 0.6)))
@@ -116,6 +173,11 @@ class TurnCompaction:
             if self.enabled:
                 self.warn_blocked("hard_window", tokens=charged, threshold=ceiling)
             raise CompactionClockRefused(CONTEXT_REFUSED_REPLY)
+
+    def note_sent(self, model: str, tokens: int, window) -> None:
+        """Remember how long the request to *model* is, for a provider that refuses it as too long."""
+        if window is not None:
+            self.sent[model] = Sent(tokens, window.capacity(model).tokens, window.loaded)
 
 
 def request_room(*, prompt: str, system: str, model: str,

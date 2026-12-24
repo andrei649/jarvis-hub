@@ -1089,6 +1089,8 @@ class AgentToolRuntime:
         known_window = effective_window.tokens if effective_window is not None else selected_window(model)
         # Where nobody reported a window: the model list's, else the family table's (H369).
         planned_window = effective_window.working(model) if effective_window is not None else window_for(model)
+        # What it reads as far as is known; less than planned with only makes folding come sooner (H673).
+        reads = effective_window.capacity(model).tokens if effective_window is not None else 0
         disclosure_window = known_window or planned_window
         offer_ceiling = self._offer_ceiling(model, max_tokens, known_window)
         # A first plan over hundreds of new MCP tools cleans every description: off the loop.
@@ -1173,6 +1175,7 @@ class AgentToolRuntime:
                 max_tokens=max_tokens,
                 effective_window=known_window,
                 planned_window=planned_window,
+                reads=reads,
                 schema_tokens=schema_tokens,
                 agent_id=agent_id,
                 event_sink=event_sink,
@@ -1238,7 +1241,8 @@ class AgentToolRuntime:
                     trajectory.note_system(rebuilt)
                     if not await self._compact_context(
                         messages, compacted, model=model, max_tokens=max_tokens,
-                        effective_window=known_window, planned_window=planned_window, schema_tokens=schema_tokens,
+                        effective_window=known_window, planned_window=planned_window, reads=reads,
+                        schema_tokens=schema_tokens,
                         agent_id=agent_id, event_sink=event_sink,
                         output_risks=output_risks, seen_results=seen_results,
                     ):
@@ -1348,6 +1352,11 @@ class AgentToolRuntime:
                             temperature=temperature,
                             **({} if emit is None else {"on_token": emit}),
                         )
+
+                    from .turn_compaction import active_compaction
+                    if (compaction := active_compaction()) is not None:
+                        compaction.note_sent(model, _transcript_tokens(messages, images=images_supported)
+                                             + _specs_tokens(tools), window if switched else effective_window)
 
                     # H394: a round whose failure passes by itself is sent again, unless some of
                     # its words were already shown (H362). With a fallback list (H374) the next
@@ -1476,8 +1485,8 @@ class AgentToolRuntime:
                 replay_size(proposed)  # Validate before any tool side effect.
                 if not await self._compact_context(
                     proposed, set(compacted), model=model, max_tokens=max_tokens,
-                    effective_window=known_window, planned_window=planned_window, schema_tokens=schema_tokens,
-                    agent_id=agent_id, event_sink=event_sink,
+                    effective_window=known_window, planned_window=planned_window, reads=reads,
+                    schema_tokens=schema_tokens, agent_id=agent_id, event_sink=event_sink,
                     output_risks=dict(output_risks),
                 ):
                     return ToolLoopResult(_CONTEXT_REPLY, ToolLoopExitReason.CONTEXT_REFUSED)
@@ -1798,6 +1807,7 @@ class AgentToolRuntime:
         event_sink: ToolEventSink | None,
         effective_window: int | None = None,
         planned_window: int = 0,
+        reads: int = 0,
         schema_tokens: int = 0,
         output_risks: dict[int, ToolOutputRisk] | None = None,
         seen_results: dict[str, str] | None = None,
@@ -1843,10 +1853,14 @@ class AgentToolRuntime:
         # Ciphertext is never summarized or silently dropped. One byte per token
         # is intentionally conservative when provider tokenization is unavailable.
         budget -= opaque_bytes
+        # Folding starts at *reads*; a transcript that stays longer is refused only for the budget.
+        aim = budget
+        if effective_window is None and 0 < reads < planned_window:
+            aim = min(budget, int(reads * _CONTEXT_WINDOW_FRACTION) - max(0, max_tokens) - schema_tokens - opaque_bytes)
         before = _window_estimate(messages)
         if opaque_bytes and before > budget:
             return False
-        if before <= budget:
+        if before <= aim:
             return True
         assistant_positions = [
             index for index, message in enumerate(messages) if message.get("role") == "assistant"
@@ -1893,7 +1907,7 @@ class AgentToolRuntime:
                 [index for index in candidates if index >= protected_from],
             ):
                 for index in positions:
-                    if used <= budget:
+                    if used <= aim:
                         return
                     if index in compacted:
                         continue

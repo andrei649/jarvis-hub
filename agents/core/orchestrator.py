@@ -8120,14 +8120,17 @@ class Orchestrator:
                     _system_prompt_of(agent), (context or {}).get("_reply_language")), prompt_clock.get())
                 overhead = max(0, estimate_tokens(prompt) - estimate_tokens(value)) + estimate_tokens(system) + 64
                 # The accepted rebuild may add the second clock line after planning.
-                runtime = getattr(agent, "tool_runtime", None)
+                runtime, tools = getattr(agent, "tool_runtime", None), 0
                 if runtime is not None:
                     # A conservative superset: profile filtering can only remove tools.
-                    overhead += estimate_tokens(json.dumps(runtime._server.tools()))
+                    tools = estimate_tokens(json.dumps(runtime._server.tools()))
+                    overhead += tools
                     guidance_budget = getattr(runtime, "guidance_budget_tokens", None)
                     if callable(guidance_budget):
                         overhead += guidance_budget(aid)
-                prompts[aid] = (prompt, overhead, enriched, runtime is not None)
+                def not_offered(backend, runtime=runtime, tools=tools, aid=aid):
+                    return 0 if runtime is None or runtime.can_run(backend, agent_id=aid) else tools
+                prompts[aid] = (prompt, overhead, enriched, runtime is not None, not_offered)
             return prompts
 
         async def stage(budget, routes):

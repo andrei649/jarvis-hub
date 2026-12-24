@@ -380,7 +380,9 @@ def provider_failure_scope(notes: list | None = None, *, pass_on: bool = False):
 def note_provider_failure(provider: str, model: str | None, exc: BaseException | None = None, *,
                           kind: str | None = None, status: int | None = None,
                           retryable_local: bool = False) -> None:
-    """Record a failed call for the open scope; a no-op outside one. Never raises."""
+    """Record a failed call for the open scope; a no-op outside one. Never raises. A request that
+    was too long also tells how much the model reads (H673), scope or not."""
+    _note_too_long(provider, model, exc)
     notes = _FAILURES.get()
     if notes is None:
         return
@@ -398,6 +400,19 @@ def note_provider_failure(provider: str, model: str | None, exc: BaseException |
             retryable_local=retryable_local, unsent=_never_sent(exc), retry_in=_retry_in(exc)))
     except Exception:  # noqa: BLE001 — a note is never worth a failed reply
         logging.getLogger(__name__).debug("provider failure not noted", exc_info=True)
+
+
+def _note_too_long(provider: str, model: str | None, exc: BaseException | None) -> None:
+    try:
+        if exc is None or classify_failure(exc)[1] != "context_overflow":
+            return
+        text = _error_text(exc)
+        if _CONTEXT_FULL.search(text):      # a bare 413 can also mean too many bytes, as of images
+            from .effective_window import note_refused_size
+
+            note_refused_size(provider, model, text)
+    except Exception:  # noqa: BLE001 — a note is never worth a failed reply
+        logging.getLogger(__name__).debug("the refused size was not noted", exc_info=True)
 
 
 def raised_failure(exc: BaseException) -> ProviderFailure:

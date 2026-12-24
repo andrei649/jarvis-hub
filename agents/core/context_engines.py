@@ -33,9 +33,12 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from .context_compressor import ContextCompressor, _strip_image
+
+if TYPE_CHECKING:
+    from .llm.effective_window import Capacity
 
 logger = logging.getLogger("jarvis.context_engines")
 
@@ -203,36 +206,33 @@ def chosen(orch: Any) -> str:
     return DEFAULT
 
 
-async def reads(orch: Any, agent: str = "jarvis") -> int | None:
-    """How many tokens the model of the next message reads at once; None when that is not known
-    here (no model answers, or the hub is still starting)."""
+async def reads(orch: Any, agent: str = "jarvis") -> Capacity | None:
+    """How many tokens the model of the next message reads at once, and how that is known (H673);
+    None when there is nothing to say (no model answers, or the hub is still starting)."""
     from . import session_runtime
-    from .llm.base import OllamaBackend
-    from .llm.effective_window import resolve_effective_window
+    from .llm.effective_window import read_window
 
     try:
         router = orch.llm_router
         backend, model = (session_runtime.route_for(router, agent) or router.select_backend(agent, ""))[:2]
-        window = resolve_effective_window(backend, model)
-        known = window.tokens
-        if known is None and isinstance(backend, OllamaBackend):
-            known = await backend.resolve_context_window(model)
-        return int(known or window.listed or orch._compaction_policy().window(model))
+        return (await read_window(backend, model)).capacity(model)
     except Exception:  # noqa: BLE001 — a choice of model never fails because of this figure
         logger.debug("the model's window is not known", exc_info=True)
         return None
 
 
-async def switch_warning(orch: Any, session: str, was: int | None, now: int | None) -> str:
+async def switch_warning(orch: Any, session: str, had: Capacity | None, has: Capacity | None) -> str:
     """What a model that reads less at once means for the next message of this conversation:
     a sentence for the owner who just chose it, or "" when nothing changes for them."""
-    if not was or not now or now >= was:
+    if had is None or has is None or has.tokens >= had.tokens:
         return ""
+    was, now = had.tokens, has.tokens
     from .context_compressor import ContextCompressor
 
     rows = await orch.memory.get_history(session, orch.get_setting("memory.context_window", 6))
     held = ContextCompressor()._used(rows)
-    start = f" It reads about {now:,} tokens at once, less than the model before it, and "
+    known = f" ({has.words})" if has.estimated else ""
+    start = f" It reads about {now:,} tokens at once{known}, less than the model before it, and "
     policy = orch._compaction_policy()
     if orch.get_setting("memory.context_compression", False):
         budget = int(orch.get_setting("memory.compression_max_tokens", 2000) or 0)

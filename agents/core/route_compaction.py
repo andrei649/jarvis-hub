@@ -7,7 +7,7 @@ from dataclasses import dataclass, replace
 from threading import RLock
 
 from .conversation_clock import CompactionClockRefused
-from .llm.effective_window import EffectiveWindow, resolve_effective_window
+from .llm.effective_window import EffectiveWindow, given_by, read_loaded, resolve_effective_window
 
 
 class RouteRefused(CompactionClockRefused):
@@ -179,7 +179,10 @@ async def prepare_route(router, agent_id, prompt, max_tokens, temperature, sessi
         if ceiling is not None:
             if type(ceiling) is not int or ceiling <= 0:
                 raise RouteRefused()
-            window = EffectiveWindow(min(window.tokens, ceiling) if window.tokens else ceiling)
+            window = EffectiveWindow(min(window.tokens, ceiling) if window.tokens else ceiling,
+                                     origin=given_by(backend))
+    if window.tokens is None:
+        window = await read_loaded(backend, model, window)
     estimated = window.tokens is None
     capacity = window.working(model)
     if pinned is not None:
@@ -215,6 +218,10 @@ async def prepare_route(router, agent_id, prompt, max_tokens, temperature, sessi
     )
 
 
+#: The history is never asked to be shorter than this for a size that is smaller than planned with.
+_LEAST_HISTORY = 512
+
+
 @dataclass
 class HistoryStage:
     text: str
@@ -238,13 +245,20 @@ class SharedPlan:
 
 
 async def plan_shared(history, router, build, stage, parameters, session):
-    """Monotonic bounded planning; no summary/clock publishes on instability."""
+    """Monotonic bounded planning; no summary/clock publishes on instability.
+
+    A model that reads less than its request is planned with (a smaller loaded context, or a size
+    found out from a refusal) has its history compacted for that. This is an aim: history that
+    cannot be made so short is still sent, and refused here only for the planned size (H673)."""
     from .llm.tokenizer import estimate_tokens
+    from .turn_compaction import active_compaction
+
+    turn = active_compaction()
 
     async def routes_for(value):
         prompts = await build(value)
         routes = {}
-        budget = None
+        budget = aim = None
         for aid, value in prompts.items():
             prompt, overhead = value[:2]
             route = await prepare_route(
@@ -266,17 +280,25 @@ async def plan_shared(history, router, build, stage, parameters, session):
             if available <= 0:
                 raise RouteRefused()
             budget = min(budget, available) if budget is not None else available
+            reads = route.window.capacity(route.model)
+            if turn is not None and (aim is None or reads.tokens < turn.capacity.tokens):
+                turn.capacity = reads
+            spare = max(route.output_reserve or 0, route.tool_output_reserve)
+            # Tools this model is not going to be offered take no room in what it reads.
+            unused = value[4](route.backend) if len(value) > 4 and reads.tokens < route.capacity else 0
+            soon = max(_LEAST_HISTORY, int(0.85 * (reads.tokens - spare)) - overhead + unused)
+            aim = min(aim, soon, budget) if aim is not None else min(soon, budget)
             routes[aid] = replace(route, input_text=value[2]) if len(value) > 2 else route
         if budget is None:
             raise RouteRefused()
-        return routes, prompts, budget
+        return routes, prompts, budget, aim
 
     floor = None
     for _ in range(3):
-        candidates, _, candidate = await routes_for(history)
+        candidates, _, candidate, aim = await routes_for(history)
         floor = min(floor, candidate) if floor is not None else candidate
-        staged = await stage(floor, candidates)
-        routes, prompts, needed = await routes_for(staged.text)
+        staged = await stage(min(floor, aim), candidates)
+        routes, prompts, needed, _ = await routes_for(staged.text)
         if needed < floor:
             floor = needed
             history = staged.text
