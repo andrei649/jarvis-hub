@@ -868,7 +868,7 @@ def test_a_clip_that_is_really_a_manifest_fetches_nothing(tmp_path, canary):
 
     from agents.core import video_analysis
     from agents.core.channels import inbound_video
-    from agents.core.creative import video_renderer
+    from agents.core.creative import export_render, video_renderer
     from agents.core.local_media import LOCAL_INPUT
 
     manifest = ("<?xml version='1.0'?><MPD xmlns='urn:mpeg:dash:schema:mpd:2011' type='static' "
@@ -889,6 +889,12 @@ def test_a_clip_that_is_really_a_manifest_fetches_nothing(tmp_path, canary):
     command = video_renderer._build_ffmpeg_command(
         "ffmpeg", [{"resolved_source": str(clip), "seconds": 1.0}], {}, tmp_path / "out.mp4", width=64, height=64, fps=5)
     assert subprocess.run(command, capture_output=True, timeout=20).returncode != 0
+    with pytest.raises(export_render.ExportRefused):
+        export_render._probe(shutil.which("ffprobe"), clip)
+    for name, spec in export_render.EXPORT_TARGETS.items():
+        command = export_render._pack_command("ffmpeg", clip, tmp_path / f"{name}.{spec['format']}", spec,
+                                              {"seconds": 5.0, "rate": 25.0})
+        assert subprocess.run(command, capture_output=True, timeout=20).returncode != 0
     assert canary.heard == []
     # A real clip and a real picture are read as before.
     for name in ("real.mp4", "real.png", "real.webm", "real.avi", "real.mpg", "real.jpg"):

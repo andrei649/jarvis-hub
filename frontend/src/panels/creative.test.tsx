@@ -122,6 +122,55 @@ describe('CreativePanel — the planner never claims to have generated anything'
     expect(container.textContent).not.toContain('refused');
   });
 
+  it('renders the files of one approved cut, shows what was measured, and prints a refused pack\'s reason', async () => {
+    const fn = routes({
+      '/api/market/watchlist/saved': SAVED([]),
+      '/api/media/catalog': { body: { enabled: true, items: [
+        { id: 'md-0123456789ab', source: 'generated', kind: 'video', prompt: 'a red fox', available: true, backend: 'fal:x' },
+        { id: 'md-ffffffffffff', source: 'generated', kind: 'video', prompt: 'export', available: true, backend: 'local:export-pack' },
+      ] } },
+      '/api/creative/export-packs': { body: { published: false, packs: [
+        { ...README_PACK, generated: true, artifact_id: 'md-00000000000a',
+          measured: { format: 'png', media_type: 'image/png', width: 1200, height: 630, seconds: null, bytes: 4096 } },
+        { target: 'instagram', filename: 'a-instagram.mp4', aspect: '9:16', width: 1080, height: 1920, format: 'mp4',
+          caption_kind: 'caption+hashtags', max_seconds: 90, generated: false,
+          refused: { code: 'too_long', reason: 'The cut lasts 95 s, and Instagram takes at most 90 s.' } },
+      ] } },
+    });
+    const { container } = render(<CreativePanel />);
+
+    // without a cut nothing is sent
+    fireEvent.click(screen.getByText('render files'));
+    expect(screen.getByText('not sent · choose an approved cut first')).toBeTruthy();
+    expect(fn.mock.calls.some((c) => String(c[0]).includes('export-packs'))).toBe(false);
+
+    // the list offers the generated video, not an earlier export of it
+    await waitFor(() => expect(container.querySelectorAll('datalist option').length).toBe(1));
+    fireEvent.change(screen.getByLabelText('approved cut'), { target: { value: ' md-0123456789ab ' } });
+    fireEvent.click(screen.getByLabelText('target instagram'));
+    fireEvent.click(screen.getByText('render files'));
+
+    await waitFor(() => expect(screen.getByText('generated')).toBeTruthy());
+    expect(bodyOf(fn, '/api/creative/export-packs')).toEqual({ title: '', targets: ['readme', 'instagram'], cut: 'md-0123456789ab' });
+    expect(container.textContent).toContain('measured in the file · 1200×630 · png');
+    expect(screen.getByText('Load attachment')).toBeTruthy();
+    expect(screen.getByText('instagram refused · The cut lasts 95 s, and Instagram takes at most 90 s.')).toBeTruthy();
+    expect(screen.getAllByText('not generated').length).toBe(1);
+  });
+
+  it('shows why the hub refused a cut and claims no file', async () => {
+    routes({
+      '/api/market/watchlist/saved': SAVED([]),
+      '/api/creative/export-packs': { status: 409, body: { reason: 'cut_not_approved', error: 'No approval by a person is on record for this cut.' } },
+    });
+    render(<CreativePanel />);
+    fireEvent.change(screen.getByLabelText('approved cut'), { target: { value: 'md-0123456789ab' } });
+    fireEvent.click(screen.getByText('render files'));
+    await waitFor(() => expect(screen.getByText(/refused · 409 · No approval by a person is on record/)).toBeTruthy());
+    expect(screen.queryByText('generated')).toBeNull();
+    expect(screen.getByText('render files')).toBeTruthy();
+  });
+
   it('exports deterministic WebVTT cues via /api/creative/subtitles and rejects malformed cue lines locally', async () => {
     const fn = routes({
       '/api/market/watchlist/saved': SAVED([]),

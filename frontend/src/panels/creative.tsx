@@ -1,16 +1,17 @@
-/* CREATIVE — the client half of two shipped-but-uncalled surfaces that both answer with
-   *specs*, never with anything produced: the P4 creative pipeline planner
+/* CREATIVE — the client half of the P4 creative pipeline planner, which answers with *specs*
+   and, for one approved cut, with the rendered files of its export packs
    (POST /api/creative/plan, POST /api/creative/export-packs) and the P3 daily market
    brief (POST /api/market/brief). All three are user-tier (Depends(user_guard)).
 
    What the backends actually are, and what that forces on this file:
 
-   1. NOTHING IS GENERATED. plan_pipeline (agents/core/creative/pipeline.py:53-89) sets
+   1. A PLAN GENERATES NOTHING. plan_pipeline (agents/core/creative/pipeline.py) sets
       `generated: False` on every stage and every export pack and returns
-      provenance.note "plan only — render/publish are owner-gated". There is no render
-      route and no publish route in this lane, so this panel has no render/publish button
-      and never words a control as "produce" or "export the video". The amber
-      "not generated" tag on each row is read off the response field, not assumed.
+      provenance.note "plan only — render/publish are owner-gated". Only
+      /api/creative/export-packs with an approved `cut` makes files, and only a pack whose
+      file was measured comes back `generated: true` (creative/export_render.py); a refused
+      pack carries `refused.reason`, printed verbatim. There is no publish route, so there is
+      no publish button. The generated tag on each row is read off the response, not assumed.
 
    2. SILENT PLATFORM SUBSTITUTION. plan_pipeline keeps only youtube|instagram|readme
       (`[p for p in platforms if p in EXPORT_TARGETS]`) and, if nothing survives,
@@ -57,6 +58,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useApi, arr, mono, note, asLive, Card, Row, Tag, act, inpS, taS, Json } from '../panel-kit';
 import { IDENT, LABEL } from '../theme/type';
+import { BinaryCard } from './binary-artifacts';
 
 /* The backend's export table keys (pipeline.py:26-35), in table order for the chips and
    alphabetical in the "supported:" sentence. Matching is EXACT and lowercase. */
@@ -98,8 +100,10 @@ const isBadNum = (v: any) => trimmed(v) !== '' && !Number.isFinite(Number(trimme
 const orNull = (v: any) => (trimmed(v) === '' ? null : Number(trimmed(v)));
 
 /* A pack is a delivery SPEC. `generated` is read, never assumed; readme's max_seconds 0
-   means "not a timed medium" (pipeline.py:33-34), so it is never printed as "max 0s". */
+   means "not a timed medium" (pipeline.py), so it is never printed as "max 0s". A rendered pack
+   also shows what was measured in its file, and the file itself. */
 const PackRow = ({ p }: { p: any }) => (
+  <>
   <Row>
     <Tag c="var(--accent-light)">{String(p?.target ?? '—')}</Tag>
     <span style={{ ...mono, color: 'var(--ink-2)' }}>{String(p?.filename ?? '—')}</span>
@@ -116,6 +120,20 @@ const PackRow = ({ p }: { p: any }) => (
           : <Tag c="var(--amber)">generated flag absent</Tag>}
     </span>
   </Row>
+  {p?.refused && <Amber>{String(p?.target ?? '')} refused · {String(p.refused.reason ?? 'no reason given')}</Amber>}
+  {p?.generated === true && p?.artifact_id && p?.measured && (
+    <>
+      <Note>
+        measured in the file · {p.measured.width}×{p.measured.height} · {String(p.measured.format)}
+        {typeof p.measured.seconds === 'number' ? ` · ${p.measured.seconds} s` : ''}
+      </Note>
+      <BinaryCard refresh={() => {}} item={{
+        id: String(p.artifact_id), mime: String(p.measured.media_type), size: Number(p.measured.bytes),
+        agent: 'rendered here', pinned: false, filename: String(p.filename ?? p.artifact_id),
+      }} />
+    </>
+  )}
+  </>
 );
 
 type WatchRow = { symbol: string; low: string; high: string; quote: string; note: string };
@@ -140,6 +158,9 @@ export function CreativePanel() {
   const [packsSent, setPacksSent] = useState<string[]>([]);
   const [packsRan, setPacksRan] = useState(false);
   const [packsErr, setPacksErr] = useState('');
+  const [cut, setCut] = useState('');
+  const [rendering, setRendering] = useState(false);
+  const videos = useApi('/api/media/catalog?kind=video&limit=50');
 
   // ── 2b · subtitle export (deterministic .srt / .vtt from timed cues) ──
   const [subFormat, setSubFormat] = useState<'srt' | 'vtt'>('srt');
@@ -235,6 +256,26 @@ export function CreativePanel() {
       (err: any) => { setPacks([]); setPacksRan(false); setPacksErr(why(err)); });
   };
 
+  /* The same route with the approved cut's catalog id: the hub renders and measures each file.
+     It answers when all files are ready, so the button stays busy until then. */
+  const renderPacks = () => {
+    const chosen = cut.trim();
+    const stop = !chosen ? 'choose an approved cut first'
+      : !packTargets.length ? 'pick at least one target'
+      : packTargets.length > 20 ? 'targets cap is max_length=20 (ExportBody, creative.py)' : '';
+    if (stop) { setPacksErr(`not sent · ${stop}`); return; }
+    setPacks([]); setPacksRan(false); setPacksErr('');
+    setPacksSent([...packTargets]);
+    setRendering(true);
+    act('/api/creative/export-packs',
+      { title: packTitle.trim(), targets: packTargets, cut: chosen },
+      (r: any) => { setPacks(arr(r, 'packs')); setPacksRan(true); setRendering(false); },
+      (err: any) => { setPacksErr(why(err)); setRendering(false); });
+  };
+  /* Videos made here, without the exports themselves: an export is not an approved cut. */
+  const cuts = arr(videos.d, 'items').filter((v: any) =>
+    v?.source === 'generated' && v?.available && v?.backend !== 'local:export-pack');
+
   // ── subtitles ────────────────────────────────────────────────────
   const runSubtitles = () => {
     const rawLines = subLines.split('\n').map((s) => s.trim()).filter(Boolean);
@@ -329,10 +370,9 @@ export function CreativePanel() {
         sub={plan ? `${String(plan.slug ?? '')} · ${String(plan.format ?? '')}` : 'planner'}
       >
         <Note>
-          A pipeline PLANNER and a delivery-spec table. It never generates media and never
-          publishes: every stage and every pack comes back with <b>generated: false</b>, and
-          the render / publish wiring is owner-gated (docs/OWNER_TASKS.md). There is no render
-          route and no publish route behind this card, so there is no button for either.
+          A pipeline planner, a delivery-spec table, and the export files of one approved cut.
+          A plan comes back with <b>generated: false</b>; only a rendered and measured file
+          says true. Nothing here publishes.
         </Note>
 
         <Head>BRIEF · <span style={IDENT}>POST /api/creative/plan</span></Head>
@@ -449,7 +489,7 @@ export function CreativePanel() {
           </>
         )}
 
-        {/* ── export specs — own title, own targets, no substitution ── */}
+        {/* ── export specs and files — own title, own targets, no substitution ── */}
         <Head>EXPORT SPECS · <span style={IDENT}>POST /api/creative/export-packs</span></Head>
         <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap', padding: '5px 0' }}>
           <input
@@ -475,8 +515,31 @@ export function CreativePanel() {
             onChange={(e) => setPackExtra(e.target.value)}
           />
           <button className="tool-btn" onClick={addTarget}>+ target</button>
-          <button className="tool-btn" onClick={runPacks}>specs</button>
+          <button className="tool-btn" disabled={rendering} onClick={runPacks}>specs</button>
         </div>
+        <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap', padding: '3px 0' }}>
+          <input
+            style={{ ...inpS, flex: '1 1 200px', minWidth: 150 }}
+            aria-label="approved cut"
+            placeholder="approved cut (catalog id, md-…)"
+            maxLength={64}
+            list="creative-cuts"
+            value={cut}
+            onChange={(e) => setCut(e.target.value)}
+          />
+          <datalist id="creative-cuts">
+            {cuts.map((v: any) => <option key={String(v.id)} value={String(v.id)}>{String(v.prompt || v.id)}</option>)}
+          </datalist>
+          <button className="tool-btn" disabled={rendering} onClick={renderPacks}>
+            {rendering ? 'rendering…' : 'render files'}
+          </button>
+        </div>
+        <Note>
+          A cut is a video this hub made after you approved its card. Its files are made on this
+          computer with ffmpeg: the picture is scaled to fit with black at the edges, the sound is
+          kept, and the README still is the middle of the cut. A long cut can take minutes.
+          {cuts.length ? '' : ' No generated video is listed; the list needs JARVIS_MEDIA_CATALOG, but an id you type works without it.'}
+        </Note>
         {packsErr && <Amber>{packsErr}</Amber>}
         {packs.map((p: any, i: number) => <PackRow key={`sp-${p?.target ?? i}`} p={p} />)}
         {packsRan && !packsErr && packs.length === 0 && (
@@ -540,10 +603,9 @@ export function CreativePanel() {
           </label>
         </div>
         <Note>
-          user-tier POSTs (act) · /api/creative/plan, /api/creative/export-packs · planner only:
-          no media is generated and nothing is published here. Neither route has a component
-          guard or a 503, so this card never shows an &ldquo;unavailable&rdquo; state — the only
-          failures possible are auth and validation, shown verbatim.
+          user-tier POSTs (act) · /api/creative/plan, /api/creative/export-packs · nothing is
+          published here. A render that the hub refuses, for example without ffmpeg or for a cut
+          no person approved, is shown above in the hub&apos;s own words.
         </Note>
       </Card>
 

@@ -566,6 +566,7 @@ under `agents/core/routers/<name>.py`.
 |------|---------|-------------|
 | `agents/core/market/analyze.py` | P3 Market Intel — watchlist alerts + portfolio snapshot + daily brief (honest `no_quote`) | `evaluate_watchlist`, `portfolio_snapshot`, `daily_brief`, `DISCLAIMER` |
 | `agents/core/creative/pipeline.py` | P4 Creative — pipeline planner + export packs; release held by the kernel | `plan_pipeline`, `build_export_packs`, `release_action_payload` |
+| `agents/core/creative/export_render.py` | P4 Creative — the export packs as files: from one approved catalog video, a 1920x1080 MP4 (YouTube), a 1080x1920 MP4 (Instagram) and a 1200x630 PNG (README), each measured before it is stored, or refused with the reason; never published. `POST /api/creative/export-packs` with `cut` | `render_export_packs`, `measure_file`, `check_pack` |
 | `agents/core/security_skills/pack.py` | 0.42 Security Skills — curated ATT&CK/D3FEND/NIST taxonomy + behavior→technique heuristic + playbook | `tactics`, `techniques`, `map_behavior`, `build_playbook` |
 | `agents/core/coach/pack.py` | 0.43 Learning Coach — SM-2 spaced repetition + session builder + curriculum planner (stateless) | `review`, `build_session`, `plan_curriculum` |
 | `agents/core/codeintel/index.py` | 0.31 Code Intelligence — AST symbol index over the source (also an MCP route tool) | `build_index`, `search_symbols`, `project_index` |

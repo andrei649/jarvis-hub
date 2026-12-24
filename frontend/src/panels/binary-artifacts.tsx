@@ -3,7 +3,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { getToken } from '../api/client';
 import { pageOriginHeaders } from '../api/page-origin';
 
-type BinaryItem = { id: string; mime: string; size: number; agent: string; pinned: boolean; validation?: 'on_download' };
+type BinaryItem = { id: string; mime: string; size: number; agent: string; pinned: boolean; validation?: 'on_download'; filename?: string };
 const LIMIT = 16 * 1024 * 1024;
 async function request(path: string, init: RequestInit = {}) {
   const token = getToken();
@@ -60,7 +60,7 @@ export function BinaryCard({ item, refresh }: { item: BinaryItem; refresh: () =>
     {url && item.mime.startsWith('audio/') && <audio controls src={url} />}
     {url && item.mime.startsWith('video/') && <video controls src={url} />}
     <div className="art-actions" style={{ flexWrap: 'wrap' }}>
-      {url ? <a className="tool-btn" href={url} download={item.id}>Download attachment</a> : <button className="tool-btn" disabled={busy} onClick={load}>Load attachment</button>}
+      {url ? <a className="tool-btn" href={url} download={item.filename || item.id}>Download attachment</a> : <button className="tool-btn" disabled={busy} onClick={load}>Load attachment</button>}
     {item.id.startsWith('ba-') && <button className="tool-btn" disabled={busy} onClick={() => mutate(true)}>{item.pinned ? 'Unpin attachment' : 'Pin attachment'}</button>}
     {item.id.startsWith('ba-') && <button className="tool-btn" disabled={busy} onClick={() => mutate(false)}>Delete attachment</button>}
     </div>
