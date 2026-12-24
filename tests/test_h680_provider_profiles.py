@@ -28,7 +28,9 @@ from agents.core.llm.providers import (
 )
 from agents.core.llm.ramp_router import _warming
 from agents.core.llm.tool_protocol import ToolSpec
+from agents.core.llm.vision_main import selected_main_config
 from agents.core.observability.egress_monitor import EGRESS_MONITOR
+from agents.core.runtime_commands import choose_model
 from tests.test_h208_selected_model_proof import BASE, choose, clean, listed, prove, save  # noqa: F401
 from tests.test_h276_endpoint_switch import AGENT, hub, turn  # noqa: F401
 from tests.test_settings_db import temp_db  # noqa: F401
@@ -179,6 +181,39 @@ async def test_each_profile_is_off_until_its_key_then_answers_chats_in_its_vendo
     assert (await hub.app.delete(f"{BASE}/model.{TENCENT}/key")).status_code == 200
     calls = len(vendors[TENCENT].seen)
     assert "answer from tencent" not in json.dumps(await turn(hub)) and len(vendors[TENCENT].seen) == calls
+
+
+async def test_a_model_the_accounts_own_list_names_is_chosen_by_that_name(hub, vendors):  # noqa: F811
+    """"qwen-max-latest" reads as a family, but it is a model where the account's list has it."""
+    key = "dashscope-synthetic-key-0001"
+    await save(hub, "model.alibaba", key, same_key=True)
+    body = {"model": "qwen-max-latest", "acknowledge_training": True, "confirm_expensive": True}
+    asked = await hub.app.post(f"{BASE}/model.alibaba/use", json=body)
+    assert asked.status_code == 409 and asked.json()["error"] == "model_alias"      # the shipped list alone
+    live_models.keep_listing("alibaba", key, {"data": [{"id": "qwen-max-latest"}]})                      # what the key check keeps
+    assert "qwen-max-latest" in offered("alibaba")
+    chosen = await hub.app.post(f"{BASE}/model.alibaba/use", json=body)
+    assert chosen.status_code == 200, chosen.text
+    assert settings_db.get_value("llm", "compatible_model") == "qwen-max-latest"
+    # A hub that already used it before any key check goes on taking it in a chat.
+    live_models._path().unlink()
+    settings_db.put_category("llm", {"chat_cloud_models": True})
+    hub.orch.load_runtime_settings()
+    assert (await choose_model(hub.orch, "alibaba:qwen-max-latest", "session"))["model"] == "qwen-max-latest"
+
+
+async def test_an_image_for_either_provider_goes_the_way_of_one_without_a_reviewed_image_route(vendors):
+    for name in vendors:
+        backend = construct_backend(name, api_key=KEYS[name], model="hy4")
+        try:
+            assert selected_main_config(backend, "hy4", "cloud-compatible") is None
+        finally:
+            await backend.aclose()
+
+
+async def test_a_model_list_nested_too_deep_does_not_break_the_key_check(vendors):
+    await provider_probe._keep_list(get_profile(RAMP), KEYS[RAMP], httpx.Response(200, content=b"[" * 200_000))
+    assert live_models.listing(RAMP, KEYS[RAMP]) == live_models.Listing()
 
 
 async def test_ramp_router_is_asked_only_for_an_effort_the_account_says_the_model_takes(vendors):

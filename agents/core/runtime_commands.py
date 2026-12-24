@@ -123,7 +123,8 @@ async def choose_model(orch: Any, target: str, scope: str, *, command: str = "/m
     from .llm import model_catalog
 
     try:                                                    # H359: "opus", "Claude Opus 5.5"
-        name = model_catalog.choice(provider, name)
+        if (provider, name) != (compatible, getattr(router, "_compatible_model", "")):     # that one is an ID
+            name = model_catalog.choice(provider, name)
     except model_catalog.AmbiguousModel as exc:
         raise runtime.RuntimeChoiceError(f"{exc}. Nothing changed.") from None
     allowed = runtime._setting(orch, runtime.CLOUD_SETTING, False) is True

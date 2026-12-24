@@ -107,6 +107,8 @@ def selected_main_config(backend: object, model: str, route: str) -> VLMConfig |
             prompt_cache_retention=backend.retention, route_source="auto:main",
         )
     if isinstance(backend, ClaudeBackend):
+        if backend.provider != "anthropic":      # another vendor's endpoint of the same wire (H680)
+            return None
         if route != "claude":
             raise VLMNotConfigured("vlm_route_invalid")
         selected_model = _model(model)

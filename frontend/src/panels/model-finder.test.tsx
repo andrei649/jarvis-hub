@@ -46,6 +46,20 @@ describe('Find a model', () => {
     expect(calls.every((c) => c.method === 'GET')).toBe(true);                           // finding chooses nothing
   });
 
+  it('says where to choose a model of a provider that has no model field here', async () => {
+    const claude = { ...CARD, id: 'model.anthropic', name: 'anthropic', display_name: 'Anthropic Claude', selectable: false };
+    hub(({ url }) => (url.includes('/api/llm/catalog') ? { status: 200, body: FOUND }
+      : url.endsWith('/integrations') ? { status: 200, body: { integrations: [CARD, claude], search: null, model: { selected: '' } } } : null));
+    render(<IntegrationsPanel />);
+    await screen.findByText('OpenRouter');
+    type('Model name', 'opal');
+    fireEvent.click(screen.getByText('find'));
+    fireEvent.click(await screen.findByLabelText('open Anthropic Claude with opal-5-5'));
+    expect(screen.getByText(/To use opal-5-5, set it as this provider's model in the Admin settings/)).toBeTruthy();
+    fireEvent.click(screen.getByLabelText('manage OpenRouter'));
+    expect(screen.queryByText(/To use opal-5-5/)).toBeNull();
+  });
+
   it('updates the list only when asked, and says why it did not', async () => {
     const calls = hub(({ url }) => url.includes('/catalog/refresh') && { status: 502, body: { ok: false, detail: 'models.dev did not send its list. The list you have stays in use.' } });
     render(<IntegrationsPanel />);

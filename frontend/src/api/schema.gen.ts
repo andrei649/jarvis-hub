@@ -8929,6 +8929,49 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/llm/catalog": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Llm Catalog
+         * @description The model list on this hub (H359): its date; with ``find``, the models with that name and
+         *     the providers that serve each; with ``provider`` and ``name``, the exact model they mean.
+         *     No provider and no public list is contacted.
+         */
+        get: operations["llm_catalog_api_llm_catalog_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/llm/catalog/refresh": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Llm Catalog Refresh
+         * @description Read https://models.dev once, because the owner asked. The request holds nothing of the
+         *     hub or its owner; when it fails, the list in use stays.
+         */
+        post: operations["llm_catalog_refresh_api_llm_catalog_refresh_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/llm/grammar": {
         parameters: {
             query?: never;
@@ -41669,6 +41712,59 @@ export interface operations {
         };
     };
     llm_roles_api_llm_roles_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    llm_catalog_api_llm_catalog_get: {
+        parameters: {
+            query?: {
+                find?: string;
+                provider?: string;
+                name?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    llm_catalog_refresh_api_llm_catalog_refresh_post: {
         parameters: {
             query?: never;
             header?: never;

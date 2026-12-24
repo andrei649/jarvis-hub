@@ -46,6 +46,9 @@ datas = [
     # H332: the shipped skill files whose critical scan findings were reviewed.
     (os.path.join(ROOT, "agents", "core", "skills", "builtin_scan_reviews.json"),
      os.path.join("agents", "core", "skills")),
+    # H359: the model list that a hub without a network resolves names with.
+    (os.path.join(ROOT, "agents", "core", "llm", "model_catalog.json"),
+     os.path.join("agents", "core", "llm")),
     # First-run template copied to Documents/Nerva/.env by ensure_user_home().
     (os.path.join(ROOT, ".env.example"), "."),
     # Hermes donor pin/license/catalog and standalone bridge entrypoints. The

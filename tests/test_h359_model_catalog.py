@@ -4,11 +4,13 @@ The hub, its routes, the command line and the chat commands are real. Only model
 stand-in, at the transport of the one request the owner can ask for; providers are loopback
 servers. No test reads today's model names out of the list that ships.
 """
+import ast
 import asyncio
 import io
 import json
 import urllib.error
 from dataclasses import replace
+from pathlib import Path
 from types import SimpleNamespace
 
 import httpx
@@ -110,9 +112,21 @@ def test_a_hub_that_was_never_online_has_a_checked_list_of_every_joined_provider
     for provider, models in held.providers.items():
         for model in models:
             assert model_catalog.resolve(provider, model.id) == model.id      # an ID always means itself
+            assert model_catalog.choice(provider, model.id) == model.id       # also where the hub sends only some
     # Models are grouped across providers, so one search shows several places that serve one.
     assert any(len(row["offers"]) > 3 for row in model_catalog.find("claude")["models"])
     assert not home.exists()                                                  # reading writes nothing
+
+
+def test_the_desktop_build_carries_the_list():
+    """PyInstaller packs only the data files its recipe names."""
+    root = Path(__file__).resolve().parents[1]
+    recipe = ast.parse((root / "packaging/nerva.spec").read_text(encoding="utf-8"))
+    datas = next(node.value for node in recipe.body if isinstance(node, ast.Assign)
+                 and any(isinstance(target, ast.Name) and target.id == "datas" for target in node.targets))
+    name = repr(model_catalog.BUNDLED.name)
+    entry = next((ast.unparse(row) for row in datas.elts if name in ast.unparse(row)), "")
+    assert entry.endswith("os.path.join('agents', 'core', 'llm'))"), "the desktop build has no model list"
 
 
 def test_every_provider_name_means_one_declared_provider_and_every_adopted_name_is_known():
@@ -180,6 +194,11 @@ def test_a_provider_is_joined_only_at_its_reviewed_address(address):
     # Anthropic has no address there; one that appears has not been reviewed.
     payload["anthropic"]["api"] = "https://api.anthropic.invalid/v1"
     assert model_catalog.read_public(payload) == {}
+
+
+def test_the_model_whose_whole_name_was_typed_is_listed_first(listed):
+    found = [row["model"] for row in model_catalog.find("anthropic: opal 5")["models"]]
+    assert found[0] == "anthropic/opal-5" and "anthropic/opal-5-5" in found       # not the newer one
 
 
 # ── refreshing, and what a bad list does ─────────────────────────────────────────

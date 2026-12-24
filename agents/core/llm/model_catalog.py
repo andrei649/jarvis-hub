@@ -9,7 +9,8 @@ What "verified" means here, on every read and before a refreshed list is saved:
 
 * the file's own SHA-256 matches its content, so a damaged copy is not used (this finds damage,
   it is not a signature);
-* every row is checked field by field, and a row that does not fit is left out;
+* every row is checked field by field: a row of models.dev that does not fit is left out, and a
+  file of ours with such a row is not used at all;
 * a provider is joined only while the catalog names the host reviewed for it in
   ``catalog_identity.CATALOG_KEYS``. In a refresh, a provider that no longer does, or that lost
   most of its models, keeps the rows it had.
@@ -427,12 +428,13 @@ def resolve(provider: str, typed: str, *, allowed: Collection[str] | None = None
     limited to some. Raises :class:`AmbiguousModel`; never asks the network."""
     typed = str(typed or "").strip()
     rows = list(current().models(provider))
+    # An ID means itself, also one the hub does not send: that is refused, not replaced.
+    if not typed or any(m.id == typed for m in rows):
+        return typed
     if allowed is not None:
         if typed in allowed:
             return typed
         rows = [m for m in rows if m.id in allowed]
-    if not typed or any(m.id == typed for m in rows):
-        return typed
     # A retired model answers to its family's name only where the hub sends nothing newer.
     return _alias(rows, typed, ("",) if allowed is None else ("", "deprecated")) or typed
 
@@ -464,9 +466,13 @@ def at_home(provider: str) -> bool:
 
 
 def choice(provider: str, typed: str) -> str:
-    """:func:`resolve` under the hub's own limits and address for that provider."""
-    if not at_home(provider):
-        return str(typed or "").strip()
+    """:func:`resolve` under the hub's own limits and address for that provider. A model that the
+    account's own list names is that model, whatever the catalog would read in its name."""
+    from . import live_models
+
+    typed = str(typed or "").strip()
+    if not at_home(provider) or typed in live_models.for_hub(provider).models:
+        return typed
     return resolve(provider, typed, allowed=allowed_models(provider))
 
 
@@ -520,7 +526,7 @@ def find(text: str, *, keyed: Collection[str] = (), limit: int = MAX_FOUND) -> d
             said = spelled(f"{m.id} {m.canonical} {m.name} {m.family}")
             if all(word in said for word in words) and (allowed is None or m.id in allowed):
                 groups.setdefault(m.group, []).append((provider, m))
-    query = " ".join(words)
+    query = "-".join(words)
 
     def rank(rows: list[tuple[str, Model]]) -> tuple:
         first = rows[0][1]

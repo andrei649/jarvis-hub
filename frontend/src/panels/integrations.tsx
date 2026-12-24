@@ -255,6 +255,7 @@ export function IntegrationDetail({ item, route, wanted, onChanged }: { item: In
           </button>
         )}
         {!item.selectable && item.kind === 'model' && <span style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>used as soon as its key is set</span>}
+        {!item.selectable && wanted && <span style={{ fontSize: 'var(--n-fs-meta)' }}>To use {wanted}, set it as this provider's model in the Admin settings, or run nerva model --pick.</span>}
         {item.kind === 'search' && !item.choice_editable && <span style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>the search choice is set in .env (JARVIS_WEB_BACKEND)</span>}
         {item.kind === 'video' && !item.choice_editable && <span style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>the video choice is set in .env (JARVIS_VIDEO_PROVIDER)</span>}
       </div>

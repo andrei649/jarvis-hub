@@ -36,9 +36,12 @@ nerva model --try claude opus          # the newest released Opus, at Anthropic
 nerva model --refresh-catalog          # read the public list at models.dev once
 ```
 
-- A model's own name means that model. A family's name ("opus", "qwen-max") means its
+- An exact ID always means itself, and a model's own name means that model. A family's name
+  ("opus", "glm") that is not also an ID there means its
   newest released model: not a preview, not one its maker retired, and not a special
-  version such as "fast". A name that fits several models is answered with their IDs.
+  version such as "fast". Where Nerva sends only some of a provider's models (Gemini, xAI,
+  OpenAI Responses) it means the newest of those, even a retired one. A name that fits
+  several models is answered with their IDs.
 - Providers have names too: `claude`, `kimi`, `glm`, `qwen`, `hf`. Each means one provider.
 - A choice is always of one exact model. `--pick` shows the ID that a name means before
   you accept it. The Integrations page puts the ID in the field and waits for you to
@@ -47,6 +50,11 @@ nerva model --refresh-catalog          # read the public list at models.dev once
   fallback rows and a job's own model take the exact ID.
 - An ID the list does not have is sent as you typed it. Providers add models first. So is
   every ID for a provider you pointed at your own address (`OPENROUTER_BASE_URL`).
+- One exception: an unknown ID that is a family's name, alone or with "-latest"
+  ("qwen-max-latest"), is read as that family. If your account has a model of that very name,
+  press "test" on the provider first: a model in the account's own list is always itself.
+  Not every provider's check reads such a list; the setting `llm.compatible_model` takes
+  the ID as it is.
 
 The list comes with Nerva and works without a network. It is a copy of
 [models.dev](https://models.dev) (MIT license) for the providers Nerva knows, and shows

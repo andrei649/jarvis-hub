@@ -284,7 +284,7 @@ async def _keep_list(profile: ProviderProfile, key: str, response: httpx.Respons
 
     try:
         await asyncio.to_thread(live_models.keep_listing, profile.id, key, response.json())
-    except ValueError:
+    except (ValueError, RecursionError):
         logger.info("the model list of %s is not JSON", profile.id)
 
 
