@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import sqlite3
 
 from .. import estop, safe_mode
 from ..channels import delivery_ledger, directory
@@ -203,7 +204,10 @@ class ScheduledText:
     async def _attempt(self, row, destination):
         claimed = self.receipts.claim(row["id"], row["revision"])
         # Written before the send: a hub that is killed now leaves "unknown", not an earlier run's "ok".
-        self._latest(claimed["job_id"], claimed["run_id"])
+        try:
+            self._latest(claimed["job_id"], claimed["run_id"])
+        except sqlite3.Error as exc:   # one word of the job; the message is claimed and still goes out
+            logger.warning("a job's delivery status was not written: %s", type(exc).__name__)
         outcome, token = delivery_ledger.begin_outcome()
         status = "unknown"
         try:

@@ -314,6 +314,10 @@ class HealthProbe:
     async def __call__(self) -> list[Signal]:
         if self.plugin is None or not hasattr(self.plugin, "get_summary"):
             return []
+        # The plugin starts with an example address: ask nothing on the network until one is set.
+        available = getattr(self.plugin, "available", None)
+        if callable(available) and not available():
+            return []
 
         try:
             summary = await self.plugin.get_summary(days=1)

@@ -49,7 +49,7 @@ class Model(FakeOpenAIServer):
 class Rehearsal:
     def __init__(self, hub, model, sink):
         self.hub, self.model, self.sink = hub, model, sink
-        sink.chat(1000)   # the owner's own chat, where the hub also puts cards of its own
+        self.owner = sink.chat(1000)   # the owner's own chat, where the hub also puts cards of its own
         self.accepts = sink.chat(1001)
         self.refuses = sink.chat(1002, answer="refuse")
         self.drops = sink.chat(1003, answer="drop")
@@ -209,5 +209,6 @@ def test_a_job_whose_hub_is_killed_during_a_send_runs_once_per_due_time_and_keep
 
     hub.stop()   # whatever still ran has ended before the last look at the files
     assert place.sinks() == sent and place.sink.strays == []
+    assert not re.search(r"harvest \d", "\n".join(place.owner.lines())), "no result goes to a chat the job does not name"
     assert model.calls(PROMPT) == 2
     assert {row["host"] for row in hub.outgoing()} <= {"openaipublic.blob.core.windows.net"}

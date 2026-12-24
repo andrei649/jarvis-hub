@@ -7,6 +7,8 @@ Verifies state debouncing, alert transitions, and graceful mocking behavior offl
 from __future__ import annotations
 
 import asyncio
+
+import httpx
 import pytest
 from datetime import datetime, timezone, timedelta
 
@@ -180,6 +182,24 @@ async def test_health_probe_sleep_and_stress():
     assert by_key["health.sleep"].healthy is False
     assert by_key["health.hrv"].healthy is False
     assert "Short sleep" in by_key["health.sleep"].detail
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("configured", [False, True])
+async def test_health_probe_asks_only_a_bridge_the_owner_has_set(configured):
+    """The plugin has an example address. Without a setting, no device on the network is asked."""
+    from agents.core.plugins.apple_health import AppleHealthPlugin
+
+    plugin, asked = AppleHealthPlugin(configured=configured), []
+
+    class Client:
+        async def get(self, url, **_kwargs):
+            asked.append(url)
+            raise httpx.ConnectError("no bridge here")
+
+    plugin.client = Client()
+    assert await HealthProbe(plugin)() == []
+    assert bool(asked) is configured
 
 
 # ── Full E2E Observe Workflow ───────────────────────────────────────────

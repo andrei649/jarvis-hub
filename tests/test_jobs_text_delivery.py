@@ -2,6 +2,7 @@
 import asyncio
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 from pathlib import Path
@@ -223,6 +224,25 @@ async def test_held_cancelled_send_does_not_repeat_or_lose_next_target(rig):
     assert channels["telegram"].sent == ["private original"]
     assert await r.flush_held() == 0
     assert [r.text_delivery.public(x)["status"] for x in r.store.deliveries.list()] == ["sent", "unknown"]
+
+
+@pytest.mark.asyncio
+async def test_a_message_is_still_sent_when_the_job_status_word_cannot_be_written(rig, monkeypatch):
+    start, channels = rig
+    r = start()
+    job = create(r)
+    write, failed = r.text_delivery._latest, []
+
+    def busy_once(*args):
+        if not failed:
+            failed.append(args)
+            raise sqlite3.OperationalError("database is locked")
+        write(*args)
+
+    monkeypatch.setattr(r.text_delivery, "_latest", busy_once)
+    assert (await r.fire(job.id)).status == "ok"
+    assert failed and channels["first"].sent == channels["telegram"].sent == ["private original"]
+    assert [x["status"] for x in r.store.deliveries.list()] == ["sent", "sent"]
 
 
 @pytest.mark.asyncio
