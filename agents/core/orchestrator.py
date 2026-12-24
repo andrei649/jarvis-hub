@@ -1811,7 +1811,7 @@ class Orchestrator:
             return switched_on(self.get_setting)
 
         return apply_to_rings(_living, switched_on=enabled, detect=_default_detect,
-                              audit=lambda: getattr(self, "intent_log", None), extra=writer(self),
+                              audit=lambda: getattr(self, "intent_log", None), write_row=writer(self),
                               direct=lambda rec: apply_direct(self, rec, loop=loop, living=_living,
                                                               switched_on=enabled))
 

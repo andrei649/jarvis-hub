@@ -715,6 +715,8 @@ def test_every_reader_of_the_flag_only_leaves_something_out():
         "agents/core/memory_tool.py",
         # Block direct memory writes and vector changes. Report that curated memory stays out.
         "agents/core/learning/direct_memory.py",
+        # H424: an approved row is not written in safe mode; it waits for the next normal boot.
+        "agents/core/learning/held_writes.py",
         "agents/core/routers/memory_kg.py",
         "agents/core/routers/dashboard.py",  # safe mode refuses saving a chat fact
         # G12: the OpenAI-compatible API is a door the owner opened; safe mode keeps it shut.

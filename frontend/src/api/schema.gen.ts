@@ -10290,7 +10290,9 @@ export interface paths {
          *     op, an UPDATE/DELETE whose target is not in ``existing``, an ADD/UPDATE with
          *     no text. The plan is applied to a ``ListStore`` snapshot of ``existing`` (the
          *     merged result comes back for inspection) and, unless ``dry_run``, written to
-         *     the live vector store with a per-op ``persisted`` / ``skipped`` report.
+         *     the live vector store with a per-op ``persisted`` / ``skipped`` report. While
+         *     ``memory.write_approval`` is on, a plan that is not a dry run is held for the owner
+         *     instead (HTTP 202 and a proposal id, H488).
          */
         post: operations["memory_consolidate_apply_api_memory_consolidate_apply_post"];
         delete?: never;
@@ -10988,8 +10990,10 @@ export interface paths {
         /**
          * Memory Write Approval
          * @description H443 — the owner turns ``memory.write_approval`` on or off (Hermes's ``/memory
-         *     approval on|off``). When enabled, post-turn learning, /refine, model memory changes
-         *     and API or MCP remember requests wait for owner approval. Existing proposals keep
+         *     approval on|off``). When enabled, post-turn learning, /refine, the nightly reflection,
+         *     model memory changes, API or MCP remember requests, graph edits, consolidation, folder
+         *     indexing, new message exports, vault notes, situation awareness and the names a turn
+         *     mentions wait for owner approval. Existing proposals keep
          *     their decisions. Recorded in the intent log as ``memory.write_approval``.
          *     Switching it **off** is refused when that record cannot be written.
          */

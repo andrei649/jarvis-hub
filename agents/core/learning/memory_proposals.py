@@ -1460,20 +1460,20 @@ def public(rec: dict | None) -> dict | None:
 def apply_to_rings(living: Callable[[], Any], *, switched_on: Callable[[], bool],
                    detect: Callable[[str], list], audit: Callable[[], Any] | None = None,
                    direct: Callable[[dict], dict] | None = None,
-                   extra: Callable[[dict, dict], str] | None = None,
+                   write_row: Callable[[dict, dict], str] | None = None,
                    ) -> Callable[[dict, Callable], dict]:
     """The writer :meth:`MemoryProposalStore.settle` calls for an approved proposal: each
     fact goes through what a direct review write goes through — the owner's memory switch,
     the injection scan (again: the scanner may have learned since it was staged), the
     ring's own budget, cap and file lock — and its outcome is saved before the next one.
-    A fact with a final outcome is not tried again. *extra* writes the rows that are not a
+    A fact with a final outcome is not tried again. *write_row* writes the rows that are not a
     ring's (``held_writes.writer``) after the same scan; a store that does not answer keeps
     its rows untried, in their order, while the others still land."""
-    def _extra(op: dict, rec: dict) -> str | None:
-        if extra is None:
+    def _write_row(op: dict, rec: dict) -> str | None:
+        if write_row is None:
             return "refused"
         try:
-            return "blocked" if detect(op["text"]) else extra(op, rec)
+            return "blocked" if detect(op["text"]) else write_row(op, rec)
         except Exception:
             logger.warning("memory proposal %s: a %s row could not be written yet", rec.get("id"),
                            op["target"], exc_info=True)
@@ -1496,7 +1496,7 @@ def apply_to_rings(living: Callable[[], Any], *, switched_on: Callable[[], bool]
             if op.get("outcome") in _FINAL or op.get("target") in silent:
                 continue
             if op.get("target") in held_writes.LABELS:
-                outcome = _extra(op, rec)
+                outcome = _write_row(op, rec)
                 if outcome is None:
                     silent.add(op["target"])     # a relation before its name would invent the name
                 else:
