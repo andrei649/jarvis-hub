@@ -251,7 +251,9 @@ describe('CommandCenterPanel — one screen: install health + model + first acti
     await waitFor(() => expect(screen.getByText(/hit an error/)).toBeTruthy());  // shows the failure
     const posts = fn.mock.calls.filter((c) => c[1] && c[1].method === 'POST').map((c) => String(c[0]));
     expect(posts.some((u) => u.includes('/chat'))).toBe(true);                    // the hello was attempted
-    expect(posts.some((u) => u.includes('/api/onboarding/funnel'))).toBe(false);  // but NOT recorded complete
+    const events = fn.mock.calls.filter((c) => String(c[0]).includes('/api/onboarding/funnel'))
+      .map((c) => JSON.parse(c[1].body).event);
+    expect(events).toEqual(['start']);                                            // but NOT recorded complete
   });
 
   it('cold start renders honestly (starting, no model, actions held)', async () => {

@@ -73,6 +73,7 @@ def test_packet_aggregates_funnel_actions_failures_latency_and_feedback():
         generated_at="2026-07-12T00:00:00Z",
     )
     assert packet["onboarding"]["completed_steps"] == ["intro", "model"]
+    assert packet["onboarding"]["complete"] is False
     assert packet["autonomy"] == {"accepted": 1, "rejected": 1, "failed": 1, "total": 3}
     assert packet["reliability"]["runs"] == 3
     assert packet["reliability"]["failures"] == 1
@@ -192,3 +193,112 @@ def test_markdown_is_shareable_and_repeats_privacy_boundary():
     ):
         assert heading in markdown
     assert "No conversation content" in markdown
+
+
+# ── GAP-0: the activation clock and honest first-run steps ───────────────────
+
+INSTALL_ID, TASK_ID = "ab" * 16, 987654321
+CLOCK = {"schema": "nerva.activation.v1", "install_id": INSTALL_ID, "installed_at": 1000.0,
+         "inferred_at_boot": False, "activated": None}
+ACTIVATED = {"at": 2200.0, "seconds": 1200.0, "band": "under_an_hour", "task_id": TASK_ID,
+             "task_kind": "private.kind", "decided_by": "admin", "decision": "accept"}
+
+
+def _export(tmp_path, *events, clock=None, folder="data"):
+    """The command a partner runs, on a data folder as the hub leaves it. The hub is stopped."""
+    data, out = tmp_path / folder, tmp_path / f"out-{folder}"
+    data.mkdir(exist_ok=True)
+    with sqlite3.connect(data / "analytics.db") as conn:
+        conn.execute("CREATE TABLE events (id INTEGER PRIMARY KEY, name TEXT)")
+        conn.executemany("INSERT INTO events (name) VALUES (?)", [(name,) for name in events])
+    if clock is not None:
+        (data / "activation.json").write_text(
+            clock if isinstance(clock, str) else json.dumps(clock), encoding="utf-8")
+    assert exporter.main([str(out), "--data-root", str(data), "--base-url", "http://127.0.0.1:9"]) == 0
+    (text,) = [path.read_text(encoding="utf-8") for path in out.glob("*.json")]
+    (page,) = [path.read_text(encoding="utf-8") for path in out.glob("*.md")]
+    return json.loads(text), text, page
+
+
+def test_one_finished_step_out_of_five_is_not_a_finished_onboarding(tmp_path):
+    packet, _, _ = _export(tmp_path, "funnel.test_chat.complete")
+    onboarding = packet["onboarding"]
+    assert onboarding["complete"] is False
+    assert onboarding["completed_steps"] == ["test_chat"]
+    assert onboarding["open_steps"] == ["intro", "model", "autonomy", "product_posture"]
+
+
+def test_an_opened_step_is_told_from_a_finished_one_and_from_one_never_opened(tmp_path):
+    packet, _, _ = _export(tmp_path, "funnel.intro.start", "funnel.intro.complete", "funnel.autonomy.start",
+                           "funnel.model.start", "funnel.elsewhere.start", "pageview")
+    assert packet["onboarding"]["steps"] == {"intro": "done", "model": "started", "test_chat": "not_started",
+                                             "autonomy": "started", "product_posture": "not_started"}
+    assert packet["onboarding"]["last_step"] == "model"
+
+
+def test_all_five_steps_are_a_finished_onboarding(tmp_path):
+    from agents.core.routers.onboarding import _WIZARD_STEPS
+
+    packet, _, _ = _export(tmp_path, *(f"funnel.{step['key']}.complete" for step in _WIZARD_STEPS))
+    assert packet["onboarding"]["complete"] is True and packet["onboarding"]["open_steps"] == []
+
+
+def test_the_file_keeps_the_activation_and_drops_the_ids(tmp_path):
+    packet, text, page = _export(tmp_path, clock={**CLOCK, "activated": ACTIVATED})
+    assert packet["activation"] == {"measured": True, "activated": True, "seconds": 1200.0,
+                                    "waiting_seconds": None, "inferred_start": False, "reason": None}
+    for private in (INSTALL_ID, str(TASK_ID), "private.kind", "install_id", "task_id"):
+        assert private not in text and private not in page
+    assert '"seconds": 1200.0' in page
+
+
+def test_an_install_still_waiting_says_for_how_long_and_whether_the_start_was_inferred(tmp_path):
+    packet, _, _ = _export(tmp_path, clock={**CLOCK, "inferred_at_boot": True})
+    activation = packet["activation"]
+    assert activation["activated"] is False and activation["seconds"] is None
+    assert activation["waiting_seconds"] > 86_400 and activation["inferred_start"] is True
+
+
+@pytest.mark.parametrize(("clock", "why"), [
+    (None, "no activation clock"), ({}, "no activation clock"), ("{not json", "cannot be read")])
+def test_a_missing_or_damaged_clock_is_unknown_and_not_a_no(tmp_path, capsys, clock, why):
+    packet, _, _ = _export(tmp_path, clock=clock)
+    assert packet["activation"]["measured"] is False and packet["activation"]["activated"] is None
+    assert why in packet["activation"]["reason"]
+    assert "No activation time" in capsys.readouterr().out
+
+
+def test_a_clock_of_another_install_is_not_passed_off_as_this_one(tmp_path):
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data" / "install_id").write_text("cd" * 16 + "\n", encoding="ascii")
+    packet, text, _ = _export(tmp_path, clock=CLOCK)
+    assert packet["activation"]["measured"] is False
+    assert "another install" in packet["activation"]["reason"] and "cdcd" not in text
+
+
+def test_exporting_leaves_the_data_folder_as_it_was(tmp_path):
+    _export(tmp_path, clock=CLOCK)
+    assert sorted(path.name for path in (tmp_path / "data").iterdir()) == ["activation.json", "analytics.db"]
+
+
+def test_the_running_hub_answers_when_the_folder_has_no_clock():
+    told = {"installed": True, "activated": True, "seconds": 90.0, "inferred_start": True,
+            "install_id": INSTALL_ID, "task_kind": "private.kind"}
+    packet = exporter.build_packet(environment={}, analytics_events=[], autonomy_rows=[], run_rows=[],
+                                   feedback_rows=[], north_star={"activation": told}, generated_at="t")
+    assert packet["activation"]["seconds"] == 90.0 and packet["activation"]["inferred_start"] is True
+    assert INSTALL_ID not in json.dumps(packet) and "private.kind" not in json.dumps(packet)
+
+
+@pytest.mark.parametrize(("name", "value", "folder"), [
+    ("JARVIS_HOME", "own", "own"), ("JARVIS_USER_HOME", "home", "home/memory"),
+    ("JARVIS_PROFILE", "trial", "base-profiles/trial")])
+def test_the_default_folder_is_the_one_the_hub_uses(tmp_path, monkeypatch, name, value, folder):
+    for other in ("JARVIS_HOME", "JARVIS_MEMORY_DIR", "JARVIS_USER_HOME", "JARVIS_PROFILE"):
+        monkeypatch.setenv(other, "")
+    if name == "JARVIS_PROFILE":
+        monkeypatch.setenv("JARVIS_HOME", str(tmp_path / "base"))
+        monkeypatch.setenv(name, value)
+    else:
+        monkeypatch.setenv(name, str(tmp_path / value))
+    assert exporter.hub_data_root() == tmp_path / folder

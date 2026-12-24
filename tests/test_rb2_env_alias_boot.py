@@ -356,7 +356,7 @@ def test_a_standalone_script_sees_the_new_spelling(tmp_path):
     code = ("import os, sys\nsys.path.insert(0, 'scripts')\n"
             "import release_gate, export_partner_feedback, runtime_supervisor\n"
             "runtime_supervisor._accept_nerva_spellings()\n"
-            "print(release_gate._eval_store_root()); print(export_partner_feedback.DATA_ROOT)\n"
+            "print(release_gate._eval_store_root()); print(export_partner_feedback.hub_data_root())\n"
             "print(os.environ.get('JARVIS_RUNTIME_RESPAWN_DELAY'))\n")
     out = subprocess.run([sys.executable, "-c", code], cwd=ROOT, env=env, capture_output=True, text=True,
                          encoding="utf-8", errors="replace", timeout=120)

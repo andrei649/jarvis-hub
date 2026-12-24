@@ -4,8 +4,8 @@
    control (POST /api/onboarding/funnel). fetch is mocked, like network-monitor.test.tsx. */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import React from 'react';
-import { render, screen, waitFor } from '@testing-library/react';
-import { OnboardingPanel } from '../gap';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { CommandCenterPanel, FirstRunGate, OnboardingPanel } from '../gap';
 
 beforeEach(() => { try { localStorage.clear(); } catch { /* ignore */ } });
 
@@ -14,6 +14,53 @@ function mockFetch(payload) {
   global.fetch = fn;
   return fn;
 }
+
+const STEPS = [['intro', 'Welcome to Nerva'], ['model', 'Connect a model'], ['test_chat', 'Say hello'],
+  ['autonomy', 'Set your autonomy budget'], ['product_posture', 'Choose product posture']]
+  .map(([key, title]) => ({ key, title }));
+const CENTER = {
+  install: { ready: true }, model: { ready: false }, starter_outcomes: [],
+  wizard: { steps: STEPS, completed: ['intro'], complete: false, hint: null },
+  first_actions: [{ key: 'say_hello', title: 'Say hello', kind: 'chat', path: '/chat', ready: true, reason: null }],
+};
+const funnel = (fn) => fn.mock.calls.filter(([url]) => String(url).includes('/api/onboarding/funnel'))
+  .map(([, init]) => JSON.parse(init.body));
+
+describe('opening a first-run step records its start (GAP-0)', () => {
+  it.each(STEPS.map((s) => [s.key, s.title]))('the Onboarding page records %s and goes to its page', async (key, title) => {
+    window.history.replaceState({}, '', '/v2/console/onboarding');
+    const fn = mockFetch({ steps: STEPS, completed: [], complete: false, hint: null });
+    render(<OnboardingPanel />);
+    const link = await screen.findByRole('link', { name: `open ${title}` });
+    expect(funnel(fn)).toEqual([]);                             // seeing the list opens nothing
+    const target = link.getAttribute('href');
+    fireEvent.click(link);
+    expect(funnel(fn)).toEqual([{ step: key, event: 'start' }]);
+    expect(window.location.pathname).toBe(target);
+  });
+
+  it('the first-run gate records the step and steps aside without being dismissed for good', async () => {
+    const fn = mockFetch(CENTER);
+    const onClose = vi.fn();
+    render(<FirstRunGate onClose={onClose} />);
+    fireEvent.click(await screen.findByRole('link', { name: 'open Connect a model' }));
+    expect(funnel(fn)).toEqual([{ step: 'model', event: 'start' }]);
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(localStorage.length).toBe(0);
+    expect(screen.queryByRole('link', { name: 'open Welcome to Nerva' })).toBeNull();   // already done
+  });
+
+  it('"Say hello" that never gets an answer has started and is not complete', async () => {
+    const fn = vi.fn(async (url) => (String(url).includes('/chat')
+      ? { ok: false, status: 503, json: async () => ({}) }
+      : { ok: true, status: 200, json: async () => CENTER }));
+    global.fetch = fn as any;
+    render(<CommandCenterPanel />);
+    fireEvent.click(await screen.findByText('run'));
+    await screen.findByText(/chat failed/);
+    expect(funnel(fn)).toEqual([{ step: 'test_chat', event: 'start' }]);
+  });
+});
 
 describe('OnboardingPanel (H23.20) — first-run wizard state', () => {
   it('GETs the wizard, marks completed steps, and offers "done" on the rest', async () => {

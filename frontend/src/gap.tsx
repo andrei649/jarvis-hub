@@ -8,7 +8,7 @@ import { internalLink } from './base-path';
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { FIRST_RUN_DISMISS_KEY } from './onboarding-state';
 import { CONSOLE_PANEL_MAP } from './console-routes';
-import { routeHref } from './hud-routing';
+import { navigatePage, pageHref, routeHref } from './hud-routing';
 import { failureWords, surelyRefused } from './failure-words';
 import { apiGet, apiPost, apiPut, apiPatch, apiDelete, actionFailures, onActionFailure, clearActionFailures } from './api/client';
 import { isKillSwitchState } from './api/actions';
@@ -4466,6 +4466,32 @@ export function FeedbackPanel() {
   );
 }
 
+/* Where each first-run step is done. Opening one from a first-run screen records `start`
+   (GAP-0): without it nobody can tell a step that stopped someone from one never opened. */
+const FIRST_RUN_PAGES = {
+  intro: '/v2/console/docs',
+  model: '/v2/console/model-setup',
+  test_chat: '/v2/console/command-center',
+  autonomy: '/v2/console/autonomy-control',
+  product_posture: '/v2/console/settings',
+};
+const recordStep = (step, event, then?) => act('/api/onboarding/funnel', { step, event }, then);
+
+function OpenStep({ step, onOpen }: { step: any; onOpen?: () => void }) {
+  const page = Object.prototype.hasOwnProperty.call(FIRST_RUN_PAGES, step.key) ? FIRST_RUN_PAGES[step.key] : null;
+  if (!page) return null;
+  return (
+    <a className="console-link" href={pageHref(page)} aria-label={`open ${step.title}`}
+      onClick={(ev) => {
+        recordStep(step.key, 'start');
+        if (ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey) return;   // a new tab: the browser opens it
+        ev.preventDefault();
+        navigatePage(page);
+        if (onOpen) onOpen();
+      }}>open →</a>
+  );
+}
+
 export function OnboardingPanel() {
   const { d, e, loading, reload } = useApi('/api/onboarding/wizard');
   const steps = (d && d.steps) || [];
@@ -4479,7 +4505,10 @@ export function OnboardingPanel() {
         return (
           <Row key={s.key}>
             <span style={{ color: ok ? 'var(--green)' : 'var(--ink-2)' }}>{ok ? '✓' : '○'} {s.title}</span>
-            {!ok && <button className="tool-btn" style={{ marginLeft: 'auto' }} onClick={() => act('/api/onboarding/funnel', { step: s.key, event: 'complete' }, reload)}>done</button>}
+            {!ok && <span style={{ marginLeft: 'auto', display: 'flex', gap: 8, alignItems: 'center' }}>
+              <OpenStep step={s} />
+              <button className="tool-btn" onClick={() => recordStep(s.key, 'complete', reload)}>done</button>
+            </span>}
           </Row>
         );
       })}
@@ -6356,8 +6385,10 @@ export function SystemProfilePanel() {
    surface (GET /api/onboarding/command-center — the screen's single fetch). Honesty
    contract: every first action carries a backend-derived `ready` flag with the reason
    when held — nothing is presented runnable that can't actually run. "Say hello" drives
-   a real /chat turn and records the wizard's test_chat funnel step on success. */
-export function CommandCenterPanel() {
+   a real /chat turn and records the wizard's test_chat funnel step: `start` when it is
+   pressed, `complete` on success. The other open steps link to where they are done;
+   `onOpenStep` lets the first-run gate step aside. */
+export function CommandCenterPanel({ onOpenStep = undefined }: { onOpenStep?: () => void } = {}) {
   const { d, e, loading, reload } = useApi('/api/onboarding/command-center');
   const install = (d && d.install) || {};
   const model = (d && d.model) || {};
@@ -6405,6 +6436,7 @@ export function CommandCenterPanel() {
   const [hello, setHello] = useState(null);
   const sayHello = () => {
     setHello('…');
+    recordStep('test_chat', 'start');
     apiPost('/chat', { message: 'Hello Nerva — first-run check.' })
       .then((r: any) => {
         const reply = (r && r.reply) ? String(r.reply) : '';
@@ -6415,7 +6447,7 @@ export function CommandCenterPanel() {
         const degraded = reply.trim().startsWith('⚠');
         setHello(reply ? reply.slice(0, 140) : 'ok');
         if (!degraded) {
-          act('/api/onboarding/funnel', { step: 'test_chat', event: 'complete' }, reload);
+          recordStep('test_chat', 'complete', reload);
         }
       })
       .catch(() => setHello('chat failed — is a model running?'));
@@ -6449,6 +6481,12 @@ export function CommandCenterPanel() {
           </span>
         </Row>
       )}
+      {steps.filter((s) => !done.has(s.key) && s.key !== 'test_chat').map((s) => (
+        <Row key={`step-${s.key}`}>
+          <span style={{ color: 'var(--ink-2)' }}>○ {s.title}</span>
+          <span style={{ marginLeft: 'auto' }}><OpenStep step={s} onOpen={onOpenStep} /></span>
+        </Row>
+      ))}
       {outcomes.length > 0 && (
         <div style={{ marginTop: 10 }}>
           <div style={{ ...LABEL, fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginBottom: 3 }}>
@@ -6518,7 +6556,8 @@ export function FirstRunGate({ onClose, scope = null }) {
           <span style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>let's get you to a working assistant</span>
         </div>
         {scope}
-        <CommandCenterPanel />
+        {/* Opening a step closes the gate for now, not for good: it is back at the next start. */}
+        <CommandCenterPanel onOpenStep={onClose} />
         <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 10 }}>
           <button className="tool-btn" onClick={dismiss}>continue to cockpit →</button>
         </div>

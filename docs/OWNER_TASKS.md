@@ -751,7 +751,7 @@ Unblocks: SW-06 and the choice of which P1 work comes first.
 <a id="step-gap-0"></a>
 ### GAP-0 - you know how many new installs get something useful done
 
-One week, with 3 to 5 people, after the two fixes that start the activation clock at installation and that put the activation time and honest first-run steps into the exported file. Before them the file has no activation time, the time shown by the hub is close to 0 for every install, and one finished first-run step is exported as "complete".
+One week, with 3 to 5 people, on a version whose installer prints a `clock` line. In an older one the exported file has no activation time, the time shown by the hub is close to 0 for every install, and one finished first-run step is exported as "complete".
 
 Why this is yours: only you can invite people, watch the first install and ask for their files. Nerva sends nothing by itself.
 
@@ -762,11 +762,15 @@ Why this is yours: only you can invite people, watch the first install and ask f
    ```powershell
    .venv\Scripts\python.exe scripts\export_partner_feedback.py .\partner-packet
    ```
-   On Linux and macOS: `.venv/bin/python scripts/export_partner_feedback.py ./partner-packet`. If they set `JARVIS_HOME`, add `--data-root` with that folder. If the hub uses another port, add `--base-url`.
+   On Linux and macOS: `.venv/bin/python scripts/export_partner_feedback.py ./partner-packet`. If they set `JARVIS_HOME` for the hub, they set it here too, or add `--data-root` with that folder. If the hub uses another port, add `--base-url`.
 5. They read the Markdown file, then send you the JSON file if they agree. Written feedback is in it. Conversations are not.
-6. Keep the files outside the repository.
+6. Keep the files outside the repository, all in one folder, one file per install, and count them:
+   ```powershell
+   .venv\Scripts\python.exe scripts\partner_activation.py C:\path\to\partner-files
+   ```
+   It says how many had a first accepted action within 30 minutes and within 7 days, and the last first-run step of the others.
 
-It worked if `north_star` in each file is filled and contains `activation`. An empty `north_star` means that the hub did not answer at `http://127.0.0.1:8080`. An empty `onboarding` is not an error.
+It worked if `activation` in each file says `"measured": true`. If it says `false`, its `reason` says why, usually the wrong folder. An empty `north_star` means that the hub did not answer at `http://127.0.0.1:8080`. An `onboarding` in which every step is `not_started` is not an error.
 
 To undo: delete a person's files when they ask.
 

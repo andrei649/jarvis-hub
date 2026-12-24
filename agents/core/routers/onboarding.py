@@ -12,6 +12,7 @@ from agents.core.routers._deps import user_guard
 from pydantic import BaseModel, Field
 
 from agents.core.llm.local_model_inventory import get_local_model_inventory
+from agents.core.onboarding_steps import WIZARD_STEPS
 from agents.core.web_helpers import nocache_json
 from agents.core.app_state import get_orch
 
@@ -73,13 +74,7 @@ def note_indexed(summary: dict) -> None:
 
 
 # ── H23.20 first-run wizard + activation funnel ───────────────────────────────
-_WIZARD_STEPS = [
-    {"key": "intro", "title": "Welcome to Nerva"},
-    {"key": "model", "title": "Connect a model"},
-    {"key": "test_chat", "title": "Say hello"},
-    {"key": "autonomy", "title": "Set your autonomy budget"},
-    {"key": "product_posture", "title": "Choose product posture"},
-]
+_WIZARD_STEPS = WIZARD_STEPS
 _STEP_KEYS = {s["key"] for s in _WIZARD_STEPS}
 _CHAT_ROUTING_PROBE = "Hello Jarvis — first-run check."
 _CLOUD_ROUTE_PROVIDERS = {
@@ -642,7 +637,8 @@ class FunnelBody(BaseModel):
 @router.post("/api/onboarding/funnel", dependencies=[Depends(user_guard)])
 async def onboarding_funnel(body: FunnelBody):
     """Record one activation-funnel event (`funnel.<step>.<event>`) — first-party, local
-    (H23.20). Unknown steps are rejected so the funnel namespace stays bounded."""
+    (H23.20). The first-run screens send `start` when a step is opened and `complete` when
+    it is done; the partner export reads both (`onboarding_steps.progress`). Unknown steps are rejected so the funnel namespace stays bounded."""
     if body.step not in _STEP_KEYS:
         return nocache_json(
             {"error": f"unknown step '{body.step}'", "steps": sorted(_STEP_KEYS)},

@@ -377,6 +377,43 @@ def _state(record: Mapping[str, Any] | None, now: float | None, *,
     }
 
 
+def shareable(state: Mapping[str, Any]) -> dict[str, Any]:
+    """What a feedback file may say about the clock: durations and yes or no.
+
+    Built from an :func:`activation_state` answer field by field, so an id, a task or a date
+    is in it only if someone adds it here. A clock that cannot be used answers ``measured``
+    false and ``activated`` null: "nobody can tell" is not "never".
+    """
+    if state.get("installed") is not True or state.get("migration_required"):
+        why = ("the activation clock belongs to another install" if state.get("migration_required")
+               else "this install has no activation clock")
+        return {"measured": False, "activated": None, "seconds": None, "waiting_seconds": None,
+                "inferred_start": None, "reason": why}
+    return {"measured": True, "activated": bool(state.get("activated")), "seconds": state.get("seconds"),
+            "waiting_seconds": state.get("waiting_seconds"),
+            "inferred_start": bool(state.get("inferred_start")), "reason": None}
+
+
+def shareable_from(folder: str | Path, *, now: float | None = None) -> dict[str, Any]:
+    """:func:`shareable` for the clock in one data folder, reading only that folder.
+
+    :func:`activation_state` compares the clock with this process's own install and mints an
+    id when there is none; a reader of another folder must do neither."""
+    from agents.core.install_identity import ID_FILE
+    from agents.core.install_identity import _read as read_id
+
+    target = Path(folder) / _DEFAULT_FILE
+    record = _read(target)
+    if record is None and target.exists() and not _emptied(target):
+        return shareable({}) | {"reason": "the activation clock cannot be read"}
+    try:
+        own = read_id(Path(folder) / ID_FILE)
+    except (OSError, ValueError):
+        own = None
+    old = str((record or {}).get("install_id") or "")
+    return shareable(_state(record, now, migration_required=bool(own and old and own != old)))
+
+
 def activation_decision(activated: Mapping[str, Any]) -> str:
     """"accepted by owner" — who and how, in one readable phrase."""
     who = str(activated.get("decided_by") or "").strip() or "someone"
@@ -395,6 +432,8 @@ __all__ = [
     "mark_installed",
     "note_decision",
     "record_first_action",
+    "shareable",
+    "shareable_from",
     "start_at_install",
     "store_path",
 ]

@@ -64,3 +64,10 @@ def test_unknown_step_rejected(client):
     assert "steps" in resp.json()
     # NB: the funnel/wizard routes carry user_guard; that they're guarded is pinned by the
     # route-auth matrix snapshot (env-independent), not asserted at runtime here.
+
+
+def test_an_opened_step_is_recorded_and_is_not_a_finished_one(client):
+    said = client.post("/api/onboarding/funnel", json={"step": "model", "event": "start"})
+    assert said.json()["recorded"] == "funnel.model.start"
+    assert client.get("/api/onboarding/wizard").json()["completed"] == []
+    assert analytics_store.event_counts(days=1) == {"funnel.model.start": 1}
