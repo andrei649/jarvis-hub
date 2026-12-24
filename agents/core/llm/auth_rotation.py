@@ -62,7 +62,8 @@ _AFFINITY_REFRESH = 3600.0
 #: A shorter value than this shows none of its characters: four of them would be most of it.
 _HINT_MIN_LENGTH = 12
 
-_REASONS = {401: "rejected", 402: "billing", 403: "forbidden", 429: "rate_limit"}
+#: A 400 is reported only when the provider says in it that the key is bad (``key_pools.refusal_of``).
+_REASONS = {400: "rejected", 401: "rejected", 402: "billing", 403: "forbidden", 429: "rate_limit"}
 REMEDIES = {
     "rejected": "the provider does not accept this key: replace it, or remove it from the pool",
     "billing": "the account is out of credit: add credit, then clear the rest to use the key again now",
@@ -136,6 +137,7 @@ class AuthProfilePool:
         self._max = max_cooldown
         self._clock = clock
         self._ledger = ledger
+        self._successor: Optional["AuthProfilePool"] = None    # the pool that replaced this one
         self._active = 0
         self._last = -1                       # round_robin: the key handed out last
         # conversation → (profile id, when the ledger last heard of it, None for never here)
@@ -291,6 +293,7 @@ class AuthProfilePool:
         if previous is None or previous is self:
             return self
         with previous._lock:
+            previous._successor = self
             old = {p.id: p for p in previous._profiles}
             affinity = list(previous._affinity.items())
             active = previous._profiles[previous._active].id if previous._profiles else None
@@ -378,7 +381,10 @@ class AuthProfilePool:
             if self._ledger is not None:
                 self._ledger.save(self.provider, p.key_id, seconds=p.cooldown_until - now,
                                   failures=p.failures, reason=p.reason, status=p.last_status)
-            return self.rotate()
+            following, successor = self.rotate(), self._successor
+        if successor is not None:         # refused on an adapter that was replaced meanwhile
+            successor.report_failure(p.id, cooldown=cooldown, status=status)
+        return following
 
     def report_success(self, key: Optional[str] = None) -> None:
         """Reset a profile's failure state after a good response."""

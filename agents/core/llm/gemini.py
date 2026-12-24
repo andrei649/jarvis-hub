@@ -323,7 +323,7 @@ class GeminiBackend(AdmittedClientMixin, LLMBackend):
             try:
                 response.raise_for_status()
             except httpx.HTTPStatusError as exc:
-                if binding.cache_name and exc.response.status_code in {400, 404}:
+                if self._cache_rejected(binding, exc.response):
                     raise CachedContentRejected(exc.response.status_code) from None
                 raise
             data = response.json()
@@ -332,6 +332,14 @@ class GeminiBackend(AdmittedClientMixin, LLMBackend):
             text = self._finalize_cloud(self._extract_text(data), self._finish_reason(data), model)
             report_text_usage(gemini_usage(data))
             return text
+
+    @staticmethod
+    def _cache_rejected(binding: GeminiRequestBinding, response: httpx.Response) -> bool:
+        """Whether a 400 or 404 may be about the cache, so that the request is worth another try
+        without it: not when it says that the key is bad."""
+        from .key_pools import refused
+
+        return bool(binding.cache_name) and response.status_code in {400, 404} and not refused(response)
 
     async def _request_with_cache_retry(
         self,
@@ -565,7 +573,7 @@ class GeminiBackend(AdmittedClientMixin, LLMBackend):
                 try:
                     response.raise_for_status()
                 except httpx.HTTPStatusError as exc:
-                    if binding.cache_name and exc.response.status_code in {400, 404}:
+                    if self._cache_rejected(binding, exc.response):
                         raise CachedContentRejected(exc.response.status_code) from None
                     raise
                 async for line in response.aiter_lines():

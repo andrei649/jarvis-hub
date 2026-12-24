@@ -149,7 +149,7 @@ def _is_a_page(response: httpx.Response) -> bool:
     return response.content.lstrip()[:1] == b"<"
 
 
-def _names_a_bad_key(response: httpx.Response) -> bool:
+def names_a_bad_key(response: httpx.Response) -> bool:
     """A 400 whose body says the key is bad (read here, never returned): Gemini's ErrorInfo
     reasons, xAI's sentence, the OpenAI-shaped code."""
     try:
@@ -171,7 +171,7 @@ def status_verdict(response: httpx.Response) -> str:
     status = response.status_code
     if 200 <= status < 300:
         return "no_listing" if _is_a_page(response) else "ok"
-    if status == 400 and _names_a_bad_key(response):
+    if status == 400 and names_a_bad_key(response):
         return "auth_failed"
     if may_not_list(status, response.content):
         return "listing_denied"
@@ -211,5 +211,5 @@ def needs_a_key(response: httpx.Response) -> bool:
     return any(word in text for word in ("api key", "api_key", "apikey", "authorization", "credential"))
 
 
-__all__ = ["KeyCheck", "MODEL_CHECKS", "SERVICE_CHECKS", "may_not_list", "needs_a_key", "sendable", "status_verdict",
-           "verdict_of"]
+__all__ = ["KeyCheck", "MODEL_CHECKS", "SERVICE_CHECKS", "may_not_list", "names_a_bad_key", "needs_a_key", "sendable",
+           "status_verdict", "verdict_of"]

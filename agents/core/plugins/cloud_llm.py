@@ -25,6 +25,10 @@ logger = logging.getLogger("jarvis.plugins.cloud_llm")
 APPROVED_AGENTS = ["jarvis", "athena", "stark", "vision", "veronica"]
 
 
+class ProviderRefused(httpx.HTTPStatusError):
+    """The provider refused the message, or every key it could be sent with."""
+
+
 class CloudLLMPlugin:
     def __init__(self, anthropic_key: str = "", openai_key: str = "", gemini_key: str = "", *,
                  key_for=None):
@@ -51,7 +55,7 @@ class CloudLLMPlugin:
 
     async def _post(self, provider: str, url: str, header, payload: dict):
         """Send one request, and again with the pool's next usable key when the provider refuses
-        this one (401, 402, 403, 429; the client rests it), until none is left. A message
+        this one (``key_pools.refused``; the client rests it), until none is left. A message
         refused for what it says is not sent again."""
         key, tried = self._key(provider), []
         while True:
@@ -63,10 +67,15 @@ class CloudLLMPlugin:
                 return resp
             key = following
 
-    def _final_refusal(self, resp) -> bool:
-        """Whether the provider refused every key there was to ask: then the answer leaves the
-        call as it is, because an exception would send the request again to the same keys."""
-        return self._key_for is not None and bool(refused(resp))
+    def _check(self, resp) -> None:
+        """Raise for a failed answer; as :class:`ProviderRefused` when the provider refused every
+        key there was to ask, so that the request is not sent again to the same keys."""
+        try:
+            resp.raise_for_status()
+        except httpx.HTTPStatusError as exc:
+            if self._key_for is None or not refused(resp):
+                raise
+            raise ProviderRefused(str(exc), request=exc.request, response=exc.response) from None
 
     async def generate(self, prompt: str, system: str = "",
                        model: str = "", agent_id: str = "",
@@ -79,18 +88,15 @@ class CloudLLMPlugin:
         try:
             prefer = self._prefer
             if prefer == "anthropic":
-                answer = await self._call_anthropic(
+                return await self._call_anthropic(
                     prompt, system, model or DEFAULT_CLAUDE_MODEL, max_tokens
                 )
             elif prefer == "openai":
-                answer = await self._call_openai(prompt, system, model or DEFAULT_OPENAI_MODEL, max_tokens)
+                return await self._call_openai(prompt, system, model or DEFAULT_OPENAI_MODEL, max_tokens)
             elif prefer == "gemini":
-                answer = await self._call_gemini(prompt, system, model or DEFAULT_GEMINI_FLASH_MODEL, max_tokens)
+                return await self._call_gemini(prompt, system, model or DEFAULT_GEMINI_FLASH_MODEL, max_tokens)
             else:
                 return "[Cloud LLM unavailable: no API key configured]"
-            if isinstance(answer, httpx.Response):
-                answer.raise_for_status()
-            return answer
         except Exception as exc:
             provider = prefer or "cloud"
             log_provider_failure(
@@ -105,6 +111,7 @@ class CloudLLMPlugin:
             return "[Cloud LLM error: provider request failed]"
 
     @resilient_call(
+        final=(ProviderRefused,),
         max_retries=2,
         # None: let the 120s httpx read/total timeout (above) govern — a 30s
         # asyncio.wait_for would clip a legitimate slow cloud-LLM response.
@@ -117,7 +124,7 @@ class CloudLLMPlugin:
         metrics_backend="anthropic",
     )
     async def _call_anthropic(self, prompt: str, system: str,
-                              model: str, max_tokens: int) -> str | httpx.Response:
+                              model: str, max_tokens: int) -> str:
         resp = await self._post(
             "anthropic", "https://api.anthropic.com/v1/messages",
             lambda key: {"x-api-key": key, "anthropic-version": "2023-06-01"},
@@ -128,13 +135,12 @@ class CloudLLMPlugin:
                 "messages": [{"role": "user", "content": prompt}],
             },
         )
-        if self._final_refusal(resp):
-            return resp
-        resp.raise_for_status()
+        self._check(resp)
         data = resp.json()
         return data["content"][0]["text"]
 
     @resilient_call(
+        final=(ProviderRefused,),
         max_retries=2,
         # None: let the 120s httpx read/total timeout (above) govern — a 30s
         # asyncio.wait_for would clip a legitimate slow cloud-LLM response.
@@ -147,7 +153,7 @@ class CloudLLMPlugin:
         metrics_backend="gemini",
     )
     async def _call_gemini(self, prompt: str, system: str,
-                            model: str, max_tokens: int) -> str | httpx.Response:
+                            model: str, max_tokens: int) -> str:
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
         payload = {
             "contents": [{"role": "user", "parts": [{"text": prompt}]}],
@@ -157,9 +163,7 @@ class CloudLLMPlugin:
         if not payload["systemInstruction"]:
             del payload["systemInstruction"]
         resp = await self._post("gemini", url, lambda key: {"x-goog-api-key": key}, payload)
-        if self._final_refusal(resp):
-            return resp
-        resp.raise_for_status()
+        self._check(resp)
         data = resp.json()
         candidates = data.get("candidates", [])
         if candidates:
@@ -168,6 +172,7 @@ class CloudLLMPlugin:
         return ""
 
     @resilient_call(
+        final=(ProviderRefused,),
         max_retries=2,
         # None: let the 120s httpx read/total timeout (above) govern — a 30s
         # asyncio.wait_for would clip a legitimate slow cloud-LLM response.
@@ -180,7 +185,7 @@ class CloudLLMPlugin:
         metrics_backend="openai",
     )
     async def _call_openai(self, prompt: str, system: str,
-                           model: str, max_tokens: int) -> str | httpx.Response:
+                           model: str, max_tokens: int) -> str:
         resp = await self._post(
             "openai", "https://api.openai.com/v1/chat/completions",
             lambda key: {"Authorization": f"Bearer {key}"},
@@ -193,9 +198,7 @@ class CloudLLMPlugin:
                 "max_tokens": max_tokens,
             },
         )
-        if self._final_refusal(resp):
-            return resp
-        resp.raise_for_status()
+        self._check(resp)
         data = resp.json()
         return data["choices"][0]["message"]["content"]
 

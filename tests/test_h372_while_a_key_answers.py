@@ -332,13 +332,13 @@ def test_a_call_under_way_outlives_every_change_of_the_stored_keys(world, use): 
 ALL = ("openrouter", "anthropic", "gemini", "deepinfra", "openai-responses", "xai")
 
 
-def _refusing(world, body, *, only=None):  # noqa: F811
-    """The provider answers 403 with *body*, to every key or to one."""
+def _refusing(world, body, *, only=None, status=403):  # noqa: F811
+    """The provider answers *status* with *body*, to every key or to one."""
     plain = world.wire.answer
 
     def answer(request):
         got = plain(request)
-        return httpx.Response(403, json=body, request=request) if only in (None, world.wire.keys[-1]) else got
+        return httpx.Response(status, json=body, request=request) if only in (None, world.wire.keys[-1]) else got
 
     world.wire.answer = answer
     return lambda: setattr(world.wire, "answer", plain)
@@ -383,10 +383,13 @@ def test_an_image_the_provider_refuses_for_its_content_moves_no_chat(world):  # 
         undo()
         world.wire.sent.clear()
         assert world.ask("openrouter", session="conv") == "hi" and world.wire.keys == [keys[0]]
-    undo = _refusing(world, {"error": {"code": 403, "message": "Key limit exceeded (total limit)"}})
-    assert _look(world)[0] == 502
-    undo()
-    assert world.pool("openrouter")["healthy"] == 1      # that one is about the key
+    for status, body in ((403, {"error": {"code": 403, "message": "Key limit exceeded (total limit)"}}),
+                         (400, {"error": {"code": "invalid_api_key", "message": "Incorrect API key"}})):
+        undo = _refusing(world, body, status=status)
+        assert _look(world)[0] == 502
+        undo()
+        assert world.pool("openrouter")["healthy"] == 1, status      # these are about the key
+        world.ok("POST", "/openrouter/reset", {})
 
 
 WORDS = (
@@ -445,6 +448,81 @@ def test_reading_a_403_is_bounded_and_leaves_the_body_whole(monkeypatch):
     asyncio.run(run())
 
 
+# ── a bad key that the provider answers with a 400 ────────────────────────────────
+
+
+GEMINI_BAD_KEY = {"error": {"code": 400, "message": "API key not valid. Please pass a valid API key.",
+                            "status": "INVALID_ARGUMENT", "details": [{
+                                "@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": "API_KEY_INVALID",
+                                "domain": "googleapis.com"}]}}
+XAI_BAD_KEY = {"code": "Client specified an invalid argument",
+               "error": "Incorrect API key provided: sk***7d. You can obtain an API key from https://console.x.ai."}
+BAD_REQUEST = {"error": {"code": 400, "message": "Invalid value: the API key field is not known", "details": []}}
+
+
+def test_a_revoked_key_that_gets_a_400_rests_and_the_next_one_answers(world):  # noqa: F811
+    """Gemini and xAI refuse a wrong, expired or revoked key with 400, not 401."""
+    from agents.core.llm.auth_rotation import AuthLease
+    from agents.core.llm.gemini_context import GeminiRequestBinding
+
+    for provider, body in (("gemini", GEMINI_BAD_KEY), ("xai", XAI_BAD_KEY)):
+        if provider == "xai":
+            world.choose(provider)
+        world.start()
+        extra = {"acknowledge_training": True} if provider == "gemini" else {}
+        one, two = keys = [key(name, provider) for name in ("first", "second")]
+        ids = [world.add(provider, value, **extra) for value in keys]
+        for how in ("generate", "stream", "tool_turn"):
+            world.wire.sent.clear()
+            undo = _refusing(world, body, only=one, status=400)
+            assert world.ask(provider, how=how) == "hi" and world.wire.keys == [one, two], (provider, how)
+            row = next(r for r in world.pool(provider)["profiles"] if r["key_id"] == ids[0])
+            assert (row["state"], row["reason"], row["last_status"]) == ("resting", "rejected", 400)
+            assert world.ask(provider, how=how) == "hi" and world.wire.keys == [one, two, two]
+            undo()
+            world.ok("POST", f"/{provider}/reset", {})
+            world.wire.sent.clear()
+            undo = _refusing(world, BAD_REQUEST, status=400)            # the message is wrong, not the key
+            world.ask(provider, how=how)
+            undo()
+            assert world.wire.keys == [one] and world.pool(provider)["healthy"] == 2, (provider, how)
+        if provider == "gemini":                 # with a context cache: not asked again without it
+            backend = world.backend(provider)
+            binding = GeminiRequestBinding(lease=AuthLease(f"gemini-{ids[0]}", one), session_id="s",
+                                           cache_name="cachedContents/one")
+            world.wire.sent.clear()
+            undo = _refusing(world, body, only=one, status=400)
+            with backend.request_scope(binding):
+                assert asyncio.run(backend.generate(MODELS[provider], "hello")) == "hi"
+            undo()
+            assert world.wire.keys == [one, two]
+
+
+def test_a_refusal_that_arrives_after_the_pool_was_replaced_is_not_lost(world):  # noqa: F811
+    """The owner adds a key while a message is under way, and then its key is refused."""
+    world.choose("openrouter")
+    world.start()
+    one, two = keys = [key(name) for name in ("first", "second")]
+    for value in keys:
+        world.add("openrouter", value)
+    plain, left = world.wire.answer, [1]
+    router = world.orch.llm_router
+    world.wire.fail = {one: 402}
+
+    async def send(_self, request):
+        await request.aread()
+        if left:
+            left.pop()
+            await router.detect()
+        return plain(request)
+
+    world.patch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", send)
+    assert world.ask("openrouter", session="conv") == "hi" and world.wire.keys == [one, two]
+    assert world.pool("openrouter")["profiles"][0]["reason"] == "billing"
+    world.wire.sent.clear()
+    assert world.ask("openrouter", session="conv") == "hi" and world.wire.keys == [two]
+
+
 # ── a key that rests is not asked again ──────────────────────────────────────────
 
 
@@ -481,6 +559,7 @@ def test_a_message_no_provider_has_seen_still_gets_its_one_try(world):  # noqa: 
 
 
 def test_the_cloud_llm_plugin_stops_when_no_usable_key_is_left(world):  # noqa: F811
+    from agents.core import resilience
     from agents.core.http_client import PluginHTTPClient
     from agents.core.plugins.cloud_llm import CloudLLMPlugin
 
@@ -493,22 +572,31 @@ def test_the_cloud_llm_plugin_stops_when_no_usable_key_is_left(world):  # noqa: 
     async def once():
         await plugin.generate("hello", agent_id="jarvis")
 
+    noted = []
+    world.patch.setattr(resilience, "get_metrics", lambda: SimpleNamespace(
+        record_success=lambda *_a: noted.append("success"), record_failure=lambda *_a: noted.append("failure")))
     world.wire.fail = {two: 402}
     asyncio.run(once())
-    assert world.wire.keys == [two]
+    assert world.wire.keys == [two] and noted == ["failure"]
     world.wire.sent.clear()
     asyncio.run(once())                                  # both rest: the first is the last resort, once
     assert len(world.wire.keys) == 1
     world.wire.fail, plain = {}, world.wire.answer
     world.ok("POST", "/anthropic/reset", {})
     world.wire.sent.clear()
-    undo = _refusing(world, FLAGGED)
+    undo = _refusing(world, FLAGGED)                     # one message refused, then one key called bad
     plugin.client = PluginHTTPClient("cloud-llm", resolver=lambda *a, **k: (["93.184.216.34"], None),
                                      transport_factory=lambda _t: httpx.MockTransport(world.wire.answer))
     asyncio.run(once())
     undo()
     assert world.wire.answer == plain and world.wire.keys == [one]
     assert world.pool("anthropic")["healthy"] == 2
+    undo = _refusing(world, GEMINI_BAD_KEY, only=one, status=400)
+    plugin.client = PluginHTTPClient("cloud-llm", resolver=lambda *a, **k: (["93.184.216.34"], None),
+                                     transport_factory=lambda _t: httpx.MockTransport(world.wire.answer))
+    asyncio.run(once())
+    undo()
+    assert world.wire.keys == [one, one, two] and world.pool("anthropic")["healthy"] == 1
     asyncio.run(plugin.close())
 
 

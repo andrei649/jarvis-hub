@@ -23,7 +23,8 @@ it before, to every account of the pool (:func:`every_account`): which key is re
 at any moment and decides nothing about where the owner's data goes.
 
 A 403 says that something is not allowed, not always that the key is not: :func:`refused` tells
-a refused key from a refused message and from a model one account may not use.
+a refused key from a refused message and from a model one account may not use. It also knows the
+400 with which Gemini and xAI answer a wrong or revoked key from the 400 of a bad request.
 
 What is written about a key the environment supplies is only that digest: its value stays
 where the owner put it and is never copied into the hub's store. The list of removed keys
@@ -726,7 +727,7 @@ _REFUSED_MODEL = re.compile(
     r"model_not_(?:found|allowed|available)"
     r"|\b(?:access|permission|permitted|allowed|entitled)\b[^.\n]{0,60}?\bmodels?\b"
     r"|\bmodel\b[^\n]{0,120}?\bnot (?:available|allowed|enabled|permitted|accessible)\b", re.I)
-_REFUSAL_BYTES = 16 * 1024       #: how much of a 403 is read for its words
+_REFUSAL_BYTES = 16 * 1024       #: how much of a 403 or a 400 is read for its words
 _REFUSAL_SECONDS = 5.0           #: and for how long
 _REFUSAL = "nerva.refusal"
 
@@ -774,21 +775,26 @@ async def _first_part(response: httpx.Response) -> str:
 
 
 async def read_refusal(response: httpx.Response) -> None:
-    """A response hook: note what a 403 refused, for :func:`refused`."""
-    if response.status_code != 403:
+    """A response hook: note what a 403 or a 400 refused, for :func:`refused`."""
+    if response.status_code not in (400, 403):
         return
     try:
         text = await _first_part(response)
     except httpx.HTTPError:                   # its reader meets the same failure
         return
-    response.extensions[_REFUSAL] = refusal_of(403, text)
+    response.extensions[_REFUSAL] = refusal_of(response.status_code, text)
 
 
 def refusal_of(status: int | None, text: str = "") -> str:
     """What a provider refused with *status* and *text*: ``"key"`` (it rests, and the next one
     may be asked), ``"model"`` (this account may not use the model: another may, and the key is
     as good as before for anything else), ``"request"`` (the message itself, whoever sends it),
-    or ``""`` for a failure that is no refusal at all."""
+    or ``""`` for a failure that is no refusal at all. Gemini and xAI answer a wrong, expired or
+    revoked key with a 400 that says so; any other 400 is about the request."""
+    if status == 400:
+        from .key_checks import names_a_bad_key
+
+        return "key" if names_a_bad_key(httpx.Response(400, text=text)) else ""
     if status is None or not is_rotatable_status(status):
         return ""
     if status == 403 and _REFUSED_CONTENT.search(text):
@@ -860,10 +866,10 @@ class PoolAuth(httpx.Auth):
 
     The client's own hooks (data handling, destination pin, 429 guard, egress ledger) run for
     every send, as each is a physical request of its own. Only a refusal of the *key* (401,
-    402, 403, 429) moves on; an outage, a timeout or a rejected request never leaves for a
-    second account, nor does a message the provider refused for what it says. ``pinned`` keeps
-    the request on its account: it carries state only that account can read. ``on_key`` is told
-    the header before each send."""
+    402, 403, 429, or a 400 that names it) moves on; an outage, a timeout or a rejected request
+    never leaves for a second account, nor does a message the provider refused for what it says.
+    ``pinned`` keeps the request on its account: it carries state only that account can read.
+    ``on_key`` is told the header before each send."""
 
     requires_request_body = True
 
