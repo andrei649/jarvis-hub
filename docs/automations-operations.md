@@ -141,23 +141,31 @@ instant. Compare pending times before accepting.
 
 Ask for a change by exact job name or ID. For example, try “Move Lunch to
 13:00 every weekday and change its reminder to Take a walk” or
-„Propune să pui în pauză sarcina Pauză de prânz.” If names repeat, copy
-the ID shown beside the job in **Scheduled jobs**.
+„Propune să pui în pauză sarcina Pauză de prânz.” You can also ask for a
+paused job to be resumed, for one run now, or for a job to be removed. If names
+repeat, copy the ID shown beside the job in **Scheduled jobs**. The agent
+cannot list your jobs: the names and IDs stay on that screen until you type one.
 
 Open **Options → Scheduled jobs** and refresh the proposals. Compare the
 current and proposed instructions, time, time zone and result destination.
-Choose **Apply changes** or **Pause** and confirm. **Dismiss** leaves the job
-as it was. A model reply alone cannot approve a suggestion. The change tool
+Choose **Apply changes**, **Pause**, **Resume**, **Run now** or **Remove** and
+confirm. **Dismiss** leaves the job as it was. A model reply alone cannot approve a suggestion. The change tool
 returns a reference to the model. The saved configuration stays in owner review.
 
 - An edit can change the name, schedule, reminder text or agent prompt. It keeps
   the executing agent, delivery and other options. A paused job stays paused.
-  Use the job editor for attachment changes, a new destination or resuming.
+  Use the job editor for attachment changes or a new destination.
 - Check **Result delivery** even if you never selected a destination. Existing
   text jobs can default to Telegram. Expand the details to inspect other
   settings. Models, tools and scripts may use the network independently.
 - Pausing removes automatic starts. Work already running and queued manual
   requests can still finish and deliver. Editing can also affect queued work.
+- **Resume** restarts automatic starts on the saved schedule and sets the failure
+  count to zero. It is refused for a job that has no attempts left.
+- **Run now** starts one run and sends its result where the job says. The schedule
+  does not change. Confirming the same suggestion again never starts a second run.
+  Nothing is queued in safe mode.
+- **Remove** deletes the job with its saved results and notes. This cannot be undone.
 - If the reviewed settings changed, dismiss the stale suggestion and request
   another. If confirmation was lost, refresh first. Repeating the same decision
   cannot overwrite a later edit or pause a resumed job. Deleting a job removes
@@ -172,7 +180,10 @@ For H319, a simulated local model used the real Chat tool to propose creation,
 an edit and a pause. The browser trial exercised duplicate confirmation,
 dismissal and refusal of a stale pause. Separate runner tests checked a changed
 trigger, one delivery through a fake Telegram adapter and removal of the trigger
-on pause. A named test agent received the revised prompt and its local result
+on pause. The [action tests](../tests/test_h319_chat_schedule_actions.py) ask for a
+run, a resume and a removal through the same tool, restart the hub between the
+request and the decision, and check one Telegram delivery for one approved run.
+A named test agent received the revised prompt and its local result
 appeared unread. These tests use disposable profiles. Verify a real model's
 tool selection and your own delivery destination before moving recurring work.
 

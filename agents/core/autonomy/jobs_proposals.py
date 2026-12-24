@@ -15,6 +15,8 @@ from .jobs import (
 from .jobs_guard import guard_job
 
 MAX_PENDING = 32
+#: What the chat may ask for on an existing job. Each waits for the owner's decision.
+CHANGES = ("edit", "pause", "resume", "remove", "run")
 
 
 class ProposalConflict(ValueError):
@@ -96,11 +98,11 @@ class JobProposals:
     def propose_change(self, operation, target, changes, *, agent):
         if not isinstance(target, str) or not target.strip():
             raise ProposalConflict("Provide the exact job name or ID from Scheduled jobs.")
-        if operation not in ("edit", "pause") or not isinstance(changes, dict):
-            raise ProposalConflict("Choose edit or pause.")
+        if operation not in CHANGES or not isinstance(changes, dict):
+            raise ProposalConflict("Choose edit, pause, resume, remove or run.")
         if (bool(changes) != (operation == "edit") or changes.keys() - {"name", "schedule_text", "message", "prompt"}
                 or any(not isinstance(v, str) or not v.strip() for v in changes.values())):
-            raise ProposalConflict("Provide text changes for edit only. Leave changes empty for pause.")
+            raise ProposalConflict("Provide text changes for edit only. Leave changes empty for every other operation.")
         target = target.strip()
         job = self.store.get(target)
         if job is None:
@@ -110,6 +112,11 @@ class JobProposals:
             job = matches[0]
         if operation == "pause" and job.paused_reason:
             raise ProposalConflict("Already paused. Check Scheduled jobs.")
+        if operation == "resume":
+            if job.enabled and not job.paused_reason:
+                raise ProposalConflict("Not paused. Check Scheduled jobs.")
+            if not job.has_attempt:
+                raise ProposalConflict("It has no attempts left. Suggest a new time instead.")
         name = " ".join(changes.get("name", job.name).split())
         schedule = changes.get("schedule_text", job.schedule_text).strip()
         if len(name) > MAX_NAME or ("schedule_text" in changes and len(schedule) > 200):
@@ -156,7 +163,7 @@ class JobProposals:
                 raise ValueError("review pending proposals in Scheduled jobs before suggesting another")
             proposal_id, created = secrets.token_hex(16), utc_now()
             # Older versions accept only hex creation IDs. Never let a downgrade
-            # mistake an edit or pause for a request to create a second job.
+            # mistake a change for a request to create a second job.
             if "job_id" in details:
                 proposal_id = "change-" + proposal_id
             s._conn.execute("INSERT INTO job_proposals (id,profile,details,created_at) VALUES (?,?,?,?)",
@@ -174,16 +181,24 @@ class JobProposals:
         self.store._conn.execute("INSERT INTO job_change_receipts VALUES (?, ?, ?, ?, 0)",
                                  (self.store.profile, proposal["id"], current.id, proposal["operation"]))
 
-    def pause(self, proposal):
-        s = self.store
+    def _decide(self, proposal):
+        """Consume the reviewed decision and write what it changes, in one transaction."""
+        s, operation = self.store, proposal["operation"]
         with s._lock, s._conn:
             s._conn.execute("BEGIN IMMEDIATE")
             current = s._get_locked(proposal["job_id"])
             if current is None:
                 raise ProposalConflict("The job was deleted.")
             self.claim_change_locked(proposal, current, current.cron)
-            s._conn.execute("UPDATE jobs SET paused_reason=?, updated_at=? WHERE id=?",
-                            ("paused by the owner", utc_now(), current.id))
+            if operation == "pause":
+                s._conn.execute("UPDATE jobs SET paused_reason=?, updated_at=? WHERE id=?",
+                                ("paused by the owner", utc_now(), current.id))
+            elif operation == "resume":
+                s._conn.execute("UPDATE jobs SET paused_reason=NULL, consecutive_failures=0, enabled=1, "
+                                "updated_at=? WHERE id=?", (utc_now(), current.id))
+            elif operation == "remove":
+                s.delete_locked(current.id)
+                return None
             return s._get_locked(current.id)
 
     def apply_change(self, runner, proposal_id, operation):
@@ -194,12 +209,18 @@ class JobProposals:
             if replay is None:
                 raise KeyError(proposal_id)
             return replay
-        if operation not in {"pause", "edit"} or proposal.get("operation") != operation:
+        if operation not in CHANGES or proposal.get("operation") != operation:
             raise ProposalConflict("Review the requested operation again.")
+        if operation == "run":
+            from .. import safe_mode
+
+            if safe_mode.enabled():
+                # As POST /api/jobs/{id}/run: queued now, it would run unasked on the next start.
+                raise ProposalConflict("Jobs do not run in safe mode. Restart the hub without it first.")
         try:
-            if operation == "pause":
-                job = self.pause(proposal)
-                runner._after_pause(job.id)
+            if operation != "edit":
+                job = self._decide(proposal)
+                runner.after_change(operation, proposal["job_id"], job, key=proposal_id)
             else:
                 before = proposal["before"]
                 fields = {k: proposal[k] for k in ("name", "action") if proposal[k] != before[k]}
@@ -230,8 +251,12 @@ class JobProposals:
             if row["operation"] != operation:
                 raise ProposalConflict("This decision was for a different operation.")
             job = s._get_locked(row["job_id"])
+        if operation == "remove" and job is None and row["complete"]:
+            return None, operation, True
         if job is None:
             raise ProposalConflict("The job was deleted after this decision.")
+        if not row["complete"] and operation == "run":
+            raise ProposalConflict("The run was not confirmed. Check the job's attempts before asking for another.")
         if not row["complete"]:
             raise ProposalConflict("The change was saved but scheduler setup is unconfirmed. Inspect Scheduled jobs.")
         return job, row["operation"], True

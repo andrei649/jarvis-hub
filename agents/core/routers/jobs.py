@@ -117,7 +117,10 @@ async def jobs_list():
     # Older clients label every item in proposals as a new, local-only job.
     return shown_json({"jobs": [_job_view(runner, job) for job in runner.store.list()], "scheduler": runner.snapshot(),
                          "requests": requests, "proposals": [p for p in pending if "operation" not in p],
-                         "change_proposals": [p for p in pending if "operation" in p],
+                         "change_proposals": [p for p in pending if p.get("operation") in ("edit", "pause")],
+                         # A page loaded before these existed would show them as a new job to accept.
+                         "operation_proposals": [p for p in pending
+                                                 if p.get("operation") not in (None, "edit", "pause")],
                          "unread_inbox_count": runner.store.outputs.unread_count()})
 
 
@@ -220,7 +223,7 @@ async def jobs_create(body: JobCreateBody, request: Request):
 class ProposalDecision(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    decision: Literal["accept", "dismiss", "edit", "pause"]
+    decision: Literal["accept", "dismiss", "edit", "pause", "resume", "remove", "run"]
 
 
 @router.post("/api/jobs/proposals/{proposal_id}", dependencies=[Depends(admin_guard)])
@@ -240,8 +243,9 @@ async def decide_job_proposal(proposal_id: str, body: ProposalDecision):
             return _created(runner, *runner.accept_proposal(proposal_id))
         else:
             job, operation, replayed = runner.apply_change(proposal_id, body.decision)
+            # A removed job has no view left; its id says which one the decision was about.
             return shown_json({"ok": True, "operation": operation, "replayed": replayed,
-                                 "job": _job_view(runner, job)})
+                                 "job": _job_view(runner, job) if job is not None else None})
     except JobCreateReplay as exc:
         return _replay_creation(runner, exc.receipt, proposal_id)
     except ProposalConflict as exc:

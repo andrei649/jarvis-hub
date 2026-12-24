@@ -1461,23 +1461,27 @@ class JobStore:
         with self._lock:
             try:
                 self._conn.execute("BEGIN IMMEDIATE")
-                # A historical run and incident remain inspectable after configuration removal.
-                cursor = self._conn.execute("DELETE FROM jobs WHERE id = ?", (str(job_id),))
-                # Pending reviews contain a copy of the old configuration.
-                self._conn.execute("DELETE FROM job_proposals WHERE json_extract(details, '$.job_id')=?",
-                                   (str(job_id),))
-                self._conn.execute("DELETE FROM job_latest_outputs WHERE job_id = ?", (str(job_id),))
-                self._conn.execute("DELETE FROM job_run_inbox WHERE job_id = ?", (str(job_id),))
-                self._conn.execute("DELETE FROM job_notepad_kv WHERE job_id = ?", (str(job_id),))
-                self.deliveries.delete_locked(self._conn, str(job_id))
-                self._conn.execute("DELETE FROM job_held WHERE job_id = ?", (str(job_id),))
-                self._conn.execute("DELETE FROM job_ticks WHERE job_id = ?", (str(job_id),))
-                self._conn.execute("DELETE FROM job_catch_ups WHERE job_id = ?", (str(job_id),))
-                self._prune_run_history_locked(self._conn, str(job_id))
+                removed = self.delete_locked(str(job_id))
                 self._conn.commit()
             except BaseException:
                 self._conn.rollback()
                 raise
+        return removed
+
+    def delete_locked(self, job_id: str) -> bool:
+        """Remove the job inside the caller's transaction."""
+        # A historical run and incident remain inspectable after configuration removal.
+        cursor = self._conn.execute("DELETE FROM jobs WHERE id = ?", (job_id,))
+        # Pending reviews contain a copy of the old configuration.
+        self._conn.execute("DELETE FROM job_proposals WHERE json_extract(details, '$.job_id')=?", (job_id,))
+        self._conn.execute("DELETE FROM job_latest_outputs WHERE job_id = ?", (job_id,))
+        self._conn.execute("DELETE FROM job_run_inbox WHERE job_id = ?", (job_id,))
+        self._conn.execute("DELETE FROM job_notepad_kv WHERE job_id = ?", (job_id,))
+        self.deliveries.delete_locked(self._conn, job_id)
+        self._conn.execute("DELETE FROM job_held WHERE job_id = ?", (job_id,))
+        self._conn.execute("DELETE FROM job_ticks WHERE job_id = ?", (job_id,))
+        self._conn.execute("DELETE FROM job_catch_ups WHERE job_id = ?", (job_id,))
+        self._prune_run_history_locked(self._conn, job_id)
         return cursor.rowcount > 0
 
     @staticmethod
@@ -2194,6 +2198,20 @@ class JobRunner:
 
     def apply_change(self, proposal_id: str, operation: str):
         return self.store.proposals.apply_change(self, proposal_id, operation)
+
+    def after_change(self, operation: str, job_id: str, job: Job | None, *, key: str) -> None:
+        """Make the scheduler agree with a reviewed change that was just written; *key* is the
+        decision's own id, so one decision queues one run."""
+        if operation == "pause":
+            self._after_pause(job_id)
+        elif operation == "resume":
+            self.store.incidents.rearm(job_id)      # as :meth:`JobStore.resume` does
+            self.register(job)
+        elif operation == "remove":
+            self.unregister(job_id)
+            self.media.remove(job_id)
+        elif operation == "run":
+            self.request_run(job_id, idempotency_key=key)
 
     def _scheduled_agent(self, action):
         agent = str(action.get("agent") or "jarvis")

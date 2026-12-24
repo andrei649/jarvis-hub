@@ -235,6 +235,36 @@ describe('JobsPanel', () => {
     } finally { confirm.mockRestore(); document.documentElement.lang = previousLang; }
   });
 
+  it.each([
+    ['resume', 'Resume stand-up', 'Automatic starts resume', 'Resumed', JOB],
+    ['remove', 'Remove stand-up', 'This cannot be undone', 'Removed', null],
+    ['run', 'Run now stand-up', 'Runs once now', 'Run requested for', JOB],
+  ])('says what a proposed %s does, asks once more and reports the outcome', async (operation, button, says, done, job) => {
+    const before = {...JOB, paused_reason: operation === 'resume' ? 'three failures' : null, delivery: ['telegram'],
+      options: {}, created_at: '2026-09-01T08:00:00Z'};
+    const asked = {...proposal, id: 'p-op', operation, blueprint: null, job_id: JOB.id, name: JOB.name,
+      schedule_text: JOB.schedule_text, cron: JOB.cron, action: JOB.action, before};
+    const calls = mockFetch({
+      'POST /api/jobs/proposals/p-op': {ok: true, operation, replayed: false, job},
+      'GET /api/jobs/blueprints': BLUEPRINTS,
+      'GET /api/jobs': {jobs: [before], operation_proposals: [asked], scheduler: {alive: true}},
+    });
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValue(true);
+    try {
+      render(<JobsPanel />);
+      const region = await screen.findByRole('region', {name: 'Pending automation review'});
+      expect(region.textContent).toContain(says);
+      expect(region.textContent).toContain('Result delivery · telegram');
+      expect(region.textContent).not.toContain('Accepting schedules');
+      fireEvent.click(screen.getByRole('button', {name: button}));
+      expect(calls.some(c => c.method === 'POST')).toBe(false);
+      fireEvent.click(screen.getByRole('button', {name: button}));
+      expect((await screen.findByRole('status')).textContent).toBe(`${done} “stand-up” (${JOB.id})`);
+      expect(confirm).toHaveBeenLastCalledWith(expect.stringContaining(says));
+      expect(calls.filter(c => c.method === 'POST').map(c => c.body)).toEqual([{decision: operation}]);
+    } finally { confirm.mockRestore(); }
+  });
+
   it('refreshes an edit conflict without applying the stale proposal again', async () => {
     const edit = {...proposal, id: 'p-edit', operation: 'edit', blueprint: null, job_id: JOB.id,
       before: {...JOB, options: {}, created_at: '2026-09-01T08:00:00Z'}};

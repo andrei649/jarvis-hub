@@ -683,6 +683,8 @@ def test_every_reader_of_the_flag_only_leaves_something_out():
         "agents/core/autonomy/company_runtime.py",
         # Review-H275 F1: a job armed after the boot stays off the scheduler too.
         "agents/core/autonomy/jobs.py",
+        # H319: an approved "run now" is refused, as the run button is.
+        "agents/core/autonomy/jobs_proposals.py",
         # Text delivery also refuses recovery while safe mode is active.
         "agents/core/autonomy/jobs_text.py",
         "agents/core/routers/jobs.py",

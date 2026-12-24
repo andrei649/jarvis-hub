@@ -390,11 +390,28 @@ function DeliveryReview({ro, jobs}: {ro: boolean; jobs: any[]}) {
   </section>;
 }
 
-type JobProposal = {id: string; operation?: 'create' | 'edit' | 'pause'; job_id?: string; blueprint: string | null;
+type JobProposal = {id: string; operation?: 'create' | 'edit' | 'pause' | 'resume' | 'remove' | 'run'; job_id?: string; blueprint: string | null;
   name: string; agent: string; schedule_text: string; cron: string; timezone: string;
   action: Record<string, unknown>; created_at: string; before?: {name: string; schedule_text: string; delivery?: string[] | null;
     cron: string; action: Record<string, unknown>; options: Record<string, unknown>; enabled: boolean;
     paused_reason: string | null; created_at: string; runnable: boolean}};
+
+/** What the review says of the operations that carry no changed fields, in English and Romanian. */
+type Wording = [english: string, romanian: string];
+const OPERATIONS: Record<string, {title: Wording; button: Wording; ask: Wording; after: Wording; note: Wording; done: Wording; again: Wording}> = {
+  resume: {title: ['Proposed resume', 'Reluare propusă'], button: ['Resume', 'Reia'],
+    ask: ['Resume', 'Reiei'], after: ['Automatic starts resume on the schedule above.', 'Pornirile automate se reiau după programul de mai sus.'],
+    note: ['The failure count starts again from zero. Check the pause reason before you resume.', 'Numărul de eșecuri începe din nou de la zero. Verifică motivul pauzei înainte de reluare.'],
+    done: ['Resumed', 'Reluată'], again: ['This decision was already applied: resumed', 'Decizia a fost deja aplicată: reluată']},
+  remove: {title: ['Proposed removal', 'Ștergere propusă'], button: ['Remove', 'Șterge'],
+    ask: ['Permanently remove', 'Ștergi definitiv'], after: ['The job, its saved results and its notes are removed. This cannot be undone.', 'Sarcina, rezultatele salvate și notele ei se șterg. Acțiunea nu poate fi anulată.'],
+    note: ['To keep the job without automatic starts, dismiss this and pause it instead.', 'Ca să păstrezi sarcina fără porniri automate, respinge propunerea și pune sarcina în pauză.'],
+    done: ['Removed', 'Ștearsă'], again: ['This decision was already applied: removed', 'Decizia a fost deja aplicată: ștearsă']},
+  run: {title: ['Proposed run', 'Rulare propusă'], button: ['Run now', 'Rulează acum'],
+    ask: ['Run now', 'Rulezi acum'], after: ['Runs once now. The schedule does not change.', 'Rulează o dată acum. Programul nu se schimbă.'],
+    note: ['The result goes where the job sends it. Models, tools and scripts can use the network.', 'Rezultatul ajunge acolo unde îl trimite sarcina. Modelele, instrumentele și scripturile pot folosi rețeaua.'],
+    done: ['Run requested for', 'Rulare cerută pentru'], again: ['This run was already requested for', 'Rularea a fost deja cerută pentru']},
+};
 
 function ProposalReview({ro, proposals, loading, unavailable, reload}: {
   ro: boolean; proposals: JobProposal[]; loading: boolean; unavailable: boolean; reload: () => void;
@@ -414,7 +431,12 @@ function ProposalReview({ro, proposals, loading, unavailable, reload}: {
   };
   const decide = async (proposal: JobProposal, decision: 'accept' | 'dismiss') => {
     if (busy || loading || unavailable) return;
-    if (decision === 'accept' && !window.confirm(proposal.operation === 'pause'
+    const plain = OPERATIONS[proposal.operation || ''];
+    const say = (wording: Wording) => label(...wording);
+    if (decision === 'accept' && !window.confirm(plain
+      ? label(`${plain.ask[0]} “${proposal.before?.name}” (${proposal.job_id})? ${plain.after[0]}`,
+        `${plain.ask[1]} „${proposal.before?.name}” (${proposal.job_id})? ${plain.after[1]}`)
+      : proposal.operation === 'pause'
       ? label(`Pause “${proposal.before?.name}” (${proposal.job_id})? Running work will continue.`,
         `Pui în pauză „${proposal.before?.name}” (${proposal.job_id})? Lucrările aflate în execuție continuă.`)
       : proposal.operation === 'edit'
@@ -427,11 +449,13 @@ function ProposalReview({ro, proposals, loading, unavailable, reload}: {
     try {
       const reply = await apiPost(`/api/jobs/proposals/${encodeURIComponent(proposal.id)}`,
         {decision: decision === 'accept' && proposal.before ? proposal.operation : decision}, {admin: true}) as any;
-      const matches = !proposal.before || (reply?.operation === proposal.operation && reply?.job?.id === proposal.job_id);
-      if (reply?.ok === true && (decision === 'accept' ? matches && reply.job : reply.dismissed === true)) {
+      const matches = !proposal.before || (reply?.operation === proposal.operation
+        && (proposal.operation === 'remove' ? reply.job === null : reply?.job?.id === proposal.job_id));
+      if (reply?.ok === true && (decision === 'accept' ? matches && (proposal.before || reply.job) : reply.dismissed === true)) {
         setResolved(old => [...old, proposal.id]);
         setMessage(decision === 'accept'
-          ? proposal.operation === 'edit'
+          ? plain ? `${say(reply.replayed ? plain.again : plain.done)} “${proposal.before?.name}” (${proposal.job_id})`
+          : proposal.operation === 'edit'
             ? label(`${reply.replayed ? 'This edit decision was already applied' : 'Changes applied'} to “${proposal.before?.name}” (${proposal.job_id})${!reply.replayed && reply.confirmation ? ` · ${reply.confirmation}` : ''}`,
               `${reply.replayed ? 'Această decizie de modificare a fost deja aplicată' : 'Modificări aplicate'} pentru „${proposal.before?.name}” (${proposal.job_id})`)
             : proposal.operation === 'pause'
@@ -439,7 +463,7 @@ function ProposalReview({ro, proposals, loading, unavailable, reload}: {
                 `${reply.replayed ? 'Această decizie de pauză a fost deja aplicată pentru' : 'Pusă în pauză'} „${proposal.before?.name}” (${proposal.job_id})`)
               : label(`${reply.replayed ? 'Already scheduled' : 'Scheduled'} “${proposal.name}” · ${reply.confirmation || `${reply.job.schedule_text || ''} (${reply.job.cron || ''})`}`,
                 `${reply.replayed ? 'Deja programată' : 'Programată'} „${proposal.name}” · ${reply.confirmation || `${reply.job.schedule_text || ''} (${reply.job.cron || ''})`}`)
-          : proposal.operation === 'edit' || proposal.operation === 'pause'
+          : proposal.before
             ? label(`Dismissed proposal for “${proposal.before?.name}” (${proposal.job_id}). Job unchanged.`,
               `Propunerea pentru „${proposal.before?.name}” (${proposal.job_id}) a fost respinsă. Sarcina nu s-a schimbat.`)
             : label(`Dismissed “${proposal.name}”. No job was scheduled.`, `Propunerea „${proposal.name}” a fost respinsă. Nu s-a programat nicio sarcină.`));
@@ -469,11 +493,12 @@ function ProposalReview({ro, proposals, loading, unavailable, reload}: {
     {!loading && !unavailable && !visible.length && <Note>{label(
       'No pending proposals. In Chat with tools enabled, try “Propose a reminder to take a break every day at 15:00.” Then refresh this list.',
       'Nu ai propuneri de verificat. În Chat, cu instrumentele activate, încearcă „Propune-mi un memento pentru o pauză în fiecare zi la ora 15.” Apoi actualizează lista.')}</Note>}
-    {visible.map(proposal => { const change = proposal.operation === 'edit' || proposal.operation === 'pause';
+    {visible.map(proposal => { const change = !!proposal.before;
+      const plain = OPERATIONS[proposal.operation || ''];
       const target = proposal.before?.name || proposal.name;
       const delivery = proposal.before?.delivery;
       return <div key={proposal.id} style={{borderTop: '1px solid var(--panel-line)', paddingTop: 6, marginTop: 6, overflowWrap: 'anywhere'}}>
-      <strong>{change ? label(proposal.operation === 'edit' ? 'Proposed edit' : 'Proposed pause', proposal.operation === 'edit' ? 'Modificare propusă' : 'Pauză propusă') : proposal.name}</strong> · {label('Proposed by', 'Propusă de')} {proposal.agent}
+      <strong>{plain ? label(...plain.title) : change ? label(proposal.operation === 'edit' ? 'Proposed edit' : 'Proposed pause', proposal.operation === 'edit' ? 'Modificare propusă' : 'Pauză propusă') : proposal.name}</strong> · {label('Proposed by', 'Propusă de')} {proposal.agent}
       {change ? <>
         <div>{label('Job ID', 'ID sarcină')}: <code>{proposal.job_id}</code> · {label('Time zone', 'Fus orar')}: {proposal.timezone}</div>
         <div><strong>{label('Before', 'Înainte')}</strong> · {proposal.before?.name} · {proposal.before?.schedule_text} · <code>{proposal.before?.cron}</code></div>
@@ -481,7 +506,7 @@ function ProposalReview({ro, proposals, loading, unavailable, reload}: {
         <div>{label('Enabled', 'Activată')}: {proposal.before?.enabled ? label('yes', 'da') : label('no', 'nu')} · {label('Runnable', 'Poate rula')}: {proposal.before?.runnable ? label('yes', 'da') : label('no', 'nu')} · {label('Pause reason', 'Motivul pauzei')}: {proposal.before?.paused_reason || label('none', 'niciunul')}</div>
         <div>{label('Created', 'Creată')}: {proposal.before?.created_at}</div>
         <div><strong>{label('After', 'După')}</strong> · {proposal.name} · {proposal.schedule_text} · <code>{proposal.cron}</code></div>
-        <div>{proposal.operation === 'pause' ? label('Automatic starts pause.', 'Pornirile automate se suspendă.')
+        <div>{plain ? label(...plain.after) : proposal.operation === 'pause' ? label('Automatic starts pause.', 'Pornirile automate se suspendă.')
           : proposal.before?.paused_reason ? label('Remains paused.', 'Rămâne în pauză.') : label('Pause state unchanged.', 'Starea pauzei nu se schimbă.')}</div>
         {proposal.operation === 'edit' && <pre aria-label={label(`Proposed action for ${target}`, `Acțiunea propusă pentru ${target}`)} style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere',fontFamily:'inherit'}}>{describeAction(proposal.action)}</pre>}
         <div><strong>{label('Result delivery', 'Livrarea rezultatului')}</strong> · {delivery
@@ -491,7 +516,7 @@ function ProposalReview({ro, proposals, loading, unavailable, reload}: {
           <summary>{label('Full action and unchanged settings', 'Acțiunea completă și setările păstrate')}</summary>
           <pre aria-label={label(`Existing options for ${target}`, `Opțiunile existente pentru ${target}`)} style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{JSON.stringify({action: proposal.action, options: proposal.before?.options}, null, 2)}</pre>
         </details>
-        <Note>{proposal.operation === 'pause'
+        <Note>{plain ? label(...plain.note) : proposal.operation === 'pause'
           ? label('Queued manual runs can still start. Running work continues and can deliver results.',
             'Rulările manuale din coadă pot porni, iar lucrările deja în execuție continuă și pot livra rezultate.')
           : label('A paused job stays paused. Existing queued work, including a pending first run, can still run. Models, tools and scripts can also use the network.',
@@ -513,7 +538,8 @@ function ProposalReview({ro, proposals, loading, unavailable, reload}: {
           'Acceptarea programează sarcina fără o primă rulare imediată. Rezultatele rămân în Nerva. Agentul poate folosi modelele și instrumentele activate.')}</Note>
       </>}
       <Row>
-        <button type="button" className="tool-btn" disabled={loading || unavailable || busy !== null} onClick={() => void decide(proposal, 'accept')}>{change
+        <button type="button" className="tool-btn" disabled={loading || unavailable || busy !== null} onClick={() => void decide(proposal, 'accept')}>{plain
+          ? `${label(...plain.button)} ${target}` : change
           ? proposal.operation === 'pause' ? label(`Pause ${target}`, `Pune în pauză ${target}`) : label(`Apply changes to ${target}`, `Aplică modificările pentru ${target}`)
           : label(`Accept ${proposal.name}`, `Acceptă ${proposal.name}`)}</button>
         <button type="button" className="tool-btn" disabled={loading || unavailable || busy !== null} onClick={() => void decide(proposal, 'dismiss')}>{label(`Dismiss ${change ? target : proposal.name}`, `Respinge ${change ? target : proposal.name}`)}</button>
@@ -637,7 +663,7 @@ export function JobsPanel() {
     reloadDoctor();
   }, [reloadJobs, reloadDoctor]);
   const jobs: any[] = arr(d, 'jobs');
-  const proposals = [...arr(d, 'proposals'), ...arr(d, 'change_proposals')] as JobProposal[];
+  const proposals = [...arr(d, 'proposals'), ...arr(d, 'change_proposals'), ...arr(d, 'operation_proposals')] as JobProposal[];
   const scheduler: any = (d && (d as any).scheduler) || null;
   const blueprints = React.useMemo(() => arr(bp.d, 'blueprints') as Blueprint[], [bp.d]);
 
