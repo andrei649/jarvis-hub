@@ -2052,11 +2052,10 @@ sequence trips the breaker later than it did before. Once it trips, the model's 
 turn starts with "Repeated operations were denied by the security reviewer or the
 owner, or expired unanswered. STOP attempting variations of the blocked operation."
 
-Chat approval cards carry no deadline today, so in daily use a card waits until you
-answer it. The expiry rule applies to cards that do carry a deadline. A few gated
-tools queue their card through their own intake without linking it to the chat
-(image generation, video generation and the speak tool), so rejecting those cards
-does not count yet.
+Chat approval cards carry a deadline only when you set one (`/approvals expire`); without it
+a card waits until you answer it, and the expiry rule has nothing to apply to. Image, video and
+speech requests queue their card through an intake of their own; since 2026-12-24 it is
+linked to the chat too, so rejecting such a card counts.
 
 `llm.tool_loop_web_search_cap` is a runtime setting, default **50** (Hermes'
 ceiling), `0` = off, whole numbers up to 10000. It applies in the tool loop beside

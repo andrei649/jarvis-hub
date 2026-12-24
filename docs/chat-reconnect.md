@@ -240,8 +240,9 @@ link can do the same.
 For any other tool that needs approval, such as an external MCP tool, a
 terminal command or a paid image, reopening reads the matching task in the
 same queue. **Not run** needs a durable mark that the task was never started,
-for file changes too. A task that started and was refused later still reads as started. A task that
-is approved but has not started yet stays unknown, because it can still run.
+for file changes too. A task that started and was refused later still reads as started; a file change
+that started and left no recorded result stays unknown. A task that is approved but has not started yet
+stays unknown too, because it can still run.
 So does a task you edited before approving, and a request that was queued by a
 hub from before this check. A queue without a signing key confirms none of
 these outcomes.
