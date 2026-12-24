@@ -990,6 +990,20 @@ class ChannelManager:
                                         lambda: ch.send(response, **kwargs), answer=False)
         return False
 
+    async def send_channel_file(self, channel: str, item, *, chat_id, message_thread_id=None,
+                                delivery_key=None, **_reply) -> bool:
+        """H107: the file of an approved ``channel.reply`` task. The channel must carry files, and
+        the chat must still be the owner's: who that is can change while a request waits."""
+        ch = self.channels.get(channel)
+        owners = getattr(ch, "is_owner_chat", None)
+        if ch is None or not ch.descriptor.supports_media or not callable(owners) or owners(chat_id) is not True:
+            return False
+        label, where = f"[file: {item.name}]", {"chat_id": chat_id}
+        if self._reply_contract_denial(channel, label, where) is not None:
+            return False
+        return await self._ledgered(channel, ch, label, where, delivery_key, lambda: ch.send_file(
+            chat_id, item, message_thread_id=message_thread_id), answer=False)
+
     @staticmethod
     def _contract_payload_for(kind: str, channel: str, response, kwargs: dict) -> dict:
         keys = sorted(str(k) for k in kwargs)

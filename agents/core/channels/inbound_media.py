@@ -115,6 +115,9 @@ class Attachment:
     filename: str = ""
     #: Telegram's stable content id, used only for the transient static-sticker cache.
     file_unique_id: str = ""
+    #: How many seconds the sender says it plays, 0 when unsaid. The sender chose it, so it may
+    #: only refuse a note early, never let one through.
+    duration: int = 0
 
     @property
     def readable(self) -> bool:
@@ -126,6 +129,7 @@ class Attachment:
         return {
             "kind": self.kind,
             "size": self.size,
+            "duration": self.duration,
             "has_caption": bool(self.caption),
             "readable": self.readable,
             "reason": self.reason,
@@ -194,7 +198,9 @@ def classify(message: object) -> Attachment | None:
         if (type(unique) is not str or not 1 <= len(unique) <= 128
                 or not unique.isascii() or not unique.isprintable()):
             unique = ""
+        said = payload.get("duration") if kind == KIND_VOICE else 0
         return Attachment(kind, file_id=file_id, size=size, caption=caption,
+                          duration=said if type(said) is int and 0 < said < 1 << 31 else 0,
                           reason=reason, filename=filename, file_unique_id=unique)
     return None
 

@@ -264,6 +264,7 @@ returns a reference to the model. The saved configuration stays in owner review.
 - An edit can change the name, schedule, reminder text or agent prompt. It keeps
   the executing agent, delivery and other options. A paused job stays paused.
   Use the job editor for attachment changes or a new destination.
+  A reminder's attachments arrive as what they are: a photo, a video, a voice note or a document.
 - Check **Result delivery** even if you never selected a destination. Existing
   text jobs can default to Telegram. Expand the details to inspect other
   settings. Models, tools and scripts may use the network independently.

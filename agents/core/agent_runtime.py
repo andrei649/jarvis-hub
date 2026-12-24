@@ -656,6 +656,7 @@ class AgentToolRuntime:
             enabled_cfg = context.get("enabled")
             platform_overrides = context.get("platform_overrides")
             profile_name = context.get("profile")
+            attachments = str(context.get("attachments") or "")
             coding = _coding_block(metadata, model)
             if coding and not estimate:
                 from .llm.auxiliary_routes import note_other_text
@@ -669,6 +670,7 @@ class AgentToolRuntime:
                 steer_available=steer_on,
                 kanban_task=assigned_task,
                 coding=coding,
+                attachments=attachments,
             )
             digest = runtime_identity_digest(
                 agent_id=agent_id,
@@ -691,6 +693,7 @@ class AgentToolRuntime:
                     kanban_task=assigned_task,
                     provider=provider_id,
                     coding=coding,
+                    attachments=attachments,
                 )
                 stable = "\n\n".join(part for part in (unclocked_base, guidance) if part)
                 PROMPT_MEMO.put(agent_id, digest, stable)

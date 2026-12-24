@@ -30,7 +30,7 @@ from .backfill import (
     looks_like_command,
 )
 from .base import ChannelAdapter
-from .reconnect import FATAL_REPROBE_S, Backoff, PollingCircuit, classify_exception
+from .reconnect import FATAL_REPROBE_S, Backoff, PollingCircuit, classify_exception, classify_status
 from .descriptor import DIALECT_TELEGRAM_HTML, ChannelDescriptor
 from .ephemeral import EphemeralDeletes, EphemeralReply, ephemeral_ttl
 from .group_policy import ANSWER, OBSERVE, GateDecision, GroupPolicy, gate_message
@@ -59,7 +59,7 @@ from .inbound_document import note as document_note
 from .inbound_document import turn_text as document_turn_text
 from . import voice_mode
 from .batching import Coalescer, configured, is_command
-from .inbound_voice import InboundVoiceReader, Transcript, echo_line
+from .inbound_voice import CUT_LINE, InboundVoiceReader, Transcript, echo_line
 from .inbound_voice import REASON_DOWNLOAD as VOICE_REASON_DOWNLOAD
 from .inbound_voice import note as voice_note
 from .inbound_voice import turn_text as voice_turn_text
@@ -90,6 +90,13 @@ logger = logging.getLogger("jarvis.channels.telegram")
 TELEGRAM_MAX_MESSAGE_LENGTH = 4096
 #: G16: the longest one attachment's checks may take before it is refused.
 MEDIA_RESOLVE_TIMEOUT_S = 10.0
+#: H107: Telegram's flood control names a wait. One this short is waited out, once, before the
+#: file is sent again; a longer one is told to the chat instead of holding its turn.
+MEDIA_FLOOD_WAIT_S = 10.0
+#: The file name ending of a scheduled artifact, whose stored name is only its id.
+ARTIFACT_SUFFIX = {"image/png": ".png", "image/jpeg": ".jpg", "image/gif": ".gif", "image/webp": ".webp",
+                   "application/pdf": ".pdf", "audio/wav": ".wav", "audio/ogg": ".ogg", "audio/mpeg": ".mp3",
+                   "video/mp4": ".mp4", "video/quicktime": ".mov", "video/webm": ".webm"}
 #: The file suffix a spoken reply is posted with, by its audio type ("bin" for any other).
 VOICE_SUFFIX = {"audio/mpeg": "mp3", "audio/ogg": "ogg", "audio/wav": "wav", "audio/mp4": "m4a",
                 "audio/flac": "flac"}
@@ -99,6 +106,10 @@ STREAM_EDIT_INTERVAL = 1.2
 #: H677: at stop, how long the turns already in their chats' lanes get to finish.
 LANE_DRAIN_BUDGET = 2.0
 _STREAM_CURSOR = " ▍"
+
+
+async def _flood_pause(seconds: float) -> None:
+    await asyncio.sleep(seconds)
 
 
 class _TurnScope:
@@ -520,6 +531,11 @@ class TelegramChannel(ChannelAdapter):
         #: G16 (H070): the bound ``kernel.authorize`` a MEDIA: attachment crosses when the
         #: Action Kernel is on (web.py binds it). None while the kernel is on refuses it.
         self.media_kernel: Optional[Callable] = None
+        #: H107: ``(chat_id, item, path=, topic=) -> result`` queues the owner's approval of one
+        #: file (ChannelReplyBroker.request_file), and whether a chat is the owner's own now.
+        #: Unset, a file that needs approval is refused and an approved one is not sent.
+        self.media_request: Optional[Callable] = None
+        self.is_owner_chat: Optional[Callable] = None
         self.pending_reply_handler = pending_reply_handler
         self.pending_callback_handler = pending_callback_handler
         self.pre_turn_interrupt = pre_turn_interrupt
@@ -1097,7 +1113,10 @@ class TelegramChannel(ChannelAdapter):
 
     async def send_media(self, data: bytes, *, mime: str, filename: str, chat_id: int,
                          message_thread_id: Optional[int] = None) -> bool:
-        """Send captured bounded bytes to an already-bound chat. Never retries."""
+        """Send captured bounded bytes to an already-bound chat, as what they are: a photo, a
+        video, a voice note or a document. Never retried when it may have arrived: only a kind
+        Telegram refuses outright (400) is sent once more, as a plainer one."""
+        import hashlib
         import re
         from ..artifact_store import MAX_UPLOAD, sniff
 
@@ -1113,11 +1132,12 @@ class TelegramChannel(ChannelAdapter):
         except ValueError:
             return False
 
+        item = media_delivery.DeliverableFile(filename + ARTIFACT_SUFFIX.get(mime, ''), data, mime,
+                                              hashlib.sha256(data).hexdigest())
+
         async def post() -> bool:
-            response = await self._post(self.api_base + '/sendDocument',
-                data={key: str(value) for key, value in target.items()},
-                files={'document': (filename, data, mime)})
-            return self._scheduled_ack(response)
+            return await self._post_item({key: str(value) for key, value in target.items()}, item,
+                                         flood_wait=0)
 
         return await turn_answers.reported(self.channel_id, chat_id, f"[file: {mime}]", post)
 
@@ -1161,10 +1181,11 @@ class TelegramChannel(ChannelAdapter):
         except Exception:
             return False
 
-    def _media_kernel_denial(self, cid, item: "media_delivery.DeliverableFile") -> Optional[str]:
+    def _media_kernel_denial(self, cid, item: "media_delivery.DeliverableFile", path: str) -> Optional[str]:
         """Cross the Action Kernel as a reply into this chat (``channel.reply``) when it is
-        on. None = may send; otherwise why not. The kernel off leaves the allowlist and the
-        owner-only rule as the gates."""
+        on. None = may send; otherwise why not. One the kernel leaves to the owner becomes a
+        request, and the approved request sends it. The kernel off leaves the allowlist and
+        the owner-only rule as the gates."""
         from ..kernel import Action, Verdict, kernel_enabled
 
         if not kernel_enabled():
@@ -1187,8 +1208,48 @@ class TelegramChannel(ChannelAdapter):
         if decision.verdict is Verdict.GRANT:
             return None
         if decision.verdict is Verdict.QUEUE:
-            return "attachments need your approval in the current autonomy mode"
+            return self._ask_for_file(cid, item, path)
         return "the Action Kernel refused it"
+
+    def _ask_for_file(self, cid, item: "media_delivery.DeliverableFile", path: str) -> str:
+        queued: dict = {}
+        if callable(self.media_request):
+            try:
+                queued = self.media_request(cid, item, path=media_delivery.located(path),
+                                            topic=self._topic_args(cid).get("message_thread_id")) or {}
+            except Exception:
+                logger.warning("The approval of an attachment could not be asked for", exc_info=True)
+        task_id = queued.get("task_id") if queued.get("ok") else None
+        if type(task_id) is not int:
+            return "it needs your approval, and the request could not be saved"
+        return f"it waits for your approval. /approve {task_id} shows the request"
+
+    def attachment_guidance(self) -> str:
+        """How to attach a file, for a turn whose own reply will carry one: the owner's, in their
+        private chat, while it runs. A turn the hub started itself delivers text only."""
+        from ..session_runtime import turn_is_the_hubs_own
+
+        scope = _RUNNING_TURN.get()
+        if (scope is None or not scope.answers(self, scope.chat_id) or turn_is_the_hubs_own()
+                or not self._media_recipient_allowed(scope.chat_id)):
+            return ""
+        return media_delivery.guidance()
+
+    @staticmethod
+    def _deliverable(path):
+        return media_delivery.resolve(media_delivery.located(path))
+
+    @staticmethod
+    def _undelivered(index: int, outcome) -> str:
+        """The line for a file Telegram did not take, with the reason it gave."""
+        if outcome.retry_after:
+            return (f"Attachment {index} was not sent: Telegram asked to wait "
+                    f"{math.ceil(outcome.retry_after)} seconds. Ask for it again after that.")
+        if outcome.ambiguous:
+            return f"Attachment {index} may not have arrived: Telegram did not confirm it."
+        if outcome.kind == "http_413":
+            return f"Attachment {index} was not sent: it is too large for Telegram."
+        return f"Attachment {index} could not be delivered."
 
     async def _deliver_media(self, cid, paths: list) -> bool:
         """Attach each allowed file after the words. Refusals are told as one line, never
@@ -1210,7 +1271,7 @@ class TelegramChannel(ChannelAdapter):
                 delivered_all = False
                 break
             try:
-                item = await asyncio.wait_for(asyncio.to_thread(media_delivery.resolve, path),
+                item = await asyncio.wait_for(asyncio.to_thread(self._deliverable, path),
                                               timeout=MEDIA_RESOLVE_TIMEOUT_S)
             except TimeoutError:
                 item = media_delivery.Refusal(media_delivery.REASON_TIMEOUT)
@@ -1219,7 +1280,7 @@ class TelegramChannel(ChannelAdapter):
                 lines.append(media_delivery.refusal_line(index, item))
                 delivered_all = False
                 continue
-            denied = self._media_kernel_denial(cid, item)
+            denied = self._media_kernel_denial(cid, item, path)
             if denied:
                 lines.append(f"Attachment {index} was not sent: {denied}.")
                 delivered_all = False
@@ -1264,7 +1325,7 @@ class TelegramChannel(ChannelAdapter):
             if delivery is not None:
                 delivery.finished(ok, outcome)
             if not ok:
-                lines.append(f"Attachment {index} could not be delivered.")
+                lines.append(self._undelivered(index, outcome))
                 delivered_all = False
         if lines:
             await self.send("\n".join(lines), chat_id=cid, voice=False, plain=True)
@@ -1293,52 +1354,85 @@ class TelegramChannel(ChannelAdapter):
                                               lambda: self._post_file(cid, item),
                                               answer=not turn_answers.is_claimed())
 
+    def _upload_target(self, cid) -> dict:
+        return {"chat_id": str(cid), **{key: str(value) for key, value in self._topic_args(cid).items()}}
+
     async def _post_file(self, cid, item: "media_delivery.DeliverableFile") -> bool:
-        topic = {k: str(v) for k, v in self._topic_args(cid).items()}
         try:
-            if item.kind == "audio":
-                clip = await asyncio.to_thread(audio_container.prepare_voice, item.data,
-                                               declared_mime=item.mime, stem=item.name.rsplit(".", 1)[0])
-                return await self._post_clip(cid, clip)
-            method, field = {"image": ("sendPhoto", "photo"), "video": ("sendVideo", "video")}.get(
-                item.kind, ("sendDocument", "document"))
-            if method == "sendPhoto" and len(item.data) > 10 * 1024 * 1024:
-                method, field = "sendDocument", "document"   # Telegram's photo limit
-            resp = await self._post(f"{self.api_base}/{method}", data={"chat_id": str(cid), **topic},
-                                          files={field: (item.name, item.data, item.mime)})
-            if resp.status_code == 400 and method != "sendDocument":
-                resp = await self._post(f"{self.api_base}/sendDocument",
-                                              data={"chat_id": str(cid), **topic},
-                                              files={"document": (item.name, item.data, item.mime)})
-            if not resp.is_success:
-                delivery_ledger.note_send_failure(status=resp.status_code)
-            return self._scheduled_ack(resp)
+            return await self._post_item(self._upload_target(cid), item)
         except Exception as exc:
             delivery_ledger.note_send_failure(exc=exc)
             logger.warning("Telegram attachment failed: %s", type(exc).__name__)
             return False
 
-    async def _post_clip(self, cid, clip: "audio_container.VoiceClip") -> bool:
-        """sendVoice for a voice-ready clip (one sendAudio retry on a 400); sendAudio with
-        the reason as caption when it could not be made a voice note."""
-        topic = {k: str(v) for k, v in self._topic_args(cid).items()}
+    async def _post_item(self, target: dict, item: "media_delivery.DeliverableFile", *,
+                         flood_wait: float = MEDIA_FLOOD_WAIT_S) -> bool:
+        """One file as what its bytes are; anything Telegram refuses in that form, as a document."""
+        if item.kind == "audio":
+            clip = await asyncio.to_thread(audio_container.prepare_voice, item.data,
+                                           declared_mime=item.mime, stem=item.name.rsplit(".", 1)[0])
+            return await self._upload(target, self._clip_forms(clip),
+                                      (clip.filename, clip.data, clip.mime), flood_wait=flood_wait)
+        native = {"image": ("sendPhoto", "photo", {}), "video": ("sendVideo", "video", {})}.get(item.kind)
+        if item.mime == "image/gif":
+            native = ("sendAnimation", "animation", {})      # a photo of it would stand still
+        elif item.kind == "image" and len(item.data) > 10 * 1024 * 1024:
+            native = None                                    # Telegram's photo limit
+        forms = [form for form in (native, ("sendDocument", "document", {})) if form]
+        return await self._upload(target, forms, (item.name, item.data, item.mime), flood_wait=flood_wait)
+
+    @staticmethod
+    def _clip_forms(clip: "audio_container.VoiceClip") -> list:
+        """The ways a clip may go, best first: a voice note, an audio file, a plain file. Both
+        audio forms say how long it plays (H109) when its bytes do."""
+        length = {} if clip.duration is None else {"duration": str(clip.duration)}
+        why = {"caption": clip.note} if clip.note else {}
+        document = ("sendDocument", "document", {})
         if clip.mode == "document":
-            # Not audio by its bytes: never handed to a converter, sent as a plain file.
-            resp = await self._post(f"{self.api_base}/sendDocument", data={"chat_id": str(cid), **topic},
-                                          files={"document": (clip.filename, clip.data, clip.mime)})
-            return self._scheduled_ack(resp)
-        if clip.mode == "voice":
-            resp = await self._post(f"{self.api_base}/sendVoice", data={"chat_id": str(cid), **topic},
-                                          files={"voice": (clip.filename, clip.data, clip.mime)})
+            return [document]       # not audio by its bytes: never handed to a converter or a player
+        audio = [("sendAudio", "audio", {**length, **why}), ("sendDocument", "document", why)]
+        return [("sendVoice", "voice", length), *audio] if clip.mode == "voice" else audio
+
+    async def _post_clip(self, cid, clip: "audio_container.VoiceClip") -> bool:
+        return await self._upload(self._upload_target(cid), self._clip_forms(clip),
+                                  (clip.filename, clip.data, clip.mime))
+
+    async def _upload(self, target: dict, forms: list, file: tuple, *,
+                      flood_wait: float = MEDIA_FLOOD_WAIT_S) -> bool:
+        """POST *file* in the first of *forms* (``(method, field, more form fields)``) Telegram
+        takes. A 400 is a definite no to that form, so the next one is tried; every other answer
+        is final, because the file may have arrived. A 429 took nothing: one that asks for at
+        most *flood_wait* seconds is waited out once. True only for an acknowledged message."""
+        resp = None
+        for at, (method, field, more) in enumerate(forms):
+            for _ in range(2):
+                resp = await self._post(f"{self.api_base}/{method}", data={**target, **more}, files={field: file})
+                wait = self._flood_wait(resp)
+                if not 0 < wait <= flood_wait:
+                    break
+                flood_wait = 0
+                logger.info("Telegram asked to wait %.0f s before the next upload", wait)
+                await _flood_pause(wait)
             if resp.status_code != 400:
-                return self._scheduled_ack(resp)
-            logger.info("Telegram refused the clip as a voice message; sending it as audio")
-        data = {"chat_id": str(cid), **topic}
-        if clip.note:
-            data["caption"] = clip.note
-        resp = await self._post(f"{self.api_base}/sendAudio", data=data,
-                                      files={"audio": (clip.filename, clip.data, clip.mime)})
+                break
+            if at + 1 < len(forms):
+                logger.info("Telegram refused %s for this file; trying %s", method, forms[at + 1][0])
+        if not resp.is_success:
+            delivery_ledger.note_send_failure(status=resp.status_code)
+            outcome = delivery_ledger.current_outcome()
+            if outcome is not None:
+                outcome.retry_after = self._flood_wait(resp) or None
         return self._scheduled_ack(resp)
+
+    @staticmethod
+    def _flood_wait(resp) -> float:
+        """How many seconds a 429 asks for; 0 for any other answer, or one that names none."""
+        if resp.status_code != 429:
+            return 0.0
+        try:
+            return classify_status(429, resp.json()).retry_after or 0.0
+        except Exception:
+            return 0.0
 
     async def _post(self, url: str, **kwargs):
         """Every Bot API call this adapter makes. H069: the text and caption of a body
@@ -2958,6 +3052,8 @@ class TelegramChannel(ChannelAdapter):
                 # service line — it is never itself spoken, and it never spends the
                 # mark above.
                 await self.send(echo_line(transcript), chat_id=chat_id, voice=False)
+            if transcript.cut:
+                await self.send(CUT_LINE, chat_id=chat_id, voice=False)
             return voice_turn_text(transcript, spoken), ""
         # A kind in READABLE_KINDS with no branch here would silently answer
         # nothing; say so instead, and the descriptor invariant catches the
@@ -3025,11 +3121,12 @@ class TelegramChannel(ChannelAdapter):
         return await reader(data)
 
     async def _read_voice(self, attachment) -> Transcript:
-        """Download and transcribe one voice note. Failures are Transcripts, not raises."""
+        """Download and transcribe one voice note. Failures are Transcripts, not raises. One
+        whose message already says it is too long is never fetched (H109)."""
         if self._voice_reader is None:
             self._voice_reader = InboundVoiceReader()
         reader = self._voice_reader
-        refused = reader.refusal()
+        refused = reader.refusal(attachment.duration)
         if refused is not None:
             return refused
         try:
@@ -3109,7 +3206,8 @@ class TelegramChannel(ChannelAdapter):
         engine's MIME. Ogg/Opus, MP3 and M4A go to ``sendVoice`` as they are; anything
         else is converted to Ogg/Opus with ffmpeg first, and without ffmpeg (or when the
         conversion fails) it is sent with ``sendAudio`` and a one-line caption saying why
-        it is not a voice note. A 400 on ``sendVoice`` is retried once as ``sendAudio``.
+        it is not a voice note. A 400 on ``sendVoice`` is retried once as ``sendAudio``, and a 400
+        on that as a plain file. The clip carries its length when its bytes say it (H109).
         True only when Telegram acknowledged a message.
         """
         try:

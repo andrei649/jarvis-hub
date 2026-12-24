@@ -312,6 +312,11 @@ def watched() -> bool:
     return _OUTCOME.get() is not None
 
 
+def current_outcome() -> SendOutcome | None:
+    """What the caller of this send is watching, or None when nobody is."""
+    return _OUTCOME.get()
+
+
 def begin_outcome() -> tuple[SendOutcome, contextvars.Token]:
     outcome = SendOutcome()
     return outcome, _OUTCOME.set(outcome)

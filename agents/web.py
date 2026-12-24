@@ -899,6 +899,10 @@ async def lifespan(application: FastAPI):
         # G16 (H070): a MEDIA: attachment crosses the Action Kernel when it is on.
         from agents.core.kernel.binding import make_action_kernel
         telegram_ch.media_kernel = make_action_kernel(orch)
+        # H107: a file the kernel leaves to the owner waits as an approval of its own.
+        telegram_ch.media_request = lambda chat, item, **place: orch.channel_replies.request_file(
+            "telegram", chat, item, **place)
+        telegram_ch.is_owner_chat = lambda chat: orch._channel_principal("telegram", str(chat), chat).admin
         telegram_ch.command_menu = lambda: _telegram_command_menus(orch)
         await orch.register_channel(telegram_ch)
         logger.info("Telegram channel wired with bot token")

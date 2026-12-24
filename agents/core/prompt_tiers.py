@@ -339,6 +339,7 @@ def guidance_signature_from(
     steer_available: bool,
     kanban_task: str | None,
     coding: str,
+    attachments: str = "",
 ) -> str:
     """Canonical digest of dynamic guidance inputs so live flag edits invalidate immediately."""
     blob = json.dumps(
@@ -350,6 +351,7 @@ def guidance_signature_from(
             "steer": bool(steer_available),
             "kanban": kanban_task or "",
             "coding_sha": hashlib.sha256((coding or "").encode("utf-8")).hexdigest() if coding else "",
+            "attachments": attachments,
         },
         sort_keys=True,
         default=str,

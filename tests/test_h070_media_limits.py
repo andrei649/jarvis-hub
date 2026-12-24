@@ -102,7 +102,7 @@ async def test_telegram_streams_receive_live_reader_cap_and_inference_sees_no_ov
                                                 vlm_generate=describe)
     channel._voice_reader = InboundVoiceReader(available=True, transcribe=transcribe)
     photo = SimpleNamespace(file_id="photo", caption="")
-    voice = SimpleNamespace(file_id="voice")
+    voice = SimpleNamespace(file_id="voice", duration=0)
     assert (await channel._read_image(photo)).reason == IMAGE_LARGE
     assert (await channel._read_voice(voice)).reason == AUDIO_LARGE
     assert downloads == [("photo", 4), ("voice", 4)] and inferred == []

@@ -210,7 +210,7 @@ _CAPPED = frozenset().union(
                   "tool_loop_web_search_cap tool_loop_subagent_spawn_cap model_pull_max_gb"),
     _names("security", "sandbox_timeout sandbox_memory"),
     _names("learning", "review_daily_budget"),
-    _names("channels", "rate_limit max_inbound_media_bytes"),
+    _names("channels", "rate_limit max_inbound_media_bytes max_inbound_voice_seconds"),
     _names("autonomy", "cap_per_action daily_ceiling interrupt_budget max_subagent_spawns_per_boot"),
 )
 _ZERO_IS_LEAST = frozenset({"learning.review_daily_budget", "autonomy.cap_per_action",

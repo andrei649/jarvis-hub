@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import logging
+import re
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -19,6 +21,7 @@ from .automation_contracts import (
 )
 from .autonomy.dry_run import preview_task
 from .channel_inbox import SUPPORTED_INBOX_CHANNELS, ChannelInboxStore
+from .channels import media_delivery
 from .channels.ephemeral import EphemeralReply, ephemeral_ttl
 from .channels.outbound_safety import is_silence
 from .channels.session_mirror import NERVA_TEXT, mirror_delivery
@@ -29,6 +32,14 @@ CHANNEL_REPLY_CONTRACT_KIND = "channel_reply"
 CHANNEL_REPLY_TASK_KIND = "channel.reply"
 _RISK_TIER = 2
 _TEXT_CAP = 4_000
+
+
+def _attachment_ok(view) -> bool:
+    file = view["attachment"]
+    return (view.get("channel") == "telegram" and isinstance(file, dict)
+            and all(isinstance(file.get(name), str) and file[name] for name in ("folder", "name", "mime"))
+            and type(file.get("bytes")) is int and file["bytes"] > 0 and isinstance(file.get("sha256"), str)
+            and re.fullmatch(r"[a-f0-9]{8}( [a-f0-9]{8}){7}", file["sha256"]) is not None)
 
 
 def _contract_template() -> ContractTemplate:
@@ -59,6 +70,9 @@ def _contract_template() -> ContractTemplate:
         # exists; it is refused, never sent as plain text.
         predicate("no_native_prompt", lambda view, _now: "native_prompt" not in view,
                   reason="invalid_native_prompt"),
+        # H107: a file is bound by its folder, size and digest, so what was approved is what leaves.
+        predicate("attachment_valid", lambda view, _now: "attachment" not in view or _attachment_ok(view),
+                  reason="invalid_attachment"),
         predicate("ephemeral_ttl_valid", lambda view, _now: "ephemeral_ttl" not in view or
                   (type(view["ephemeral_ttl"]) is int and 0 <= view["ephemeral_ttl"] <= 86400),
                   reason="invalid_ephemeral_ttl"),
@@ -299,7 +313,22 @@ class ChannelReplyBroker:
             return {"ok": False, "reason": "unknown_thread"}
         return self._request(thread, text, agent=agent, source=source)
 
-    def _request(self, thread: dict, text: str, *, agent: str | None, source: str) -> dict:
+    def request_file(self, channel: str, target, item, *, path: str, topic: int | None = None) -> dict:
+        """H107: ask the owner before *item* (a file that passed ``media_delivery``) goes to the
+        chat *target*. The approved task sends the file only while it is still these bytes."""
+        thread = self._inbox.thread_of_chat(channel, str(target))
+        if thread is None:
+            return {"ok": False, "reason": "unknown_thread"}
+        reply = {key: value for key, value in (thread.get("reply") or {}).items() if key != "message_thread_id"}
+        if topic is not None:
+            reply["message_thread_id"] = topic
+        attachment = media_delivery.described(item, path)
+        return self._request({**thread, "reply": reply},
+                             f"File: {attachment['name']} ({item.mime}, {len(item.data):,} bytes)", agent=None,
+                             source="attachment", attachment=attachment)
+
+    def _request(self, thread: dict, text: str, *, agent: str | None, source: str,
+                 attachment: dict | None = None) -> dict:
         from .action_origin import current_action_origin
         from .security.taint import mark_if_untrusted
 
@@ -316,6 +345,8 @@ class ChannelReplyBroker:
             "reply": dict(thread.get("reply") or {}),
             "source": source,
         }
+        if attachment is not None:
+            payload["attachment"] = attachment
         if isinstance(text, EphemeralReply):
             from .settings_db import get_value
 
@@ -339,7 +370,8 @@ class ChannelReplyBroker:
             self._record("channel_reply.deny", denial, thread_id=thread_id)
             return {"ok": False, "reason": denial, "kind": CHANNEL_REPLY_TASK_KIND}
 
-        title = f"Reply via {thread['channel']}: {thread.get('from') or thread['thread_id']}"
+        title = (f"Send a file via {thread['channel']}: {attachment['name']}" if attachment is not None
+                 else f"Reply via {thread['channel']}: {thread.get('from') or thread['thread_id']}")
         preview = preview_task({
             "kind": CHANNEL_REPLY_TASK_KIND,
             "title": title,
@@ -405,6 +437,13 @@ class ChannelReplyBroker:
             return {"status": "failed", "reason": "channel_manager_unavailable",
                     "channel": channel}
         send_reply = getattr(self._channel_manager, "send_channel_reply", None)
+        content = text
+        if "attachment" in payload:
+            content = await asyncio.to_thread(media_delivery.find_described, payload["attachment"])
+            if content is None:
+                await self._say_not_sent(channel, reply)
+                return {"status": "blocked", "reason": "file_changed_or_gone", "channel": channel}
+            send_reply = getattr(self._channel_manager, "send_channel_file", None)
         if not callable(send_reply):
             return {"status": "failed", "reason": "reply_transport_unavailable",
                     "channel": channel}
@@ -414,7 +453,7 @@ class ChannelReplyBroker:
         key = reply_delivery_key(task)
         keyed = {"delivery_key": key} if key is not None else {}
         try:
-            sent = await send_reply(channel, text, **reply, **keyed)
+            sent = await send_reply(channel, content, **reply, **keyed)
         except Exception:
             logger.warning("channel reply send failed", exc_info=True)
             return {"status": "failed", "reason": "send_failed", "channel": channel}
@@ -425,6 +464,15 @@ class ChannelReplyBroker:
         if fresh:
             _mirror_reply(self._mirror, payload, channel)
         return {"status": "ok", "channel": channel, "thread_id": thread_id}
+
+    async def _say_not_sent(self, channel: str, reply: dict) -> None:
+        """The owner said yes and nothing left: the chat hears that, not only the task's result."""
+        try:
+            await self._channel_manager.send_channel_reply(
+                channel, "The file you approved was not sent: it has changed or is gone since you were asked.",
+                **reply, plain=True, voice=False)
+        except Exception:
+            logger.warning("the chat was not told that an approved file did not leave", exc_info=True)
 
     def _record(self, action: str, why: str, **meta) -> None:
         if self._audit is None:

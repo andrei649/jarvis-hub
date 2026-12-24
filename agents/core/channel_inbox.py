@@ -105,17 +105,26 @@ class ChannelInboxStore(JsonStore):
             unconfirmed=unconfirmed,
         )
 
+    def _last_written(self, channel: str, target: str) -> dict | None:
+        """The last message somebody wrote in the direct chat *target*."""
+        key = _REPLY_KEYS.get(channel, ("",))[0]
+        if not key or str(target).startswith("-"):
+            return None
+        with self._lock:
+            return next((m for m in reversed(self._messages) if m["channel"] == channel
+                         and m["direction"] == "in" and str(m["reply"].get(key, "")) == str(target)), None)
+
+    def thread_of_chat(self, channel: str, target: str) -> dict | None:
+        """The thread of the direct chat *target*, or None when nobody wrote there."""
+        wrote = self._last_written(channel, target)
+        return None if wrote is None else self.thread(wrote["thread_id"])
+
     def record_to_chat(self, channel: str, target: str, text: str, *,
                        unconfirmed: bool = False) -> dict | None:
         """Record what Nerva sent to a direct chat without answering a message of it (a
         reminder, a background reply), in the thread of the person who writes there. A chat
         nobody wrote from has no thread, and a group's message belongs to no one's."""
-        key = _REPLY_KEYS.get(channel, ("",))[0]
-        if not key or str(target).startswith("-"):
-            return None
-        with self._lock:
-            wrote = next((m for m in reversed(self._messages) if m["channel"] == channel
-                          and m["direction"] == "in" and str(m["reply"].get(key, "")) == str(target)), None)
+        wrote = self._last_written(channel, target)
         if wrote is None:
             return None
         return self.record_outbound(channel, text, thread_id=wrote["thread_id"], metadata=wrote["reply"],

@@ -170,7 +170,7 @@ DECLARED: dict[str, Default] = {
     "NERVA_MANAGED_DIR": _rule("path", "computed: /etc/nerva, or the Nerva folder under %PROGRAMDATA% on Windows, when it exists"),
     "NERVA_MCP_SAMPLING_DAILY_TOKENS": Default("int", 20000),
     "NERVA_MCP_STDIO_ALLOWED_ENV": _rule("list", "none: only the built-in allow-list"),
-    "NERVA_MEDIA_DELIVERY_DIRS": _rule("paths", "none: only the hub's own outputs, media/generated and reports folders"),
+    "NERVA_MEDIA_DELIVERY_DIRS": _rule("paths", "none: only the hub's own outputs, workspace/outputs, media/generated and reports folders"),
     "NERVA_MEDIA_DRIVERS": _rule("list", "none: every device refuses playback"),
     "NERVA_MEDIA_PRESENCE_ROOM": _rule("text", "none: presence:auto is refused"),
     "NERVA_MEDIA_ROOTS": _rule("paths", "none: no local file may be played"),

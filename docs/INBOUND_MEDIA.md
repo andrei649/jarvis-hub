@@ -1,4 +1,6 @@
-# Incoming attachment size
+# Files and voice notes in Telegram
+
+## Incoming attachment size
 
 The existing admin settings surface exposes
 `channels.max_inbound_media_bytes`: a whole number from 1 through 20,971,520
@@ -28,5 +30,51 @@ only in a bounded in-memory cache keyed by Telegram's stable file identity and
 the current local reader configuration. Each reuse rechecks sender admission,
 vision policy, and the current byte limit; failed captions are never cached.
 
-This setting does not enable remote inference or outbound file delivery. No live Telegram or email provider acceptance was performed for this
+## Incoming voice notes
+
+A voice note from a paired sender is transcribed on this machine and answered like a typed
+message. `channels.max_inbound_voice_seconds` (1 through 14,400, default 1,800) limits how long
+one may play. A note whose message already states a longer time is refused before it is
+downloaded. The length in the file itself is checked too, before the speech engine runs, so a
+wrong statement does not help. The refusal names both lengths. Some files do not state their
+length; those are transcribed, and only the byte limit applies. With `voice.stt_echo_transcripts`
+on, the echo line shows the length: `I heard (0:04): …`. A transcript is cut at 4,000 characters,
+and the chat is then told that only the beginning is being answered.
+
+## Voice replies
+
+`/voice voice` answers a voice note with a voice note after the text, `/voice always` speaks every
+reply, `/voice off` stops it. The clip carries its length, read from the file that is sent. If it
+cannot go as a voice note, these are tried in order:
+
+1. Without ffmpeg, or when the conversion fails, a WAV, FLAC or Ogg/Vorbis clip goes as an audio
+   file with a line that says why.
+2. When Telegram refuses the voice note (the recipient can forbid them), the clip goes as an audio
+   file, and as a plain file if that is refused too.
+3. Without a speech engine, only the text is sent.
+
+## Files Nerva sends
+
+In your own private chat a reply can carry up to four files. Nerva is told how in that turn, and
+writes a line such as `MEDIA: outputs/chart.png`; the line is removed and the file follows the text.
+PNG, JPEG and other pictures arrive as photos, GIFs as animations, videos as videos, sound as a
+voice note and the rest as documents. A file Telegram refuses in one form is sent as a document.
+
+- A file must be in `outputs`, `workspace/outputs`, `reports` or `media/generated` in the data
+  folder, or in a folder listed in `NERVA_MEDIA_DELIVERY_DIRS`. In a `MEDIA:` line, `outputs/` means
+  `workspace/outputs` first, because the file tools write there. The checks on links, hidden and
+  secret-like names and size stay the same for all of them.
+- A guest, a group and a turn the hub started by itself (`/bg`, `/loop`, a scheduled instruction)
+  get no files.
+- When a file is not sent, the chat gets the reason: it does not exist, it is too large, its folder
+  is not allowed, or Telegram asked to wait. Nerva waits once per file, for up to 10 seconds; a longer wait
+  is reported.
+- With the Action Kernel on, a file the kernel does not grant waits as a request in the approvals.
+  The request states the folder, type, size and digest. After you approve it, the file is sent only
+  if it is still the same file; otherwise the chat is told it was not sent.
+- A scheduled reminder with attachments sends them as the same kinds.
+- The browser and the voice channel carry no files. There a `MEDIA:` line is replaced by a note with
+  the file's name.
+
+Albums are not sent: each file is its own message. No live Telegram or email provider acceptance was performed for this
 local implementation.

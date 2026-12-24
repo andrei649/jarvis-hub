@@ -548,6 +548,7 @@ DEFAULTS: list[dict[str, Any]] = [
     # channels
     dict(category="channels",key="rate_limit",       value=10,                    label="Gateway rate limit (msg/min)", kind="number"),
     dict(category="channels", key="max_inbound_media_bytes", value=8 * 1024 * 1024, label="Maximum incoming attachment bytes (1–20971520)", kind="number"),
+    dict(category="channels", key="max_inbound_voice_seconds", value=1800, label="Longest incoming voice note, in seconds (1–14400)", kind="number"),
     dict(category="channels", key="unknown_dm", value="pair", label="Telegram direct message from an unknown sender: pair holds it, says so once and asks you; ignore says and files nothing", kind="select", opts=["pair", "ignore"]),
     dict(category="channels",key="web_enabled",      value=True,                  label="Web channel",        kind="toggle"),
     dict(category="channels",key="streaming_replies", value=True,                 label="Write chat replies in place as they are produced (channels that can edit a message)", kind="toggle"),
@@ -2213,6 +2214,10 @@ def validate_category(cat: str, data: dict[str, Any], *, references: bool = True
             from .channels.media_limits import configuration_problem
 
             err = configuration_problem(value)
+        if err is None and (cat, key) == ("channels", "max_inbound_voice_seconds"):
+            from .channels.media_limits import voice_configuration_problem
+
+            err = voice_configuration_problem(value)
         if err is None and (cat, key) == ("channels", "directory"):
             from .channels.directory import configuration_problem
 

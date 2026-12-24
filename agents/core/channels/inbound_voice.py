@@ -32,13 +32,15 @@ were speech.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
 
-from .media_limits import DEFAULT_BYTES, current_max_bytes
+from .audio_container import duration_seconds
+from .media_limits import DEFAULT_BYTES, current_max_bytes, current_max_voice_seconds
 
 logger = logging.getLogger("jarvis.channels.inbound_voice")
 
@@ -47,6 +49,8 @@ PROVENANCE = "local_whisper"
 REASON_NO_STT = "stt_not_installed"
 REASON_EMPTY = "empty_audio"
 REASON_TOO_LARGE = "audio_too_large"
+#: H109: it plays longer than ``channels.max_inbound_voice_seconds``.
+REASON_TOO_LONG = "audio_too_long"
 REASON_FAILED = "stt_failed"
 #: The engine is installed and its model did not load.
 REASON_NOT_LOADED = "stt_not_loaded"
@@ -83,6 +87,11 @@ class Transcript:
     sha256: str = ""
     reason: str = ""
     provenance: str = PROVENANCE
+    #: How long the note plays, read from its bytes (0: they do not say). For a refusal before
+    #: the download, what the sender's message said.
+    seconds: int = 0
+    #: More was said than ``MAX_TRANSCRIPT_CHARS``: ``text`` is only its beginning.
+    cut: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         """A loggable view. What the sender said stays out of the log."""
@@ -92,6 +101,8 @@ class Transcript:
             "reason": self.reason,
             "provenance": self.provenance,
             "chars": len(self.text),
+            "seconds": self.seconds,
+            "cut": self.cut,
         }
 
 
@@ -153,8 +164,9 @@ class InboundVoiceReader:
         except Exception:  # noqa: BLE001 — a probe that fails reports no engine
             return False
 
-    def refusal(self) -> Transcript | None:
-        """Why nothing can be transcribed right now, or ``None`` to proceed.
+    def refusal(self, seconds: int = 0) -> Transcript | None:
+        """Why nothing can be transcribed right now, or ``None`` to proceed. *seconds* is how
+        long the sender's message says the note plays, when it says so.
 
         Answerable before any bytes exist, so a caller can skip the download —
         a host with no speech engine never pulls someone's recording onto it.
@@ -162,6 +174,8 @@ class InboundVoiceReader:
         """
         if not self.is_available:
             return Transcript(False, reason=_no_engine_reason())
+        if seconds > current_max_voice_seconds():
+            return Transcript(False, reason=REASON_TOO_LONG, seconds=seconds)
         return None
 
     async def __call__(self, audio_bytes: bytes, *, language: str = "ro") -> Transcript:
@@ -171,9 +185,10 @@ class InboundVoiceReader:
             return Transcript(False, reason=REASON_EMPTY)
         if len(audio_bytes) > self.max_bytes:
             return Transcript(False, sha256=digest, reason=REASON_TOO_LARGE)
-        refused = self.refusal()
+        seconds = await asyncio.to_thread(duration_seconds, bytes(audio_bytes)) or 0
+        refused = self.refusal(seconds)
         if refused is not None:
-            return Transcript(False, sha256=digest, reason=refused.reason)
+            return Transcript(False, sha256=digest, reason=refused.reason, seconds=seconds)
 
         transcribe = self._transcribe or self._engine_call
         try:
@@ -181,10 +196,10 @@ class InboundVoiceReader:
         except Exception:
             # Never carry engine or transport exception text upward.
             logger.info("voice note transcription failed (sha256=%s)", digest[:12])
-            return Transcript(False, sha256=digest, reason=REASON_FAILED)
+            return Transcript(False, sha256=digest, reason=REASON_FAILED, seconds=seconds)
         text = (raw if isinstance(raw, str) else "").strip()
         if not text:
-            return Transcript(False, sha256=digest, reason=REASON_FAILED)
+            return Transcript(False, sha256=digest, reason=REASON_FAILED, seconds=seconds)
         from agents.core.voice.local_providers import is_stt_sentinel
 
         if is_stt_sentinel(text):
@@ -195,8 +210,9 @@ class InboundVoiceReader:
             reason = REASON_SILENCE if text == SENTINEL_SILENCE else REASON_FAILED
             if text == SENTINEL_UNAVAILABLE:
                 reason = _no_engine_reason()
-            return Transcript(False, sha256=digest, reason=reason)
-        return Transcript(True, text=text[: self.max_chars], sha256=digest)
+            return Transcript(False, sha256=digest, reason=reason, seconds=seconds)
+        return Transcript(True, text=text[: self.max_chars], sha256=digest, seconds=seconds,
+                          cut=len(text) > self.max_chars)
 
     async def _engine_call(self, audio_bytes: bytes, language: str) -> str:
         """Transcribe on the process-wide engine, off the event loop.
@@ -207,8 +223,6 @@ class InboundVoiceReader:
         Whisper model resident in memory, and moving the cache is its own change
         with its own tests, not something to smuggle into this one.
         """
-        import asyncio
-
         from agents.core.routers.voice import _stt_engine
 
         engine = await asyncio.to_thread(_stt_engine)
@@ -236,7 +250,8 @@ NOTES: dict[str, str] = {
     REASON_NO_STT: "there is no speech engine installed here yet",
     REASON_NOT_LOADED: "the speech engine installed here could not load its model",
     REASON_EMPTY: "the download came back empty",
-    REASON_TOO_LARGE: "it is longer than I will hand to the local transcriber",
+    REASON_TOO_LARGE: "it is a larger file than I will hand to the local transcriber",
+    REASON_TOO_LONG: "it plays longer than the notes I listen to",
     REASON_FAILED: "the local transcriber did not manage to read it",
     REASON_SILENCE: "I could not hear anything said in it",
     REASON_DOWNLOAD: "I could not download it from Telegram",
@@ -249,7 +264,21 @@ def note(transcript: Transcript) -> str:
         raise TypeError("note() needs a Transcript")
     if transcript.ok:
         return ""
+    if transcript.reason == REASON_TOO_LONG:
+        return (f"it plays for {clock(transcript.seconds)}, and I listen to notes of up to "
+                f"{clock(current_max_voice_seconds())}")
     return NOTES.get(transcript.reason, "I could not make it out")
+
+
+def clock(seconds: int) -> str:
+    """``0:04``, ``12:30``, ``1:05:00``."""
+    minutes, rest = divmod(max(0, int(seconds)), 60)
+    hours, minutes = divmod(minutes, 60)
+    return f"{hours}:{minutes:02d}:{rest:02d}" if hours else f"{minutes}:{rest:02d}"
+
+
+#: Said before the answer when only the start of a note became the turn.
+CUT_LINE = "Your voice note is longer than I can take in one turn. I am answering its beginning."
 
 
 def echo_line(transcript: Transcript) -> str:
@@ -263,7 +292,8 @@ def echo_line(transcript: Transcript) -> str:
         raise TypeError("echo_line() needs a Transcript")
     if not transcript.ok:
         return ""
-    return f"🎙️ I heard: “{transcript.text.strip()}”"
+    length = f" ({clock(transcript.seconds)})" if transcript.seconds else ""
+    return f"🎙️ I heard{length}: “{transcript.text.strip()}”"
 
 
 def turn_text(transcript: Transcript, caption: str = "") -> str:
@@ -285,6 +315,7 @@ def turn_text(transcript: Transcript, caption: str = "") -> str:
 
 
 __all__ = [
+    "CUT_LINE",
     "MAX_AUDIO_BYTES",
     "MAX_TRANSCRIPT_CHARS",
     "NOTES",
@@ -296,6 +327,7 @@ __all__ = [
     "REASON_NOT_LOADED",
     "REASON_SILENCE",
     "REASON_TOO_LARGE",
+    "REASON_TOO_LONG",
     "SENTINEL_SILENCE",
     "SENTINEL_UNAVAILABLE",
     "InboundVoiceReader",

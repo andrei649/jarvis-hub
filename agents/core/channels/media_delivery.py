@@ -4,12 +4,17 @@ A reply can name a file the turn produced with a line of its own::
 
     MEDIA: /path/to/the/file.png
 
-The line is taken out of the words and the file is attached after them. Which files may
+The line is taken out of the words and the file is attached after them. A file in one of the
+hub's own output folders may be named without its full path (:data:`HUB_FOLDERS`,
+``MEDIA: outputs/chart.png``), so the model is told how to attach a file
+(:func:`guidance`) without being told where on this machine the hub keeps its data. A channel
+that carries no files says so in place of the line (:func:`unattached`). Which files may
 leave is an exfiltration policy, not a convenience, so every rule here refuses by default:
 
 * **Approved output directories only.** A file is deliverable only when it lies under one
   of the delivery roots: the hub's own output folders (``<data>/outputs``,
-  ``<data>/media/generated``, ``<data>/reports``) that exist, plus any directory the owner
+  ``<data>/workspace/outputs``, ``<data>/media/generated``, ``<data>/reports``) that exist,
+  plus any directory the owner
   lists in ``JARVIS_MEDIA_DELIVERY_DIRS`` (``os.pathsep``-separated, absolute, existing).
   A listed directory that is, or contains, a protected place (the filesystem root, the
   home directory, the data root, its ``security``/``tokens``/``vault`` folders, the code
@@ -189,10 +194,48 @@ def _forbidden_root_parents() -> list[Path]:
     return [r for r in (_real(p) for p in candidates) if r is not None] + protected_roots()
 
 
+#: The hub's own output folders, by the names a ``MEDIA:`` line may use for them. ``outputs`` is
+#: two folders: the file tools write below ``<data>/workspace``, so what they saved as
+#: ``outputs/x`` is looked for there first.
+HUB_FOLDERS: dict[str, tuple[tuple[str, ...], ...]] = {
+    "outputs": (("workspace", "outputs"), ("outputs",)),
+    "reports": (("reports",),),
+    "media/generated": (("media", "generated"),),
+}
+
+
 def _default_roots() -> list[Path]:
     from ..paths import data_path
 
-    return [data_path("outputs"), data_path("media", "generated"), data_path("reports")]
+    return [data_path(*parts) for folders in HUB_FOLDERS.values() for parts in folders]
+
+
+def located(path: str) -> str:
+    """The full path of a file named in one of the hub's own folders (:data:`HUB_FOLDERS`);
+    any other text as it is. It only spells the path: :func:`resolve` still judges it."""
+    from ..paths import data_path
+
+    if not isinstance(path, str) or not path or len(path) > _MAX_PATH or "\x00" in path:
+        return path
+    for name, folders in HUB_FOLDERS.items():
+        if path.startswith(name + "/"):
+            spelled = [str(data_path(*parts) / path[len(name) + 1:]) for parts in folders]
+            return next((full for full in spelled if os.path.lexists(full)), spelled[-1])
+    return path
+
+
+def guidance() -> str:
+    """What the model is told in a turn whose reply can carry files. It names the hub's folders
+    and no place on this machine, because the model may run in a cloud."""
+    limit = max_bytes()
+    size = f"{limit // (1024 * 1024)} MB" if limit >= 1024 * 1024 else f"{limit} bytes"
+    listed = " (or its full path in another folder the owner approved)" if env_str(DIRS_ENV).strip() else ""
+    return ("To send the owner a file with your reply, write a line of its own that says "
+            f"MEDIA: outputs/<file name>{listed}. The line is taken out of the reply and the file arrives after "
+            f"it: a picture as a photo, a video as a video, sound as a voice note, anything else as a "
+            f"document. At most {MAX_FILES_PER_REPLY} files of {size} each go with one reply. "
+            "Only files saved in outputs/, reports/ or media/generated/ can leave; a picture you "
+            "generated is media/generated/<artifact id>.png. Name only a file that exists.")
 
 
 def allowed_roots() -> list[Path]:
@@ -455,6 +498,40 @@ def resolve(path: str, *, roots: list[Path] | None = None) -> DeliverableFile | 
                            sha256=hashlib.sha256(data).hexdigest())
 
 
+def described(item: DeliverableFile, path: str) -> dict:
+    """*item* as an approval request holds it, written so that a chat can show all of it: the
+    digest in groups and a generated picture by the start of its id (a long run of random
+    letters is masked there as a key would be), a folder of the hub from its data root."""
+    from ..paths import data_root
+    from ..security.scanner import looks_like_high_entropy_secret
+
+    folder = Path(os.path.normpath(path)).parent
+    shown = next((folder.relative_to(root).as_posix() for root in (data_root(), _real(data_root()))
+                  if root is not None and _within(folder, root)), str(folder))
+    stem, dot, suffix = item.name.rpartition(".")
+    name = f"{(stem or suffix)[:8]}...{dot}{suffix if dot else ''}" if looks_like_high_entropy_secret(item.name) else item.name
+    return {"folder": shown, "name": name, "mime": item.mime, "bytes": len(item.data),
+            "sha256": " ".join(item.sha256[at:at + 8] for at in range(0, 64, 8))}
+
+
+def find_described(file: dict) -> DeliverableFile | None:
+    """The file an approved request holds (:func:`described`): the one in that folder with that
+    size and digest, judged by every rule again. None when it is changed, moved or gone."""
+    from ..paths import data_root
+
+    try:
+        with os.scandir(data_root() / file["folder"]) as entries:
+            same_size = [entry.path for entry in entries if entry.is_file(follow_symlinks=False)
+                         and entry.stat(follow_symlinks=False).st_size == file["bytes"]]
+    except OSError:
+        return None
+    for path in sorted(same_size):
+        item = resolve(path)
+        if isinstance(item, DeliverableFile) and item.sha256 == file["sha256"].replace(" ", ""):
+            return item
+    return None
+
+
 def extract_directives(text: str) -> tuple[str, list[str]]:
     """Split a reply into its words and the ``MEDIA:`` paths it names (in order, unique).
 
@@ -497,12 +574,29 @@ def strip_partial(text: str) -> str:
     return "\n".join(shown)
 
 
+def unattached(text: str) -> str:
+    """*text* for a channel that carries no files: each ``MEDIA:`` line says so, with the file's
+    name and never its folder."""
+    if not isinstance(text, str) or "MEDIA:" not in text:
+        return text
+    lines, fenced = [], False
+    for line in text.split("\n"):
+        if line.lstrip().startswith(("```", "~~~")):
+            fenced = not fenced
+        match = None if fenced else _DIRECTIVE.fullmatch(line.rstrip("\r"))
+        if match is not None:
+            name = re.split(r"[\\/]", match.group("path").strip("`'\""))[-1]
+            line = f"[file {name}: not sent, this channel carries no files]"
+        lines.append(line)
+    return "\n".join(lines)
+
+
 def refusal_line(index: int, refusal: Refusal) -> str:
     return f"Attachment {index} was not sent: {refusal.text}."
 
 
 __all__ = [
-    "DIRS_ENV", "DeliverableFile", "MAX_BYTES_ENV", "MAX_FILES_PER_REPLY", "REFUSAL_TEXT",
-    "Refusal", "allowed_roots", "extract_directives", "max_bytes", "protected_roots",
-    "refusal_line", "resolve", "strip_partial",
+    "DIRS_ENV", "DeliverableFile", "HUB_FOLDERS", "MAX_BYTES_ENV", "MAX_FILES_PER_REPLY", "REFUSAL_TEXT",
+    "Refusal", "allowed_roots", "described", "extract_directives", "find_described", "guidance", "located", "max_bytes",
+    "protected_roots", "refusal_line", "resolve", "strip_partial", "unattached",
 ]

@@ -26,7 +26,7 @@ def _outbound_safe(send):
 
     @functools.wraps(send)
     async def safe_send(self, message, *args, **kwargs):
-        from . import delivery_ledger, outbound_safety, turn_answers
+        from . import delivery_ledger, media_delivery, outbound_safety, turn_answers
         from .manager import ChannelManager, _delivery_target
 
         # JobRunner already applied the agent-silence policy. Script-only output
@@ -38,6 +38,8 @@ def _outbound_safe(send):
                         getattr(self, "channel_id", "?"))
             return True
         clean = outbound_safety.sanitize_outbound(message)
+        if not (literal_job_output or self.descriptor.supports_media or kwargs.get("plain") is True):
+            clean = media_delivery.unattached(clean)
         channel = getattr(self, "channel_id", "?")
         target = args[0] if args else _delivery_target(channel, self, kwargs)
         if delivery_ledger.watched():
@@ -99,6 +101,11 @@ class ChannelAdapter(ABC):
         if state == "retrying":
             return True, "Reconnecting."
         return True, None
+
+    def attachment_guidance(self) -> str:
+        """H107: how the model attaches a file to the reply of the turn running now, or "" when
+        this channel or this turn carries none."""
+        return ""
 
     @abstractmethod
     async def start(self):

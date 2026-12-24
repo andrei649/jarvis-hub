@@ -2228,8 +2228,12 @@ class AutonomyCoordinator:
                 return None
             from .execution_guidance_context import execution_guidance_context
 
+            surface = _turn_principal().channel
+            adapter = (getattr(self._orch, "channels", None) or {}).get(surface)
+            attachments = getattr(adapter, "attachment_guidance", None)
             return {
-                "surface": _turn_principal().channel,
+                "surface": surface,
+                "attachments": attachments() if callable(attachments) else "",
                 "enabled": {**flags, **overrides},
                 "platform_overrides": config.get("platform_overrides"),
                 "profile": agent_id,
