@@ -42,6 +42,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
+import contextlib
 import contextvars
 import functools
 import inspect
@@ -174,7 +175,7 @@ Classifier = Callable[[dict], Optional[Mapping]]
 SchemaOverrides = Callable[[], Optional[Mapping]]
 #: The longest description an override may advertise.
 MAX_OVERRIDE_DESCRIPTION = 2048
-_OVERRIDE_KEYS = frozenset({"description", "properties", "required"})
+_OVERRIDE_KEYS = frozenset({"description", "properties", "required", "omit"})
 #: Declared bounds an override may only tighten: a maximum may fall, a minimum may rise.
 _UPPER_BOUNDS = ("maxLength", "maxItems", "maxProperties", "maximum")
 _LOWER_BOUNDS = ("minLength", "minItems", "minProperties", "minimum")
@@ -203,8 +204,9 @@ def _apply_override(description: str, schema: dict, patch: object) -> tuple[str,
     An answer may carry ``description`` (text), ``properties`` (per-property keys
     merged over properties the static schema already declares: an override never
     invents an argument, changes one's type or loosens a bound or enum it declares)
-    and ``required`` (declared names, keeping every name the schema requires).
-    ``None`` or ``{}`` means "nothing to change".
+    ``required`` (declared names, keeping every name the schema requires) and ``omit``
+    (declared arguments this install has no use for now, such as another provider's
+    options; never a required one). ``None`` or ``{}`` means "nothing to change".
     """
     import json
 
@@ -240,8 +242,33 @@ def _apply_override(description: str, schema: dict, patch: object) -> tuple[str,
         if not set(names) >= set(schema.get("required") or ()):
             raise ValueError("override required must keep every required property")
         schema = {**schema, "required": list(names)}
+    if "omit" in patch:
+        names = patch["omit"]
+        if (not isinstance(names, list) or any(n not in declared for n in names)
+                or set(names) & {*(schema.get("required") or ()), *(props or ())}):
+            raise ValueError("override omit must name declared properties that are optional and unchanged")
+        schema = {**schema, "properties": {
+            key: value for key, value in schema["properties"].items() if key not in names}}
     json.dumps(schema)            # plain JSON only: a set, a NaN or an object cannot reach a model
     return description, schema
+
+
+#: The model a tool list is being built for (H296): some tools speak to one family in the
+#: form it was trained on. None outside a model's turn (an admin list, the registry).
+_offer_model: ContextVar[str | None] = ContextVar("nerva_tool_offer_model", default=None)
+
+
+def offered_model() -> str | None:
+    return _offer_model.get()
+
+
+@contextlib.contextmanager
+def offer_for_model(model: str | None):
+    token = _offer_model.set(str(model) if model else None)
+    try:
+        yield
+    finally:
+        _offer_model.reset(token)
 
 
 def advertised_schema(name: str, description: str, schema: Mapping,

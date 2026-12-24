@@ -3825,6 +3825,46 @@ def file_tools_enabled() -> bool:
     return env_flag(FLAG)
 
 
+#: H296 — the models trained on OpenAI's ``apply_patch`` text (V4A) are told of it; to any other
+#: it is one more form to get wrong. Every form is accepted from every model.
+_V4A_MODEL = re.compile(r"(?:^|[/:_-])(?:chatgpt|gpt|codex|o[1-9])(?=[-_.:\d]|$)", re.IGNORECASE)
+
+
+def _speaks_v4a(model: str | None) -> bool:
+    return not model or _V4A_MODEL.search(model) is not None
+
+
+def _live_schema(name: str, tools: Callable[[], FileTools]) -> Callable[[], dict | None] | None:
+    """H296 — what *name* takes here now: the size limit the owner set, the documents this
+    hub has a parser for, and the patch form the model asking was trained on."""
+    declared = FILE_TOOL_SPECS[name]["description"]
+
+    def read() -> dict:
+        cap = tools().max_bytes
+        out: dict[str, Any] = {"properties": {"max_bytes": {
+            "maximum": cap, "description": f"The most bytes one read returns; at most {cap:,} here, also the default."}}}
+        missing = [suffix for suffix in (".pdf", ".docx") if not _parser_available(suffix)]
+        if missing:
+            out["description"] = (f"This hub has no parser for {' or '.join(missing)}: read such a file with raw=true "
+                                  f"for its bytes, or tell the owner. {declared}")
+        return out
+
+    def write() -> dict:
+        cap = tools().max_bytes
+        return {"properties": {"content": {"maxLength": cap, "description": f"At most {cap:,} bytes here."}}}
+
+    def patch() -> dict | None:
+        from .tool_rpc import offered_model
+
+        if _speaks_v4a(offered_model()):
+            return None
+        told = declared.replace("(old_text/new_text, a patches list of hunks, or V4A '*** Begin Patch' text)",
+                                "(old_text/new_text, or a patches list of hunks)")
+        return {"description": told, "omit": ["patch"]}
+
+    return {"file_read": read, "file_write": write, "file_patch": patch}.get(name)
+
+
 def register_file_tools(
     server: Any,
     tools: FileTools | None = None,
@@ -3970,6 +4010,7 @@ def register_file_tools(
             classifier=classifiers.get(name),
             gated_intake=_gated_intake(name) if mutation_intake is not None and spec["gated"] else None,
             gated_review=_gated_review(name) if name in reviewed else None,
+            schema_overrides=_live_schema(name, _current_instance),
             # H399 — a mutation runs alone: a read of the same path in the same step
             # must see it either wholly before or wholly after, never mid-write.
             parallel_safe=False if spec["gated"] else None,

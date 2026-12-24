@@ -1103,6 +1103,7 @@ class AutonomyCoordinator:
             input_schema=INPUT_SCHEMA, capability_id="tool:image_generate",
             preflight=image_dispatcher.preflight, trusted_execution=True,
             gated_intake=image_dispatcher.intake,
+            schema_overrides=image_dispatcher.schema_overrides,       # H296
         )
         from .creative.video_generation import register_video_tool  # G19 (H516)
         register_video_tool(server, lambda: getattr(self._orch, "cloud_videos", None), _APPROVED_TASK.get)
@@ -1144,6 +1145,7 @@ class AutonomyCoordinator:
                 consent_revision="nerva.browser_run.v1",
                 preflight=browser_tool.preflight, trusted_execution=True,
                 gated_intake=browser_tool.intake, parallel_safe=False,
+                schema_overrides=browser_tool.schema_overrides,       # H296
                 untrusted_output=True, max_result_bytes=20_000,
             )
         from .env_config import env_flag
@@ -1165,6 +1167,7 @@ class AutonomyCoordinator:
                 input_schema=VIDEO_INPUT_SCHEMA, capability_id="tool:video_analyze",
                 preflight=video_tool.preflight, classifier=video_tool.classifier,
                 trusted_execution=True, gated_intake=video_tool.intake,
+                schema_overrides=video_tool.schema_overrides,         # H296
                 untrusted_output=True,
                 max_result_bytes=16_384,
             )

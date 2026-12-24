@@ -541,6 +541,19 @@ class CloudImageRuntime:
             }, **extra_providers},
         }
 
+    def offer(self):
+        """H296 — the cloud providers a proposal may name now: ``{name: {"models", "references"}}``,
+        the default model first. DeepInfra is there without models until its catalog was read."""
+        found = {}
+        for name, row in self.status()["providers"].items():
+            if not row["configured"] and not row.get("catalog_refresh_available"):
+                continue
+            models = sorted(row["models"], key=lambda model, first=row["default_model"]: model != first)
+            caps = row["model_capabilities"].values()
+            found[name] = {"models": models,
+                           "references": max((c.get("max_reference_images") or 0 for c in caps), default=0)}
+        return found
+
     def _available(self, *, plugin=PLUGIN, probe_signing=True):
         from .plugin_gate import BUILTIN_PLUGINS
         from .system_profiles import heavy_features_enabled

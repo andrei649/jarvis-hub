@@ -168,6 +168,10 @@ DESCRIPTION = (
 OFF_DESCRIPTION = DESCRIPTION + (" Memory is switched off on this hub (the owner's memory switch, or cognition "
                                   "memory), so every call is refused.")
 
+#: H296 — what is said first where the owner reviews every change (``memory.write_approval``).
+APPROVAL_DESCRIPTION = ("The owner reviews every change to memory on this hub: what you send waits as a proposal "
+                        "and is not saved yet. " + DESCRIPTION)
+
 #: H422 — the owner's switch for the curated memory (the core block in the prompt and this
 #: tool): a settings row of its own that no product posture sets, written only by its route.
 SWITCH_CATEGORY = "memory"
@@ -1087,7 +1091,13 @@ def register_memory_tool(
         return None, untrusted
 
     def schema_overrides() -> dict:
-        return {} if _living() is not None else {"description": OFF_DESCRIPTION}
+        """H296 — both targets share the owner's one switch: on, both are offered; off, there
+        is nothing to send. With ``memory.write_approval`` on, no change is saved at once."""
+        from .learning.memory_proposals import write_approval_required
+
+        if _living() is None:
+            return {"description": OFF_DESCRIPTION, "omit": ["operations"]}
+        return {"description": APPROVAL_DESCRIPTION} if write_approval_required() else {}
 
     # H423: failed at-capacity attempts per model turn; a turn that reaches the cap is
     # refused for good, so a model that cannot make room stops retrying. A script's calls

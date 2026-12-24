@@ -24,6 +24,8 @@ logger = logging.getLogger('jarvis.browser.runtime')
 MAX_STEPS = 20
 MAX_PLAN_BYTES = 60_000
 CLOSE_WAIT_SECONDS = 15.0
+#: Sites named to the model; the rest of a longer allow-list is counted.
+MAX_DOMAINS_SHOWN = 20
 TOOL = 'browser_run'
 KIND = 'toolrpc.browser_run'
 TITLE = 'Run approved browser plan'
@@ -364,6 +366,31 @@ class BrowserRuntime:
         return (not self._uncertain_drivers and not self._journal_uncertain
                 and local_browser_ready(kernel=self.authorizer, queue=self.queue,
                                         fixture_origin=self.fixture_origin))
+
+    def schema_overrides(self):
+        """H296 — the sites a plan may open here, and whether a run can be filmed now."""
+        if not self.ready():
+            return {'description': 'The browser cannot run on this hub now, so every call is refused.',
+                    'omit': list(INPUT_SCHEMA['properties'])}
+        domains = (self.fixture_origin,) if self.fixture_origin else _server_domains()
+        shown = ', '.join(domains[:MAX_DOMAINS_SHOWN])
+        if len(domains) > MAX_DOMAINS_SHOWN:
+            shown += f' and {len(domains) - MAX_DOMAINS_SHOWN} more'
+        return {
+            'description': f'Propose one bounded browser plan. It opens only these sites and their subdomains: {shown}. '
+                           'The owner approves each plan.',
+            'properties': {
+                'mode': {'enum': ['start', 'act', 'close'], 'description': (
+                    'Leave out for one run. start keeps the page open and answers a session_id; act and close '
+                    'take it.')},
+                'steps': {'description': (
+                    'The first one navigates. A run or start: navigate (url), extract (selector), snapshot, wait '
+                    '(timeout_ms), click (selector), type (selector, text), submit (selector). In act, click, type '
+                    'and submit take the ref of the last snapshot, and there are scroll, press, back, console and '
+                    'get_images.')},
+            },
+            'omit': ['record'] if browser_recording.unavailable_reason() else [],
+        }
 
     def _head(self):
         domains = ('fixture:' + self.fixture_origin,) if self.fixture_origin else _server_domains()

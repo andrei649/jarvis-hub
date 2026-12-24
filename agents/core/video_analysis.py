@@ -14,6 +14,7 @@ import shutil
 import stat
 import subprocess  # nosec B404 - fixed ffmpeg/ffprobe argv only, shell=False
 import tempfile
+import time
 from pathlib import Path
 from urllib.parse import parse_qsl, urljoin, urlsplit
 
@@ -58,6 +59,7 @@ MAX_OLLAMA_FRAMES = 6
 MAX_LOCAL_AUDIO_SECONDS = 600
 MAX_LOCAL_AUDIO_WAV_BYTES = 20_000_000
 MAX_LOCAL_TRANSCRIPT_CHARS = 4_000
+OFFER_SECONDS = 5.0
 MAX_URL_CHARS = 2048
 MAX_QUESTION_CHARS = 4000
 MAX_ANSWER_CHARS = 16_000
@@ -554,6 +556,7 @@ class VideoAnalysisTool:
         self.audio_transcriber = audio_transcriber or make_stt_audio_transcriber(stt)
         self.source_client_factory = source_client_factory
         self.model_client_factory = model_client_factory
+        self._offered = None                 # H296: when the schema below was read, and it
 
     def preflight(self, args):
         if (set(args) - {"video_url", "question", "allow_remote", "confirm_expensive"}
@@ -567,6 +570,34 @@ class VideoAnalysisTool:
         return {"video_url": args["video_url"], "question": args["question"].strip(),
                 "allow_remote": args.get("allow_remote", False),
                 "confirm_expensive": args.get("confirm_expensive", False)}
+
+    def schema_overrides(self):
+        """H296 — whether the owner's video model is set, and whether it is on this computer.
+        Reading the whole route takes tens of settings, and a turn builds its tool list several
+        times, so an answer stands for :data:`OFFER_SECONDS`."""
+        if self._offered is None or time.monotonic() - self._offered[0] >= OFFER_SECONDS:
+            self._offered = (time.monotonic(), self._offer())
+        return self._offered[1]
+
+    @staticmethod
+    def _offer():
+        try:
+            identities = describe_video_route_set()
+        except VideoPolicyRefused:
+            identities = ()
+        if not identities:
+            return {"description": "No video model is set up on this hub, so every call is refused.",
+                    "omit": ["allow_remote", "confirm_expensive"]}
+        if all(identity.local for identity in identities):
+            return {"description": "Analyze one scoped workspace video or public video URL with the video model on "
+                                   "this computer; owner approval required.", "omit": ["allow_remote"]}
+        if not env_flag("JARVIS_ROLE_VIDEO_ALLOW_REMOTE") or env_flag("JARVIS_STRICT_LOCAL"):
+            return {"description": "The configured video model is remote and the owner has not allowed videos to be "
+                                   "sent to it, so every call is refused.",
+                    "omit": ["allow_remote", "confirm_expensive"]}
+        return {"properties": {"allow_remote": {"description": (
+                    "Must be true here: the configured video model is remote, so the video is sent to it.")}},
+                "required": ["video_url", "question", "allow_remote"]}
 
     def _binding(self, args, *, source_data=None, source_sha256=None, stat_cache=None, actor="", retry_policy=None):
         retry_count, empty_count = (retry_policy if retry_policy is not None else

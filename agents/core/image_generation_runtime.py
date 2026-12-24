@@ -142,6 +142,26 @@ class LocalImageRuntime:
             raise ImageGenerationError("runtime_changed_restart_required")
         return config
 
+    def offer(self) -> dict[str, dict]:
+        """H296 — the local backends a proposal may name now, each with its models, whether it
+        takes edits and whether it is the one used when none is named (that one first); empty
+        while local generation is off, refused or not set up."""
+        from .media_backends.registry import configured_provider_registry, resolve_provider
+
+        found = {}
+        try:
+            unnamed = resolve_provider({}).name
+        except (ImageGenerationError, AttributeError):       # none is configured under that name, or at all
+            unnamed = None
+        try:
+            for provider in configured_provider_registry().list("image"):
+                self._config({"backend": provider.name})
+                found[provider.name] = {"models": list(provider.models), "edit": provider.protocol == "comfyui",
+                                        "default": provider.name == unnamed}
+        except (ImageGenerationError, OSError):
+            return {}
+        return dict(sorted(found.items(), key=lambda item: not item[1]["default"]))
+
     def _head(self, config):
         return _digest({"backend": config.fingerprint(), "registry": registry_fingerprint(), "runtime": _SOURCE_SHA})
 

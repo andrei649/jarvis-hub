@@ -1894,9 +1894,8 @@ async def test_autonomy_coordinator_wires_one_live_governed_agent_tool_runtime()
     assert orch.tool_rpc._audit is intent_log
     assert orch.tool_rpc._kernel is action_kernel
     from agents.core import pointer_tool
-    from agents.core.creative.video_generation import DESCRIPTION as VIDEO_TOOL_DESCRIPTION
     from agents.core.creative.video_generation import INPUT_SCHEMA as VIDEO_INPUT_SCHEMA
-    from agents.core.image_tool_dispatcher import INPUT_SCHEMA
+    from agents.core.image_tool_dispatcher import INPUT_SCHEMA, NOT_SET_UP
     from agents.core.memory_tool import INPUT_SCHEMA as MEMORY_SCHEMA
     from agents.core.memory_tool import OFF_DESCRIPTION as MEMORY_OFF_DESCRIPTION
     from agents.core.skills.tools import LIST_DESCRIPTION as SKILLS_LIST_DESCRIPTION
@@ -1996,8 +1995,9 @@ async def test_autonomy_coordinator_wires_one_live_governed_agent_tool_runtime()
         {
             "name": "image_generate",
             "gated": True,
-            "description": "Propose one image: local ComfyUI by default, or explicit paid OpenAI cloud generation; human approval required.",
-            "input_schema": INPUT_SCHEMA,
+            # H296: no backend is set up here, so it says so and asks for no option.
+            "description": NOT_SET_UP,
+            "input_schema": {**INPUT_SCHEMA, "properties": {"prompt": INPUT_SCHEMA["properties"]["prompt"]}},
             "capability_id": "tool:image_generate",
         },
         {
@@ -2005,7 +2005,7 @@ async def test_autonomy_coordinator_wires_one_live_governed_agent_tool_runtime()
             "name": "memory",
             "gated": False,
             "description": MEMORY_OFF_DESCRIPTION,
-            "input_schema": MEMORY_SCHEMA,
+            "input_schema": {**MEMORY_SCHEMA, "properties": {}},
             "capability_id": "tool:memory",
         },
         {
@@ -2154,8 +2154,9 @@ async def test_autonomy_coordinator_wires_one_live_governed_agent_tool_runtime()
             # G19 (H516): one paid video per approval card with its cost.
             "name": "video_generate",
             "gated": True,
-            "description": VIDEO_TOOL_DESCRIPTION,
-            "input_schema": VIDEO_INPUT_SCHEMA,
+            "description": "No video can be made now: video generation is not available on this hub. "
+                           "Every call is refused.",
+            "input_schema": {**VIDEO_INPUT_SCHEMA, "properties": {"prompt": VIDEO_INPUT_SCHEMA["properties"]["prompt"]}},
             "capability_id": "tool:video_generate",
         },
         {

@@ -324,26 +324,35 @@ class DelegateTool:
         return {"tasks": cleaned, **({"background": True} if background else {})}
 
     def schema_overrides(self) -> dict[str, Any] | None:
-        """H320 — advertise the live concurrency cap, active/free slots, turn cap and timeout."""
+        """H320, H296 — what a delegation can be on this hub now: the caps, the free slots and
+        the time limit; one call offers no more tasks than the caps admit, because a larger
+        batch is refused whole. Switched off, or with no sub-agents, it offers no call."""
+        if not self.switched_on():
+            return {"description": f"Delegation is switched off on this hub, so every call is refused. {DESCRIPTION}",
+                    "omit": list(INPUT_SCHEMA["properties"])}
         try:
             manager = self._manager()
             stats = manager.stats() if manager is not None else None
         except Exception:
             stats = None
         if not isinstance(stats, Mapping):
-            return None
+            return {"description": f"This hub runs no sub-agents now, so every call is refused. {DESCRIPTION}",
+                    "omit": list(INPUT_SCHEMA["properties"])}
         cap = int(stats.get("cap") or 1)
         active = int(stats.get("active") or 0)
         free = max(0, cap - active)
-        turn_cap = int((stats.get("turn_cap") or {}).get("cap") or BATCH_MAX)
+        turn_cap = int((stats.get("turn_cap") or {}).get("cap", BATCH_MAX))     # 0: no ceiling
         max_depth = stats.get("max_depth", 1)
         timeout_s = int(stats.get("timeout_seconds") or DEFAULT_CHILD_TIMEOUT_SECONDS)
         live_desc = (
             f"{DESCRIPTION} Live host limits: concurrency cap {cap} "
-            f"({active} active, {free} free slot(s)), per-turn cap {turn_cap}, "
+            f"({active} active, {free} free slot(s)), per-turn cap {turn_cap or 'none'}, "
             f"max depth {max_depth}, child timeout {timeout_s}s."
         )
-        return {"description": live_desc}
+        most = max(1, min(BATCH_MAX, cap, turn_cap or BATCH_MAX))
+        declared = INPUT_SCHEMA["properties"]["tasks"]["description"]
+        return {"description": live_desc,
+                "properties": {"tasks": {"maxItems": most, "description": f"{declared} At most {most} in one call here."}}}
 
     # ── authority ────────────────────────────────────────────────────────────
 

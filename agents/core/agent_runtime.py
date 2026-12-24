@@ -93,6 +93,7 @@ from .tool_rpc import (
     MAX_IMAGE_PARTS,
     ToolRPCServer,
     bind_tool_turn,
+    offer_for_model,
     reset_tool_turn,
 )
 from .tool_search import (
@@ -704,7 +705,9 @@ class AgentToolRuntime:
     def prepare_system(self, base: str, *, backend: Any, model: str,
                        agent_id: str, allow_tools: bool = True) -> str:
         """Prepare the same prefix before cache acquisition or text generation."""
-        metadata = self._resolve_offer(agent_id) if allow_tools and self.can_run(backend, agent_id=agent_id) else []
+        with offer_for_model(model):
+            metadata = (self._resolve_offer(agent_id)
+                        if allow_tools and self.can_run(backend, agent_id=agent_id) else [])
         return self._guided_system(base, model=model, agent_id=agent_id, metadata=metadata, backend=backend)
 
     def guidance_budget_tokens(self, agent_id: str) -> int:
@@ -846,7 +849,7 @@ class AgentToolRuntime:
 
         local_backend_token = bind_tool_backend(agent_id, backend)
         try:
-            with runtime_human_wait_scope():
+            with runtime_human_wait_scope(), offer_for_model(model):
                 result = await self._run_turn(
                     agent_id=agent_id, backend=backend, model=model, prompt=prompt, system=system,
                     max_tokens=max_tokens, temperature=temperature, event_sink=event_sink,
