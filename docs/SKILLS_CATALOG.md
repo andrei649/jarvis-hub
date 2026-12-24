@@ -158,7 +158,7 @@ place meanwhile.
 
 A tap lists one folder of a repository, at most four levels deep and never the root, at most 100
 skills of it, each with a SKILL.md and at most 16 references. A pin you import yourself can name
-a skill outside those limits. `nerva skills update NAME --commit SHA` moves any skill that came
+a skill outside those limits. `nerva skills update NAME --commit SHA` moves a skill that came
 from a tap or a pinned import, and needs no tap (`POST /api/skills/imported/update`). The
 repository is the one the install recorded. The hub reads the skill's own folder at that commit
 through governed egress, records the digest of each file, and then does the same checked import,
@@ -167,7 +167,9 @@ built-in import pin leaves that pin this way and follows its repository from the
 moved to another folder, name that folder with `--path FOLDER` and `--force`. When a tap of the
 repository is at another commit, the next `nerva skills update` without names moves the skill
 there unless you opt it out, and the command says so. The limits here are those of one pin:
-64 references, 8 MB a file.
+64 references, 8 MB a file, and file names under `references/` made of letters, digits, dots, dashes
+and underscores that start with a letter or a digit. A skill with another file name there, such as
+`.gitkeep` or `my rules.md`, stays at its commit.
 
 Without an active tap the hub knows no newer commit of a repository. `check`, and `update`
 without names, list such a skill as not checked, with a command to use.

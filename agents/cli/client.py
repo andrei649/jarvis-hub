@@ -49,9 +49,11 @@ class HubError(Exception):
 class HubUnavailable(HubError):
     """No hub answered at the configured address."""
 
-    def __init__(self, url: str, detail: str) -> None:
+    def __init__(self, url: str, detail: str, *, timed_out: bool = False) -> None:
         super().__init__(0, f"no hub at {url} ({detail})")
         self.url = url
+        #: The time limit passed. A request that changes something may still be running on the hub.
+        self.timed_out = timed_out
 
 
 #: Bind addresses that mean "every interface" — a hub bound there is dialled over
@@ -255,7 +257,8 @@ class HubClient:
             # HTTPException: a reply cut off mid-body (IncompleteRead) or a garbled
             # status line is the hub being unreachable, not a crash in the verb; a
             # ValueError is an address that is not an http(s) URL.
-            raise HubUnavailable(self.base_url, str(getattr(exc, "reason", exc))) from None
+            cause = getattr(exc, "reason", exc)
+            raise HubUnavailable(self.base_url, str(cause), timed_out=isinstance(cause, TimeoutError)) from None
         if not raw:
             return None
         try:
@@ -281,7 +284,8 @@ class HubClient:
             raise HubError(exc.code, reason, usage=usage, runtime_stops=stops, code=code, message=message,
                            needs=needs) from None
         except (urllib.error.URLError, OSError, TimeoutError, http.client.HTTPException, ValueError) as exc:
-            raise HubUnavailable(self.base_url, str(getattr(exc, "reason", exc))) from None
+            cause = getattr(exc, "reason", exc)
+            raise HubUnavailable(self.base_url, str(cause), timed_out=isinstance(cause, TimeoutError)) from None
         with response:
             yield from _sse_events(response, self.base_url)
 

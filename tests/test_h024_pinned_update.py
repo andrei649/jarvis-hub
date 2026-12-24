@@ -471,6 +471,40 @@ def test_an_update_to_a_commit_that_cannot_be_installed_says_why(hub, fault, wor
         assert code == EXIT_OK and hub.manifest()["source_path"] == "tools/lint/SKILL.md", text
 
 
+@pytest.mark.parametrize("name", [".gitkeep", "my rules.md", "ghid\u0103.md"])
+def test_a_reference_with_a_name_nobody_can_deliver_is_said_to_stop_the_command_too(hub, name):
+    hub.files[NEW][f"skills/lint/references/{name}"] = b"x"
+    hub.trust_tap(NEW)
+    code, text = hub.cli("update", "lint")
+    assert code == EXIT_FAILED and "unsafe_path" in text and "outside the skill's references/ folder" in text, text
+    code, text = hub.cli("update", "lint", "--commit", NEW)
+    assert code == EXIT_FAILED and "unsafe name" in text and hub.manifest()["source_commit"] == OLD, text
+
+
+def test_an_update_the_hub_finishes_after_the_time_limit_is_not_called_failed_for_good(hub, monkeypatch):
+    opened, waits = hub._open, []
+
+    def slow(request, timeout=None):
+        reply = opened(request, timeout)
+        if request.get_method() == "POST":
+            waits.append(timeout)
+            raise TimeoutError("timed out")
+        return reply
+
+    monkeypatch.setattr(hub, "_open", slow)
+    code, text = hub.cli("update", "lint", "--commit", NEW)
+    assert code == EXIT_FAILED and "did not answer in time" in text and "nerva skills check" in text, text
+    assert "no hub at" not in text and min(waits) >= 300
+    assert hub.manifest()["source_commit"] == NEW          # what the sentence allows for
+
+
+@pytest.mark.parametrize("path", ["./skills/lint", "/skills/lint", "skills/lint/SKILL.md", "skills\\lint", "/", "../lint"])
+def test_a_folder_that_is_not_the_skills_own_is_refused_with_the_rule(hub, path):
+    code, text = hub.cli("update", "lint", "--commit", NEW, "--path", path)
+    assert code == nerva.EXIT_USAGE and "ending in lint" in text and "skills/lint" in text, text
+    assert hub.requests == [] and hub.manifest()["source_commit"] == OLD
+
+
 def test_a_skill_moved_past_its_tap_is_said_to_go_back_with_the_next_sweep(hub):
     newer = "c" * 40
     hub.files[newer] = {"skills/lint/SKILL.md": _md("Newest steps.")}

@@ -77,6 +77,7 @@ MAX_DIFF_ENTRIES = 2000
 MAX_DIFF_LINES = 4000
 
 _SHA40 = re.compile(r"[0-9a-f]{40}\Z")
+_FOLDER_PART = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 _SHA64 = re.compile(r"[0-9a-f]{64}\Z")
 _SLUG = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}\Z")
 #: Nerva's shipped optional skills are folder names like ``email_triage``.
@@ -160,7 +161,7 @@ def register(skills_verbs) -> None:
     update.add_argument("--commit", default="", metavar="SHA",
                         help="move one named tap or pinned import to this exact 40-hex commit of its repository; "
                              "needs no tap")
-    update.add_argument("--path", default="", metavar="FOLDER",
+    update.add_argument("--path", metavar="FOLDER",
                         help="with --commit: the skill's own folder at that commit, when it moved")
     update.add_argument("--json", action="store_true")
     for verb, text in (("opt-out", "hold installed skills at their commit: no update from their source until "
@@ -1217,8 +1218,14 @@ def _update_to_commit(ns: argparse.Namespace, ctx, client, imported_reply: Any, 
         ctx.err.write(f"{_plain(name, 80)}: not an installed pinned skill\n")
         return EXIT_USAGE
     body = {"skill": name, "commit": ns.commit, "expected_commit": found["source_commit"], "force": bool(ns.force)}
-    if ns.path:
-        body["folder"] = ns.path.rstrip("/")
+    if ns.path is not None:
+        folder = ns.path.rstrip("/")
+        # The hub's own rule for a folder (ImportedUpdateBody), said here with an example.
+        if folder.split("/")[-1] != name or not all(_FOLDER_PART.fullmatch(part) for part in folder.split("/")):
+            ctx.err.write(f"--path takes the skill's folder in the repository, with / between its parts and ending "
+                          f"in {name}, for example skills/{name}\n")
+            return EXIT_USAGE
+        body["folder"] = folder
     item = _confirmed_update(client, IMPORTED_UPDATE, body, _update_refusal)
     ok = item["result"] in ("updated", "current")
     if ns.json:
@@ -1366,8 +1373,13 @@ def _tap_refusal(exc, row: Mapping, tap: Mapping) -> str:
     if exc.code != "skill_not_in_tap" and not cannot:
         return _update_refusal(exc)
     folder, listed = PurePosixPath(row["folder"]).parent.as_posix(), str(tap.get("path") or "")
+    helps = ""
     if cannot:
         why = f"its tap cannot deliver it ({_plain(exc.reason, 60)})"
+        if exc.reason == "unsafe_path":     # a pin leaves out only what is beside references/
+            helps = (". That works when the file with the refused name is outside the skill's references/ folder; "
+                     "a name there may hold letters, digits, dots, dashes and underscores, and starts with a letter "
+                     "or a digit")
     elif listed != folder:
         why = (f"its tap lists the folder {_plain(listed, 256)}, and it came from "
                + (_plain(folder, 256) if folder != "." else "the root of the repository"))
@@ -1376,7 +1388,11 @@ def _tap_refusal(exc, row: Mapping, tap: Mapping) -> str:
     else:
         why = "its tap no longer lists it at the tap's current commit"
     return (f"{why}; your copy was left as it is. To move it from its own folder, if the repository still has it "
-            f"there: nerva skills update {row['skill']} --commit {row['source_commit']}")
+            f"there: nerva skills update {row['skill']} --commit {row['source_commit']}{helps}")
+
+
+#: The hub fetches every file of a skill twice, up to 64 references, before it answers.
+_UPDATE_WAIT = 600.0
 
 
 def _update_in_place(client, row: Mapping, force: bool, tap: Mapping) -> dict:
@@ -1392,8 +1408,12 @@ def _confirmed_update(client, route: str, body: dict, refusal) -> dict:
 
     out = {"skill": body["skill"]}
     try:
-        reply = client.post(route, body)
+        reply = client.post(route, body, timeout=_UPDATE_WAIT)
     except HubError as exc:
+        if getattr(exc, "timed_out", False):
+            return {**out, "result": "failed", "code": "no_answer",
+                    "reason": "the hub did not answer in time and may still finish the update; look with nerva "
+                              "skills check before you try again"}
         return {**out, "result": "failed", "code": exc.code, "reason": refusal(exc)}
     if isinstance(reply, Mapping) and reply.get("ok") is True and reply.get("status") == "current":
         return {**out, "result": "current"}
