@@ -15,7 +15,7 @@ refused and written down in ``refused_hosts``.
 Each chat answers one of three ways, after it has written the text down: ``accept`` (a message
 number), ``refuse`` (403, the bot was blocked) or ``drop`` (the connection ends without an answer).
 With ``hold`` set it waits for :meth:`Chat.release` between the two: the hub is then in the middle
-of that send.
+of that send. :meth:`TelegramSink.say` is a person writing to the bot from a chat of their own.
 """
 
 from __future__ import annotations
@@ -28,6 +28,7 @@ from contextlib import suppress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qsl
 
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
@@ -97,13 +98,13 @@ class _Handler(BaseHTTPRequestHandler):
         self._method(method, json.loads(data) if data else {})
 
     def do_GET(self) -> None:
-        self._method(self.path.split("?", 1)[0].rsplit("/", 1)[-1], {})
+        path, _, query = self.path.partition("?")
+        self._method(path.rsplit("/", 1)[-1], dict(parse_qsl(query)))
 
     def _method(self, method: str, body: dict) -> None:
         sink = self.server.sink
         if method == "getUpdates":
-            sink.stopping.wait(5.0)
-            self._answer(200, {"ok": True, "result": []})
+            self._answer(200, {"ok": True, "result": sink.updates(int(body.get("offset") or 0))})
         elif method == "getMe":
             self._answer(200, {"ok": True, "result": {"id": 1, "is_bot": True, "username": "rehearsal_bot"}})
         elif method == "sendMessage":
@@ -158,6 +159,8 @@ class TelegramSink:
         self.stopping = threading.Event()
         self._numbers = 0
         self._lock = threading.Lock()
+        self._said: list[dict] = []
+        self._news = threading.Condition()
         self._certificate = folder / "bot-api.pem"
         self._key = folder / "bot-api.key"
         self._make_certificate()
@@ -191,6 +194,24 @@ class TelegramSink:
         return (f"TELEGRAM_BOT_TOKEN={token}\nSSL_CERT_FILE={self._certificate}\n"
                 f"HTTPS_PROXY=http://127.0.0.1:{self._server.server_address[1]}\n")
 
+    def say(self, person: int, text: str) -> None:
+        """*person* writes *text* to the bot, in the chat that has their number."""
+        with self._news:
+            number = len(self._said) + 1
+            self._said.append({"update_id": number, "message": {
+                "message_id": 10_000 + number, "date": int(datetime.datetime.now(datetime.UTC).timestamp()), "text": text,
+                "from": {"id": person, "is_bot": False, "first_name": "Ana"}, "chat": {"id": person, "type": "private"}}})
+            self._news.notify_all()
+
+    def updates(self, offset: int, seconds: float = 5.0) -> list[dict]:
+        """What was said from *offset* on, as Telegram's long poll answers it. A negative offset is counted from the end."""
+        def new() -> list[dict]:
+            return self._said[offset:] if offset < 0 else [said for said in self._said if said["update_id"] >= offset]
+
+        with self._news:
+            self._news.wait_for(lambda: new() or self.stopping.is_set(), seconds)
+            return new()
+
     def next_number(self) -> int:
         with self._lock:
             self._numbers += 1
@@ -202,6 +223,8 @@ class TelegramSink:
 
     def __exit__(self, *_exc: object) -> None:
         self.stopping.set()
+        with self._news:
+            self._news.notify_all()
         for chat in self.chats.values():
             chat.release()
         self._server.shutdown()
